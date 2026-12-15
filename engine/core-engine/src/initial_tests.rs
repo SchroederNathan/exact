@@ -271,3 +271,35 @@ fn selection_boundary_follows_the_excluded_box_through_remounts() {
         }
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn host_controls_cannot_replace_the_selection_group_reader() {
+    use exact_core_plan::{AdmissionHost, CONTROLS};
+
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column user-select="text":
+      text "Caption"
+"#,
+    )
+    .unwrap();
+    for controls in [0, CONTROLS] {
+        let mut links = exact_core_link::DYNAMIC;
+        links.property_mask |= controls;
+        let missing = |links: exact_core_plan::Links| {
+            links
+                .admit_on(AdmissionHost::UIKit, &plan, |_, _| {})
+                .unwrap()
+                .missing
+        };
+        assert!(missing(links).is_empty());
+        links.native = None;
+        assert_eq!(
+            missing(links).get("prop.native-tables-unlinked"),
+            Some(&1),
+            "{controls}"
+        );
+    }
+}

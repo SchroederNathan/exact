@@ -20,7 +20,8 @@ impl crate::Links {
         // A host control cannot supply a missing style alternative or a native presenter.
         if matches!(
             key,
-            "regions.style-binding.computed"
+            "prop.native-tables-unlinked"
+                | "regions.style-binding.computed"
                 | "style.value-unlinked"
                 | "style.rotate"
                 | "style.rotate_axis"

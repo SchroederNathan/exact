@@ -1850,6 +1850,7 @@ grow = [
   [2, "Share the live document check between height observations and reader events (LLP 1253.002 D4)."],
   [2, "Keep text selection refusals visible when the host supplies controls (LLP 1190)."],
   [11, "Admit passive selection exclusions without a competing group or theme (LLP 1190)."],
+  [1, "Require the native presentation reader for a selection group even with host controls (LLP 1190)."],
 ]
 
 [[piece]]
