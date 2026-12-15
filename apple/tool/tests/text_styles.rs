@@ -348,6 +348,29 @@ fn text_styles_presented() -> Result<()> {
 }
 
 #[test]
+fn an_opt_out_alone_needs_no_appearance_presenter() {
+    for (style, appearance) in [
+        ("", false),
+        (r#"user-select="none""#, false),
+        (r#"user-select="text""#, true),
+        (r##"user-select="none" background-color="#123456""##, true),
+    ] {
+        for body in [
+            format!("column {style}:\n      text \"Caption\""),
+            format!("text \"Caption\" {style}"),
+        ] {
+            let plan =
+                contract::compile(&format!("component App:\n  view:\n    {body}\n")).unwrap();
+            assert_eq!(
+                exact_apple_tool::selection::appearance(&plan),
+                appearance,
+                "{body}"
+            );
+        }
+    }
+}
+
+#[test]
 fn selectable_prose_requires_passive_uikit_text_or_a_box() {
     for (content, accepted) in [
         (

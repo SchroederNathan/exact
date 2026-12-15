@@ -579,6 +579,8 @@ fn selects_style(
             .expect("kernel schema");
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
+            && (b.id != exact_schema::StyleId::UserSelect as u16
+                || exact_core_plan::selection_binding(plan, &b))
             && schema["styles"].as_array().unwrap().iter().any(|s| {
                 let field = s["field"].as_str().unwrap();
                 s["bit"].as_u64() == Some(u64::from(b.id)) && selects(s, field)

@@ -533,7 +533,7 @@ Two declarations are a web page's alone, `content-visibility` and `contain-intri
 
 The `plain_text_none` rows admit literal `none` for selection and outline on passive labels. A passive node has no handlers, `tabindex`, `href`, `focusable` or `autofocus`. The Apple builder uses the same rule. Host controls cannot supply a missing selection row or override a selection refusal.
 
-A passive view also admits `user-select="none"` when no theme entry shadows the keyword and the view does not declare `user-select="text"`. Without a selection group the scene matches the same view without the declaration. In a UIKit group the view stops inherited selection for its subtree. The scene adds one exclusion row at the view each time it mounts and removes it when the view leaves (LLP 1172.023.000 §9).
+A passive view also admits `user-select="none"` when no theme entry shadows the keyword and the view does not declare `user-select="text"`. Without a selection group the scene matches the same view without the declaration. An opt-out alone selects no Apple appearance code. In a UIKit group the view stops inherited selection for its subtree. The scene adds one exclusion row at the view each time it mounts and removes it when the view leaves (LLP 1172.023.000 §9).
 
 AppKit also admits literal `outline="none"` and `outline-style="none"` on controls. Its native publisher reads that declaration from each mounted site and sets `suppressFocusRing` (LLP 1252 D3). The ordinary style walk skips the row. Computed outlines, solid outlines and selection changes still require a presenter. The scene test compares every published table with the bare label, and the link-map test checks that Hello holds zero bytes of these rows.
 
