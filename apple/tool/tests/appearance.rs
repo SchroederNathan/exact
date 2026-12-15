@@ -588,13 +588,22 @@ final class SessionView: UIView {
     }
 
     private func checkGradient(_ s: Snapshot, _ check: (Bool, String) -> Void) {
+        final class Parent: UIView {
+            var changes = 0
+            override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+                super.traitCollectionDidChange(previous)
+                changes += 1
+            }
+        }
         let id: UInt32 = 89
         let box = SceneBox(frame: CGRect(x: 0, y: 0, width: 64, height: 80))
         s.add(id, parent: -1, kind: .box, flags: 0, frame: box.frame)
         views[id] = box
-        let parent = UIView(frame: box.frame)
+        let parent = Parent(frame: box.frame)
+        let wrapper = UIView(frame: box.frame)
         addSubview(parent)
-        parent.addSubview(box)
+        parent.addSubview(wrapper)
+        wrapper.addSubview(box)
         defer {
             views.removeValue(forKey: id)
             parent.removeFromSuperview()
@@ -638,7 +647,18 @@ final class SessionView: UIView {
         check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient ignored the local appearance")
         parent.overrideUserInterfaceStyle = .light
         refreshGradient(box as UIView)
-        check((gradient.colors as? [CGColor]) == colors, "refresh used the previous parent appearance")
+        check((gradient.colors as? [CGColor]) == colors, "refresh missed a pending ancestor appearance")
+        parent.addSubview(box)
+        if #available(iOS 17, *) { parent.updateTraitsIfNeeded() }
+        parent.overrideUserInterfaceStyle = .dark
+        style(id)
+        check((gradient.colors as? [CGColor])?.first == dark, "style missed a pending parent appearance")
+        let changes = parent.changes
+        refreshGradient(box as UIView)
+        check(parent.changes == changes, "refresh forced a trait change while mounting")
+        box.overrideUserInterfaceStyle = .light
+        refreshGradient(box as UIView)
+        check((gradient.colors as? [CGColor]) == colors, "the parent overrode a local appearance")
         s.gradient = nil
         style(id)
         check(gradient.superlayer == nil, "none retained the gradient")
