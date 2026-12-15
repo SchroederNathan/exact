@@ -40,14 +40,21 @@ fn host_controls_cannot_turn_an_unsupported_visibility_into_hidden_text() {
     assert!(error.contains("value.style.visibility"), "{error}");
 }
 
+const SHORT_SCROLL: &str = "scroll height=32";
+
 #[test]
 fn hidden_text_keeps_its_measured_space_without_paint_or_accessibility() {
+    check_hidden_label("column");
+    check_hidden_label(SHORT_SCROLL);
+}
+
+fn check_hidden_label(parent: &str) {
     use exact_engine_api::{Answered, Question};
     let render = |visibility: &str| {
         let plan = contract::compile(&format!(
             r##"component App:
   view:
-    column:
+    {parent}:
       text "Hello world" testId="greeting" aria-label="Greeting" background-color="#ff0000" {visibility}
       text "After"
 "##
@@ -128,21 +135,28 @@ fn a_host_presents_hello_and_can_refuse_its_frozen_revision() {
 
 #[test]
 fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
+    check_mounted_labels("column");
+    check_mounted_labels(SHORT_SCROLL);
+}
+
+fn check_mounted_labels(parent: &str) {
     use exact_engine_api::{Answered, Event, Question};
-    let source = r#"component App:
+    let source = format!(
+        r#"component App:
   state shown = true
   action toggle:
     shown = !shown
   view:
-    column:
+    {parent}:
       button "Toggle" press=toggle testId="toggle"
       if shown:
         for i in range(2) key=i:
-          text `Reserved ${i}` visibility="hidden" height=24 aria-label="Private"
+          text `Reserved ${{i}}` visibility="hidden" height=24 aria-label="Private"
       text "Footer"
-"#;
+"#
+    );
     let mut engine =
-        exact_core_engine::CoreEngine::new(&contract::compile(source).unwrap(), 1, host(VIEWPORT))
+        exact_core_engine::CoreEngine::new(&contract::compile(&source).unwrap(), 1, host(VIEWPORT))
             .unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -168,6 +182,15 @@ fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
         assert!(words.iter().any(|s| s == "Footer"));
         assert!(!words.iter().any(|s| s.starts_with("Reserved")));
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        if parent == SHORT_SCROLL {
+            let footer = scene.item(footer).unwrap().node;
+            let port = scene.item(root).unwrap().node;
+            assert_eq!(port.kind, exact_scene::Kind::Scroll as u32);
+            assert_eq!(port.height, 32.);
+            let maximum = f64::from((footer.y + footer.height - port.height).max(0.));
+            assert!(!mounted || maximum > 0.);
+            assert_scroll_end(&mut engine, root, maximum);
+        }
         if footer_at.len() < 3 {
             assert_eq!(
                 engine.post(Event::Press { node: children[0] }),
@@ -178,6 +201,25 @@ fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
     }
     assert_eq!(footer_at[0], footer_at[1] + 48.);
     assert_eq!(footer_at[0], footer_at[2]);
+}
+
+fn assert_scroll_end(engine: &mut exact_core_engine::CoreEngine, node: u32, maximum: f64) {
+    use exact_engine_api::{Cause, Event, ScrollMotion};
+    let end = Event::Scroll {
+        node,
+        motion: ScrollMotion::End,
+        position: None,
+    };
+    assert_eq!(engine.post(end), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let Cause::Event(Event::Scroll {
+        position: Some(pos),
+        ..
+    }) = engine.turns(0).last().unwrap().cause
+    else {
+        panic!("missing scroll position");
+    };
+    assert_eq!((pos.offset, pos.maximum), (maximum, maximum));
 }
 
 #[cfg(exact_native)]

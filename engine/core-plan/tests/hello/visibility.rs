@@ -33,11 +33,24 @@ fn hidden_text_requires_a_noninteractive_leaf_and_a_literal() {
         r#"text "Hello" tabindex=0 visibility="hidden""#,
         r#"text "Hello" visibility="collapse""#,
         r#"text "Hello" visibility="visible""#,
+        r#"scroll height=48:
+      text "Focusable" tabindex=0 visibility="hidden""#,
+        r#"scroll height=48:
+      text "Parent":
+        text "Inline" visibility="hidden""#,
+        r#"list height=48:
+      text "Cell" visibility="hidden""#,
     ] {
         let missing = admit(&label(node)).unwrap().missing;
         assert_eq!(missing.get("value.style.visibility"), Some(&1), "{node}");
     }
     for node in [
+        r#"scroll height=48:
+      text "Reserved" visibility="hidden""#,
+        r#"scroll height=48:
+      if true:
+        for i in range(2) key=i:
+          text `Reserved ${i}` visibility="hidden" height=24"#,
         r#"column:
       if true:
         text "Hello" visibility="hidden""#,
