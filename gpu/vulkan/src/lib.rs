@@ -345,7 +345,7 @@ impl<M: Mode> GraphicsQueue<M> {
                     || entry
                         .vertex_inputs
                         .iter()
-                        .any(|&v| v >= limits.max_vertex_input_attributes)
+                        .any(|v| v.location >= limits.max_vertex_input_attributes)
             }) {
                 return Err("Vulkan shader slot limit; fix: reduce shader binding groups or vertex locations".into());
             }

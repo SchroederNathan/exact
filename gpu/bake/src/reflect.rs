@@ -1,6 +1,6 @@
 use exact_gpu_device::{
     BindingKind, ShaderBindingReflection, ShaderEntryReflection, ShaderKey, ShaderReflection,
-    Stages, VertexFormat, VertexLayout,
+    Stages, VertexFormat, VertexInput, VertexLayout,
 };
 use naga::{
     AddressSpace, Binding, ImageClass, ImageDimension, Module, ScalarKind, ShaderStage,
@@ -82,18 +82,10 @@ impl Shader {
             bindings.sort_by_key(|b| (b.group, b.binding));
             let mut vertex_inputs = Vec::new();
             if stage == Stages::Vertex {
-                let mut input = |binding: &Option<Binding>| {
-                    if let Some(Binding::Location { location, .. }) = binding {
-                        vertex_inputs.push(*location);
-                    }
-                };
                 for arg in &ep.function.arguments {
-                    input(&arg.binding);
-                    if let TypeInner::Struct { members, .. } = &module.types[arg.ty].inner {
-                        for member in members {
-                            input(&member.binding);
-                        }
-                    }
+                    for_each_location(&module, &arg.binding, arg.ty, |v| {
+                        vertex_inputs.push(VertexInput::new(v.location, v.kind));
+                    })?;
                 }
                 vertex_inputs.sort_unstable();
                 vertex_inputs.dedup();
@@ -370,14 +362,14 @@ pub(crate) fn vertex_types(module: &Module, layouts: &[&[VertexLayout]]) -> Resu
     Ok(())
 }
 
-/// Each entry point's user-defined inputs and outputs between stages, from its arguments and
-/// result, with struct members flattened.
-#[cfg(any(feature = "vulkan", target_os = "windows"))]
-pub(crate) fn interfaces(
-    module: &naga::Module,
-) -> Result<Vec<exact_gpu_manifest::vulkan::StageInterface>, String> {
-    use exact_gpu_manifest::vulkan::{ScalarKind, StageInterface, Varying};
-    let varying = |binding: &Option<Binding>, ty: naga::Handle<naga::Type>, out: &mut Vec<_>| {
+fn for_each_location(
+    module: &Module,
+    binding: &Option<Binding>,
+    ty: naga::Handle<naga::Type>,
+    mut visit: impl FnMut(exact_gpu_manifest::vulkan::Varying),
+) -> Result<(), String> {
+    use exact_gpu_manifest::vulkan::{ScalarKind, Varying};
+    let mut varying = |binding: &Option<Binding>, ty: naga::Handle<naga::Type>| {
         let Some(Binding::Location { location, .. }) = binding else {
             return Ok(());
         };
@@ -400,33 +392,41 @@ pub(crate) fn interfaces(
                 ));
             }
         };
-        out.push(Varying {
+        visit(Varying {
             location: *location,
             kind,
             components,
         });
         Ok(())
     };
-    let flatten = |binding: &Option<Binding>, ty, out: &mut Vec<_>| -> Result<(), String> {
-        if let TypeInner::Struct { members, .. } = &module.types[ty].inner {
-            for m in members {
-                varying(&m.binding, m.ty, out)?;
-            }
-            Ok(())
-        } else {
-            varying(binding, ty, out)
+    if let TypeInner::Struct { members, .. } = &module.types[ty].inner {
+        for m in members {
+            varying(&m.binding, m.ty)?;
         }
-    };
+        Ok(())
+    } else {
+        varying(binding, ty)
+    }
+}
+
+/// Each entry point's user-defined inputs and outputs between stages.
+#[cfg(any(feature = "vulkan", target_os = "windows"))]
+pub(crate) fn interfaces(
+    module: &naga::Module,
+) -> Result<Vec<exact_gpu_manifest::vulkan::StageInterface>, String> {
+    use exact_gpu_manifest::vulkan::StageInterface;
     let mut all = Vec::new();
     for ep in &module.entry_points {
         let mut interface = StageInterface::default();
         if ep.stage == ShaderStage::Fragment {
             for arg in &ep.function.arguments {
-                flatten(&arg.binding, arg.ty, &mut interface.inputs)?;
+                for_each_location(module, &arg.binding, arg.ty, |v| interface.inputs.push(v))?;
             }
         }
         if let Some(result) = &ep.function.result {
-            flatten(&result.binding, result.ty, &mut interface.outputs)?;
+            for_each_location(module, &result.binding, result.ty, |v| {
+                interface.outputs.push(v)
+            })?;
         }
         interface.inputs.sort();
         interface.outputs.sort();

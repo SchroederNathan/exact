@@ -4,7 +4,7 @@ use exact_gpu_device::{
     BindingKind, ShaderEntryReflection, ShaderKey, ShaderReflection, Stages, VertexLayout,
 };
 
-pub const MANIFEST_VERSION: u32 = 5;
+pub const MANIFEST_VERSION: u32 = 6;
 pub const SIZES_BUFFER_SLOT: u8 = 30;
 pub const BUFFER_LIMIT: u8 = 31;
 pub const TEXTURE_LIMIT: u8 = 31;
@@ -111,16 +111,14 @@ pub fn binding_kind_compatible(layout_kind: BindingKind, reflected_kind: Binding
 
 /// Whether a pipeline over `layouts` may name `entry`: a fragment entry always, a vertex
 /// entry when the layouts supply every location it reads. The bake, the verifier and the
-/// executor's preflight decide this here and nowhere else (LLP 1187 D3). The numeric kind
-/// of each supplied location is held to the entry's input by the bake, which refuses the
-/// layouts otherwise; the reflection records locations only.
+/// executor's preflight share this rule (LLP 1187 D3). The bake checks numeric kinds.
 pub fn serves(entry: &ShaderEntryReflection, layouts: &[VertexLayout]) -> bool {
     entry.stage != Stages::Vertex
-        || entry.vertex_inputs.iter().all(|location| {
+        || entry.vertex_inputs.iter().all(|input| {
             layouts
                 .iter()
                 .flat_map(|l| &l.attributes)
-                .any(|a| a.location == *location)
+                .any(|a| a.location == input.location)
         })
 }
 

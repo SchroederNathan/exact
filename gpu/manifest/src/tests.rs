@@ -1,5 +1,7 @@
 use super::*;
-use exact_gpu_device::{VertexAttribute, VertexFormat, VertexLayout, VertexStep};
+use exact_gpu_device::{
+    ScalarKind, VertexAttribute, VertexFormat, VertexInput, VertexLayout, VertexStep,
+};
 
 #[test]
 fn fips_180_4_vectors() {
@@ -216,7 +218,7 @@ fn three_entries() -> BakedMetalVariant {
     let mut v = variant();
     let mut other = v.reflection.entries[0].clone();
     other.name = "other".into();
-    other.vertex_inputs = vec![3];
+    other.vertex_inputs = vec![VertexInput::new(3, ScalarKind::Float)];
     let mut fragment = other.clone();
     fragment.name = "fragment".into();
     fragment.stage = Stages::Fragment;

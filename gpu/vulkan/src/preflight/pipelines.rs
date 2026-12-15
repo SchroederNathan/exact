@@ -206,7 +206,7 @@ impl Preflight<'_> {
         if entries[0]
             .vertex_inputs
             .iter()
-            .any(|location| !locations.contains(location))
+            .any(|input| !locations.contains(&input.location))
         {
             return Err(
                 "missing Vulkan vertex attribute; fix: supply every reflected location".into(),

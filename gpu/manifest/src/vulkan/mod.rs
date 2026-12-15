@@ -1,8 +1,9 @@
 use crate::sha256;
+pub use exact_gpu_device::ScalarKind;
 use exact_gpu_device::{ShaderEntryReflection, ShaderReflection, Stages};
 
 /// Descriptor set and binding numbers are the reflected WGSL group and binding.
-pub const VULKAN_SHADER_ABI: &str = "vulkan-1.1/spirv-1.3/one-entry-point-modules/naga-30.0.2/spirv-tools-2025.1/restrict/negative-viewport/wgsl-invariance";
+pub const VULKAN_SHADER_ABI: &str = "vulkan-1.1/spirv-1.3/one-entry-point-modules/naga-30.0.2/spirv-tools-2025.1/restrict/negative-viewport/wgsl-invariance/typed-vertex-inputs";
 
 const MAGIC: u32 = 0x0723_0203;
 const VERSION: u32 = 0x0001_0300;
@@ -158,13 +159,6 @@ pub struct Varying {
     pub components: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ScalarKind {
-    Float = 0,
-    Sint = 1,
-    Uint = 2,
-}
-
 /// The stage's inputs and outputs, each ordered by location.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StageInterface {
@@ -221,51 +215,17 @@ impl BakedVulkanShader {
     }
 
     pub fn digest(&self) -> [u8; 32] {
-        let mut record = b"exact-vulkan-shader-v3\0".to_vec();
-        let put_count =
-            |record: &mut Vec<u8>, n: usize| record.extend_from_slice(&(n as u64).to_le_bytes());
-        record.extend_from_slice(VULKAN_SHADER_ABI.as_bytes());
-        record.push(0);
-        record.extend_from_slice(&self.reflection.key.0);
-        put_count(&mut record, self.modules.len());
-        for module in &self.modules {
-            let words: Vec<u8> = module.iter().flat_map(|w| w.to_le_bytes()).collect();
-            record.extend_from_slice(&sha256(&words));
-        }
-        put_count(&mut record, self.vertex_layouts.len());
-        for layout in &self.vertex_layouts {
-            record.extend_from_slice(layout);
-        }
-        put_count(&mut record, self.reflection.entries.len());
-        for entry in &self.reflection.entries {
-            put_count(&mut record, entry.name.len());
-            record.extend_from_slice(entry.name.as_bytes());
-            record.push(entry.stage as u8);
-            put_count(&mut record, entry.vertex_inputs.len());
-            for input in &entry.vertex_inputs {
-                record.extend_from_slice(&input.to_le_bytes());
-            }
-            put_count(&mut record, entry.bindings.len());
-            for binding in &entry.bindings {
-                record.extend_from_slice(&binding.group.to_le_bytes());
-                record.extend_from_slice(&binding.binding.to_le_bytes());
-                record.push(binding.visibility as u8);
-                record.push(binding.kind as u8);
-                record.extend_from_slice(&binding.min_binding_size.to_le_bytes());
-            }
-        }
-        put_count(&mut record, self.interfaces.len());
-        for interface in &self.interfaces {
-            for list in [&interface.inputs, &interface.outputs] {
-                put_count(&mut record, list.len());
-                for v in list {
-                    record.extend_from_slice(&v.location.to_le_bytes());
-                    record.push(v.kind as u8);
-                    record.extend_from_slice(&v.components.to_le_bytes());
-                }
-            }
-        }
-        sha256(&record)
+        crate::file::shader_digest(
+            b"exact-vulkan-shader-v4\0",
+            VULKAN_SHADER_ABI,
+            &self.reflection,
+            self.modules.iter().map(|module| {
+                let words: Vec<u8> = module.iter().flat_map(|w| w.to_le_bytes()).collect();
+                sha256(&words)
+            }),
+            &self.vertex_layouts,
+            &self.interfaces,
+        )
     }
 
     pub fn verify(&self) -> Result<(), String> {

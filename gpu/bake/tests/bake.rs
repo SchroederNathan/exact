@@ -69,8 +69,22 @@ fn reflection_tracks_reachable_globals_and_struct_inputs() {
             (1, 2, BindingKind::TextureArray)
         ]
     );
-    let (_,r)=reflect_wgsl("struct Inputs {@location(7) uv:vec2f,@location(1) x:f32} @vertex fn vs(i:Inputs,@location(3) y:f32)->@builtin(position) vec4f{return vec4f(i.uv,i.x,y);}").unwrap();
-    assert_eq!(r.entries[0].vertex_inputs, [1, 3, 7]);
+    let (_, r) = reflect_wgsl(
+        "
+struct Inputs { @location(7) uv: vec2f, @location(1) x: u32 }
+@vertex fn vs(i: Inputs, @location(3) y: i32) -> @builtin(position) vec4f {
+    return vec4f(i.uv, f32(i.x), f32(y));
+}",
+    )
+    .unwrap();
+    assert_eq!(
+        r.entries[0].vertex_inputs,
+        [
+            VertexInput::new(1, ScalarKind::Uint),
+            VertexInput::new(3, ScalarKind::Sint),
+            VertexInput::new(7, ScalarKind::Float),
+        ]
+    );
 }
 
 #[cfg(target_os = "macos")]

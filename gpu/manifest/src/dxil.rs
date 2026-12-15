@@ -8,7 +8,7 @@ use exact_gpu_device::{ShaderEntryReflection, ShaderReflection, Stages};
 /// The first vertex and first instance a draw adds to `vertex_index` and `instance_index` are
 /// three root constants at `b0` in [`SPECIAL_CONSTANTS_SPACE`]. The translator's per-group
 /// sampler index buffers are rewritten to direct sampler registers before compiling.
-pub const DXIL_SHADER_ABI: &str = "d3d12/shader-model-6.0/one-entry-point-containers/naga-30.0.2/hlsl-2018/dxc-1.8.2502.11/signed/space-group-register-binding/direct-samplers/special-constants-b0-space255/restrict-indexing";
+pub const DXIL_SHADER_ABI: &str = "d3d12/shader-model-6.0/one-entry-point-containers/naga-30.0.2/hlsl-2018/dxc-1.8.2502.11/signed/space-group-register-binding/direct-samplers/special-constants-b0-space255/restrict-indexing/typed-vertex-inputs";
 
 /// The register space of the root constants that carry a draw's first vertex and instance.
 pub const SPECIAL_CONSTANTS_SPACE: u32 = 255;
@@ -183,50 +183,14 @@ pub fn check_container(bytes: &[u8], entry: &ShaderEntryReflection) -> Result<()
 
 impl BakedDxilShader {
     pub fn digest(&self) -> [u8; 32] {
-        let mut record = b"exact-dxil-shader-v1\0".to_vec();
-        let put_count =
-            |record: &mut Vec<u8>, n: usize| record.extend_from_slice(&(n as u64).to_le_bytes());
-        record.extend_from_slice(DXIL_SHADER_ABI.as_bytes());
-        record.push(0);
-        record.extend_from_slice(&self.reflection.key.0);
-        put_count(&mut record, self.containers.len());
-        for container in &self.containers {
-            record.extend_from_slice(&sha256(container));
-        }
-        put_count(&mut record, self.vertex_layouts.len());
-        for layout in &self.vertex_layouts {
-            record.extend_from_slice(layout);
-        }
-        put_count(&mut record, self.reflection.entries.len());
-        for entry in &self.reflection.entries {
-            put_count(&mut record, entry.name.len());
-            record.extend_from_slice(entry.name.as_bytes());
-            record.push(entry.stage as u8);
-            put_count(&mut record, entry.vertex_inputs.len());
-            for input in &entry.vertex_inputs {
-                record.extend_from_slice(&input.to_le_bytes());
-            }
-            put_count(&mut record, entry.bindings.len());
-            for binding in &entry.bindings {
-                record.extend_from_slice(&binding.group.to_le_bytes());
-                record.extend_from_slice(&binding.binding.to_le_bytes());
-                record.push(binding.visibility as u8);
-                record.push(binding.kind as u8);
-                record.extend_from_slice(&binding.min_binding_size.to_le_bytes());
-            }
-        }
-        put_count(&mut record, self.interfaces.len());
-        for interface in &self.interfaces {
-            for list in [&interface.inputs, &interface.outputs] {
-                put_count(&mut record, list.len());
-                for v in list {
-                    record.extend_from_slice(&v.location.to_le_bytes());
-                    record.push(v.kind as u8);
-                    record.extend_from_slice(&v.components.to_le_bytes());
-                }
-            }
-        }
-        sha256(&record)
+        crate::file::shader_digest(
+            b"exact-dxil-shader-v2\0",
+            DXIL_SHADER_ABI,
+            &self.reflection,
+            self.containers.iter().map(|container| sha256(container)),
+            &self.vertex_layouts,
+            &self.interfaces,
+        )
     }
 
     pub fn verify(&self) -> Result<(), String> {

@@ -4,7 +4,9 @@ fn entries() -> [BakedMetalVariant; 2] {
     let first = crate::tests::variant();
     let mut reflection = first.reflection.clone();
     reflection.key.0[0] += 1;
-    reflection.entries[0].vertex_inputs.push(1);
+    reflection.entries[0]
+        .vertex_inputs
+        .push(VertexInput::new(1, ScalarKind::Float));
     let second = BakedMetalVariant::new(
         vec![exact_gpu_device::VertexLayout {
             stride: 8,
@@ -146,13 +148,13 @@ fn seeded_manifest_file_refuses_ambiguous_shader_entries() {
 }
 
 #[test]
-fn seeded_metal_file_version_3_is_refused() {
-    let mut w = Writer::default();
-    MAGIC.put(&mut w);
-    3u32.put(&mut w);
-    w.elements(&entries()[..1]);
-    assert_eq!(
-        decode_metal_manifest(&w.bytes).unwrap_err(),
-        "unsupported Metal manifest file version"
-    );
+fn seeded_older_metal_file_versions_are_refused() {
+    let mut bytes = encode_metal_manifest(&entries()).unwrap();
+    for version in [3u32, 4] {
+        bytes[8..12].copy_from_slice(&version.to_le_bytes());
+        assert_eq!(
+            decode_metal_manifest(&bytes).unwrap_err(),
+            "unsupported Metal manifest file version; fix: rebake the shader bundle"
+        );
+    }
 }
