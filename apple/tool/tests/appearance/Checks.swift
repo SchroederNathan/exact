@@ -476,7 +476,7 @@ final class AppearanceChecks {
       child.backgroundColor = UIColor.green.cgColor
       ctx.translateBy(x: -child.frame.midX, y: -child.frame.midY)
       parent.render(in: ctx)
-      return pixel[1] > pixel[0] && pixel[1] > pixel[2]
+      return pixel[1] > 240 && pixel[0] < 16 && pixel[2] < 16
     }
     if let advance = button("Advance"), let owner = advance.superview,
       let gradient = gradient(in: owner)
@@ -554,6 +554,8 @@ final class AppearanceChecks {
     let stack = host.views.values.first { $0.accessibilityIdentifier == "materialStack" }
     if let stack,
       let earlier = host.views.values.first(where: { $0.accessibilityIdentifier == "opaqueChild" }),
+      let raised = host.views.values.first(where: { $0.accessibilityIdentifier == "raisedChild" }),
+      let lower = host.views.values.first(where: { $0.accessibilityIdentifier == "lowerChild" }),
       let owner = earlier.superview,
       let inset = host.layers.values.first(where: { $0.superlayer === owner.layer })
     {
@@ -563,6 +565,11 @@ final class AppearanceChecks {
       check(
         inset.frame == earlier.frame && visibleInSnapshot(inset, owner.layer),
         "material hid the inset behind its sibling")
+      check(
+        raised.superview === owner && lower.superview === owner && raised.frame == lower.frame
+          && raised.layer.zPosition > lower.layer.zPosition
+          && visibleInSnapshot(raised.layer, owner.layer),
+        "material hid the higher-ranked child")
     } else {
       check(false, "missing material or inset")
     }

@@ -60,3 +60,5 @@ component App:
       column testId="materialStack" width=80 height=40 background-image="linear-gradient(#ffccd5, #ba4a57)" backgroundMaterial=(stage == 1 ? "none" : "regular"):
         view testId="opaqueChild" width=48 height=40 background-color="#ffffff"
         view margin-top=-40 width=48 height=40 box-shadow="inset 0 0 0 4px #14673d"
+        view testId="raisedChild" position="relative" z-index=2 margin-left=56 margin-top=-40 width=24 height=40 background-color="#d01b27"
+        view testId="lowerChild" margin-left=56 margin-top=-40 width=24 height=40 background-color="#1672de"
