@@ -564,8 +564,8 @@
         "keeps-raised-tier"
       ],
       "infrastructure": false,
-      "find": "        if mounted == next { continue }\n        tierChanged.append(id)\n",
-      "replace": "        if mounted == next || seeded(\"keeps-raised-tier\") { continue }\n        tierChanged.append(id)\n"
+      "find": "        if mounted == next { continue }\n        touched.insert(id)\n",
+      "replace": "        if mounted == next || seeded(\"keeps-raised-tier\") { continue }\n        touched.insert(id)\n"
     },
     {
       "file": "ApplierApply.swift",

@@ -282,13 +282,13 @@ extension SessionView {
     #endif
     retainDepartingDialogLayers(self, replaced: generations, animated: prevAnim && !whole)
     defer { clearDepartingLayers() }
+    var touched = Set(revision.nodes.map(\.node))
     #if APPEARANCE
-      var tierChanged: [UInt32] = []
       for id in revision.raising + movedChildren {
         let mounted: SceneTier = views[id] != nil ? .view : layers[id] != nil ? .layer : .nothing
         let next = snapshot.node(id).map { presentationTier($0, snapshot) } ?? .nothing
         if mounted == next { continue }
-        tierChanged.append(id)
+        touched.insert(id)
         replaced.append(id)
         geometry.append(id)
         gates.insert(id)
@@ -309,10 +309,6 @@ extension SessionView {
       #endif
     #endif
     publishShownInputs(snapshot, session)
-    var touched = Set(revision.nodes.map(\.node))
-    #if APPEARANCE
-      touched.formUnion(tierChanged)
-    #endif
     touched.formUnion(revision.presented)
     noteListPlacementsHook(self, revision)
     addVectorTouched(&touched, revision, snapshot)
