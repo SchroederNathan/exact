@@ -1149,7 +1149,7 @@ extension SessionView {
       id, ordering: ordering, tail: false, framing: framing, skipOrder: false,
       lastView: &lv, lastLayer: &ll)
   }
-  @discardableResult private func mount(
+  @discardableResult func mount(
     _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool, skipOrder: Bool,
     lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
   ) -> UIView? {

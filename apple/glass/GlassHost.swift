@@ -289,8 +289,12 @@ final class GlassHost {
   private func remountSceneChildren(of id: UInt32, on session: SessionView) {
     guard let snapshot = session.snapshot else { return }
     var stack = Array(snapshot.children(id).reversed())
+    var lastView = [ObjectIdentifier: UIView]()
+    var lastLayer = [ObjectIdentifier: CALayer]()
     while let cid = stack.popLast() {
-      session.mount(cid, ordering: true, framing: true)
+      session.mount(
+        cid, ordering: true, tail: false, framing: true, skipOrder: false,
+        lastView: &lastView, lastLayer: &lastLayer)
       if session.views[cid] == nil {
         stack.append(contentsOf: snapshot.children(cid).reversed())
       }

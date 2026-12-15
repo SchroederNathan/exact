@@ -33,6 +33,7 @@ final class AppearanceChecks {
   var paintRevision: UInt64?, lightBorders: [String: [Int]] = [:], paintTicks = 0
   private weak var mountedGradient: CAGradientLayer?
   private weak var firstTile: UIView?
+  private weak var materialInset: CALayer?
   let reference = UIScrollView(frame: CGRect(x: 0, y: 0, width: 300, height: 100)),
     snap = ReferenceSnap()
   init(_ host: SessionView) {
@@ -341,93 +342,7 @@ final class AppearanceChecks {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
       return
     }
-    func gradient(in view: UIView) -> CAGradientLayer? {
-      view.layer.sublayers?.first(where: { $0 is CAGradientLayer }) as? CAGradientLayer
-    }
-    func visibleInSnapshot(_ child: CALayer, _ parent: CALayer) -> Bool {
-      guard
-        let ctx = CGContext(
-          data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-          space: CGColorSpaceCreateDeviceRGB(),
-          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-        let pixel = ctx.data?.assumingMemoryBound(to: UInt8.self)
-      else { return false }
-      // render(in:) follows array order and omits shadows. Mark the carrier for this sample.
-      let background = child.backgroundColor
-      defer { child.backgroundColor = background }
-      child.backgroundColor = UIColor.green.cgColor
-      ctx.translateBy(x: -child.frame.midX, y: -child.frame.midY)
-      parent.render(in: ctx)
-      return pixel[1] > pixel[0] && pixel[1] > pixel[2]
-    }
-    if let advance = button("Advance"), let owner = advance.superview,
-      let gradient = gradient(in: owner)
-    {
-      if stage == 0 { mountedGradient = gradient }
-      check(gradient === mountedGradient, "resize replaced the gradient")
-      check(
-        gradient.zPosition < advance.layer.zPosition && advance.layer.zPosition < 0,
-        "gradient covered a button with negative z-index")
-      check(
-        gradient.frame == owner.bounds
-          && owner.bounds.size == CGSize(width: stage == 1 ? 260 : 220, height: 58),
-        "gradient missed mounted bounds")
-    } else {
-      check(false, "missing gradient behind the button")
-    }
-    let size = stage == 0 ? CGSize(width: 417, height: 116) : CGSize(width: 220, height: 58)
-    if let tile = host.views.values.first(where: { $0.accessibilityIdentifier == "shadowTile" }),
-      let fill = gradient(in: tile),
-      let child = host.layers.values.first(where: { $0.superlayer === tile.layer })
-    {
-      if stage == 0 { firstTile = tile }
-      if stage == 1 { check(tile === firstTile, "tile was not recycled") }
-      check(fill.frame == tile.bounds && tile.bounds.size == size, "gradient kept recycled bounds")
-      let ink = child.sublayers?.first?.shadowColor.map { UIColor(cgColor: $0) }
-      let rgba = colour(ink, tile.traitCollection)?.map { Int(($0 * 255).rounded()) }
-      check(
-        rgba == (stage == 2 ? [255, 221, 32, 255] : [20, 103, 61, 255]),
-        "inset kept the old scheme \(String(describing: rgba))")
-      check(
-        child.zPosition > fill.zPosition && child.sublayers?.first?.shadowPath != nil,
-        "missing inset shadow above the gradient")
-      check(visibleInSnapshot(child, tile.layer), "snapshot covered the first child")
-    } else {
-      check(false, "missing gradient or layer-only child")
-    }
-    if let stack = host.views.values.first(where: { $0.accessibilityIdentifier == "shadowStack" }) {
-      let child = host.layers.values.first { $0.superlayer === stack.layer }
-      if stage == 0 {
-        check(child == nil, "none mounted a shadow")
-      } else if let child, let earlier = stack.subviews.first {
-        check(
-          child.frame == earlier.frame && child.frame.origin == CGPoint(x: 65, y: 13),
-          "inset lost its viewless column's offset")
-        check(
-          child.zPosition == earlier.layer.zPosition && visibleInSnapshot(child, stack.layer),
-          "inset behind the earlier sibling")
-        let point = CGPoint(x: 5, y: child.bounds.midY)
-        check(
-          child.sublayers?.first?.shadowPath?.contains(point) == (stage == 2),
-          "inset missed its spread change")
-      } else {
-        check(false, "missing shadow or earlier sibling")
-      }
-    } else {
-      check(false, "missing shadow stack")
-    }
-    if let outer = host.views.values.first(where: { $0.accessibilityIdentifier == "rankHost" }),
-      let later = host.views.values.first(where: { $0.accessibilityIdentifier == "laterChild" }),
-      let owner = later.superview,
-      let first = host.layers.values.first(where: { $0.superlayer === owner.layer })
-    {
-      check((owner === outer) == (stage != 2), "gradient did not change the wrapper tier")
-      check(
-        first.zPosition == later.layer.zPosition && (first.zPosition == 0) == (stage == 2),
-        "inset kept the old wrapper rank")
-    } else {
-      check(false, "missing shadow or later sibling")
-    }
+    checkMountedPaint(host)
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")
     check(label.bounds.height > 0, "paragraph has no height")
@@ -542,6 +457,109 @@ final class AppearanceChecks {
     stage += 1
     button("Advance")?.sendActions(for: .touchUpInside)
     DispatchQueue.main.async { self.next() }
+  }
+  private func checkMountedPaint(_ host: SessionView) {
+    func gradient(in view: UIView) -> CAGradientLayer? {
+      view.layer.sublayers?.first(where: { $0 is CAGradientLayer }) as? CAGradientLayer
+    }
+    func visibleInSnapshot(_ child: CALayer, _ parent: CALayer) -> Bool {
+      guard
+        let ctx = CGContext(
+          data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+          space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+        let pixel = ctx.data?.assumingMemoryBound(to: UInt8.self)
+      else { return false }
+      // render(in:) follows array order and omits shadows. Mark the carrier for this sample.
+      let background = child.backgroundColor
+      defer { child.backgroundColor = background }
+      child.backgroundColor = UIColor.green.cgColor
+      ctx.translateBy(x: -child.frame.midX, y: -child.frame.midY)
+      parent.render(in: ctx)
+      return pixel[1] > pixel[0] && pixel[1] > pixel[2]
+    }
+    if let advance = button("Advance"), let owner = advance.superview,
+      let gradient = gradient(in: owner)
+    {
+      if stage == 0 { mountedGradient = gradient }
+      check(gradient === mountedGradient, "resize replaced the gradient")
+      check(
+        gradient.zPosition < advance.layer.zPosition && advance.layer.zPosition < 0,
+        "gradient covered a button with negative z-index")
+      check(
+        gradient.frame == owner.bounds
+          && owner.bounds.size == CGSize(width: stage == 1 ? 260 : 220, height: 58),
+        "gradient missed mounted bounds")
+    } else {
+      check(false, "missing gradient behind the button")
+    }
+    let size = stage == 0 ? CGSize(width: 417, height: 116) : CGSize(width: 220, height: 58)
+    if let tile = host.views.values.first(where: { $0.accessibilityIdentifier == "shadowTile" }),
+      let fill = gradient(in: tile),
+      let child = host.layers.values.first(where: { $0.superlayer === tile.layer })
+    {
+      if stage == 0 { firstTile = tile }
+      if stage == 1 { check(tile === firstTile, "tile was not recycled") }
+      check(fill.frame == tile.bounds && tile.bounds.size == size, "gradient kept recycled bounds")
+      let ink = child.sublayers?.first?.shadowColor.map { UIColor(cgColor: $0) }
+      let rgba = colour(ink, tile.traitCollection)?.map { Int(($0 * 255).rounded()) }
+      check(
+        rgba == (stage == 2 ? [255, 221, 32, 255] : [20, 103, 61, 255]),
+        "inset kept the old scheme \(String(describing: rgba))")
+      check(
+        child.zPosition > fill.zPosition && child.sublayers?.first?.shadowPath != nil,
+        "missing inset shadow above the gradient")
+      check(visibleInSnapshot(child, tile.layer), "snapshot covered the first child")
+    } else {
+      check(false, "missing gradient or layer-only child")
+    }
+    if let stack = host.views.values.first(where: { $0.accessibilityIdentifier == "shadowStack" }) {
+      let child = host.layers.values.first { $0.superlayer === stack.layer }
+      if stage == 0 {
+        check(child == nil, "none mounted a shadow")
+      } else if let child, let earlier = stack.subviews.first {
+        check(
+          child.frame == earlier.frame && child.frame.origin == CGPoint(x: 65, y: 13),
+          "inset lost its viewless column's offset")
+        check(
+          child.zPosition == earlier.layer.zPosition && visibleInSnapshot(child, stack.layer),
+          "inset behind the earlier sibling")
+        let point = CGPoint(x: 5, y: child.bounds.midY)
+        check(
+          child.sublayers?.first?.shadowPath?.contains(point) == (stage == 2),
+          "inset missed its spread change")
+      } else {
+        check(false, "missing shadow or earlier sibling")
+      }
+    } else {
+      check(false, "missing shadow stack")
+    }
+    if let outer = host.views.values.first(where: { $0.accessibilityIdentifier == "rankHost" }),
+      let later = host.views.values.first(where: { $0.accessibilityIdentifier == "laterChild" }),
+      let owner = later.superview,
+      let first = host.layers.values.first(where: { $0.superlayer === owner.layer })
+    {
+      check((owner === outer) == (stage != 2), "gradient did not change the wrapper tier")
+      check(
+        first.zPosition == later.layer.zPosition && (first.zPosition == 0) == (stage == 2),
+        "inset kept the old wrapper rank")
+    } else {
+      check(false, "missing shadow or later sibling")
+    }
+    if let stack = host.views.values.first(where: { $0.accessibilityIdentifier == "materialStack" }),
+      let earlier = host.views.values.first(where: { $0.accessibilityIdentifier == "opaqueChild" }),
+      let owner = earlier.superview,
+      let inset = host.layers.values.first(where: { $0.superlayer === owner.layer })
+    {
+      if stage == 0 { materialInset = inset }
+      check((owner === stack) == (stage == 1), "material did not switch containers")
+      check(inset === materialInset, "material replaced the inset")
+      check(
+        inset.frame == earlier.frame && visibleInSnapshot(inset, owner.layer),
+        "material hid the inset behind its sibling")
+    } else {
+      check(false, "missing material or inset")
+    }
   }
   func readWindowPaint(_ host: SessionView) {
     guard let snapshot = host.snapshot, let window = host.window else {

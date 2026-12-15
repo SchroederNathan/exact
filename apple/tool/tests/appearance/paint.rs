@@ -223,11 +223,11 @@ fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> 
 }
 
 #[test]
-#[ignore = "reads one mounted UIKit paragraph across style-only and text changes"]
-fn inline_runs_keep_spacing_weight_and_ink_on_the_owning_label() -> Result<()> {
+#[ignore = "checks UIKit inline runs, gradients and inset shadows across updates"]
+fn inline_runs_and_backgrounds_follow_their_mounted_owners() -> Result<()> {
     fn check(row: &Value) {
         assert_eq!(row["failures"], serde_json::json!([]), "{row}");
-        assert_eq!(row["comparisons"], 110, "{row}");
+        assert_eq!(row["comparisons"], 119, "{row}");
     }
     let source = include_str!("inline.contract");
     check_paint_colours(source, "--paint-runs", check)?;
