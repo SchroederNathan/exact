@@ -24,20 +24,17 @@ import QuartzCore
 
   static func configure(_ view: AnyObject, _ snapshot: Snapshot, _ id: UInt32) {
     guard let row: ExactSceneLinearGradient = snapshot.row(id, .lineargradient) else {
-      clear(view)
-      return
+      return clear(view)
     }
-    let fill: NativeGradient
-    if let mounted = current(view) {
-      let unchanged = withUnsafeBytes(of: mounted.source) { old in
-        withUnsafeBytes(of: row) { old.elementsEqual($0) }
-      }
-      if unchanged { return }
-      fill = mounted
-    } else {
-      fill = NativeGradient()
+    let previous = current(view)
+    let fill = previous ?? NativeGradient()
+    if previous == nil {
       objc_setAssociatedObject(view, key, fill, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
+    let unchanged = withUnsafeBytes(of: fill.source) { old in
+      withUnsafeBytes(of: row) { old.elementsEqual($0) }
+    }
+    if unchanged { return }
     fill.source = row
     fill.scheme = nil
   }
@@ -90,8 +87,6 @@ import QuartzCore
     } else {
       layer.mask = nil
     }
-    if layer.superlayer !== owner || owner.sublayers?.first !== layer {
-      owner.insertSublayer(layer, at: 0)
-    }
+    if owner.sublayers?.first !== layer { owner.insertSublayer(layer, at: 0) }
   }
 }
