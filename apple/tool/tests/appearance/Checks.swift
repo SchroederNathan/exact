@@ -340,8 +340,27 @@ final class AppearanceChecks {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
       return
     }
+    func gradient(in view: UIView) -> CAGradientLayer? {
+      view.layer.sublayers?.first(where: { $0 is CAGradientLayer }) as? CAGradientLayer
+    }
+    func visibleInSnapshot(_ child: CALayer, _ parent: CALayer) -> Bool {
+      guard
+        let ctx = CGContext(
+          data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+          space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+        let pixel = ctx.data?.assumingMemoryBound(to: UInt8.self)
+      else { return false }
+      // render(in:) follows array order and omits shadows. Mark the carrier for this sample.
+      let background = child.backgroundColor
+      defer { child.backgroundColor = background }
+      child.backgroundColor = UIColor.green.cgColor
+      ctx.translateBy(x: -child.frame.midX, y: -child.frame.midY)
+      parent.render(in: ctx)
+      return pixel[1] > pixel[0] && pixel[1] > pixel[2]
+    }
     if let advance = button("Advance"), let owner = advance.superview,
-      let gradient = owner.layer.sublayers?.first as? CAGradientLayer
+      let gradient = gradient(in: owner)
     {
       if stage == 0 { mountedGradient = gradient }
       check(gradient === mountedGradient, "resize replaced the gradient")
@@ -357,15 +376,33 @@ final class AppearanceChecks {
     }
     let size = stage == 0 ? CGSize(width: 417, height: 116) : CGSize(width: 220, height: 58)
     if let tile = host.views.values.first(where: { $0.accessibilityIdentifier == "shadowTile" }),
-      let fill = tile.layer.sublayers?.first as? CAGradientLayer,
+      let fill = gradient(in: tile),
       let child = host.layers.values.first(where: { $0.superlayer === tile.layer })
     {
       check(fill.frame == tile.bounds && tile.bounds.size == size, "gradient kept recycled bounds")
       check(
         child.zPosition > fill.zPosition && child.sublayers?.first?.shadowPath != nil,
         "missing inset shadow above the gradient")
+      check(visibleInSnapshot(child, tile.layer), "snapshot covered the first child")
     } else {
       check(false, "missing gradient or layer-only child")
+    }
+    if let stack = host.views.values.first(where: { $0.accessibilityIdentifier == "shadowStack" }) {
+      let child = host.layers.values.first { $0.superlayer === stack.layer }
+      if stage == 0 {
+        check(child == nil, "none mounted a shadow")
+      } else if let child, let earlier = stack.subviews.first {
+        check(
+          child.frame == earlier.frame && child.frame.origin == CGPoint(x: 65, y: 13),
+          "inset lost its viewless column's offset")
+        check(
+          child.zPosition == earlier.layer.zPosition && visibleInSnapshot(child, stack.layer),
+          "inset behind the earlier sibling")
+      } else {
+        check(false, "missing shadow or earlier sibling")
+      }
+    } else {
+      check(false, "missing shadow stack")
     }
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")

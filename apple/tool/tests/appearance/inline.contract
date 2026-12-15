@@ -48,3 +48,7 @@ component App:
       for w in [(stage == 0 ? 417 : 220)] key=w:
         view testId="shadowTile" width=w height=(stage == 0 ? 116 : 58) background-image="linear-gradient(#ffccd5, #ba4a57)":
           view width=48 height=40 box-shadow="inset 0 0 0 4px #14673d"
+      column testId="shadowStack" width=140 height=58 background-image="linear-gradient(#ffccd5, #ba4a57)":
+        view margin-left=65 margin-top=13 width=48 height=40 background-color="#ffffff"
+        column margin-left=60 margin-top=-43:
+          view margin-left=5 margin-top=3 width=48 height=40 box-shadow=(stage == 0 ? "none" : (stage == 1 ? "inset 0 0 0 4px #14673d" : "inset 0 0 0 7px #14673d"))

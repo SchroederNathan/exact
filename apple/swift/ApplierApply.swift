@@ -284,8 +284,10 @@ extension SessionView {
     defer { clearDepartingLayers() }
     #if APPEARANCE
       var tierChanged: [UInt32] = []
-      for id in revision.raising + movedChildren
-      where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view) {
+      for id in revision.raising + movedChildren {
+        let mounted: SceneTier = views[id] != nil ? .view : layers[id] != nil ? .layer : .nothing
+        let next = snapshot.node(id).map { presentationTier($0, snapshot) } ?? .nothing
+        if mounted == next { continue }
         tierChanged.append(id)
         replaced.append(id)
         geometry.append(id)
@@ -845,6 +847,18 @@ extension SessionView {
       view.accessibilityTraits.insert(.button)
     }
   }
+  private func presentationTier(_ n: ExactSceneNode, _ snapshot: Snapshot) -> SceneTier {
+    #if APPEARANCE && HOVER
+      let tier = n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
+    #elseif APPEARANCE
+      let tier = snapshot.tier(n)
+    #elseif ALERTS
+      let tier = n.tier { $0 == .dialog && dialogues.row(n.node) != nil }
+    #else
+      let tier = n.tier
+    #endif
+    return textSelectionTier(self, n.node, tier)
+  }
   func update(_ id: UInt32, skipAccess: Bool = false) {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
     if let editor = views[id], nativeSearchField(editor) {
@@ -854,17 +868,7 @@ extension SessionView {
       return
     }
     worked("updated", id)
-    #if APPEARANCE && HOVER
-      let tier = n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
-    #elseif APPEARANCE
-      let tier = snapshot.tier(n)
-    #elseif ALERTS
-      let tier = n.tier { $0 == .dialog && dialogues.row(id) != nil }
-    #else
-      let tier = n.tier
-    #endif
-    let shownTier = textSelectionTier(self, id, tier)
-    switch shownTier {
+    switch presentationTier(n, snapshot) {
     case .nothing:
       remove(id)
     case .layer:
@@ -873,7 +877,6 @@ extension SessionView {
         let item = layers[id] ?? takePooledLayer() ?? CALayer()
         suppressLayerActions(item)
         layers[id] = item
-        frameLayer(item, n.frame)
       #else
         preconditionFailure("UIKit layer tier needs its generated platform projection")
       #endif
