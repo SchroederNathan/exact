@@ -242,8 +242,9 @@ component App:
     ("schedule", "component App\n  mutation answer as shape number queue\n  action ask\n    send answer = read(7)\n  view\n    button \"Ask\" press=ask testId=\"apply\"\n", " queue", ""),
     ("state", "component App\n  state a = \"A\"\n  view\n    text a\n", "  state a = \"A\"\n  view\n    text a", "  view\n    text \"A\""),
     ("styles", "component App\n  view\n    text \"A\" width=80\n", " width=80", ""),
+    ("hidden-text", "component App\n  view\n    text \"A\" font-size=16 visibility=\"hidden\"\n", " visibility=\"hidden\"", ""),
     (
-        "hidden-text",
+        "hidden-scroll-text",
         r#"component App:
   state shown = true
   action toggle:
