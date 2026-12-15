@@ -240,6 +240,12 @@ for (const finish of ['reply', 'timeout']) test(`retiring an embed settles reque
   }
   await turns();
   assert.ok(worker.sent.some(m => m.type === 'resize'));
+  let readsAfterClose = 0;
+  const measure = h.canvas.getBoundingClientRect;
+  h.canvas.getBoundingClientRect = () => {
+    readsAfterClose++;
+    return measure();
+  };
   controller.abort();
   controller.abort();
   const stops = worker.sent.filter(m => m.type === 'stop');
@@ -252,6 +258,7 @@ for (const finish of ['reply', 'timeout']) test(`retiring an embed settles reque
   if (finish === 'reply') reply(stops[0]); else fallback();
   await turns();
   assert.equal(worker.terminated, 1);
+  assert.equal(readsAfterClose, 0, 'a retired resize must leave the canvas alone');
   assert.equal(outcomes.length, 4, 'all outstanding calls settle by retirement');
   for (const outcome of outcomes) assert.match(outcome, /closed|cancelled/);
   for (const m of worker.sent) reply(m);

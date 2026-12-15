@@ -139,7 +139,7 @@ export async function open(canvas, options = {}) {
   /* PAGE_DEVICES_GAMEPAD */
   let resizing = false;
   const resized = () => {
-    if (resizing || closing) return;
+    if (resizing || closing || (EMBED && options.signal?.aborted)) return;
     const next = size(); if (JSON.stringify(next) === JSON.stringify(facts) || !next.width || !next.height) return;
     facts = next; request('resize', { facts: next }).catch(failure);
   };
