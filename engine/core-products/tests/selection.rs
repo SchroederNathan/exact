@@ -1092,12 +1092,22 @@ fn a_selection_group_requires_native_presentation_only_with_its_row() {
         .admit_linked::<false, { OUTLINE.selection() }>(&group)
         .unwrap()
         .missing;
+    assert_eq!(
+        links.admit_selected::<false>(&group).unwrap().missing,
+        missing
+    );
+    assert_eq!(links.admit(&group).unwrap().missing, missing);
     links.property_mask |= UNREAD_ROWS;
     let enabled = links
         .admit_linked::<false, { OUTLINE.selection() | UNREAD_ROWS }>(&group)
         .unwrap()
         .missing;
     let key = "prop.native-tables-unlinked";
+    assert_eq!(
+        links.admit_selected::<false>(&group).unwrap().missing,
+        enabled
+    );
+    assert_eq!(links.admit(&group).unwrap().missing, enabled);
     assert_eq!(pan.missing.get(key), Some(&1), "{:?}", pan.missing);
     assert_eq!(enabled.get(key), Some(&1), "{enabled:?}");
     assert!(missing.contains_key("style.user_select"), "{missing:?}");

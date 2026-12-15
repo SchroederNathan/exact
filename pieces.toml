@@ -574,9 +574,7 @@ grow = [
   [15, "Require a per-app link for initial list end placement on both prebuilt iOS templates (LLP 1242 D4 and LLP 1172.002.001)."],
   [7, "Require a per-app archive for measured UIKit buttons (LLP 1258.004)."],
   [9, "Require a linked host for nonroot entries in routed apps. LLP 1242 D3."],
-  [2, "Reuse the outline theme check in the stamped UIKit preflight (LLP 1190)."],
-  [1, "Check both opt-out rows when classifying a stamped plan (LLP 1190)."],
-  [1, "Reuse the focus check for every declaration on a stamped node (LLP 1190)."],
+  [4, "Share the theme and focus checks for literal outlines in stamped UIKit apps (LLP 1190)."],
 ]
 
 [[piece]]
@@ -1214,9 +1212,7 @@ grow = [
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
   [9, "Resolve xcrun and codesign from the selected directory before changing a child’s working directory (LLP 1199 D2)."],
   [34, "Embed and clean up Simulator Keychain entitlements for app-owned Swift calls as well as views (LLP 1172.008.003)."],
-  [6, "Share the outline theme check across nodes in each UIKit preflight (LLP 1190)."],
-  [-2, "Count the stamped preflight in the separate apple/stamp piece (LLP 1190)."],
-  [1, "Check both opt-out rows in the per-app UIKit preflight (LLP 1190)."],
+  [5, "Check passive outlines without selecting the UIKit appearance presenter (LLP 1190)."],
 ]
 
 [[piece]]
@@ -1859,17 +1855,7 @@ grow = [
   [20, "Resolve computed AppKit icon tokens when publishing image fields (LLP 1190 C7)."],
   [2, "Share the live document check between height observations and reader events (LLP 1253.002 D4)."],
   [110, "Share the layout driver's retained style and check complete equality and rollback (LLP 1190 C4)."],
-  [2, "Keep missing outline rows and unsupported outline values visible to hosts with controls (LLP 1190)."],
-  [14, "Check passive outline declarations and preserve the mounted AppKit focus ring policy (LLP 1190)."],
-  [8, "Distinguish authored outline inspection from native presentation at admission (LLP 1190)."],
-  [11, "Resolve a theme token named none once per outline admission walk (LLP 1190)."],
-  [9, "Check the outline theme before AppKit selects the focus ring override (LLP 1252 D3)."],
-  [2, "Limit outline and selection checks to the rows linked by each product (LLP 1190)."],
-  [19, "Check focus once per node while validating every decoded outline value (LLP 1190)."],
-  [1, "Declare the native catalogue configuration for generated product checks (LLP 1190)."],
-  [5, "Report missing opt-out rows separately from a foreground text filter (LLP 1190)."],
-  [8, "Check admission bits for collisions with each other and with executable properties (LLP 1190)."],
-  [2, "Check a filter against the opt-out rows present in both link masks (LLP 1190)."],
+  [85, "Admit passive outlines, distinguish style snapshots from presenters and check linked rows once per plan or node (LLP 1190)."],
 ]
 
 [[piece]]
