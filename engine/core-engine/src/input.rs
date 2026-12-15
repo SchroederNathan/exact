@@ -182,6 +182,8 @@ where
                     mask: self.is_secure_slot(session, id, site).then_some(MASKED),
                 }),
                 Some((Kind::Progress, _)) => Some(TextQuery::Field { mask: None }),
+                #[cfg(any(not(exact_core_product), exact_date_input))]
+                Some((Kind::Date | Kind::Time, _)) => Some(TextQuery::Field { mask: None }),
                 _ => None,
             })
             .map_err(|_| Verdict::AppRefused)
@@ -318,6 +320,19 @@ where
                     }
                 }
                 let (kind, payload) = if let Event::Text { text, .. } = event {
+                    #[cfg(any(not(exact_core_product), exact_date_input))]
+                    let date_or_time = self
+                        .view
+                        .sites
+                        .site(session.core(), id)
+                        .map(|(k, _)| k)
+                        .filter(|k| matches!(k, Kind::Date | Kind::Time));
+                    #[cfg(any(not(exact_core_product), exact_date_input))]
+                    if let Some(node_kind) = date_or_time {
+                        return self.dispatch_date_or_time_text(id, node_kind, text, writes);
+                    }
+                    #[cfg(any(not(exact_core_product), exact_date_input))]
+                    let session = self.session.as_ref().expect("mounted target");
                     let has_input = session.handler(id, Input).is_some();
                     let has_change = session.handler(id, exact_plan::EventKind::Change).is_some();
                     let kind = if !has_input && has_change {
@@ -785,7 +800,7 @@ where
         self.timing.clock.as_mut().map(|clock| clock())
     }
 
-    #[cfg(exact_native)]
+    #[cfg(any(exact_native, not(exact_core_product), exact_date_input))]
     fn deliver_control_event(
         &mut self,
         id: exact_core::SlotId,
@@ -1474,5 +1489,5 @@ pub(crate) mod input_scroll;
 #[path = "gesture_commit.rs"]
 mod gesture_commit;
 
-#[cfg(exact_native)]
+#[cfg(any(exact_native, not(exact_core_product), exact_date_input))]
 mod controls;

@@ -509,7 +509,17 @@ where
                             .handlers
                             .iter()
                             .map(|h| plan.handler(h))
-                            .find(|h| h.event == kind)?;
+                            .find(|h| h.event == kind)
+                            .or_else(|| {
+                                matches!(event, Event::Text { .. })
+                                    .then(|| {
+                                        row.handlers
+                                            .iter()
+                                            .map(|h| plan.handler(h))
+                                            .find(|h| h.event == EventKind::Change)
+                                    })
+                                    .flatten()
+                            })?;
                         Some(plan.str(plan.action(h.action).name).to_string())
                     });
                 (target, handler)

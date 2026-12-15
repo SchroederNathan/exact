@@ -40,6 +40,8 @@ const MODAL_BOUNDS_HARNESS: &str = concat!(
     "\nfunc isSceneContentPublisher(_ view: UIView) -> Bool { view is SceneContent }\n",
     include_str!("../../../swift/SplitHost.swift"),
     "\n",
+    include_str!("InspectorTransfer.swift"),
+    "\n",
     include_str!("ModalBoundsHarness.swift")
 );
 
@@ -426,8 +428,33 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "frames[0].maxX == frames[1].minX",
         "frames[0].maxX <= frames[1].minX",
     )?;
+    let teardown_seed = collapse_seed(
+        "teardown-seed",
+        "clear()\n      releaseSidebar()",
+        "releaseSidebar()",
+    )?;
+    let opaque_seed = collapse_seed(
+        "opaque-seed",
+        "content.backgroundColor = .clear",
+        "content.backgroundColor = .systemBackground",
+    )?;
+    let clear_seed = collapse_seed(
+        "clear-seed",
+        "saved.content.backgroundColor = saved.color",
+        "saved.content.backgroundColor = .clear",
+    )?;
     let flat_seed = collapse_seed("flat-seed", "return [panel] + content", "return content")?;
-    let merge_seed = collapse_seed("merge-seed", "setViewController(detail, for: .compact)", "")?;
+    // UIKit can pick the same fallback stack when the compact assignment is omitted.
+    let compact_seed = collapse_seed(
+        "compact-seed",
+        "setViewController(detail, for: .compact)",
+        "setViewController(UINavigationController(), for: .compact)",
+    )?;
+    let back_seed = collapse_seed(
+        "back-seed",
+        "clear()\n    return proposed",
+        "if let entry { host?.postBack(entry.outlet) }\n    clear()\n    return proposed",
+    )?;
     let late_seed = collapse_seed(
         "late-seed",
         "clear()\n    return proposed",
@@ -632,15 +659,41 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
                 gap.iter().any(|f| f == "split crossed hinge"),
                 "split across a physical gap escaped the inspector check: {gap:?}"
             );
+            let teardown = run_probe(&mut device, &teardown_seed, &["--only=collapse"])?;
+            assert!(
+                teardown
+                    .iter()
+                    .any(|f| f == "teardown retained the inspector"),
+                "{teardown:?}"
+            );
+            let opaque = run_probe(&mut device, &opaque_seed, &["--only=collapse"])?;
+            assert!(
+                opaque
+                    .iter()
+                    .any(|f| f == "inspector masks column material"),
+                "{opaque:?}"
+            );
+            let clear = run_probe(&mut device, &clear_seed, &["--only=collapse"])?;
+            assert!(
+                clear
+                    .iter()
+                    .any(|f| f == "sheet retained column transparency"),
+                "{clear:?}"
+            );
             let flat = run_probe(&mut device, &flat_seed, &["--only=collapse"])?;
             assert!(
                 flat.iter().any(|f| f == "flat inspector automation"),
                 "flat inspector escaped the automation check: {flat:?}"
             );
-            let merged = run_probe(&mut device, &merge_seed, &["--only=collapse"])?;
+            let compact = run_probe(&mut device, &compact_seed, &["--only=collapse"])?;
             assert!(
-                merged.iter().any(|f| f == "collapse posted Back"),
-                "automatic column merge escaped the Back check: {merged:?}"
+                compact.iter().any(|f| f == "lost compact detail"),
+                "unrelated compact stack escaped the handoff check: {compact:?}"
+            );
+            let back = run_probe(&mut device, &back_seed, &["--only=collapse"])?;
+            assert!(
+                back.iter().any(|f| f == "collapse posted Back"),
+                "unexpected pop escaped the Back check: {back:?}"
             );
             let late = run_probe(&mut device, &late_seed, &["--only=collapse"])?;
             assert!(

@@ -84,6 +84,14 @@ A separate UIKit double-column split with a transparent navigation bar and a chi
 
 At the default text size the header occupied 40⅓ points. In Landmarks the first row began 40⅓ points below the empty detail’s list top and 64⅓ points below the selected page’s list top. Both positions returned after a 240-point drag, a native clear and a new query. The selected page also kept its adjustment after closing and reopening the device with Info visible and returning to the gallery. The two measurements distinguish the header’s own height from the clearance UIKit supplies (LLP 1263.002, LLP 1263.004).
 
+### R11. What covers the inspector?
+
+There are three independent surfaces above the split controller’s material. The visit’s content view can hide it even with a transparent route and list. The route and list can each hide it even with a clear content view. Test the controller independently by mounting the same visit twice around a collapse, starting with a distinct sheet background. Check that only the attached controller goes clear, and that the sheet recovers its own color and opacity. Compare transparent content with the grouped list defaults separately (LLP 1263.001 D1).
+
+### R12. Choosing a value and repeating a press
+
+A native segmented control gives two equal choices in a 370-point row. Its accessible items expose their titles but omit the individual button identifiers. A tap on the selected segment can leave the value unchanged without delivering the button’s action. Keep the two button actions for a tab list that permits repeated presses. A control that chooses a value would require a different contract.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

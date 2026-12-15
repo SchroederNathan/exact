@@ -294,9 +294,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         split.view.frame = CGRect(x: 0, y: 0, width: 1050, height: 700)
         split.didMove(toParent: parent)
         split.view.layoutIfNeeded()
+        host.modalEntryController(info).view.backgroundColor = .systemGroupedBackground
         let attached = syncInspector(host, snap.entries)
         check(attached == info.visit && !split.isCollapsed, "missing initial inspector")
         let panel = host.controllers[info.visit]
+        func checkMaterial() {
+          check(
+            panel?.view.backgroundColor == .clear && panel?.view.isOpaque == false,
+            "inspector masks column material")
+          check(stack.last?.view.backgroundColor == .systemBackground, "detail lost its background")
+        }
+        checkMaterial()
         await drainPendingMainTurns()
         let scroll = UIScrollView()
         stack.last?.view.addSubview(scroll)
@@ -336,7 +344,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
           panel != nil && panel?.navigationController == nil
             && split.presentedViewController == nil,
           "inspector unavailable for sheet handoff")
+        check(
+          panel?.view.backgroundColor == .systemGroupedBackground && panel?.view.isOpaque == true,
+          "sheet retained column transparency")
         check(nav.viewControllers == stack && nav.view.window === window, "lost compact detail")
+        panel?.view.backgroundColor = .secondarySystemGroupedBackground
+        panel?.view.isOpaque = false
         split.traitOverrides.horizontalSizeClass = .regular
         split.view.layoutIfNeeded()
         let expanded = await waitUntil {
@@ -348,13 +361,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             && panel?.view.window === window && host.posts == 0,
           "lost detail or inspector on expansion")
         checkOrder()
-        // Check the handoff before UIKit gets the proposed column back.
+        checkMaterial()
+        host.checkInspectorTransfer(info, check)
         // A later reconciliation can hide a second presentation.
         _ = split.delegate?.splitViewController?(
           split, topColumnForCollapsingToProposedTopColumn: .secondary)
         check(
           panel?.navigationController == nil && split.viewController(for: .inspector) == nil,
           "late inspector release")
+        check(
+          panel?.view.backgroundColor == .secondarySystemGroupedBackground
+            && panel?.view.isOpaque == false, "second handoff lost sheet appearance")
         let sidebar = UINavigationController(rootViewController: UIViewController())
         parent.addChild(sidebar)
         host.addSubview(sidebar.view)
@@ -398,6 +415,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         split.willMove(toParent: nil)
         split.view.removeFromSuperview()
         split.removeFromParent()
+        check(
+          panel?.navigationController == nil
+            && panel?.view.backgroundColor == .secondarySystemGroupedBackground
+            && panel?.view.isOpaque == false, "teardown retained the inspector")
         check(
           sidebar.parent === parent && sidebar.view.superview === host, "lost sidebar on teardown")
 

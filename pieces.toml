@@ -1212,6 +1212,8 @@ grow = [
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
   [9, "Resolve xcrun and codesign from the selected directory before changing a child’s working directory (LLP 1199 D2)."],
   [34, "Embed and clean up Simulator Keychain entitlements for app-owned Swift calls as well as views (LLP 1172.008.003)."],
+  [15, "Restore the sheet background when the inspector gives up its column material (LLP 1263.001 D1)."],
+  [7, "Release the navigation item before transferring an inspector visit between splits (LLP 1263.001 D1)."],
   [5, "Check passive outlines without selecting the UIKit appearance presenter (LLP 1190)."],
 ]
 
