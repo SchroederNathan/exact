@@ -369,7 +369,8 @@ admission! {
         ContainIntrinsicHeight,
     }
     // Literal none leaves a plain label unchanged. A passive box can also
-    // omit its outline. UIKit presents selectable paragraphs and groups.
+    // omit its outline. Literal user-select="text" selects a paragraph on
+    // UIKit and AppKit or a group of labels on UIKit.
     plain_text_none {
         UserSelect,
         OutlineStyle,
