@@ -1848,6 +1848,7 @@ grow = [
   [20, "Resolve computed AppKit icon tokens when publishing image fields (LLP 1190 C7)."],
   [2, "Share the live document check between height observations and reader events (LLP 1253.002 D4)."],
   [2, "Keep text selection refusals visible when the host supplies controls (LLP 1190)."],
+  [11, "Admit passive selection exclusions without a competing group or theme (LLP 1190)."],
 ]
 
 [[piece]]

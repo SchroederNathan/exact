@@ -356,6 +356,12 @@ fn selectable_prose_requires_passive_uikit_text_or_a_box() {
         ),
         (r#"text "One" user-select="text""#, true),
         (r#"text "One" user-select="none""#, true),
+        ("column user-select=\"none\":\n      text \"Caption\"", true),
+        (
+            "column user-select=\"text\":\n      row user-select=\"none\":\n        text \"Caption\"\n      text \"Body\"",
+            true,
+        ),
+        ("column tabindex=0 user-select=\"none\":\n      text \"Caption\"", false),
         (r#"text "One" user-select="all""#, false),
         (r#"input aria-label="Name" user-select="text""#, false),
     ] {

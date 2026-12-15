@@ -368,8 +368,9 @@ admission! {
         ContentVisibility,
         ContainIntrinsicHeight,
     }
-    // Literal none leaves a plain label unchanged. Literal user-select text
-    // selects a native paragraph or a group of passive labels on UIKit.
+    // Literal none leaves a plain label unchanged. A passive box can exclude
+    // its contents from selection. Literal user-select text selects an Apple
+    // paragraph or starts a group of passive labels on UIKit.
     plain_text_none {
         UserSelect,
         OutlineStyle,

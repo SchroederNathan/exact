@@ -142,18 +142,27 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
     }
 }
 
-/// Whether a selection or outline declaration already matches a plain native label.
-/// Other styles have their own admission rules.
+/// A passive label needs no presenter for a literal `none`. On a passive box,
+/// `user-select="none"` stops selection inherited from an enclosing group.
 pub fn plain_text_style(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> Option<bool> {
+    use crate::vocab::{NodeType, StyleId};
     if b.kind != BindingKind::Style || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
     {
         return None;
     }
-    Some(literal_none(p, b) && plain_label(p, node))
-}
-
-fn plain_label(p: &Plan, node: &exact_plan::NodesRow) -> bool {
-    node.node_type == crate::vocab::NodeType::Text as u8 && passive(p, node)
+    if !literal_none(p, b) || !passive(p, node) {
+        return Some(false);
+    }
+    if node.node_type == NodeType::Text as u8 {
+        return Some(true);
+    }
+    // A single boundary cannot both start and stop a group.
+    Some(
+        node.node_type == NodeType::View as u8
+            && b.id == StyleId::UserSelect as u16
+            && crate::theme::any_token(p, "none").is_none()
+            && !requests_text_selection(p, node),
+    )
 }
 
 fn passive(p: &Plan, node: &exact_plan::NodesRow) -> bool {
@@ -174,6 +183,12 @@ pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {
         && b.id == crate::vocab::StyleId::UserSelect as u16
         && crate::direct(p.code(b.expr), exact_plan::Opcode::Str)
             .is_some_and(|id| p.str(exact_plan::StrId(id)) == "text")
+}
+
+fn requests_text_selection(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    node.bindings
+        .iter()
+        .any(|id| selection_binding(p, &p.binding(id)))
 }
 
 pub fn uses_text_selection(p: &Plan) -> bool {
@@ -225,11 +240,8 @@ pub fn selectable_text<const SELECT: u32>(p: &Plan, id: exact_plan::NodesId) -> 
     }
     let node = p.node(id);
     node.node_type == crate::vocab::NodeType::Text as u8
-        && node
-            .bindings
-            .iter()
-            .any(|id| selection_binding(p, &p.binding(id)))
-        && plain_label(p, &node)
+        && requests_text_selection(p, &node)
+        && passive(p, &node)
 }
 
 fn literal_none(p: &Plan, b: &BindingsRow) -> bool {

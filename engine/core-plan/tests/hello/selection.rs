@@ -1,14 +1,81 @@
 use super::*;
 
+const CAPTION: &str = r#"component App:
+  view:
+    column user-select="none":
+      text "Caption"
+"#;
+
+#[test]
+fn passive_box_excludes_text_without_selecting_a_presenter() {
+    let plan = compile(CAPTION);
+    assert_eq!(admit(&plan).unwrap().missing, Default::default());
+    for host in [
+        exact_core_plan::AdmissionHost::AppKit,
+        exact_core_plan::AdmissionHost::AndroidCanvas,
+    ] {
+        let result = exact_core_link::DYNAMIC
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap();
+        assert!(result.missing.is_empty(), "{:?}", result.missing);
+    }
+    exact_core_link::emit_uikit(&plan, false, false, false, false).unwrap();
+    assert!(!exact_core_plan::uses_text_selection(&plan));
+    assert!(exact_core_plan::presentation::resolve(&plan).is_empty());
+    for other in [
+        CAPTION.replace("column", "column tabindex=0"),
+        CAPTION.replace("column", "column autofocus=true"),
+        CAPTION.replace("column", "column href=\"/open\""),
+        CAPTION
+            .replace(
+                "  view:",
+                "  state seen = false\n  action mark:\n    seen = true\n  view:",
+            )
+            .replace("column", "column focus=mark"),
+        CAPTION.replace("column", "button"),
+        CAPTION.replace("none", "all"),
+    ] {
+        let invalid = compile(&other);
+        let err = exact_core_link::admit_ios(&invalid, false).err().unwrap();
+        assert!(err.contains("value.style.user_select"), "{other}: {err}");
+    }
+    let outline = compile(&CAPTION.replace("user-select", "outline-style"));
+    assert_eq!(
+        admit(&outline)
+            .unwrap()
+            .missing
+            .get("value.style.outline_style"),
+        Some(&1)
+    );
+}
+
+#[test]
+fn selection_exclusion_cannot_compete_with_a_group_or_theme() {
+    use exact_kernel_style::StyleId;
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(compile(CAPTION));
+    builder.theme_entry("none", "", "#123456");
+    let themed = builder.finish().unwrap();
+    // Contract folds repeated styles. A decoded box can still carry both declarations.
+    let mut mixed = compile(&CAPTION.replace("column", "column cursor=\"text\""));
+    let cursor = mixed
+        .bindings
+        .to_mut()
+        .iter_mut()
+        .find(|b| b.kind == exact_plan::BindingKind::Style && b.id == StyleId::Cursor as u16)
+        .unwrap();
+    cursor.id = StyleId::UserSelect as u16;
+    for plan in [themed, mixed] {
+        let wire = Plan::decode(&plan.encode()).unwrap();
+        let error = exact_core_link::emit_uikit(&wire, false, false, true, false)
+            .err()
+            .unwrap();
+        assert!(error.contains("value.style.user_select"), "{error}");
+    }
+}
+
 #[test]
 fn controls_do_not_supply_selection_for_a_focusable_box() {
-    let plan = compile(
-        r#"component App:
-  view:
-    column tabindex=0 user-select="none":
-      text "Caption"
-"#,
-    );
+    let plan = compile(&CAPTION.replace("column", "column tabindex=0"));
     let mut links = exact_core_link::DYNAMIC;
     links.property_mask |= exact_core_plan::CONTROLS;
     let missing = links.admit(&plan).unwrap().missing;
@@ -94,6 +161,7 @@ fn uikit_selection_groups_share_only_inherited_paragraphs() {
     for source in [
         "    column user-select=\"text\":\n      text \"One\"\n      text \"Two\"",
         "    column user-select=\"text\":\n      text \"Skip\" user-select=\"none\"\n      text \"Keep\"",
+        "    column user-select=\"text\":\n      row user-select=\"none\":\n        text \"Skip\"\n      text \"Keep\"",
     ] {
         let plan = compile(&format!("component App:\n  view:\n{source}\n"));
         exact_core_link::admit_ios(&plan, false).unwrap();
