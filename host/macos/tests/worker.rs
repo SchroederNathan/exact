@@ -411,6 +411,20 @@ fn only_authored_mac_focus_rings_select_the_override() {
 }
 
 #[test]
+fn a_themed_outline_cannot_select_the_mac_focus_ring_override() {
+    let config = MacosAppConfig::defaults_for("Focus");
+    let plan = contract::compile("component App:\n  view:\n    view outline=\"none\"\n").unwrap();
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+    builder.theme_entry("none", "", "#123456");
+    let plan = builder.finish().unwrap();
+    let selected = select_for_plan(&plan, &config, true);
+    assert!(!selected.focus_ring_override);
+    let error = exact_core_link::emit_appkit(&plan, false, false, selected.native_hints, false)
+        .unwrap_err();
+    assert!(error.contains("value.style.outline_style"), "{error}");
+}
+
+#[test]
 fn the_mac_focus_ring_override_stays_on_the_declaring_site() {
     let plan = contract::compile(
         r#"component App:

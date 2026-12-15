@@ -149,7 +149,7 @@ pub fn style_opt_outs(
     host: crate::AdmissionHost,
 ) -> impl Fn(&exact_plan::NodesRow, &BindingsRow) -> Option<bool> + '_ {
     use crate::vocab::{NodeType, StyleId};
-    let unthemed = core::cell::LazyCell::new(|| crate::theme::any_token(p, "none").is_none());
+    let unthemed = core::cell::LazyCell::new(|| unthemed_none(p));
     move |node, b| {
         if b.kind != BindingKind::Style
             || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
@@ -261,8 +261,19 @@ fn literal_outline_none(p: &Plan, b: &BindingsRow) -> bool {
         && literal_none(p, b)
 }
 
-/// AppKit applies the override to boxes and controls at their mounted sites.
-/// Admission has already ruled out a theme token named `none`.
+fn unthemed_none(p: &Plan) -> bool {
+    crate::theme::any_token(p, "none").is_none()
+}
+
+/// AppKit selects its Swift sources before admission checks the theme.
+pub fn uses_focus_ring_override(p: &Plan) -> bool {
+    p.nodes
+        .iter()
+        .any(|node| suppress_focus_ring::<{ u32::MAX }>(p, &node))
+        && unthemed_none(p)
+}
+
+/// The declaration on a mounted site. Admission already checked the theme.
 pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &exact_plan::NodesRow) -> bool {
     support::unread_style::<SELECT>(crate::vocab::StyleId::OutlineStyle as u16)
         && node

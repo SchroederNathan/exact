@@ -574,6 +574,7 @@ grow = [
   [15, "Require a per-app link for initial list end placement on both prebuilt iOS templates (LLP 1242 D4 and LLP 1172.002.001)."],
   [7, "Require a per-app archive for measured UIKit buttons (LLP 1258.004)."],
   [9, "Require a linked host for nonroot entries in routed apps. LLP 1242 D3."],
+  [2, "Reuse the outline theme check in the stamped UIKit preflight (LLP 1190)."],
 ]
 
 [[piece]]
@@ -1209,6 +1210,7 @@ grow = [
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
   [6, "Share the outline theme check across nodes in each UIKit preflight (LLP 1190)."],
+  [-2, "Count the stamped preflight in the separate apple/stamp piece (LLP 1190)."],
 ]
 
 [[piece]]
@@ -1854,6 +1856,7 @@ grow = [
   [14, "Check passive outline declarations and preserve the mounted AppKit focus ring policy (LLP 1190)."],
   [8, "Distinguish authored outline inspection from native presentation at admission (LLP 1190)."],
   [11, "Resolve a theme token named none once per outline admission walk (LLP 1190)."],
+  [9, "Check the outline theme before AppKit selects the focus ring override (LLP 1252 D3)."],
 ]
 
 [[piece]]
@@ -3568,6 +3571,7 @@ grow = [
   [18, "Share the box opacity and its Core Animation fade with AppKit outer shadows (LLP 1258.003 D2)."],
   [5, "Install the initial selectable paragraph as populated TextKit storage (LLP 1252 D3)."],
   [19, "Keep initialized WebKit settings in the Mac session for consecutive local documents (LLP 1253.002 D5)."],
+  [-4, "Use the plan predicate for AppKit focus ring selection (LLP 1252 D3)."],
 ]
 
 [[piece]]
