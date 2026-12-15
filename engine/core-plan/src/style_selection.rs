@@ -142,12 +142,22 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
     }
 }
 
-/// Whether a selection or outline declaration already matches a plain native label.
-/// Other styles have their own admission rules.
+/// A passive label has no selection or focus ring. A passive box has no
+/// ring either, and its outline does not affect focusable descendants.
 pub fn plain_text_style(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> Option<bool> {
+    use crate::vocab::{NodeType, StyleId};
     if b.kind != BindingKind::Style || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
     {
         return None;
+    }
+    if b.id == StyleId::OutlineStyle as u16 {
+        return Some(
+            matches!(
+                NodeType::from_wire(node.node_type),
+                Some(NodeType::Text | NodeType::View)
+            ) && passive(p, node)
+                && outline_none(p, b),
+        );
     }
     Some(literal_none(p, b) && plain_label(p, node))
 }
@@ -237,19 +247,25 @@ fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
         .is_some_and(|id| p.str(exact_plan::StrId(id)) == "none")
 }
 
-pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
+fn literal_outline_none(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == crate::vocab::StyleId::OutlineStyle as u16
         && literal_none(p, b)
 }
 
-/// AppKit needs a scene flag only when a plain label cannot already honour the declaration.
+pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
+    literal_outline_none(p, b) && crate::theme::any_token(p, "none").is_none()
+}
+
+/// AppKit applies the override to boxes and controls at their mounted sites.
+/// Admission has already ruled out a theme token named `none`.
 pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &exact_plan::NodesRow) -> bool {
     support::unread_style::<SELECT>(crate::vocab::StyleId::OutlineStyle as u16)
-        && node.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            outline_none(p, &b) && plain_text_style(p, node, &b) != Some(true)
-        })
+        && node
+            .bindings
+            .iter()
+            .any(|id| literal_outline_none(p, &p.binding(id)))
+        && !plain_label(p, node)
 }
 
 fn grid_binding(b: &BindingsRow) -> bool {

@@ -85,3 +85,72 @@ fn controls_cannot_supply_an_outline_presenter() {
     assert_eq!(missing.get("value.style.outline_style"), Some(&1));
     assert!(links.admit_appkit(&plan).unwrap().missing.is_empty());
 }
+
+#[test]
+fn a_passive_view_needs_no_outline_presenter() {
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, Portable, UIKit};
+    for element in [
+        r#"view outline-style="none""#,
+        r#"column outline="none":
+      text "Caption""#,
+        r#"column:
+      if true:
+        for i in range(2) key=i:
+          row outline="none":
+            text "Caption""#,
+    ] {
+        let plan = compile(&format!("component App:\n  view:\n    {element}\n"));
+        for host in [Portable, UIKit, AndroidCanvas, AppKit] {
+            let report = exact_core_link::DYNAMIC
+                .admit_on(host, &plan, |_, _| {})
+                .unwrap();
+            assert!(report.missing.is_empty(), "{element}: {:?}", report.missing);
+        }
+        exact_core_link::emit_uikit(&plan, false, false, false, false).unwrap();
+    }
+}
+
+#[test]
+fn outline_suppression_requires_a_passive_box_and_a_literal() {
+    for node in [
+        r#"view tabindex=-1 outline="none""#,
+        r#"view autofocus=true outline="none""#,
+        r#"view href="/open" outline="none""#,
+        r#"view press=mark role="button" aria-label="Mark" outline="none""#,
+        r#"view focus=mark outline="none""#,
+        r#"button "Mark" outline="none""#,
+        r#"scroll height=40 outline="none""#,
+        r#"view outline-style="solid""#,
+        r#"view outline-style=(on ? "none" : "solid")"#,
+    ] {
+        let plan = compile(&format!(
+            "component App:\n  state on = true\n  action mark:\n    on = false\n  view:\n    {node}\n"
+        ));
+        let err = exact_core_link::admit_ios(&plan, false).err().unwrap();
+        assert!(err.contains("value.style.outline_style"), "{node}: {err}");
+    }
+}
+
+#[test]
+fn a_decoded_outline_cannot_hide_focus_or_theme_bindings() {
+    use exact_plan::{BindingKind, Plan};
+    let view = compile("component App:\n  view:\n    view outline=\"none\"\n");
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(view);
+    builder.theme_entry("none", "", "#123456");
+    let themed = Plan::decode(&builder.finish().unwrap().encode()).unwrap();
+    let mut focus = compile("component App:\n  view:\n    view disabled=true outline=\"none\"\n");
+    focus
+        .bindings
+        .to_mut()
+        .iter_mut()
+        .find(|b| b.kind == BindingKind::Prop)
+        .unwrap()
+        .id = exact_schema::PropId::Focusable as u16;
+    let focus = Plan::decode(&focus.encode()).unwrap();
+    for plan in [&focus, &themed] {
+        let err = exact_core_link::admit_ios(plan, false).err().unwrap();
+        assert!(err.contains("value.style.outline_style"), "{err}");
+    }
+    let mac = exact_core_link::DYNAMIC.admit_appkit(&themed).unwrap();
+    assert_eq!(mac.missing.get("value.style.outline_style"), Some(&1));
+}

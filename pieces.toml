@@ -1850,6 +1850,7 @@ grow = [
   [2, "Share the live document check between height observations and reader events (LLP 1253.002 D4)."],
   [110, "Share the layout driver's retained style and check complete equality and rollback (LLP 1190 C4)."],
   [2, "Keep missing outline rows and unsupported outline values visible to hosts with controls (LLP 1190)."],
+  [14, "Check passive outline declarations and preserve the mounted AppKit focus ring policy (LLP 1190)."],
 ]
 
 [[piece]]

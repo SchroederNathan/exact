@@ -386,6 +386,8 @@ fn only_authored_mac_focus_rings_select_the_override() {
     for (node, expected) in [
         (r#"text "Hello""#, false),
         (r#"text "Hello" outline="none""#, false),
+        (r#"view outline="none""#, true),
+        (r#"view tabindex=0 outline="none""#, true),
         (r#"input aria-label="Query""#, false),
         (r#"input aria-label="Query" outline="none""#, true),
         (
