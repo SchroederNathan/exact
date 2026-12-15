@@ -42,5 +42,6 @@ component App:
       text testId="guide" href="https://example.org/guide" aria-label="Park guide":
         text "Park "
         text "guide" color=(stage == 0 ? "#aa3322" : "#116633")
-      button press=advance:
-        text "Advance"
+      column width=(stage == 1 ? 260 : 220) height=58 background-image="linear-gradient(to bottom, #a0dbff 0%, #61a2fd 100%)":
+        button press=advance:
+          text "Advance"

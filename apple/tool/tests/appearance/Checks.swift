@@ -31,6 +31,7 @@ final class AppearanceChecks {
   weak var host: SessionView?
   var stage = 0, comparisons = 0, failures: [String] = [], ticks = 0
   var paintRevision: UInt64?, lightBorders: [String: [Int]] = [:], paintTicks = 0
+  private weak var mountedGradient: CAGradientLayer?
   let reference = UIScrollView(frame: CGRect(x: 0, y: 0, width: 300, height: 100)),
     snap = ReferenceSnap()
   init(_ host: SessionView) {
@@ -338,6 +339,18 @@ final class AppearanceChecks {
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
       return
+    }
+    if let owner = button("Advance")?.superview,
+      let gradient = owner.layer.sublayers?.first as? CAGradientLayer
+    {
+      if stage == 0 { mountedGradient = gradient }
+      check(gradient === mountedGradient, "resize replaced the gradient")
+      check(
+        gradient.frame == owner.bounds
+          && owner.bounds.size == CGSize(width: stage == 1 ? 260 : 220, height: 58),
+        "gradient missed mounted bounds")
+    } else {
+      check(false, "missing gradient behind the button")
     }
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")

@@ -43,15 +43,11 @@ import QuartzCore
     }
     fill.source = row
     fill.scheme = nil
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    fill.layer.startPoint = CGPoint(x: CGFloat(row.start_x), y: CGFloat(row.start_y))
-    fill.layer.endPoint = CGPoint(x: CGFloat(row.end_x), y: CGFloat(row.end_y))
-    CATransaction.commit()
   }
 
   func refresh(dark: Bool) {
-    if let owner = layer.superlayer, scheme != dark || layer.frame != owner.bounds {
+    guard let owner = layer.superlayer else { return }
+    if scheme != dark || layer.frame != owner.bounds || owner.sublayers?.first !== layer {
       paint(owner, dark: dark)
     }
   }
@@ -61,6 +57,8 @@ import QuartzCore
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
     if scheme != dark {
+      layer.startPoint = CGPoint(x: CGFloat(source.start_x), y: CGFloat(source.start_y))
+      layer.endPoint = CGPoint(x: CGFloat(source.end_x), y: CGFloat(source.end_y))
       let ramp = dark ? source.dark : source.light
       withUnsafeBytes(of: ramp.stops) { bytes in
         let buffer = bytes.bindMemory(to: ExactSceneGradientStop.self)

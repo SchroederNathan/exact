@@ -1197,6 +1197,7 @@ extension SessionView {
             target.insertSubview(object, aboveSubview: prev)
           } else {
             target.insertSubview(object, at: 0)
+            refreshGradient(target)
           }
           if let prevL, prevL !== prev?.layer, prevL.superlayer === target.layer {
             target.layer.insertSublayer(object.layer, above: prevL)
@@ -1245,6 +1246,7 @@ extension SessionView {
               target.layer.insertSublayer(layer, above: prevL)
             } else {
               target.layer.insertSublayer(layer, at: 0)
+              refreshGradient(target)
             }
             reordered(target)
           }
