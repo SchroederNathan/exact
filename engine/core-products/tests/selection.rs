@@ -66,6 +66,77 @@ fn find(engine: &mut impl Engine, id: &str) -> Node {
     node
 }
 
+#[cfg(exact_native)]
+#[test]
+fn generated_selection_groups_keep_keyed_exclusions_while_ancestors_change() {
+    use exact_core_plan::AdmissionHost;
+    use exact_scene::flag::{AUTHOREDINERT, DISABLED};
+    use exact_scene::{Host, TextSelection, Tier};
+
+    const WITH: Links = include!(concat!(env!("OUT_DIR"), "/selection-group.with.rs"));
+    const WITHOUT: Links = include!(concat!(env!("OUT_DIR"), "/selection-group.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/selection-group.plan"
+    )))
+    .unwrap();
+    assert!(WITHOUT.native.is_none());
+    assert!(WITH.native.unwrap().presentation.is_some());
+    let inputs = || HostInputs {
+        column: StyleColumn::Ios,
+        ..measured()
+    };
+    let product = |links| {
+        CoreEngine::<
+            { WITH.data.is_some() },
+            { edits(&WITH) },
+            { routes(&WITH) },
+            { WITH.selection() },
+        >::product(&plan, 7, inputs(), links)
+    };
+    let selected = product(WITH);
+    if matches!(
+        AdmissionHost::CURRENT,
+        AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
+    ) {
+        assert!(selected.err().unwrap().contains("value.style.user_select"));
+        return;
+    }
+    let missing = product(WITHOUT).err().expect("a group needs its reader");
+    assert!(missing.contains("prop.native-tables-unlinked"), "{missing}");
+    let mut selected = selected.unwrap();
+    let mut full = CoreEngine::new(&plan, 7, inputs()).unwrap();
+    selected.open("/").unwrap();
+    full.open("/").unwrap();
+    let (mut actual, mut expected) = (Snapshot::default(), Snapshot::default());
+    fn toggle(engine: &mut impl Engine) {
+        let node = find(engine, "apply");
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+    for turn in 0..3 {
+        if turn > 0 {
+            toggle(&mut selected);
+            toggle(&mut full);
+        }
+        drain_scene(&mut selected, &mut actual);
+        drain_scene(&mut full, &mut expected);
+        assert_eq!(actual.tables(), expected.tables());
+        let owner = find(&mut selected, "owner");
+        assert_eq!(actual.row::<TextSelection>(owner).unwrap().0.enabled, 1);
+        let children = &actual.item(owner).unwrap().children;
+        assert_eq!(children.len(), 3);
+        for id in &children[1..] {
+            let parent = actual.item(*id).unwrap();
+            let flags = DISABLED | AUTHOREDINERT;
+            assert_eq!(parent.node.flags & flags, if turn == 1 { 0 } else { flags });
+            let row = parent.children[0];
+            assert_eq!(actual.row::<TextSelection>(row).unwrap().0.enabled, 0);
+            assert_eq!(actual.tier(row, Host::Uikit), Some(Tier::Nothing));
+        }
+    }
+}
+
 #[test]
 fn route_text_colour_tracks_the_selected_tab() {
     const WITH: Links = include!(concat!(env!("OUT_DIR"), "/route-colour.with.rs"));

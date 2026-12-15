@@ -1862,6 +1862,7 @@ grow = [
   [29, "Stop inherited selection at fixed interaction boundaries while a changing link keeps its exclusions (LLP 1172.023.000)."],
   [10, "Prove a selection barrier across property writers and linked columns on the node and its ancestors (LLP 1190)."],
   [-63, "Let UIKit resolve selection through mounted scene rows without an engine copy of its traversal (LLP 1172.023.000)."],
+  [5, "Generate narrow UIKit links for the native selection and keyed caption comparison (LLP 1190)."],
 ]
 
 [[piece]]

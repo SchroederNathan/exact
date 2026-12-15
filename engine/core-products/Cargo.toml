@@ -25,3 +25,6 @@ contract = { path = "../../contract/cli" }
 exact-core-link = { path = "../core-link" }
 exact-schema = { path = "../../kernel/schema" }
 exact-plan = { path = "../../plan" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }

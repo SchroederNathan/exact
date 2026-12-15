@@ -83,7 +83,12 @@ fn main() {
                 builder.theme_token("25%", "", "50%", 1, &[]);
                 plan = builder.finish().unwrap();
             }
-            let links = exact_core_link::emit(&plan).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let links = if name == "selection-group" {
+                exact_core_link::emit_uikit(&plan, false, false, true, false)
+            } else {
+                exact_core_link::emit(&plan)
+            }
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
             fs::write(output.join(format!("{name}.{variant}.rs")), links).unwrap();
             if variant == "with" {
                 fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();

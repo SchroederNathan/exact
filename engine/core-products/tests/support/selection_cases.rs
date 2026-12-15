@@ -2,6 +2,25 @@
 // The first source includes the fragment, the second omits or replaces it.
 pub const CASES: &[(&str, &str, &str, &str)] = &[
     (
+        "selection-group",
+        r#"component App:
+  state active = true
+  action toggle:
+    active = !active
+  view:
+    column:
+      button "Toggle" press=toggle testId="apply"
+      column user-select="text" testId="owner":
+        text "Body"
+        for name in ["Caption", "Credit"] key=name:
+          column disabled=active inert=active:
+            row user-select="none":
+              text name
+"#,
+        r#" user-select="text""#,
+        "",
+    ),
+    (
         "notice-inset",
         r#"fn phone(gap: number) -> string = `calc(env(safe-area-inset-top) + ${gap}px)`
 fn tablet(gap: number) -> string = `max(${gap}px, env(safe-area-inset-top))`
