@@ -45,56 +45,67 @@ pub fn ancestor_nodes(
     start: Option<NodesId>,
     start_arm: Option<exact_plan::ArmsId>,
 ) -> Vec<NodesId> {
-    ancestors_until(p, start, start_arm, |_| false)
+    ancestors_until(p, start, start_arm, None, |_| false)
 }
 
-/// Include the first boundary on each possible mount path.
+/// Only follow paths whose first mounted node has the requested kind.
+/// Include the first boundary on each such path.
 pub(super) fn ancestors_until(
     p: &Plan,
     start: Option<NodesId>,
     start_arm: Option<exact_plan::ArmsId>,
+    first: Option<NodeType>,
     boundary: impl Fn(&exact_plan::NodesRow) -> bool,
 ) -> Vec<NodesId> {
     use alloc::collections::{BTreeMap, BTreeSet};
-    let mut nodes = BTreeSet::new();
+    #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+    enum Path {
+        Caller,
+        Outlet,
+        OutletBeforeParent,
+    }
+    let mut nodes = BTreeMap::<u32, [bool; 3]>::new();
     let mut arms = BTreeSet::new();
     let mut waiting = BTreeMap::new();
     let mut out = Vec::new();
-    let mut stack = alloc::vec![(start, start_arm, false)];
+    let mut stack = Vec::new();
+    let mut initial = Some((start, start_arm, Path::Caller, first.is_some()));
     let mut fills = None;
-    while let Some((node, arm, outlet)) = stack.pop() {
+    while let Some((node, arm, path, pending)) = initial.take().or_else(|| stack.pop()) {
         if let Some(id) = node {
-            if nodes.insert((id.0, outlet)) {
-                if !nodes.contains(&(id.0, !outlet)) {
-                    out.push(id);
-                }
-                let n = p.node(id);
-                if !boundary(&n) {
-                    stack.push((n.parent, n.arm, outlet));
-                }
+            let n = p.node(id);
+            if pending && NodeType::from_wire(n.node_type) != first {
+                continue;
+            }
+            let seen = nodes.entry(id.0).or_default();
+            if !seen.contains(&true) {
+                out.push(id);
+            }
+            if !core::mem::replace(&mut seen[path as usize], true) && !boundary(&n) {
+                stack.push((n.parent, n.arm, path, false));
             }
             continue;
         }
         let Some(arm) = arm else { continue };
-        if !arms.insert((arm.0, outlet)) {
+        if !arms.insert((arm.0, path, pending)) {
             continue;
         }
         let r = p.region(p.arm(arm).region);
         if r.parent.is_some() || r.arm.is_some() {
-            stack.push((r.parent, r.arm, outlet));
+            stack.push((r.parent, r.arm, path, pending));
             continue;
         }
-        // An outlet can cross another fill on its way to its definition.
-        // Resume its own callers only when a path reaches that definition.
-        if outlet {
-            if let Some(callers) = waiting.remove(&arm.0) {
-                stack.extend(callers);
-            }
-        } else {
+        // A slot can forward another fill before the first mounted node.
+        // Resume only the callers that entered with the same requirement.
+        if path == Path::Caller {
             for u in &p.component_uses {
                 if p.component_def(u.def).arm == arm {
-                    stack.push((u.parent, u.arm, false));
+                    stack.push((u.parent, u.arm, path, pending));
                 }
+            }
+        } else if let Some(callers) = waiting.get(&(arm.0, path)) {
+            for &(parent, arm, outer) in callers {
+                stack.push((parent, arm, outer, pending));
             }
         }
         let callers = fills.get_or_insert_with(|| {
@@ -104,17 +115,22 @@ pub(super) fn ancestors_until(
             if fill != arm {
                 continue;
             }
-            let caller = (u.parent, u.arm, outlet);
             let definition = p.component_def(u.def).arm.0;
-            if arms.contains(&(definition, true)) {
-                stack.push(caller);
+            let outlet = if pending {
+                Path::OutletBeforeParent
             } else {
-                waiting
-                    .entry(definition)
-                    .or_insert_with(Vec::new)
-                    .push(caller);
+                Path::Outlet
+            };
+            let uses = waiting.entry((definition, outlet)).or_insert_with(Vec::new);
+            if uses.is_empty() {
                 let slots = p.component_slots.iter().filter(|s| s.def == u.def);
-                stack.extend(slots.map(|s| (s.parent, s.arm, true)));
+                stack.extend(slots.map(|s| (s.parent, s.arm, outlet, pending)));
+            }
+            uses.push((u.parent, u.arm, path));
+            for remaining in [false, true] {
+                if arms.contains(&(definition, outlet, remaining)) {
+                    stack.push((u.parent, u.arm, path, remaining));
+                }
             }
         }
     }

@@ -184,19 +184,9 @@ fn grouped_inline_run(p: &Plan, node: &exact_plan::NodesRow) -> bool {
                 _ => false,
             }
     };
-    let grouped_paragraph = |id| {
-        p.node(id).node_type == NodeType::Text as u8
-            && crate::sites::ancestors_until(p, Some(id), None, boundary)
-                .into_iter()
-                .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
-    };
-    if let Some(parent) = node.parent {
-        return grouped_paragraph(parent);
-    }
-    node.arm.is_some()
-        && crate::sites::ancestor_nodes(p, None, node.arm)
-            .into_iter()
-            .any(grouped_paragraph)
+    crate::sites::ancestors_until(p, node.parent, node.arm, Some(NodeType::Text), boundary)
+        .into_iter()
+        .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
 }
 
 fn passive(p: &Plan, node: &exact_plan::NodesRow) -> bool {

@@ -1870,6 +1870,7 @@ grow = [
   [29, "Check whether a selection group would receive a paragraph containing an excluded inline run (LLP 1190)."],
   [16, "Keep selection presenter requirements in the admission mask without changing other generated products (LLP 1190)."],
   [20, "Follow grouped inline text through reachable slot outlets and stop at fixed interaction boundaries (LLP 1190)."],
+  [5, "Check the paragraph and its selection group on the same mounted path through a slot (LLP 1190)."],
 ]
 
 [[piece]]

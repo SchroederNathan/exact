@@ -216,6 +216,44 @@ fn check_inline_selection(source: &str, plan: &Plan, allowed: bool) {
 }
 
 #[test]
+fn an_inline_fill_keeps_its_callers_selection_context() {
+    for grouped in [false, true] {
+        let exclusion = r#"user-select="none""#;
+        let (outer, inner) = if grouped {
+            ("", exclusion)
+        } else {
+            (exclusion, "")
+        };
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      Wrapper():
+        text "Outside" {outer}
+      column user-select="text":
+        Wrapper():
+          text "Inside" {inner}
+
+component Wrapper:
+  slot
+  view:
+    column:
+      children
+"#
+        );
+        let mut plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
+        assert_eq!(plan.component_uses.len(), 2);
+        check_inline_selection(&source, &plan, true);
+        let parent = plan.component_slots.iter().next().unwrap().parent.unwrap();
+        // A decoded outlet can supply a run directly to a composite label.
+        plan.nodes.to_mut()[parent.0 as usize].node_type =
+            exact_core_plan::vocab::NodeType::Text as u8;
+        let wire = Plan::decode(&plan.encode()).unwrap();
+        check_inline_selection(&source, &wire, !grouped);
+    }
+}
+
+#[test]
 fn an_inline_exclusion_checks_the_parent_of_a_conditional_arm() {
     let source = r#"component App:
   state show = true
