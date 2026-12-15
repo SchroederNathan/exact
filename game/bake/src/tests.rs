@@ -358,7 +358,7 @@ fn seeded_metal_target_and_resealed_vertex_kind_mismatches_are_refused() {
 /// W1 seed: CreateComputePipeline referencing an unknown shader handle fails closed.
 #[test]
 fn seeded_create_compute_pipeline_unknown_shader_fails_closed() {
-    let mut acc = CaptureAccumulator::default();
+    let mut acc = ShaderCapture::default();
     let frame = Frame {
         commands: vec![Command::CreateComputePipeline(
             Handle::new(1, 1),
@@ -605,6 +605,10 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
         commands: vec![Command::CreateRenderPipeline(Handle::new(3, 1), pipeline)],
         bytes: b"vifs".to_vec(),
     };
+    let mut bad_first = mixed_frame.clone();
+    bad_first.bytes[vs_off as usize..][..2].copy_from_slice(b"xx");
+    let refusal = capture_from_frames("mixed", &[bad_first], mixed_table.clone()).unwrap_err();
+    assert!(refusal.contains("vertex entry `xx`"), "{refusal}");
     let refusal = capture_from_frames(
         "mixed",
         &[mixed_frame.clone(), next_frame(desc.clone())],
@@ -613,6 +617,22 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
     .expect_err("vi needs an unsigned integer even if another entry serves this layout");
     assert!(refusal.contains("vertex entry `vi`"), "{refusal}");
     desc.vertices[0].attributes[0].format = VertexFormat::Uint32;
+    let mut stale = desc.clone();
+    stale.shader = Handle::new(0, 2);
+    let mut retired = next_frame(desc.clone());
+    retired.commands.insert(
+        0,
+        Command::Destroy(exact_gpu_device::Kind::ShaderModule, Handle::new(0, 1)),
+    );
+    for invalid in [next_frame(stale), retired] {
+        let err = capture_from_frames(
+            "mixed",
+            &[mixed_frame.clone(), invalid],
+            mixed_table.clone(),
+        )
+        .expect_err("a pipeline must refer to a live shader in the same generation");
+        assert!(err.contains("unknown shader handle"), "{err}");
+    }
     let mixed_captured =
         capture_from_frames("mixed", &[mixed_frame, next_frame(desc)], mixed_table).unwrap();
     assert_eq!(mixed_captured.modules.len(), 1);

@@ -13,7 +13,8 @@ use exact_gpu_bake::{
     SpirvValidator,
 };
 use exact_gpu_device::{
-    arena, Capabilities, Command, ShaderKey, ShaderReflection, Stages, VertexLayout,
+    arena, Capabilities, Command, Handle, Kind, ShaderKey, ShaderModule, ShaderReflection, Stages,
+    VertexLayout,
 };
 use exact_gpu_manifest::{
     decode_metal_manifest, decode_vulkan_manifest, serves, sha256, vertex_layouts_digest,
@@ -423,14 +424,16 @@ fn expected_table_inner(
     Ok(table)
 }
 
+/// Incremental shader capture for a renderer that records its selections.
+/// Each frame can be dropped as soon as [`Self::scan_frame`] returns.
 #[derive(Default)]
-struct CaptureAccumulator {
+pub struct ShaderCapture {
     modules: Vec<(CapturedModule, ShaderReflection)>,
     by_text: BTreeMap<String, usize>,
-    handles: BTreeMap<u32, usize>,
+    handles: BTreeMap<Handle<ShaderModule>, usize>,
 }
 
-impl CaptureAccumulator {
+impl ShaderCapture {
     fn module(
         &mut self,
         wgsl: &str,
@@ -453,7 +456,22 @@ impl CaptureAccumulator {
         Ok(index)
     }
 
-    fn scan_frame(&mut self, world: &str, frame: &Frame) -> Result<(), String> {
+    fn shader(
+        &self,
+        world: &str,
+        command: &str,
+        handle: Handle<ShaderModule>,
+    ) -> Result<usize, String> {
+        self.handles.get(&handle).copied().ok_or_else(|| {
+            format!(
+                "{world}: {command} referenced unknown shader handle {} in generation {}",
+                handle.index, handle.generation
+            )
+        })
+    }
+
+    /// Check each pipeline before merging identical layouts. Discard this capture on error.
+    pub fn scan_frame(&mut self, world: &str, frame: &Frame) -> Result<(), String> {
         for command in &frame.commands {
             match command {
                 Command::CreateShaderModule(handle, code, _) => {
@@ -464,15 +482,14 @@ impl CaptureAccumulator {
                     let idx = self.module(text, |e| {
                         format!("{world}: captured WGSL failed reflection: {e}")
                     })?;
-                    self.handles.insert(handle.index, idx);
+                    self.handles.insert(*handle, idx);
+                }
+                Command::Destroy(Kind::ShaderModule, handle) => {
+                    self.handles
+                        .remove(&Handle::new(handle.index, handle.generation));
                 }
                 Command::CreateRenderPipeline(_, desc) => {
-                    let &idx = self.handles.get(&desc.shader.index).ok_or_else(|| {
-                        format!(
-                            "{world}: CreateRenderPipeline referenced unknown shader handle {}",
-                            desc.shader.index
-                        )
-                    })?;
+                    let idx = self.shader(world, "CreateRenderPipeline", desc.shader)?;
                     let (module, reflection) = &mut self.modules[idx];
                     let name = arena(frame, desc.vertex_entry)
                         .map_err(|e| format!("{world}: vertex entry {e}"))?;
@@ -489,18 +506,24 @@ impl CaptureAccumulator {
                     module.record_layout(&desc.vertices);
                 }
                 Command::CreateComputePipeline(_, desc) => {
-                    let &idx = self.handles.get(&desc.shader.index).ok_or_else(|| {
-                        format!(
-                            "{world}: CreateComputePipeline referenced unknown shader handle {}",
-                            desc.shader.index
-                        )
-                    })?;
+                    let idx = self.shader(world, "CreateComputePipeline", desc.shader)?;
                     self.modules[idx].0.record_layout(&[]);
                 }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Bake the recorded pipelines against the same renderer's selection table.
+    pub fn bake(
+        self,
+        world: &str,
+        renderer: &Renderer,
+        target: TargetKind,
+    ) -> Result<BakeReport, String> {
+        let table = renderer.shader_table(exact_gpu_manifest::shader_text_key)?;
+        bake_for_target(world, self.finalize(world, table)?, target)
     }
 
     fn add_declared_compute(
@@ -591,7 +614,7 @@ pub fn capture_from_frames(
     frames: &[Frame],
     table: ShaderKeys,
 ) -> Result<CapturedShaders, String> {
-    let mut acc = CaptureAccumulator::default();
+    let mut acc = ShaderCapture::default();
     for frame in frames {
         acc.scan_frame(world, frame)?;
     }
@@ -606,7 +629,7 @@ pub fn capture_render_decls(
 ) -> Result<CapturedShaders, String> {
     let mut table = ShaderKeys(BTreeMap::new());
     add_render_keys(&mut table, world, decls)?;
-    let mut acc = CaptureAccumulator::default();
+    let mut acc = ShaderCapture::default();
     acc.add_declared_render(world, decls)?;
     acc.finalize(world, table)
 }
@@ -687,7 +710,7 @@ fn capture_shaders_inner(
         .view(spec.view)
         .map_err(|e| format!("{}: attach bake view failed: {}", spec.name, e.0))?;
 
-    let mut acc = CaptureAccumulator::default();
+    let mut acc = ShaderCapture::default();
     for index in 0..spec.frames {
         let clock = FrameClock {
             began: HostTime(index * spec.period_ns),
@@ -769,33 +792,31 @@ pub fn bake_captured(
     })
 }
 
+fn bake_for_target(
+    world: &str,
+    captured: CapturedShaders,
+    target: TargetKind,
+) -> Result<BakeReport, String> {
+    let game_target = match target.metal_target() {
+        Some(metal) => GameTarget::Metal(metal, MetalMathMode::DefaultFast),
+        None => GameTarget::Vulkan(open_pinned_spirv_validator()?),
+    };
+    bake_captured(world, &captured, target, &game_target)
+}
+
 /// Bake one world's complete shader bundle for `target` using default backend settings
 /// (pinned `spirv-val` for Vulkan, `MetalMathMode::DefaultFast` for Metal).
 pub fn bake_spec(spec: &BakeSpec, target: TargetKind) -> Result<BakeReport, String> {
-    let captured = capture_shaders(spec, target)?;
-    let game_target = match target {
-        TargetKind::Vulkan => GameTarget::Vulkan(open_pinned_spirv_validator()?),
-        TargetKind::MetalMacOs => GameTarget::Metal(MetalTarget::MacOs, MetalMathMode::DefaultFast),
-        TargetKind::MetalIos => GameTarget::Metal(MetalTarget::Ios, MetalMathMode::DefaultFast),
-        TargetKind::MetalIosSimulator => {
-            GameTarget::Metal(MetalTarget::IosSimulator, MetalMathMode::DefaultFast)
-        }
-    };
-    bake_captured(spec.name, &captured, target, &game_target)
+    bake_for_target(spec.name, capture_shaders(spec, target)?, target)
 }
 
 /// Bake one asset-backed world's complete shader bundle for `target` (LLP 1232.001 D3).
 pub fn bake_asset_spec(spec: &AssetBakeSpec<'_>, target: TargetKind) -> Result<BakeReport, String> {
-    let captured = capture_shaders_with_assets(spec, target)?;
-    let game_target = match target {
-        TargetKind::Vulkan => GameTarget::Vulkan(open_pinned_spirv_validator()?),
-        TargetKind::MetalMacOs => GameTarget::Metal(MetalTarget::MacOs, MetalMathMode::DefaultFast),
-        TargetKind::MetalIos => GameTarget::Metal(MetalTarget::Ios, MetalMathMode::DefaultFast),
-        TargetKind::MetalIosSimulator => {
-            GameTarget::Metal(MetalTarget::IosSimulator, MetalMathMode::DefaultFast)
-        }
-    };
-    bake_captured(spec.name, &captured, target, &game_target)
+    bake_for_target(
+        spec.name,
+        capture_shaders_with_assets(spec, target)?,
+        target,
+    )
 }
 
 /// Bake one world's complete Vulkan shader bundle using an explicitly opened validator.
