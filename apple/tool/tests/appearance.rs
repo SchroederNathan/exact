@@ -649,18 +649,37 @@ final class SessionView: UIView {
         refreshGradient(box as UIView)
         check((gradient.colors as? [CGColor]) == colors, "refresh missed a pending ancestor appearance")
         if #available(iOS 17, *) {
+            parent.updateTraitsIfNeeded()
+            box.updateTraitsIfNeeded()
+            let container = UIViewController()
             let controller = UIViewController()
-            controller.overrideUserInterfaceStyle = .light
-            controller.traitOverrides.userInterfaceStyle = .dark
-            parent.addSubview(controller.view)
+            parent.addSubview(container.view)
+            container.addChild(controller)
+            container.view.addSubview(controller.view)
+            controller.didMove(toParent: container)
             controller.view.addSubview(box)
+            controller.overrideUserInterfaceStyle = .light
+            check(box.traitCollection.userInterfaceStyle == .light && (gradient.colors as? [CGColor]) == colors,
+                  "the controller did not start in light mode")
+            container.setOverrideTraitCollection(UITraitCollection(userInterfaceStyle: .dark), forChild: controller)
+            parent.updateTraitsIfNeeded()
+            box.updateTraitsIfNeeded()
+            check(box.traitCollection.userInterfaceStyle == .dark && (gradient.colors as? [CGColor])?.first == dark,
+                  "the gradient missed a container's child override")
+            style(id)
+            check((gradient.colors as? [CGColor])?.first == dark, "restyling lost the container's child override")
+            controller.traitOverrides.userInterfaceStyle = .light
+            refreshGradient(box as UIView)
+            check((gradient.colors as? [CGColor]) == colors, "the container overrode a controller trait")
+            container.setOverrideTraitCollection(nil, forChild: controller)
+            controller.traitOverrides.userInterfaceStyle = .dark
             refreshGradient(box as UIView)
             check((gradient.colors as? [CGColor])?.first == dark, "refresh missed a controller trait override")
             box.updateTraitsIfNeeded()
             style(id)
             check(box.traitCollection.userInterfaceStyle == .dark && (gradient.colors as? [CGColor])?.first == dark,
                   "the gradient disagreed with the controller's delivered appearance")
-            controller.view.removeFromSuperview()
+            container.view.removeFromSuperview()
         }
         parent.addSubview(box)
         if #available(iOS 17, *) { parent.updateTraitsIfNeeded() }

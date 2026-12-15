@@ -2,15 +2,22 @@ import UIKit
 
 // A mount can precede trait propagation. Forcing an update here reenters the host's style pass.
 @MainActor private func gradientIsDark(_ view: UIView) -> Bool {
-  var style = view.overrideUserInterfaceStyle
-  if style == .unspecified, let controller = view.next as? UIViewController {
-    style = controller.overrideUserInterfaceStyle
+  for ancestor in sequence(first: view, next: \.superview) {
+    let local = ancestor.overrideUserInterfaceStyle
+    if local != .unspecified { return local == .dark }
+    guard let controller = ancestor.next as? UIViewController else { continue }
     if #available(iOS 17, *), controller.traitOverrides.contains(UITraitUserInterfaceStyle.self) {
-      style = controller.traitOverrides.userInterfaceStyle
+      return controller.traitOverrides.userInterfaceStyle == .dark
     }
+    if let inherited = controller.parent?.overrideTraitCollection(forChild: controller),
+      inherited.userInterfaceStyle != .unspecified
+    {
+      return inherited.userInterfaceStyle == .dark
+    }
+    let style = controller.overrideUserInterfaceStyle
+    if style != .unspecified { return style == .dark }
   }
-  if style != .unspecified { return style == .dark }
-  return view.superview.map(gradientIsDark) ?? (view.traitCollection.userInterfaceStyle == .dark)
+  return view.traitCollection.userInterfaceStyle == .dark
 }
 
 @MainActor func syncGradient(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) {
