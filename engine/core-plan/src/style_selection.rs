@@ -230,7 +230,7 @@ pub(super) fn selection_boundary(p: &Plan, node: &exact_plan::NodesRow) -> Optio
 
 /// Whether a native text row should present a read-only selectable paragraph.
 pub fn selectable_text<const SELECT: u32>(p: &Plan, id: exact_plan::NodesId) -> bool {
-    if const { SELECT & support::PLAIN_TEXT_NONE == 0 } {
+    if !support::unread_style::<SELECT>(crate::vocab::StyleId::UserSelect as u16) {
         return false;
     }
     let node = p.node(id);

@@ -558,7 +558,7 @@ fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
 pub fn appearance(plan: &exact_plan::Plan) -> bool {
     selects_style(plan, |style, field| {
-        style["layout"] != true
+        (style["layout"] != true && field != "outline_style")
             || field.starts_with("border_")
             || ["overflow_x", "overflow_y"].contains(&field)
     })

@@ -23,6 +23,24 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
     }
 }
 
+#[test]
+fn a_passive_outline_needs_no_appearance_presenter() {
+    for element in [r#"text "Caption""#, "view"] {
+        let plan = |style: &str| {
+            contract::compile(&format!(
+                "component App:\n  view:\n    {element} outline=\"none\" {style}\n"
+            ))
+            .unwrap()
+        };
+        let suppressed = plan("");
+        assert!(!selection::native_hints(&suppressed));
+        assert!(!selection::appearance(&suppressed));
+        assert!(selection::appearance(&plan(
+            r##"background-color="#123456""##
+        )));
+    }
+}
+
 #[cfg(target_os = "macos")]
 const LIMIT_PROBE: &str = "EXACT_TEST_OPEN_FILE_LIMIT";
 

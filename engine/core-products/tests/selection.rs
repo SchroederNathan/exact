@@ -1024,6 +1024,20 @@ fn delivered_tab_descriptions_keep_their_indent() {
     );
 }
 
+const OUTLINE: Links = include!(concat!(env!("OUT_DIR"), "/outline.with.rs"));
+
+#[test]
+fn an_outline_only_product_skips_selection_lookups() {
+    let plan = Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/outline.plan"))).unwrap();
+    // An out-of-range declaration makes any lookup observable.
+    assert!(
+        !exact_core_plan::selectable_text::<{ OUTLINE.selection() }>(
+            &plan,
+            exact_plan::NodesId(u32::MAX)
+        )
+    );
+}
+
 #[test]
 fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     let mut failures = vec![];
@@ -1120,6 +1134,14 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
             compare(&mut bits, &mut failures);
         }};
     }
+    const OUTLINE_ROW: u32 = OUTLINE.selection() & exact_core_plan::UNREAD_ROWS;
+    assert_eq!(OUTLINE_ROW.count_ones(), 1);
+    pair!(
+        "outline",
+        OUTLINE_ROW,
+        "style.outline_style",
+        "regions.arm-bindings"
+    );
     pair!("columns", CARRIED, "prop.disabled");
     pair!("schedule", SCHEDULED, "send.schedule-unlinked");
     pair!("state", STATEFUL, "evaluator.unlinked");
@@ -1150,6 +1172,7 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     assert_eq!(
         bits,
         u32::from(u8::MAX)
+            | OUTLINE_ROW
             | HIDDEN_TEXT
             | ROOT_FONT
             | LISTS
