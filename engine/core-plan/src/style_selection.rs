@@ -153,13 +153,12 @@ pub fn plain_text_style(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) 
     if !literal_none(p, b) || !passive(p, node) {
         return Some(false);
     }
-    if node.node_type == NodeType::Text as u8 {
-        return Some(true);
+    let label = node.node_type == NodeType::Text as u8;
+    if b.id != StyleId::UserSelect as u16 {
+        return Some(label);
     }
-    // A single boundary cannot both start and stop a group.
     Some(
-        node.node_type == NodeType::View as u8
-            && b.id == StyleId::UserSelect as u16
+        (label || node.node_type == NodeType::View as u8)
             && crate::theme::any_token(p, "none").is_none()
             && !requests_text_selection(p, node),
     )

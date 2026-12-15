@@ -52,24 +52,26 @@ fn passive_box_excludes_text_without_selecting_a_presenter() {
 #[test]
 fn selection_exclusion_cannot_compete_with_a_group_or_theme() {
     use exact_kernel_style::StyleId;
-    let mut builder = exact_plan::builder::PlanBuilder::from_plan(compile(CAPTION));
-    builder.theme_entry("none", "", "#123456");
-    let themed = builder.finish().unwrap();
-    // Contract folds repeated styles. A decoded box can still carry both declarations.
-    let mut mixed = compile(&CAPTION.replace("column", "column cursor=\"text\""));
-    let cursor = mixed
-        .bindings
-        .to_mut()
-        .iter_mut()
-        .find(|b| b.kind == exact_plan::BindingKind::Style && b.id == StyleId::Cursor as u16)
-        .unwrap();
-    cursor.id = StyleId::UserSelect as u16;
-    for plan in [themed, mixed] {
-        let wire = Plan::decode(&plan.encode()).unwrap();
-        let error = exact_core_link::emit_uikit(&wire, false, false, true, false)
-            .err()
+    let label = "component App:\n  view:\n    text \"Caption\" user-select=\"none\"\n";
+    for source in [CAPTION, label] {
+        let mut builder = exact_plan::builder::PlanBuilder::from_plan(compile(source));
+        builder.theme_entry("none", "", "#123456");
+        let themed = builder.finish().unwrap();
+        // Contract folds repeated styles. A decoded plan can still carry both.
+        let mut mixed = compile(&source.replace("user-select", "cursor=\"text\" user-select"));
+        let cursor = mixed
+            .bindings
+            .to_mut()
+            .iter_mut()
+            .find(|b| b.kind == exact_plan::BindingKind::Style && b.id == StyleId::Cursor as u16)
             .unwrap();
-        assert!(error.contains("value.style.user_select"), "{error}");
+        cursor.id = StyleId::UserSelect as u16;
+        let refused = [themed, mixed].map(|plan| {
+            let wire = Plan::decode(&plan.encode()).unwrap();
+            exact_core_link::emit_uikit(&wire, false, false, true, false)
+                .is_err_and(|error| error.contains("value.style.user_select"))
+        });
+        assert_eq!(refused, [true; 2], "{source}");
     }
 }
 
