@@ -268,7 +268,6 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
             format!("Host::{} => Tier::{resolved},", camel(s(h)))
         });
         let raises = if let Some(exception) = t.get("raises_unless") {
-            assert_eq!(r["android"], "Nothing", "{name} must not raise the Android tier");
             let predicate = exception
                 .as_object()
                 .expect("raises_unless must name fields")
@@ -669,7 +668,7 @@ fn main() {
         generate_tier2_headers(&table);
     }
     let runtime = Runtime::from_cargo();
-    table = runtime.vectors(&table);
+    table = runtime.catalogue(&table);
     if !runtime.tier2_text {
         omit(&mut table, &["tables"], "tier2_text");
     }
@@ -732,7 +731,16 @@ impl Runtime {
         }
     }
 
-    fn vectors(&self, table: &Value) -> Value {
+    fn catalogue(&self, table: &Value) -> Value {
+        // Android's tier mask records presence alone, including for Android-only rows.
+        for row in list(&table["tables"]).iter().filter(|row| row.get("raises_unless").is_some()) {
+            assert_eq!(
+                row["raises"]["android"],
+                "Nothing",
+                "{} must not raise the Android tier",
+                s(row)
+            );
+        }
         let flavor = if self.admission {
             3
         } else if self.native {
@@ -773,7 +781,7 @@ impl Runtime {
 
 #[cfg(test)]
 pub(crate) fn selected_android(source: Value, runtime: &Runtime) -> Value {
-    let mut selected = runtime.vectors(&source);
+    let mut selected = runtime.catalogue(&source);
     runtime.filter(&mut selected);
     runtime.reader_table(selected)
 }
