@@ -682,6 +682,7 @@ grow = [
   [99, "Upgrade ChronoBounce generated world-table test to compile, link, mount, and dispatch fire/rewind (LLP 1225.001 D3)."],
   [502, "Add Apple HID key table, pressure/safe-area exports, scoped FFI UTF-8, ended-handle mount diagnostics, non-lossy record reads, and WorldView primary-touch parity (LLP 1225.004 D2-D4)."],
   [537, "Add generalized two-phase Apple world shader baking, pre-ld-r demangled archive audit, WGSL/dev byte scan, and header-derived export verification in world_audit.rs (LLP 1225.002)."],
+  [63, "Rename internal world symbols and their references on build hosts without ld -r (LLP 1221.000 D3.3)."],
   [1, "Take the gestures session archive from the file Cargo reports for its build instead of a fixed release layout."],
   [148, "LLP 1226.001 D1/D3: Apple Metal Z3 ASTC negotiation and opt-in build-owned asset packaging"],
   [203, "LLP 1226.002 D3 Apple gamepad C ABI, RenderedWorld Pad/haptics drain, and opt-in GCController forwarding"],
@@ -1044,6 +1045,7 @@ grow = [
   [74, "Keep path segments together in pre-wrapped labels and check measurement, reuse and inline offsets (LLP 1258.003 D4)."],
   [245, "Offer embedded photos and ordered files from native Apple links (LLP 1263.003 D1)."],
   [166, "Reveal scene elements inside native scroll views and verify shared command delivery for catalogue and plan-specific builds (LLP 1258.001 D3)."],
+  [-12, "Share the viewport’s docked overlap for keyboard dismissal after resignation (LLP 1263.002 D2)."],
   [23, "Resolve presented editors against the current window and mounted view for keyboard delivery and dismissal (LLP 1263.002 D1–D2)."],
   [67, "Carry the paint rank of a viewless wrapper to its mounted siblings and check their tap order (LLP 1172.023.000 R15)."],
   [95, "Draw padded text and links inside their content boxes and exercise inset changes on cached labels (LLP 1172.004 E3)."],
@@ -1207,6 +1209,7 @@ grow = [
   [27, "Preserve dynamic UIKit editor traits through scene updates and recycling (LLP 1172.015 E3)."],
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
+  [9, "Resolve xcrun and codesign from the selected directory before changing a child’s working directory (LLP 1199 D2)."],
 ]
 
 [[piece]]
@@ -1847,6 +1850,7 @@ grow = [
   [58, "Bind optional press records after resolving component actions and validate AppKit samples (LLP 1190 C10)."],
   [20, "Resolve computed AppKit icon tokens when publishing image fields (LLP 1190 C7)."],
   [2, "Share the live document check between height observations and reader events (LLP 1253.002 D4)."],
+  [110, "Share the layout driver's retained style and check complete equality and rollback (LLP 1190 C4)."],
 ]
 
 [[piece]]
@@ -2966,6 +2970,8 @@ grow = [
   [13, "Report a measured local document after its height and retry only pending delivery (LLP 1253.002 D3)."],
   [114, "Forward bounded local document messages from an isolated WebKit content world (LLP 1253.002 D4)."],
   [13, "Share local WebKit configuration and match prepared views to document policy (LLP 1253.002 D5)."],
+  [10, "Apply the compiled local rules to each fresh Mac reader configuration (LLP 1253.002 D5)."],
+  [12, "Wait for the local reader viewport to match the requested width before publishing height (LLP 1253.002 D3)."],
 ]
 
 [[piece]]
@@ -3220,6 +3226,7 @@ grow = [
   [81, "Borrow consecutive displacements and test missing, repeated, reordered and wrapping node numbers (LLP 1197 D4)."],
   [11, "Select the swap chain alpha mode once from the window’s animation and initial timer (LLP 1197 D4)."],
   [37, "Sample a bounded run of queued wheel input and keep the next distinct event for dispatch (LLP 1197 D1)."],
+  [31, "Compile the native tally shaders during the Windows build and share their entry points with cross builds (LLP 1197 D4)."],
 ]
 
 [[piece]]
@@ -3554,6 +3561,12 @@ grow = [
   [58, "Admit local scripted frames and emit their declared AppKit listeners (LLP 1253.002 D4)."],
   [115, "Select and schedule one unused reader per opted-in session and retire it on close (LLP 1253.002 D5)."],
   [42, "Keep the last Mac list row visible through bottom inset changes (LLP 1252 D3)."],
+  [2, "Keep automatic text checking off read-only selectable Mac paragraphs (LLP 1252 D3)."],
+  [18, "Share the box opacity and its Core Animation fade with AppKit outer shadows (LLP 1258.003 D2)."],
+  [5, "Install the initial selectable paragraph as populated TextKit storage (LLP 1252 D3)."],
+  [19, "Keep initialized WebKit settings in the Mac session for consecutive local documents (LLP 1253.002 D5)."],
+  [25, "Wait for the latest Mac document to finish before starting a spare WebKit process (LLP 1253.002 D5)."],
+  [55, "Keep opening keystrokes through the first local Mac store answers (LLP 1258.001 D2.1)."],
 ]
 
 [[piece]]

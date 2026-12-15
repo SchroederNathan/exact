@@ -1,5 +1,15 @@
 import WebKit
 
+@MainActor private final class HeldReaderNavigation: NSObject, WKNavigationDelegate {
+  var decision: CheckedContinuation<WKNavigationActionPolicy, Never>?
+
+  func webView(
+    _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
+  ) async -> WKNavigationActionPolicy {
+    await withCheckedContinuation { decision = $0 }
+  }
+}
+
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -154,9 +164,77 @@ extension ExactMacAppDelegate {
     waitFor("replace a refused height") { accepted == 1 }
     precondition(attempts == stopped)
     probe.detach()
+    let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
+    // A viewport unit exposes a measurement from even one resize behind.
+    let responsive = "<style>body{margin:0;height:50vw}</style>Resize"
+    let source = "data:text/html;base64," + Data(responsive.utf8).base64EncodedString()
+    window.contentView!.addSubview(probe)
+    var sizes: [(Float, Float)] = []
+    var reports = 0
+    let widths: [CGFloat] = [480, 760, 600, 650, 700, 526, 410, 800]
+    for width in widths + widths {
+      probe.frame.size.width = width
+      probe.present(
+        session: 1, node: 1, generation: 1, document: UInt32.max, source: source,
+        width: Float(width), policy: { true },
+        resized: { w, h in
+          sizes.append((w, h))
+          return true
+        },
+        loaded: {
+          reports += 1
+          return true
+        }, csp: "", rules: rules)
+      probe.layoutSubtreeIfNeeded()
+      let until = Date().addingTimeInterval(12)
+      while sizes.isEmpty && Date() < until {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+      }
+      guard sizes.count == 1, sizes[0] == (Float(width), Float(width / 2)) else {
+        fatalError("stale reader measurement for \(width): \(sizes)")
+      }
+      probe.frame.size.height = width / 2
+      probe.layoutSubtreeIfNeeded()
+      sizes.removeAll()
+    }
+    precondition(reports == 1)
+    probe.detach()
+    probe.removeFromSuperview()
     let preparation = host.readerPreparation.next
     waitFor("prepare a clean scripted view beside passive readers") { preparation.ready != nil }
+    precondition(preparation.take(scripts: false, rules: rules) == nil)
+    precondition(preparation.take(scripts: true, rules: rules + " ") == nil)
+    let firstBlank = preparation.ready!
+    precondition(preparation.take(scripts: true, rules: rules) === firstBlank)
+    guard let burst = preparation.take(scripts: true, rules: rules) else {
+      fatalError("a second request before refill needs a fresh reader")
+    }
+    precondition(burst !== firstBlank && burst.superview == nil && burst.url == nil)
+    let initial = firstBlank.configuration
+    let fresh = burst.configuration
+    precondition(initial.websiteDataStore !== fresh.websiteDataStore)
+    precondition(initial.userContentController !== fresh.userContentController)
+    precondition(initial.preferences !== fresh.preferences)
+    precondition(
+      !fresh.websiteDataStore.isPersistent
+        && !fresh.preferences.javaScriptCanOpenWindowsAutomatically)
+    precondition(fresh.userContentController.userScripts.isEmpty)
+    precondition(fresh.defaultWebpagePreferences.allowsContentJavaScript)
+    // A second request can still be loading when the first one's refill comes due.
+    let held = HeldReaderNavigation()
+    burst.navigationDelegate = held
+    burst.loadHTMLString("<p>Reading</p>", baseURL: nil)
+    waitFor("hold the second navigation") { held.decision != nil }
+    RunLoop.main.run(until: Date().addingTimeInterval(1))
+    precondition(burst.isLoading)
+    precondition(preparation.ready == nil, "prepared a spare during the active navigation")
+    held.decision?.resume(returning: .allow)
+    waitFor("finish the held navigation") { !burst.isLoading }
+    waitFor("replenish after consecutive requests") { preparation.ready != nil }
     let blank = preparation.ready!
+    precondition(blank !== firstBlank && blank !== burst)
+    precondition(blank.configuration.websiteDataStore !== fresh.websiteDataStore)
+    precondition(blank.configuration.userContentController !== fresh.userContentController)
     precondition(blank.superview == nil && !blank.isLoading && blank.uiDelegate == nil)
     precondition(blank.configuration.userContentController.userScripts.isEmpty)
     precondition(!blank.configuration.websiteDataStore.isPersistent)
@@ -204,8 +282,21 @@ extension ExactMacAppDelegate {
       "Checked document sources, reader sizing, replacement, remount and height retries. Worker \(macCoreOffMain)"
     )
     waitFor("one reserve at teardown") { preparation.ready != nil }
-    host.teardownForTermination()
+    if macCoreOffMain {
+      let closing = preparation.take(scripts: true, rules: rules)!
+      let last = HeldReaderNavigation()
+      closing.navigationDelegate = last
+      closing.loadHTMLString("<p>Closing</p>", baseURL: nil)
+      waitFor("hold the last navigation") { last.decision != nil }
+      RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+      host.teardownForTermination()
+      last.decision?.resume(returning: .allow)
+      waitFor("release navigation after teardown") { !closing.isLoading }
+    } else {
+      host.teardownForTermination()
+    }
     precondition(preparation.ready == nil)
+    precondition(preparation.take(scripts: true, rules: rules) == nil)
     precondition(reader.subviews.isEmpty && replacement.subviews.isEmpty && inline.subviews.isEmpty)
   }
 }

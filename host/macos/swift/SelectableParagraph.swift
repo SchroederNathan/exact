@@ -13,6 +13,11 @@ import AppKit
     guard let storage = reader.textStorage else { return }
     let sameText = reader.string.utf8.elementsEqual(text.string.utf8)
     if sameText && storage.isEqual(to: text) { return }
+    // Editing the empty buffer makes AppKit discover keyboard input sources.
+    if storage.length == 0, let content = reader.textContentStorage {
+      content.textStorage = NSTextStorage(attributedString: text)
+      return
+    }
     let range = sameText ? reader.selectedRange() : NSRange(location: 0, length: 0)
     storage.setAttributedString(text)
     reader.setSelectedRange(range)
@@ -35,6 +40,8 @@ import AppKit
     let text = old ?? MacParagraph(frame: view.bounds)
     if old == nil {
       text.isEditable = false
+      // AppKit can schedule spelling services even for read-only attributed text.
+      text.enabledTextCheckingTypes = 0
       text.drawsBackground = false
       text.isHorizontallyResizable = false
       text.isVerticallyResizable = false

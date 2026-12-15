@@ -409,6 +409,7 @@ final class SessionView: NSView {
       if macCoreOffMain {
         if !retired, self.session == session { routeOwners.retry(session) }
         pumpAppTransport(self)
+        openingKeys.resume(self)
       }
     }
     rearmAppClock(self)

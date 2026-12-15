@@ -887,7 +887,12 @@ fn link_and_finalize(
     if let BuildAction::OriginLinkSeed { edit, .. } = &action {
         edit(&mut args)?;
     }
-    run_swift(&args, ctx.out)?;
+    world::link_swift_product(
+        &mut args,
+        ctx.out,
+        ctx.executable,
+        !ctx.app_worlds.is_empty(),
+    )?;
     if let Some(path) = symbols_out {
         fs::rename(ctx.executable.with_extension("dSYM"), path)
             .map_err(|e| format!("preserve device dSYM: {e}"))?;
