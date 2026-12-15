@@ -474,8 +474,8 @@ pub const WAKELOCK: u32 = 8;
 pub const COMPONENTS: u32 = 1 << 20;
 /// Opt-in hostless/SSR control admission (checkbox, switch, radio, range, select, date/time).
 pub const CONTROLS: u32 = 1 << 21;
-/// The hostless runner reads authored styles through `DevStyleSnapshot`.
-/// Admission only. The executable selection derives this bit from the border reader.
+/// With [`CONTROLS`], the dynamic hostless reader can inspect authored outline
+/// values through `DevStyleSnapshot`. The executable mask uses this bit for borders.
 pub const STYLE_SNAPSHOT: u32 = 64;
 /// Opt-in host command draining (`setScheme`, `focus`, `blur`) so `apps/hello` pays `+0 B` (`LLP 1258.001` D3).
 pub const HOST_COMMANDS: u32 = 1 << 22;

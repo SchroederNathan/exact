@@ -146,8 +146,8 @@ pub(super) fn opt_out_row(style: u16) -> bool {
     support::unread_style::<{ support::PLAIN_TEXT_NONE }>(style)
 }
 
-/// Cache the theme lookup for one plan walk and the focus check for one node.
-/// Decoded plans can repeat an outline declaration on the same node.
+/// Check selection and outline opt-outs for one host. Repeated declarations
+/// share a theme lookup per plan and a focus check per node.
 pub struct StyleOptOuts<'p, const SELECT: u32> {
     plan: &'p Plan,
     host: crate::AdmissionHost,
@@ -163,7 +163,9 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
         }
     }
 
-    /// Unselected and unrelated styles return `None`.
+    /// `Some(true)` means the host already honours the opt-out. For `Some(false)`,
+    /// admission must find a presenter or refuse the value. Unselected and
+    /// unrelated rows return `None`.
     pub fn for_node(
         &self,
         node: exact_plan::NodesRow,
@@ -291,7 +293,8 @@ fn unthemed_none(p: &Plan) -> bool {
     crate::theme::any_token(p, "none").is_none()
 }
 
-/// AppKit selects its Swift sources before admission checks the theme.
+/// Whether AppKit needs the focus ring override. Source selection runs
+/// before admission, so it must also rule out a theme token named `none`.
 pub fn uses_focus_ring_override(p: &Plan) -> bool {
     p.nodes
         .iter()
@@ -299,7 +302,8 @@ pub fn uses_focus_ring_override(p: &Plan) -> bool {
         && unthemed_none(p)
 }
 
-/// The declaration on a mounted site. Admission already checked the theme.
+/// Whether this mounted site suppresses its AppKit focus ring. Admission
+/// has already checked the theme.
 pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &exact_plan::NodesRow) -> bool {
     support::unread_style::<SELECT>(crate::vocab::StyleId::OutlineStyle as u16)
         && node
