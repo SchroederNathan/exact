@@ -249,13 +249,15 @@ fn an_unlinked_opt_out_does_not_blame_the_text_filter() {
     use exact_plan::Plan;
     let mut links = exact_core_link::DYNAMIC.in_column(StyleColumn::Ios);
     links.native = Some(&NativeTables::UIKIT_TEST);
-    for (style, key, themed) in [
-        ("outline-style", "style.outline_style", false),
-        ("user-select", "style.user_select", false),
-        ("outline-style", "style.outline_style", true),
+    for (style, value, key, themed) in [
+        ("outline-style", "none", "style.outline_style", false),
+        ("outline-style", "solid", "style.outline_style", false),
+        ("user-select", "none", "style.user_select", false),
+        ("user-select", "text", "style.user_select", false),
+        ("outline-style", "none", "style.outline_style", true),
     ] {
         let plan = compile(&format!(
-            "component App:\n  view:\n    text \"Meal\" {style}=\"none\" filter=\"blur(2px)\"\n"
+            "component App:\n  view:\n    text \"Meal\" {style}=\"{value}\" filter=\"blur(2px)\"\n"
         ));
         let plan = if themed {
             let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
@@ -267,8 +269,14 @@ fn an_unlinked_opt_out_does_not_blame_the_text_filter() {
         let full = links.admit(&plan).unwrap().missing;
         if themed {
             assert_eq!(full.get("value.style.outline_style"), Some(&1), "{full:?}");
-        } else {
+        } else if value == "none" {
             assert!(full.is_empty(), "{style}: {full:?}");
+        } else {
+            assert_eq!(
+                full.get("value.style.filter"),
+                Some(&1),
+                "{style}: {full:?}"
+            );
         }
         let selected = links
             .admit_linked::<true, { !UNREAD_ROWS }>(&plan)
