@@ -98,6 +98,7 @@ fn check_hidden_label(parent: &str) {
         expected.flags = exact_scene::flag::AUTHOREDINERT;
         assert_eq!(suppressed.items[1].node, expected);
         assert_eq!(suppressed.items[2], bare.items[2]);
+        assert_eq!(suppressed.sides.scroll_extents, bare.sides.scroll_extents);
         assert!(expected.height > 0.);
         assert_eq!(suppressed.items[2].node.y, expected.y + expected.height);
         assert!(!suppressed
@@ -201,6 +202,30 @@ fn check_mounted_labels(parent: &str) {
     }
     assert_eq!(footer_at[0], footer_at[1] + 48.);
     assert_eq!(footer_at[0], footer_at[2]);
+}
+
+#[test]
+fn the_last_hidden_label_sets_the_bottom_of_the_scroll_range() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    scroll height=32:
+      text "First" height=24
+      text "Reserved" height=48 visibility="hidden"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let ack = received(&mut engine, &mut scene);
+    let scroll = scene.tables().roots[0];
+    let last = scene.item(scroll).unwrap().children[1];
+    assert!(scene.inert(last));
+    let extent = scene.row::<exact_scene::ScrollExtent>(scroll).unwrap().0;
+    assert_eq!(extent.height, 24. + 48.);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    assert_scroll_end(&mut engine, scroll, 24. + 48. - 32.);
 }
 
 fn assert_scroll_end(engine: &mut exact_core_engine::CoreEngine, node: u32, maximum: f64) {

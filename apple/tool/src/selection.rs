@@ -579,6 +579,7 @@ fn selects_style(
             .expect("kernel schema");
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
+            && !exact_core_plan::visibility::declaration(&b)
             && schema["styles"].as_array().unwrap().iter().any(|s| {
                 let field = s["field"].as_str().unwrap();
                 s["bit"].as_u64() == Some(u64::from(b.id)) && selects(s, field)

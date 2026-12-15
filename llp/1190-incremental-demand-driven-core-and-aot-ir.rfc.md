@@ -529,7 +529,7 @@ A native button that inherits a direction can have one direct text leaf with an 
 
 A literal `visibility="hidden"` on a noninteractive text leaf preserves text measurement. The scene publishes its frame and identity as an inert box with no paint, label or glyphs. Text queries skip that box. A label must have its own frame at the root or under a view or scroll view. Admission follows enclosing regions to find that parent. Inline spans and component or slot roots with a caller-supplied parent cannot prove that their glyphs are drawn independently.
 
-Conditional and keyed rows use the same projection each time they mount. A scroll view counts the hidden frames in its content extent. Removing two hidden labels of 24 points each moves the footer up by 48 points. Remounting them restores both the footer position and the scroll range through its bottom edge.
+Conditional and keyed rows use the same projection each time they mount. A scroll view counts the hidden frames in its content extent, including the last frame. Removing two hidden labels of 24 points each moves the footer up by 48 points. Remounting them restores both the footer position and the scroll range through its bottom edge. UIKit reads the extent from the scene. Hiding a label alone selects no appearance code.
 
 The product selects `HIDDEN_TEXT` only for a plan with the declaration. The same bit selects the scene projection and lets the region builder omit the binding from its mounted fields. Admission proves that each declaration hides an independent label. A product missing either link refuses the plan. Scroll callbacks and host controls cannot supply either link or override a visibility refusal.
 
