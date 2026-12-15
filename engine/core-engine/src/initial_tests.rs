@@ -366,7 +366,13 @@ component Caption:
 #[cfg(exact_native)]
 #[test]
 fn host_controls_cannot_replace_the_selection_group_reader() {
-    use exact_core_plan::{AdmissionHost, CONTROLS};
+    use exact_core_plan::{native_tables::NativeTables, AdmissionHost, CONTROLS};
+
+    const NO_PRESENTATION: NativeTables = {
+        let mut tables = NativeTables::select::<{ u8::MAX }>();
+        tables.presentation = None;
+        tables
+    };
 
     let plan = contract::compile(
         r#"component App:
@@ -386,11 +392,13 @@ fn host_controls_cannot_replace_the_selection_group_reader() {
                 .missing
         };
         assert!(missing(links).is_empty());
-        links.native = None;
-        assert_eq!(
-            missing(links).get("prop.native-tables-unlinked"),
-            Some(&1),
-            "{controls}"
-        );
+        for native in [None, Some(&NO_PRESENTATION)] {
+            links.native = native;
+            assert_eq!(
+                missing(links).get("prop.native-tables-unlinked"),
+                Some(&1),
+                "{controls}"
+            );
+        }
     }
 }

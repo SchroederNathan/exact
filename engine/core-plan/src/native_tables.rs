@@ -241,6 +241,10 @@ impl NativeTables {
     }
 
     pub const fn mask(self) -> u8 {
+        #[cfg(exact_native)]
+        if self.presentation.is_none() {
+            return self.mask & !PRESENTATION;
+        }
         self.mask
     }
 
