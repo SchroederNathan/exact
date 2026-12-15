@@ -13,11 +13,12 @@ fn a_passive_outline_keeps_the_scene_and_descendant_presses_across_remounts() {
   action increment:
     count = count + 1
   view:
-    column STYLE:
+    column STYLE testId="panel":
       button "Toggle" press=toggle testId="toggle"
+      view height=4 testId="separator"
       if shown:
         for i in range(2) key=i:
-          row STYLE:
+          row STYLE testId=(i == 0 ? "first-row" : "second-row"):
             button "Add" press=increment testId=(i == 0 ? "first" : "second")
       text `Count ${count}` testId="count"
 "#
@@ -41,7 +42,26 @@ fn a_passive_outline_keeps_the_scene_and_descendant_presses_across_remounts() {
                 format!("Count {count}")
             );
             assert_eq!(super::find(&mut engine, "first").is_some(), mounted);
+            assert!(super::find(&mut engine, "separator").is_some());
             frames.push(scene.tables());
+            #[cfg(all(exact_native, exact_host_appkit))]
+            {
+                let mut declared = Vec::new();
+                if !style.is_empty() {
+                    declared.push(super::find(&mut engine, "panel").unwrap());
+                    if mounted {
+                        for id in ["first-row", "second-row"] {
+                            declared.push(super::find(&mut engine, id).unwrap());
+                        }
+                    }
+                }
+                let bit = exact_scene::flag::SUPPRESSFOCUSRING;
+                for item in &mut frames.last_mut().unwrap().items {
+                    let expected = declared.contains(&item.node.node);
+                    assert_eq!(item.node.flags & bit != 0, expected, "{item:?}");
+                    item.node.flags &= !bit;
+                }
+            }
             assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
             if let Some(id) = press {
                 let node = super::find(&mut engine, id).unwrap();
@@ -53,18 +73,6 @@ fn a_passive_outline_keeps_the_scene_and_descendant_presses_across_remounts() {
     };
     let bare = render("");
     let outlined = render(r#"outline-style="none""#);
-    #[cfg(all(exact_native, exact_host_appkit))]
-    let bare = bare
-        .into_iter()
-        .map(|mut frame| {
-            for item in &mut frame.items {
-                if item.node.kind == exact_scene::Kind::Box as u32 {
-                    item.node.flags |= exact_scene::flag::SUPPRESSFOCUSRING;
-                }
-            }
-            frame
-        })
-        .collect::<Vec<_>>();
     assert_eq!(outlined, bare);
 }
 
