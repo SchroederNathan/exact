@@ -163,7 +163,10 @@ pub(super) fn foreground_text(
         .map(|b| plan.binding(b))
         .any(|b| match b.kind {
             BindingKind::Prop => b.id == PropId::Href as u16,
-            BindingKind::Style if opt_out(&b) == Some(true) => false,
+            // A missing opt-out row already has its own admission key.
+            BindingKind::Style if b.written && crate::style_selection::opt_out_row(b.id) => {
+                opt_out(&b) == Some(false)
+            }
             BindingKind::Style if b.written => !matches!(
                 S::from_bit(b.id.into()),
                 Some(

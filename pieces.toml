@@ -1864,6 +1864,7 @@ grow = [
   [2, "Limit outline and selection checks to the rows linked by each product (LLP 1190)."],
   [19, "Check focus once per node while validating every decoded outline value (LLP 1190)."],
   [1, "Declare the native catalogue configuration for generated product checks (LLP 1190)."],
+  [5, "Report missing opt-out rows separately from a foreground text filter (LLP 1190)."],
 ]
 
 [[piece]]

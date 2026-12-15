@@ -238,3 +238,30 @@ fn repeated_outlines_check_each_value_and_the_whole_site() {
         }
     }
 }
+
+#[cfg(not(exact_native))]
+#[test]
+fn an_unlinked_opt_out_does_not_blame_the_text_filter() {
+    use exact_core_plan::{native_tables::NativeTables, StyleColumn, UNREAD_ROWS};
+    let mut links = exact_core_link::DYNAMIC.in_column(StyleColumn::Ios);
+    links.native = Some(&NativeTables::UIKIT_TEST);
+    for (style, key) in [
+        ("outline-style", "style.outline_style"),
+        ("user-select", "style.user_select"),
+    ] {
+        let plan = compile(&format!(
+            "component App:\n  view:\n    text \"Meal\" {style}=\"none\" filter=\"blur(2px)\"\n"
+        ));
+        let full = links.admit(&plan).unwrap().missing;
+        assert!(full.is_empty(), "{style}: {full:?}");
+        let selected = links
+            .admit_linked::<true, { !UNREAD_ROWS }>(&plan)
+            .unwrap()
+            .missing;
+        let mut dynamic = links;
+        dynamic.property_mask &= !UNREAD_ROWS;
+        assert_eq!(dynamic.admit(&plan).unwrap().missing, selected, "{style}");
+        assert_eq!(selected.get(key), Some(&1), "{style}: {selected:?}");
+        assert_eq!(selected.len(), 1, "{style}: {selected:?}");
+    }
+}

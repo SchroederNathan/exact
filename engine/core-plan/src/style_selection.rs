@@ -142,6 +142,10 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
     }
 }
 
+pub(super) fn opt_out_row(style: u16) -> bool {
+    support::unread_style::<{ support::PLAIN_TEXT_NONE }>(style)
+}
+
 /// Cache the theme lookup for one plan walk and the focus check for one node.
 /// Decoded plans can repeat an outline declaration on the same node.
 pub struct StyleOptOuts<'p, const SELECT: u32> {
@@ -169,7 +173,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
         move |b| {
             if b.kind != BindingKind::Style
                 || !support::unread_style::<SELECT>(b.id)
-                || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
+                || !opt_out_row(b.id)
             {
                 return None;
             }
