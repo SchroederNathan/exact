@@ -398,11 +398,27 @@ final class AppearanceChecks {
         check(
           child.zPosition == earlier.layer.zPosition && visibleInSnapshot(child, stack.layer),
           "inset behind the earlier sibling")
+        let point = CGPoint(x: 5, y: child.bounds.midY)
+        check(
+          child.sublayers?.first?.shadowPath?.contains(point) == (stage == 2),
+          "inset missed its spread change")
       } else {
         check(false, "missing shadow or earlier sibling")
       }
     } else {
       check(false, "missing shadow stack")
+    }
+    if let outer = host.views.values.first(where: { $0.accessibilityIdentifier == "rankHost" }),
+      let later = host.views.values.first(where: { $0.accessibilityIdentifier == "laterChild" }),
+      let owner = later.superview,
+      let first = host.layers.values.first(where: { $0.superlayer === owner.layer })
+    {
+      check((owner === outer) == (stage != 1), "gradient did not change the wrapper tier")
+      check(
+        first.zPosition == later.layer.zPosition && (first.zPosition == 0) == (stage == 1),
+        "inset kept the old wrapper rank")
+    } else {
+      check(false, "missing shadow or later sibling")
     }
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")

@@ -1257,6 +1257,7 @@ extension SessionView {
         } else if layer.superlayer !== target.layer {
           target.layer.addSublayer(layer)
           reordered(target)
+          moved = true
         }
         frameLayer(layer, frame)
       }
