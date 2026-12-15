@@ -1212,7 +1212,8 @@ grow = [
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
   [2, "Select appearance for selectable text without charging a passive exclusion (LLP 1190)."],
   [-7, "Read conditional tiers from the scene table in UIKit (LLP 1172.023.000)."],
-  [14, "Refresh UIKit highlights when removing an excluded box moves selected paragraphs (LLP 1172.023.000)."],
+  [15, "Refresh UIKit highlights when removing an excluded box moves selected paragraphs (LLP 1172.023.000)."],
+  [-10, "Use the generated selection tier without a second UIKit table lookup (LLP 1172.023.000)."],
 ]
 
 [[piece]]

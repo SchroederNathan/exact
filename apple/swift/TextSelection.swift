@@ -4,12 +4,6 @@ import UIKit
 // Keep UIKit's read-only interaction on the selectable box. The original labels
 // keep painting, measuring and speaking their own content.
 @MainActor
-func textSelectionTier(_ host: SessionView, _ id: UInt32, _ tier: SceneTier) -> SceneTier {
-  let row: ExactSceneTextSelection? = host.snapshot?.row(id, .textselection)
-  return row?.enabled == 1 ? .view : tier
-}
-
-@MainActor
 func applyTextSelection(_ host: SessionView, _ id: UInt32, _ owner: UIView, _ enabled: Bool) {
   let row: ExactSceneTextSelection? = host.snapshot?.row(id, .textselection)
   guard row?.enabled == 1 && enabled else {
