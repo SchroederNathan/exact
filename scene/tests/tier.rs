@@ -173,31 +173,6 @@ fn a_transparent_clip_owner_keeps_its_apple_view_until_the_clip_is_removed() {
     }
 }
 
-#[cfg(exact_native)]
-#[test]
-fn only_a_selection_owner_raises_a_transparent_box() {
-    let mut producer = Producer::new(1, 1).unwrap();
-    let mut snap = Snapshot::default();
-    for enabled in [Some(0), Some(1), Some(0), None] {
-        let mut scene = tables(Kind::Box, 0, false);
-        if let Some(value) = enabled {
-            scene.sides.text_selections.insert(1, (TextSelection::new(1, value), String::new()));
-        }
-        let rev = producer.next(scene).unwrap().unwrap();
-        snap.apply(&rev).unwrap();
-        producer.acknowledge(&Acknowledgement::new(1, rev.header.revision, 1)).unwrap();
-        let owner = enabled == Some(1);
-        for host in [Host::Uikit, Host::Appkit] {
-            assert_eq!(snap.tier(1, host), Some(if owner { Tier::View } else { Tier::Nothing }));
-        }
-        assert_eq!(snap.tier(1, Host::Painted), Some(Tier::Nothing));
-        if rev.header.whole == 0 {
-            assert!(rev.nodes.is_empty());
-            assert_eq!(rev.raising(), [1]);
-        }
-    }
-}
-
 #[test]
 fn a_paint_order_row_raises_transparent_box_to_uikit_view_and_tracks_removal() {
     let make = |row: Option<PaintOrder>| {

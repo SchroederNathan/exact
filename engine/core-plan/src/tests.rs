@@ -1029,29 +1029,6 @@ fn shape_metrics_follow_the_vector_catalogue_in_app_products() {
     }
 }
 
-#[cfg(exact_native)]
-#[test]
-fn native_admission_counts_only_installed_readers() {
-    use native_tables::NativeTables;
-    let mut readers = NativeTables::select::<{ u8::MAX }>();
-    assert_eq!(
-        readers.mask().count_ones(),
-        7 + u32::from(cfg!(exact_scene_admission))
-    );
-    readers.field = None;
-    readers.viewport = None;
-    #[cfg(exact_scene_admission)]
-    {
-        readers.title = None;
-    }
-    readers.effect = None;
-    readers.dialog = None;
-    readers.dialog_part = None;
-    readers.snap = None;
-    readers.presentation = None;
-    assert_eq!(readers.mask(), 0);
-}
-
 #[test]
 fn spellcheck_selects_the_native_field_reader() {
     let readers = |attr| {

@@ -369,3 +369,86 @@ fn host_controls_cannot_replace_native_readers_in_a_selection_group() {
         }
     }
 }
+
+#[test]
+fn native_admission_counts_only_installed_readers() {
+    use exact_core_plan::native_tables::NativeTables;
+
+    let all = NativeTables::select::<{ u8::MAX }>();
+    let expected = if cfg!(exact_scene_admission) {
+        u8::MAX
+    } else {
+        u8::MAX & !4
+    };
+    assert_eq!(all.mask(), expected);
+    macro_rules! check {
+        ($reader:ident, $bit:expr) => {{
+            let mut missing = all;
+            missing.$reader = None;
+            assert_eq!(missing.mask(), expected & !$bit, stringify!($reader));
+            let mut unselected = NativeTables::select::<0>();
+            unselected.$reader = all.$reader;
+            assert_eq!(unselected.mask(), 0, stringify!($reader));
+        }};
+    }
+    check!(field, 1);
+    check!(viewport, 2);
+    #[cfg(exact_scene_admission)]
+    check!(title, 4);
+    check!(effect, 8);
+    check!(dialog, 16);
+    check!(dialog_part, 32);
+    check!(snap, 64);
+    check!(presentation, 128);
+}
+
+#[test]
+fn only_a_selection_owner_raises_a_transparent_box() {
+    use exact_scene::{
+        Acknowledgement, Host, Item, Kind, Node, Producer, Snapshot, Tables, TextSelection, Tier,
+    };
+
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut snap = Snapshot::default();
+    for enabled in [Some(0), Some(1), Some(0), None] {
+        let node = Node {
+            node: 1,
+            generation: 1,
+            kind: Kind::Box as u32,
+            width: 10.,
+            height: 10.,
+            ..Default::default()
+        };
+        let mut scene = Tables {
+            roots: vec![1],
+            items: vec![Item {
+                node,
+                children: vec![],
+            }],
+            ..Default::default()
+        };
+        if let Some(value) = enabled {
+            scene
+                .sides
+                .text_selections
+                .insert(1, (TextSelection::new(1, value), String::new()));
+        }
+        let rev = producer.next(scene).unwrap().unwrap();
+        snap.apply(&rev).unwrap();
+        producer
+            .acknowledge(&Acknowledgement::new(1, rev.header.revision, 1))
+            .unwrap();
+        let owner = enabled == Some(1);
+        for host in [Host::Uikit, Host::Appkit] {
+            assert_eq!(
+                snap.tier(1, host),
+                Some(if owner { Tier::View } else { Tier::Nothing })
+            );
+        }
+        assert_eq!(snap.tier(1, Host::Painted), Some(Tier::Nothing));
+        if rev.header.whole == 0 {
+            assert!(rev.nodes.is_empty());
+            assert_eq!(rev.raising(), [1]);
+        }
+    }
+}
