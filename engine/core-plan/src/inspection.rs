@@ -893,12 +893,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     for (i, n) in p.nodes.iter().enumerate() {
         let opt_out = opt_outs.for_node(n);
         if filters {
+            let linked = |id: exact_plan::BindingsId, b: &_| {
+                bindings[id.0 as usize].rule.and_then(|_| opt_out(b))
+            };
             for id in n.bindings.iter().filter(|id| {
                 let b = p.binding(*id);
                 b.kind == BindingKind::Style && b.id == exact_schema::StyleId::Filter as u16
             }) {
-                if !is_leaf(i)
-                    || !sites::foreground_text(p, exact_plan::NodesId(i as u32), &opt_out)
+                if !is_leaf(i) || !sites::foreground_text(p, exact_plan::NodesId(i as u32), &linked)
                 {
                     let key = "value.style.filter";
                     site(AdmissionSite::Binding(id), key);

@@ -225,6 +225,9 @@ fn repeated_outlines_check_each_value_and_the_whole_site() {
             };
             let wire = Plan::decode(&repeated.encode()).unwrap();
             let report = admit(&wire).unwrap();
+            if expected == 0 {
+                assert!(report.missing.is_empty(), "{:?}", report.missing);
+            }
             assert_eq!(
                 report
                     .missing
@@ -243,17 +246,30 @@ fn repeated_outlines_check_each_value_and_the_whole_site() {
 #[test]
 fn an_unlinked_opt_out_does_not_blame_the_text_filter() {
     use exact_core_plan::{native_tables::NativeTables, StyleColumn, UNREAD_ROWS};
+    use exact_plan::Plan;
     let mut links = exact_core_link::DYNAMIC.in_column(StyleColumn::Ios);
     links.native = Some(&NativeTables::UIKIT_TEST);
-    for (style, key) in [
-        ("outline-style", "style.outline_style"),
-        ("user-select", "style.user_select"),
+    for (style, key, themed) in [
+        ("outline-style", "style.outline_style", false),
+        ("user-select", "style.user_select", false),
+        ("outline-style", "style.outline_style", true),
     ] {
         let plan = compile(&format!(
             "component App:\n  view:\n    text \"Meal\" {style}=\"none\" filter=\"blur(2px)\"\n"
         ));
+        let plan = if themed {
+            let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+            builder.theme_entry("none", "", "#123456");
+            Plan::decode(&builder.finish().unwrap().encode()).unwrap()
+        } else {
+            plan
+        };
         let full = links.admit(&plan).unwrap().missing;
-        assert!(full.is_empty(), "{style}: {full:?}");
+        if themed {
+            assert_eq!(full.get("value.style.outline_style"), Some(&1), "{full:?}");
+        } else {
+            assert!(full.is_empty(), "{style}: {full:?}");
+        }
         let selected = links
             .admit_linked::<true, { !UNREAD_ROWS }>(&plan)
             .unwrap()
