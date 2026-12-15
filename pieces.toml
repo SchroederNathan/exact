@@ -1851,6 +1851,7 @@ grow = [
   [2, "Keep visibility refusals when the host supplies controls (LLP 1190)."],
   [3, "Recognize independent text frames in scroll views during visibility admission (LLP 1190)."],
   [5, "Carry the hidden label projection through region admission and mount (LLP 1190)."],
+  [2, "Keep a missing hidden label reader visible to admission when the host supplies controls."],
 ]
 
 [[piece]]

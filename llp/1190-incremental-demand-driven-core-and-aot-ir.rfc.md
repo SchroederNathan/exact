@@ -531,7 +531,7 @@ A literal `visibility="hidden"` on a noninteractive text leaf preserves text mea
 
 Conditional and keyed rows use the same projection each time they mount. A scroll view counts the hidden frames in its content extent, including the last frame. Removing two hidden labels of 24 points each moves the footer up by 48 points. Remounting them restores both the footer position and the scroll range through its bottom edge. UIKit reads the extent from the scene. Hiding a label alone selects no appearance code.
 
-The product selects `HIDDEN_TEXT` only for a plan with the declaration. The same bit selects the scene projection and lets the region builder omit the binding from its mounted fields. Admission proves that each declaration hides an independent label. A product missing either link refuses the plan. Scroll callbacks and host controls cannot supply either link or override a visibility refusal.
+The product selects `HIDDEN_TEXT` only for a plan with the declaration. The same bit selects the scene projection and lets the region builder omit the binding from its mounted fields. Admission proves that each declaration hides an independent label. A product missing either link refuses the plan before opening a session. Scroll callbacks and host controls cannot supply either link or override a visibility refusal. The region builder accounts for host controls when it checks the arm. Its refusals stand at admission because the same builder runs at mount.
 
 The generator copies only executable flags from the property mask. Literal-colour admission on the build host leaves the executable selection unchanged.
 

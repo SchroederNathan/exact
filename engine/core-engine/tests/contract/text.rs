@@ -40,6 +40,28 @@ fn host_controls_cannot_turn_an_unsupported_visibility_into_hidden_text() {
     assert!(error.contains("value.style.visibility"), "{error}");
 }
 
+#[test]
+fn a_missing_hidden_text_reader_is_refused_before_open() {
+    use exact_core_plan::{regions_with, CONTROLS, IMAGES};
+
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    scroll height=48:
+      if true:
+        text "Reserved" visibility="hidden"
+"#,
+    )
+    .unwrap();
+    let mut links = exact_core_link::DYNAMIC;
+    links.property_mask = (links.property_mask & !IMAGES) | CONTROLS;
+    links.regions = Some(regions_with::<0>());
+    let error = exact_core_engine::CoreEngine::selected(plan, 1, host(VIEWPORT), links)
+        .err()
+        .expect("a missing region reader must fail admission");
+    assert!(error.contains("regions.arm-bindings"), "{error}");
+}
+
 const SHORT_SCROLL: &str = "scroll height=32";
 
 #[test]

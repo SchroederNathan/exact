@@ -2,27 +2,47 @@ use super::{admit, compile};
 
 #[test]
 fn hidden_text_in_a_region_needs_no_controls_or_images() {
+    use exact_core_plan::{
+        keyed_regions_with, CONTROLS, HIDDEN_TEXT, IMAGES, KEYED_REGIONS, REGIONS,
+    };
+
     let plan = compile(
         r#"component App:
   view:
     scroll height=48:
-      if true:
+      for i in range(2) key=i:
         text "Reserved" visibility="hidden"
 "#,
     );
-    let mut links = exact_core_link::DYNAMIC;
-    links.property_mask &= !(exact_core_plan::IMAGES | exact_core_plan::CONTROLS);
-    assert!(links.admit(&plan).unwrap().missing.is_empty());
-    links.regions = Some(exact_core_plan::regions_with::<0>());
-    let missing = links.admit(&plan).unwrap().missing;
-    assert_eq!(missing.get("regions.arm-bindings"), Some(&1));
-    links.regions = Some(exact_core_plan::REGIONS);
-    assert!(links.admit(&plan).unwrap().missing.is_empty());
-    links.property_mask &= !exact_core_plan::HIDDEN_TEXT;
-    assert_eq!(
-        links.admit(&plan).unwrap().missing.get("style.visibility"),
-        Some(&1)
-    );
+    for controls in [0, CONTROLS] {
+        let mut links = exact_core_link::DYNAMIC;
+        links.property_mask = (links.property_mask & !IMAGES) | controls;
+        assert!(links.admit(&plan).unwrap().missing.is_empty());
+        for (regions, reason) in [
+            (None, "regions.unlinked"),
+            (Some(REGIONS), "regions.kept-unlinked"),
+            (Some(keyed_regions_with::<0>()), "regions.arm-bindings"),
+            (
+                Some(keyed_regions_with::<CONTROLS>()),
+                "regions.arm-bindings",
+            ),
+        ] {
+            links.regions = regions;
+            let missing = links.admit(&plan).unwrap().missing;
+            assert_eq!(
+                missing.get(reason),
+                Some(&1),
+                "{controls} {reason}: {missing:?}"
+            );
+        }
+        links.regions = Some(KEYED_REGIONS);
+        assert!(links.admit(&plan).unwrap().missing.is_empty());
+        links.property_mask &= !HIDDEN_TEXT;
+        assert_eq!(
+            links.admit(&plan).unwrap().missing.get("style.visibility"),
+            Some(&1)
+        );
+    }
 }
 
 #[test]
