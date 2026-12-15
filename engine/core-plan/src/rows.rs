@@ -17,14 +17,16 @@ impl crate::Links {
         {
             return false;
         }
-        // Controls cannot supply missing alternatives, motion or haptic feedback.
+        // Host controls cannot replace a missing style link or presenter.
         if matches!(
             key,
             "regions.style-binding.computed"
                 | "style.value-unlinked"
+                | "style.outline_style"
                 | "style.rotate"
                 | "style.rotate_axis"
                 | "value.style.layout_transition"
+                | "value.style.outline_style"
                 | "value.style.press_haptic"
                 | "value.style.rotate"
                 | "value.style.rotate_axis"
