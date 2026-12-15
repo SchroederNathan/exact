@@ -379,7 +379,7 @@ extension SessionView {
     }
     guard let p: ExactScenePaint = snapshot.row(id, .paint) else {
       clearDirectBackground()
-      removePaintLayer(id)
+      if views[id] != nil { removePaintLayer(id) }
       #if IMAGES
         (views[id] as? SceneImageView)?.clipCorners(from: nil)
       #endif

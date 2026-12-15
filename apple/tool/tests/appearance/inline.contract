@@ -45,3 +45,6 @@ component App:
       column position="relative" z-index=0 width=(stage == 1 ? 260 : 220) height=58 background-image="linear-gradient(to bottom, #a0dbff 0%, #61a2fd 100%)":
         button position="relative" z-index=-1 press=advance:
           text "Advance"
+      for w in [(stage == 0 ? 417 : 220)] key=w:
+        view testId="shadowTile" width=w height=(stage == 0 ? 116 : 58) background-image="linear-gradient(#ffccd5, #ba4a57)":
+          view width=48 height=40 box-shadow="inset 0 0 0 4px #14673d"

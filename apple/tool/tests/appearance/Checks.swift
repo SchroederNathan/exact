@@ -355,6 +355,18 @@ final class AppearanceChecks {
     } else {
       check(false, "missing gradient behind the button")
     }
+    let size = stage == 0 ? CGSize(width: 417, height: 116) : CGSize(width: 220, height: 58)
+    if let tile = host.views.values.first(where: { $0.accessibilityIdentifier == "shadowTile" }),
+      let fill = tile.layer.sublayers?.first as? CAGradientLayer,
+      let child = host.layers.values.first(where: { $0.superlayer === tile.layer })
+    {
+      check(fill.frame == tile.bounds && tile.bounds.size == size, "gradient kept recycled bounds")
+      check(
+        child.zPosition > fill.zPosition && child.sublayers?.first?.shadowPath != nil,
+        "missing inset shadow above the gradient")
+    } else {
+      check(false, "missing gradient or layer-only child")
+    }
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")
     check(label.bounds.height > 0, "paragraph has no height")
