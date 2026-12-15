@@ -1329,7 +1329,7 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func retireBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func mountBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func refreshGradient<T: UIView>(_: T) {}
+@inline(__always) func refreshGradient<T: UIView>(_: T) {}
 @inline(__always) private func sliderViewType<T>(_: T, _: UInt32) -> UIView.Type? { nil }
 @inline(__always) private func sliderFaceHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func filePickerType<T: UIView>(_: T) -> UIView.Type? { nil }

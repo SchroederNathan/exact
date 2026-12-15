@@ -47,7 +47,7 @@ component App:
           text "Advance"
       list height=116 width="100%":
         for w in [(stage == 0 ? 417 : 220)] key=w:
-          view testId="shadowTile" width=w height=(stage == 0 ? 116 : 58) color-scheme=(stage == 2 ? "dark" : "light") background-image="linear-gradient(#ffccd5, #ba4a57)":
+          view testId="shadowTile" width=w height=(stage == 0 ? 116 : 58) color-scheme=(stage == 2 ? "dark" : "light") background-image="linear-gradient(light-dark(#2d9082, #26357d), #ba4a57)":
             view width=48 height=40 box-shadow="inset 0 0 0 4px light-dark(#14673d, #ffdd20)"
       column testId="shadowStack" width=140 height=58 background-image="linear-gradient(#ffccd5, #ba4a57)":
         view margin-left=65 margin-top=13 width=48 height=40 background-color="#ffffff"

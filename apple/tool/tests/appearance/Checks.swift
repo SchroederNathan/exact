@@ -501,6 +501,11 @@ final class AppearanceChecks {
       if stage == 0 { firstTile = tile }
       if stage == 1 { check(tile === firstTile, "tile was not recycled") }
       check(fill.frame == tile.bounds && tile.bounds.size == size, "gradient kept recycled bounds")
+      let stop = (fill.colors as? [CGColor])?.first.map { UIColor(cgColor: $0) }
+      let ramp = colour(stop, tile.traitCollection)?.map { Int(($0 * 255).rounded()) }
+      check(
+        ramp == (stage == 2 ? [38, 53, 125, 255] : [45, 144, 130, 255]),
+        "gradient missed the recycled scope")
       let ink = child.sublayers?.first?.shadowColor.map { UIColor(cgColor: $0) }
       let rgba = colour(ink, tile.traitCollection)?.map { Int(($0 * 255).rounded()) }
       check(

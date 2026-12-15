@@ -104,6 +104,7 @@ extension SessionView {
     // UIKit resolves dynamic colours on views. A CALayer stores resolved CGColors.
     for id in snapshot.subtree(appearanceChanges) {
       worked("scope-visit", id)
+      if let view = views[id] { refreshGradient(view) }
       guard let layer = layers[id] as? ScopedPaintLayer, layer.traitOwner != nil else {
         refreshScopedShadow(self, id)
         continue
