@@ -277,6 +277,61 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the pinned SPIR-V validator"]
+    fn vulkan_preflight_checks_the_named_entry_even_for_an_admitted_layout() {
+        use exact_gpu_device::{Stages, VertexAttribute, VertexFormat, VertexStep};
+        let validator = SpirvValidator::open(
+            std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
+        )
+        .unwrap();
+        let wgsl = "
+@vertex fn real(@location(0) x: f32) -> @builtin(position) vec4f { return vec4f(x); }
+@vertex fn whole(@location(0) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i)); }
+@fragment fn paint() -> @location(0) vec4f { return vec4f(1.0); }";
+        let layout = |format| {
+            [VertexLayout {
+                stride: 4,
+                step: VertexStep::Vertex,
+                attributes: vec![VertexAttribute {
+                    format,
+                    offset: 0,
+                    location: 0,
+                }],
+            }]
+        };
+        let floats = layout(VertexFormat::Float32);
+        let ints = layout(VertexFormat::Uint32);
+        let shader = bake_vulkan(wgsl, &[&floats, &ints], &validator).unwrap();
+        assert_eq!(shader.vertex_layouts.len(), 2);
+        shader
+            .render_entry(Stages::Fragment, b"paint", &[])
+            .unwrap();
+        assert!(
+            shader
+                .render_entry(Stages::Vertex, b"paint", &floats)
+                .is_err()
+        );
+        for (layouts, valid, invalid) in [(&floats, "real", "whole"), (&ints, "whole", "real")] {
+            shader
+                .render_entry(Stages::Vertex, valid.as_bytes(), layouts)
+                .unwrap();
+            let err = shader
+                .render_entry(Stages::Vertex, invalid.as_bytes(), layouts)
+                .unwrap_err();
+            assert!(
+                err.contains(&format!(
+                    "Vulkan vertex entry `{invalid}` has incompatible attributes"
+                )),
+                "{err}"
+            );
+        }
+        let err = shader
+            .render_entry(Stages::Vertex, b"real", &layout(VertexFormat::Unorm8x4))
+            .unwrap_err();
+        assert!(err.contains("missing Vulkan vertex layout"), "{err}");
+    }
+
+    #[test]
     fn vulkan_f16_shader_emits_f16_capabilities_and_passes_manifest_verify() {
         let wgsl = "enable f16;
             struct Params { tint: vec4<f16> }

@@ -1,6 +1,6 @@
 use crate::sha256;
 pub use exact_gpu_device::ScalarKind;
-use exact_gpu_device::{ShaderEntryReflection, ShaderReflection, Stages};
+use exact_gpu_device::{ShaderEntryReflection, ShaderReflection, Stages, VertexLayout};
 
 /// Descriptor set and binding numbers are the reflected WGSL group and binding.
 pub const VULKAN_SHADER_ABI: &str = "vulkan-1.1/spirv-1.3/one-entry-point-modules/naga-30.0.2/spirv-tools-2025.1/restrict/negative-viewport/wgsl-invariance/typed-vertex-inputs";
@@ -209,6 +209,44 @@ impl StageInterface {
 }
 
 impl BakedVulkanShader {
+    /// Resolve the named stage for render preflight. A module can admit two layouts
+    /// that serve different vertex entries.
+    pub fn render_entry(
+        &self,
+        stage: Stages,
+        name: &[u8],
+        layouts: &[VertexLayout],
+    ) -> Result<(&ShaderEntryReflection, &StageInterface), String> {
+        if stage == Stages::Vertex
+            && self
+                .vertex_layouts
+                .binary_search(&crate::vertex_layouts_digest(layouts))
+                .is_err()
+        {
+            return Err(
+                "missing Vulkan vertex layout; fix: bake this shader with its vertex layout".into(),
+            );
+        }
+        let (entry, interface) = self
+            .reflection
+            .entries
+            .iter()
+            .zip(&self.interfaces)
+            .find(|(e, _)| {
+                matches!(e.stage, Stages::Vertex | Stages::Fragment)
+                    && e.stage == stage
+                    && e.name.as_bytes() == name
+            })
+            .ok_or("Vulkan shader entry mismatch; fix: name a baked entry of the correct stage")?;
+        if !crate::serves(entry, layouts) {
+            return Err(format!(
+                "Vulkan vertex entry `{}` has incompatible attributes; fix: supply each location once with its reflected numeric kind",
+                entry.name
+            ));
+        }
+        Ok((entry, interface))
+    }
+
     /// Returns `true` when any SPIR-V module in this artifact declares an F16/16-bit capability.
     pub fn requires_shader_f16(&self) -> bool {
         self.modules.iter().any(|words| spirv_uses_f16(words))
