@@ -268,7 +268,7 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
             format!("Host::{} => Tier::{resolved},", camel(s(h)))
         });
         let raises = if let Some(exception) = t.get("raises_unless") {
-            assert_eq!(r["android"], "Nothing", "{name} needs a conditional Android tier");
+            assert_eq!(r["android"], "Nothing", "{name} must not raise the Android tier");
             let predicate = exception
                 .as_object()
                 .expect("raises_unless must name fields")
