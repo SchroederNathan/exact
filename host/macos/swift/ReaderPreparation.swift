@@ -68,7 +68,7 @@ final class ExactWebViewPreparation: NSObject, WKNavigationDelegate {
     warming = view
     view.navigationDelegate = self
     view.frame = CGRect(x: 0, y: 0, width: 640, height: 100)
-    view.loadHTMLString("<!doctype html><body></body>", baseURL: nil)
+    view.load(URLRequest(url: URL(string: "about:blank")!))
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

@@ -407,7 +407,7 @@ final class SessionView: NSView {
     pumpMacCalls(self)
     defer {
       if macCoreOffMain {
-        if !retired, self.session == session { routeOwners.retry(session) }
+        if !retired, self.session == session { routeOwners.retry(self) }
         pumpAppTransport(self)
         openingKeys.resume(self)
       }

@@ -1014,6 +1014,76 @@ component App:
 }
 
 #[test]
+fn committed_state_assertions_count_a_list_by_its_length() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"type Row = { title: string, tags: string[] }
+type Shelf = { items: Row[], length: number }
+
+component App:
+  state rows = [Row(title="Hill", tags=["steep", "windy"]), Row(title="Bay", tags=["calm"])]
+  state blank: string[] = []
+  state shelf = Shelf(items=[Row(title="Cove", tags=["near"])], length=7)
+  derive cols = some(rows)
+  action push:
+    rows = rows.concat([Row(title="Peak", tags=["far"])])
+  action pop:
+    rows = rows.filter(r => r.title != "Hill")
+  view:
+    column:
+      button "Push" press=push testId="push"
+      button "Pop" press=pop testId="pop"
+"#,
+    )
+    .unwrap();
+    // The last five lines are false or unreadable; every line before them holds.
+    let script = r#"test "count committed lists"
+  expect state rows.length == 2
+  expect state rows.length in 2 3
+  expect state cols.length >= 2
+  expect state blank.length == 0
+  expect state rows.0.tags.length == 2
+  expect state shelf.items.length == 1
+  expect state shelf.length == 7
+  tap "push"
+  expect state rows.length == 3
+  expect state rows.2.tags.length == 1
+  tap "pop"
+  expect state rows.length <= 2
+  expect state rows.0.title == "Bay"
+  expect state rows.length == 3
+  expect state rows.length == "2"
+  expect state blank.length == []
+  expect state rows.length.extra == 2
+  expect state rows.foo == 2
+"#;
+    let mode = CompileMode::Authored;
+    let test = parse(&dir.0, script, mode).unwrap().remove(0);
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &test,
+        mode,
+        |_, observed| {
+            assert!(observed.failures.is_empty(), "{observed:?}");
+            assert_eq!(
+                observed.assertions,
+                [
+                    "state rows.length: expected == 3, got 2",
+                    r#"state rows.length: expected == "2", got 2"#,
+                    "state blank.length: expected == [], got 0",
+                    r#"state rows.length.extra: cannot read "extra" through a list's length"#,
+                    r#"state rows.foo: invalid list index "foo": use a position or `length`"#,
+                ]
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
 fn committed_state_assertions_read_the_collection_engine() {
     let dir = Dir::fresh().unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/origin-notes");

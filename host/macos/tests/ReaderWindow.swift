@@ -205,6 +205,14 @@ extension ExactMacAppDelegate {
     precondition(preparation.take(scripts: false, rules: rules) == nil)
     precondition(preparation.take(scripts: true, rules: rules + " ") == nil)
     let firstBlank = preparation.ready!
+    precondition(firstBlank.url?.absoluteString == "about:blank")
+    var isBlank: Bool?
+    firstBlank.evaluateJavaScript(
+      "document.doctype === null && document.body.childNodes.length === 0",
+      in: nil, in: .defaultClient
+    ) { result in isBlank = (try? result.get() as? Bool) == true }
+    waitFor("inspect the prepared page") { isBlank != nil }
+    precondition(isBlank == true, "expected the built-in blank page")
     precondition(preparation.take(scripts: true, rules: rules) === firstBlank)
     guard let burst = preparation.take(scripts: true, rules: rules) else {
       fatalError("a second request before refill needs a fresh reader")

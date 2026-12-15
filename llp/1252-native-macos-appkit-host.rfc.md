@@ -361,9 +361,11 @@ pop. Exclude space already occupied by native rows from the measured
 view. Leave automatic scroll adjustment with the scroll view.
 
 Keep the last admitted report per mount. When the worker queue fills,
-retain just the latest pending value, including a clear. Returning to
-the admitted value cancels a pending change. Retry on a worker drain,
-even without a scene. Drop retired generations. The engine checks
+retain a weak reference to the reporting pane or an explicit clear.
+On a worker drain, even without a scene, read the current geometry of
+the same mounted pane. Returning to the admitted value cancels the
+pending change. A push cancels the covered page’s measurement and
+preserves an outstanding clear. Drop retired generations. The engine checks
 generation again on delivery (LLP 1250.001 D2).
 
 While a page is attached, place its root at the sheet content origin.
