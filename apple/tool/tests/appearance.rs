@@ -735,6 +735,19 @@ final class SessionView: UIView {
         box.overrideUserInterfaceStyle = .light
         refreshGradient(box as UIView)
         check((gradient.colors as? [CGColor]) == colors, "the parent overrode a local appearance")
+        row.start_x = 0
+        row.start_y = 0.5
+        row.end_x = 1
+        row.end_y = 0.5
+        row.light.stops.0.rgba = 0xff0000ff
+        row.light.stops.1.at = 0.25
+        s.gradient = row
+        style(id)
+        check(box.layer.sublayers?.first === gradient && gradient.startPoint == CGPoint(x: 0, y: 0.5)
+              && gradient.endPoint == CGPoint(x: 1, y: 0.5), "the replacement lost its layer or direction")
+        let red = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+        check(gradient.locations == [0,0.25,1] && (gradient.colors as? [CGColor])?.first == red,
+              "the replacement reused stops from the same appearance")
         s.gradient = nil
         style(id)
         check(gradient.superlayer == nil, "none retained the gradient")
