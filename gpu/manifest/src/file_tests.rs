@@ -161,6 +161,25 @@ fn seeded_manifest_file_refuses_ambiguous_shader_entries() {
 }
 
 #[test]
+fn seeded_untyped_shader_abis_require_rebaking() {
+    let untyped = |magic: [u8; 8], abi: &str| {
+        let mut w = Writer::default();
+        magic.put(&mut w);
+        w.blob(abi.strip_suffix("/typed-vertex-inputs").unwrap().as_bytes());
+        0u64.put(&mut w);
+        w.bytes
+    };
+    let vk = untyped(*b"EXVKMNF1", crate::vulkan::VULKAN_SHADER_ABI);
+    let dx = untyped(*b"EXDXMNF1", crate::dxil::DXIL_SHADER_ABI);
+    for error in [
+        decode_vulkan_manifest(&vk).unwrap_err(),
+        decode_dxil_manifest(&dx).unwrap_err(),
+    ] {
+        assert!(error.contains("shader ABI; fix: rebake"), "{error}");
+    }
+}
+
+#[test]
 fn seeded_older_metal_file_versions_are_refused() {
     let mut bytes = encode_metal_manifest(&entries()).unwrap();
     for version in [3u32, 4] {

@@ -244,15 +244,13 @@ mod tests {
         );
     }
 
-    /// A seeded corruption: a container whose digest no longer covers its bytes, and one with
-    /// no digest, are each refused by name.
-    #[test]
-    fn seeded_unsigned_or_altered_container_is_refused() {
+    fn unsigned_vertex() -> (ShaderEntryReflection, Vec<u8>) {
+        use exact_gpu_device::{ScalarKind, VertexInput};
         let entry = ShaderEntryReflection {
             name: "v".into(),
             stage: Stages::Vertex,
             bindings: vec![],
-            vertex_inputs: vec![],
+            vertex_inputs: vec![VertexInput::new(0, ScalarKind::Float)],
         };
         // A minimal container: header, one DXIL part holding a vertex 6.0 program version.
         let mut c = b"DXBC".to_vec();
@@ -266,6 +264,38 @@ mod tests {
         c.extend_from_slice(&((1u32 << 16) | 0x60).to_le_bytes());
         let len = c.len() as u32;
         c[24..28].copy_from_slice(&len.to_le_bytes());
+        (entry, c)
+    }
+
+    #[test]
+    fn seeded_vertex_kind_change_breaks_the_dxil_seal() {
+        use crate::{decode_dxil_manifest, encode_dxil_manifest};
+        use exact_gpu_device::{ScalarKind, ShaderKey};
+        let (entry, mut container) = unsigned_vertex();
+        let digest = container_checksum(&container);
+        container[4..20].copy_from_slice(&digest);
+        let mut shader = BakedDxilShader {
+            reflection: ShaderReflection {
+                key: ShaderKey([1; 32]),
+                entries: vec![entry],
+            },
+            vertex_layouts: vec![[2; 32]],
+            manifest_sha256: [0; 32],
+            containers: vec![container],
+            interfaces: vec![StageInterface::default()],
+        };
+        shader.manifest_sha256 = shader.digest();
+        let bytes = encode_dxil_manifest(std::slice::from_ref(&shader)).unwrap();
+        let mut decoded = decode_dxil_manifest(&bytes).unwrap();
+        assert_eq!(decoded, [shader]);
+        decoded[0].reflection.entries[0].vertex_inputs[0].kind = ScalarKind::Uint;
+        let err = decoded[0].verify().unwrap_err();
+        assert!(err.contains("DXIL manifest SHA-256 mismatch"), "{err}");
+    }
+
+    #[test]
+    fn seeded_unsigned_or_altered_container_is_refused() {
+        let (entry, mut c) = unsigned_vertex();
         let error = check_container(&c, &entry).unwrap_err();
         assert!(error.contains("unsigned"), "{error}");
         let digest = container_checksum(&c);
