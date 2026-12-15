@@ -142,24 +142,32 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
     }
 }
 
-/// A passive label has no selection or focus ring. A passive box has no
-/// ring either, and its outline does not affect focusable descendants.
-pub fn plain_text_style(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> Option<bool> {
+/// Check selection and focus ring opt-outs in one plan walk. Other styles
+/// return `None`. Only a literal outline needs the theme lookup.
+pub fn style_opt_outs(
+    p: &Plan,
+    host: crate::AdmissionHost,
+) -> impl Fn(&exact_plan::NodesRow, &BindingsRow) -> Option<bool> + '_ {
     use crate::vocab::{NodeType, StyleId};
-    if b.kind != BindingKind::Style || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
-    {
-        return None;
+    let unthemed = core::cell::LazyCell::new(|| crate::theme::any_token(p, "none").is_none());
+    move |node, b| {
+        if b.kind != BindingKind::Style
+            || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
+        {
+            return None;
+        }
+        if b.id == StyleId::OutlineStyle as u16 {
+            let passive_box = || node.node_type == NodeType::View as u8 && passive(p, node);
+            return Some(
+                literal_none(p, b)
+                    && *unthemed
+                    && (host == crate::AdmissionHost::AppKit
+                        || plain_label(p, node)
+                        || passive_box()),
+            );
+        }
+        Some(literal_none(p, b) && plain_label(p, node))
     }
-    if b.id == StyleId::OutlineStyle as u16 {
-        return Some(
-            matches!(
-                NodeType::from_wire(node.node_type),
-                Some(NodeType::Text | NodeType::View)
-            ) && passive(p, node)
-                && outline_none(p, b),
-        );
-    }
-    Some(literal_none(p, b) && plain_label(p, node))
 }
 
 fn plain_label(p: &Plan, node: &exact_plan::NodesRow) -> bool {
@@ -251,10 +259,6 @@ fn literal_outline_none(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == crate::vocab::StyleId::OutlineStyle as u16
         && literal_none(p, b)
-}
-
-pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
-    literal_outline_none(p, b) && crate::theme::any_token(p, "none").is_none()
 }
 
 /// AppKit applies the override to boxes and controls at their mounted sites.

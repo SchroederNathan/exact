@@ -1208,6 +1208,7 @@ grow = [
   [27, "Preserve dynamic UIKit editor traits through scene updates and recycling (LLP 1172.015 E3)."],
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
+  [6, "Share the outline theme check across nodes in each UIKit preflight (LLP 1190)."],
 ]
 
 [[piece]]
@@ -1852,6 +1853,7 @@ grow = [
   [2, "Keep missing outline rows and unsupported outline values visible to hosts with controls (LLP 1190)."],
   [14, "Check passive outline declarations and preserve the mounted AppKit focus ring policy (LLP 1190)."],
   [8, "Distinguish authored outline inspection from native presentation at admission (LLP 1190)."],
+  [11, "Resolve a theme token named none once per outline admission walk (LLP 1190)."],
 ]
 
 [[piece]]

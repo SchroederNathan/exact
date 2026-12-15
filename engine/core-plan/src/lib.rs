@@ -465,8 +465,8 @@ pub use exact_core::vm::{Admission, Counts};
 
 pub use style_selection::{
     grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
-    measures_typography, needs_offset_bases, needs_paint_order, plain_text_style, selectable_group,
-    selectable_text, selection_binding, style_operand, suppress_focus_ring, unread_rows,
+    measures_typography, needs_offset_bases, needs_paint_order, selectable_group, selectable_text,
+    selection_binding, style_operand, style_opt_outs, suppress_focus_ring, unread_rows,
     unread_style, unsupported_blocks, uses_selection_group, uses_text_selection, OffsetLink,
     OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };

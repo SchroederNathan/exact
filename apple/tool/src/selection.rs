@@ -558,7 +558,7 @@ fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
 pub fn appearance(plan: &exact_plan::Plan) -> bool {
     selects_style(plan, |style, field| {
-        (style["layout"] != true && field != "outline_style")
+        (style["layout"] != true && field != exact_schema::StyleId::OutlineStyle.name())
             || field.starts_with("border_")
             || ["overflow_x", "overflow_y"].contains(&field)
     })
@@ -832,11 +832,15 @@ pub(crate) fn style_refusals_for_product(
                 .extend(ancestor_nodes(plan, Some(exact_plan::NodesId(site)), None).map(|id| id.0));
         }
     }
+    let opt_out = exact_core_plan::style_opt_outs(plan, exact_core_plan::AdmissionHost::UIKit);
     exact_apple_stamp::classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
-            let mut style =
-                exact_apple_stamp::classify::uikit_node_style(plan, exact_plan::NodesId(i as u32));
+            let mut style = exact_apple_stamp::classify::uikit_node_style(
+                plan,
+                exact_plan::NodesId(i as u32),
+                &opt_out,
+            );
             let reorder_handle = has_reorder_handle(plan, &n);
             let (parents, promoted) = (&parents, &promoted);
             let competing_pan = n

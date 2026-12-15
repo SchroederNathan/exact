@@ -1031,10 +1031,11 @@ pub fn uikit_style_nodes(
 }
 
 /// Both UIKit preflights reuse a node’s rotation check for its angle and axis.
-pub fn uikit_node_style(
-    plan: &Plan,
+pub fn uikit_node_style<'p>(
+    plan: &'p Plan,
     site: NodesId,
-) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + '_ {
+    opt_out: &'p impl Fn(&NodesRow, &BindingsRow) -> Option<bool>,
+) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + 'p {
     use exact_core_plan::presentation;
     let node = plan.node(site);
     let mut rotation = None;
@@ -1056,7 +1057,7 @@ pub fn uikit_node_style(
             || (id == exact_schema::StyleId::TextBoxTrim as u32
                 && !glyph_conflict
                 && trim_label(plan, site))
-            || exact_core_plan::plain_text_style(plan, &node, binding) == Some(true)
+            || opt_out(&node, binding) == Some(true)
             || exact_core_plan::selectable_group(plan, site, binding)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site))
@@ -1067,9 +1068,10 @@ pub fn uikit_node_style(
 }
 
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
+    let opt_out = exact_core_plan::style_opt_outs(plan, exact_core_plan::AdmissionHost::UIKit);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(plan, NodesId(i as u32));
+            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_out);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))
