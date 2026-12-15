@@ -71,13 +71,24 @@ pub fn from_plan_viewport(
     session: u64,
     viewport: EngineViewport,
 ) -> Result<CoreEngine, String> {
+    engine_for(plan, session, viewport, false)
+}
+
+fn engine_for(
+    plan: Plan,
+    session: u64,
+    viewport: EngineViewport,
+    inspect_styles: bool,
+) -> Result<CoreEngine, String> {
     let column = exact_kernel_style::style::metrics::column();
     let mut links = exact_core_link::dynamic(column);
     links.property_mask = (links.property_mask & !exact_core_plan::TABS)
         | exact_core_plan::tabs(&plan)
         | exact_core_plan::IMAGES
-        | exact_core_plan::CONTROLS
-        | exact_core_plan::STYLE_SNAPSHOT;
+        | exact_core_plan::CONTROLS;
+    if inspect_styles {
+        links.property_mask |= exact_core_plan::STYLE_SNAPSHOT;
+    }
     links.regions = Some(exact_core_plan::delivering(
         exact_core_plan::tab_regions_with::<
             {
@@ -509,7 +520,7 @@ impl<D: DataSource> Runner<D> {
         // accepts it, so a refused candidate leaves the live session intact.
         let roles = roles::Installed::new(roles::Roles::new(bridge::role_overrides(&plan)));
         let _scope = roles::bind(roles.roles());
-        let mut engine = from_plan_viewport(plan, 1, vp)?;
+        let mut engine = engine_for(plan, 1, vp, true)?;
         engine.open(url).map_err(|e| format!("{e:?}"))?;
         if let Some(router) = carried_router {
             let v = engine.set_committed_router(router);

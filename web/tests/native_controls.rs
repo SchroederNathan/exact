@@ -1133,3 +1133,42 @@ fn calendar_controls_publish_bound_values_and_labels() {
         assert!(html.contains(&format!("=\"{value}\"")), "missing {value}");
     }
 }
+
+#[test]
+fn only_the_style_runner_can_observe_a_computed_outline() {
+    let plan = contract::compile(
+        r#"component App:
+  state quiet = true
+  action toggle:
+    quiet = !quiet
+  view:
+    column:
+      input aria-label="Title" testId="title" outline-style=(quiet ? "none" : none)
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    )
+    .unwrap();
+    let refusal = core_engine::from_plan(plan.clone(), 1).err().unwrap();
+    assert!(refusal.contains("value.style.outline_style"), "{refusal}");
+    let mut runner = core_engine::TestRunner::boot(plan, (), Default::default(), "/").unwrap();
+    let node = |name| {
+        let tree = runner.kernel();
+        tree.node_by_key(tree.find_first_by_test_id(name).unwrap())
+            .unwrap()
+            .id
+    };
+    let title = node("title");
+    let toggle = node("toggle");
+    let suppressed = |tree: &exact_kernel_style::style_tree::StyleTree| {
+        tree.node(title)
+            .unwrap()
+            .style
+            .mask
+            .has(exact_kernel_style::StyleId::OutlineStyle)
+    };
+    assert!(suppressed(runner.kernel()));
+    runner
+        .dispatch(toggle, core_engine::TestEvent::Press)
+        .unwrap();
+    assert!(!suppressed(runner.kernel()));
+}
