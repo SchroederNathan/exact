@@ -1851,6 +1851,7 @@ grow = [
   [2, "Keep text selection refusals visible when the host supplies controls (LLP 1190)."],
   [11, "Admit passive selection exclusions without a competing group or theme (LLP 1190)."],
   [1, "Require the native presentation reader for a selection group even with host controls (LLP 1190)."],
+  [26, "Resolve an exclusion against its mounted selection group (LLP 1172.023.000)."],
 ]
 
 [[piece]]

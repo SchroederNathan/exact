@@ -935,11 +935,17 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         #[cfg(exact_native)]
-        let presentation = self
-            .presentation
-            .binary_search_by_key(&site.declaration, |(declaration, _)| *declaration)
-            .map(|index| self.presentation[index].1)
-            .unwrap_or_default();
+        let presentation = exact_core_plan::presentation::mounted::<SELECT>(
+            &self.presentation,
+            site.declaration,
+            core::iter::successors(row.layout.and_then(|l| l.parent), |id| {
+                core.layout_output(*id)?.parent
+            })
+            .map_while(|id| {
+                let (kind, parent) = self.site(core, id)?;
+                (kind == Kind::Box).then_some(parent.declaration)
+            }),
+        );
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
             sides,

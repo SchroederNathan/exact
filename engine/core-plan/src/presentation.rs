@@ -479,6 +479,29 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
     })
 }
 
+/// Resolve an exclusion against the nearest boundary in the mounted boxes.
+/// One declaration can occur both inside and outside a selection group.
+pub fn mounted<const SELECT: u32>(
+    policies: &[(u32, Presentation)],
+    declaration: u32,
+    mut boxes: impl Iterator<Item = u32>,
+) -> Presentation {
+    let policy = |id| {
+        policies
+            .binary_search_by_key(&id, |row| row.0)
+            .ok()
+            .map(|index| &policies[index].1)
+    };
+    let mut row = policy(declaration).copied().unwrap_or_default();
+    if crate::support::unread_style::<SELECT>(StyleId::UserSelect as u16)
+        && row.selection == Some(false)
+        && boxes.find_map(|id| policy(id)?.selection) != Some(true)
+    {
+        row.selection = None;
+    }
+    row
+}
+
 pub fn resolve(plan: &Plan) -> Policies {
     let mut rows = BTreeMap::<u32, Presentation>::new();
     let selection = crate::uses_selection_group(plan);

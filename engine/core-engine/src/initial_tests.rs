@@ -215,30 +215,10 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
 }
 
 #[cfg(exact_native)]
-#[test]
-fn selection_boundary_follows_the_excluded_box_through_remounts() {
+fn selection_host(plan: exact_plan::Plan) -> crate::failure_tests::Host {
     use super::*;
-    use crate::failure_tests::{test_host, Host, Op};
-    use exact_scene::{Text, TextSelection};
+    use crate::failure_tests::{test_host, Host};
 
-    let plan = contract::compile(
-        r#"component App:
-  state shown = true
-  action toggle:
-    shown = !shown
-  view:
-    column:
-      button "Toggle" press=toggle testId="toggle"
-      column user-select="text" testId="owner":
-        text "Before"
-        if shown:
-          row user-select="none":
-            text "Caption"
-            text "Credit"
-        text "After"
-"#,
-    )
-    .unwrap();
     let mut inputs = test_host(DEFAULT_VIEWPORT);
     inputs.column = exact_core_plan::StyleColumn::Ios;
     let mut host = Host {
@@ -247,27 +227,124 @@ fn selection_boundary_follows_the_excluded_box_through_remounts() {
         last: None,
     };
     host.engine.open("/").unwrap();
-    for turn in 0..3 {
+    host
+}
+
+#[cfg(exact_native)]
+#[test]
+fn selection_exclusions_stop_at_the_nearest_boundary() {
+    use crate::failure_tests::Op;
+    use exact_scene::TextSelection;
+
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column user-select="text" testId="article":
+      row:
+        text "Byline" user-select="none" testId="byline"
+      scroll height=40:
+        text "Aside" user-select="none" testId="aside"
+      button:
+        text "Action" user-select="none"
+      column user-select="none" testId="excluded":
+        text "Caption" user-select="none" testId="caption"
+        column user-select="text" testId="quote":
+          text "Body"
+          text "Credit" user-select="none" testId="credit"
+"#,
+    )
+    .unwrap();
+    let mut host = selection_host(plan);
+    host.apply(&Op::Present);
+    for (name, expected) in [
+        ("article", Some(1)),
+        ("byline", Some(0)),
+        ("aside", None),
+        ("excluded", Some(0)),
+        ("caption", None),
+        ("quote", Some(1)),
+        ("credit", Some(0)),
+    ] {
+        let id = host.node(name);
+        assert_eq!(
+            host.scene.row::<TextSelection>(id).map(|(s, _)| s.enabled),
+            expected,
+            "{name}"
+        );
+    }
+    assert_eq!(host.scene.tables().sides.text_selections.len(), 5);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn selection_boundary_follows_the_excluded_box_through_remounts() {
+    use crate::failure_tests::Op;
+    use exact_scene::{Text, TextSelection};
+
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  state step = 0
+  action toggle:
+    step = step + 1
+  view:
+    column testId="page":
+      button "Toggle" press=toggle testId="toggle"
+      if step != 2:
+        column user-select="text":
+          text "Before"
+          if step != 1:
+            Caption()
+          text "After"
+      else:
+        Caption()
+      Caption()
+
+component Caption:
+  view:
+    row user-select="none":
+      text "Caption"
+      text "Credit"
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(plan.component_uses.len(), 3);
+    let mut host = selection_host(plan);
+    for turn in 0..4 {
         if turn > 0 {
             host.apply(&Op::Press("toggle"));
         }
         host.apply(&Op::Present);
-        let owner = host.node("owner");
+        let page = host.node("page");
         let scene = &host.scene;
-        assert_eq!(scene.row::<TextSelection>(owner).unwrap().0.enabled, 1);
-        let members = &scene.item(owner).unwrap().children;
-        let excluded = turn != 1;
-        assert_eq!(members.len(), 2 + usize::from(excluded));
-        assert_eq!(
-            scene.tables().sides.text_selections.len(),
-            1 + usize::from(excluded)
-        );
-        if excluded {
-            let box_id = members[1];
-            assert_eq!(scene.row::<TextSelection>(box_id).unwrap().0.enabled, 0);
-            let children = &scene.item(box_id).unwrap().children;
+        let row = &scene.item(page).unwrap().children;
+        assert_eq!(row.len(), 3);
+        let check_caption = |id, excluded| {
+            let children = &scene.item(id).unwrap().children;
             assert_eq!(scene.row::<Text>(children[0]).unwrap().1, "Caption");
             assert_eq!(scene.row::<Text>(children[1]).unwrap().1, "Credit");
+            assert_eq!(
+                scene.row::<TextSelection>(id).map(|(s, _)| s.enabled),
+                excluded
+            );
+        };
+        check_caption(row[2], None);
+        if turn == 2 {
+            check_caption(row[1], None);
+            assert!(scene.tables().sides.text_selections.is_empty());
+        } else {
+            let owner = row[1];
+            assert_eq!(scene.row::<TextSelection>(owner).unwrap().0.enabled, 1);
+            let members = &scene.item(owner).unwrap().children;
+            let has_caption = turn != 1;
+            assert_eq!(members.len(), 2 + usize::from(has_caption));
+            if has_caption {
+                check_caption(members[1], Some(0));
+            }
+            assert_eq!(
+                scene.tables().sides.text_selections.len(),
+                1 + usize::from(has_caption)
+            );
         }
     }
 }
