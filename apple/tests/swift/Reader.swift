@@ -48,6 +48,13 @@ public func readRevision(
   checkTier(.box, 0, .paint, .view, 1)
   checkTier(.box, 0, .paintorder, .view, 2)
   checkTier(.box, 0, nil, .nothing)
+  var order = ExactScenePaintOrder()
+  for (rank, isolated, raises) in [(1, 0, false), (4, 0, true), (1, 1, true)] {
+    order.rank = Int64(rank)
+    order.isolated = UInt32(isolated)
+    let active = withUnsafePointer(to: &order) { SceneTable.paintorder.raisesTier($0) }
+    if active != raises { lines.append("Unexpected paint order tier for \(rank), \(isolated)") }
+  }
   func visit(_ id: UInt32, _ depth: Int) {
     let pad = String(repeating: "  ", count: depth)
     guard let n = nodes[id] else { return lines.append(pad + "\(id) has no record") }

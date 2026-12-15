@@ -245,7 +245,7 @@ fn selection_host(plan: exact_plan::Plan) -> Option<crate::failure_tests::Host> 
 fn selection_exclusions_stop_at_the_nearest_boundary() {
     use crate::failure_tests::Op;
     use exact_scene::flag::{AUTHOREDINERT, DISABLED, PRESSABLE};
-    use exact_scene::TextSelection;
+    use exact_scene::{Host, TextSelection, Tier};
 
     let plan = contract::compile(
         r#"component App:
@@ -323,6 +323,15 @@ fn selection_exclusions_stop_at_the_nearest_boundary() {
         [Some(0); 4]
     );
     assert_eq!(host.scene.tables().sides.text_selections.len(), 6);
+    for (name, expected) in [
+        ("article", Tier::View),
+        ("excluded", Tier::Nothing),
+        ("quote", Tier::View),
+        ("byline", Tier::View),
+    ] {
+        let id = host.node(name);
+        assert_eq!(host.scene.tier(id, Host::Uikit), Some(expected), "{name}");
+    }
 }
 
 #[cfg(exact_native)]

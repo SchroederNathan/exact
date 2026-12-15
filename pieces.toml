@@ -516,6 +516,7 @@ grow = [
   [62, "Keep only the active projected header eligible for document titles and test competing covers. LLP 1172.023.000 R8."],
   [115, "Resolve physical edges once per display with incremental parent fractions (LLP 1172.001 E12)."],
   [8, "Generate the kernel border style enum and reject malformed packed side styles before applying a revision (LLP 1172.023.000)."],
+  [22, "Generate matching Rust and Swift tier conditions for selection and paint order (LLP 1172.023.000)."],
 ]
 
 [[piece]]
@@ -1208,6 +1209,7 @@ grow = [
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
   [2, "Select appearance for selectable text without charging a passive exclusion (LLP 1190)."],
+  [-7, "Read conditional tiers from the scene table in UIKit (LLP 1172.023.000)."],
 ]
 
 [[piece]]
@@ -3558,6 +3560,7 @@ grow = [
   [63, "Select mouse delivery for press actions that take the event and carry the release sample (LLP 1252 D3)."],
   [1, "Expose an unnamed list container and option selection through AppKit (LLP 1252 D3)."],
   [58, "Admit local scripted frames and emit their declared AppKit listeners (LLP 1253.002 D4)."],
+  [-7, "Read conditional tiers from the scene table in AppKit (LLP 1172.023.000)."],
 ]
 
 [[piece]]

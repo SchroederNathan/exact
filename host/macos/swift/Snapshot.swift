@@ -144,14 +144,7 @@ final class Snapshot {
       }
     }
     let base = n.tier { table in
-      guard let ptr = exact_snapshot_row(raw, table.rawValue, UInt64(n.node)) else {
-        return false
-      }
-      if table == .paintorder {
-        let r = ptr.assumingMemoryBound(to: ExactScenePaintOrder.self).pointee
-        return r.rank != 1 || r.isolated != 0
-      }
-      return true
+      table.raisesTier(exact_snapshot_row(raw, table.rawValue, UInt64(n.node)))
     }
     if base != .view && n.kind == SceneKind.box.rawValue {
       if MacHeaderFace.pins(n) || role(n.node) == .listbox { return .view }

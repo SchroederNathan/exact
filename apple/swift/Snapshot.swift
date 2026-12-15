@@ -112,14 +112,7 @@ final class Snapshot {
     func tier(_ n: ExactSceneNode) -> SceneTier {
       if n.flags & SceneFlag.stickyTopHeader != 0 { return .view }
       let base = n.tier { table in
-        guard let ptr = exact_snapshot_row(raw, table.rawValue, UInt64(n.node)) else {
-          return false
-        }
-        if table == .paintorder {
-          let row = ptr.assumingMemoryBound(to: ExactScenePaintOrder.self).pointee
-          return row.rank != 1 || row.isolated != 0
-        }
-        return true
+        table.raisesTier(exact_snapshot_row(raw, table.rawValue, UInt64(n.node)))
       }
       if base != .view && n.kind == SceneKind.box.rawValue {
         let p = parent(n.node)
