@@ -90,7 +90,11 @@ fn check_presenter<const SELECT: u32, const CONTROLS_SELECT: u32>(
     };
     assert_eq!(passive.property_mask & presenter, 0);
     assert_eq!(passive.property_mask | presenter, selectable.property_mask);
-    assert!(!passive.publishes_selectable_text::<SELECT>(&plan, &Default::default()));
+    for links in [passive, selectable] {
+        let report = links.admit_linked::<false, SELECT>(&plan).unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        assert!(!links.publishes_selectable_text::<SELECT>(&plan, &report.used));
+    }
     assert_eq!(
         passive.native.is_some_and(|n| n.presentation.is_some()),
         group
@@ -110,8 +114,9 @@ fn check_presenter<const SELECT: u32, const CONTROLS_SELECT: u32>(
         return;
     }
     assert_eq!(SELECT, selectable.selection());
+    let report = selectable.admit_linked::<false, SELECT>(&changed).unwrap();
     assert_eq!(
-        selectable.publishes_selectable_text::<SELECT>(&changed, &Default::default()),
+        selectable.publishes_selectable_text::<SELECT>(&changed, &report.used),
         !group
     );
     let mut selected = product(&changed, selectable).unwrap();

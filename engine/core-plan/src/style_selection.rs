@@ -231,7 +231,7 @@ pub fn uses_selectable_paragraph(p: &Plan) -> bool {
 }
 
 impl crate::Links {
-    /// Dynamic hosts choose at load time. A product carries the builder's choice.
+    /// A presenter can also load a plan that uses only passive exclusions.
     pub fn publishes_selectable_text<const SELECT: u32>(
         &self,
         p: &Plan,
@@ -241,8 +241,8 @@ impl crate::Links {
             return false;
         }
         self.property_mask & crate::SELECTABLE_PARAGRAPHS != 0
-            && (self.product.is_some()
-                || used.contains_key("style.user_select") && uses_selectable_paragraph(p))
+            && used.contains_key("style.user_select")
+            && uses_selectable_paragraph(p)
     }
 }
 
