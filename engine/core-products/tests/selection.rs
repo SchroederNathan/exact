@@ -1141,7 +1141,12 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
         exact_core_plan::CENTERED_CAPTION,
         "layout.button-text-direction"
     );
-    pair!("hidden-text", HIDDEN_TEXT, "style.visibility");
+    pair!(
+        "hidden-text",
+        HIDDEN_TEXT,
+        "style.visibility",
+        "regions.arm-bindings"; [48., 0., 48.]
+    );
     pair!(
         "display-length",
         exact_core_plan::GUARD_CALLS,

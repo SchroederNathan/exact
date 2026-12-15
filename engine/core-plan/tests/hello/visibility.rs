@@ -1,6 +1,31 @@
 use super::{admit, compile};
 
 #[test]
+fn hidden_text_in_a_region_needs_no_controls_or_images() {
+    let plan = compile(
+        r#"component App:
+  view:
+    scroll height=48:
+      if true:
+        text "Reserved" visibility="hidden"
+"#,
+    );
+    let mut links = exact_core_link::DYNAMIC;
+    links.property_mask &= !(exact_core_plan::IMAGES | exact_core_plan::CONTROLS);
+    assert!(links.admit(&plan).unwrap().missing.is_empty());
+    links.regions = Some(exact_core_plan::regions_with::<0>());
+    let missing = links.admit(&plan).unwrap().missing;
+    assert_eq!(missing.get("regions.arm-bindings"), Some(&1));
+    links.regions = Some(exact_core_plan::REGIONS);
+    assert!(links.admit(&plan).unwrap().missing.is_empty());
+    links.property_mask &= !exact_core_plan::HIDDEN_TEXT;
+    assert_eq!(
+        links.admit(&plan).unwrap().missing.get("style.visibility"),
+        Some(&1)
+    );
+}
+
+#[test]
 fn host_controls_cannot_supply_a_missing_visibility_projection() {
     let plan = compile("component App:\n  view:\n    text \"Space\" visibility=\"hidden\"\n");
     let mut links = exact_core_link::DYNAMIC;

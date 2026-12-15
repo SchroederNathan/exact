@@ -151,8 +151,10 @@ pub const DYNAMIC: Links = Links {
     styles: Some(&DYNAMIC_STYLES),
     routes: Some(ROUTES),
     regions: Some(exact_core_plan::delivering(
-        exact_core_plan::tab_regions_with::<{ IMAGE_ROWS | exact_core_plan::COMPONENTS }>()
-            .with_descriptions(),
+        exact_core_plan::tab_regions_with::<
+            { IMAGE_ROWS | exact_core_plan::COMPONENTS | exact_core_plan::HIDDEN_TEXT },
+        >()
+        .with_descriptions(),
         |program, p, region, scope, kept| {
             exact_core_plan::delivered_tabs(program, p, region, scope, kept, |p, region| {
                 Some(delivered(p).find(|fed| fed.0 == region)?.1)
@@ -562,6 +564,9 @@ fn emit_for_with_sites(
     let choices = style_choices(p);
     let has_components = !p.component_defs.is_empty();
     let mut rows = unread | (choices & exact_core_plan::GUARD_CALLS);
+    if exact_core_plan::visibility::selected(&admission.used) {
+        rows |= exact_core_plan::HIDDEN_TEXT;
+    }
     if with_images && admission.used.contains_key("node.Image") {
         rows |= exact_core_plan::IMAGES;
     }
@@ -787,9 +792,6 @@ fn emit_for_with_sites(
         .contains_key(exact_core_plan::POSITIONED_VIEWPORT_GEOMETRY)
     {
         property_mask |= exact_core_plan::VIEWPORT_MINIMA;
-    }
-    if exact_core_plan::visibility::selected(&admission.used) {
-        property_mask |= exact_core_plan::HIDDEN_TEXT;
     }
     if !p.timers.is_empty() {
         property_mask |= exact_core_plan::TIMERS;

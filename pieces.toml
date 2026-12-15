@@ -1849,6 +1849,7 @@ grow = [
   [2, "Share the live document check between height observations and reader events (LLP 1253.002 D4)."],
   [2, "Keep visibility refusals when the host supplies controls (LLP 1190)."],
   [3, "Recognize independent text frames in scroll views during visibility admission (LLP 1190)."],
+  [5, "Carry the hidden label projection through region admission and mount (LLP 1190)."],
 ]
 
 [[piece]]
