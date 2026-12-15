@@ -10,7 +10,12 @@ import QuartzCore
 
   private let layer = CAGradientLayer()
   private var source = ExactSceneLinearGradient()
-  private var scheme: Bool?
+  private var paintedDark: Bool?
+
+  private init() {
+    // Paint ranks double signed 32-bit z-indices. A scroller can also subtract its highest rank.
+    layer.zPosition = -CGFloat(1 << 34)
+  }
 
   static func current(_ view: AnyObject) -> NativeGradient? {
     objc_getAssociatedObject(view, key) as? NativeGradient
@@ -36,12 +41,12 @@ import QuartzCore
     }
     if unchanged { return }
     fill.source = row
-    fill.scheme = nil
+    fill.paintedDark = nil
   }
 
   func refresh(dark: Bool) {
     guard let owner = layer.superlayer else { return }
-    if scheme != dark || layer.frame != owner.bounds || owner.sublayers?.first !== layer {
+    if paintedDark != dark || layer.frame != owner.bounds || owner.sublayers?.first !== layer {
       paint(owner, dark: dark)
     }
   }
@@ -50,9 +55,7 @@ import QuartzCore
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
-    if scheme != dark {
-      // Paint ranks double signed 32-bit z-indices. A scroller can also subtract its highest rank.
-      layer.zPosition = -CGFloat(1 << 34)
+    if paintedDark != dark {
       layer.startPoint = CGPoint(x: CGFloat(source.start_x), y: CGFloat(source.start_y))
       layer.endPoint = CGPoint(x: CGFloat(source.end_x), y: CGFloat(source.end_y))
       let ramp = dark ? source.dark : source.light
@@ -72,7 +75,7 @@ import QuartzCore
         }
         layer.locations = stops.map { NSNumber(value: $0.at) }
       }
-      scheme = dark
+      paintedDark = dark
     }
     layer.frame = owner.bounds
     layer.contentsScale = owner.contentsScale
@@ -87,6 +90,7 @@ import QuartzCore
     } else {
       layer.mask = nil
     }
+    // CALayer.render(in:) snapshots follow array order even when zPosition differs.
     if owner.sublayers?.first !== layer { owner.insertSublayer(layer, at: 0) }
   }
 }

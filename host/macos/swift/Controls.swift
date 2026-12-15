@@ -25,6 +25,7 @@ class SceneBoxView: SceneIdentifiedView {
       guard newValue !== fillLayer else { return }
       if fillLayer != nil { backgroundTransition.detach() }
       fillLayer?.removeFromSuperlayer()
+      // A rounded fill is a sibling of the children, so it needs the same depth as NativeGradient.
       newValue?.zPosition = -CGFloat(1 << 34)
     }
   }
