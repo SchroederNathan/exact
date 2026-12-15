@@ -659,6 +659,8 @@ final class SessionView: UIView {
             controller.didMove(toParent: container)
             controller.view.addSubview(box)
             controller.overrideUserInterfaceStyle = .light
+            parent.updateTraitsIfNeeded()
+            box.updateTraitsIfNeeded()
             check(box.traitCollection.userInterfaceStyle == .light && (gradient.colors as? [CGColor]) == colors,
                   "the controller did not start in light mode")
             container.setOverrideTraitCollection(UITraitCollection(userInterfaceStyle: .dark), forChild: controller)
@@ -671,10 +673,15 @@ final class SessionView: UIView {
             controller.traitOverrides.userInterfaceStyle = .light
             refreshGradient(box as UIView)
             check((gradient.colors as? [CGColor]) == colors, "the container overrode a controller trait")
+            parent.updateTraitsIfNeeded()
+            box.updateTraitsIfNeeded()
+            check(box.traitCollection.userInterfaceStyle == .light && (gradient.colors as? [CGColor]) == colors,
+                  "the controller trait disagreed with UIKit")
             container.setOverrideTraitCollection(nil, forChild: controller)
             controller.traitOverrides.userInterfaceStyle = .dark
             refreshGradient(box as UIView)
             check((gradient.colors as? [CGColor])?.first == dark, "refresh missed a controller trait override")
+            parent.updateTraitsIfNeeded()
             box.updateTraitsIfNeeded()
             style(id)
             check(box.traitCollection.userInterfaceStyle == .dark && (gradient.colors as? [CGColor])?.first == dark,
@@ -689,6 +696,42 @@ final class SessionView: UIView {
         check((gradient.colors as? [CGColor])?.first == dark, "style missed a pending parent appearance")
         refreshGradient(box as UIView)
         check(parent.changes == changes, "styling or mounting forced a trait change")
+        if #available(iOS 17, *) {
+            let wrapper = UIView()
+            parent.addSubview(wrapper)
+            wrapper.addSubview(box)
+            for view in [wrapper, box] {
+                view.traitOverrides.userInterfaceStyle = .unspecified
+                parent.updateTraitsIfNeeded()
+                box.updateTraitsIfNeeded()
+                check(box.traitCollection.userInterfaceStyle == .unspecified && (gradient.colors as? [CGColor]) == colors,
+                      "an explicit unspecified appearance inherited dark")
+                style(id)
+                check((gradient.colors as? [CGColor]) == colors, "restyling lost an explicit unspecified appearance")
+                view.traitOverrides.remove(UITraitUserInterfaceStyle.self)
+                parent.updateTraitsIfNeeded()
+                box.updateTraitsIfNeeded()
+                check(box.traitCollection.userInterfaceStyle == .dark && (gradient.colors as? [CGColor])?.first == dark,
+                      "removing an override did not restore dark")
+            }
+            let inheritedDark = traitCollection.userInterfaceStyle == .dark
+            parent.overrideUserInterfaceStyle = inheritedDark ? .light : .dark
+            parent.updateTraitsIfNeeded()
+            box.updateTraitsIfNeeded()
+            parent.overrideUserInterfaceStyle = .unspecified
+            refreshGradient(box as UIView)
+            check(((gradient.colors as? [CGColor])?.first == dark) == inheritedDark,
+                  "a cleared scope left its old gradient")
+            parent.overrideUserInterfaceStyle = inheritedDark ? .light : .dark
+            parent.updateTraitsIfNeeded()
+            box.updateTraitsIfNeeded()
+            addSubview(box)
+            refreshGradient(box as UIView)
+            check(((gradient.colors as? [CGColor])?.first == dark) == inheritedDark,
+                  "a moved gradient kept the old scope")
+            parent.overrideUserInterfaceStyle = .dark
+            parent.addSubview(box)
+        }
         box.overrideUserInterfaceStyle = .light
         refreshGradient(box as UIView)
         check((gradient.colors as? [CGColor]) == colors, "the parent overrode a local appearance")

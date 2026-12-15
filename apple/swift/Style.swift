@@ -44,7 +44,7 @@ final class SceneScroll: SceneScrollBase {
 final class SceneControl: UIControl {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
-    refreshGradient(self as UIView)
+    refreshGradientForTraits(self as UIView)
   }
   var slop = UIEdgeInsets.zero
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -57,7 +57,7 @@ final class SceneControl: UIControl {
 class SceneBox: UIView {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
-    refreshGradient(self as UIView)
+    refreshGradientForTraits(self as UIView)
     refreshScopedPaint(after: previous)
   }
   weak var host: SessionView?
@@ -716,7 +716,7 @@ private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
 @inline(__always) private func detachBackgroundPaint<T: UIView>(_: T, _: UInt32) {}
 
 @inline(__always) private func applySelectableParagraph<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always) private func refreshGradient<T: UIView>(_: T) {}
+@inline(__always) private func refreshGradientForTraits<T: UIView>(_: T) {}
 @inline(__always) private func syncGradient<T: UIView>(_: T, _: UInt32, _: Snapshot) {}
 @inline(__always) private func separateTextPaint<T: UIView>(_: T, _: UIView) -> Bool { false }
 
