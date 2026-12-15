@@ -551,6 +551,23 @@ fn another_vertex_entry_cannot_veto_a_compatible_layout() {
     assert!(refusal.contains("disagrees"), "{refusal}");
 }
 
+const MIXED_KINDS: &str = "
+@vertex fn real(@location(0) x: f32) -> @builtin(position) vec4f { return vec4f(x); }
+@vertex fn whole(@location(0) x: u32) -> @builtin(position) vec4f { return vec4f(f32(x)); }
+@fragment fn f() -> @location(0) vec4f { return vec4f(1.); }";
+
+fn single_input(format: VertexFormat) -> [VertexLayout; 1] {
+    [VertexLayout {
+        stride: 4,
+        step: VertexStep::Vertex,
+        attributes: vec![VertexAttribute {
+            format,
+            offset: 0,
+            location: 0,
+        }],
+    }]
+}
+
 #[test]
 fn translation_holds_the_entries_the_layouts_serve() {
     assert_eq!(held(ENTRIES, &[at()]).unwrap(), ["near", "far", "paint"]);
@@ -559,26 +576,54 @@ fn translation_holds_the_entries_the_layouts_serve() {
         ["near", "far", "lit", "paint"]
     );
     assert_eq!(held(ENTRIES, &[]).unwrap(), ["paint"]);
-    let kinds = "
-@vertex fn real(@location(0) x: f32) -> @builtin(position) vec4f { return vec4f(x); }
-@vertex fn whole(@location(0) x: u32) -> @builtin(position) vec4f { return vec4f(f32(x)); }
-@fragment fn f() -> @location(0) vec4f { return vec4f(1.); }";
     for (format, name) in [
         (VertexFormat::Float32, "real"),
         (VertexFormat::Unorm8x4, "real"),
         (VertexFormat::Uint32, "whole"),
     ] {
-        let layout = VertexLayout {
-            stride: 4,
-            step: VertexStep::Vertex,
-            attributes: vec![VertexAttribute {
-                format,
-                offset: 0,
-                location: 0,
-            }],
-        };
-        assert_eq!(held(kinds, &[layout]).unwrap(), [name, "f"]);
+        assert_eq!(
+            held(MIXED_KINDS, &single_input(format)).unwrap(),
+            [name, "f"]
+        );
     }
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires the pinned SPIR-V validator"]
+fn vulkan_preflight_checks_the_named_entry_even_for_an_admitted_layout() {
+    let validator = SpirvValidator::open(
+        std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
+    )
+    .unwrap();
+    let floats = single_input(VertexFormat::Float32);
+    let ints = single_input(VertexFormat::Uint32);
+    let shader = bake_vulkan(MIXED_KINDS, &[&floats, &ints], &validator).unwrap();
+    assert_eq!(shader.vertex_layouts.len(), 2);
+    shader.render_entry(Stages::Fragment, b"f", &[]).unwrap();
+    assert!(shader.render_entry(Stages::Vertex, b"f", &floats).is_err());
+    for (layouts, valid, invalid) in [(&floats, "real", "whole"), (&ints, "whole", "real")] {
+        shader
+            .render_entry(Stages::Vertex, valid.as_bytes(), layouts)
+            .unwrap();
+        let err = shader
+            .render_entry(Stages::Vertex, invalid.as_bytes(), layouts)
+            .unwrap_err();
+        assert!(
+            err.contains(&format!(
+                "Vulkan vertex entry `{invalid}` has incompatible attributes"
+            )),
+            "{err}"
+        );
+    }
+    let err = shader
+        .render_entry(
+            Stages::Vertex,
+            b"real",
+            &single_input(VertexFormat::Unorm8x4),
+        )
+        .unwrap_err();
+    assert!(err.contains("missing Vulkan vertex layout"), "{err}");
 }
 
 #[cfg(target_os = "macos")]
