@@ -62,3 +62,7 @@ component App:
         view margin-top=-40 width=48 height=40 box-shadow="inset 0 0 0 4px #14673d"
         view testId="raisedChild" position="relative" z-index=2 margin-left=56 margin-top=-40 width=24 height=40 background-color="#d01b27"
         view testId="lowerChild" margin-left=56 margin-top=-40 width=24 height=40 background-color="#1672de"
+      row testId="shadowScope" width=110 height=40 background-image="linear-gradient(light-dark(#2d9082, #26357d), #ba4a57)":
+        view testId="directShadow" width=48 height=40 background-color="#ffffff" box-shadow="inset 0 0 0 4px light-dark(#14673d, #ffdd20)"
+        view testId="shadowOwner" width=48 height=40 margin-left=14 background-color="#ffffff":
+          view width=48 height=40 box-shadow="inset 0 0 0 4px light-dark(#14673d, #ffdd20)"

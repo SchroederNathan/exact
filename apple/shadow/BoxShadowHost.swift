@@ -17,6 +17,8 @@ final class BoxShadowHost {
   private struct Carriers {
     var outer: [CALayer] = []
     var inset: [CALayer] = []
+    weak var owner: UIView?
+    var unregister: (() -> Void)?
   }
 
   private var entries: [UInt32: Carriers] = [:]
@@ -39,6 +41,7 @@ final class BoxShadowHost {
   static func detach(from view: SessionView) {
     guard let host = attached(to: view) else { return }
     for entry in host.entries.values {
+      entry.unregister?()
       for l in entry.outer { l.removeFromSuperlayer() }
       for l in entry.inset { l.removeFromSuperlayer() }
     }
@@ -83,7 +86,26 @@ final class BoxShadowHost {
 
     let placement = session.placement(id)
     let frame = placement?.1 ?? node.frame
-    let traits = (session.views[id] ?? placement?.0 ?? session).traitCollection
+    let owner = session.views[id] ?? placement?.0 ?? session
+    let traits = owner.traitCollection
+    // UIKit can deliver an inherited scheme after the scene and scope walks have finished.
+    if #available(iOS 17, *) {
+      let dynamic = parsed.contains { $0.lightRgba != $0.darkRgba }
+      let observed = dynamic ? owner : nil
+      if entry.owner !== observed {
+        entry.unregister?()
+        entry.unregister = nil
+        entry.owner = observed
+        if let observed {
+          let token = observed.registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            [weak self, weak session] (view: UIView, _) in
+            guard let session, self?.entries[id]?.owner === view else { return }
+            self?.sync(id, on: session)
+          }
+          entry.unregister = { [weak observed] in observed?.unregisterForTraitChanges(token) }
+        }
+      }
+    }
     let paint: ExactScenePaint? = snapshot.row(id, .paint)
 
     let targetHostLayer: CALayer? = session.layers[id] ?? session.views[id]?.layer
@@ -175,6 +197,7 @@ final class BoxShadowHost {
 
   func retire(_ id: UInt32) {
     guard let entry = entries.removeValue(forKey: id) else { return }
+    entry.unregister?()
     for l in entry.outer { l.removeFromSuperlayer() }
     for l in entry.inset { l.removeFromSuperlayer() }
   }
@@ -203,6 +226,20 @@ final class BoxShadowHost {
     )
     if base <= 0 { return 0 }
     return min(max(0, base + spread), min(size.width, size.height) * 0.5)
+  }
+}
+
+// Before trait observation, a box delivers traits for itself and its viewless children.
+@MainActor func refreshInheritedShadows(_ session: SessionView, _ id: UInt32) {
+  guard let host = BoxShadowHost.attached(to: session), let snapshot = session.snapshot else {
+    return
+  }
+  var pending = [id]
+  while let node = pending.popLast() {
+    host.refreshAppearance(node, on: session)
+    for child in snapshot.children(node) where session.views[child] == nil {
+      pending.append(child)
+    }
   }
 }
 

@@ -574,6 +574,36 @@ final class AppearanceChecks {
     } else {
       check(false, "missing material or inset")
     }
+    if stage == 0 { checkInheritedShadows(host) }
+  }
+  private func checkInheritedShadows(_ host: SessionView) {
+    func box(_ name: String) -> UIView? {
+      host.views.values.first { $0.accessibilityIdentifier == name }
+    }
+    guard let scope = box("shadowScope"), let direct = box("directShadow"),
+      let owner = box("shadowOwner"),
+      let carrier = host.layers.values.first(where: { $0.superlayer === owner.layer })
+    else {
+      check(false, "missing shadow owners")
+      return
+    }
+    func inset(_ layer: CALayer) -> [Int]? {
+      let shadow = layer.sublayers?.first(where: { $0.shadowPath != nil })
+      let ink = shadow?.shadowColor.map { UIColor(cgColor: $0) }
+      return colour(ink, scope.traitCollection)?.map { Int(($0 * 255).rounded()) }
+    }
+    // A controller can change the inherited scheme without publishing another scene.
+    for style in [UIUserInterfaceStyle.light, .dark, .unspecified] {
+      scope.overrideUserInterfaceStyle = style
+      if #available(iOS 17, *) { scope.updateTraitsIfNeeded() }
+      let scheme = style == .unspecified ? host.traitCollection.userInterfaceStyle : style
+      let expected = scheme == .dark ? [255, 221, 32, 255] : [20, 103, 61, 255]
+      check(
+        direct.traitCollection.userInterfaceStyle == scheme
+          && owner.traitCollection.userInterfaceStyle == scheme, "inherited scheme did not arrive")
+      check(inset(direct.layer) == expected, "direct shadow ignored the delivered scheme")
+      check(inset(carrier) == expected, "layer shadow ignored the delivered scheme")
+    }
   }
   func readWindowPaint(_ host: SessionView) {
     guard let snapshot = host.snapshot, let window = host.window else {
