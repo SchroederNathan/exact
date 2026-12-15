@@ -208,8 +208,6 @@ pub struct Product {
     pub flex: bool,
     pub grid: bool,
     pub buttons: bool,
-    pub selection_groups: bool,
-    pub selectable_paragraphs: bool,
     pub bound_edges: &'static [u16],
 }
 
@@ -472,6 +470,10 @@ pub const CLIPBOARD_WRITER: u32 = 4;
 /// test that asserts it (LLP 1172.008.001 D2). Admission-only; the style link selects
 /// STYLED at this position in the engine mask.
 pub const WAKELOCK: u32 = 8;
+/// Apple text presenters selected in `Links::property_mask`. In the executable
+/// mask the style unit supplies BOUND_STYLE and MOUNTED_STYLE at these positions.
+pub const SELECTABLE_PARAGRAPHS: u32 = 16;
+pub const SELECTION_GROUPS: u32 = 32;
 /// A product whose plan executes compiled-once `component_defs`/`component_uses`.
 pub const COMPONENTS: u32 = 1 << 20;
 /// Opt-in hostless/SSR control admission (checkbox, switch, radio, range, select, date/time).
@@ -547,8 +549,13 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         mask |= properties[i];
         i += 1;
     }
-    assert!(LITERAL_COLOURS & DECODE_COMPONENTS == 0);
-    assert!(mask & (LITERAL_COLOURS | DECODE_COMPONENTS | CLIPBOARD_WRITER | WAKELOCK) == 0);
+    let admission = LITERAL_COLOURS
+        | DECODE_COMPONENTS
+        | CLIPBOARD_WRITER
+        | WAKELOCK
+        | SELECTABLE_PARAGRAPHS
+        | SELECTION_GROUPS;
+    assert!(admission.count_ones() == 6 && mask & admission == 0);
     assert!(
         mask & (CARRIED | SCHEDULED | STATEFUL | STYLED | BOUND_STYLE | MOUNTED_STYLE | BORDERS)
             == 0

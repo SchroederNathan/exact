@@ -304,6 +304,17 @@ pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {
     )
 }
 
+pub(super) fn text_presenters(plan: &Plan) -> u32 {
+    let mut mask = 0;
+    if exact_core_plan::uses_selection_group(plan) {
+        mask |= exact_core_plan::SELECTION_GROUPS;
+    }
+    if exact_core_plan::uses_selectable_paragraph(plan) {
+        mask |= exact_core_plan::SELECTABLE_PARAGRAPHS;
+    }
+    mask
+}
+
 /// Check that the selected native target can present every admitted style and control.
 pub(super) fn require_presenters(
     p: &Plan,

@@ -1868,6 +1868,7 @@ grow = [
   [17, "Check the readers installed for a native group against the product selection at admission (LLP 1190)."],
   [35, "Select the native group and paragraph presenters independently and skip passive label lookups (LLP 1190)."],
   [29, "Check whether a selection group would receive a paragraph containing an excluded inline run (LLP 1190)."],
+  [16, "Keep selection presenter requirements in the admission mask without changing other generated products (LLP 1190)."],
 ]
 
 [[piece]]

@@ -83,6 +83,13 @@ fn check_presenter<const SELECT: u32, const CONTROLS_SELECT: u32>(
     };
     let mut plan = Plan::decode(bytes).unwrap();
     assert_eq!(SELECT, passive.selection());
+    let presenter = if group {
+        exact_core_plan::SELECTION_GROUPS
+    } else {
+        exact_core_plan::SELECTABLE_PARAGRAPHS
+    };
+    assert_eq!(passive.property_mask & presenter, 0);
+    assert_eq!(passive.property_mask | presenter, selectable.property_mask);
     assert!(!passive.publishes_selectable_text::<SELECT>(&plan, &Default::default()));
     assert_eq!(
         passive.native.is_some_and(|n| n.presentation.is_some()),

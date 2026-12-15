@@ -240,10 +240,9 @@ impl crate::Links {
         if const { SELECT & support::PLAIN_TEXT_NONE == 0 } {
             return false;
         }
-        self.product.map_or_else(
-            || used.contains_key("style.user_select") && uses_selectable_paragraph(p),
-            |product| product.selectable_paragraphs,
-        )
+        self.property_mask & crate::SELECTABLE_PARAGRAPHS != 0
+            && (self.product.is_some()
+                || used.contains_key("style.user_select") && uses_selectable_paragraph(p))
     }
 }
 
