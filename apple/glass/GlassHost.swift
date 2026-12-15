@@ -150,6 +150,7 @@ final class GlassHost {
       ev.clipsToBounds = !isGroup
       let existingChildren = hostView.subviews
       hostView.insertSubview(ev, at: 0)
+      refreshGradient(hostView)
       for child in existingChildren {
         ev.contentView.addSubview(child)
       }

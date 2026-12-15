@@ -562,13 +562,14 @@ final class AppearanceChecks {
       if stage == 0 { materialInset = inset }
       check((owner === stack) == (stage == 1), "material did not switch containers")
       check(inset === materialInset, "material replaced the inset")
+      check(stack.layer.sublayers?.first is CAGradientLayer, "gradient covered the material")
       check(
-        inset.frame == earlier.frame && visibleInSnapshot(inset, owner.layer),
+        inset.frame == earlier.frame && visibleInSnapshot(inset, stack.layer),
         "material hid the inset behind its sibling")
       check(
         raised.superview === owner && lower.superview === owner && raised.frame == lower.frame
           && raised.layer.zPosition > lower.layer.zPosition
-          && visibleInSnapshot(raised.layer, owner.layer),
+          && visibleInSnapshot(raised.layer, stack.layer),
         "material hid the higher-ranked child")
     } else {
       check(false, "missing material or inset")
