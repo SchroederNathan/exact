@@ -95,6 +95,9 @@ pub struct MacosAppConfig {
     /// Allow the engine worker when the release plan supports it.
     #[serde(default = "default_worker_engine")]
     pub worker_engine: bool,
+    /// Prepare one unused local document view after first presentation.
+    #[serde(default)]
+    pub prewarm_reader: bool,
     /// In a mixed app only these calls run in the native store.
     #[serde(default)]
     pub store_sources: Vec<String>,
@@ -242,6 +245,11 @@ impl MacosAppConfig {
                     );
                 }
             }
+            if let Some(enabled) = macos.get("prewarmReader") {
+                config.prewarm_reader = enabled
+                    .as_bool()
+                    .ok_or("host.macos.prewarmReader must be a boolean")?;
+            }
             if let Some(enabled) = macos.get("workerEngine") {
                 config.worker_engine = enabled
                     .as_bool()
@@ -315,6 +323,7 @@ impl MacosAppConfig {
             launch: Vec::new(),
             workspace: None,
             worker_engine: default_worker_engine(),
+            prewarm_reader: false,
             explicit_otp_autofill: true,
             url_schemes: Vec::new(),
         }

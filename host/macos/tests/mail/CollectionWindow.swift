@@ -93,8 +93,18 @@ extension ExactMacAppDelegate {
       guard let paragraph = view("reader"),
         let reader = paragraph.subviews.first as? NSTextView
       else { fatalError("missing native selectable paragraph") }
+      let fresh = MacParagraph(frame: paragraph.bounds)
+      fresh.isEditable = false
+      fresh.enabledTextCheckingTypes = 0
+      guard let emptyBuffer = fresh.textStorage, fresh.textContentStorage != nil else {
+        fatalError("missing initial TextKit storage")
+      }
+      MacParagraph.display(fresh, NSAttributedString(string: "First line"))
+      precondition(emptyBuffer.length == 0, "initial display edited the empty storage")
+      precondition(fresh.string == "First line" && fresh.selectedRange() == NSRange())
       paragraph.displayIfNeeded()
       precondition(reader.string == "One mountain" && reader.isSelectable && !reader.isEditable)
+      precondition(reader.enabledTextCheckingTypes == 0, "paragraph scheduled text checks")
       precondition(reader.frame == paragraph.bounds && reader.textContainerInset == .zero)
       precondition(
         paragraph.hitTest(NSPoint(x: paragraph.frame.midX, y: paragraph.frame.midY)) === reader)
@@ -471,7 +481,8 @@ extension ExactMacAppDelegate {
       }
       let safe = host.safeAreaInsets
       guard safe.left == extra.left, safe.right == extra.right, safe.top > 0,
-        port.automaticallyAdjustsContentInsets == (left == 0 && right == 0),
+        !port.automaticallyAdjustsContentInsets,
+        port.contentInsets.top == safe.top, port.scrollerInsets.top == 0,
         port.contentInsets.left == 0, port.contentInsets.right == 0,
         port.scrollerInsets.left == safe.left, port.scrollerInsets.right == safe.right,
         abs(frame(first).minY + offset - safe.top) <= 0.5,

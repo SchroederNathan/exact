@@ -40,6 +40,7 @@ final class SessionView: NSView {
   var windowUpdates = AppWindowUpdates()
   var openingKeys = AppOpeningKeys()
   var shortcutInput = AppShortcutInput()
+  let readerPreparation = AppReaderPreparation()
   var externalLinks = AppExternalLinks()
   var dragDropHostStorage: AnyObject?
   var workspaceStorage: AnyObject?
@@ -471,6 +472,7 @@ final class SessionView: NSView {
         firstFrameTime = CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970
         openingKeys.ready(self)
         prepareMacShortcutEditor(self)
+        readerPreparation.start()
         // Let take() unwind before delivering any probe events.
         let delay = max(0, probeArgument("--exact-probe-wait-ms").flatMap(Int.init) ?? 0)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in

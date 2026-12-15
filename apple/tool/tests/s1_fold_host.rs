@@ -957,6 +957,8 @@ struct FoldHostProbeMain {
     check(probe_owner_calls() == beforeNext + 2 && probe_owner().safe_area.top == 106,
       "applying the first report suppressed the next layout")
 
+    sheetInsets()
+
     let other = SceneContent(frame: CGRect(x:0,y:0,width:220,height:500))
     other.tag = 8
     let secondary = UIViewController()
@@ -1373,6 +1375,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         .0;
     let probe = include_str!("navigation/HeaderSearchOrigin.swift");
     let strips = include_str!("navigation/InsetStrips.swift");
+    let sheets = include_str!("navigation/SheetInsets.swift");
     let (geometry, _) = include_str!("../../swift/GestureBridge.swift")
         .split_once("@MainActor\nprivate func resizeHeightDrag")
         .unwrap();
@@ -1395,7 +1398,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let hinge = source.ends_with("FoldHinge.swift");
     fs::write(
         &harness_path,
-        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{strips}\nprivate let hasHingeSDK = {hinge}\n"),
+        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{strips}\n{sheets}\nprivate let hasHingeSDK = {hinge}\n"),
     )
     .unwrap();
     let compile = |fold: &Path, out: &Path| {
@@ -1450,6 +1453,15 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let window_bin = tmp.path().join("window_regions");
     compile(&fold_path, &window_bin);
 
+    let screen_depth = owners.replace(
+        "content.bounds.intersection(content.convert(rect, from: host)).height",
+        "content.convert(content.bounds, to: host).intersection(rect).height",
+    );
+    assert_ne!(owners, screen_depth);
+    fs::write(&owner_path, screen_depth).unwrap();
+    let depth_bin = tmp.path().join("window_depth");
+    compile(&fold_path, &depth_bin);
+
     let Some(sim) = acquire_duo_or_ios_simulator() else {
         eprintln!("no iOS Simulator runtime available; verified compilation only");
         return;
@@ -1469,29 +1481,18 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         res.status
     );
 
-    let wrong = run_on_sim(&sim, &window_bin);
-    assert!(!wrong.status.success());
-    assert!(String::from_utf8_lossy(&wrong.stderr).contains("wrong controller regions"));
-
-    let res_reg = run_on_sim(&sim, &seed_reg_bin);
-    assert!(
-        !res_reg.status.success(),
-        "W1 negative control 1 (forgetting out.present = true) MUST fail"
-    );
-    let reg_err = String::from_utf8_lossy(&res_reg.stderr);
-    assert!(
-        reg_err.contains("ExactLayoutRegions.present = true"),
-        "unexpected W1 regions seed stderr: {reg_err}"
-    );
-
-    let res_horiz = run_on_sim(&sim, &seed_horiz_bin);
-    assert!(
-        !res_horiz.status.success(),
-        "W1 negative control 2 (dropping horizontal fold) MUST fail"
-    );
-    let horiz_err = String::from_utf8_lossy(&res_horiz.stderr);
-    assert!(
-        horiz_err.contains("tabletop"),
-        "unexpected W1 horizontal fold seed stderr: {horiz_err}"
-    );
+    for (seed, expected) in [
+        (window_bin, "wrong controller regions"),
+        (depth_bin, "keyboard depth outside sheet coordinates"),
+        (seed_reg_bin, "ExactLayoutRegions.present = true"),
+        (seed_horiz_bin, "tabletop"),
+    ] {
+        let result = run_on_sim(&sim, &seed);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(expected),
+            "expected {seed:?} to fail with {expected:?}, got {}: {stderr}",
+            result.status
+        );
+    }
 }

@@ -154,6 +154,36 @@ extension ExactMacAppDelegate {
     waitFor("replace a refused height") { accepted == 1 }
     precondition(attempts == stopped)
     probe.detach()
+    let preparation = host.readerPreparation.next
+    waitFor("prepare a clean scripted view beside passive readers") { preparation.ready != nil }
+    let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
+    precondition(preparation.take(scripts: false, rules: rules) == nil)
+    precondition(preparation.take(scripts: true, rules: rules + " ") == nil)
+    let firstBlank = preparation.ready!
+    precondition(preparation.take(scripts: true, rules: rules) === firstBlank)
+    guard let burst = preparation.take(scripts: true, rules: rules) else {
+      fatalError("a second request before refill needs a fresh reader")
+    }
+    precondition(burst !== firstBlank && burst.superview == nil && burst.url == nil)
+    let initial = firstBlank.configuration
+    let fresh = burst.configuration
+    precondition(initial.websiteDataStore !== fresh.websiteDataStore)
+    precondition(initial.userContentController !== fresh.userContentController)
+    precondition(initial.preferences !== fresh.preferences)
+    precondition(
+      !fresh.websiteDataStore.isPersistent
+        && !fresh.preferences.javaScriptCanOpenWindowsAutomatically)
+    precondition(fresh.userContentController.userScripts.isEmpty)
+    precondition(fresh.defaultWebpagePreferences.allowsContentJavaScript)
+    waitFor("replenish after consecutive requests") { preparation.ready != nil }
+    let blank = preparation.ready!
+    precondition(blank !== firstBlank && blank !== burst)
+    precondition(blank.configuration.websiteDataStore !== fresh.websiteDataStore)
+    precondition(blank.configuration.userContentController !== fresh.userContentController)
+    precondition(blank.superview == nil && !blank.isLoading && blank.uiDelegate == nil)
+    precondition(blank.configuration.userContentController.userScripts.isEmpty)
+    precondition(!blank.configuration.websiteDataStore.isPersistent)
+    precondition(!blank.canGoBack)
     press("start")
     func read(_ name: String) -> String? {
       host.testIds.first { $0.value == name }.flatMap { host.snapshot?.text($0.key) }
@@ -164,16 +194,21 @@ extension ExactMacAppDelegate {
     let guest = host.testIds.first { $0.value == "guest" }!.key
     let box = host.views[guest] as! ExactWebViewReader
     let oldGuest = box.subviews.first as! WKWebView
+    precondition(oldGuest === blank)
     precondition(oldGuest.configuration.defaultWebpagePreferences.allowsContentJavaScript)
     precondition(!oldGuest.configuration.websiteDataStore.isPersistent)
     precondition(!oldGuest.configuration.preferences.javaScriptCanOpenWindowsAutomatically)
     precondition(!oldGuest.allowsLinkPreview)
     precondition(!web.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+    waitFor("prepare the next document independently") { preparation.ready != nil }
+    let spare = preparation.ready!
+    precondition(spare !== blank && spare.superview == nil && spare.uiDelegate == nil)
     press("reply")
     waitFor("receive the replacement document") {
       read("answer") == "first ✓second" && read("finished") == "2"
     }
     let newGuest = box.subviews.first as! WKWebView
+    precondition(newGuest === spare)
     precondition(oldGuest !== newGuest && oldGuest.superview == nil)
     oldGuest.evaluateJavaScript("parent.postMessage('stale','*')")
     newGuest.evaluateJavaScript(
@@ -191,7 +226,10 @@ extension ExactMacAppDelegate {
     print(
       "Checked document sources, reader sizing, replacement, remount and height retries. Worker \(macCoreOffMain)"
     )
+    waitFor("one reserve at teardown") { preparation.ready != nil }
     host.teardownForTermination()
+    precondition(preparation.ready == nil)
+    precondition(preparation.take(scripts: true, rules: rules) == nil)
     precondition(reader.subviews.isEmpty && replacement.subviews.isEmpty && inline.subviews.isEmpty)
   }
 }

@@ -21,7 +21,7 @@ fn exercise_reader(worker: bool) {
     let app = tempfile::tempdir().unwrap();
     fs::write(
         app.path().join("app.json"),
-        r#"{"app":{"name":"Reader","id":"org.example.reader"}}"#,
+        r#"{"app":{"name":"Reader","id":"org.example.reader"},"host":{"macos":{"prewarmReader":true}}}"#,
     )
     .unwrap();
     let mut source = r#"component App:

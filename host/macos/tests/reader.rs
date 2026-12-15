@@ -8,6 +8,24 @@ fn frame(attrs: &str) -> exact_plan::Plan {
 }
 
 #[test]
+fn preparing_a_reader_requires_a_manifest_request_and_a_document() {
+    let enabled = r#"{"host":{"macos":{"prewarmReader":true}}}"#;
+    let config = MacosAppConfig::parse_json(enabled, "reader").unwrap();
+    let cold = MacosAppConfig::defaults_for("reader");
+    let passive = frame(r#""data:text/html,Hello" sandbox="""#);
+    let text = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    for release in [false, true] {
+        let links = |plan, cfg: &MacosAppConfig| emit_links(&select_for_plan(plan, cfg, release)).1;
+        assert!(links(&passive, &config).contains("ExactWebViewPreparation("));
+        assert!(links(&passive, &config).contains("class ExactWebViewPreparation"));
+        assert!(!links(&passive, &cold).contains("ExactWebViewPreparation"));
+        assert!(!links(&text, &config).contains("ExactWebViewPreparation"));
+    }
+    let invalid = enabled.replace("true", r#""yes""#);
+    assert!(MacosAppConfig::parse_json(&invalid, "reader").is_err());
+}
+
+#[test]
 fn bundled_reader_admission_and_selected_hooks_agree() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("message.html"), "<p>Hello</p>").unwrap();

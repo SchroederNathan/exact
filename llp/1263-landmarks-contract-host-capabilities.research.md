@@ -68,6 +68,14 @@ Remove the earned badge from the first landmark in a copy of the data. Opening t
 
 A detail title alone does not tell whether Favorite appended the correct landmark. Read the computed collection after the data turn. Adding and removing a favorite, accepting a picker selection and confirming deletion exercise four original assertions on nested fields. Changing one expected ID must identify the mismatching path. The same read can check the initial query and the depth of an inspector stack. UIKit still owns the side-strip gesture and search field.
 
+### R9. A sheet has two sizes
+
+On an iPhone 17 simulator running iOS 27.2, a medium sheet in a 402 × 874 window had a local width of 402 points. UIKit displayed it at 386 points. A 44-point button with 16-point margins measured 42.25 points high with 15.36-point margins on screen. At the large detent it measured 44 points high again. The bottom safe area stayed at 34 local points.
+
+Compare Info with a button in a separate UIKit navigation sheet with the same grabber and detents. Both controls began at y = 430.39 in the window at medium and 78 at large. The Landmarks picker matched the reference rectangle within half a point through expansion, reduction, a cancelled drag and reopening. The recorded short drag moved the sheet edge from about 415 to 467 and back. Activities stayed selected. Dismissing Info returned to the same detail and one Back returned to the gallery. These observations cover settled frames and interaction. They do not establish the cost of every transition frame.
+
+In a separate UIKit sheet, focusing a text field expanded the sheet before the keyboard finished opening. Its guide and the converted keyboard both covered the last 328 local points. Resigning focus restored the medium sheet. The resting guide covered the bottom safe area while the keyboard overlap was zero. The focused medium geometry in the conversion test is synthetic (LLP 1245.000 S3).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

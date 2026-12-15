@@ -33,7 +33,7 @@ use session::{
 };
 use surface::{compute_exact3_surface_summary, Exact3SurfaceSummary};
 
-const DEFAULT_ENDPOINT: &str = "https://diaries.snapback.dev";
+const DEFAULT_ENDPOINT: &str = "https://expo-authoring-diaries-v2.ccheever-0f6.workers.dev";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

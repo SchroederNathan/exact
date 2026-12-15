@@ -1045,6 +1045,7 @@ grow = [
   [74, "Keep path segments together in pre-wrapped labels and check measurement, reuse and inline offsets (LLP 1258.003 D4)."],
   [245, "Offer embedded photos and ordered files from native Apple links (LLP 1263.003 D1)."],
   [166, "Reveal scene elements inside native scroll views and verify shared command delivery for catalogue and plan-specific builds (LLP 1258.001 D3)."],
+  [-12, "Share the viewport’s docked overlap for keyboard dismissal after resignation (LLP 1263.002 D2)."],
   [23, "Resolve presented editors against the current window and mounted view for keyboard delivery and dismissal (LLP 1263.002 D1–D2)."],
   [67, "Carry the paint rank of a viewless wrapper to its mounted siblings and check their tap order (LLP 1172.023.000 R15)."],
   [95, "Draw padded text and links inside their content boxes and exercise inset changes on cached labels (LLP 1172.004 E3)."],
@@ -2974,6 +2975,8 @@ grow = [
   [14, "Fence wake expiration and completion in the same store section as an outbox claim."],
   [13, "Report a measured local document after its height and retry only pending delivery (LLP 1253.002 D3)."],
   [114, "Forward bounded local document messages from an isolated WebKit content world (LLP 1253.002 D4)."],
+  [13, "Share local WebKit configuration and match prepared views to document policy (LLP 1253.002 D5)."],
+  [10, "Apply the compiled local rules to each fresh Mac reader configuration (LLP 1253.002 D5)."],
 ]
 
 [[piece]]
@@ -3560,6 +3563,11 @@ grow = [
   [63, "Select mouse delivery for press actions that take the event and carry the release sample (LLP 1252 D3)."],
   [1, "Expose an unnamed list container and option selection through AppKit (LLP 1252 D3)."],
   [58, "Admit local scripted frames and emit their declared AppKit listeners (LLP 1253.002 D4)."],
+  [115, "Select and schedule one unused reader per opted-in session and retire it on close (LLP 1253.002 D5)."],
+  [42, "Keep the last Mac list row visible through bottom inset changes (LLP 1252 D3)."],
+  [2, "Keep automatic text checking off read-only selectable Mac paragraphs (LLP 1252 D3)."],
+  [5, "Install the initial selectable paragraph as populated TextKit storage (LLP 1252 D3)."],
+  [19, "Keep initialized WebKit settings in the Mac session for consecutive local documents (LLP 1253.002 D5)."],
   [-7, "Read conditional tiers from the scene table in AppKit (LLP 1172.023.000)."],
 ]
 

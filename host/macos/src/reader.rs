@@ -151,6 +151,28 @@ pub(crate) fn bundle(docs: &[(usize, String)], resources: &Path) -> Result<(), S
 }
 
 pub(crate) fn emit(selected: &crate::build::SelectedPlan, header: &mut String, swift: &mut String) {
+    if selected.prewarm_reader {
+        swift.push_str(include_str!("../swift/ReaderPreparation.swift"));
+        swift.push_str(&format!(
+            r#"
+@MainActor struct AppReaderPreparation {{
+  let next = ExactWebViewPreparation(scripts: {}, rules: {IOS_WK_BLOCK_ALL_RULE_LIST_JSON:?})
+  func start() {{ next.start() }}
+  func close() {{ next.close() }}
+}}
+"#,
+            !selected.reader_messages.is_empty()
+        ));
+    } else {
+        swift.push_str(
+            r#"
+struct AppReaderPreparation {
+  @inline(__always) func start() {}
+  @inline(__always) func close() {}
+}
+"#,
+        );
+    }
     if !selected.webview {
         swift.push_str(
             r#"
@@ -187,6 +209,7 @@ pub(crate) fn emit(selected: &crate::build::SelectedPlan, header: &mut String, s
   return old as? ExactWebViewReader ?? ExactWebViewReader(frame: .zero)
 }
 @MainActor func closeMacReaders(_ host: SessionView) {
+  host.readerPreparation.close()
   for case let reader as ExactWebViewReader in host.views.values { reader.detach() }
 }
 @MainActor func configureMacReader(
@@ -281,6 +304,9 @@ pub(crate) fn emit(selected: &crate::build::SelectedPlan, header: &mut String, s
         if scripted {
             swift.push_str("    receive: receive,\n");
         }
+    }
+    if selected.prewarm_reader {
+        swift.push_str("    prepared: host.readerPreparation.next.take,\n");
     }
     let csp = ARTIFACT_SANDBOX_CSP.replace("script-src 'unsafe-inline'", "script-src 'none'");
     let policy = if scripted {

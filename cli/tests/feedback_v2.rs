@@ -793,6 +793,62 @@ fn git_status_parser_counts_one_char_unstaged_same_suffix_staged_and_renamed_pat
     assert_eq!(diff_count(dir), Some(5));
 }
 
+/// A recording `curl` on PATH stands in for the network, so the built-in collector is never contacted.
+#[cfg(unix)]
+#[test]
+fn feedback_send_needs_no_endpoint_and_honors_overrides() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cfg = dir.join("cfg");
+    let bin = dir.join("bin");
+    let urls = dir.join("urls");
+    fs::create_dir(&bin).unwrap();
+    let curl = bin.join("curl");
+    fs::write(
+        &curl,
+        "#!/bin/sh\ncat >/dev/null\nfor url; do :; done\nprintf '%s\\n' \"$url\" >>\"$CURL_URLS\"\n\
+         printf '{\"id\":\"diary\",\"deleteToken\":\"token\"}\\n201'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    write_staged_fixture(dir, "ready");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+
+    let variable = ("EXACT3_FEEDBACK_ENDPOINT", "https://variable.example");
+    let flag = ["--endpoint", "https://flag.example"];
+    let cases = [
+        (
+            &[][..],
+            None,
+            "https://expo-authoring-diaries-v2.ccheever-0f6.workers.dev",
+        ),
+        (&[][..], Some(variable), variable.1),
+        (&flag[..], Some(variable), flag[1]),
+    ];
+    let mut expected = String::new();
+    for (extra, env, base) in cases {
+        let mut args = vec!["feedback", "send", "--staged", "ready", "--json"];
+        args.extend(extra);
+        let mut envs = vec![
+            ("EXACT3_FEEDBACK_AUTO_SEND", "1"),
+            ("EXACT3_FEEDBACK_TOKEN", "tok"),
+            ("PATH", &path),
+            ("CURL_URLS", urls.to_str().unwrap()),
+        ];
+        envs.extend(env);
+        let out = run_bin(dir, &cfg, &args, &envs);
+        assert!(
+            out.status.success(),
+            "send to {base} failed: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        expected.push_str(&format!("{base}/v2/diary\n"));
+    }
+    assert_eq!(fs::read_to_string(&urls).unwrap(), expected);
+}
+
 #[test]
 fn feedback_send_refuses_path_traversal_and_endpoint_flag_injection() {
     let tmp = tempfile::tempdir().unwrap();

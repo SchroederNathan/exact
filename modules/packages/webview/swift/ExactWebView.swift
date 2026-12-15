@@ -52,8 +52,10 @@ public struct ExactWebViewPolicy: Sendable, Equatable {
 }
 
 @MainActor
-private func webConfiguration(scripts: Bool) -> WKWebViewConfiguration {
-  let config = WKWebViewConfiguration()
+private func webConfiguration(
+  scripts: Bool, base: WKWebViewConfiguration? = nil
+) -> WKWebViewConfiguration {
+  let config = base ?? WKWebViewConfiguration()
   config.defaultWebpagePreferences.allowsContentJavaScript = scripts
   config.websiteDataStore = .nonPersistent()
   return config
@@ -483,6 +485,24 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     }
   }
 
+  @MainActor
+  func localReaderRules(_ rules: String) async throws -> WKContentRuleList? {
+    let list = try await WKContentRuleListStore.default().compileContentRuleList(
+      forIdentifier: "exact.webview.reader", encodedContentRuleList: rules)
+    return Task.isCancelled ? nil : list
+  }
+
+  @MainActor
+  func localReaderView(
+    scripts: Bool, list: WKContentRuleList, base: WKWebViewConfiguration? = nil
+  ) -> WKWebView {
+    let config = webConfiguration(scripts: scripts, base: base)
+    config.preferences.javaScriptCanOpenWindowsAutomatically = false
+    config.mediaTypesRequiringUserActionForPlayback = .all
+    config.userContentController.add(list)
+    return WKWebView(frame: .zero, configuration: config)
+  }
+
   /// A single local document. The host resolves its declaration in the live session.
   @MainActor
   final class ExactWebViewReader: NSView {
@@ -616,6 +636,7 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       policy: @escaping @MainActor () -> Bool,
       resized: @escaping @MainActor (Float, Float) -> Bool,
       loaded: (@MainActor () -> Bool)? = nil, receive: (@MainActor (String?) -> Bool)? = nil,
+      prepared: (@MainActor (Bool, String) -> WKWebView?)? = nil,
       csp: String, rules: String
     ) {
       let key = Document(
@@ -672,18 +693,20 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
           return
         }
         do {
-          let list = try await WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "exact.webview.reader", encodedContentRuleList: rules)
+          let candidate: WKWebView?
+          if let prepared = prepared?(receive != nil, rules) {
+            candidate = prepared
+          } else {
+            candidate = try await localReaderRules(rules).map {
+              localReaderView(scripts: receive != nil, list: $0)
+            }
+          }
           guard let self, !Task.isCancelled, self.gate === gate, policy() else { return }
-          guard let list else {
+          guard let view = candidate else {
             self.refuse(resized)
             return
           }
-          let config = webConfiguration(scripts: receive != nil)
-          config.preferences.javaScriptCanOpenWindowsAutomatically = false
-          config.mediaTypesRequiringUserActionForPlayback = .all
-          config.userContentController.add(list)
-          let view = WKWebView(frame: self.bounds, configuration: config)
+          view.frame = self.bounds
           view.navigationDelegate = gate
           if let receive {
             let events = LocalReaderEvents { [weak self] message in
