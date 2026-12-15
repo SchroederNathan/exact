@@ -200,3 +200,41 @@ fn a_decoded_outline_cannot_hide_focus_or_theme_bindings() {
     let mac = exact_core_link::DYNAMIC.admit_appkit(&themed).unwrap();
     assert_eq!(mac.missing.get("value.style.outline_style"), Some(&1));
 }
+
+#[test]
+fn repeated_outlines_check_each_value_and_the_whole_site() {
+    use exact_plan::{BindingKind, BindingsRange, Plan};
+    let plan = compile("component App:\n  view:\n    view outline=\"none\" tabindex=0\n");
+    let row = |kind| plan.bindings.iter().find(|b| b.kind == kind).unwrap();
+    let outline = row(BindingKind::Style);
+    let focus = row(BindingKind::Prop);
+    let invalid = exact_plan::BindingsRow {
+        expr: focus.expr,
+        ..outline
+    };
+    for n in [8, 64] {
+        for (last, expected) in [(None, 0), (Some(invalid), 1), (Some(focus), n)] {
+            let mut repeated = plan.clone();
+            let rows = repeated.bindings.to_mut();
+            rows.clear();
+            rows.resize(n, outline);
+            rows.extend(last);
+            repeated.nodes.to_mut()[0].bindings = BindingsRange {
+                start: 0,
+                len: rows.len() as u32,
+            };
+            let wire = Plan::decode(&repeated.encode()).unwrap();
+            let report = admit(&wire).unwrap();
+            assert_eq!(
+                report
+                    .missing
+                    .get("value.style.outline_style")
+                    .copied()
+                    .unwrap_or(0),
+                expected,
+                "{n} outlines followed by {last:?}: {:?}",
+                report.missing
+            );
+        }
+    }
+}

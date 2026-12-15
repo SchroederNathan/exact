@@ -10,7 +10,7 @@ use crate::plist::{
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
-use exact_core_plan::{style_opt_outs, AdmissionHost};
+use exact_core_plan::{AdmissionHost, StyleOptOuts};
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
@@ -1038,10 +1038,11 @@ pub fn uikit_style_nodes(
 pub fn uikit_node_style<'p>(
     plan: &'p Plan,
     site: NodesId,
-    opt_out: &'p impl Fn(&NodesRow, &BindingsRow) -> Option<bool>,
+    opt_outs: &'p StyleOptOuts<'_, { u32::MAX }>,
 ) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + 'p {
     use exact_core_plan::presentation;
     let node = plan.node(site);
+    let opt_out = opt_outs.for_node(node);
     let mut rotation = None;
     move |binding, glyph_conflict| {
         let id = binding.id.into();
@@ -1061,7 +1062,7 @@ pub fn uikit_node_style<'p>(
             || (id == exact_schema::StyleId::TextBoxTrim as u32
                 && !glyph_conflict
                 && trim_label(plan, site))
-            || opt_out(&node, binding) == Some(true)
+            || opt_out(binding) == Some(true)
             || exact_core_plan::selectable_group(plan, site, binding)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site))
@@ -1072,10 +1073,10 @@ pub fn uikit_node_style<'p>(
 }
 
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
-    let opt_out = style_opt_outs::<{ u32::MAX }>(plan, AdmissionHost::UIKit);
+    let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_out);
+            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))

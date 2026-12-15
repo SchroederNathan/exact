@@ -1043,13 +1043,14 @@ fn an_outline_only_product_skips_selection_lookups() {
                 .map(|binding| (node, binding))
         })
         .unwrap();
-    let opt_out = exact_core_plan::style_opt_outs::<{ OUTLINE.selection() }>(
+    let opt_outs = exact_core_plan::StyleOptOuts::<{ OUTLINE.selection() }>::new(
         &plan,
         exact_core_plan::AdmissionHost::UIKit,
     );
-    assert_eq!(opt_out(&node, &binding), Some(true));
+    let opt_out = opt_outs.for_node(node);
+    assert_eq!(opt_out(&binding), Some(true));
     binding.id = StyleId::UserSelect as u16;
-    assert_eq!(opt_out(&node, &binding), None);
+    assert_eq!(opt_out(&binding), None);
     // An out-of-range declaration makes any lookup observable.
     assert!(
         !exact_core_plan::selectable_text::<{ OUTLINE.selection() }>(

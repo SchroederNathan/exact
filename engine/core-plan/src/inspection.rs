@@ -872,7 +872,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     };
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
-    let opt_out = style_opt_outs::<SELECT>(p, host);
+    let opt_outs = StyleOptOuts::<SELECT>::new(p, host);
     let selection = support::unread_style::<SELECT>(exact_schema::StyleId::UserSelect as u16);
     let groups = selection && native_tables::uikit_scene(host, links.style_column);
     let paragraphs = groups || (selection && host == AdmissionHost::AppKit);
@@ -891,6 +891,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         .iter()
         .any(|style| rules.contains_key(&(BindingKind::Style, *style as u16)));
     for (i, n) in p.nodes.iter().enumerate() {
+        let opt_out = opt_outs.for_node(n);
         if filters {
             for id in n.bindings.iter().filter(|id| {
                 let b = p.binding(*id);
@@ -1244,7 +1245,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && bindings[id.0 as usize].rule.is_some()
-                && opt_out(&n, &b) == Some(false)
+                && opt_out(&b) == Some(false)
                 && !(groups && selectable_group(p, exact_plan::NodesId(i as u32), &b))
                 && !(paragraphs
                     && selection_binding(p, &b)

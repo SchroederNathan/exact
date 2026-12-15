@@ -576,6 +576,7 @@ grow = [
   [9, "Require a linked host for nonroot entries in routed apps. LLP 1242 D3."],
   [2, "Reuse the outline theme check in the stamped UIKit preflight (LLP 1190)."],
   [1, "Check both opt-out rows when classifying a stamped plan (LLP 1190)."],
+  [1, "Reuse the focus check for every declaration on a stamped node (LLP 1190)."],
 ]
 
 [[piece]]
@@ -1861,6 +1862,7 @@ grow = [
   [11, "Resolve a theme token named none once per outline admission walk (LLP 1190)."],
   [9, "Check the outline theme before AppKit selects the focus ring override (LLP 1252 D3)."],
   [2, "Limit outline and selection checks to the rows linked by each product (LLP 1190)."],
+  [19, "Check focus once per node while validating every decoded outline value (LLP 1190)."],
 ]
 
 [[piece]]

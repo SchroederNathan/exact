@@ -142,32 +142,53 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
     }
 }
 
-/// Check selection and focus ring opt-outs in one plan walk. Unselected
-/// and unrelated styles return `None`. Only a literal outline reads the theme.
-pub fn style_opt_outs<const SELECT: u32>(
-    p: &Plan,
+/// Cache the theme lookup for one plan walk and the focus check for one node.
+/// Decoded plans can repeat an outline declaration on the same node.
+pub struct StyleOptOuts<'p, const SELECT: u32> {
+    plan: &'p Plan,
     host: crate::AdmissionHost,
-) -> impl Fn(&exact_plan::NodesRow, &BindingsRow) -> Option<bool> + '_ {
-    use crate::vocab::{NodeType, StyleId};
-    let unthemed = core::cell::LazyCell::new(|| unthemed_none(p));
-    move |node, b| {
-        if b.kind != BindingKind::Style
-            || !support::unread_style::<SELECT>(b.id)
-            || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
-        {
-            return None;
+    unthemed: core::cell::OnceCell<bool>,
+}
+
+impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
+    pub fn new(plan: &'p Plan, host: crate::AdmissionHost) -> Self {
+        Self {
+            plan,
+            host,
+            unthemed: core::cell::OnceCell::new(),
         }
-        if b.id == StyleId::OutlineStyle as u16 {
-            let passive_box = || node.node_type == NodeType::View as u8 && passive(p, node);
-            return Some(
-                literal_none(p, b)
-                    && *unthemed
-                    && (host == crate::AdmissionHost::AppKit
-                        || plain_label(p, node)
-                        || passive_box()),
-            );
+    }
+
+    /// Unselected and unrelated styles return `None`.
+    pub fn for_node(
+        &self,
+        node: exact_plan::NodesRow,
+    ) -> impl Fn(&BindingsRow) -> Option<bool> + '_ {
+        use crate::vocab::{NodeType, StyleId};
+        let passive = core::cell::LazyCell::new(move || passive(self.plan, &node));
+        move |b| {
+            if b.kind != BindingKind::Style
+                || !support::unread_style::<SELECT>(b.id)
+                || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
+            {
+                return None;
+            }
+            if !literal_none(self.plan, b) {
+                return Some(false);
+            }
+            let outline = b.id == StyleId::OutlineStyle as u16;
+            if outline {
+                if !self.unthemed.get_or_init(|| unthemed_none(self.plan)) {
+                    return Some(false);
+                }
+                if self.host == crate::AdmissionHost::AppKit {
+                    return Some(true);
+                }
+            }
+            let label = node.node_type == NodeType::Text as u8;
+            let box_outline = outline && node.node_type == NodeType::View as u8;
+            Some((label || box_outline) && *passive)
         }
-        Some(literal_none(p, b) && plain_label(p, node))
     }
 }
 
