@@ -411,6 +411,27 @@ fn only_authored_mac_focus_rings_select_the_override() {
 }
 
 #[test]
+fn the_mac_focus_ring_override_stays_on_the_declaring_site() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column outline="none":
+      view tabindex=0
+      input aria-label="Title"
+      input aria-label="Search" outline-style="none"
+      text "Caption" outline="none"
+"#,
+    )
+    .unwrap();
+    let overrides = plan
+        .nodes
+        .iter()
+        .map(|node| exact_core_plan::suppress_focus_ring::<{ u32::MAX }>(&plan, &node))
+        .collect::<Vec<_>>();
+    assert_eq!(overrides, [true, false, false, true, false]);
+}
+
+#[test]
 fn only_grouped_header_candidates_link_appkit_pinning() {
     for (position, selected) in [
         ("", false),
