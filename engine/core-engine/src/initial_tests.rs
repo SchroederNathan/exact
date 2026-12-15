@@ -213,3 +213,61 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
         ["bubble.left", "star.fill", "star.fill", "star.fill"]
     );
 }
+
+#[cfg(exact_native)]
+#[test]
+fn selection_boundary_follows_the_excluded_box_through_remounts() {
+    use super::*;
+    use crate::failure_tests::{test_host, Host, Op};
+    use exact_scene::{Text, TextSelection};
+
+    let plan = contract::compile(
+        r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      column user-select="text" testId="owner":
+        text "Before"
+        if shown:
+          row user-select="none":
+            text "Caption"
+            text "Credit"
+        text "After"
+"#,
+    )
+    .unwrap();
+    let mut inputs = test_host(DEFAULT_VIEWPORT);
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut host = Host {
+        engine: CoreEngine::new(plan, 7, inputs).unwrap(),
+        scene: Default::default(),
+        last: None,
+    };
+    host.engine.open("/").unwrap();
+    for turn in 0..3 {
+        if turn > 0 {
+            host.apply(&Op::Press("toggle"));
+        }
+        host.apply(&Op::Present);
+        let owner = host.node("owner");
+        let scene = &host.scene;
+        assert_eq!(scene.row::<TextSelection>(owner).unwrap().0.enabled, 1);
+        let members = &scene.item(owner).unwrap().children;
+        let excluded = turn != 1;
+        assert_eq!(members.len(), 2 + usize::from(excluded));
+        assert_eq!(
+            scene.tables().sides.text_selections.len(),
+            1 + usize::from(excluded)
+        );
+        if excluded {
+            let box_id = members[1];
+            assert_eq!(scene.row::<TextSelection>(box_id).unwrap().0.enabled, 0);
+            let children = &scene.item(box_id).unwrap().children;
+            assert_eq!(scene.row::<Text>(children[0]).unwrap().1, "Caption");
+            assert_eq!(scene.row::<Text>(children[1]).unwrap().1, "Credit");
+        }
+    }
+}

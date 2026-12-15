@@ -20,60 +20,6 @@ fn passive_box_selection_exclusion_keeps_the_bare_scene() {
     assert_eq!(render(r#"user-select="none""#), render(""));
 }
 
-#[cfg(exact_native)]
-#[test]
-fn selection_boundary_follows_the_excluded_box_through_remounts() {
-    use super::{find, Event};
-    use exact_scene::TextSelection;
-    let plan = contract::compile(
-        r#"component App:
-  state shown = true
-  action toggle:
-    shown = !shown
-  view:
-    column:
-      button "Toggle" press=toggle testId="toggle"
-      column user-select="text" testId="owner":
-        text "Before"
-        if shown:
-          row user-select="none" testId="excluded":
-            text "Caption"
-            text "Credit"
-        text "After"
-"#,
-    )
-    .unwrap();
-    let mut inputs = host(VIEWPORT);
-    inputs.column = exact_core_plan::StyleColumn::Ios;
-    let mut engine = exact_core_engine::CoreEngine::new(plan, 1, inputs).unwrap();
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    for turn in 0..3 {
-        let ack = received(&mut engine, &mut scene);
-        let owner = find(&mut engine, "owner").unwrap();
-        let excluded = find(&mut engine, "excluded");
-        assert_eq!(scene.row::<TextSelection>(owner).unwrap().0.enabled, 1);
-        assert_eq!(excluded.is_some(), turn != 1);
-        assert_eq!(
-            scene.tables().sides.text_selections.len(),
-            1 + usize::from(excluded.is_some())
-        );
-        if let Some(box_id) = excluded {
-            assert_eq!(scene.item(owner).unwrap().children[1], box_id);
-            assert_eq!(scene.row::<TextSelection>(box_id).unwrap().0.enabled, 0);
-            let children = &scene.item(box_id).unwrap().children;
-            assert_eq!(scene.row::<Text>(children[0]).unwrap().1, "Caption");
-            assert_eq!(scene.row::<Text>(children[1]).unwrap().1, "Credit");
-        }
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        if turn < 2 {
-            let node = find(&mut engine, "toggle").unwrap();
-            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-            assert_eq!(engine.run(), Verdict::Accepted);
-        }
-    }
-}
-
 #[cfg(exact_typography)]
 #[test]
 fn shown_hyphens_match_the_paragraph_without_changing_source_offsets() {
