@@ -203,14 +203,11 @@ impl Preflight<'_> {
                 }
             }
         }
-        if entries[0]
-            .vertex_inputs
-            .iter()
-            .any(|input| !locations.contains(&input.location))
-        {
-            return Err(
-                "missing Vulkan vertex attribute; fix: supply every reflected location".into(),
-            );
+        if !exact_gpu_manifest::serves(entries[0], &desc.vertices) {
+            return Err(format!(
+                "Vulkan vertex entry `{}` has incompatible attributes; fix: supply each location with its reflected numeric kind",
+                entries[0].name
+            ));
         }
         Ok(minimums(&entries))
     }

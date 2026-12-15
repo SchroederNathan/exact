@@ -191,7 +191,7 @@ pub fn rewrite_frames(
         if variant.stage(name, stage).is_none() {
             return Err(format!(
                 "a recorded pipeline names {stage:?} entry `{}`, which its vertex layouts do not \
-                 serve; fix: supply every location the entry reads",
+                 serve; fix: supply each input location with its reflected numeric kind",
                 String::from_utf8_lossy(name)
             ));
         }

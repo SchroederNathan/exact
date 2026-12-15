@@ -1,9 +1,6 @@
 //! LLP 1187 D3. One field order serves the bake seal, the file and its decoder.
 use super::*;
-use exact_gpu_device::{
-    BindingKind, ScalarKind, ShaderBindingReflection, ShaderEntryReflection, VertexAttribute,
-    VertexFormat, VertexInput, VertexStep,
-};
+use exact_gpu_device::{ShaderBindingReflection, VertexAttribute, VertexStep};
 
 const MAGIC: [u8; 8] = *b"EXMTLMNF";
 const FILE_VERSION: u32 = 5;
@@ -432,7 +429,9 @@ pub fn decode_metal_manifest(bytes: &[u8]) -> Result<Vec<BakedMetalVariant>, Str
         return Err("invalid Metal manifest file magic".into());
     }
     if u32::get(&mut r)? != FILE_VERSION {
-        return Err("unsupported Metal manifest file version; fix: rebake the shader bundle".into());
+        return Err(
+            "unsupported Metal manifest file version; fix: rebake the shader bundle".into(),
+        );
     }
     let entries = r.list()?;
     if !r.0.is_empty() {

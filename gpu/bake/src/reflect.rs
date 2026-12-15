@@ -1,6 +1,6 @@
 use exact_gpu_device::{
     BindingKind, ShaderBindingReflection, ShaderEntryReflection, ShaderKey, ShaderReflection,
-    Stages, VertexFormat, VertexInput, VertexLayout,
+    Stages, VertexInput,
 };
 use naga::{
     AddressSpace, Binding, ImageClass, ImageDimension, Module, ScalarKind, ShaderStage,
@@ -8,7 +8,7 @@ use naga::{
     proc::Layouter,
     valid::{Capabilities, ModuleInfo, ValidationFlags, Validator},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub(crate) const TRANSLATOR: &str = exact_gpu_manifest::SHADER_TRANSLATOR;
 
@@ -306,60 +306,6 @@ pub fn reflect_wgsl(wgsl: &str) -> Result<(ShaderKey, ShaderReflection), String>
 
 pub fn shader_key(wgsl: &str) -> Result<ShaderKey, String> {
     Ok(reflect_wgsl(wgsl)?.0)
-}
-
-/// Refuses a layout whose attribute at a location a vertex entry reads has another numeric
-/// type than that input, before the layout is sealed with the shader. Both bakes apply it,
-/// so a layout either platform accepts serves the same vertex entries on each.
-pub(crate) fn vertex_types(module: &Module, layouts: &[&[VertexLayout]]) -> Result<(), String> {
-    let kind = |ty: naga::Handle<naga::Type>| match module.types[ty].inner {
-        TypeInner::Scalar(s) | TypeInner::Vector { scalar: s, .. } => Some(s.kind),
-        _ => None,
-    };
-    let mut inputs = BTreeMap::new();
-    for ep in module
-        .entry_points
-        .iter()
-        .filter(|e| e.stage == ShaderStage::Vertex)
-    {
-        let mut add = |binding: &Option<Binding>, ty| {
-            if let Some(Binding::Location { location, .. }) = binding {
-                inputs.insert((ep.name.clone(), *location), kind(ty));
-            }
-        };
-        for arg in &ep.function.arguments {
-            add(&arg.binding, arg.ty);
-            if let TypeInner::Struct { members, .. } = &module.types[arg.ty].inner {
-                for member in members {
-                    add(&member.binding, member.ty);
-                }
-            }
-        }
-    }
-    for attribute in layouts
-        .iter()
-        .flat_map(|l| l.iter())
-        .flat_map(|v| &v.attributes)
-    {
-        // Exhaustive, so an appended format is classified before it is accepted.
-        let format = match attribute.format {
-            VertexFormat::Uint32 => ScalarKind::Uint,
-            VertexFormat::Float32
-            | VertexFormat::Float32x2
-            | VertexFormat::Float32x3
-            | VertexFormat::Float32x4
-            | VertexFormat::Unorm8x4 => ScalarKind::Float,
-        };
-        for ((entry, location), input) in &inputs {
-            if *location == attribute.location && *input != Some(format) {
-                return Err(format!(
-                    "vertex attribute {:?} at location {location} disagrees with entry {entry}'s input {input:?}; fix: match the attribute format to the shader input",
-                    attribute.format
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn for_each_location(

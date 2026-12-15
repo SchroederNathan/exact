@@ -1,8 +1,8 @@
 #[path = "coordinate_one.rs"]
 mod coordinate_one;
-use crate::reflect::{Shader, interfaces, vertex_types};
+use crate::reflect::{Shader, interfaces};
 use exact_gpu_device::VertexLayout;
-use exact_gpu_manifest::{vertex_layouts_digest, vulkan::BakedVulkanShader};
+use exact_gpu_manifest::{check_vertex_layout, vertex_layouts_digest, vulkan::BakedVulkanShader};
 use naga::{
     back::spv::{self, BindingInfo, Capability, WriterFlags},
     proc::{BoundsCheckPolicies, BoundsCheckPolicy},
@@ -75,13 +75,8 @@ pub fn bake_vulkan(
                 .into(),
         );
     }
-    let compute_only = shader
-        .reflection
-        .entries
-        .iter()
-        .all(|e| e.stage == exact_gpu_device::Stages::Compute);
-    if !compute_only {
-        vertex_types(&shader.module, layouts)?;
+    for layout in layouts {
+        check_vertex_layout(&shader.reflection.entries, layout)?;
     }
     let restrict = BoundsCheckPolicy::Restrict;
     let options = spv::Options {
@@ -256,7 +251,7 @@ mod tests {
     fn a_vertex_layout_whose_types_disagree_with_the_shader_is_refused() {
         use exact_gpu_device::{VertexAttribute, VertexFormat, VertexStep};
         let wgsl = "@vertex fn vs(@location(0) i: u32, @location(1) p: vec2f) -> @builtin(position) vec4f { return vec4f(p, f32(i), 1.); }";
-        let module = Shader::parse(wgsl).unwrap().module;
+        let reflection = Shader::parse(wgsl).unwrap().reflection;
         let layout = |first| {
             vec![VertexLayout {
                 stride: 12,
@@ -275,8 +270,9 @@ mod tests {
                 ],
             }]
         };
-        vertex_types(&module, &[&layout(VertexFormat::Uint32)]).unwrap();
-        let error = vertex_types(&module, &[&layout(VertexFormat::Float32)]).unwrap_err();
+        check_vertex_layout(&reflection.entries, &layout(VertexFormat::Uint32)).unwrap();
+        let error =
+            check_vertex_layout(&reflection.entries, &layout(VertexFormat::Float32)).unwrap_err();
         assert!(error.contains("disagrees"), "{error}");
     }
 
