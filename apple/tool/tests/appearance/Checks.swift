@@ -458,7 +458,7 @@ final class AppearanceChecks {
       check(false, "missing attributed paragraph")
     }
     guard stage < 2 else {
-      report()
+      checkInheritedShadows(host, finish: report)
       return
     }
     paintRevision = snapshot.header.revision
@@ -542,15 +542,21 @@ final class AppearanceChecks {
       if stage == 0 { firstTile = tile }
       if stage == 1 { check(tile === firstTile, "tile was not recycled") }
       check(fill.frame == tile.bounds && tile.bounds.size == size, "gradient kept recycled bounds")
+      var dark = host.traitCollection.userInterfaceStyle == .dark
+      #if COLOUR_SCOPES
+        if let _: ExactSceneColourScope = host.snapshot?.row(UInt32(tile.tag), .colourscope) {
+          dark = stage == 2
+        }
+      #endif
       let stop = (fill.colors as? [CGColor])?.first.map { UIColor(cgColor: $0) }
       let ramp = colour(stop, tile.traitCollection)?.map { Int(($0 * 255).rounded()) }
       check(
-        ramp == (stage == 2 ? [38, 53, 125, 255] : [45, 144, 130, 255]),
+        ramp == (dark ? [38, 53, 125, 255] : [45, 144, 130, 255]),
         "gradient missed the recycled scope")
       let ink = child.sublayers?.first?.shadowColor.map { UIColor(cgColor: $0) }
       let rgba = colour(ink, tile.traitCollection)?.map { Int(($0 * 255).rounded()) }
       check(
-        rgba == (stage == 2 ? [255, 221, 32, 255] : [20, 103, 61, 255]),
+        rgba == (dark ? [255, 221, 32, 255] : [20, 103, 61, 255]),
         "inset kept the old scheme \(String(describing: rgba))")
       check(
         child.zPosition > fill.zPosition && child.sublayers?.first?.shadowPath != nil,
@@ -595,17 +601,20 @@ final class AppearanceChecks {
     } else {
       check(false, "missing material or inset")
     }
-    if stage == 0 { checkInheritedShadows(host) }
   }
-  private func checkInheritedShadows(_ host: SessionView) {
+  private func checkInheritedShadows(_ host: SessionView, finish: @escaping () -> Void) {
     func box(_ name: String) -> UIView? {
       host.views.values.first { $0.accessibilityIdentifier == name }
     }
     guard let scope = box("shadowScope"), let direct = box("directShadow"),
-      let owner = box("shadowOwner"),
-      let carrier = host.layers.values.first(where: { $0.superlayer === owner.layer })
+      let owner = box("shadowOwner"), let control = box("pressShadow") as? UIControl,
+      let carrier = host.layers.values.first(where: { $0.superlayer === owner.layer }),
+      let material = box("shadowMaterial"),
+      let effect = material.subviews.compactMap({ $0 as? UIVisualEffectView }).first,
+      let wrapped = host.layers.values.first(where: { $0.superlayer === effect.contentView.layer })
     else {
       check(false, "missing shadow owners")
+      finish()
       return
     }
     func inset(_ layer: CALayer) -> [Int]? {
@@ -614,17 +623,30 @@ final class AppearanceChecks {
       return colour(ink, scope.traitCollection)?.map { Int(($0 * 255).rounded()) }
     }
     // A controller can change the inherited scheme without publishing another scene.
-    for style in [UIUserInterfaceStyle.light, .dark, .unspecified] {
+    func apply(_ styles: ArraySlice<UIUserInterfaceStyle>) {
+      guard let style = styles.first else {
+        finish()
+        return
+      }
       scope.overrideUserInterfaceStyle = style
       if #available(iOS 17, *) { scope.updateTraitsIfNeeded() }
-      let scheme = style == .unspecified ? host.traitCollection.userInterfaceStyle : style
-      let expected = scheme == .dark ? [255, 221, 32, 255] : [20, 103, 61, 255]
-      check(
-        direct.traitCollection.userInterfaceStyle == scheme
-          && owner.traitCollection.userInterfaceStyle == scheme, "inherited scheme did not arrive")
-      check(inset(direct.layer) == expected, "direct shadow ignored the delivered scheme")
-      check(inset(carrier) == expected, "layer shadow ignored the delivered scheme")
+      DispatchQueue.main.async {
+        let scheme = style == .unspecified ? host.traitCollection.userInterfaceStyle : style
+        let expected = scheme == .dark ? [255, 221, 32, 255] : [20, 103, 61, 255]
+        self.check(
+          direct.traitCollection.userInterfaceStyle == scheme
+            && owner.traitCollection.userInterfaceStyle == scheme
+            && control.traitCollection.userInterfaceStyle == scheme
+            && effect.contentView.traitCollection.userInterfaceStyle == scheme,
+          "inherited scheme did not arrive")
+        self.check(inset(direct.layer) == expected, "direct shadow ignored the delivered scheme")
+        self.check(inset(carrier) == expected, "layer shadow ignored the delivered scheme")
+        self.check(inset(control.layer) == expected, "pressable shadow ignored the delivered scheme")
+        self.check(inset(wrapped) == expected, "material shadow ignored the delivered scheme")
+        apply(styles.dropFirst())
+      }
     }
+    apply([.light, .dark, .unspecified])
   }
   func readWindowPaint(_ host: SessionView) {
     guard let snapshot = host.snapshot, let window = host.window else {

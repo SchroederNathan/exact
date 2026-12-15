@@ -18,7 +18,6 @@ extension SceneBox {
     let scheme = traitCollection.userInterfaceStyle
     let id = UInt32(truncatingIfNeeded: tag)
     guard previous?.userInterfaceStyle != scheme, let host, host.views[id] === self else { return }
-    if #unavailable(iOS 17) { refreshInheritedShadows(host, id) }
     guard let layer = host.layers[id] as? ScopedPaintLayer, layer.traitOwner === self else {
       return
     }
@@ -119,4 +118,3 @@ extension SessionView {
 }
 
 @inline(__always) private func refreshScopedShadow<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func refreshInheritedShadows<T: UIView>(_: T, _: UInt32) {}

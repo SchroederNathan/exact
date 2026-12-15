@@ -15,6 +15,10 @@ func suppressLayerActions(_ layer: CALayer) {
 
 final class SceneScroll: SceneScrollBase {
   weak var host: SessionView?
+  override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+    super.traitCollectionDidChange(previous)
+    refreshInheritedShadows(host, self, previous)
+  }
   var hasClipMask = false
   var topPaintRank: CGFloat = 0
   var hasFocusableChildren = false
@@ -42,9 +46,11 @@ final class SceneScroll: SceneScrollBase {
   }
 }
 final class SceneControl: UIControl {
+  weak var host: SessionView?
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
     refreshGradientForTraits(self as UIView)
+    refreshInheritedShadows(host, self, previous)
   }
   var slop = UIEdgeInsets.zero
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -58,6 +64,7 @@ class SceneBox: UIView {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
     refreshGradientForTraits(self as UIView)
+    refreshInheritedShadows(host, self, previous)
     refreshScopedPaint(after: previous)
   }
   weak var host: SessionView?
@@ -703,6 +710,8 @@ private func presentsTransforms<T: UIView>(_: T) -> Bool { false }
 private func boxShadowFaceHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always)
 private func refreshBoxShadowAppearanceHook<T: UIView>(_: T) {}
+@inline(__always)
+private func refreshInheritedShadows<T: UIView>(_: T?, _: UIView, _: UITraitCollection?) {}
 @inline(__always)
 private func refreshMotionAppearanceHook<T: UIView>(_: T) {}
 @inline(__always)

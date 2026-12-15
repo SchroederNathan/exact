@@ -227,14 +227,18 @@ fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> 
 fn inline_runs_and_backgrounds_follow_their_mounted_owners() -> Result<()> {
     fn check(row: &Value) {
         assert_eq!(row["failures"], serde_json::json!([]), "{row}");
-        assert_eq!(row["comparisons"], 144, "{row}");
+        assert_eq!(row["comparisons"], 150, "{row}");
     }
     let source = include_str!("inline.contract");
     check_paint_colours(source, "--paint-runs", check)?;
     // Without the hidden run the product uses the flat accessibility traversal.
     let flat = source.replace("        text \"decoration\" aria-hidden=true\n", "");
     assert_ne!(flat, source);
-    check_paint_colours(&flat, "--paint-runs", check)
+    check_paint_colours(&flat, "--paint-runs", check)?;
+    // Static products can link dynamic shadows without the colour-scope presenter.
+    let inherited = source.replace(r#" color-scheme=(stage == 2 ? "dark" : "light")"#, "");
+    assert_ne!(inherited, source);
+    check_paint_colours(&inherited, "--paint-runs", check)
 }
 
 fn check_paint_colours(fixture: &str, mode: &str, check: impl Fn(&Value)) -> Result<()> {

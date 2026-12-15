@@ -22,6 +22,7 @@ final class BoxShadowHost {
   }
 
   private var entries: [UInt32: Carriers] = [:]
+  private var pendingAppearance = false
 
   private static func assocKey() -> UnsafeRawPointer {
     UnsafeRawPointer(Unmanaged.passUnretained(ShadowHostAssocKey.token).toOpaque())
@@ -89,21 +90,19 @@ final class BoxShadowHost {
     let owner = session.views[id] ?? placement?.0 ?? session
     let traits = owner.traitCollection
     // UIKit can deliver an inherited scheme after the scene and scope walks have finished.
-    if #available(iOS 17, *) {
-      let dynamic = parsed.contains { $0.lightRgba != $0.darkRgba }
-      let observed = dynamic ? owner : nil
-      if entry.owner !== observed {
-        entry.unregister?()
-        entry.unregister = nil
-        entry.owner = observed
-        if let observed {
-          let token = observed.registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
-            [weak self, weak session] (view: UIView, _) in
-            guard let session, self?.entries[id]?.owner === view else { return }
-            self?.sync(id, on: session)
-          }
-          entry.unregister = { [weak observed] in observed?.unregisterForTraitChanges(token) }
+    let dynamic = parsed.contains { $0.lightRgba != $0.darkRgba }
+    let observed = dynamic ? owner : nil
+    if entry.owner !== observed {
+      entry.unregister?()
+      entry.unregister = nil
+      entry.owner = observed
+      if #available(iOS 17, *), let observed {
+        let token = observed.registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+          [weak self, weak session] (view: UIView, _) in
+          guard let session, self?.entries[id]?.owner === view else { return }
+          self?.sync(id, on: session)
         }
+        entry.unregister = { [weak observed] in observed?.unregisterForTraitChanges(token) }
       }
     }
     let paint: ExactScenePaint? = snapshot.row(id, .paint)
@@ -203,16 +202,30 @@ final class BoxShadowHost {
   }
 
   func refreshAppearance(on session: SessionView) {
-    for id in Array(entries.keys) {
+    for id in Array(entries.keys) where entries[id]?.owner != nil {
       sync(id, on: session)
     }
   }
 
   func refreshAppearance(_ id: UInt32, on session: SessionView) {
-    guard entries[id] != nil else { return }
-    let owner = session.views[id] ?? session.placement(id)?.0 ?? session
-    if #available(iOS 17, *) { owner.updateTraitsIfNeeded() }
-    sync(id, on: session)
+    guard let owner = entries[id]?.owner else { return }
+    if #available(iOS 17, *) {
+      owner.updateTraitsIfNeeded()
+    } else {
+      scheduleAppearance(on: session)
+    }
+  }
+
+  func scheduleAppearance(on session: SessionView) {
+    // Before trait observation, material content can still have the previous scheme while
+    // its parent handles the change. Repaint once after UIKit updates the descendants.
+    guard !pendingAppearance else { return }
+    pendingAppearance = true
+    DispatchQueue.main.async { [weak self, weak session] in
+      guard let self, let session else { return }
+      self.pendingAppearance = false
+      self.refreshAppearance(on: session)
+    }
   }
 
   private func maxCornerRadius(_ p: ExactScenePaint?, for size: CGSize, spread: CGFloat) -> CGFloat
@@ -229,18 +242,14 @@ final class BoxShadowHost {
   }
 }
 
-// Before trait observation, a box delivers traits for itself and its viewless children.
-@MainActor func refreshInheritedShadows(_ session: SessionView, _ id: UInt32) {
-  guard let host = BoxShadowHost.attached(to: session), let snapshot = session.snapshot else {
-    return
-  }
-  var pending = [id]
-  while let node = pending.popLast() {
-    host.refreshAppearance(node, on: session)
-    for child in snapshot.children(node) where session.views[child] == nil {
-      pending.append(child)
-    }
-  }
+@MainActor func refreshInheritedShadows(
+  _ session: SessionView?, _ view: UIView, _ previous: UITraitCollection?
+) {
+  guard #unavailable(iOS 17), let session,
+    previous?.userInterfaceStyle != view.traitCollection.userInterfaceStyle,
+    session.views[UInt32(truncatingIfNeeded: view.tag)] === view
+  else { return }
+  BoxShadowHost.attached(to: session)?.scheduleAppearance(on: session)
 }
 
 // Shadows can be the only paint on a layer, or sit on a view with a direct fill.
