@@ -84,12 +84,12 @@ pub(crate) fn uikit_scene(host: crate::AdmissionHost, column: Option<crate::Styl
             && column == Some(crate::StyleColumn::Ios))
 }
 
-pub(crate) fn handlers(plan: &Plan) -> u8 {
+pub(crate) fn handlers(plan: &Plan, selection: bool) -> u8 {
     #[cfg(not(exact_core_no_std))]
-    if crate::presentation::hears_pan(plan) || crate::uses_selection_group(plan) {
+    if crate::presentation::hears_pan(plan) || (selection && crate::uses_selection_group(plan)) {
         return PRESENTATION;
     }
-    let _ = plan;
+    let _ = (plan, selection);
     0
 }
 
@@ -98,7 +98,7 @@ pub fn selection(plan: &Plan) -> u8 {
     return plan
         .bindings
         .iter()
-        .fold(handlers(plan), |mask, b| mask | binding(&b));
+        .fold(handlers(plan, true), |mask, b| mask | binding(&b));
     #[cfg(not(exact_native))]
     {
         let _ = plan;
@@ -110,7 +110,7 @@ pub fn selection(plan: &Plan) -> u8 {
 /// with `exact_native` (and optionally `exact_scene_admission` when `scene_admission == true`),
 /// independent of whether the build tool itself was compiled with `--cfg exact_native`.
 pub fn selection_for_native(plan: &Plan, scene_admission: bool) -> u8 {
-    plan.bindings.iter().fold(handlers(plan), |mask, b| {
+    plan.bindings.iter().fold(handlers(plan, true), |mask, b| {
         mask | binding_for(&b, |id| {
             crate::support::native_reader_for(id, scene_admission)
         })

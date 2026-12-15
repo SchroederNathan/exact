@@ -1060,6 +1060,50 @@ fn an_outline_only_product_skips_selection_lookups() {
     );
 }
 
+#[cfg(exact_native)]
+#[test]
+fn a_selection_group_requires_native_presentation_only_with_its_row() {
+    use exact_core_plan::UNREAD_ROWS;
+    use exact_kernel_style::StyleId;
+    let mut plan = Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/outline.plan"))).unwrap();
+    let mut links = OUTLINE.in_column(StyleColumn::Ios);
+    assert!(links.native.is_none());
+    let outline = links
+        .admit_linked::<false, { OUTLINE.selection() }>(&plan)
+        .unwrap();
+    assert!(outline.missing.is_empty(), "{:?}", outline.missing);
+    let mut pan = plan.clone();
+    pan.handlers[0].event = exact_plan::EventKind::Pan;
+    let pan = links
+        .admit_linked::<false, { OUTLINE.selection() }>(&pan)
+        .unwrap();
+    let none = plan.strings.iter().position(|word| word == "none").unwrap();
+    plan.strings.set(none, "text");
+    plan.bindings
+        .to_mut()
+        .iter_mut()
+        .find(|row| {
+            row.kind == exact_plan::BindingKind::Style && row.id == StyleId::OutlineStyle as u16
+        })
+        .unwrap()
+        .id = StyleId::UserSelect as u16;
+    let group = Plan::decode(&plan.encode()).unwrap();
+    let missing = links
+        .admit_linked::<false, { OUTLINE.selection() }>(&group)
+        .unwrap()
+        .missing;
+    links.property_mask |= UNREAD_ROWS;
+    let enabled = links
+        .admit_linked::<false, { OUTLINE.selection() | UNREAD_ROWS }>(&group)
+        .unwrap()
+        .missing;
+    let key = "prop.native-tables-unlinked";
+    assert_eq!(pan.missing.get(key), Some(&1), "{:?}", pan.missing);
+    assert_eq!(enabled.get(key), Some(&1), "{enabled:?}");
+    assert!(missing.contains_key("style.user_select"), "{missing:?}");
+    assert!(!missing.contains_key(key), "{missing:?}");
+}
+
 #[test]
 fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     let mut failures = vec![];

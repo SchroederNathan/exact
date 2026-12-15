@@ -486,8 +486,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut need_typography = styles.and_then(|unit| unit.typography).is_none();
     let mut need_stacking = SELECT & links.property_mask & PAINT_ORDER == 0;
     let (mut missing_typography, mut missing_stacking) = (false, false);
+    let selection = support::unread_style::<SELECT>(exact_schema::StyleId::UserSelect as u16);
     #[cfg(exact_native)]
-    let mut native_required = native_tables::handlers(p);
+    let mut native_required = native_tables::handlers(p, selection);
     for (index, b) in p.bindings.iter().enumerate() {
         let id = exact_plan::BindingsId(index as u32);
         let mut mapped = |key: String, count| {
@@ -873,7 +874,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
     let opt_outs = StyleOptOuts::<SELECT>::new(p, host);
-    let selection = support::unread_style::<SELECT>(exact_schema::StyleId::UserSelect as u16);
     let groups = selection && native_tables::uikit_scene(host, links.style_column);
     let paragraphs = groups || (selection && host == AdmissionHost::AppKit);
     let mut offsets = styles

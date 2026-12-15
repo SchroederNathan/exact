@@ -4,6 +4,7 @@ use std::{env, fs, path::PathBuf};
 mod selection_cases;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_native)");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     let hello_source = "../../apps/hello/app.contract";
     println!("cargo:rerun-if-changed={hello_source}");
