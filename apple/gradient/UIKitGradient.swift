@@ -2,12 +2,15 @@ import UIKit
 
 // A mount can precede trait propagation. Forcing an update here reenters the host's style pass.
 @MainActor private func gradientIsDark(_ view: UIView) -> Bool {
-  let local = view.overrideUserInterfaceStyle
-  if local != .unspecified { return local == .dark }
-  let owner = (view.next as? UIViewController)?.overrideUserInterfaceStyle ?? .unspecified
-  if owner != .unspecified { return owner == .dark }
-  if let parent = view.superview { return gradientIsDark(parent) }
-  return view.traitCollection.userInterfaceStyle == .dark
+  var style = view.overrideUserInterfaceStyle
+  if style == .unspecified, let controller = view.next as? UIViewController {
+    style = controller.overrideUserInterfaceStyle
+    if #available(iOS 17, *), controller.traitOverrides.contains(UITraitUserInterfaceStyle.self) {
+      style = controller.traitOverrides.userInterfaceStyle
+    }
+  }
+  if style != .unspecified { return style == .dark }
+  return view.superview.map(gradientIsDark) ?? (view.traitCollection.userInterfaceStyle == .dark)
 }
 
 @MainActor func syncGradient(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) {
@@ -16,9 +19,7 @@ import UIKit
   NativeGradient.current(view)?.paint(host.layers[id] ?? view.layer, dark: gradientIsDark(view))
 }
 
-@MainActor func resetGradient(_ view: UIView) {
-  NativeGradient.clear(view)
-}
+@MainActor func resetGradient(_ view: UIView) { NativeGradient.clear(view) }
 
 @MainActor func refreshGradient(_ view: UIView) {
   NativeGradient.current(view)?.refresh(dark: gradientIsDark(view))

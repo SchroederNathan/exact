@@ -648,14 +648,28 @@ final class SessionView: UIView {
         parent.overrideUserInterfaceStyle = .light
         refreshGradient(box as UIView)
         check((gradient.colors as? [CGColor]) == colors, "refresh missed a pending ancestor appearance")
+        if #available(iOS 17, *) {
+            let controller = UIViewController()
+            controller.overrideUserInterfaceStyle = .light
+            controller.traitOverrides.userInterfaceStyle = .dark
+            parent.addSubview(controller.view)
+            controller.view.addSubview(box)
+            refreshGradient(box as UIView)
+            check((gradient.colors as? [CGColor])?.first == dark, "refresh missed a controller trait override")
+            box.updateTraitsIfNeeded()
+            style(id)
+            check(box.traitCollection.userInterfaceStyle == .dark && (gradient.colors as? [CGColor])?.first == dark,
+                  "the gradient disagreed with the controller's delivered appearance")
+            controller.view.removeFromSuperview()
+        }
         parent.addSubview(box)
         if #available(iOS 17, *) { parent.updateTraitsIfNeeded() }
         parent.overrideUserInterfaceStyle = .dark
+        let changes = parent.changes
         style(id)
         check((gradient.colors as? [CGColor])?.first == dark, "style missed a pending parent appearance")
-        let changes = parent.changes
         refreshGradient(box as UIView)
-        check(parent.changes == changes, "refresh forced a trait change while mounting")
+        check(parent.changes == changes, "styling or mounting forced a trait change")
         box.overrideUserInterfaceStyle = .light
         refreshGradient(box as UIView)
         check((gradient.colors as? [CGColor]) == colors, "the parent overrode a local appearance")
