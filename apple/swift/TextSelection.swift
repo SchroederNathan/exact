@@ -220,10 +220,11 @@ private final class SelectionInput: UIView, UITextInput, UITextInteractionDelega
       guard index < parts.count else { return true }
       let old = parts[index]
       index += 1
-      if let selection, old.intersection(selection).length > 0 {
-        let origin = label.convert(CGPoint.zero, to: self)
-        if old.origin != origin {
-          old.origin = origin
+      // A later drag can extend the selection into a paragraph that moved.
+      let origin = label.convert(CGPoint.zero, to: self)
+      if old.origin != origin {
+        old.origin = origin
+        if let selection, old.intersection(selection).length > 0 {
           moved = true
         }
       }
@@ -234,7 +235,6 @@ private final class SelectionInput: UIView, UITextInput, UITextInteractionDelega
     if changed || parts.count != index {
       clear()
     } else if moved {
-      // Removing an excluded sibling can move a highlight without changing its range.
       setSelection(selection, geometryChanged: true)
     }
   }

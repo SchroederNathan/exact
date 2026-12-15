@@ -1146,22 +1146,32 @@ func checkSelectionGroup() {
   let updates = SelectionUpdates()
   input.inputDelegate = updates
   guard let end = input.position(from: range.start, offset: 4) else { exit(10) }
-  input.selectedTextRange = input.textRange(from: range.start, to: end)
-  host.views[5]!.frame.origin.y += 1
-  refreshTextSelection(host)
-  host.views[5]!.frame.origin.y -= 1
-  refreshTextSelection(host)
-  guard updates.ends.isEmpty else { print("unselected paragraph triggered an update"); exit(10) }
-  input.selectedTextRange = range
-  guard let before = input.selectionRects(for: range).last?.rect.midY else { exit(10) }
-  refreshTextSelection(host)
+  for idleRefresh in [false, true] {
+    updates.ends.removeAll()
+    input.selectedTextRange = input.textRange(from: range.start, to: end)
+    scene.mounted = false
+    host.views[4]!.removeFromSuperview()
+    host.views[5]!.frame.origin.y -= 40
+    refreshTextSelection(host)
+    guard updates.ends.isEmpty else { print("unselected paragraph triggered an update"); exit(10) }
+    input.selectedTextRange = range
+    guard let before = input.selectionRects(for: range).last?.rect.midY else { exit(10) }
+    if idleRefresh { refreshTextSelection(host) }
+    guard updates.ends.isEmpty else { print("idle refresh triggered an update"); exit(10) }
+    scene.mounted = true
+    owner.addSubview(host.views[4]!)
+    host.views[5]!.frame.origin.y += 40
+    refreshTextSelection(host)
+    refreshTextSelection(host)
+    guard let kept = input.selectedTextRange, input.text(in: kept) == "Body\n\nConclusion",
+      updates.ends.count == 1, abs(updates.ends[0] - before - 40) < 0.01
+    else { print("stale selection after remount \(updates.ends)"); exit(10) }
+  }
   scene.mounted = false
   host.views.removeValue(forKey: 4)?.removeFromSuperview()
   host.views[5]!.frame.origin.y -= 40
   refreshTextSelection(host)
-  refreshTextSelection(host)
-  guard let kept = input.selectedTextRange, input.text(in: kept) == "Body\n\nConclusion",
-    updates.ends.count == 1, abs(before - updates.ends[0] - 40) < 0.01
+  guard updates.ends.count == 2, abs(updates.ends[0] - updates.ends[1] - 40) < 0.01
   else { print("stale selection after unmount \(updates.ends)"); exit(10) }
   retireTextSelection(host, owner)
   guard view.superview == nil else { exit(11) }
@@ -1248,7 +1258,7 @@ struct SelectionCheck {
     let error = run()
         .expect_err("the highlight must follow a moved paragraph")
         .to_string();
-    assert!(error.contains("stale selection after unmount"), "{error}");
+    assert!(error.contains("stale selection after remount"), "{error}");
 
     let layout = fs::read_to_string(&source).unwrap();
     let unclipped = layout.replace("rect.intersection(used)", "rect");
