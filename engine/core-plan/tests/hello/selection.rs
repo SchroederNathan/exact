@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn controls_do_not_supply_selection_for_a_focusable_box() {
+    let plan = compile(
+        r#"component App:
+  view:
+    column tabindex=0 user-select="none":
+      text "Caption"
+"#,
+    );
+    let mut links = exact_core_link::DYNAMIC;
+    links.property_mask |= exact_core_plan::CONTROLS;
+    let missing = links.admit(&plan).unwrap().missing;
+    assert_eq!(missing.get("value.style.user_select"), Some(&1));
+    links.property_mask &= !exact_core_plan::UNREAD_ROWS;
+    let missing = links.admit(&plan).unwrap().missing;
+    assert_eq!(missing.get("style.user_select"), Some(&1));
+}
+
+#[test]
 fn selectable_paragraph_requires_a_native_apple_presenter() {
     let source = r#"component App:
   view:
