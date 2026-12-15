@@ -130,6 +130,92 @@ fn a_selection_group_cannot_split_an_inline_paragraph() {
 }
 
 #[test]
+fn controls_and_scrollers_keep_inline_runs_out_of_the_group() {
+    for (parent, allowed) in [
+        (r#"column press=mark role="button""#, true),
+        ("button", true),
+        ("scroll height=40", true),
+        ("column disabled=active", false),
+        ("column", false),
+    ] {
+        let source = format!(
+            r#"component App:
+  state active = false
+  action mark:
+    active = true
+  view:
+    column user-select="text":
+      {parent}:
+        text:
+          text "One"
+          text "Two" user-select="none"
+"#
+        );
+        let plan = compile(&source);
+        check_inline_selection(&source, &plan, allowed);
+    }
+}
+
+#[test]
+fn a_fill_inherits_selection_only_through_its_outlet() {
+    use contract::ComponentTier::{Frames, Inline};
+    for tier in [Inline, Frames] {
+        for (boundary, allowed) in [(r#"user-select="none""#, true), ("", false)] {
+            let source = format!(
+                r#"component App:
+  view:
+    column user-select="text":
+      Wrapper():
+        text:
+          text "One"
+          text "Two" user-select="none"
+      Wrapper():
+        text "Conclusion"
+
+component Wrapper:
+  slot
+  view:
+    column {boundary}:
+      children
+"#
+            );
+            let forwarded = source.replace(
+                "      children",
+                r#"      Relay():
+        children
+      Relay()
+
+component Relay:
+  slot
+  view:
+    column:
+      children"#,
+            );
+            for (source, slots) in [(source, 1), (forwarded, 2)] {
+                let plan = contract::compile_at_tier(&source, tier).unwrap();
+                let expected = if tier == Frames { slots } else { 0 };
+                assert_eq!(plan.component_slots.len(), expected, "{tier:?} {source}");
+                let plan = Plan::decode(&plan.encode()).unwrap();
+                check_inline_selection(&source, &plan, allowed);
+            }
+        }
+    }
+}
+
+fn check_inline_selection(source: &str, plan: &Plan, allowed: bool) {
+    let result = exact_core_link::emit_uikit(plan, false, false, true, false);
+    if allowed {
+        result.unwrap_or_else(|e| panic!("{source}: {e}"));
+    } else {
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("value.style.user_select"),
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
 fn an_inline_exclusion_checks_the_parent_of_a_conditional_arm() {
     let source = r#"component App:
   state show = true

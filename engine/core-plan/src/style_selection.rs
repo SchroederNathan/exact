@@ -170,13 +170,25 @@ pub fn plain_text_style(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) 
 fn grouped_inline_run(p: &Plan, node: &exact_plan::NodesRow) -> bool {
     use crate::vocab::NodeType;
 
+    let boundary = |n: &exact_plan::NodesRow| {
+        selection_boundary(p, n).is_some()
+            || match NodeType::from_wire(n.node_type) {
+                Some(NodeType::View) => crate::sites::press_handler(p, n),
+                Some(
+                    NodeType::ScrollView
+                    | NodeType::List
+                    | NodeType::Pressable
+                    | NodeType::Control
+                    | NodeType::TextInput,
+                ) => true,
+                _ => false,
+            }
+    };
     let grouped_paragraph = |id| {
         p.node(id).node_type == NodeType::Text as u8
-            && crate::sites::ancestors_until(p, Some(id), None, |n| {
-                selection_boundary(p, n).is_some()
-            })
-            .into_iter()
-            .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
+            && crate::sites::ancestors_until(p, Some(id), None, boundary)
+                .into_iter()
+                .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
     };
     if let Some(parent) = node.parent {
         return grouped_paragraph(parent);

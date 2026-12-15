@@ -55,9 +55,10 @@ pub(super) fn ancestors_until(
     start_arm: Option<exact_plan::ArmsId>,
     boundary: impl Fn(&exact_plan::NodesRow) -> bool,
 ) -> Vec<NodesId> {
-    use alloc::collections::BTreeSet;
+    use alloc::collections::{BTreeMap, BTreeSet};
     let mut nodes = BTreeSet::new();
     let mut arms = BTreeSet::new();
+    let mut waiting = BTreeMap::new();
     let mut out = Vec::new();
     let mut stack = alloc::vec![(start, start_arm, false)];
     let mut fills = None;
@@ -83,9 +84,13 @@ pub(super) fn ancestors_until(
             stack.push((r.parent, r.arm, outlet));
             continue;
         }
-        // Stop an outlet walk at its definition. The enclosing caller is
-        // already on the stack, even when the outlet forwards another fill.
-        if !outlet {
+        // An outlet can cross another fill on its way to its definition.
+        // Resume its own callers only when a path reaches that definition.
+        if outlet {
+            if let Some(callers) = waiting.remove(&arm.0) {
+                stack.extend(callers);
+            }
+        } else {
             for u in &p.component_uses {
                 if p.component_def(u.def).arm == arm {
                     stack.push((u.parent, u.arm, false));
@@ -99,13 +104,16 @@ pub(super) fn ancestors_until(
             if fill != arm {
                 continue;
             }
-            let mut slots = p
-                .component_slots
-                .iter()
-                .filter(|s| s.def == u.def)
-                .peekable();
-            if slots.peek().is_some() {
-                stack.push((u.parent, u.arm, outlet));
+            let caller = (u.parent, u.arm, outlet);
+            let definition = p.component_def(u.def).arm.0;
+            if arms.contains(&(definition, true)) {
+                stack.push(caller);
+            } else {
+                waiting
+                    .entry(definition)
+                    .or_insert_with(Vec::new)
+                    .push(caller);
+                let slots = p.component_slots.iter().filter(|s| s.def == u.def);
                 stack.extend(slots.map(|s| (s.parent, s.arm, true)));
             }
         }
@@ -283,10 +291,7 @@ impl Site {
                     }
                 }),
             root: node.parent.is_none() && node.arm.is_none(),
-            press: node
-                .handlers
-                .iter()
-                .any(|id| p.handler(id).event == EventKind::Press),
+            press: press_handler(p, &node),
             control: literal_prop(p, &node, PropId::Type),
         }
     }
@@ -295,6 +300,12 @@ impl Site {
     pub fn control<'p>(&self, p: &'p Plan) -> Option<&'p str> {
         self.control.map(|id| p.str(id))
     }
+}
+
+pub(super) fn press_handler(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    node.handlers
+        .iter()
+        .any(|id| p.handler(id).event == EventKind::Press)
 }
 
 /// The layout operand of a directly authored button size.
