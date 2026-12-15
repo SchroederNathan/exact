@@ -1159,16 +1159,19 @@ fn only_the_style_runner_can_observe_a_computed_outline() {
     };
     let title = node("title");
     let toggle = node("toggle");
-    let suppressed = |tree: &exact_kernel_style::style_tree::StyleTree| {
-        tree.node(title)
-            .unwrap()
-            .style
+    let outline = |tree: &exact_kernel_style::style_tree::StyleTree| {
+        let style = tree.node(title).unwrap().style;
+        style
             .mask
             .has(exact_kernel_style::StyleId::OutlineStyle)
+            .then_some(style.outline_style)
     };
-    assert!(suppressed(runner.kernel()));
+    assert_eq!(
+        outline(runner.kernel()),
+        Some(exact_kernel_style::OutlineStyle::None)
+    );
     runner
         .dispatch(toggle, core_engine::TestEvent::Press)
         .unwrap();
-    assert!(!suppressed(runner.kernel()));
+    assert_eq!(outline(runner.kernel()), None);
 }
