@@ -78,15 +78,17 @@ private final class SelectionPart {
   let start: Int
   let source: NSAttributedString
   let width: CGFloat
+  var origin: CGPoint
   var length: Int { source.length }
   var end: Int { start + length }
   private var geometry: SelectionLayout?
 
-  init(_ label: UILabel, _ text: NSAttributedString, _ start: Int) {
+  init(_ label: UILabel, _ text: NSAttributedString, _ start: Int, in input: UIView) {
     self.label = label
     self.start = start
     source = text
     width = label.bounds.width
+    origin = label.convert(CGPoint.zero, to: input)
   }
 
   func intersection(_ span: NSRange) -> NSRange {
@@ -201,7 +203,7 @@ private final class SelectionInput: UIView, UITextInput, UITextInteractionDelega
         return false
       }
       if !paragraphs.isEmpty { result.append("\n\n") }
-      paragraphs.append(SelectionPart(label, text, result.length))
+      paragraphs.append(SelectionPart(label, text, result.length, in: self))
       result.append(text.string)
       return false
     }
@@ -219,15 +221,28 @@ private final class SelectionInput: UIView, UITextInput, UITextInteractionDelega
   func reconcile() {
     guard !parts.isEmpty else { return }
     var index = 0
+    var moved = false
     let changed = visit { label in
       guard index < parts.count else { return true }
       let old = parts[index]
       index += 1
+      if let selection, old.intersection(selection).length > 0 {
+        let origin = label.convert(CGPoint.zero, to: self)
+        if old.origin != origin {
+          old.origin = origin
+          moved = true
+        }
+      }
       return old.label !== label || old.width != label.bounds.width
         || old.source.string != label.text
         || (label.attributedText.map { !$0.isEqual(to: old.source) } ?? false)
     }
-    if changed || parts.count != index { clear() }
+    if changed || parts.count != index {
+      clear()
+    } else if moved {
+      // Removing an excluded sibling can move a highlight without changing its range.
+      setSelection(selection, geometryChanged: true)
+    }
   }
 
   @objc private func tap(_ recognizer: UITapGestureRecognizer) {
@@ -279,8 +294,8 @@ private final class SelectionInput: UIView, UITextInput, UITextInteractionDelega
     }
   }
 
-  private func setSelection(_ value: NSRange?) {
-    guard selection != value else { return }
+  private func setSelection(_ value: NSRange?, geometryChanged: Bool = false) {
+    guard selection != value || geometryChanged else { return }
     inputDelegate?.selectionWillChange(self)
     selection = value
     inputDelegate?.selectionDidChange(self)
