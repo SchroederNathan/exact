@@ -1865,6 +1865,7 @@ grow = [
   [19, "Check focus once per node while validating every decoded outline value (LLP 1190)."],
   [1, "Declare the native catalogue configuration for generated product checks (LLP 1190)."],
   [5, "Report missing opt-out rows separately from a foreground text filter (LLP 1190)."],
+  [8, "Check admission bits for collisions with each other and with executable properties (LLP 1190)."],
 ]
 
 [[piece]]

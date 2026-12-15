@@ -517,7 +517,17 @@ pub const VIEWPORT_MINIMA: u32 = 1 << 29;
 /// Bits copied from the plan's property mask into its executable selection.
 /// Other selection bits are derived from the linked units in `Links::selection`.
 pub(crate) const PROPERTY_SELECTION: u32 = {
-    let properties = [
+    const fn disjoint(bits: &[u32]) -> u32 {
+        let mut mask = 0;
+        let mut i = 0;
+        while i < bits.len() {
+            assert!(mask & bits[i] == 0);
+            mask |= bits[i];
+            i += 1;
+        }
+        mask
+    }
+    let mask = disjoint(&[
         PROPERTY_WORDS,
         LISTS,
         UNREAD_ROWS,
@@ -540,17 +550,15 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         VIEWPORT_MINIMA,
         ROOT_FONT,
         SCROLL_ACTIONS,
-    ];
-    let mut mask = 0;
-    let mut i = 0;
-    while i < properties.len() {
-        assert!(mask & properties[i] == 0);
-        mask |= properties[i];
-        i += 1;
-    }
-    assert!(LITERAL_COLOURS & DECODE_COMPONENTS == 0);
-    assert!(mask & STYLE_SNAPSHOT == 0);
-    assert!(mask & (LITERAL_COLOURS | DECODE_COMPONENTS | CLIPBOARD_WRITER | WAKELOCK) == 0);
+    ]);
+    let admission = disjoint(&[
+        LITERAL_COLOURS,
+        DECODE_COMPONENTS,
+        CLIPBOARD_WRITER,
+        WAKELOCK,
+        STYLE_SNAPSHOT,
+    ]);
+    assert!(mask & admission == 0);
     assert!(
         mask & (CARRIED | SCHEDULED | STATEFUL | STYLED | BOUND_STYLE | MOUNTED_STYLE | BORDERS)
             == 0
