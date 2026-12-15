@@ -582,7 +582,7 @@ pub(crate) fn build(source: &str) -> Result<String, String> {
     std::fs::copy(fixture_dir().join("app.json"), temp.join("app.json")).unwrap();
     std::fs::write(temp.join("app.contract"), source).unwrap();
     let out = temp.join("site");
-    let result = crate::build(&crate::Build {
+    let result = crate::build_unmeasured(&crate::Build {
         app: temp.clone(),
         out: out.clone(),
         development: false,

@@ -1856,6 +1856,7 @@ grow = [
   [58, "Bind optional press records after resolving component actions and validate AppKit samples (LLP 1190 C10)."],
   [20, "Resolve computed AppKit icon tokens when publishing image fields (LLP 1190 C7)."],
   [2, "Share the live document check between height observations and reader events (LLP 1253.002 D4)."],
+  [110, "Share the layout driver's retained style and check complete equality and rollback (LLP 1190 C4)."],
   [2, "Keep text selection refusals visible when the host supplies controls (LLP 1190)."],
   [11, "Admit passive selection exclusions without a competing group or theme (LLP 1190)."],
   [1, "Require the native presentation reader for a selection group even with host controls (LLP 1190)."],
@@ -2991,6 +2992,7 @@ grow = [
   [114, "Forward bounded local document messages from an isolated WebKit content world (LLP 1253.002 D4)."],
   [13, "Share local WebKit configuration and match prepared views to document policy (LLP 1253.002 D5)."],
   [10, "Apply the compiled local rules to each fresh Mac reader configuration (LLP 1253.002 D5)."],
+  [12, "Wait for the local reader viewport to match the requested width before publishing height (LLP 1253.002 D3)."],
 ]
 
 [[piece]]
@@ -3580,6 +3582,7 @@ grow = [
   [115, "Select and schedule one unused reader per opted-in session and retire it on close (LLP 1253.002 D5)."],
   [42, "Keep the last Mac list row visible through bottom inset changes (LLP 1252 D3)."],
   [2, "Keep automatic text checking off read-only selectable Mac paragraphs (LLP 1252 D3)."],
+  [18, "Share the box opacity and its Core Animation fade with AppKit outer shadows (LLP 1258.003 D2)."],
   [5, "Install the initial selectable paragraph as populated TextKit storage (LLP 1252 D3)."],
   [19, "Keep initialized WebKit settings in the Mac session for consecutive local documents (LLP 1253.002 D5)."],
   [-7, "Read conditional tiers from the scene table in AppKit (LLP 1172.023.000)."],

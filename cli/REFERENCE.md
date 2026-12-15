@@ -4916,6 +4916,10 @@ Actions: status, begin, note, need, checkpoint, ack, audit, preview, stage,
 send, delete, ask, local, always, never, allow-source-disclosure,
 disallow-source-disclosure, cohort, reset-id, clear.
 
+`send` submits without asking. In this project, `ask` confirms each send;
+`local` and `never` refuse it. If the secret scan flags a diary, confirm it
+in a terminal.
+
 Hosts: none; it takes no host.
 Target: <action>, optional. Feedback subcommand (defaults to `status`).
 Arguments:
@@ -4944,7 +4948,7 @@ Arguments:
 Flags:
   --surface          Attach compiler-emitted identifier-free Tier 2 structural summary.
   --include-surface  With `always`, allow unattended Tier 2 structural summary.
-  --yes              Non-interactive send request (still stages locally unless authorized).
+  --yes              Accepted for scripts. Does not override `ask` or the secret scan.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network.
 Progress: none. Cancellation: per-file.

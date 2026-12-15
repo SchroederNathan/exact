@@ -76,6 +76,14 @@ Compare Info with a button in a separate UIKit navigation sheet with the same gr
 
 In a separate UIKit sheet, focusing a text field expanded the sheet before the keyboard finished opening. Its guide and the converted keyboard both covered the last 328 local points. Resigning focus restored the medium sheet. The resting guide covered the bottom safe area while the keyboard overlap was zero. The focused medium geometry in the conversion test is synthetic (LLP 1245.000 S3).
 
+### R10. A search with and without a selected page
+
+On the open Duo simulator (iOS 27.1, 951 × 669 points), the same search field can put its results in two different places. At `/`, the empty detail uses the projected column starting at x = 320. At `/landmarks`, UIKit gives the selected page the full window width and a 320-point left safe area. Both put the first result at x = 340.
+
+A separate UIKit double-column split with a transparent navigation bar and a child results controller measured a zero window top inset and a 24-point top inset on the detail and its child. The child’s vertical scroll view reported an adjusted top inset of 24 and an initial vertical offset of −24. Resigning search focus left both values unchanged.
+
+At the default text size the header occupied 40⅓ points. In Landmarks the first row began 40⅓ points below the empty detail’s list top and 64⅓ points below the selected page’s list top. Both positions returned after a 240-point drag, a native clear and a new query. The selected page also kept its adjustment after closing and reopening the device with Info visible and returning to the gallery. The two measurements distinguish the header’s own height from the clearance UIKit supplies (LLP 1263.002, LLP 1263.004).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.
