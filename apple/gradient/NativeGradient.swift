@@ -76,7 +76,7 @@ import QuartzCore
         layer.colors = stops.map {
           let n = $0.rgba
           return CGColor(
-            red: CGFloat(n >> 24) / 255, green: CGFloat(n >> 16 & 255) / 255,
+            srgbRed: CGFloat(n >> 24) / 255, green: CGFloat(n >> 16 & 255) / 255,
             blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
         }
         layer.locations = stops.map { NSNumber(value: $0.at) }

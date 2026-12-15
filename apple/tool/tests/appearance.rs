@@ -610,7 +610,7 @@ final class SessionView: UIView {
         row.light.stops.1 = ExactSceneGradientStop(at: 0.5, rgba: 0)
         row.light.stops.2 = ExactSceneGradientStop(at: 1, rgba: 0)
         row.dark = row.light
-        row.dark.stops.0.rgba = 255
+        row.dark.stops.0.rgba = 0x18191bff
         s.gradient = row
         parent.overrideUserInterfaceStyle = .light
         style(id)
@@ -632,7 +632,8 @@ final class SessionView: UIView {
             box.updateTraitsIfNeeded()
         }
         check(box.traitCollection.userInterfaceStyle == .dark, "the box did not inherit dark mode")
-        check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient missed inherited appearance")
+        let dark = CGColor(srgbRed: 24.0 / 255, green: 25.0 / 255, blue: 27.0 / 255, alpha: 1)
+        check((gradient.colors as? [CGColor])?.first == dark, "the gradient missed the dark sRGB stop")
         s.nodesMap[id]?.width = 120
         s.nodesMap[id]?.height = 32
         style(id)
