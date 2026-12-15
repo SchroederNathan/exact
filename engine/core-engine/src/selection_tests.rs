@@ -323,7 +323,7 @@ component Caption:
 }
 
 #[test]
-fn host_controls_cannot_replace_the_selection_group_reader() {
+fn host_controls_cannot_replace_native_readers_in_a_selection_group() {
     use exact_core_plan::{native_tables::NativeTables, AdmissionHost, CONTROLS};
 
     const NO_PRESENTATION: NativeTables = {
@@ -331,11 +331,16 @@ fn host_controls_cannot_replace_the_selection_group_reader() {
         tables.presentation = None;
         tables
     };
+    const NO_EFFECT: NativeTables = {
+        let mut tables = NativeTables::select::<{ u8::MAX }>();
+        tables.effect = None;
+        tables
+    };
 
     let plan = contract::compile(
         r#"component App:
   view:
-    column user-select="text":
+    column user-select="text" opacity=0.5:
       text "Caption"
 "#,
     )
@@ -350,11 +355,15 @@ fn host_controls_cannot_replace_the_selection_group_reader() {
                 .missing
         };
         assert!(missing(links).is_empty());
-        for native in [None, Some(&NO_PRESENTATION)] {
+        for (native, absent) in [
+            (None, 2),
+            (Some(&NO_PRESENTATION), 1),
+            (Some(&NO_EFFECT), 1),
+        ] {
             links.native = native;
             assert_eq!(
                 missing(links).get("prop.native-tables-unlinked"),
-                Some(&1),
+                Some(&absent),
                 "{controls}"
             );
         }

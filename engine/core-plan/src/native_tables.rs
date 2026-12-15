@@ -241,11 +241,28 @@ impl NativeTables {
     }
 
     pub const fn mask(self) -> u8 {
+        #[cfg(not(exact_native))]
+        return self.mask;
         #[cfg(exact_native)]
-        if self.presentation.is_none() {
-            return self.mask & !PRESENTATION;
+        {
+            const fn linked<T>(bit: u8, reader: &Option<T>) -> u8 {
+                if reader.is_some() {
+                    bit
+                } else {
+                    0
+                }
+            }
+            let readers = linked(FIELD, &self.field)
+                | linked(VIEWPORT, &self.viewport)
+                | linked(EFFECT, &self.effect)
+                | linked(DIALOG, &self.dialog)
+                | linked(DIALOG_PART, &self.dialog_part)
+                | linked(SNAP, &self.snap)
+                | linked(PRESENTATION, &self.presentation);
+            #[cfg(exact_scene_admission)]
+            let readers = readers | linked(TITLE, &self.title);
+            self.mask & readers
         }
-        self.mask
     }
 
     #[cfg(exact_native)]
