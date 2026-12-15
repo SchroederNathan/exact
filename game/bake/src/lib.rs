@@ -885,7 +885,7 @@ pub fn verify_bundle_with_validator(
     verify_bundle_with_captured(spec.name, bundle, &expected, target, validator)
 }
 
-/// Verify a baked bundle against a pre-captured `expected` selection table and layout closure.
+/// Verify a bundle against the captured table, layouts and reflection of each WGSL module.
 pub fn verify_bundle_with_captured(
     world: &str,
     bundle: &[u8],
@@ -900,15 +900,8 @@ pub fn verify_bundle_with_captured(
             "{world}: EXGSKEY1 shader key table disagrees with source-derived expected table; rebake the bundle"
         ));
     }
-    let expected_pairs = expected.expected_pairs();
-    let (shader_count, layout_count) = verify_manifest_for_keys(
-        world,
-        &keys,
-        manifest,
-        Some(&expected_pairs),
-        target,
-        validator,
-    )?;
+    let (shader_count, layout_count) =
+        verify_manifest_for_keys(world, &keys, manifest, Some(expected), target, validator)?;
     Ok(VerifyReport {
         world: world.to_string(),
         target,
@@ -950,11 +943,13 @@ fn verify_manifest_for_keys(
     world: &str,
     keys: &ShaderKeys,
     manifest: &[u8],
-    expected_pairs: Option<&BTreeSet<(ShaderKey, [u8; 32])>>,
+    expected: Option<&CapturedShaders>,
     target: TargetKind,
     validator: Option<&SpirvValidator>,
 ) -> Result<(usize, usize), String> {
-    match target {
+    let mut present = BTreeMap::new();
+    let mut actual_pairs = BTreeSet::new();
+    let backend = match target {
         TargetKind::Vulkan => {
             let validator = validator.ok_or_else(|| {
                 format!("{world}: Vulkan bundle verification requires the pinned spirv-val")
@@ -964,10 +959,7 @@ fn verify_manifest_for_keys(
             if shaders.is_empty() {
                 return Err(format!("{world}: Vulkan manifest contains zero shaders"));
             }
-            let mut present_keys = BTreeSet::new();
-            let mut actual_pairs = BTreeSet::new();
-            for (si, shader) in shaders.iter().enumerate() {
-                present_keys.insert(shader.reflection.key);
+            for (si, shader) in shaders.into_iter().enumerate() {
                 if shader.vertex_layouts.is_empty() {
                     actual_pairs.insert((shader.reflection.key, vertex_layouts_digest(&[])));
                 } else {
@@ -985,29 +977,9 @@ fn verify_manifest_for_keys(
                         format!("{world}: spirv-val rejected Vulkan shader #{si} module #{mi}: {e}")
                     })?;
                 }
+                present.insert(shader.reflection.key, shader.reflection);
             }
-            for (selection, row) in &keys.0 {
-                if !present_keys.contains(&row.key) {
-                    return Err(format!(
-                        "{world}: EXGSKEY1 selection `{}` {:?} (key {}) is absent from Vulkan manifest",
-                        selection.name,
-                        selection.words,
-                        hex_encode(&row.key.0)
-                    ));
-                }
-            }
-            if let Some(expected_pairs) = expected_pairs {
-                for pair in expected_pairs {
-                    if !actual_pairs.contains(pair) {
-                        return Err(format!(
-                            "{world}: Vulkan manifest is missing expected (shader {}, vertex_layouts {}) variant",
-                            hex_encode(&pair.0 .0),
-                            hex_encode(&pair.1)
-                        ));
-                    }
-                }
-            }
-            Ok((shaders.len(), actual_pairs.len()))
+            "Vulkan"
         }
         TargetKind::MetalMacOs | TargetKind::MetalIos | TargetKind::MetalIosSimulator => {
             let expected_metal = target.metal_target().expect("metal target");
@@ -1016,9 +988,7 @@ fn verify_manifest_for_keys(
             if variants.is_empty() {
                 return Err(format!("{world}: Metal manifest contains zero variants"));
             }
-            let mut present_keys = BTreeSet::new();
-            let mut actual_pairs = BTreeSet::new();
-            for (vi, variant) in variants.iter().enumerate() {
+            for (vi, variant) in variants.into_iter().enumerate() {
                 if variant.abi.manifest_version != MANIFEST_VERSION {
                     return Err(format!(
                         "{world}: Metal variant #{vi} ABI version {} != expected {MANIFEST_VERSION}",
@@ -1033,33 +1003,43 @@ fn verify_manifest_for_keys(
                             expected_metal
                         )
                     })?;
-                present_keys.insert(variant.key);
+                present.insert(variant.key, variant.reflection);
                 actual_pairs.insert((variant.key, variant.vertex_layouts_hash));
             }
-            for (selection, row) in &keys.0 {
-                if !present_keys.contains(&row.key) {
-                    return Err(format!(
-                        "{world}: EXGSKEY1 selection `{}` {:?} (key {}) is absent from Metal manifest",
-                        selection.name,
-                        selection.words,
-                        hex_encode(&row.key.0)
-                    ));
-                }
-            }
-            if let Some(expected_pairs) = expected_pairs {
-                for pair in expected_pairs {
-                    if !actual_pairs.contains(pair) {
-                        return Err(format!(
-                            "{world}: Metal manifest is missing expected (shader {}, vertex_layouts {}) variant",
-                            hex_encode(&pair.0 .0),
-                            hex_encode(&pair.1)
-                        ));
-                    }
-                }
-            }
-            Ok((present_keys.len(), variants.len()))
+            "Metal"
+        }
+    };
+    for (selection, row) in &keys.0 {
+        if !present.contains_key(&row.key) {
+            return Err(format!(
+                "{world}: EXGSKEY1 selection `{}` {:?} (key {}) is absent from {backend} manifest",
+                selection.name,
+                selection.words,
+                hex_encode(&row.key.0)
+            ));
         }
     }
+    if let Some(captured) = expected {
+        for (key, layout) in captured.expected_pairs() {
+            if !actual_pairs.contains(&(key, layout)) {
+                return Err(format!(
+                    "{world}: {backend} manifest is missing expected (shader {}, vertex_layouts {}) variant",
+                    hex_encode(&key.0),
+                    hex_encode(&layout)
+                ));
+            }
+        }
+        for module in &captured.modules {
+            let (_, reflection) = reflect_wgsl(&module.wgsl)?;
+            if present.get(&module.key) != Some(&reflection) {
+                return Err(format!(
+                    "{world}: {backend} shader {} reflection disagrees with captured WGSL; fix: rebake the bundle",
+                    hex_encode(&module.key.0)
+                ));
+            }
+        }
+    }
+    Ok((present.len(), actual_pairs.len()))
 }
 
 #[cfg(test)]

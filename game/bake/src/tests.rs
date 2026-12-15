@@ -1,7 +1,7 @@
 use super::*;
 use exact_gpu_device::{
-    ByteRange, ComputePipelineDesc, Handle, ShaderEntryReflection, ShaderReflection, Stages,
-    VertexAttribute, VertexFormat, VertexStep,
+    ByteRange, ComputePipelineDesc, Handle, ScalarKind, Stages, VertexAttribute, VertexFormat,
+    VertexStep,
 };
 use exact_gpu_manifest::{
     encode_metal_manifest, encode_vulkan_manifest, BakedMetalVariant, MetalAbi, MetalStageSlots,
@@ -205,6 +205,34 @@ fn seeded_resealed_invalid_spirv_module_is_refused_by_spirv_val() {
     }
 }
 
+#[test]
+fn seeded_resealed_vulkan_vertex_kind_must_match_the_source() {
+    let spec = drift_spec();
+    let report = bake_spec(&spec, TargetKind::Vulkan).expect("bake drift");
+    let (keys, manifest) = ShaderKeys::decode(&report.bundle).unwrap();
+    let mut shaders = decode_vulkan_manifest(manifest).unwrap();
+    for shader in &mut shaders {
+        let mut inputs = shader
+            .reflection
+            .entries
+            .iter_mut()
+            .flat_map(|e| &mut e.vertex_inputs);
+        if let Some(input) = inputs.find(|input| input.kind == ScalarKind::Float) {
+            input.kind = ScalarKind::Uint;
+            shader.manifest_sha256 = shader.digest();
+            break;
+        }
+    }
+    let mut bundle = keys.encode();
+    bundle.extend(encode_vulkan_manifest(&shaders).unwrap());
+    let err = verify_bundle(&spec, &bundle, TargetKind::Vulkan)
+        .expect_err("the shader key and SPIR-V still match, but the vertex kind changed");
+    assert!(
+        err.contains("reflection disagrees with captured WGSL"),
+        "{err}"
+    );
+}
+
 /// W1 seed 2(d): Missing or wrong-version spirv-val must fail closed.
 #[test]
 fn seeded_missing_or_wrong_version_spirv_val_fails_closed() {
@@ -234,9 +262,11 @@ fn seeded_missing_or_wrong_version_spirv_val_fails_closed() {
 
 /// W1 seed 2(e): Metal bundle compiled for IosSimulator where Ios is requested must be refused.
 #[test]
-fn seeded_metal_target_mismatch_ios_sim_where_ios_requested_is_refused() {
-    let wgsl = "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }";
-    let key = shader_key(wgsl).expect("key");
+fn seeded_metal_target_and_resealed_vertex_kind_mismatches_are_refused() {
+    let wgsl = "
+@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0); }
+@vertex fn vi(@location(0) bits: u32) -> @builtin(position) vec4f { return vec4f(f32(bits)); }";
+    let (key, mut reflection) = reflect_wgsl(wgsl).unwrap();
     let mut table = ShaderKeys::default();
     table.0.insert(
         exact_game_render_core::Selection {
@@ -251,15 +281,6 @@ fn seeded_metal_target_mismatch_ios_sim_where_ios_requested_is_refused() {
             key,
             wgsl: wgsl.to_string(),
             layouts: vec![Vec::new()],
-        }],
-    };
-    let reflection = ShaderReflection {
-        key,
-        entries: vec![ShaderEntryReflection {
-            name: "vs".into(),
-            stage: Stages::Vertex,
-            vertex_inputs: vec![],
-            bindings: vec![],
         }],
     };
     let stages = vec![MetalStageSlots {
@@ -288,16 +309,19 @@ fn seeded_metal_target_mismatch_ios_sim_where_ios_requested_is_refused() {
         translator_version: exact_gpu_manifest::SHADER_TRANSLATOR.into(),
         compiler_version: "Apple metal version 32023.155".into(),
     };
-    let variant = BakedMetalVariant::new(
-        Vec::new(),
-        abi,
-        reflection,
-        stages,
-        vec![mtlb_listing(&[("vs_", 0)])],
-    );
-    let manifest = encode_metal_manifest(&[variant]).expect("encode metal manifest");
-    let mut bundle = table.encode();
-    bundle.extend_from_slice(&manifest);
+    let sealed = |reflection| {
+        let variant = BakedMetalVariant::new(
+            Vec::new(),
+            abi.clone(),
+            reflection,
+            stages.clone(),
+            vec![mtlb_listing(&[("vs_", 0)])],
+        );
+        let mut bytes = table.encode();
+        bytes.extend(encode_metal_manifest(&[variant]).unwrap());
+        bytes
+    };
+    let bundle = sealed(reflection.clone());
 
     // Control: matching target (IosSimulator) succeeds.
     verify_bundle_with_captured(
@@ -314,6 +338,21 @@ fn seeded_metal_target_mismatch_ios_sim_where_ios_requested_is_refused() {
         verify_bundle_with_captured("synthetic", &bundle, &captured, TargetKind::MetalIos, None)
             .expect_err("IosSimulator bundle must be refused when Ios is requested");
     assert!(err.contains("Metal library target mismatch"), "{err}");
+
+    // Neither integer kind is served by the empty layout, so the stage list still fits.
+    reflection.entries[1].vertex_inputs[0].kind = ScalarKind::Sint;
+    let err = verify_bundle_with_captured(
+        "synthetic",
+        &sealed(reflection),
+        &captured,
+        TargetKind::MetalIosSimulator,
+        None,
+    )
+    .expect_err("the unserved entry still belongs to the same WGSL module");
+    assert!(
+        err.contains("reflection disagrees with captured WGSL"),
+        "{err}"
+    );
 }
 
 /// W1 seed: CreateComputePipeline referencing an unknown shader handle fails closed.
