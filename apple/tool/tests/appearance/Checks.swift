@@ -551,7 +551,8 @@ final class AppearanceChecks {
     } else {
       check(false, "missing shadow or later sibling")
     }
-    if let stack = host.views.values.first(where: { $0.accessibilityIdentifier == "materialStack" }),
+    let stack = host.views.values.first { $0.accessibilityIdentifier == "materialStack" }
+    if let stack,
       let earlier = host.views.values.first(where: { $0.accessibilityIdentifier == "opaqueChild" }),
       let owner = earlier.superview,
       let inset = host.layers.values.first(where: { $0.superlayer === owner.layer })
