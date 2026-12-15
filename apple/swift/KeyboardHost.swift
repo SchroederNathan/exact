@@ -88,29 +88,21 @@ final class KeyboardHost: NSObject {
       rect =
         (end.origin.x + end.origin.y + end.size.width + end.size.height).isFinite ? end : .zero
     }
-    if onRest != nil {
-      cancelPending()
-      if let controller, let window = controller.viewIfLoaded?.window,
-        !window.isHidden, window.isKeyWindow
-      {
-        // A screen may have more than one key window, one per scene. Keep
-        // the editing session through dismissal even after its field resigns.
-        let closing =
-          rect.isEmpty
-          || !window.bounds.intersects(
-            window.convert(rect, from: window.screen.coordinateSpace))
-        if closing || selectEditor(in: controller, window: window),
-          let owner, owner.window === window, controller.sessions.contains(where: { $0 === owner })
-        {
-          pendingWindow = window
-        }
-      }
-    }
+    if onRest != nil { cancelPending() }
     observedFrame = rect
-    guard let controller, controller.isViewLoaded else { return }
-    guard openKeyboardMinY(in: controller.view) != laidOutMinY else { return }
-    controller.view.setNeedsLayout()
-    if controller.view.window != nil { controller.view.layoutIfNeeded() }
+    guard let controller, let root = controller.viewIfLoaded else { return }
+    let minY = openKeyboardMinY(in: root)
+    // Undocking ends the inset even if the keyboard still intersects the window.
+    // Keep the editing session through that last zero after its field resigns.
+    if onRest != nil, let window = root.window, !window.isHidden, window.isKeyWindow,
+      minY == nil || selectEditor(in: controller, window: window),
+      let owner, owner.window === window, controller.sessions.contains(where: { $0 === owner })
+    {
+      pendingWindow = window
+    }
+    guard minY != laidOutMinY else { return }
+    root.setNeedsLayout()
+    if root.window != nil { root.layoutIfNeeded() }
   }
 
   // UIKit may mount a search field or a sheet outside the session's subtree.
@@ -206,10 +198,6 @@ final class KeyboardHost: NSObject {
     guard let end, end == observedFrame else { return }
     guard let view = owner else { return }
     let current = generation
-    let hidden =
-      end.isEmpty
-      || !window.bounds.intersects(
-        window.convert(end, from: window.screen.coordinateSpace))
     // Removing a focused field can synchronously finish hiding its keyboard
     // before the viewport report queued by resize. Deliver after that report.
     DispatchQueue.main.async { [weak self, weak view, weak window] in
@@ -217,7 +205,7 @@ final class KeyboardHost: NSObject {
         !window.isHidden, window.isKeyWindow, let view, view.window === window,
         let controller = self.controller, controller.sessions.contains(where: { $0 === view })
       else { return }
-      if hidden {
+      if openKeyboardMinY(in: controller.view) == nil {
         self.retireEditor()
       } else {
         self.cancelPending()

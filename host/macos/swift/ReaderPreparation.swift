@@ -5,6 +5,8 @@ import WebKit
 final class ExactWebViewPreparation: NSObject, WKNavigationDelegate {
   private let scripts: Bool
   private let rules: String
+  private var list: WKContentRuleList?
+  private var base: WKWebViewConfiguration?
   private var pending: Task<Void, Never>?
   private var warming: WKWebView?
   private(set) var ready: WKWebView?
@@ -15,16 +17,31 @@ final class ExactWebViewPreparation: NSObject, WKNavigationDelegate {
     self.rules = rules
   }
 
+  private func fresh() -> WKWebView? {
+    guard let list, !closed else { return nil }
+    let view = localReaderView(scripts: scripts, list: list, base: base)
+    // Keep WebKit's initialized configuration, without retaining a guest's mutable objects.
+    let next = view.configuration
+    next.userContentController = WKUserContentController()
+    next.websiteDataStore = .nonPersistent()
+    next.preferences = WKPreferences()
+    next.defaultWebpagePreferences = WKWebpagePreferences()
+    base = next
+    return view
+  }
+
   func start() {
     guard !closed, pending == nil, warming == nil, ready == nil else { return }
-    pending = Task { @MainActor [weak self, scripts, rules] in
+    pending = Task { @MainActor [weak self, rules] in
       defer { self?.pending = nil }
       do {
-        // Keep WebKit initialization off the first frame and the opening interaction.
+        // Let the current document load before starting another WebKit process.
         try await Task.sleep(nanoseconds: 250_000_000)
-        guard self != nil, let view = try await localReaderView(scripts: scripts, rules: rules),
-          let self, !self.closed
-        else { return }
+        if self?.list == nil {
+          guard let list = try await localReaderRules(rules), let self, !self.closed else { return }
+          self.list = list
+        }
+        guard let self, let view = self.fresh() else { return }
         self.warming = view
         view.navigationDelegate = self
         view.frame = CGRect(x: 0, y: 0, width: 640, height: 100)
@@ -59,7 +76,7 @@ final class ExactWebViewPreparation: NSObject, WKNavigationDelegate {
 
   func take(scripts: Bool, rules: String) -> WKWebView? {
     guard self.scripts == scripts, self.rules == rules else { return nil }
-    let view = ready
+    let view = ready ?? fresh()
     ready = nil
     view?.navigationDelegate = nil
     start()
@@ -68,6 +85,8 @@ final class ExactWebViewPreparation: NSObject, WKNavigationDelegate {
 
   func close() {
     closed = true
+    base = nil
+    list = nil
     pending?.cancel()
     warming?.stopLoading()
     warming = nil

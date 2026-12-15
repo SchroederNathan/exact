@@ -1042,7 +1042,7 @@ component Cards:
           button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="orange"
       button "Toggle" press=toggle width="100%" max-width=320 aspect-ratio=1 background-color="red" testId="second"
       button "Reverse" press=reverse width="100%" max-width=320 aspect-ratio=1 background-color="green" testId="third"
-      view width=(wide ? 240 : 120) height=100 background-color="blue" testId="pivot" scale=(step == 1 ? 1 : 0.5) opacity=(step == 1 ? 1 : 0.25) transform-origin="100% 100%" transition=(still ? "none" : "scale 350ms ease, opacity 350ms ease")
+      view width=(wide ? 240 : 120) height=100 background-color="blue" testId="pivot" box-shadow="0 2px 6px rgba(0, 0, 0, 0.12), 0 1px 3px black" scale=(step == 1 ? 1 : 0.5) opacity=(step == 1 ? 1 : 0.25) transform-origin="100% 100%" transition=(still ? "none" : "scale 350ms ease, opacity 350ms ease")
       view width=80 height=40 background-color="red" testId="slide" scale=(step == 1 ? 1 : 0.5) translate=(step == 1 ? "60px 0px" : "0px 0px") transition=(still ? "none" : "scale 350ms ease, translate 700ms linear")
       view width=60 height=40 testId="color" background-color=(step == 1 ? "blue" : "red") transition=(still ? "none" : "background-color 350ms linear")
       view width=64 height=80 testId="shade" background-color="white" background-image=(step == 1 ? "none" : "linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 50%)")

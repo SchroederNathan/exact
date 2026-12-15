@@ -742,6 +742,43 @@ struct KeyboardResizeMain {
 
     root.guideReady = true
 
+    // The docked inset can disappear while the keyboard still intersects the window.
+    let narrow = CGRect(x: 70, y: 604, width: 320, height: 240)
+    for floating in [CGRect(x: 0, y: 300, width: 390, height: 240), narrow] {
+      for resignBeforeMove in [true, false] {
+        session.rested.removeAll()
+        session.mockFocus = true
+        postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+        postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
+        session.mockFocus = !resignBeforeMove
+        postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: floating)
+        session.mockFocus = false
+        postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: floating)
+        check(session.lastResize == root.bounds && FoldHost.sampleKeyboardHeight(of: session) == 0
+          && session.rested == [336, 0],
+          "undocking must clear settled height after resignation, got \(session.rested)")
+        postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: nil)
+        postKeyboard(UIResponder.keyboardDidHideNotification, screenRect: nil)
+        postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+        postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
+        check(session.rested == [336, 0], "hide or unfocused redock revived the old recipient")
+      }
+    }
+
+    session.mockFocus = true
+    session.rested.removeAll()
+    for frame in [openRect, narrow, openRect] {
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: frame)
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: frame)
+    }
+    check(session.rested == [336, 0, 336], "redock must reacquire the focused session")
+    postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: narrow)
+    NotificationCenter.default.post(name: UIResponder.keyboardDidChangeFrameNotification, object: nil,
+      userInfo: [UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: narrow)])
+    postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+    postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: narrow)
+    check(session.rested == [336, 0, 336], "redock must cancel queued and late undock completions")
+
     // 8. Offset window (Split View / Stage Manager): window sits at y=100..800, docked keyboard
     //    at y=700..1024 covers bottom 100pt -> SessionView shrinks from 700 to 600.
     do {
@@ -945,10 +982,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     // W1 negative control 2: comparing against pre-notification openKeyboardMinY instead of
     // laidOutMinY MUST fail the first-open keyboardLayoutGuide race.
     let race_seed_src = kb_src.replacen(
-        "    observedFrame = rect\n    guard let controller, controller.isViewLoaded else { return }\n    guard openKeyboardMinY(in: controller.view) != laidOutMinY else { return }",
-        "    guard let controller, controller.isViewLoaded else { observedFrame = rect; return }\n    let prev = openKeyboardMinY(in: controller.view)\n    observedFrame = rect\n    guard openKeyboardMinY(in: controller.view) != prev else { return }",
+        "    observedFrame = rect",
+        "    let prev = controller?.viewIfLoaded.flatMap { openKeyboardMinY(in: $0) }\n    observedFrame = rect",
         1,
-    );
+    ).replacen("minY != laidOutMinY", "minY != prev", 1);
     assert_ne!(
         race_seed_src, kb_src,
         "W1 laidOutMinY race anchor must exist in KeyboardHost.swift"
@@ -975,6 +1012,14 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
     assert_ne!(partial, kb_src);
     let partial_bin = compile_full(tmp.path(), &partial, "keyboard_partial_width");
+
+    let missed_zero = kb_src.replacen(
+        "minY == nil || selectEditor",
+        "rect.isEmpty || selectEditor",
+        1,
+    );
+    assert_ne!(missed_zero, kb_src);
+    let missed_zero_bin = compile_full(tmp.path(), &missed_zero, "keyboard_missed_zero");
 
     let stale_end = kb_src.replacen("guard let end, end == observedFrame", "guard let end", 1);
     assert_ne!(stale_end, kb_src);
@@ -1039,6 +1084,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (&missed_zero_bin, "undocking must clear settled height"),
         (&hidden_bin, "covered editor remained accessible"),
         (&duplicate_bin, "navigation bar published the editor twice"),
         (

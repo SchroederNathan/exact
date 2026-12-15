@@ -285,6 +285,14 @@ needs no cascade. A bad operand refuses the
 turn, including the earlier declarations. The pending block belongs
 only to the turn and the slot being published.
 
+When a layout change gives the driver a new computed style, the row
+may share the immutable value the driver keeps. Compare every field,
+including paint. If the driver returns no value or any field differs,
+keep the row's own style. A refused turn restores the previous row and
+driver value together
+(`a_changed_box_keeps_one_computed_style_across_rollback`,
+`retaining_a_driver_copy_requires_the_complete_style`).
+
 For an absolute container whose only changes replace pixel offsets,
 the layout driver can copy its current solver style and change those
 edges. Compare every other computed field before reusing it. Keep

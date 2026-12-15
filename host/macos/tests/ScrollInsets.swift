@@ -1466,7 +1466,11 @@ MainActor.assumeIsolated {
     host.flushMacScrollReports()
     precondition(following.mainAxis().offset == y && host.changes.isEmpty)
   }
-  RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+  // A busy first turn can run past both the timer and the run loop's deadline.
+  let reportDeadline = Date().addingTimeInterval(2)
+  repeat {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+  } while host.changes.isEmpty && Date() < reportDeadline
   precondition(host.changes == [108], "only the resting offset is due")
   following.revealPosition(CGPoint(x: 0, y: 144))
   following.syncAccessibility(label: "Archive", identifier: "folder", hidden: true)

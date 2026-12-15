@@ -44,3 +44,166 @@ MainActor.assumeIsolated {
   bind(zero, reads: false)
   precondition(list.automaticallyAdjustsContentInsets)
 }
+
+// A sheet can cover the last row without moving the first or resizing the document.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 450, 320)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  enum Change: CaseIterable {
+    case pinned, edited, restored, shrunk, swapped, mixed, nearEnd, roundTrip, outside
+    case reading, readingEdit, readingAway
+    case gap, enteredRows, reverse, append, replacement, automatic
+    case knob, knobAway, knobUp
+  }
+  let bottom = NSEdgeInsets(top: 0, left: 0, bottom: 36, right: 0)
+  let padding = NSEdgeInsets(top: 32, left: 0, bottom: 36, right: 0)
+  for change in Change.allCases {
+    let host = SessionView()
+    let list = SceneScrollView(nodeId: 8, frame: pane.bounds)
+    host.views[8] = list
+    list.host = host
+    host.rowCount = 60
+    host.snapshot?.childIds[8] = [111]
+    host.snapshot?.frames[111] = NSMakeRect(0, 32, 320, 40)
+    let unpinned = change == .reading || change == .readingEdit || change == .readingAway
+    let withinSlack = change == .nearEnd || change == .roundTrip
+    let shrinking = change == .shrunk || withinSlack || unpinned
+    let startsCovered = change == .swapped || shrinking
+    if withinSlack || change == .outside { host.endSlack = 4 }
+    let initial = change == .automatic || startsCovered ? bottom : NSEdgeInsets()
+    pane.additionalSafeAreaInsets = initial
+    pane.addSubview(list)
+    defer { list.removeFromSuperview() }
+    let size = CGSize(width: 450, height: 1200)
+    list.updateExtent(size)
+    list.setNavigationInsets(
+      primary: true, creditLimit: change == .automatic ? bottom : NSEdgeInsets(), padding: padding,
+      readsInset: true)
+    pane.layoutSubtreeIfNeeded()
+    let end = list.mainAxis().maximum
+    let start: CGFloat
+    switch change {
+    case .gap, .enteredRows: start = 12
+    case .reading, .readingEdit, .readingAway: start = end - 16
+    case .nearEnd, .roundTrip: start = end - 2
+    case .outside: start = end - 4
+    default: start = end
+    }
+    list.contentView.scrollToPosition(CGPoint(x: 0, y: start))
+    let center = NotificationCenter.default
+    center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+    if change == .knob || change == .knobUp || change == .knobAway {
+      list.isKnobDragging = true
+      list.knobShownAtEnd = true
+      list.knobShownOrigin = list.contentView.bounds.origin
+    }
+    if change == .swapped {
+      // Redistribute the same clearance before extending the range.
+      pane.additionalSafeAreaInsets = NSEdgeInsets(top: 18, left: 0, bottom: 18, right: 0)
+      pane.layoutSubtreeIfNeeded()
+      precondition(list.mainAxis().maximum == end)
+      pane.additionalSafeAreaInsets = NSEdgeInsets(top: 18, left: 0, bottom: 36, right: 0)
+      pane.layoutSubtreeIfNeeded()
+      precondition(list.mainAxis().maximum == end + 18)
+    }
+    if shrinking {
+      pane.additionalSafeAreaInsets = NSEdgeInsets()
+      pane.layoutSubtreeIfNeeded()
+      precondition(list.mainAxis().offset == end - 36)
+    }
+    if change == .automatic {
+      list.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), padding: padding)
+      precondition(list.automaticallyAdjustsContentInsets)
+    } else {
+      pane.additionalSafeAreaInsets = bottom
+    }
+    pane.layoutSubtreeIfNeeded()
+    let clamped = shrinking ? end - 36 : start
+    precondition(list.mainAxis().maximum == (startsCovered ? end : end + 36))
+    precondition(list.mainAxis().offset == clamped, "bottom inset interrupted live scrolling")
+    let expected: CGFloat
+    switch change {
+    case .knob, .knobUp:
+      host.anchorShift = -20
+      expected = end + 36
+    case .pinned, .automatic:
+      expected = end + 36
+    case .mixed:
+      pane.additionalSafeAreaInsets = NSEdgeInsets(top: 12, left: 0, bottom: 18, right: 0)
+      pane.layoutSubtreeIfNeeded()
+      expected = end + 30
+    case .outside, .reading, .roundTrip:
+      expected = start
+    case .edited, .restored, .shrunk, .nearEnd, .swapped, .gap, .readingEdit:
+      host.anchorShift = change == .gap ? 8 : -20
+      if change == .restored {
+        pane.additionalSafeAreaInsets = NSEdgeInsets()
+        pane.layoutSubtreeIfNeeded()
+      }
+      expected = change == .edited ? end + 36 : start + host.anchorShift
+    case .enteredRows:
+      // Bottom clearance must not choose the anchor for a later row change.
+      list.contentView.scrollToPosition(CGPoint(x: 0, y: 160))
+      host.snapshot?.frames[111] = NSMakeRect(0, 44, 320, 40)
+      list.updateExtent(size)
+      list.setNavigationInsets(
+        primary: true, creditLimit: NSEdgeInsets(),
+        padding: NSEdgeInsets(top: 44, left: 0, bottom: 36, right: 0), readsInset: true)
+      expected = 172
+    case .reverse, .knobAway, .readingAway:
+      list.contentView.scrollToPosition(CGPoint(x: 0, y: end - 40))
+      expected = end - 40
+    case .append:
+      host.rowCount += 1
+      expected = end
+    case .replacement:
+      host.snapshot?.generation += 1
+      expected = end
+    }
+    list.updateExtent(size)
+    if change == .knobUp {
+      // AppKit can jump the clip during mouse-up, before ending the gesture.
+      let up = NSEvent.mouseEvent(
+        with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
+      NSApp.postEvent(up, atStart: true)
+      _ = NSApp.nextEvent(
+        matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
+      precondition(NSApp.currentEvent?.type == .leftMouseUp)
+      list.contentView.scrollToPosition(CGPoint(x: 0, y: end - 40))
+    }
+    center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+    precondition(
+      list.mainAxis().offset == expected, "wrong position after bottom inset with \(change)")
+  }
+}
+
+// Only a position inside the old range identifies the row that was being read.
+MainActor.assumeIsolated {
+  final class ElasticClip: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect { proposedBounds }
+  }
+  for position: CGFloat in [878, 925] {
+    let host = SessionView()
+    let list = SceneScrollView(nodeId: 8, frame: NSMakeRect(0, 0, 450, 320))
+    list.contentView = ElasticClip(frame: list.bounds)
+    list.documentView = list.flippedDoc
+    host.views[8] = list
+    list.host = host
+    host.rowCount = 60
+    host.endSlack = 4
+    list.updateExtent(CGSize(width: 450, height: 1200))
+    let end = list.mainAxis().maximum
+    precondition(end == 880)
+    list.isLiveScrolling = true
+    list.contentView.scrollToPosition(CGPoint(x: 0, y: position))
+    precondition(list.contentView.scrollPosition.y == position)
+    host.anchorShift = -20
+    list.updateExtent(CGSize(width: 450, height: 1210))
+    list.finishScrollSettle()
+    precondition(
+      list.mainAxis().offset == min(end, position) - 20, "elastic offset moved the keyed row")
+  }
+}
