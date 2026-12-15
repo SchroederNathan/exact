@@ -32,6 +32,7 @@ final class AppearanceChecks {
   var stage = 0, comparisons = 0, failures: [String] = [], ticks = 0
   var paintRevision: UInt64?, lightBorders: [String: [Int]] = [:], paintTicks = 0
   private weak var mountedGradient: CAGradientLayer?
+  private weak var firstTile: UIView?
   let reference = UIScrollView(frame: CGRect(x: 0, y: 0, width: 300, height: 100)),
     snap = ReferenceSnap()
   init(_ host: SessionView) {
@@ -379,7 +380,14 @@ final class AppearanceChecks {
       let fill = gradient(in: tile),
       let child = host.layers.values.first(where: { $0.superlayer === tile.layer })
     {
+      if stage == 0 { firstTile = tile }
+      if stage == 1 { check(tile === firstTile, "tile was not recycled") }
       check(fill.frame == tile.bounds && tile.bounds.size == size, "gradient kept recycled bounds")
+      let ink = child.sublayers?.first?.shadowColor.map { UIColor(cgColor: $0) }
+      let rgba = colour(ink, tile.traitCollection)?.map { Int(($0 * 255).rounded()) }
+      check(
+        rgba == (stage == 2 ? [255, 221, 32, 255] : [20, 103, 61, 255]),
+        "inset kept the old scheme \(String(describing: rgba))")
       check(
         child.zPosition > fill.zPosition && child.sublayers?.first?.shadowPath != nil,
         "missing inset shadow above the gradient")
@@ -413,9 +421,9 @@ final class AppearanceChecks {
       let owner = later.superview,
       let first = host.layers.values.first(where: { $0.superlayer === owner.layer })
     {
-      check((owner === outer) == (stage != 1), "gradient did not change the wrapper tier")
+      check((owner === outer) == (stage != 2), "gradient did not change the wrapper tier")
       check(
-        first.zPosition == later.layer.zPosition && (first.zPosition == 0) == (stage == 1),
+        first.zPosition == later.layer.zPosition && (first.zPosition == 0) == (stage == 2),
         "inset kept the old wrapper rank")
     } else {
       check(false, "missing shadow or later sibling")

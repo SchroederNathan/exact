@@ -185,6 +185,13 @@ final class BoxShadowHost {
     }
   }
 
+  func refreshAppearance(_ id: UInt32, on session: SessionView) {
+    guard entries[id] != nil else { return }
+    let owner = session.views[id] ?? session.placement(id)?.0 ?? session
+    if #available(iOS 17, *) { owner.updateTraitsIfNeeded() }
+    sync(id, on: session)
+  }
+
   private func maxCornerRadius(_ p: ExactScenePaint?, for size: CGSize, spread: CGFloat) -> CGFloat
   {
     guard let p else { return 0 }
@@ -197,6 +204,11 @@ final class BoxShadowHost {
     if base <= 0 { return 0 }
     return min(max(0, base + spread), min(size.width, size.height) * 0.5)
   }
+}
+
+// Shadows can be the only paint on a layer, or sit on a view with a direct fill.
+@MainActor func refreshScopedShadow(_ session: SessionView, _ id: UInt32) {
+  BoxShadowHost.attached(to: session)?.refreshAppearance(id, on: session)
 }
 
 extension SessionView {
