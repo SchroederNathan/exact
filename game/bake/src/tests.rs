@@ -608,20 +608,26 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
     let mut bad_first = mixed_frame.clone();
     bad_first.bytes[vs_off as usize..][..2].copy_from_slice(b"xx");
     let refusal = capture_from_frames("mixed", &[bad_first], mixed_table.clone()).unwrap_err();
-    assert!(refusal.contains("vertex entry `xx`"), "{refusal}");
+    assert!(refusal.contains("Vertex entry `xx`"), "{refusal}");
+    for (offset, stage) in [(fs_off, "Fragment"), (cs_off, "Compute")] {
+        let mut wrong_stage = mixed_frame.clone();
+        wrong_stage.bytes[offset as usize..][..2].copy_from_slice(b"vs");
+        let error = capture_from_frames("mixed", &[wrong_stage], mixed_table.clone()).unwrap_err();
+        assert!(error.contains(&format!("{stage} entry `vs`")), "{error}");
+    }
     let mut duplicate = mixed_frame.clone();
     if let Command::CreateRenderPipeline(_, pipeline) = &mut duplicate.commands[1] {
         pipeline.vertices.push(vlayout);
     }
     let err = capture_from_frames("mixed", &[duplicate], mixed_table.clone()).unwrap_err();
-    assert!(err.contains("vertex entry `vs`"), "{err}");
+    assert!(err.contains("Vertex entry `vs`"), "{err}");
     let refusal = capture_from_frames(
         "mixed",
         &[mixed_frame.clone(), next_frame(desc.clone())],
         mixed_table.clone(),
     )
     .expect_err("vi needs an unsigned integer even if another entry serves this layout");
-    assert!(refusal.contains("vertex entry `vi`"), "{refusal}");
+    assert!(refusal.contains("Vertex entry `vi`"), "{refusal}");
     desc.vertices[0].attributes[0].format = VertexFormat::Uint32;
     let mut stale = desc.clone();
     stale.shader = Handle::new(0, 2);

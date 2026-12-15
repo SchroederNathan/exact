@@ -9,16 +9,16 @@ use exact_game_host::{
 use exact_game_hosted::HostedWorld;
 use exact_game_render_core::{Renderer, Row, Selection, ShaderKeys, TableBuilder};
 use exact_gpu_bake::{
-    bake_game, reflect_wgsl, shader_key, GameShaderLedger, GameTarget, ShaderRequest,
-    SpirvValidator,
+    bake_game, check_compute_entry, check_render_entries, reflect_wgsl, shader_key,
+    GameShaderLedger, GameTarget, ShaderRequest, SpirvValidator,
 };
 use exact_gpu_device::{
     arena, Capabilities, Command, Handle, Kind, ShaderKey, ShaderModule, ShaderReflection, Stages,
     VertexLayout,
 };
 use exact_gpu_manifest::{
-    decode_metal_manifest, decode_vulkan_manifest, serves, sha256, vertex_layouts_digest,
-    MetalMathMode, MetalTarget, BUFFER_LIMIT, MANIFEST_VERSION, SAMPLER_LIMIT, TEXTURE_LIMIT,
+    decode_metal_manifest, decode_vulkan_manifest, sha256, vertex_layouts_digest, MetalMathMode,
+    MetalTarget, BUFFER_LIMIT, MANIFEST_VERSION, SAMPLER_LIMIT, TEXTURE_LIMIT,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -491,23 +491,16 @@ impl ShaderCapture {
                 Command::CreateRenderPipeline(_, desc) => {
                     let idx = self.shader(world, "CreateRenderPipeline", desc.shader)?;
                     let (module, reflection) = &mut self.modules[idx];
-                    let name = arena(frame, desc.vertex_entry)
-                        .map_err(|e| format!("{world}: vertex entry {e}"))?;
-                    if !reflection.entries.iter().any(|entry| {
-                        entry.stage == Stages::Vertex
-                            && entry.name.as_bytes() == name
-                            && serves(entry, &desc.vertices)
-                    }) {
-                        return Err(format!(
-                            "{world}: vertex entry `{}` is absent or incompatible with this layout; fix: match the entry name, locations and numeric kinds",
-                            String::from_utf8_lossy(name)
-                        ));
-                    }
+                    check_render_entries(reflection, frame, desc)
+                        .map_err(|e| format!("{world}: {e}"))?;
                     module.record_layout(&desc.vertices);
                 }
                 Command::CreateComputePipeline(_, desc) => {
                     let idx = self.shader(world, "CreateComputePipeline", desc.shader)?;
-                    self.modules[idx].0.record_layout(&[]);
+                    let (module, reflection) = &mut self.modules[idx];
+                    check_compute_entry(reflection, frame, desc)
+                        .map_err(|e| format!("{world}: {e}"))?;
+                    module.record_layout(&[]);
                 }
                 _ => {}
             }

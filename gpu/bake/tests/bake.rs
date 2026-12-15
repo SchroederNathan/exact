@@ -667,7 +667,15 @@ fn rewrite_registers_unused_modules_and_refuses_unserved_pipelines() {
         ],
         bytes: wgsl.to_vec(),
     };
-    for entry in ['v', 'u'] {
+    for entry in ['v', 'u', 'a'] {
+        if entry == 'a' {
+            // Only v reads location 3. The refusal must still name the requested a.
+            let Command::CreateRenderPipeline(_, desc) = &mut unserved.commands[1] else {
+                unreachable!()
+            };
+            desc.vertices[0].attributes[0].location = 3;
+            desc.vertices[0].attributes[0].format = VertexFormat::Uint32;
+        }
         unserved.bytes.push(entry as u8);
         let refusal = rewrite_frames(
             std::slice::from_ref(&unserved),
