@@ -28,6 +28,19 @@ fn shown_hyphens_match_the_paragraph_without_changing_source_offsets() {
 }
 
 #[test]
+fn host_controls_cannot_turn_an_unsupported_visibility_into_hidden_text() {
+    let plan =
+        contract::compile("component App:\n  view:\n    text \"Visible\" visibility=\"visible\"\n")
+            .unwrap();
+    let mut links = exact_core_link::DYNAMIC;
+    links.property_mask |= exact_core_plan::CONTROLS;
+    let error = exact_core_engine::CoreEngine::selected(plan, 1, host(VIEWPORT), links)
+        .err()
+        .expect("a visibility declaration must be checked before the scene can hide text");
+    assert!(error.contains("value.style.visibility"), "{error}");
+}
+
+#[test]
 fn hidden_text_keeps_its_measured_space_without_paint_or_accessibility() {
     use exact_engine_api::{Answered, Question};
     let render = |visibility: &str| {

@@ -1847,6 +1847,7 @@ grow = [
   [58, "Bind optional press records after resolving component actions and validate AppKit samples (LLP 1190 C10)."],
   [20, "Resolve computed AppKit icon tokens when publishing image fields (LLP 1190 C7)."],
   [2, "Share the live document check between height observations and reader events (LLP 1253.002 D4)."],
+  [2, "Keep visibility refusals when the host supplies controls (LLP 1190)."],
 ]
 
 [[piece]]

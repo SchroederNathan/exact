@@ -22,6 +22,8 @@ impl crate::Links {
             key,
             "regions.style-binding.computed"
                 | "style.value-unlinked"
+                | support::VISIBILITY_KEY
+                | "value.style.visibility"
                 | "style.rotate"
                 | "style.rotate_axis"
                 | "value.style.layout_transition"

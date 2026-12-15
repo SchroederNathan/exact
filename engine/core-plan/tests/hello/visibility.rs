@@ -1,6 +1,17 @@
 use super::{admit, compile};
 
 #[test]
+fn host_controls_cannot_supply_a_missing_visibility_projection() {
+    let plan = compile("component App:\n  view:\n    text \"Space\" visibility=\"hidden\"\n");
+    let mut links = exact_core_link::DYNAMIC;
+    links.property_mask |= exact_core_plan::CONTROLS;
+    assert!(links.admit(&plan).unwrap().missing.is_empty());
+    links.property_mask &= !exact_core_plan::HIDDEN_TEXT;
+    let missing = links.admit(&plan).unwrap().missing;
+    assert_eq!(missing.get("style.visibility"), Some(&1));
+}
+
+#[test]
 fn hidden_text_requires_a_noninteractive_leaf_and_a_literal() {
     let label = |node: &str| compile(&format!("component App:\n  view:\n    {node}\n"));
     let plan = label(r#"text "Hello" visibility="hidden""#);
