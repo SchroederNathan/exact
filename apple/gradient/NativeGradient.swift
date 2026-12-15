@@ -30,22 +30,19 @@ import QuartzCore
       clear(view)
       return
     }
-    let previous = current(view)
-    let fill = previous ?? NativeGradient()
-    if let previous,
-      withUnsafeBytes(
-        of: previous.source,
-        { old in
-          withUnsafeBytes(of: row) { old.elementsEqual($0) }
-        })
-    {
-      return
+    let fill: NativeGradient
+    if let mounted = current(view) {
+      let unchanged = withUnsafeBytes(of: mounted.source) { old in
+        withUnsafeBytes(of: row) { old.elementsEqual($0) }
+      }
+      if unchanged { return }
+      fill = mounted
+    } else {
+      fill = NativeGradient()
+      objc_setAssociatedObject(view, key(), fill, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     fill.source = row
     fill.scheme = nil
-    if previous == nil {
-      objc_setAssociatedObject(view, key(), fill, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     fill.layer.startPoint = CGPoint(x: CGFloat(row.start_x), y: CGFloat(row.start_y))
