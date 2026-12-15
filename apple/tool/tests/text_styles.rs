@@ -381,6 +381,14 @@ fn selectable_prose_requires_passive_uikit_text_or_a_box() {
         (r#"text "One" user-select="none""#, true),
         ("column user-select=\"none\":\n      text \"Caption\"", true),
         (
+            "column user-select=\"text\":\n      text:\n        text \"One\"\n        text \"Two\" user-select=\"none\"",
+            false,
+        ),
+        (
+            "column user-select=\"text\":\n      text user-select=\"none\":\n        text \"One\"\n        text \"Two\"",
+            true,
+        ),
+        (
             "column user-select=\"text\":\n      row user-select=\"none\":\n        text \"Caption\"\n      text \"Body\"",
             true,
         ),

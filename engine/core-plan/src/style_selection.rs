@@ -160,8 +160,31 @@ pub fn plain_text_style(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) 
     Some(
         (label || node.node_type == NodeType::View as u8)
             && crate::theme::any_token(p, "none").is_none()
-            && !requests_text_selection(p, node),
+            && !requests_text_selection(p, node)
+            && !(label && grouped_inline_run(p, node)),
     )
+}
+
+// UIKit collects a whole paragraph as one label. An exclusion on a run
+// cannot remove its substring from that label's selection document.
+fn grouped_inline_run(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use crate::vocab::NodeType;
+
+    let grouped_paragraph = |id| {
+        p.node(id).node_type == NodeType::Text as u8
+            && crate::sites::ancestors_until(p, Some(id), None, |n| {
+                selection_boundary(p, n).is_some()
+            })
+            .into_iter()
+            .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
+    };
+    if let Some(parent) = node.parent {
+        return grouped_paragraph(parent);
+    }
+    node.arm.is_some()
+        && crate::sites::ancestor_nodes(p, None, node.arm)
+            .into_iter()
+            .any(grouped_paragraph)
 }
 
 fn passive(p: &Plan, node: &exact_plan::NodesRow) -> bool {

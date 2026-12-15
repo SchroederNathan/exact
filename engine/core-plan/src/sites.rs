@@ -45,6 +45,16 @@ pub fn ancestor_nodes(
     start: Option<NodesId>,
     start_arm: Option<exact_plan::ArmsId>,
 ) -> Vec<NodesId> {
+    ancestors_until(p, start, start_arm, |_| false)
+}
+
+/// Include the first boundary on each possible mount path.
+pub(super) fn ancestors_until(
+    p: &Plan,
+    start: Option<NodesId>,
+    start_arm: Option<exact_plan::ArmsId>,
+    boundary: impl Fn(&exact_plan::NodesRow) -> bool,
+) -> Vec<NodesId> {
     use alloc::collections::BTreeSet;
     let mut nodes = BTreeSet::new();
     let mut arms = BTreeSet::new();
@@ -58,7 +68,9 @@ pub fn ancestor_nodes(
                     out.push(id);
                 }
                 let n = p.node(id);
-                stack.push((n.parent, n.arm, outlet));
+                if !boundary(&n) {
+                    stack.push((n.parent, n.arm, outlet));
+                }
             }
             continue;
         }

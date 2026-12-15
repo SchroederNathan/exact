@@ -88,6 +88,71 @@ fn controls_do_not_supply_selection_for_a_focusable_box() {
 }
 
 #[test]
+fn a_selection_group_cannot_split_an_inline_paragraph() {
+    let group = r#"user-select="text""#;
+    let excluded = r#"user-select="none""#;
+    let source = |owner, inner, paragraph, run, sibling| {
+        format!(
+            r#"component App:
+  view:
+    column {owner}:
+      row {inner}:
+        text {paragraph}:
+          text "One"
+          text "Two" {run}
+      column {sibling}:
+        text "Conclusion"
+"#
+        )
+    };
+    for valid in [
+        source("", "", "", excluded, ""),
+        source("", "", "", excluded, group),
+        source(group, "", excluded, "", ""),
+        source(group, "", excluded, excluded, ""),
+        source(group, excluded, "", excluded, ""),
+    ] {
+        exact_core_link::emit_uikit(&compile(&valid), false, false, true, false)
+            .unwrap_or_else(|e| panic!("{valid}: {e}"));
+    }
+    let changed = source(group, "", "", excluded, "");
+    let plan = Plan::decode(&compile(&changed).encode()).unwrap();
+    for controls in [0, exact_core_plan::CONTROLS] {
+        let mut links = exact_core_link::DYNAMIC;
+        links.property_mask |= controls;
+        let report = links
+            .admit_on(exact_core_plan::AdmissionHost::UIKit, &plan, |_, _| {})
+            .unwrap();
+        assert_eq!(report.missing.get("value.style.user_select"), Some(&1));
+    }
+    let error = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap_err();
+    assert!(error.contains("value.style.user_select"), "{error}");
+}
+
+#[test]
+fn an_inline_exclusion_checks_the_parent_of_a_conditional_arm() {
+    let source = r#"component App:
+  state show = true
+  view:
+    column user-select="text":
+      column:
+        text "One"
+        if show:
+          text "Two" user-select="none"
+"#;
+    let mut plan = compile(source);
+    exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    // Keep the arm and change just its parent into a composite paragraph.
+    let parent = plan.regions.iter().find_map(|r| r.parent).unwrap();
+    plan.nodes.to_mut()[parent.0 as usize].node_type = exact_core_plan::vocab::NodeType::Text as u8;
+    let changed = Plan::decode(&plan.encode()).unwrap();
+    let report = exact_core_link::DYNAMIC
+        .admit_on(exact_core_plan::AdmissionHost::UIKit, &changed, |_, _| {})
+        .unwrap();
+    assert_eq!(report.missing.get("value.style.user_select"), Some(&1));
+}
+
+#[test]
 fn selectable_paragraph_requires_a_native_apple_presenter() {
     let source = r#"component App:
   view:

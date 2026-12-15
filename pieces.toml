@@ -1867,6 +1867,7 @@ grow = [
   [5, "Generate narrow UIKit links for the native selection and keyed caption comparison (LLP 1190)."],
   [17, "Check the readers installed for a native group against the product selection at admission (LLP 1190)."],
   [35, "Select the native group and paragraph presenters independently and skip passive label lookups (LLP 1190)."],
+  [29, "Check whether a selection group would receive a paragraph containing an excluded inline run (LLP 1190)."],
 ]
 
 [[piece]]
