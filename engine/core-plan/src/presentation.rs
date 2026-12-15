@@ -479,12 +479,40 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
     })
 }
 
+// Only fixed barriers can remove a descendant's row. A computed link can
+// become empty without republishing the children that then inherit selection.
+fn stops_selection(plan: &Plan, declaration: u32) -> bool {
+    use exact_plan::Value;
+    if declaration == crate::lists::VIEW {
+        return false;
+    }
+    let node = plan.node(NodesId(declaration));
+    let (mut link, mut disabled, mut inert) = (false, false, false);
+    for b in node.bindings.iter().map(|id| plan.binding(id)) {
+        if b.kind != BindingKind::Prop {
+            continue;
+        }
+        let on = || matches!(crate::literal_value(plan, &b), Some(Value::Bool(true)));
+        match PropId::from_wire(b.id) {
+            Some(PropId::Href) => {
+                link = crate::direct(plan.code(b.expr), Opcode::Str)
+                    .is_some_and(|id| !plan.str(StrId(id)).is_empty());
+            }
+            Some(PropId::Disabled) => disabled = on(),
+            Some(PropId::Inert) => inert = on(),
+            _ => {}
+        }
+    }
+    link || disabled || inert
+}
+
 /// Resolve an exclusion against the nearest boundary in the mounted boxes.
 /// One declaration can occur both inside and outside a selection group.
 pub fn mounted<const SELECT: u32>(
+    plan: &Plan,
     policies: &[(u32, Presentation)],
     declaration: u32,
-    mut boxes: impl Iterator<Item = u32>,
+    boxes: impl Iterator<Item = u32>,
 ) -> Presentation {
     let policy = |id| {
         policies
@@ -495,7 +523,10 @@ pub fn mounted<const SELECT: u32>(
     let mut row = policy(declaration).copied().unwrap_or_default();
     if crate::support::unread_style::<SELECT>(StyleId::UserSelect as u16)
         && row.selection == Some(false)
-        && boxes.find_map(|id| policy(id)?.selection) != Some(true)
+        && boxes
+            .take_while(|&id| !stops_selection(plan, id))
+            .find_map(|id| policy(id)?.selection)
+            != Some(true)
     {
         row.selection = None;
     }

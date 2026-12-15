@@ -244,12 +244,31 @@ fn selection_host(plan: exact_plan::Plan) -> Option<crate::failure_tests::Host> 
 #[test]
 fn selection_exclusions_stop_at_the_nearest_boundary() {
     use crate::failure_tests::Op;
+    use exact_scene::flag::{AUTHOREDINERT, DISABLED, PRESSABLE};
     use exact_scene::TextSelection;
 
     let plan = contract::compile(
         r#"component App:
+  state tapped = false
+  action mark:
+    tapped = true
   view:
     column user-select="text" testId="article":
+      column press=mark role="button" testId="tap":
+        row user-select="none" testId="pressChild":
+          text "Tap"
+      column href="/read" testId="link":
+        row user-select="none" testId="linkChild":
+          text "Read"
+      column href="" testId="empty":
+        row user-select="none" testId="emptyChild":
+          text "Empty link"
+      column disabled=true testId="off":
+        row user-select="none" testId="disabledChild":
+          text "Unavailable"
+      column inert=true testId="inert":
+        row user-select="none" testId="inertChild":
+          text "Inactive"
       row:
         text "Byline" user-select="none" testId="byline"
       scroll height=40:
@@ -268,23 +287,90 @@ fn selection_exclusions_stop_at_the_nearest_boundary() {
         return;
     };
     host.apply(&Op::Present);
-    for (name, expected) in [
-        ("article", Some(1)),
-        ("byline", Some(0)),
-        ("aside", None),
-        ("excluded", Some(0)),
-        ("caption", None),
-        ("quote", Some(1)),
-        ("credit", Some(0)),
+    for (name, flag, expected) in [
+        ("tap", PRESSABLE, true),
+        ("link", PRESSABLE, true),
+        ("empty", PRESSABLE, false),
+        ("off", DISABLED, true),
+        ("inert", AUTHOREDINERT, true),
     ] {
         let id = host.node(name);
         assert_eq!(
-            host.scene.row::<TextSelection>(id).map(|(s, _)| s.enabled),
+            host.scene.item(id).unwrap().node.flags & flag != 0,
             expected,
             "{name}"
         );
     }
-    assert_eq!(host.scene.tables().sides.text_selections.len(), 5);
+    let mut selection = |name: &str| {
+        let id = host.node(name);
+        host.scene.row::<TextSelection>(id).map(|(s, _)| s.enabled)
+    };
+    assert_eq!(
+        [
+            "pressChild",
+            "linkChild",
+            "disabledChild",
+            "inertChild",
+            "aside",
+            "caption"
+        ]
+        .map(&mut selection),
+        [None; 6]
+    );
+    assert_eq!(["article", "quote"].map(&mut selection), [Some(1); 2]);
+    assert_eq!(
+        ["emptyChild", "byline", "excluded", "credit"].map(selection),
+        [Some(0); 4]
+    );
+    assert_eq!(host.scene.tables().sides.text_selections.len(), 6);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn selection_exclusions_survive_changes_to_interactive_ancestors() {
+    use crate::failure_tests::Op;
+    use exact_scene::flag::{AUTHOREDINERT, DISABLED, PRESSABLE};
+    use exact_scene::TextSelection;
+
+    let plan = contract::compile(
+        r#"component App:
+  state active = true
+  action toggle:
+    active = !active
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      column user-select="text":
+        column href=(active ? "/read" : "") testId="link":
+          row user-select="none":
+            text "Caption"
+        column disabled=active testId="off":
+          text "Credit" user-select="none"
+        column inert=active testId="inert":
+          text "Aside" user-select="none"
+"#,
+    )
+    .unwrap();
+    let Some(mut host) = selection_host(plan) else {
+        return;
+    };
+    for turn in 0..3 {
+        if turn > 0 {
+            host.apply(&Op::Press("toggle"));
+        }
+        host.apply(&Op::Present);
+        for (name, flag) in [
+            ("link", PRESSABLE),
+            ("off", DISABLED),
+            ("inert", AUTHOREDINERT),
+        ] {
+            let id = host.node(name);
+            let parent = host.scene.item(id).unwrap();
+            assert_eq!(parent.node.flags & flag != 0, turn != 1, "{name}");
+            let exclusion = host.scene.row::<TextSelection>(parent.children[0]);
+            assert_eq!(exclusion.map(|(s, _)| s.enabled), Some(0), "{name}");
+        }
+    }
 }
 
 #[cfg(exact_native)]

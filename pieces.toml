@@ -1853,6 +1853,7 @@ grow = [
   [1, "Require the native presentation reader for a selection group even with host controls (LLP 1190)."],
   [26, "Resolve an exclusion against its mounted selection group (LLP 1172.023.000)."],
   [4, "Count native presentation only when its reader is present (LLP 1190)."],
+  [29, "Stop inherited selection at fixed interaction boundaries while a changing link keeps its exclusions (LLP 1172.023.000)."],
 ]
 
 [[piece]]

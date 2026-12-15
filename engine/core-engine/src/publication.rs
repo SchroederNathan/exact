@@ -936,6 +936,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         let presentation = exact_core_plan::presentation::mounted::<SELECT>(
+            &self.plan,
             &self.presentation,
             site.declaration,
             core::iter::successors(row.layout.and_then(|l| l.parent), |id| {
@@ -943,7 +944,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             })
             .map_while(|id| {
                 let (kind, parent) = self.site(core, id)?;
-                (kind == Kind::Box).then_some(parent.declaration)
+                (kind == Kind::Box && !parent.press).then_some(parent.declaration)
             }),
         );
         #[cfg(exact_native)]
