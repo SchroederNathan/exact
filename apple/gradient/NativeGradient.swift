@@ -5,24 +5,21 @@ import QuartzCore
 // Keep the layer on the mounted view. UIKit can replace its paint carrier
 // between commits and AppKit can defer drawing to updateLayer.
 @MainActor final class NativeGradient {
-  private final class Key {}
-  private static let token = Key()
-  private static func key() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
-  }
+  private static let token = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
 
   private let layer = CAGradientLayer()
   private var source = ExactSceneLinearGradient()
   private var scheme: Bool?
 
   static func current(_ view: AnyObject) -> NativeGradient? {
-    objc_getAssociatedObject(view, key()) as? NativeGradient
+    objc_getAssociatedObject(view, key) as? NativeGradient
   }
 
   static func clear(_ view: AnyObject) {
     guard let fill = current(view) else { return }
     fill.layer.removeFromSuperlayer()
-    objc_setAssociatedObject(view, key(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
   static func configure(_ view: AnyObject, _ snapshot: Snapshot, _ id: UInt32) {
@@ -39,7 +36,7 @@ import QuartzCore
       fill = mounted
     } else {
       fill = NativeGradient()
-      objc_setAssociatedObject(view, key(), fill, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+      objc_setAssociatedObject(view, key, fill, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     fill.source = row
     fill.scheme = nil

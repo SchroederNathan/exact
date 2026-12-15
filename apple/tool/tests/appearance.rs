@@ -636,6 +636,9 @@ final class SessionView: UIView {
         check(box.layer.sublayers?.count == 1 && gradient.frame == box.bounds,
               "resize replaced the gradient or left it behind")
         check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient ignored the local appearance")
+        parent.overrideUserInterfaceStyle = .light
+        refreshGradient(box as UIView)
+        check((gradient.colors as? [CGColor]) == colors, "refresh used the previous parent appearance")
         s.gradient = nil
         style(id)
         check(gradient.superlayer == nil, "none retained the gradient")

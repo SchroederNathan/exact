@@ -15,5 +15,7 @@ import UIKit
 
 // A controller can update its descendants after the session has refreshed.
 @MainActor func refreshGradient(_ view: UIView) {
-  NativeGradient.current(view)?.refresh(dark: view.traitCollection.userInterfaceStyle == .dark)
+  guard let gradient = NativeGradient.current(view) else { return }
+  if #available(iOS 17, *) { view.superview?.updateTraitsIfNeeded() }
+  gradient.refresh(dark: view.traitCollection.userInterfaceStyle == .dark)
 }
