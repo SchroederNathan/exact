@@ -609,6 +609,12 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
     bad_first.bytes[vs_off as usize..][..2].copy_from_slice(b"xx");
     let refusal = capture_from_frames("mixed", &[bad_first], mixed_table.clone()).unwrap_err();
     assert!(refusal.contains("vertex entry `xx`"), "{refusal}");
+    let mut duplicate = mixed_frame.clone();
+    if let Command::CreateRenderPipeline(_, pipeline) = &mut duplicate.commands[1] {
+        pipeline.vertices.push(vlayout);
+    }
+    let err = capture_from_frames("mixed", &[duplicate], mixed_table.clone()).unwrap_err();
+    assert!(err.contains("vertex entry `vs`"), "{err}");
     let refusal = capture_from_frames(
         "mixed",
         &[mixed_frame.clone(), next_frame(desc.clone())],

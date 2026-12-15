@@ -124,7 +124,8 @@ fn vertex_match(entry: &ShaderEntryReflection, layouts: &[VertexLayout]) -> Vert
             .flat_map(|v| &v.attributes)
             .find(|a| a.location == input.location)
         else {
-            return VertexMatch::MissingLocation;
+            result = VertexMatch::MissingLocation;
+            continue;
         };
         let kind = match attribute.format {
             VertexFormat::Uint32 => ScalarKind::Uint,
@@ -135,33 +136,48 @@ fn vertex_match(entry: &ShaderEntryReflection, layouts: &[VertexLayout]) -> Vert
             | VertexFormat::Unorm8x4 => ScalarKind::Float,
         };
         if input.kind != kind {
-            result = VertexMatch::WrongKind(input, attribute.format);
+            return VertexMatch::WrongKind(input, attribute.format);
         }
     }
     result
 }
 
-/// Only vertex entries depend on the layout. Each location must supply the scalar
+fn duplicate_location(layouts: &[VertexLayout]) -> Option<u32> {
+    let mut low = 0u64;
+    let mut high = std::collections::BTreeSet::new();
+    for attribute in layouts.iter().flat_map(|v| &v.attributes) {
+        let location = attribute.location;
+        if let Some(bit) = 1u64.checked_shl(location) {
+            if low & bit != 0 {
+                return Some(location);
+            }
+            low |= bit;
+        } else if !high.insert(location) {
+            return Some(location);
+        }
+    }
+    None
+}
+
+/// Only vertex entries depend on the layout. Each unique location must supply the scalar
 /// kind the entry reads, including the float values delivered by normalized formats.
 pub fn serves(entry: &ShaderEntryReflection, layouts: &[VertexLayout]) -> bool {
-    entry.stage != Stages::Vertex || matches!(vertex_match(entry, layouts), VertexMatch::Served)
+    entry.stage != Stages::Vertex
+        || (duplicate_location(layouts).is_none()
+            && matches!(vertex_match(entry, layouts), VertexMatch::Served))
 }
 
 /// A layout can serve one vertex entry and disagree with another. Diagnose a type
-/// conflict only if no vertex entry fits and the layout covers a whole signature.
+/// conflict only if no vertex entry fits and a supplied location has the wrong kind.
 /// A module registered without a pipeline may have no supplied locations.
 pub fn check_vertex_layout(
     entries: &[ShaderEntryReflection],
     layouts: &[VertexLayout],
 ) -> Result<(), String> {
-    let mut locations = std::collections::BTreeSet::new();
-    for attribute in layouts.iter().flat_map(|v| &v.attributes) {
-        if !locations.insert(attribute.location) {
-            return Err(format!(
-                "duplicate vertex location {}; fix: supply each location once",
-                attribute.location
-            ));
-        }
+    if let Some(location) = duplicate_location(layouts) {
+        return Err(format!(
+            "duplicate vertex location {location}; fix: supply each location once"
+        ));
     }
     let mut conflict = None;
     for entry in entries.iter().filter(|e| e.stage == Stages::Vertex) {

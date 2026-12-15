@@ -29,6 +29,27 @@ fn fips_180_4_vectors() {
 }
 
 #[test]
+fn duplicate_locations_never_serve_a_vertex_entry() {
+    let mut entry = variant().reflection.entries.remove(0);
+    for slot in [0, 65] {
+        let mut layouts = [location(slot), location(slot)];
+        layouts[1].attributes[0].format = VertexFormat::Uint32;
+        entry.vertex_inputs.clear();
+        assert!(!serves(&entry, &layouts));
+        entry
+            .vertex_inputs
+            .push(VertexInput::new(slot, ScalarKind::Float));
+        assert!(serves(&entry, &layouts[..1]));
+        assert!(!serves(&entry, &layouts));
+        let err = check_vertex_layout(std::slice::from_ref(&entry), &layouts).unwrap_err();
+        assert!(
+            err.contains(&format!("duplicate vertex location {slot}")),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn layout_key_tracks_the_complete_layout() {
     let mut layout = VertexLayout {
         stride: 8,

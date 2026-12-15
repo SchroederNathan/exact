@@ -511,11 +511,13 @@ fn held(wgsl: &str, layouts: &[VertexLayout]) -> Result<Vec<String>, String> {
 
 #[test]
 fn another_vertex_entry_cannot_veto_a_compatible_layout() {
-    let wgsl = "
-@vertex fn plain(@location(0) pos:vec4f) -> @builtin(position) vec4f { return pos; }
+    let packed = "
 @vertex fn packed(@location(0) bits:u32, @location(1) x:f32) -> @builtin(position) vec4f {
     return vec4f(f32(bits) + x);
 }";
+    let plain =
+        "@vertex fn plain(@location(0) pos:vec4f) -> @builtin(position) vec4f { return pos; }";
+    let wgsl = &format!("{plain}{packed}");
     let mut layout = at();
     layout.stride = 16;
     layout.attributes[0].format = VertexFormat::Float32x4;
@@ -525,6 +527,15 @@ fn another_vertex_entry_cannot_veto_a_compatible_layout() {
     );
     let refusal = held(wgsl, &[layout.clone(), at()]).unwrap_err();
     assert!(refusal.contains("duplicate vertex location 0"), "{refusal}");
+    let refusal = held(packed, std::slice::from_ref(&layout)).unwrap_err();
+    assert!(refusal.contains("disagrees with entry packed"), "{refusal}");
+    let mut second_only = normals();
+    second_only.attributes[0].format = VertexFormat::Uint32;
+    assert!(
+        held(packed, &[second_only])
+            .unwrap_err()
+            .contains("disagrees")
+    );
     layout.attributes[0].format = VertexFormat::Uint32;
     layout.attributes.push(VertexAttribute {
         format: VertexFormat::Float32,
