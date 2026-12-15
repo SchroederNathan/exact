@@ -203,6 +203,27 @@ pub fn uses_selection_group(p: &Plan) -> bool {
             .any(|n| selection_boundary(p, &n) == Some(true))
 }
 
+pub fn uses_selectable_paragraph(p: &Plan) -> bool {
+    (0..p.nodes.len()).any(|i| selectable_text::<{ u32::MAX }>(p, exact_plan::NodesId(i as u32)))
+}
+
+impl crate::Links {
+    /// Dynamic hosts choose at load time. A product carries the builder's choice.
+    pub fn publishes_selectable_text<const SELECT: u32>(
+        &self,
+        p: &Plan,
+        used: &crate::Counts,
+    ) -> bool {
+        if const { SELECT & support::PLAIN_TEXT_NONE == 0 } {
+            return false;
+        }
+        self.product.map_or_else(
+            || used.contains_key("style.user_select") && uses_selectable_paragraph(p),
+            |product| product.selectable_paragraphs,
+        )
+    }
+}
+
 pub fn selectable_group(p: &Plan, id: exact_plan::NodesId, b: &BindingsRow) -> bool {
     if !selection_binding(p, b) {
         return false;

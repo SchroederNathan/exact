@@ -208,6 +208,8 @@ pub struct Product {
     pub flex: bool,
     pub grid: bool,
     pub buttons: bool,
+    pub selection_groups: bool,
+    pub selectable_paragraphs: bool,
     pub bound_edges: &'static [u16],
 }
 

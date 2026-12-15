@@ -1,6 +1,6 @@
 // Each pair differs in the one capability its added binding or declaration needs.
 // The first source includes the fragment, the second omits or replaces it.
-pub const CASES: &[(&str, &str, &str, &str)] = &[
+pub const UIKIT: &[(&str, &str, &str, &str)] = &[
     (
         "selection-group",
         r#"component App:
@@ -20,6 +20,28 @@ pub const CASES: &[(&str, &str, &str, &str)] = &[
         r#" user-select="text""#,
         "",
     ),
+    (
+        "selection-transition",
+        r#"component App:
+  view:
+    column user-select="none" transition="opacity 120ms linear":
+      text "Body"
+"#,
+        r#"user-select="none""#,
+        r#"user-select="text""#,
+    ),
+    (
+        "selection-paragraph",
+        r#"component App:
+  view:
+    text "Body" user-select="none"
+"#,
+        r#"user-select="none""#,
+        r#"user-select="text""#,
+    ),
+];
+
+pub const CASES: &[(&str, &str, &str, &str)] = &[
     (
         "notice-inset",
         r#"fn phone(gap: number) -> string = `calc(env(safe-area-inset-top) + ${gap}px)`

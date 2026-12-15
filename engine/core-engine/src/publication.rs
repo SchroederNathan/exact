@@ -48,6 +48,8 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(exact_native)]
     pub field_policy: bool,
     #[cfg(exact_native)]
+    pub selectable_paragraphs: bool,
+    #[cfg(exact_native)]
     pub hover: bool,
     #[cfg(all(exact_native, exact_host_appkit))]
     pub key_capture: bool,
@@ -178,6 +180,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             submit: false,
             #[cfg(exact_native)]
             native_views: _uses.contains_key("node.NativeView"),
+            #[cfg(exact_native)]
+            selectable_paragraphs: links.publishes_selectable_text::<SELECT>(plan, _uses),
             #[cfg(exact_native)]
             field_policy: [
                 "handlers.event.submit",

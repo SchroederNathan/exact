@@ -1240,10 +1240,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && bindings[id.0 as usize].rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
                 && !(native_tables::uikit_scene(host, links.style_column)
+                    && links.product.is_none_or(|product| product.selection_groups)
                     && selectable_group(p, exact_plan::NodesId(i as u32), &b))
                 && !(host == AdmissionHost::AppKit && style_selection::outline_none(p, &b))
                 && !((host == AdmissionHost::AppKit
                     || native_tables::uikit_scene(host, links.style_column))
+                    && links
+                        .product
+                        .is_none_or(|product| product.selectable_paragraphs)
                     && selection_binding(p, &b)
                     && selectable_text::<SELECT>(p, exact_plan::NodesId(i as u32))
                     && is_leaf(i)

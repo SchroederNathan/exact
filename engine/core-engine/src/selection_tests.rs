@@ -452,3 +452,41 @@ fn only_a_selection_owner_raises_a_transparent_box() {
         }
     }
 }
+
+#[test]
+fn passive_text_publication_never_looks_up_a_selection_binding() {
+    use crate::{publication::Sites, submit::text_record};
+    use exact_core_plan::{vocab::NodeType, PlanRef, Site};
+
+    for (box_style, text_style, selectable) in [
+        (r#"user-select="none""#, "", false),
+        ("", r#"user-select="none""#, false),
+        ("", "", false),
+        ("", r#"user-select="text""#, true),
+    ] {
+        let source = format!(
+            "component App:\n  view:\n    column opacity=0.5 {box_style}:\n      text \"Caption\" {text_style}\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::dynamic(exact_core_plan::StyleColumn::Ios);
+        let used = links.admit(&plan).unwrap().used;
+        let label = plan
+            .nodes
+            .iter()
+            .position(|n| n.node_type == NodeType::Text as u8)
+            .unwrap();
+        let sites = Sites::<{ u32::MAX }>::new(PlanRef::new(plan), &used, links).unwrap();
+        // An out-of-range declaration makes a lookup fail even when it would return false.
+        let site = Site {
+            node_type: NodeType::Text as u8,
+            declaration: if selectable {
+                label as u32
+            } else {
+                u32::MAX - 1
+            },
+            ..Default::default()
+        };
+        let row = text_record(&sites, site, Default::default());
+        assert_eq!(row.selectable, u32::from(selectable));
+    }
+}

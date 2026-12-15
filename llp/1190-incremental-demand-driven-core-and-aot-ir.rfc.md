@@ -533,7 +533,9 @@ Two declarations are a web page's alone, `content-visibility` and `contain-intri
 
 The `plain_text_none` rows admit `outline-style="none"` on passive labels and `user-select="none"` on passive labels and views. A passive node has no handlers, `tabindex`, `href`, `focusable` or `autofocus`. A selection exclusion requires the literal keyword `none`, with no theme entry shadowing it and no competing `user-select="text"` on the node. The Apple builder uses the same rule. Host controls cannot override a selection refusal or replace a missing style row or native table. A native table counts as linked only when the product selects it and installs its reader. A UIKit selection group requires the presentation reader.
 
-An opt-out alone selects no Apple appearance code. Without a selection group it publishes no row. The scene test compares every table with the same content without the opt-out, and the link-map test checks that Hello holds zero bytes of these rows.
+The product records group and paragraph presenters separately, using the predicates that select Apple sources. A transition can select the same presentation reader as a group without supplying its interaction. A decoded plan that needs either absent presenter fails admission before mounting.
+
+An opt-out alone selects no Apple appearance code. Without a selection group it publishes no row. The text publisher skips selection lookups when the plan has no selectable paragraph. The scene test compares every table with the same content without the opt-out, and the link-map test checks that Hello holds zero bytes of these rows.
 
 When a plan uses a group, each mounted exclusion carries its authored boundary. UIKit alone decides which labels a selection reaches as the scene changes. The boundary needs no view and survives changes to ancestors without another update to the child (LLP 1172.023.000 §9).
 

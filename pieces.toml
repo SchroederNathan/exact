@@ -1214,6 +1214,7 @@ grow = [
   [-7, "Read conditional tiers from the scene table in UIKit (LLP 1172.023.000)."],
   [15, "Refresh UIKit highlights when removing an excluded box moves selected paragraphs (LLP 1172.023.000)."],
   [-10, "Use the generated selection tier without a second UIKit table lookup (LLP 1172.023.000)."],
+  [-7, "Share paragraph selection with the generated product (LLP 1190)."],
 ]
 
 [[piece]]
@@ -1864,6 +1865,7 @@ grow = [
   [-63, "Let UIKit resolve selection through mounted scene rows without an engine copy of its traversal (LLP 1172.023.000)."],
   [5, "Generate narrow UIKit links for the native selection and keyed caption comparison (LLP 1190)."],
   [17, "Check the readers installed for a native group against the product selection at admission (LLP 1190)."],
+  [35, "Select the native group and paragraph presenters independently and skip passive label lookups (LLP 1190)."],
 ]
 
 [[piece]]
