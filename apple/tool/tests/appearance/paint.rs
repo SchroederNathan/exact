@@ -241,6 +241,29 @@ fn inline_runs_and_backgrounds_follow_their_mounted_owners() -> Result<()> {
     check_paint_colours(&inherited, "--paint-runs", check)
 }
 
+#[test]
+#[ignore = "changes UIKit shadow owners and a route controller without a new scene"]
+fn dynamic_shadows_follow_individual_owners_without_colour_scopes() -> Result<()> {
+    for (fixture, mode, owners) in [
+        (
+            include_str!("shadow-owners.contract"),
+            "--paint-shadow-owners",
+            6,
+        ),
+        (
+            include_str!("shadow-route.contract"),
+            "--paint-shadow-route",
+            1,
+        ),
+    ] {
+        check_paint_colours(fixture, mode, |row| {
+            assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+            assert_eq!(row["comparisons"], 3 * 3 * owners, "{row}");
+        })?;
+    }
+    Ok(())
+}
+
 fn check_paint_colours(fixture: &str, mode: &str, check: impl Fn(&Value)) -> Result<()> {
     let _lease = super::appearance_lease()?;
     super::hourly::catalogue(true)?;

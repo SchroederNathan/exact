@@ -87,6 +87,12 @@ final class AppearanceChecks {
       return
     }
     ticks = 0
+    if CommandLine.arguments.contains("--paint-shadow-owners")
+      || CommandLine.arguments.contains("--paint-shadow-route")
+    {
+      readShadowOwners(host)
+      return
+    }
     if CommandLine.arguments.contains("--paint-runs") {
       readParagraph(host)
       return
@@ -649,6 +655,72 @@ final class AppearanceChecks {
     }
     apply([.light, .dark, .unspecified])
   }
+  private func readShadowOwners(_ host: SessionView) {
+    let revision = host.snapshot?.header.revision
+    func report() {
+      writePaint([
+        "refusal": host.failure?.text ?? "", "comparisons": comparisons, "failures": failures,
+      ])
+    }
+    typealias Owner = (name: String, view: UIView, layer: CALayer, controller: UIViewController?)
+    var owners: [Owner] = []
+    if CommandLine.arguments.contains("--paint-shadow-route") {
+      #if NAVIGATION
+        guard let controller = host.controllers.values.first,
+          let content = controller.view as? SceneContent, host.views.isEmpty,
+          let layer = host.layers.values.first(where: { $0.superlayer === content.layer })
+        else {
+          check(false, "expected a route containing only the shadow layer")
+          report()
+          return
+        }
+        owners.append(("route", content, layer, controller))
+      #else
+        check(false, "missing route controller")
+      #endif
+    } else {
+      for name in ["press", "link", "scroll", "button", "text", "image"] {
+        guard let (id, view) = host.views.first(where: { $0.value.accessibilityIdentifier == name })
+        else {
+          check(false, "missing shadow owner " + name)
+          continue
+        }
+        owners.append((name, view, host.layers[id] ?? view.layer, nil))
+      }
+    }
+    // Change one owner at a time. A shared ancestor would let another view's
+    // callback repaint this shadow and conceal the missed appearance change.
+    let styles: [UIUserInterfaceStyle] = [.light, .dark, .unspecified]
+    func apply(_ step: Int) {
+      guard step < owners.count * styles.count else {
+        report()
+        return
+      }
+      let owner = owners[step / styles.count]
+      let style = styles[step % styles.count]
+      if let controller = owner.controller {
+        controller.overrideUserInterfaceStyle = style
+        if #available(iOS 17, *) { controller.updateTraitsIfNeeded() }
+      } else {
+        owner.view.overrideUserInterfaceStyle = style
+      }
+      if #available(iOS 17, *) { owner.view.updateTraitsIfNeeded() }
+      DispatchQueue.main.async {
+        let scheme = style == .unspecified ? host.traitCollection.userInterfaceStyle : style
+        let expected = scheme == .dark ? [255, 221, 32, 255] : [20, 103, 61, 255]
+        let shadow = owner.layer.sublayers?.first { $0.shadowPath != nil }
+        let ink = shadow?.shadowColor.map { UIColor(cgColor: $0) }
+        let rgba = self.colour(ink, owner.view.traitCollection)?.map { Int(($0 * 255).rounded()) }
+        let name = owner.name + " style " + String(style.rawValue)
+        self.check(host.snapshot?.header.revision == revision, name + " published another scene")
+        self.check(owner.view.traitCollection.userInterfaceStyle == scheme, name + " missed traits")
+        self.check(rgba == expected, name + " shadow " + String(describing: rgba))
+        apply(step + 1)
+      }
+    }
+    apply(0)
+  }
+
   func readWindowPaint(_ host: SessionView) {
     guard let snapshot = host.snapshot, let window = host.window else {
       check(false, "window paint did not mount")
