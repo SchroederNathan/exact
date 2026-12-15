@@ -193,6 +193,20 @@ for (const dpr of [1, 2]) test(`layout follows the accepted scale at DPR ${dpr}`
   await change;
   assert.deepEqual(requests().at(-1).facts, { width: 450, height: 110, ratio: dpr });
   accept(requests().at(-1));
+
+  const refused = game.renderScale({ renderScale: 0.25 });
+  await turns();
+  const request = requests().at(-1);
+  assert.deepEqual(request.facts, { width: 450, height: 110, ratio: dpr / 4 });
+  h.setSize(420, 130);
+  h.layout();
+  h.setDpr(dpr * 2);
+  assert.equal(requests().at(-1), request);
+  worker.onmessage({ data: { type: 'reply', id: request.id, error: 'E0106' } });
+  await assert.rejects(refused, /E0106/);
+  assert.deepEqual(requests().at(-1).facts, { width: 420, height: 130, ratio: dpr * 2 });
+  accept(requests().at(-1));
+  assert.deepEqual(await game.renderScale(), { maxPixelRatio: Infinity, renderScale: 1, ratio: dpr * 2 });
   await game.close();
 });
 
