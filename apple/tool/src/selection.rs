@@ -1,5 +1,6 @@
 use crate::Result;
 use exact_apple_stamp::classify::{container_nodes, has_heading};
+use exact_core_plan::{style_opt_outs, AdmissionHost};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_schema::{NodeType, PropId};
@@ -832,7 +833,7 @@ pub(crate) fn style_refusals_for_product(
                 .extend(ancestor_nodes(plan, Some(exact_plan::NodesId(site)), None).map(|id| id.0));
         }
     }
-    let opt_out = exact_core_plan::style_opt_outs(plan, exact_core_plan::AdmissionHost::UIKit);
+    let opt_out = style_opt_outs::<{ u32::MAX }>(plan, AdmissionHost::UIKit);
     exact_apple_stamp::classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);

@@ -10,6 +10,7 @@ use crate::plist::{
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
+use exact_core_plan::{style_opt_outs, AdmissionHost};
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
@@ -831,7 +832,7 @@ fn classify_plan(
         exact_core_link::dynamic(column)
     };
     let admission = links
-        .admit_on(exact_core_plan::AdmissionHost::UIKit, plan, |_, _| {})
+        .admit_on(AdmissionHost::UIKit, plan, |_, _| {})
         .and_then(|mut report| {
             // The resident simulator has its own engine surface but projects the
             // same UIKit style values as the device host.
@@ -1068,7 +1069,7 @@ pub fn uikit_node_style<'p>(
 }
 
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
-    let opt_out = exact_core_plan::style_opt_outs(plan, exact_core_plan::AdmissionHost::UIKit);
+    let opt_out = style_opt_outs::<{ u32::MAX }>(plan, AdmissionHost::UIKit);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
             let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_out);

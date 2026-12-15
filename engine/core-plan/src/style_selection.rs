@@ -142,9 +142,9 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
     }
 }
 
-/// Check selection and focus ring opt-outs in one plan walk. Other styles
-/// return `None`. Only a literal outline needs the theme lookup.
-pub fn style_opt_outs(
+/// Check selection and focus ring opt-outs in one plan walk. Unselected
+/// and unrelated styles return `None`. Only a literal outline reads the theme.
+pub fn style_opt_outs<const SELECT: u32>(
     p: &Plan,
     host: crate::AdmissionHost,
 ) -> impl Fn(&exact_plan::NodesRow, &BindingsRow) -> Option<bool> + '_ {
@@ -152,6 +152,7 @@ pub fn style_opt_outs(
     let unthemed = core::cell::LazyCell::new(|| unthemed_none(p));
     move |node, b| {
         if b.kind != BindingKind::Style
+            || !support::unread_style::<SELECT>(b.id)
             || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
         {
             return None;

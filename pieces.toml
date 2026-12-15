@@ -575,6 +575,7 @@ grow = [
   [7, "Require a per-app archive for measured UIKit buttons (LLP 1258.004)."],
   [9, "Require a linked host for nonroot entries in routed apps. LLP 1242 D3."],
   [2, "Reuse the outline theme check in the stamped UIKit preflight (LLP 1190)."],
+  [1, "Check both opt-out rows when classifying a stamped plan (LLP 1190)."],
 ]
 
 [[piece]]
@@ -1211,6 +1212,7 @@ grow = [
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
   [6, "Share the outline theme check across nodes in each UIKit preflight (LLP 1190)."],
   [-2, "Count the stamped preflight in the separate apple/stamp piece (LLP 1190)."],
+  [1, "Check both opt-out rows in the per-app UIKit preflight (LLP 1190)."],
 ]
 
 [[piece]]
@@ -1857,6 +1859,7 @@ grow = [
   [8, "Distinguish authored outline inspection from native presentation at admission (LLP 1190)."],
   [11, "Resolve a theme token named none once per outline admission walk (LLP 1190)."],
   [9, "Check the outline theme before AppKit selects the focus ring override (LLP 1252 D3)."],
+  [2, "Limit outline and selection checks to the rows linked by each product (LLP 1190)."],
 ]
 
 [[piece]]

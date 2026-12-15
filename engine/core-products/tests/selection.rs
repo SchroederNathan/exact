@@ -1028,7 +1028,28 @@ const OUTLINE: Links = include!(concat!(env!("OUT_DIR"), "/outline.with.rs"));
 
 #[test]
 fn an_outline_only_product_skips_selection_lookups() {
+    use exact_kernel_style::StyleId;
     let plan = Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/outline.plan"))).unwrap();
+    let (node, mut binding) = plan
+        .nodes
+        .iter()
+        .find_map(|node| {
+            node.bindings
+                .iter()
+                .map(|id| plan.binding(id))
+                .find(|b| {
+                    b.kind == exact_plan::BindingKind::Style && b.id == StyleId::OutlineStyle as u16
+                })
+                .map(|binding| (node, binding))
+        })
+        .unwrap();
+    let opt_out = exact_core_plan::style_opt_outs::<{ OUTLINE.selection() }>(
+        &plan,
+        exact_core_plan::AdmissionHost::UIKit,
+    );
+    assert_eq!(opt_out(&node, &binding), Some(true));
+    binding.id = StyleId::UserSelect as u16;
+    assert_eq!(opt_out(&node, &binding), None);
     // An out-of-range declaration makes any lookup observable.
     assert!(
         !exact_core_plan::selectable_text::<{ OUTLINE.selection() }>(
