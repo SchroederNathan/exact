@@ -12,10 +12,12 @@ use exact_gpu_bake::{
     bake_game, reflect_wgsl, shader_key, GameShaderLedger, GameTarget, ShaderRequest,
     SpirvValidator,
 };
-use exact_gpu_device::{Capabilities, Command, ShaderKey, Stages, VertexLayout};
+use exact_gpu_device::{
+    arena, Capabilities, Command, ShaderKey, ShaderReflection, Stages, VertexLayout,
+};
 use exact_gpu_manifest::{
-    decode_metal_manifest, decode_vulkan_manifest, sha256, vertex_layouts_digest, MetalMathMode,
-    MetalTarget, BUFFER_LIMIT, MANIFEST_VERSION, SAMPLER_LIMIT, TEXTURE_LIMIT,
+    decode_metal_manifest, decode_vulkan_manifest, serves, sha256, vertex_layouts_digest,
+    MetalMathMode, MetalTarget, BUFFER_LIMIT, MANIFEST_VERSION, SAMPLER_LIMIT, TEXTURE_LIMIT,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -152,6 +154,14 @@ pub struct CapturedModule {
     pub key: ShaderKey,
     pub wgsl: String,
     pub layouts: Vec<Vec<VertexLayout>>,
+}
+
+impl CapturedModule {
+    fn record_layout(&mut self, vertices: &[VertexLayout]) {
+        if !self.layouts.iter().any(|layout| layout == vertices) {
+            self.layouts.push(vertices.to_vec());
+        }
+    }
 }
 
 /// Complete captured selection table and module/layout closure for one world and target.
@@ -415,44 +425,45 @@ fn expected_table_inner(
 
 #[derive(Default)]
 struct CaptureAccumulator {
-    modules: Vec<CapturedModule>,
+    modules: Vec<(CapturedModule, ShaderReflection)>,
     by_text: BTreeMap<String, usize>,
     handles: BTreeMap<u32, usize>,
 }
 
 impl CaptureAccumulator {
+    fn module(
+        &mut self,
+        wgsl: &str,
+        context: impl FnOnce(String) -> String,
+    ) -> Result<usize, String> {
+        if let Some(&index) = self.by_text.get(wgsl) {
+            return Ok(index);
+        }
+        let (key, reflection) = reflect_wgsl(wgsl).map_err(context)?;
+        let index = self.modules.len();
+        self.by_text.insert(wgsl.to_owned(), index);
+        self.modules.push((
+            CapturedModule {
+                key,
+                wgsl: wgsl.to_owned(),
+                layouts: Vec::new(),
+            },
+            reflection,
+        ));
+        Ok(index)
+    }
+
     fn scan_frame(&mut self, world: &str, frame: &Frame) -> Result<(), String> {
         for command in &frame.commands {
             match command {
                 Command::CreateShaderModule(handle, code, _) => {
-                    let start = code.offset as usize;
-                    let end = start
-                        .checked_add(code.length as usize)
-                        .ok_or_else(|| format!("{world}: shader source byte range overflow"))?;
-                    let slice = frame.bytes.get(start..end).ok_or_else(|| {
-                        format!(
-                            "{world}: shader source byte range {start}..{end} out of bounds ({})",
-                            frame.bytes.len()
-                        )
-                    })?;
-                    let text = String::from_utf8(slice.to_vec())
+                    let source =
+                        arena(frame, *code).map_err(|e| format!("{world}: shader source {e}"))?;
+                    let text = std::str::from_utf8(source)
                         .map_err(|e| format!("{world}: shader source is not valid UTF-8: {e}"))?;
-                    let idx = match self.by_text.get(&text).copied() {
-                        Some(existing) => existing,
-                        None => {
-                            let key = shader_key(&text).map_err(|e| {
-                                format!("{world}: captured WGSL failed reflection: {e}")
-                            })?;
-                            let idx = self.modules.len();
-                            self.by_text.insert(text.clone(), idx);
-                            self.modules.push(CapturedModule {
-                                key,
-                                wgsl: text,
-                                layouts: Vec::new(),
-                            });
-                            idx
-                        }
-                    };
+                    let idx = self.module(text, |e| {
+                        format!("{world}: captured WGSL failed reflection: {e}")
+                    })?;
                     self.handles.insert(handle.index, idx);
                 }
                 Command::CreateRenderPipeline(_, desc) => {
@@ -462,10 +473,20 @@ impl CaptureAccumulator {
                             desc.shader.index
                         )
                     })?;
-                    let layouts = &mut self.modules[idx].layouts;
-                    if !layouts.contains(&desc.vertices) {
-                        layouts.push(desc.vertices.clone());
+                    let (module, reflection) = &mut self.modules[idx];
+                    let name = arena(frame, desc.vertex_entry)
+                        .map_err(|e| format!("{world}: vertex entry {e}"))?;
+                    if !reflection.entries.iter().any(|entry| {
+                        entry.stage == Stages::Vertex
+                            && entry.name.as_bytes() == name
+                            && serves(entry, &desc.vertices)
+                    }) {
+                        return Err(format!(
+                            "{world}: vertex entry `{}` is absent or incompatible with this layout; fix: match the entry name, locations and numeric kinds",
+                            String::from_utf8_lossy(name)
+                        ));
                     }
+                    module.record_layout(&desc.vertices);
                 }
                 Command::CreateComputePipeline(_, desc) => {
                     let &idx = self.handles.get(&desc.shader.index).ok_or_else(|| {
@@ -474,10 +495,7 @@ impl CaptureAccumulator {
                             desc.shader.index
                         )
                     })?;
-                    let layouts = &mut self.modules[idx].layouts;
-                    if !layouts.iter().any(Vec::is_empty) {
-                        layouts.push(Vec::new());
-                    }
+                    self.modules[idx].0.record_layout(&[]);
                 }
                 _ => {}
             }
@@ -491,29 +509,13 @@ impl CaptureAccumulator {
         decls: &[ComputeShaderDecl],
     ) -> Result<(), String> {
         for decl in decls {
-            let idx = match self.by_text.get(&decl.wgsl).copied() {
-                Some(existing) => existing,
-                None => {
-                    let key = shader_key(&decl.wgsl).map_err(|e| {
-                        format!(
-                            "{world}: declared compute WGSL `{}` failed reflection: {e}",
-                            decl.name
-                        )
-                    })?;
-                    let idx = self.modules.len();
-                    self.by_text.insert(decl.wgsl.clone(), idx);
-                    self.modules.push(CapturedModule {
-                        key,
-                        wgsl: decl.wgsl.clone(),
-                        layouts: Vec::new(),
-                    });
-                    idx
-                }
-            };
-            let layouts = &mut self.modules[idx].layouts;
-            if !layouts.iter().any(Vec::is_empty) {
-                layouts.push(Vec::new());
-            }
+            let idx = self.module(&decl.wgsl, |e| {
+                format!(
+                    "{world}: declared compute WGSL `{}` failed reflection: {e}",
+                    decl.name
+                )
+            })?;
+            self.modules[idx].0.record_layout(&[]);
         }
         Ok(())
     }
@@ -530,30 +532,14 @@ impl CaptureAccumulator {
                     decl.name
                 ));
             }
-            let idx = match self.by_text.get(&decl.wgsl).copied() {
-                Some(existing) => existing,
-                None => {
-                    let key = shader_key(&decl.wgsl).map_err(|e| {
-                        format!(
-                            "{world}: declared render WGSL `{}` failed reflection: {e}",
-                            decl.name
-                        )
-                    })?;
-                    let idx = self.modules.len();
-                    self.by_text.insert(decl.wgsl.clone(), idx);
-                    self.modules.push(CapturedModule {
-                        key,
-                        wgsl: decl.wgsl.clone(),
-                        layouts: Vec::new(),
-                    });
-                    idx
-                }
-            };
-            let layouts = &mut self.modules[idx].layouts;
+            let idx = self.module(&decl.wgsl, |e| {
+                format!(
+                    "{world}: declared render WGSL `{}` failed reflection: {e}",
+                    decl.name
+                )
+            })?;
             for layout in &decl.layouts {
-                if !layouts.iter().any(|existing| existing == layout) {
-                    layouts.push(layout.clone());
-                }
+                self.modules[idx].0.record_layout(layout);
             }
         }
         Ok(())
@@ -567,7 +553,7 @@ impl CaptureAccumulator {
         }
         let expected_keys: BTreeSet<ShaderKey> = table.0.values().map(|row| row.key).collect();
         let mut captured_with_layouts = BTreeSet::new();
-        for module in &self.modules {
+        for (module, _) in &self.modules {
             if !module.layouts.is_empty() {
                 captured_with_layouts.insert(module.key);
                 if !expected_keys.contains(&module.key) {
@@ -591,6 +577,7 @@ impl CaptureAccumulator {
         let modules = self
             .modules
             .into_iter()
+            .map(|(module, _)| module)
             .filter(|m| !m.layouts.is_empty())
             .collect();
         Ok(CapturedShaders { table, modules })

@@ -355,6 +355,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 @vertex fn vs(@location(0) pos: vec2f) -> @builtin(position) vec4f {
     return vec4f(pos, 0.0, 1.0);
 }
+@vertex fn vi(@location(0) bits: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(bits));
+}
 @fragment fn fs() -> @location(0) vec4f {
     return vec4f(1.0, 0.0, 0.0, 1.0);
 }
@@ -547,9 +550,34 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
         }],
     )
     .unwrap();
-    let mixed_captured = capture_from_frames("mixed", &[mixed_frame], mixed_table).unwrap();
+    // A second frame can reuse the module and name a different vertex entry.
+    let Command::CreateRenderPipeline(_, mut desc) = mixed_frame.commands[1].clone() else {
+        unreachable!()
+    };
+    desc.vertex_entry = ByteRange {
+        offset: 0,
+        length: 2,
+    };
+    desc.fragment_entry = Some(ByteRange {
+        offset: 2,
+        length: 2,
+    });
+    let next_frame = |pipeline| Frame {
+        commands: vec![Command::CreateRenderPipeline(Handle::new(3, 1), pipeline)],
+        bytes: b"vifs".to_vec(),
+    };
+    let refusal = capture_from_frames(
+        "mixed",
+        &[mixed_frame.clone(), next_frame(desc.clone())],
+        mixed_table.clone(),
+    )
+    .expect_err("vi needs an unsigned integer even if another entry serves this layout");
+    assert!(refusal.contains("vertex entry `vi`"), "{refusal}");
+    desc.vertices[0].attributes[0].format = VertexFormat::Uint32;
+    let mixed_captured =
+        capture_from_frames("mixed", &[mixed_frame, next_frame(desc)], mixed_table).unwrap();
     assert_eq!(mixed_captured.modules.len(), 1);
-    assert_eq!(mixed_captured.modules[0].layouts.len(), 2);
+    assert_eq!(mixed_captured.modules[0].layouts.len(), 3);
 
     if let Ok(validator) = open_pinned_spirv_validator() {
         let report = bake_captured(
