@@ -641,7 +641,8 @@ final class AppearanceChecks {
           "inherited scheme did not arrive")
         self.check(inset(direct.layer) == expected, "direct shadow ignored the delivered scheme")
         self.check(inset(carrier) == expected, "layer shadow ignored the delivered scheme")
-        self.check(inset(control.layer) == expected, "pressable shadow ignored the delivered scheme")
+        self.check(
+          inset(control.layer) == expected, "pressable shadow ignored the delivered scheme")
         self.check(inset(wrapped) == expected, "material shadow ignored the delivered scheme")
         apply(styles.dropFirst())
       }
