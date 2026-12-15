@@ -216,11 +216,11 @@ for (const [name, from, to] of [
   ['leaks maxPixelRatio/renderScale into workerOptions', 'delete workerOptions.maxPixelRatio; delete workerOptions.renderScale;', ''],
   ['accepts renderScale > 4', '|| factor > 4', ''],
   ['commits scale before worker accepts resize', 'resizing = true;', 'resizing = true; Object.assign(scaled, chosen);'],
-  ['omits live resize on renderScale()', "await request('resize', { facts: nextFacts });", ''],
+  ['omits live resize on renderScale()', "await request('resize', { facts: nextFacts });", 'await Promise.resolve();'],
 ]) {
   test(`W1 seed refused: ${name}`, async () => {
     assert(hostSource.includes(from), `seed anchor missing: ${name}`);
-    await assert.rejects(runScaleBehavior(s => s.replace(from, to)));
+    await assert.rejects(runScaleBehavior(s => s.replace(from, to)), assert.AssertionError);
   });
 }
 
