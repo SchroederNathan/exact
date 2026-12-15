@@ -994,6 +994,7 @@ grow = [
   [25, "Repaint retained shadows in a changed colour scope and resolve pending gradient colours in a presented window."],
   [1, "Refresh a recycled gradient when UIKit coalesces its colour scope changes."],
   [39, "Follow UIKit shadow owners across delayed appearance changes and restore snapshot order under materials."],
+  [7, "Expand incremental mounts in paint order when adding a shadow changes a child’s tier."],
   [119, "Share scroll arbitration with one UIKit layout pan recognizer and check movement, cancellation and target selection (LLP 1215.003 D1)."],
   [143, "Link SDK-specific frameworks for app views and present menu indicators and viewport insets in UIKit."],
   [18, "Coordinate UIKit sheet drags with scrollable content insets and the window-space pan (LLP 1215.003)."],

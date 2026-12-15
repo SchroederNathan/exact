@@ -414,11 +414,18 @@ extension SessionView {
           }
         }
       }
+      func orderedChildren(_ id: UInt32) -> [UInt32] {
+        #if APPEARANCE
+          return paintChildren(id, in: snapshot)
+        #else
+          return snapshot.children(id)
+        #endif
+      }
       func expand(_ roots: [UInt32], into out: inout [UInt32]) {
         var pending = Array(roots.reversed())
         while let id = pending.popLast() {
           out.append(id)
-          if views[id] == nil { pending.append(contentsOf: snapshot.children(id).reversed()) }
+          if views[id] == nil { pending.append(contentsOf: orderedChildren(id).reversed()) }
         }
       }
       for c in containers {
@@ -426,7 +433,7 @@ extension SessionView {
           expand(Array(revision.children.prefix(Int(revision.header.roots))), into: &ordered)
           continue
         }
-        let (cid, kids) = (UInt32(c), snapshot.children(UInt32(c)))
+        let (cid, kids) = (UInt32(c), orderedChildren(UInt32(c)))
         if !skipOrder && !stacked.contains(c), let old = oldChildren[cid], !kids.isEmpty {
           let dirty = dirtyDirect[cid] ?? []
           let pos = Dictionary(

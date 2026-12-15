@@ -342,6 +342,14 @@ final class AppearanceChecks {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
       return
     }
+    // Updating the rest of the scene can remount the whole stack, hiding incremental order bugs.
+    if paintRevision == nil {
+      checkShadowStack(host, added: false)
+      paintRevision = snapshot.header.revision
+      button("Add inset")?.sendActions(for: .touchUpInside)
+      DispatchQueue.main.async { self.next() }
+      return
+    }
     checkMountedPaint(host)
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")
@@ -458,25 +466,58 @@ final class AppearanceChecks {
     button("Advance")?.sendActions(for: .touchUpInside)
     DispatchQueue.main.async { self.next() }
   }
+  private func visibleInSnapshot(_ child: CALayer, _ parent: CALayer) -> Bool {
+    guard
+      let ctx = CGContext(
+        data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+      let pixel = ctx.data?.assumingMemoryBound(to: UInt8.self)
+    else { return false }
+    // render(in:) follows array order and omits shadows. Mark the carrier for this sample.
+    let background = child.backgroundColor
+    defer { child.backgroundColor = background }
+    child.backgroundColor = UIColor.green.cgColor
+    ctx.translateBy(x: -child.frame.midX, y: -child.frame.midY)
+    parent.render(in: ctx)
+    return pixel[1] > 240 && pixel[0] < 16 && pixel[2] < 16
+  }
+  private func checkShadowStack(_ host: SessionView, added: Bool) {
+    if let stack = host.views.values.first(where: { $0.accessibilityIdentifier == "shadowStack" }) {
+      if let first = stack.subviews.first(where: { $0.accessibilityIdentifier == "rankedFirst" }),
+        let last = stack.subviews.first(where: { $0.accessibilityIdentifier == "rankedLast" })
+      {
+        check(
+          first.frame == last.frame && first.layer.zPosition > last.layer.zPosition
+            && visibleInSnapshot(first.layer, stack.layer),
+          "changing the inset covered a higher-ranked sibling")
+      } else {
+        check(false, "missing ranked siblings")
+      }
+      let child = host.layers.values.first { $0.superlayer === stack.layer }
+      if !added {
+        check(child == nil, "none mounted a shadow")
+      } else if let child, let earlier = stack.subviews.first {
+        check(
+          child.frame == earlier.frame && child.frame.origin == CGPoint(x: 65, y: 13),
+          "inset lost its viewless column's offset")
+        check(
+          child.zPosition == earlier.layer.zPosition && visibleInSnapshot(child, stack.layer),
+          "inset behind the earlier sibling")
+        let point = CGPoint(x: 5, y: child.bounds.midY)
+        check(
+          child.sublayers?.first?.shadowPath?.contains(point) == (stage == 2),
+          "inset missed its spread change")
+      } else {
+        check(false, "missing shadow or earlier sibling")
+      }
+    } else {
+      check(false, "missing shadow stack")
+    }
+  }
   private func checkMountedPaint(_ host: SessionView) {
     func gradient(in view: UIView) -> CAGradientLayer? {
       view.layer.sublayers?.first(where: { $0 is CAGradientLayer }) as? CAGradientLayer
-    }
-    func visibleInSnapshot(_ child: CALayer, _ parent: CALayer) -> Bool {
-      guard
-        let ctx = CGContext(
-          data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-          space: CGColorSpaceCreateDeviceRGB(),
-          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-        let pixel = ctx.data?.assumingMemoryBound(to: UInt8.self)
-      else { return false }
-      // render(in:) follows array order and omits shadows. Mark the carrier for this sample.
-      let background = child.backgroundColor
-      defer { child.backgroundColor = background }
-      child.backgroundColor = UIColor.green.cgColor
-      ctx.translateBy(x: -child.frame.midX, y: -child.frame.midY)
-      parent.render(in: ctx)
-      return pixel[1] > 240 && pixel[0] < 16 && pixel[2] < 16
     }
     if let advance = button("Advance"), let owner = advance.superview,
       let gradient = gradient(in: owner)
@@ -518,27 +559,7 @@ final class AppearanceChecks {
     } else {
       check(false, "missing gradient or layer-only child")
     }
-    if let stack = host.views.values.first(where: { $0.accessibilityIdentifier == "shadowStack" }) {
-      let child = host.layers.values.first { $0.superlayer === stack.layer }
-      if stage == 0 {
-        check(child == nil, "none mounted a shadow")
-      } else if let child, let earlier = stack.subviews.first {
-        check(
-          child.frame == earlier.frame && child.frame.origin == CGPoint(x: 65, y: 13),
-          "inset lost its viewless column's offset")
-        check(
-          child.zPosition == earlier.layer.zPosition && visibleInSnapshot(child, stack.layer),
-          "inset behind the earlier sibling")
-        let point = CGPoint(x: 5, y: child.bounds.midY)
-        check(
-          child.sublayers?.first?.shadowPath?.contains(point) == (stage == 2),
-          "inset missed its spread change")
-      } else {
-        check(false, "missing shadow or earlier sibling")
-      }
-    } else {
-      check(false, "missing shadow stack")
-    }
+    checkShadowStack(host, added: true)
     if let outer = host.views.values.first(where: { $0.accessibilityIdentifier == "rankHost" }),
       let later = host.views.values.first(where: { $0.accessibilityIdentifier == "laterChild" }),
       let owner = later.superview,
