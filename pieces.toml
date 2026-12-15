@@ -1210,6 +1210,7 @@ grow = [
   [27, "Preserve dynamic UIKit editor traits through scene updates and recycling (LLP 1172.015 E3)."],
   [6, "Retain worker activation for a mouse press with a sample (LLP 1252 D3)."],
   [34, "Check local reader events against the displayed and live document on the worker (LLP 1253.002 D4)."],
+  [9, "Resolve xcrun and codesign from the selected directory before changing a child’s working directory (LLP 1199 D2)."],
   [6, "Share the outline theme check across nodes in each UIKit preflight (LLP 1190)."],
   [-2, "Count the stamped preflight in the separate apple/stamp piece (LLP 1190)."],
   [1, "Check both opt-out rows in the per-app UIKit preflight (LLP 1190)."],
@@ -3574,6 +3575,8 @@ grow = [
   [18, "Share the box opacity and its Core Animation fade with AppKit outer shadows (LLP 1258.003 D2)."],
   [5, "Install the initial selectable paragraph as populated TextKit storage (LLP 1252 D3)."],
   [19, "Keep initialized WebKit settings in the Mac session for consecutive local documents (LLP 1253.002 D5)."],
+  [25, "Wait for the latest Mac document to finish before starting a spare WebKit process (LLP 1253.002 D5)."],
+  [55, "Keep opening keystrokes through the first local Mac store answers (LLP 1258.001 D2.1)."],
   [-4, "Use the plan predicate for AppKit focus ring selection (LLP 1252 D3)."],
 ]
 

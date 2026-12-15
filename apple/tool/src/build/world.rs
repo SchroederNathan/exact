@@ -626,14 +626,14 @@ fn isolate_symbols(
     };
 
     // 1. Pre-`ld -r` archive symbol audit (demangled llvm-nm preferred, nm -U fallback).
-    let prelink_nm = Command::new("xcrun")
+    let prelink_nm = crate::tool_command("xcrun")
         .args(["llvm-nm", "--defined-only", "--demangle", "--no-llvm-bc"])
         .arg(archive)
         .output()
         .ok()
         .filter(|o| o.status.success())
         .or_else(|| {
-            Command::new("xcrun")
+            crate::tool_command("xcrun")
                 .args(["nm", "-U", "--no-llvm-bc"])
                 .arg(archive)
                 .output()
@@ -656,7 +656,7 @@ fn isolate_symbols(
     world_audit::audit_archive_symbols(&String::from_utf8_lossy(&prelink_nm.stdout))?;
 
     // 2. Prelink staticlib into isolated relocatable Mach-O object.
-    let sdk_version = Command::new("xcrun")
+    let sdk_version = crate::tool_command("xcrun")
         .args(["--sdk", sdk_name, "--show-sdk-version"])
         .output()
         .ok()
@@ -673,7 +673,7 @@ fn isolate_symbols(
         min_version,
         &sdk_version,
     );
-    let prelink = Command::new("xcrun")
+    let prelink = crate::tool_command("xcrun")
         .args(&args)
         .output()
         .map_err(|e| format!("failed to spawn xcrun ld -r: {e}"))?;
@@ -686,7 +686,7 @@ fn isolate_symbols(
     }
 
     // 3. Post-`ld -r` exact header-derived export verification (P15).
-    let nm = Command::new("xcrun")
+    let nm = crate::tool_command("xcrun")
         .args(["nm", "-gU", "--no-llvm-bc"])
         .arg(&isolated)
         .output()

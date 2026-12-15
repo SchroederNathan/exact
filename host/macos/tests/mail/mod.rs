@@ -1121,6 +1121,63 @@ fn exercise_list_share(worker: bool) {
 }
 
 #[test]
+#[ignore = "holds the first local store answer across native window keystrokes"]
+fn opening_keys_wait_for_local_rows() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::write(
+        dir.join("app.json"),
+        r#"{
+        "app":{"name":"Opening","id":"org.example.opening"},
+        "host":{"macos":{"store":true,"workerEngine":true}}
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app.contract"),
+        r#"component App:
+  state log = ""
+  resource row = firstRow() as shape string else empty()
+  action record(k: string):
+    log = log + row + k
+  view:
+    column keydown=record:
+      text row testId="row"
+      text log testId="log"
+      list virtualized=true width=320 height=180:
+        for i in range(80) key=`r${i}`:
+          row height=40:
+            text `${row} ${i}`
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("store.rs"),
+        r#"pub struct Store;
+impl Store {
+    pub fn open(_: std::path::PathBuf) -> Result<Self, String> { Ok(Self) }
+    pub fn call(&mut self, _: &str, _: &[u8]) -> exact_engine_api::Reply {
+        let start = std::time::Instant::now();
+        while !std::path::Path::new("release-row").is_file() {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let row = exact_plan::Value::str("row");
+        exact_engine_api::Reply::Called(Ok(row.to_bytes()))
+    }
+}"#,
+    )
+    .unwrap();
+    exercise_window(
+        dir,
+        &workspace_root().join("target/macos-opening"),
+        "Opening",
+        include_str!("OpeningWindow.swift"),
+        false,
+    );
+}
+
+#[test]
 #[ignore = "builds and starts two signed AppKit windows"]
 fn mac_store_relinks_its_cargo_library() {
     let app = tempfile::Builder::new()
