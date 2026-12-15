@@ -54,6 +54,8 @@ import QuartzCore
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
     if scheme != dark {
+      // Paint ranks double signed 32-bit z-indices. A scroller can also subtract its highest rank.
+      layer.zPosition = -CGFloat(1 << 34)
       layer.startPoint = CGPoint(x: CGFloat(source.start_x), y: CGFloat(source.start_y))
       layer.endPoint = CGPoint(x: CGFloat(source.end_x), y: CGFloat(source.end_y))
       let ramp = dark ? source.dark : source.light

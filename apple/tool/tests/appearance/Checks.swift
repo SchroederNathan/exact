@@ -340,11 +340,14 @@ final class AppearanceChecks {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
       return
     }
-    if let owner = button("Advance")?.superview,
+    if let advance = button("Advance"), let owner = advance.superview,
       let gradient = owner.layer.sublayers?.first as? CAGradientLayer
     {
       if stage == 0 { mountedGradient = gradient }
       check(gradient === mountedGradient, "resize replaced the gradient")
+      check(
+        gradient.zPosition < advance.layer.zPosition && advance.layer.zPosition < 0,
+        "gradient covered a button with negative z-index")
       check(
         gradient.frame == owner.bounds
           && owner.bounds.size == CGSize(width: stage == 1 ? 260 : 220, height: 58),
