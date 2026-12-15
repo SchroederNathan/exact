@@ -215,19 +215,29 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
 }
 
 #[cfg(exact_native)]
-fn selection_host(plan: exact_plan::Plan) -> crate::failure_tests::Host {
+fn selection_host(plan: exact_plan::Plan) -> Option<crate::failure_tests::Host> {
     use super::*;
     use crate::failure_tests::{test_host, Host};
+    use exact_core_plan::AdmissionHost;
 
     let mut inputs = test_host(DEFAULT_VIEWPORT);
     inputs.column = exact_core_plan::StyleColumn::Ios;
+    let engine = CoreEngine::new(plan, 7, inputs);
+    if matches!(
+        AdmissionHost::CURRENT,
+        AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
+    ) {
+        let error = engine.err().expect("selection groups require UIKit");
+        assert!(error.contains("value.style.user_select"), "{error}");
+        return None;
+    }
     let mut host = Host {
-        engine: CoreEngine::new(plan, 7, inputs).unwrap(),
+        engine: engine.unwrap(),
         scene: Default::default(),
         last: None,
     };
     host.engine.open("/").unwrap();
-    host
+    Some(host)
 }
 
 #[cfg(exact_native)]
@@ -254,7 +264,9 @@ fn selection_exclusions_stop_at_the_nearest_boundary() {
 "#,
     )
     .unwrap();
-    let mut host = selection_host(plan);
+    let Some(mut host) = selection_host(plan) else {
+        return;
+    };
     host.apply(&Op::Present);
     for (name, expected) in [
         ("article", Some(1)),
@@ -309,7 +321,9 @@ component Caption:
     )
     .unwrap();
     assert_eq!(plan.component_uses.len(), 3);
-    let mut host = selection_host(plan);
+    let Some(mut host) = selection_host(plan) else {
+        return;
+    };
     for turn in 0..4 {
         if turn > 0 {
             host.apply(&Op::Press("toggle"));
