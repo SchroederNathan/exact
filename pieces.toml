@@ -990,6 +990,7 @@ grow = [
   [42, "Decode, tint and cache Forma templates for UIKit images, buttons, bars and tabs (LLP 1177.019)."],
   [92, "Bind UIKit spring loading to the mounted destination (LLP 1263.003 D2)."],
   [14, "Fit gradients to mounted UIKit bounds and appearance, and place retained shadows in sibling order."],
+  [13, "Resolve pending gradient overrides at controller boundaries, use delivered traits and rerank layers after reparenting."],
   [119, "Share scroll arbitration with one UIKit layout pan recognizer and check movement, cancellation and target selection (LLP 1215.003 D1)."],
   [143, "Link SDK-specific frameworks for app views and present menu indicators and viewport insets in UIKit."],
   [18, "Coordinate UIKit sheet drags with scrollable content insets and the window-space pan (LLP 1215.003)."],
