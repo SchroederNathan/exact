@@ -517,6 +517,7 @@ grow = [
   [115, "Resolve physical edges once per display with incremental parent fractions (LLP 1172.001 E12)."],
   [8, "Generate the kernel border style enum and reject malformed packed side styles before applying a revision (LLP 1172.023.000)."],
   [22, "Generate matching Rust and Swift tier conditions for selection and paint order (LLP 1172.023.000)."],
+  [1, "Make the Swift tier predicate reject rows outside the raising tables (LLP 1172.023.000)."],
 ]
 
 [[piece]]

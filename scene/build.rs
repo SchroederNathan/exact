@@ -289,6 +289,7 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
             w!(conditions, "        case .{low}:\n            let row = raw.assumingMemoryBound(to: ExactScene{name}.self).pointee\n            return {predicate}\n");
             format!("self.{rows}.get(&u64::from(node)).is_some_and(|(row, _)| {predicate})")
         } else {
+            w!(conditions, "        case .{low}: return true\n");
             format!("self.{rows}.contains_key(&u64::from(node))")
         };
         w!(held, "if {raises} {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
@@ -298,7 +299,7 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
     }
     w!(rust, "impl Sides {{\n/// The node's tier on `host`: `own`, raised by the node's rows.\npub fn tier(&self, node: u32, host: Host, own: Tier) -> Tier {{\nlet mut t = own;\n{held}t\n}}\n}}\n\
         impl Revision {{\n/// The nodes whose rows this revision upserts or removes in a table that raises a tier.\npub fn raising(&self) -> Vec<u32> {{\nlet mut n = vec![];\n{named}n\n}}\n}}\n");
-    w!(swift, "extension SceneTable {{\n    func raisesTier(_ raw: UnsafeRawPointer?) -> Bool {{\n        guard let raw else {{ return false }}\n        switch self {{\n{conditions}        default: return true\n        }}\n    }}\n}}\n\
+    w!(swift, "extension SceneTable {{\n    func raisesTier(_ raw: UnsafeRawPointer?) -> Bool {{\n        guard let raw else {{ return false }}\n        switch self {{\n{conditions}        default: return false\n        }}\n    }}\n}}\n\
         extension ExactSceneNode {{\n    /// The node's UIKit tier, raised by its active rows.\n    func tier(_ has: (SceneTable) -> Bool) -> SceneTier {{\n        var t = tier\n{uikit}        return t\n    }}\n}}\n\
         extension SceneRevision {{\n    /// The nodes whose tier this revision can change without their records.\n    var raising: [UInt32] {{ {scope}[] }}\n}}\n");
 }
