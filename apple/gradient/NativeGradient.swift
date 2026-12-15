@@ -54,7 +54,9 @@ import QuartzCore
   }
 
   func refresh(dark: Bool) {
-    if let owner = layer.superlayer, scheme != dark { paint(owner, dark: dark) }
+    if let owner = layer.superlayer, scheme != dark || layer.frame != owner.bounds {
+      paint(owner, dark: dark)
+    }
   }
 
   func paint(_ owner: CALayer, dark: Bool) {

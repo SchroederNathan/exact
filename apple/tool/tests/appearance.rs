@@ -589,10 +589,11 @@ final class SessionView: UIView {
 
     private func checkGradient(_ s: Snapshot, _ check: (Bool, String) -> Void) {
         let id: UInt32 = 89
-        let box = SceneBox(frame: CGRect(x: 0, y: 0, width: 64, height: 80))
-        s.add(id, parent: -1, kind: .box, flags: 0, frame: box.frame)
+        let frame = CGRect(x: 0, y: 0, width: 64, height: 80)
+        let box = SceneBox(frame: .zero)
+        s.add(id, parent: -1, kind: .box, flags: 0, frame: frame)
         views[id] = box
-        let parent = UIView(frame: box.frame)
+        let parent = UIView(frame: frame)
         addSubview(parent)
         parent.addSubview(box)
         defer {
@@ -613,6 +614,8 @@ final class SessionView: UIView {
         s.gradient = row
         parent.overrideUserInterfaceStyle = .light
         style(id)
+        box.frame = frame
+        refreshGradient(box as UIView)
         guard let gradient = box.layer.sublayers?.first as? CAGradientLayer else {
             check(false, "missing gradient layer")
             return
@@ -630,8 +633,11 @@ final class SessionView: UIView {
         }
         check(box.traitCollection.userInterfaceStyle == .dark, "the box did not inherit dark mode")
         check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient missed inherited appearance")
-        box.bounds.size.width = 120
+        s.nodesMap[id]?.width = 120
+        s.nodesMap[id]?.height = 32
         style(id)
+        box.frame = s.node(id)!.frame
+        refreshGradient(box as UIView)
         check(box.layer.sublayers?.count == 1 && gradient.frame == box.bounds,
               "resize replaced the gradient or left it behind")
         check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient ignored the local appearance")

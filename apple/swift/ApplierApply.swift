@@ -1167,7 +1167,10 @@ extension SessionView {
       else { return true }
       return i <= p
     }
-    if let object = views[id] {
+    let view = views[id]
+    // Style can run while a new or recycled view still has its previous bounds.
+    defer { if framing, let view { refreshGradient(view) } }
+    if let object = view {
       #if ALERTS && FIELD
         if adoptedPromptFields.contains(id) { return target }
       #endif
@@ -1223,7 +1226,7 @@ extension SessionView {
     }
     #if APPEARANCE
       if let layer = layers[id] {
-        if let view = views[id] {
+        if let view {
           if moved || layer.superlayer !== target.layer {
             placeLayer(layer, below: view.layer, in: target.layer)
             reordered(target)
@@ -1324,6 +1327,7 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func retireBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func mountBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func refreshGradient<T: UIView>(_: T) {}
 @inline(__always) private func sliderViewType<T>(_: T, _: UInt32) -> UIView.Type? { nil }
 @inline(__always) private func sliderFaceHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func filePickerType<T: UIView>(_: T) -> UIView.Type? { nil }
