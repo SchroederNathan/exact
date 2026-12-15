@@ -1,7 +1,7 @@
 import UIKit
 
 // A mount can precede trait propagation. Forcing an update here reenters the host's style pass.
-@MainActor private func gradientIsDark(_ view: UIView) -> Bool {
+@MainActor func gradientIsDark(_ view: UIView) -> Bool {
   // Before iOS 17 ordinary view overrides did not cross controller boundaries.
   guard #available(iOS 17, *) else { return view.traitCollection.userInterfaceStyle == .dark }
   var root = view
@@ -23,7 +23,15 @@ import UIKit
     }
     let style = controller.overrideUserInterfaceStyle
     if style != .unspecified { return style == .dark }
-    if controller.presentingViewController != nil && controller.parent == nil { break }
+    if controller.presentingViewController != nil && controller.parent == nil {
+      // UIKit resolves presentation overrides differently when a sheet has its own window.
+      if controller.presentationController?.traitOverrides.contains(UITraitUserInterfaceStyle.self)
+        != true
+      {
+        root = ancestor.window ?? ancestor
+      }
+      break
+    }
   }
   return root.traitCollection.userInterfaceStyle == .dark
 }

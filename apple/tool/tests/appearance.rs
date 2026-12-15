@@ -1090,6 +1090,23 @@ final class SessionView: UIView {
             let hitSheetRestored = window.hitTest(self.center(of: sRestored, in: window), with: nil)
             check(hitSheetRestored === sRestored || hitSheetRestored?.isDescendant(of: sRestored) == true,
                   "sheet pointer-events:auto child unhittable: got \(String(describing: hitSheetRestored))")
+            if #available(iOS 17, *), let owner = sheetContent.window,
+               let presentation = sheetVC.presentationController {
+                owner.overrideUserInterfaceStyle = .light
+                owner.updateTraitsIfNeeded()
+                sheetContent.updateTraitsIfNeeded()
+                owner.overrideUserInterfaceStyle = .dark
+                check(gradientIsDark(sheetContent), "the sheet gradient missed the pending window override")
+                owner.updateTraitsIfNeeded()
+                sheetContent.updateTraitsIfNeeded()
+                check(sheetContent.traitCollection.userInterfaceStyle == .dark, "the sheet did not inherit dark")
+                presentation.traitOverrides.userInterfaceStyle = .light
+                let dark = gradientIsDark(sheetContent)
+                sheetContent.updateTraitsIfNeeded()
+                check(dark == (sheetContent.traitCollection.userInterfaceStyle == .dark),
+                      "the sheet gradient disagreed with UIKit’s presentation override")
+                if owner === window { check(!dark, "the window overrode the sheet gradient") }
+            }
             self.writeResult(failures)
         }
     }
