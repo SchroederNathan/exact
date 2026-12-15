@@ -393,11 +393,17 @@ impl BakedMetalVariant {
 }
 fn ordered(entries: &[BakedMetalVariant]) -> Result<(), String> {
     let key = |v: &BakedMetalVariant| (v.key, v.vertex_layouts_hash);
-    if entries
-        .windows(2)
-        .any(|pair| key(&pair[0]) >= key(&pair[1]))
-    {
-        return Err("duplicate or reordered Metal manifest entries".into());
+    for pair in entries.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if key(a) >= key(b) {
+            return Err("duplicate or reordered Metal manifest entries".into());
+        }
+        if a.key == b.key && a.reflection != b.reflection {
+            return Err(
+                "conflicting Metal shader reflection; fix: rebake all layouts from the same WGSL"
+                    .into(),
+            );
+        }
     }
     for entry in entries {
         entry

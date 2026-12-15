@@ -100,6 +100,19 @@ fn seeded_manifest_file_refuses_reordered_and_equal_keys() {
 }
 
 #[test]
+fn seeded_layouts_for_one_key_must_describe_the_same_module() {
+    let [a, mut b] = entries();
+    b.key = a.key;
+    b.reflection.key = a.key;
+    b.manifest_sha256 = b.digest();
+    encode_metal_manifest(std::slice::from_ref(&b)).unwrap();
+    let mut variants = [a, b];
+    variants.sort_by_key(|v| v.vertex_layouts_hash);
+    let err = decode_metal_manifest(&unchecked(&variants)).unwrap_err();
+    assert!(err.contains("conflicting Metal shader reflection"), "{err}");
+}
+
+#[test]
 fn seeded_manifest_file_refuses_hostile_counts() {
     let mut w = Writer::default();
     write(&entries()[..1], &mut w).unwrap();
