@@ -5,7 +5,13 @@ use alloc::collections::BTreeMap;
 use exact_plan::Plan;
 
 impl crate::Links {
-    fn controls_support<const SELECT: u32>(key: &str) -> bool {
+    fn controls_support<const SELECT: u32>(&self, key: &str, host: crate::AdmissionHost) -> bool {
+        if key == "value.style.outline_style" {
+            return self.property_mask & crate::STYLE_SNAPSHOT != 0
+                && self.product.is_none()
+                && host == crate::AdmissionHost::Portable
+                && !crate::native_tables::uikit_scene(host, self.style_column);
+        }
         // An open tag can select a description whose margins the host cannot supply.
         if SELECT & crate::PROPERTY_WORDS != 0
             && matches!(
@@ -26,7 +32,6 @@ impl crate::Links {
                 | "style.rotate"
                 | "style.rotate_axis"
                 | "value.style.layout_transition"
-                | "value.style.outline_style"
                 | "value.style.press_haptic"
                 | "value.style.rotate"
                 | "value.style.rotate_axis"
@@ -56,7 +61,7 @@ impl crate::Links {
         key: &str,
         lookup: &impl Fn(&str) -> Option<Lower>,
         routed: bool,
-        controls: bool,
+        controls: Option<crate::AdmissionHost>,
     ) -> bool {
         let data = self.data.filter(|_| DATA);
         let host_facts = data.is_some_and(|d| d.host_facts.is_some());
@@ -68,7 +73,7 @@ impl crate::Links {
                     || (data.is_some_and(|d| d.viewport.is_some())
                         && matches!(key, "resource.exactViewport" | "completion.exactViewport"))
                     || (routed && key == "command.openWindow")
-                    || (controls && Self::controls_support::<SELECT>(key))
+                    || controls.is_some_and(|host| self.controls_support::<SELECT>(key, host))
                     || (data.is_some_and(|d| d.terminal_surface.is_some())
                         && matches!(key, "resource.exactSurface" | "completion.exactSurface"))
                     || (host_facts

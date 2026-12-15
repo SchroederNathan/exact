@@ -76,7 +76,8 @@ pub fn from_plan_viewport(
     links.property_mask = (links.property_mask & !exact_core_plan::TABS)
         | exact_core_plan::tabs(&plan)
         | exact_core_plan::IMAGES
-        | exact_core_plan::CONTROLS;
+        | exact_core_plan::CONTROLS
+        | exact_core_plan::STYLE_SNAPSHOT;
     links.regions = Some(exact_core_plan::delivering(
         exact_core_plan::tab_regions_with::<
             {

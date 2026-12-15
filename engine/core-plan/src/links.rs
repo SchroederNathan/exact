@@ -474,6 +474,9 @@ pub const WAKELOCK: u32 = 8;
 pub const COMPONENTS: u32 = 1 << 20;
 /// Opt-in hostless/SSR control admission (checkbox, switch, radio, range, select, date/time).
 pub const CONTROLS: u32 = 1 << 21;
+/// The hostless runner reads authored styles through `DevStyleSnapshot`.
+/// Admission only. The executable selection derives this bit from the border reader.
+pub const STYLE_SNAPSHOT: u32 = 64;
 /// Opt-in host command draining (`setScheme`, `focus`, `blur`) so `apps/hello` pays `+0 B` (`LLP 1258.001` D3).
 pub const HOST_COMMANDS: u32 = 1 << 22;
 /// A session that can override the host's root font size.
@@ -546,6 +549,7 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         i += 1;
     }
     assert!(LITERAL_COLOURS & DECODE_COMPONENTS == 0);
+    assert!(mask & STYLE_SNAPSHOT == 0);
     assert!(mask & (LITERAL_COLOURS | DECODE_COMPONENTS | CLIPBOARD_WRITER | WAKELOCK) == 0);
     assert!(
         mask & (CARRIED | SCHEDULED | STATEFUL | STYLED | BOUND_STYLE | MOUNTED_STYLE | BORDERS)

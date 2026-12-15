@@ -1381,12 +1381,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             && links.property_mask & LITERAL_COLOURS == 0,
         |key| mapped(key.into(), 1),
     );
+    let control_host = controls().then_some(host);
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
             || (host == AdmissionHost::AppKit
                 && key == "command.stopPropagation"
                 && code::non_key_stop(p))
-            || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())
+            || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), control_host)
         {
             a.missing.insert(key.clone(), n);
         }

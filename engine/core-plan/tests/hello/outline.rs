@@ -87,6 +87,52 @@ fn controls_cannot_supply_an_outline_presenter() {
 }
 
 #[test]
+fn only_the_hostless_style_snapshot_can_inspect_a_computed_outline() {
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, Portable, UIKit};
+    let plan = compile(
+        r#"component App:
+  state on = true
+  view:
+    input aria-label="Title" outline-style=(on ? "none" : "solid")
+"#,
+    );
+    let mut links = exact_core_link::DYNAMIC;
+    links.property_mask |= exact_core_plan::CONTROLS;
+    let missing = |links: exact_core_plan::Links, host| {
+        links.admit_on(host, &plan, |_, _| {}).unwrap().missing
+    };
+    let key = "value.style.outline_style";
+    assert_eq!(missing(links, Portable).get(key), Some(&1));
+    let unstyled = |links| {
+        exact_core_plan::Links {
+            styles: None,
+            ..links
+        }
+        .selection()
+    };
+    let selection = unstyled(links);
+    links.property_mask |= exact_core_plan::STYLE_SNAPSHOT;
+    assert_eq!(unstyled(links), selection);
+    assert!(missing(links, Portable).is_empty());
+    for host in [UIKit, AppKit, AndroidCanvas] {
+        assert_eq!(missing(links, host).get(key), Some(&1));
+    }
+    let mut product = links;
+    product.product = Some(&exact_core_plan::Product {
+        flex: true,
+        grid: true,
+        buttons: true,
+        bound_edges: &[],
+    });
+    assert_eq!(missing(product, Portable).get(key), Some(&1));
+    links.property_mask &= !exact_core_plan::UNREAD_ROWS;
+    assert_eq!(
+        missing(links, Portable).get("style.outline_style"),
+        Some(&1)
+    );
+}
+
+#[test]
 fn a_passive_view_needs_no_outline_presenter() {
     use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, Portable, UIKit};
     for element in [
