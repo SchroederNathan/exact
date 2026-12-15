@@ -1411,5 +1411,7 @@ mod kept_answers_tests;
 mod kept_tests;
 #[cfg(test)]
 mod routing_tests;
+#[cfg(all(test, exact_native))]
+mod selection_tests;
 #[cfg(all(test, debug_assertions))]
 mod work_tests;

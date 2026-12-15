@@ -479,69 +479,6 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
     })
 }
 
-// Any writer can settle without republishing descendants. A property blocks
-// selection permanently only when it reaches the scene and every writer agrees.
-fn stops_selection(plan: &Plan, columns: Option<&crate::ColumnLink>, declaration: u32) -> bool {
-    use exact_core::scene_delta::columns::Kind;
-    use exact_plan::Value;
-    if declaration == crate::lists::VIEW {
-        return false;
-    }
-    let node = plan.node(NodesId(declaration));
-    let (mut link, mut disabled, mut inert) = (None, None, None);
-    for b in node.bindings.iter().map(|id| plan.binding(id)) {
-        if b.kind != BindingKind::Prop {
-            continue;
-        }
-        let on = || {
-            columns.is_some_and(|c| (c.kind)(b.id) == Some(Kind::Bool))
-                && matches!(crate::literal_value(plan, &b), Some(Value::Bool(true)))
-        };
-        let (fixed, blocks) = match PropId::from_wire(b.id) {
-            Some(PropId::Href) => (
-                &mut link,
-                crate::direct(plan.code(b.expr), Opcode::Str)
-                    .is_some_and(|id| !plan.str(StrId(id)).is_empty()),
-            ),
-            Some(PropId::Disabled) => (&mut disabled, on()),
-            Some(PropId::Inert) => (&mut inert, on()),
-            _ => continue,
-        };
-        *fixed = Some(blocks && fixed.unwrap_or(true));
-    }
-    [link, disabled, inert].contains(&Some(true))
-}
-
-/// Resolve an exclusion against the nearest boundary in the mounted boxes.
-/// One declaration can occur both inside and outside a selection group.
-pub fn mounted<const SELECT: u32>(
-    plan: &Plan,
-    policies: &[(u32, Presentation)],
-    columns: Option<&crate::ColumnLink>,
-    declaration: u32,
-    boxes: impl Iterator<Item = u32>,
-) -> Presentation {
-    let policy = |id| {
-        policies
-            .binary_search_by_key(&id, |row| row.0)
-            .ok()
-            .map(|index| &policies[index].1)
-    };
-    let mut row = policy(declaration).copied().unwrap_or_default();
-    let blocked = |id| stops_selection(plan, columns.filter(|_| SELECT & crate::CARRIED != 0), id);
-    if crate::support::unread_style::<SELECT>(StyleId::UserSelect as u16)
-        && row.selection == Some(false)
-        && (blocked(declaration)
-            || boxes
-                .take_while(|&id| !blocked(id))
-                .find_map(|id| policy(id)?.selection)
-                != Some(true))
-    {
-        row.selection = None;
-    }
-    row
-}
-
 pub fn resolve(plan: &Plan) -> Policies {
     let mut rows = BTreeMap::<u32, Presentation>::new();
     let selection = crate::uses_selection_group(plan);
