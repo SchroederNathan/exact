@@ -215,14 +215,20 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
 }
 
 #[cfg(exact_native)]
-fn selection_host(plan: exact_plan::Plan) -> Option<crate::failure_tests::Host> {
+fn selection_host(
+    plan: exact_plan::Plan,
+    links: Option<exact_core_plan::Links>,
+) -> Option<crate::failure_tests::Host> {
     use super::*;
     use crate::failure_tests::{test_host, Host};
     use exact_core_plan::AdmissionHost;
 
     let mut inputs = test_host(DEFAULT_VIEWPORT);
     inputs.column = exact_core_plan::StyleColumn::Ios;
-    let engine = CoreEngine::new(plan, 7, inputs);
+    let engine = match links {
+        Some(links) => CoreEngine::selected(plan, 7, inputs, links),
+        None => CoreEngine::new(plan, 7, inputs),
+    };
     if matches!(
         AdmissionHost::CURRENT,
         AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
@@ -269,6 +275,9 @@ fn selection_exclusions_stop_at_the_nearest_boundary() {
       column inert=true testId="inert":
         row user-select="none" testId="inertChild":
           text "Inactive"
+      column disabled=true user-select="none" testId="disabledBox":
+        text "Unavailable"
+      text "Inactive" inert=true user-select="none" testId="inertLabel"
       row:
         text "Byline" user-select="none" testId="byline"
       scroll height=40:
@@ -283,7 +292,7 @@ fn selection_exclusions_stop_at_the_nearest_boundary() {
 "#,
     )
     .unwrap();
-    let Some(mut host) = selection_host(plan) else {
+    let Some(mut host) = selection_host(plan, None) else {
         return;
     };
     host.apply(&Op::Present);
@@ -311,11 +320,13 @@ fn selection_exclusions_stop_at_the_nearest_boundary() {
             "linkChild",
             "disabledChild",
             "inertChild",
+            "disabledBox",
+            "inertLabel",
             "aside",
             "caption"
         ]
         .map(&mut selection),
-        [None; 6]
+        [None; 8]
     );
     assert_eq!(["article", "quote"].map(&mut selection), [Some(1); 2]);
     assert_eq!(
@@ -357,10 +368,13 @@ fn selection_exclusions_survive_changes_to_interactive_ancestors() {
           text "Credit" user-select="none"
         column inert=active testId="inert":
           text "Aside" user-select="none"
+        column disabled=active user-select="none" testId="disabledBox":
+          text "Unavailable"
+        text "Inactive" inert=active user-select="none" testId="inertLabel"
 "#,
     )
     .unwrap();
-    let Some(mut host) = selection_host(plan) else {
+    let Some(mut host) = selection_host(plan, None) else {
         return;
     };
     for turn in 0..3 {
@@ -379,6 +393,125 @@ fn selection_exclusions_survive_changes_to_interactive_ancestors() {
             let exclusion = host.scene.row::<TextSelection>(parent.children[0]);
             assert_eq!(exclusion.map(|(s, _)| s.enabled), Some(0), "{name}");
         }
+        for name in ["disabledBox", "inertLabel"] {
+            let id = host.node(name);
+            assert_eq!(
+                host.scene.row::<TextSelection>(id).map(|(s, _)| s.enabled),
+                Some(0),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn selection_exclusions_survive_competing_property_writers() {
+    use crate::failure_tests::Op;
+    use exact_core_plan::vocab::PropId;
+    use exact_plan::{BindingKind, Plan};
+    use exact_scene::flag::{AUTHOREDINERT, DISABLED, PRESSABLE};
+    use exact_scene::TextSelection;
+
+    let plan = contract::compile(
+        r#"component App:
+  state active = true
+  action enable:
+    active = false
+  view:
+    column:
+      button "Enable" press=enable testId="enable"
+      column user-select="text":
+        column disabled=active inert=true testId="off":
+          text "Caption" user-select="none"
+        column inert=active disabled=true testId="inert":
+          text "Credit" user-select="none"
+        column href=(active ? "/read" : "") id="/read" testId="link":
+          text "Aside" user-select="none"
+"#,
+    )
+    .unwrap();
+    // The wire format allows another binding to write the same property.
+    let mut edited = plan.clone();
+    for node in plan.nodes.iter() {
+        let mut writers = node.bindings.iter().filter(|&id| {
+            let b = plan.binding(id);
+            b.kind == BindingKind::Prop
+                && matches!(
+                    PropId::from_wire(b.id),
+                    Some(PropId::Disabled | PropId::Inert | PropId::Href | PropId::Id)
+                )
+        });
+        if let (Some(first), Some(second)) = (writers.next(), writers.next()) {
+            edited.bindings.to_mut()[second.0 as usize].id = plan.binding(first).id;
+        }
+    }
+    let Some(mut host) = selection_host(Plan::decode(&edited.encode()).unwrap(), None) else {
+        return;
+    };
+    host.apply(&Op::Present);
+    let controls = [
+        ("off", DISABLED),
+        ("inert", AUTHOREDINERT),
+        ("link", PRESSABLE),
+    ];
+    for (name, flag) in controls {
+        let id = host.node(name);
+        assert_ne!(host.scene.item(id).unwrap().node.flags & flag, 0, "{name}");
+    }
+    host.apply(&Op::Press("enable"));
+    host.apply(&Op::Present);
+    for (name, flag) in controls {
+        let id = host.node(name);
+        let parent = host.scene.item(id).unwrap();
+        assert_eq!(parent.node.flags & flag, 0, "{name}");
+        assert_eq!(
+            host.scene
+                .row::<TextSelection>(parent.children[0])
+                .map(|(s, _)| s.enabled),
+            Some(0),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn selection_cannot_depend_on_an_unlinked_property_column() {
+    use crate::failure_tests::Op;
+    use exact_core_plan::{StyleColumn, CONTROLS};
+    use exact_scene::flag::{AUTHOREDINERT, DISABLED};
+    use exact_scene::TextSelection;
+
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column user-select="text":
+      column disabled=true testId="off":
+        text "Caption" user-select="none"
+      column inert=true testId="inert":
+        text "Credit" user-select="none"
+"#,
+    )
+    .unwrap();
+    let mut links = exact_core_link::dynamic(StyleColumn::Ios);
+    links.property_mask |= CONTROLS;
+    links.columns = None;
+    let Some(mut host) = selection_host(plan, Some(links)) else {
+        return;
+    };
+    host.apply(&Op::Present);
+    for (name, flag) in [("off", DISABLED), ("inert", AUTHOREDINERT)] {
+        let id = host.node(name);
+        let parent = host.scene.item(id).unwrap();
+        assert_eq!(parent.node.flags & flag, 0, "{name}");
+        assert_eq!(
+            host.scene
+                .row::<TextSelection>(parent.children[0])
+                .map(|(s, _)| s.enabled),
+            Some(0),
+            "{name}"
+        );
     }
 }
 
@@ -416,7 +549,7 @@ component Caption:
     )
     .unwrap();
     assert_eq!(plan.component_uses.len(), 3);
-    let Some(mut host) = selection_host(plan) else {
+    let Some(mut host) = selection_host(plan, None) else {
         return;
     };
     for turn in 0..4 {

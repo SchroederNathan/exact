@@ -938,6 +938,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         let presentation = exact_core_plan::presentation::mounted::<SELECT>(
             &self.plan,
             &self.presentation,
+            self.columns,
             site.declaration,
             core::iter::successors(row.layout.and_then(|l| l.parent), |id| {
                 core.layout_output(*id)?.parent
