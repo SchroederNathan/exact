@@ -986,7 +986,6 @@ extension SessionView {
         #endif
         #if APPEARANCE
           (view as? SceneScroll)?.host = self
-          (view as? SceneControl)?.host = self
           (view as? SceneBox)?.host = self
           view.isOpaque = false
           if !(view is UILabel) && !(view is UIImageView) && !(view is SceneBox)

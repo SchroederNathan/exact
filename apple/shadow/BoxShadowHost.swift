@@ -19,6 +19,7 @@ final class BoxShadowHost {
     var inset: [CALayer] = []
     weak var owner: UIView?
     var unregister: (() -> Void)?
+    var scheme = UIUserInterfaceStyle.unspecified
   }
 
   private var entries: [UInt32: Carriers] = [:]
@@ -91,6 +92,7 @@ final class BoxShadowHost {
     let traits = owner.traitCollection
     // UIKit can deliver an inherited scheme after the scene and scope walks have finished.
     let dynamic = parsed.contains { $0.lightRgba != $0.darkRgba }
+    entry.scheme = traits.userInterfaceStyle
     let observed = dynamic ? owner : nil
     if entry.owner !== observed {
       entry.unregister?()
@@ -100,9 +102,11 @@ final class BoxShadowHost {
         let token = observed.registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
           [weak self, weak session] (view: UIView, _) in
           guard let session, self?.entries[id]?.owner === view else { return }
-          self?.sync(id, on: session)
+          self?.refreshColour(id, on: session)
         }
         entry.unregister = { [weak observed] in observed?.unregisterForTraitChanges(token) }
+      } else if let observed {
+        entry.unregister = observeAppearance(of: observed, on: session)
       }
     }
     let paint: ExactScenePaint? = snapshot.row(id, .paint)
@@ -201,10 +205,15 @@ final class BoxShadowHost {
     for l in entry.inset { l.removeFromSuperlayer() }
   }
 
+  private func refreshColour(_ id: UInt32, on session: SessionView) {
+    guard let entry = entries[id], let owner = entry.owner,
+      owner.traitCollection.userInterfaceStyle != entry.scheme
+    else { return }
+    sync(id, on: session)
+  }
+
   func refreshAppearance(on session: SessionView) {
-    for id in Array(entries.keys) where entries[id]?.owner != nil {
-      sync(id, on: session)
-    }
+    for id in Array(entries.keys) { refreshColour(id, on: session) }
   }
 
   func refreshAppearance(_ id: UInt32, on session: SessionView) {
@@ -216,7 +225,47 @@ final class BoxShadowHost {
     }
   }
 
-  func scheduleAppearance(on session: SessionView) {
+  // Before iOS 17 a view can only observe its own traits. Share one observer
+  // between dynamic shadows under the same owner, including controller content.
+  private final class AppearanceObserver: UIView {
+    var users = 0
+    weak var host: BoxShadowHost?
+    weak var session: SessionView?
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+      super.traitCollectionDidChange(previous)
+      if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle, let session {
+        host?.scheduleAppearance(on: session)
+      }
+    }
+  }
+
+  private func observeAppearance(of owner: UIView, on session: SessionView) -> () -> Void {
+    let observer: AppearanceObserver
+    if let existing = owner.subviews.first(where: { ($0 as? AppearanceObserver)?.host === self })
+      as? AppearanceObserver
+    {
+      observer = existing
+    } else {
+      observer = AppearanceObserver()
+      observer.isHidden = true
+      observer.isUserInteractionEnabled = false
+      owner.addSubview(observer)
+      observer.host = self
+      observer.session = session
+    }
+    observer.users += 1
+    return { [weak observer] in
+      guard let observer else { return }
+      observer.users -= 1
+      if observer.users == 0 {
+        observer.host = nil
+        observer.removeFromSuperview()
+      }
+    }
+  }
+
+  private func scheduleAppearance(on session: SessionView) {
     // Before trait observation, material content can still have the previous scheme while
     // its parent handles the change. Repaint once after UIKit updates the descendants.
     guard !pendingAppearance else { return }
@@ -242,17 +291,7 @@ final class BoxShadowHost {
   }
 }
 
-@MainActor func refreshInheritedShadows(
-  _ session: SessionView?, _ view: UIView, _ previous: UITraitCollection?
-) {
-  guard #unavailable(iOS 17), let session,
-    previous?.userInterfaceStyle != view.traitCollection.userInterfaceStyle,
-    session.views[UInt32(truncatingIfNeeded: view.tag)] === view
-  else { return }
-  BoxShadowHost.attached(to: session)?.scheduleAppearance(on: session)
-}
-
-// Shadows can be the only paint on a layer, or sit on a view with a direct fill.
+// The scope walk reaches shadow owners without a scoped paint layer.
 @MainActor func refreshScopedShadow(_ session: SessionView, _ id: UInt32) {
   BoxShadowHost.attached(to: session)?.refreshAppearance(id, on: session)
 }
