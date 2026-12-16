@@ -477,3 +477,23 @@ fn video_controls_link_only_when_reachable() {
         );
     }
 }
+
+#[test]
+fn navigation_observers_follow_module_selection_without_pulling_in_views() {
+    for (native_views, app_modules) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let mut swift = String::new();
+        SwiftHooks {
+            native_views,
+            app_modules,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut swift);
+        assert_eq!(
+            swift.matches("func projectNativeNavigationItem(").count(),
+            usize::from(native_views || app_modules),
+            "native_views={native_views} app_modules={app_modules}"
+        );
+        assert_eq!(swift.contains("SceneNativeViewContainer"), native_views);
+    }
+}
