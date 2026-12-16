@@ -489,15 +489,25 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
     const origin=site(published.dirs.get('feed/'+mode),'script');
     const page=await (await browserFor(engine,'none')).newPage();
     try {
+      // A refresh can abort the previous request before it reaches the server.
+      await page.addInitScript(() => {
+        const send = window.fetch;
+        window.feedRequests = [];
+        window.fetch = function (url, options) {
+          if (url === location.origin + '/list/feed') feedRequests.push(options.cache);
+          return send.call(this, url, options);
+        };
+      });
       await page.goto(origin.url,{waitUntil:'commit'});
       await origin.requested;
       const refresh=page.getByTestId('refresh');
       await refresh.click();
       await refresh.click();
       expect(origin.counts().resources).toBe(0);
+      expect(await page.evaluate(()=>feedRequests)).toEqual([]);
       origin.release();
       await page.waitForLoadState();
-      expect(await page.evaluate(()=>document.body.exact.work.length)).toBe(3);
+      expect(await page.evaluate(()=>feedRequests)).toEqual(['default', 'reload', 'reload']);
     } finally { origin.close(); await page.context().close(); }
   });
 }
