@@ -138,11 +138,13 @@ component App:
         r#"component App:
   state height = "40px"
   action change:
-    height = height == "40px" ? "" : (height == "" ? "40.5px" : (height == "40.5px" ? "normal" : "INHERIT"))
+    height = height == "40px" ? "" : (height == "" ? "40.5px" : (height == "40.5px" ? "NoRMaL" : (height == "NoRMaL" ? "INHERIT" : (height == "INHERIT" ? "18px" : "UnSET"))))
   view:
     column line-height="13px":
       button "Go" press=change testId="go"
       text "A" testId="letter" font-size=20 line-height=height
+      if height != "hidden":
+        text "B" testId="mounted" font-size=20 line-height=height
 "#,
         " line-height=height",
         "",

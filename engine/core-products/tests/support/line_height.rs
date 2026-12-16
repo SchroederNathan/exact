@@ -137,8 +137,31 @@ fn cleared_pixel_line_height_inherits_until_the_next_update() {
         "/cleared-leading.plan"
     )))
     .unwrap();
-    let sizes = [(13., 20.), (40.5, 20.), (24., 20.), (13., 20.)];
-    check(CoreEngine::new(&plan, 7, host()).unwrap(), Some(40.), sizes);
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let ids = ["letter", "mounted"];
+        let first = ids.map(|id| find(&mut engine, id));
+        for (index, height) in [40., 13., 40.5, 24., 13., 18., 13.].into_iter().enumerate() {
+            if index > 0 {
+                let node = find(&mut engine, "go");
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                drain_scene(&mut engine, &mut scene);
+            }
+            for (id, node) in ids.into_iter().zip(first) {
+                assert_eq!(find(&mut engine, id), node);
+                assert_eq!(
+                    scene.item(node).unwrap().node.height,
+                    height,
+                    "{id} at {index}"
+                );
+                assert_eq!(scene.row::<exact_scene::Font>(node).unwrap().0.size, 20.);
+            }
+        }
+    }
+    check(CoreEngine::new(&plan, 7, host()).unwrap());
     check(
         CoreEngine::<
             { LINKS.data.is_some() },
@@ -147,8 +170,6 @@ fn cleared_pixel_line_height_inherits_until_the_next_update() {
             { LINKS.selection() },
         >::product(&plan, 7, host(), LINKS)
         .unwrap(),
-        Some(40.),
-        sizes,
     );
 }
 
