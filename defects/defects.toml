@@ -316,8 +316,7 @@ class = "rtl-and-bidi-composition"
 platform = "ios-simulator"
 unit = "apple-textarea-bidi-defect"
 seed = "textarea-repeats-bidi-commit"
-expect = ""
-awaited = "Qualify the mixed-direction edit that repeats on commit in the iOS simulator."
+expect = "commit repeated the mixed textarea edit"
 
 [[defect]]
 id = "rtl-and-bidi-composition-iphone"
