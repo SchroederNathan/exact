@@ -232,7 +232,7 @@ extension SessionView {
       var scrolls = Set((geometry + removed).compactMap(scrollAncestor))
     #endif
     #if NAV_CHROME
-      let itemRoutes = chromeItemRoutes(revision)
+      let itemRoutes = chromeItemRoutes(revision.removals, revision.chrome_items)
     #else
       let itemRoutes: Set<UInt32> = []
     #endif

@@ -61,17 +61,17 @@ extension ChromeBarItemsMain {
     nav.navigationBar.scrollEdgeAppearance = edge
 
     let key = UInt64(7) << 32 | 22
-    let removal = Revision(removals: [.init(table: SceneTable.node.rawValue, key: key)])
-    let explicit = Revision(removals: [.init(table: SceneTable.chromeitem.rawValue, key: 22)])
-    let routes = session.chromeItemRoutes(removal)
+    let removal = ExactSceneRemoval(table: SceneTable.node.rawValue, key: key)
+    let explicit = ExactSceneRemoval(table: SceneTable.chromeitem.rawValue, key: 22)
+    let routes = session.chromeItemRoutes([removal], [])
     check(
-      routes == [20] && session.chromeItemRoutes(explicit) == routes,
+      routes == [20] && session.chromeItemRoutes([explicit], []) == routes,
       "removed button lost its route")
     let stale = item.leftBarButtonItem?.primaryAction
     var moved = snap.chromeItems[22]!
     moved.route = 10
     moved.header = 11
-    let affected = session.chromeItemRoutes(Revision(chrome_items: [moved]))
+    let affected = session.chromeItemRoutes([], [moved])
     check(affected == [10, 20], "button move missed a route")
     let original = snap.chromeItems[22]
     snap.chromeItems[22] = moved

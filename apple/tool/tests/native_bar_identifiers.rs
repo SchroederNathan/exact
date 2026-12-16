@@ -252,11 +252,7 @@ struct ExactSceneChrome {
   var subtitle: UInt32 = 0
 }
 
-struct Revision {
-  struct Removal { let table: UInt32, key: UInt64 }
-  var removals: [Removal] = []
-  var chrome_items: [ExactSceneChromeItem] = []
-}
+struct ExactSceneRemoval { let table: UInt32, key: UInt64 }
 
 struct ExactSceneChromeItem {
   var node: UInt32

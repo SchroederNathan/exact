@@ -279,13 +279,15 @@ extension SessionView {
     (snapshot?.row(id, .chromeitem) as ExactSceneChromeItem?)?.route
   }
   // Read the old snapshot before applying moves or implicit side-row removals.
-  func chromeItemRoutes(_ revision: Revision) -> Set<UInt32> {
+  func chromeItemRoutes(
+    _ removals: some Sequence<ExactSceneRemoval>, _ items: some Sequence<ExactSceneChromeItem>
+  ) -> Set<UInt32> {
     var routes = Set<UInt32>()
-    for r in revision.removals
+    for r in removals
     where r.table == SceneTable.node.rawValue || r.table == SceneTable.chromeitem.rawValue {
       if let old = chromeItemRoute(UInt32(truncatingIfNeeded: r.key)) { routes.insert(old) }
     }
-    for row in revision.chrome_items {
+    for row in items {
       if let old = chromeItemRoute(row.node) { routes.insert(old) }
       routes.insert(row.route)
     }
@@ -423,8 +425,7 @@ extension SessionView {
       let tid = testIdentifier(row.node)
       return ChromeBarItemKey(
         id: row.node, generation: generation, flags: row.flags,
-        spec: chromeText(row.node, .chromeitem),
-        testId: (tid?.isEmpty == false) ? tid : nil)
+        spec: chromeText(row.node, .chromeitem), testId: tid?.isEmpty == false ? tid : nil)
     }
     let sig = ChromeBarSignature(
       back: backKey,
@@ -588,9 +589,8 @@ extension SessionView {
     }
     for (outlet, group) in changed ? entryGroups() : [:] {
       for (col, colGroup) in Dictionary(grouping: group, by: \.column) {
-        guard let nav = (col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)) else {
-          continue
-        }
+        let nav = col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)
+        guard let nav else { continue }
         let hidden = syncChromeBackBindings(for: colGroup)
         nav.navigationBar.prefersLargeTitles = colGroup.contains { chrome($0.node)?.large == 1 }
         for entry in colGroup {
