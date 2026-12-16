@@ -235,10 +235,9 @@ expect = "pointer hit bypassed opaque cover and activated hidden target"
 id = "real-ime-composition-web-chrome"
 class = "real-ime-composition"
 platform = "web-chrome"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Exercise composition from an installed input method in a scheduled Chrome seed."
+unit = "web-real-ime-composition-browser"
+seed = "chrome-ime-composition"
+expect = "marked text overwritten during active IME composition"
 
 [[defect]]
 id = "real-ime-composition-web-safari"
