@@ -1,0 +1,15 @@
+check = "RUSTFLAGS='--cfg exact_native --cfg exact_native_views' cargo test -p exact-android --test native_views -- --ignored --nocapture --exact native_view_tests::jvm_native_view_host_suite_runs"
+builds = "Compile the native scene event numbers and the Android native view host with exact_native and exact_native_views."
+exclusive = ["build-directory"]
+hourly_seconds = 60.0
+
+gate = false
+daily = true
+
+package = "exact-android"
+
+paths = ["android/hybrid", "scene/tables/scene.json"]
+
+requires = ['''command -v java >/dev/null 2>&1 && command -v javac >/dev/null 2>&1 && v=$(javac -version 2>&1 | sed -n 's/^javac \([0-9][0-9]*\).*/\1/p' | head -n 1) && [ -n "$v" ] && [ "$v" -ge 17 ] && { [ -x "${KOTLINC:-}" ] || [ -x "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc" ] || [ -x "$HOME/.local/kotlinc/bin/kotlinc" ] || command -v kotlinc >/dev/null 2>&1; } && [ -f "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}/platforms/android-36/android.jar" ]''']
+
+reason = "Run the native view host against Android framework doubles with event numbers from the Rust scene. A separate named filter makes a missing native build flag fail as an empty test run."
