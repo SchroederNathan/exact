@@ -34,12 +34,20 @@ extension ChromeBarItemsMain {
     let edge = nav.navigationBar.scrollEdgeAppearance
     nav.setViewControllers([stack[0]], animated: false)
     check(stack[1].navigationController == nil, "inactive tab stayed attached")
+    session.refreshChromeTitles(nil)
+    check(session.projectedSubtitles.isEmpty, "module received a detached controller")
+    check(
+      item.scrollEdgeAppearance?.backgroundEffect != nil
+        && item.scrollEdgeAppearance?.shadowColor == .systemOrange,
+      "detachment before projection lost bar material")
+    nav.setViewControllers(stack, animated: false)
     session.entriesByOutlet[1]?.removeLast()
     session.applyNavigationChrome(changed: true, coverage: [])
     snap.subtitles[31] = "Retained"
     snap.store.texts[button] = "4:Done0:4:Done"
     session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20], touched: [31])
     check(session.projectedSubtitles.isEmpty, "module received an inactive route")
+    nav.setViewControllers([stack[0]], animated: false)
     let changed = edge!.copy()
     changed.shadowColor = .systemIndigo
     nav.navigationBar.scrollEdgeAppearance = changed

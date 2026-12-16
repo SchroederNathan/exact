@@ -1136,9 +1136,9 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "module received an inactive route",
         ),
         (
-            "guard projected, let controller else",
-            "guard let controller else",
-            "detached title lost its bar material",
+            "let bar = controller.navigationController?.navigationBar else",
+            "let bar = (controller.navigationController?.navigationBar ?? UINavigationBar()) as UINavigationBar? else",
+            "module received a detached controller",
         ),
         (
             "|| needsAppearance {",
@@ -1216,7 +1216,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             || from.starts_with("r.table == SceneTable.node")
             || from.starts_with("if let old = chromeItemRoute")
             || from.starts_with("chromeItemRoute(id)")
-            || from.starts_with("guard projected")
+            || from.starts_with("let bar = controller.navigationController")
             || from.starts_with("|| needsAppearance")
             || from.starts_with("route: routeNode, back:")
             || from.starts_with("title.projected"))

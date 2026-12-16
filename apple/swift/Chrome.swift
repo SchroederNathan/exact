@@ -101,7 +101,7 @@ private final class ChromeTitle {
   private var transparent = false
   private(set) var subtitle: UInt32 = 0
   var projected = false
-  private var needsAppearance = false
+  var needsAppearance = false
 
   init(_ controller: UIViewController) {
     self.controller = controller
@@ -139,11 +139,9 @@ private final class ChromeTitle {
     #endif
   }
 
-  func updateAppearance(_ traits: UITraitCollection, on pending: UINavigationBar? = nil) {
-    needsAppearance = !projected
-    guard projected, let controller else { return }
-    let item = controller.navigationItem
-    let bar = pending ?? controller.navigationController?.navigationBar
+  func updateAppearance(_ traits: UITraitCollection, on bar: UINavigationBar) {
+    guard let item = controller?.navigationItem else { return }
+    needsAppearance = false
     func face(_ index: Int, _ base: UINavigationBarAppearance?) -> UINavigationBarAppearance? {
       let clear = index >= 2 && transparent
       if !clear && weight == 0 { return saved[index] }
@@ -152,9 +150,7 @@ private final class ChromeTitle {
         appearance = UINavigationBarAppearance()
         appearance.configureWithTransparentBackground()
       } else {
-        let original =
-          saved[index] ?? base ?? bar?.standardAppearance ?? UINavigationBarAppearance()
-        appearance = original.copy()
+        appearance = (saved[index] ?? base ?? bar.standardAppearance).copy()
       }
       #if TEXT_STYLES
         if weight != 0 {
@@ -170,10 +166,10 @@ private final class ChromeTitle {
       #endif
       return appearance
     }
-    item.standardAppearance = face(0, bar?.standardAppearance)
-    item.compactAppearance = face(1, bar?.compactAppearance)
-    item.scrollEdgeAppearance = face(2, bar?.scrollEdgeAppearance)
-    item.compactScrollEdgeAppearance = face(3, bar?.compactScrollEdgeAppearance)
+    item.standardAppearance = face(0, bar.standardAppearance)
+    item.compactAppearance = face(1, bar.compactAppearance)
+    item.scrollEdgeAppearance = face(2, bar.scrollEdgeAppearance)
+    item.compactScrollEdgeAppearance = face(3, bar.compactScrollEdgeAppearance)
   }
 }
 
@@ -518,13 +514,17 @@ extension SessionView {
     guard let cache = ChromeBarCache.attached(to: self), let scene = snapshot else { return }
     for title in cache.titles.values {
       guard let controller = title.controller else { continue }
+      guard title.projected, let bar = controller.navigationController?.navigationBar else {
+        title.needsAppearance = true
+        continue
+      }
       if let touched {
         guard title.subtitle != 0, touched.contains(title.subtitle) else { continue }
         title.updateSubtitle(in: scene)
       } else {
-        title.updateAppearance(traitCollection)
+        title.updateAppearance(traitCollection, on: bar)
       }
-      if title.projected { projectNativeNavigationItem(self, controller) }
+      projectNativeNavigationItem(self, controller)
     }
   }
 
