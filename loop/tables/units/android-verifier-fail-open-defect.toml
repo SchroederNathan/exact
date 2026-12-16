@@ -1,4 +1,4 @@
-prepare = "cargo test -p exact-android-tool --test defect_verifier_fail_open -- --exact only_package_manager_digest_refusals_qualify"
+prepare = "cargo test -p exact-android-tool --test defect_verifier_fail_open -- host_checks::"
 check = "cargo test -p exact-android-tool --test defect_verifier_fail_open -- --ignored --exact android_verifier_refuses_deficient_apks_and_catches_fail_open_seed --nocapture"
 hourly_seconds = 60.0
 

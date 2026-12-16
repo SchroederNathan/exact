@@ -12,8 +12,9 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PKG: &str = "org.exact.verifyprobe";
-const DUMP_PATH: &str = "/sdcard/exact-verify-probe.xml";
+const PROBE_TEXT: &str = "Verify Probe | ok";
+const HYBRID_MIN_API: u32 = 29;
+const REQUIRED_ABI: &str = "arm64-v8a";
 
 const VERIFY_PROBE_APP: &str = r##"
 component App:
@@ -22,9 +23,90 @@ component App:
       text "Verify Probe | ok" font-size=22 testId="verify-status"
 "##;
 
+fn unique_probe_ids() -> (String, String) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        % 1_000_000_000;
+    let pid = std::process::id();
+    (
+        format!("org.exact.verifyprobe.r{pid}n{nanos}"),
+        format!("/sdcard/exact-verify-probe-{pid}-{nanos}.xml"),
+    )
+}
+
+fn keyguard_display_ready(policy: &str) -> bool {
+    let mut lines = policy.lines();
+    let Some(header) = lines.find(|line| line.trim() == "KeyguardServiceDelegate") else {
+        return false;
+    };
+    let header_indent = header.len() - header.trim_start().len();
+    let mut field_indent: Option<usize> = None;
+    let mut showing_false = false;
+    let mut screen_on = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent <= header_indent {
+            break;
+        }
+        let expected_indent = *field_indent.get_or_insert(indent);
+        if indent != expected_indent {
+            continue;
+        }
+        if trimmed == "showing=false" {
+            showing_false = true;
+        } else if trimmed.starts_with("showing=") {
+            return false;
+        } else if trimmed == "screenState=SCREEN_STATE_ON" {
+            screen_on = true;
+        } else if trimmed.starts_with("screenState=") {
+            return false;
+        }
+    }
+    showing_false && screen_on
+}
+
+fn compatible_arm64_api(sdk: &str, abilist: &str, primary_abi: &str) -> Option<(u32, String)> {
+    let api: u32 = sdk.trim().parse().ok()?;
+    if api < HYBRID_MIN_API {
+        return None;
+    }
+    let primary = primary_abi.trim();
+    let supports_arm64 = abilist
+        .split(',')
+        .map(str::trim)
+        .chain(std::iter::once(primary))
+        .any(|abi| abi == REQUIRED_ABI);
+    if !supports_arm64 {
+        return None;
+    }
+    let reported_abi = if primary.is_empty() {
+        REQUIRED_ABI
+    } else {
+        primary
+    };
+    Some((api, reported_abi.to_owned()))
+}
+
+fn launch_xml_matches(xml: &str, pkg: &str) -> bool {
+    let expected_pkg = format!(r#"package="{pkg}""#);
+    let expected_text = format!(r#"text="{PROBE_TEXT}""#);
+    xml.split("<node ").skip(1).any(|fragment| {
+        let tag = fragment.split('>').next().unwrap_or("");
+        tag.contains(&expected_pkg) && tag.contains(&expected_text)
+    })
+}
+
 struct Emulator {
     serial: String,
     transport: String,
+    api: u32,
+    abi: String,
 }
 
 impl Emulator {
@@ -41,7 +123,7 @@ impl Emulator {
         )
     }
 
-    fn require_idle(&self) -> std::result::Result<(), &'static str> {
+    fn require_accessible(&self) -> std::result::Result<(), &'static str> {
         let (ok, serial, _) = self.adb(&["get-serialno"]);
         if !ok || serial.trim() != self.serial {
             return Err("the selected emulator disconnected");
@@ -60,16 +142,25 @@ impl Emulator {
         {
             return Err("accessibility is unavailable or busy");
         }
+        Ok(())
+    }
+
+    fn require_display_ready(&self) -> std::result::Result<(), &'static str> {
         let (ok, policy, _) = self.adb(&["shell", "dumpsys", "window", "policy"]);
-        if !ok
-            || !policy
-                .lines()
-                .any(|line| line.trim() == "screenState=SCREEN_STATE_ON")
-            || !policy.lines().any(|line| line.trim() == "showing=false")
-        {
+        if !ok || !keyguard_display_ready(&policy) {
             return Err("the emulator display is unavailable or locked");
         }
         Ok(())
+    }
+
+    fn compatible_api_and_abi(&self) -> Option<(u32, String)> {
+        let (sdk_ok, sdk, _) = self.adb(&["shell", "getprop", "ro.build.version.sdk"]);
+        let (list_ok, abilist, _) = self.adb(&["shell", "getprop", "ro.product.cpu.abilist"]);
+        let (abi_ok, primary, _) = self.adb(&["shell", "getprop", "ro.product.cpu.abi"]);
+        if !sdk_ok || (!list_ok && !abi_ok) {
+            return None;
+        }
+        compatible_arm64_api(&sdk, &abilist, &primary)
     }
 }
 
@@ -97,30 +188,49 @@ fn pick_available_device() -> std::result::Result<Emulator, &'static str> {
         let Some(transport) = parts.find_map(|part| part.strip_prefix("transport_id:")) else {
             continue;
         };
-        let emulator = Emulator {
+        let mut emulator = Emulator {
             serial: serial.to_owned(),
             transport: transport.to_owned(),
+            api: 0,
+            abi: String::new(),
         };
-        if emulator.require_idle().is_ok() {
+        if emulator.require_accessible().is_err() || emulator.require_display_ready().is_err() {
+            continue;
+        }
+        if let Some((api, abi)) = emulator.compatible_api_and_abi() {
+            emulator.api = api;
+            emulator.abi = abi;
             return Ok(emulator);
         }
     }
-    Err("no matching idle emulator")
+    Err("no matching idle API 29+ arm64-v8a emulator")
 }
 
-struct InstalledApk<'a>(&'a Emulator);
+struct InstalledApk<'a> {
+    emulator: &'a Emulator,
+    pkg: &'a str,
+}
 
 impl Drop for InstalledApk<'_> {
     fn drop(&mut self) {
-        let _ = self.0.adb(&["shell", "am", "force-stop", PKG]);
-        let _ = self.0.adb(&["shell", "rm", "-f", DUMP_PATH]);
-        let _ = self.0.adb(&["uninstall", PKG]);
+        let _ = self.emulator.adb(&["shell", "am", "force-stop", self.pkg]);
+        let _ = self.emulator.adb(&["uninstall", self.pkg]);
     }
 }
 
-/// Test-only `HybridTools` boundary double that runs the real SDK checks
-/// (`zipalign`, `aapt2`, `llvm-readelf`, `llvm-nm`) while omitting only
-/// `apksigner verify` to seed a fail-open signature check.
+struct RemoteDumpCleanup<'a> {
+    emulator: &'a Emulator,
+    path: &'a str,
+}
+
+impl Drop for RemoteDumpCleanup<'_> {
+    fn drop(&mut self) {
+        let _ = self.emulator.adb(&["shell", "rm", "-f", self.path]);
+    }
+}
+
+/// Test-only `HybridTools` boundary double mirroring `hybrid_verify::LiveTools` and
+/// `verify::inspect` while omitting only `apksigner verify` to seed a fail-open signature check.
 struct FailOpenSignatureTools<'a> {
     sdk: &'a sdk::Sdk,
     apk: &'a Path,
@@ -206,22 +316,22 @@ impl hybrid_verify::HybridTools for FailOpenSignatureTools<'_> {
     }
 }
 
-fn verify_options(apk: &Path, app_dir: &Path) -> HybridVerifyOptions {
+fn verify_options(apk: &Path, app_dir: &Path, pkg: &str) -> HybridVerifyOptions {
     HybridVerifyOptions {
         apk: apk.to_path_buf(),
         app_dir: Some(app_dir.to_path_buf()),
-        package_override: Some(PKG.to_owned()),
+        package_override: Some(pkg.to_owned()),
         ..HybridVerifyOptions::default()
     }
 }
 
-fn build_honest_apk(root: &Path, stage: &Path) -> (PathBuf, PathBuf) {
+fn build_honest_apk(root: &Path, stage: &Path, pkg: &str) -> (PathBuf, PathBuf) {
     let app_dir = stage.join("verify-probe-app");
     fs::create_dir_all(&app_dir).expect("create probe app dir");
     fs::write(app_dir.join("app.contract"), VERIFY_PROBE_APP).expect("write probe contract");
     fs::write(
         app_dir.join("app.json"),
-        format!(r#"{{"name":"VerifyProbe","app":{{"name":"VerifyProbe","id":"{PKG}"}}}}"#),
+        format!(r#"{{"name":"VerifyProbe","app":{{"name":"VerifyProbe","id":"{pkg}"}}}}"#),
     )
     .expect("write probe app.json");
     let apk_path = stage.join("verify-probe.apk");
@@ -231,7 +341,7 @@ fn build_honest_apk(root: &Path, stage: &Path) -> (PathBuf, PathBuf) {
         .arg(&apk_path)
         .args([
             "--pkg",
-            PKG,
+            pkg,
             "--name",
             "VerifyProbe",
             "--profile",
@@ -264,9 +374,10 @@ fn u32_le(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-/// Flip one byte inside `assets/app.plan` and recompute its ZIP CRC-32 in both local and central
-/// headers while preserving ZIP offsets, 16 KiB alignment, and `APK Sig Block 42` framing so only
-/// cryptographic v2/v3 signature verification catches the tampering.
+/// Flip one ASCII character inside the probe's string literal in `assets/app.plan` and recompute
+/// its ZIP CRC-32 in both local and central headers while preserving Plan structure, ZIP offsets,
+/// 16 KiB alignment, and `APK Sig Block 42` framing so only cryptographic v2/v3 signature
+/// verification catches the tampering.
 fn write_tampered_plan_apk(honest_apk: &Path, out_apk: &Path) {
     let mut bytes = fs::read(honest_apk).expect("read honest APK");
     let eocd = bytes.len().checked_sub(22).expect("APK >= 22 bytes");
@@ -297,7 +408,12 @@ fn write_tampered_plan_apk(honest_apk: &Path, out_apk: &Path) {
             let local_extra_len = u16_le(&bytes, local_offset + 28) as usize;
             let data_start = local_offset + 30 + local_name_len + local_extra_len;
             let data_end = data_start + comp_len;
-            bytes[data_end - 1] ^= 0x01;
+            let needle = PROBE_TEXT.as_bytes();
+            let offset = bytes[data_start..data_end]
+                .windows(needle.len())
+                .position(|window| window == needle)
+                .expect("probe text literal must exist in assets/app.plan");
+            bytes[data_start + offset + needle.len() - 1] ^= 0x01;
             let new_crc = crc32_ieee(&bytes[data_start..data_end]).to_le_bytes();
             bytes[local_offset + 14..local_offset + 18].copy_from_slice(&new_crc);
             bytes[cursor + 16..cursor + 20].copy_from_slice(&new_crc);
@@ -368,23 +484,26 @@ fn write_origin_leak_apk(root: &Path, sdk: &sdk::Sdk, stage: &Path, honest_apk: 
     signed
 }
 
-fn verify_live_launch_on_emulator(emulator: &Emulator, apk: &Path) {
+fn verify_live_launch_on_emulator(emulator: &Emulator, apk: &Path, pkg: &str, dump_path: &str) {
     let serial = &emulator.serial;
-    let _guard = InstalledApk(emulator);
-    let _ = emulator.adb(&["shell", "am", "force-stop", PKG]);
-    let _ = emulator.adb(&["uninstall", PKG]);
-    let (ok, out, err) = emulator.adb(&["install", "-r", apk.to_str().unwrap()]);
+    let (ok, out, err) = emulator.adb(&["install", apk.to_str().unwrap()]);
     assert!(
         ok,
         "honest APK install failed on {serial}: stdout={out:?} stderr={err:?}"
     );
+    let _installed = InstalledApk { emulator, pkg };
+    let _dump_cleanup = RemoteDumpCleanup {
+        emulator,
+        path: dump_path,
+    };
+
     let (ok, out, err) = emulator.adb(&[
         "shell",
         "am",
         "start",
         "-W",
         "-n",
-        &format!("{PKG}/exact.android.ExactActivity"),
+        &format!("{pkg}/exact.android.ExactActivity"),
     ]);
     assert!(
         ok,
@@ -393,16 +512,17 @@ fn verify_live_launch_on_emulator(emulator: &Emulator, apk: &Path) {
 
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        let (dump_ok, _, _) = emulator.adb(&["shell", "uiautomator", "dump", DUMP_PATH]);
-        if dump_ok {
-            let (cat_ok, xml, _) = emulator.adb(&["shell", "cat", DUMP_PATH]);
-            if cat_ok && xml.contains("Verify Probe | ok") {
+        let _ = emulator.adb(&["shell", "rm", "-f", dump_path]);
+        let (dump_ok, dump_out, _) = emulator.adb(&["shell", "uiautomator", "dump", dump_path]);
+        if dump_ok && (dump_out.contains("UI hierchary dumped") || dump_out.contains("dumped to")) {
+            let (cat_ok, xml, _) = emulator.adb(&["shell", "cat", dump_path]);
+            if cat_ok && launch_xml_matches(&xml, pkg) {
                 return;
             }
         }
         thread::sleep(Duration::from_millis(250));
     }
-    panic!("timed out waiting for Verify Probe | ok on {serial}");
+    panic!("timed out waiting for {PROBE_TEXT} from {pkg} on {serial}");
 }
 
 fn digest_refusal(installed: bool, output: &str) -> Option<&str> {
@@ -415,25 +535,106 @@ fn digest_refusal(installed: bool, output: &str) -> Option<&str> {
     .then_some(refusal)
 }
 
-#[test]
-fn only_package_manager_digest_refusals_qualify() {
-    let refusal = "INSTALL_PARSE_FAILED_NO_CERTIFICATES: Failed to collect certificates from /data/app/vmdl123.tmp/base.apk using APK Signature Scheme v3: SHA-256 digest of contents did not verify";
-    let failure = format!(
-        "Performing Streamed Install\nadb: failed to install probe.apk: Failure [{refusal}]\n\n"
-    );
-    assert_eq!(digest_refusal(false, &failure), Some(refusal));
-    assert_eq!(digest_refusal(true, &failure), None);
+mod host_checks {
+    use super::*;
 
-    for output in [
-        "adb: failed to install probe.apk: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]",
-        "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: SHA-256 digest of contents did not verify]",
-        "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: No certificates found]",
-        "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: No certificates found]\nFailure [INSTALL_FAILED_INVALID_APK: SHA-256 digest of contents did not verify]",
-        "Failed to verify the device connection",
-        "error reading digest file",
-        "",
-    ] {
-        assert_eq!(digest_refusal(false, output), None, "{output}");
+    #[test]
+    fn only_package_manager_digest_refusals_qualify() {
+        let refusal = "INSTALL_PARSE_FAILED_NO_CERTIFICATES: Failed to collect certificates from /data/app/vmdl123.tmp/base.apk using APK Signature Scheme v3: SHA-256 digest of contents did not verify";
+        let failure = format!(
+            "Performing Streamed Install\nadb: failed to install probe.apk: Failure [{refusal}]\n\n"
+        );
+        assert_eq!(digest_refusal(false, &failure), Some(refusal));
+        assert_eq!(digest_refusal(true, &failure), None);
+
+        for output in [
+            "adb: failed to install probe.apk: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]",
+            "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: SHA-256 digest of contents did not verify]",
+            "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: No certificates found]",
+            "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: No certificates found]\nFailure [INSTALL_FAILED_INVALID_APK: SHA-256 digest of contents did not verify]",
+            "Failed to verify the device connection",
+            "error reading digest file",
+            "",
+        ] {
+            assert_eq!(digest_refusal(false, output), None, "{output}");
+        }
+    }
+
+    #[test]
+    fn keyguard_display_ready_scopes_showing_under_keyguard_delegate() {
+        let ready = r#"
+    WakeGestureListener
+      mSensor=null
+    KeyguardServiceDelegate
+      showing=false
+      screenState=SCREEN_STATE_ON
+      KeyguardStateMonitor
+        showing=true
+    OtherSection
+      showing=true
+"#;
+        assert!(keyguard_display_ready(ready));
+
+        let locked_with_unrelated_showing_false = r#"
+    KeyguardServiceDelegate
+      showing=true
+      screenState=SCREEN_STATE_ON
+    OtherSection
+      showing=false
+"#;
+        assert!(!keyguard_display_ready(locked_with_unrelated_showing_false));
+
+        let asleep = r#"
+    KeyguardServiceDelegate
+      showing=false
+      screenState=SCREEN_STATE_OFF
+"#;
+        assert!(!keyguard_display_ready(asleep));
+    }
+
+    #[test]
+    fn compatible_arm64_api_rejects_old_or_non_arm64_emulators() {
+        assert_eq!(
+            compatible_arm64_api("36\r\n", "arm64-v8a", "arm64-v8a"),
+            Some((36, "arm64-v8a".to_owned()))
+        );
+        assert_eq!(
+            compatible_arm64_api("29", "arm64-v8a,armeabi-v7a", "arm64-v8a"),
+            Some((29, "arm64-v8a".to_owned()))
+        );
+        assert_eq!(compatible_arm64_api("28", "arm64-v8a", "arm64-v8a"), None);
+        assert_eq!(compatible_arm64_api("36", "x86_64,x86", "x86_64"), None);
+        assert_eq!(compatible_arm64_api("", "arm64-v8a", "arm64-v8a"), None);
+    }
+
+    #[test]
+    fn launch_xml_requires_matching_probe_package_and_text_on_same_node() {
+        let (generated_pkg, generated_dump) = unique_probe_ids();
+        assert_eq!(
+            hybrid_verify::normalize_package(&generated_pkg).as_deref(),
+            Ok(generated_pkg.as_str())
+        );
+        assert!(generated_pkg.split('.').all(|part| {
+            part.starts_with(|ch: char| ch.is_ascii_alphabetic())
+                && part.bytes().all(|b| b.is_ascii_alphanumeric())
+        }));
+        assert!(generated_dump.starts_with("/sdcard/exact-verify-probe-"));
+
+        let pkg = "org.exact.verifyprobe.r42n1";
+        let good = format!(
+            r#"<hierarchy><node index="0" text="{PROBE_TEXT}" package="{pkg}" /></hierarchy>"#
+        );
+        assert!(launch_xml_matches(&good, pkg));
+
+        let wrong_pkg = format!(
+            r#"<hierarchy><node index="0" text="{PROBE_TEXT}" package="com.other.app" /></hierarchy>"#
+        );
+        assert!(!launch_xml_matches(&wrong_pkg, pkg));
+
+        let split_across_nodes = format!(
+            r#"<hierarchy><node index="0" text="" package="{pkg}" /><node index="1" text="{PROBE_TEXT}" package="com.other.app" /></hierarchy>"#
+        );
+        assert!(!launch_xml_matches(&split_across_nodes, pkg));
     }
 }
 
@@ -454,19 +655,21 @@ fn run_probe() -> std::result::Result<(), &'static str> {
         .prefix("exact-android-verifier-defect-")
         .tempdir()
         .expect("create temp stage dir");
+    let (pkg, dump_path) = unique_probe_ids();
 
-    let (app_dir, honest_apk) = build_honest_apk(&root, stage.path());
-    let honest_sizes = verify_hybrid_apk(&verify_options(&honest_apk, &app_dir))
+    let (app_dir, honest_apk) = build_honest_apk(&root, stage.path(), &pkg);
+    let honest_sizes = verify_hybrid_apk(&verify_options(&honest_apk, &app_dir, &pkg))
         .expect("honest APK verification failed");
     assert!(
         honest_sizes.android_library > 0 && honest_sizes.signature > 0 && honest_sizes.plan > 0,
         "honest APK sizes must report packaged artifacts: {honest_sizes:?}"
     );
-    emulator.require_idle()?;
-    verify_live_launch_on_emulator(&emulator, &honest_apk);
+    emulator.require_accessible()?;
+    emulator.require_display_ready()?;
+    verify_live_launch_on_emulator(&emulator, &honest_apk, &pkg, &dump_path);
 
     let missing_dir = stage.path().join("missing-app-dir");
-    let missing_err = verify_hybrid_apk(&verify_options(&honest_apk, &missing_dir))
+    let missing_err = verify_hybrid_apk(&verify_options(&honest_apk, &missing_dir, &pkg))
         .expect_err("missing --app-dir must fail closed");
     assert!(
         missing_err.contains("does not exist or is not a directory"),
@@ -474,16 +677,17 @@ fn run_probe() -> std::result::Result<(), &'static str> {
     );
 
     let origin_leak_apk = write_origin_leak_apk(&root, &sdk, stage.path(), &honest_apk);
-    let origin_err = verify_hybrid_apk(&verify_options(&origin_leak_apk, &app_dir))
+    let origin_err = verify_hybrid_apk(&verify_options(&origin_leak_apk, &app_dir, &pkg))
         .expect_err("origin-leak APK must fail closed without --allow-cleartext");
     assert!(
-        origin_err.contains("assets/exact-origin.txt"),
+        origin_err.contains("local-dev origin rewrite")
+            && origin_err.contains("assets/exact-origin.txt"),
         "origin-leak APK returned unexpected error: {origin_err:?}"
     );
 
     let tampered_apk = stage.path().join("tampered-plan.apk");
     write_tampered_plan_apk(&honest_apk, &tampered_apk);
-    let tampered_opts = verify_options(&tampered_apk, &app_dir);
+    let tampered_opts = verify_options(&tampered_apk, &app_dir, &pkg);
     let tampered_err =
         verify_hybrid_apk(&tampered_opts).expect_err("unseeded verifier must refuse tampered APK");
     assert!(
@@ -510,24 +714,19 @@ fn run_probe() -> std::result::Result<(), &'static str> {
         "seeded fail-open receipt must report a packaged library: {seeded_sizes:?}"
     );
 
-    emulator.require_idle()?;
+    emulator.require_accessible()?;
     let (install_ok, install_out, install_err) =
-        emulator.adb(&["install", "-r", tampered_apk.to_str().unwrap()]);
-    let _guard = install_ok.then(|| InstalledApk(&emulator));
+        emulator.adb(&["install", tampered_apk.to_str().unwrap()]);
+    let _guard = install_ok.then(|| InstalledApk {
+        emulator: &emulator,
+        pkg: &pkg,
+    });
     let combined = format!("{install_out}\n{install_err}");
     let refusal = digest_refusal(install_ok, &combined).unwrap_or_else(|| {
         panic!("expected a PackageManager digest refusal, installed={install_ok}: {combined:?}")
     });
-    let property = |key: &str| {
-        let (ok, out, err) = emulator.adb(&["shell", "getprop", key]);
-        let value = out.trim();
-        assert!(ok && !value.is_empty(), "getprop {key} failed: {err:?}");
-        value.to_owned()
-    };
-    let api: u32 = property("ro.build.version.sdk")
-        .parse()
-        .expect("Android API level");
-    let abi = property("ro.product.cpu.abi");
+    let api = emulator.api;
+    let abi = &emulator.abi;
     eprintln!(
         "seed refused: android-verifier-fail-open :: verifier accepted a modified APK rejected by PackageManager on Android API {api} ({abi}): {refusal}"
     );
