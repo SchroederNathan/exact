@@ -432,6 +432,18 @@ component Cards
         "startsWith",
         "endsWith",
     ),
+    (
+        "silent-cue",
+        r#"component App:
+  state query = ""
+  action toggle:
+    query = (query == "" ? "news" : "")
+  view:
+    button "Toggle" press=toggle testId="apply" -exact-press-haptic=(query.isEmpty() ? "none" : "none")
+"#,
+        "query.isEmpty()",
+        r#"query == """#,
+    ),
     // Select both solvers so the missing guard is the only reason for refusal.
     (
         "display-length",

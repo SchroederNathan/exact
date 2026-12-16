@@ -1,7 +1,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use exact_plan::{bytes::Reader, Opcode, Stdlib, StrId};
+use exact_plan::{bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
 
 pub(crate) struct Instruction {
     pub op: Opcode,
@@ -1289,9 +1289,13 @@ fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
 }
 
 /// A host needs a press cue if any reachable value can request feedback.
-pub fn active_press_cue(plan: &exact_plan::Plan, binding: &exact_plan::BindingsRow) -> bool {
+pub fn active_press_cue(plan: &Plan, binding: &BindingsRow) -> bool {
+    selected_press_cue::<{ crate::GUARD_CALLS }>(plan, binding)
+}
+
+pub(crate) fn selected_press_cue<const SELECT: u32>(plan: &Plan, binding: &BindingsRow) -> bool {
     press_cue(binding)
-        && domain::values::<{ crate::GUARD_CALLS }>(plan, binding, true, true, |value| {
+        && domain::values::<SELECT>(plan, binding, true, true, |value| {
             (value.as_str() == Some("none")).then_some(())
         })
         .is_none()

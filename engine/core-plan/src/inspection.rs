@@ -577,7 +577,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let mut block_choice = None;
         let mut check_press_target = false;
         if host != AdmissionHost::UIKit && key == "style.press_haptic" {
-            check_press_target = crate::active_press_cue(p, &b);
+            check_press_target = code::selected_press_cue::<SELECT>(p, &b);
         } else if let Some(rule) = rule {
             match scan.literal(p.code(b.expr)) {
                 Ok(value) => {

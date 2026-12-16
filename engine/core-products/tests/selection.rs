@@ -1230,6 +1230,11 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
         "regions.arm-bindings"; [48., 0., 48.]
     );
     assert_eq!(bits, HIDDEN_TEXT);
+    pair!(
+        "silent-cue",
+        exact_core_plan::GUARD_CALLS,
+        "value.style.press_haptic"
+    );
     pair!("bound-block", 0, "style.value-unlinked"; [28., 0., 28.]);
     pair!("block-slot", 0, "style.value-unlinked"; [0., 24., 0.]);
     pair!("block-option", 0, "style.value-unlinked"; [24., 0., 24.]);
