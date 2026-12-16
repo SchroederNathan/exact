@@ -1298,11 +1298,6 @@ extension SessionView {{
     );
     for (from, to, failure) in [
         (
-            " || !itemRoutes.isEmpty",
-            "",
-            "a removed field retained its search controller",
-        ),
-        (
             "page = secondary?.topViewController",
             "page = nil",
             "results kept the proposed sidebar width",
@@ -1321,6 +1316,11 @@ extension SessionView {{
             "nav.navigationBar.window != nil",
             "nav.navigationBar.window == nil",
             "visible bar released publication",
+        ),
+        (
+            " || !itemRoutes.isEmpty",
+            "",
+            "a removed field retained its search controller",
         ),
     ] {
         assert_eq!(text.matches(from).count(), 1, "{from}");
