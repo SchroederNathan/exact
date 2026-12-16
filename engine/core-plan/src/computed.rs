@@ -276,13 +276,35 @@ pub fn bind_scalar_style(
 
 pub(crate) use exact_num::css_f64 as parse_css_number_open;
 
-fn pixel_number(token: &str) -> Option<&str> {
-    let (number, unit) = token.split_at_checked(token.len().checked_sub(2)?)?;
-    unit.eq_ignore_ascii_case("px").then_some(number)
+fn with_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
+    let (number, unit) = token.split_at_checked(token.len().checked_sub(expected.len())?)?;
+    unit.eq_ignore_ascii_case(expected).then_some(number)
+}
+
+fn line_height(value: &Value) -> Option<Declaration> {
+    use Declaration::{Clear, Set};
+    if let Value::Number(n) = value {
+        let factor = *n as f32;
+        return (*n >= 0. && factor.is_finite())
+            .then_some(Set(StyleValue::Factor(factor.to_bits())));
+    }
+    let s = value.as_str()?.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("unset") || s.eq_ignore_ascii_case("inherit") {
+        return Some(Clear);
+    }
+    if s.eq_ignore_ascii_case("normal") {
+        return Some(Set(StyleValue::Auto));
+    }
+    if let Some(number) = with_unit(s, "rem") {
+        let rem = parse_css_number_open(number)? as f32;
+        return (rem.is_finite() && rem >= 0.).then_some(Set(StyleValue::Rem(rem.to_bits())));
+    }
+    let px = parse_css_number_open(with_unit(s, "px")?)? as f32;
+    exact_core::style_ir::literal::pixel_line_height(px).map(Set)
 }
 
 fn parse_pixel_length_open(token: &str) -> Option<f32> {
-    let px = pixel_number(token);
+    let px = with_unit(token, "px");
     let number = px.unwrap_or(token);
     let bytes = number.as_bytes();
     if px.is_some() && !bytes.is_empty() && bytes.len() <= 7 {
@@ -520,10 +542,7 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
             .then_some(Declaration::Set(StyleValue::Percent(points as i32)));
     }
     if property == exact_core::style_ir::StylePropId::LINE_HEIGHT {
-        if let Some(n) = value.as_str().and_then(|s| pixel_number(s.trim())) {
-            let px = parse_css_number_open(n)? as f32;
-            return exact_core::style_ir::literal::pixel_line_height(px).map(Declaration::Set);
-        }
+        return line_height(value);
     }
     if property == exact_core::style_ir::StylePropId::FONT_FAMILY {
         match value {

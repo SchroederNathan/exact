@@ -786,8 +786,12 @@ component App:
 }
 
 #[test]
-fn open_pixel_line_height_accepts_the_same_lengths_as_the_full_reader() {
-    use exact_core_plan::{Declaration::Set, StyleValue::Length};
+fn open_line_height_tracks_pixels_factors_and_inherited_values() {
+    use exact_core_plan::{
+        Declaration::{Clear, Invalid, Set},
+        StyleValue::{Auto, Factor, Length, Rem},
+    };
+    use exact_plan::Value;
     let plan = contract::compile(
         r#"component App:
   state height = 36
@@ -804,28 +808,38 @@ fn open_pixel_line_height_accepts_the_same_lengths_as_the_full_reader() {
                 && b.id == exact_kernel_style::StyleId::LineHeight as u16
         })
         .unwrap();
-    for (word, units) in [
-        ("0px", Some(0)),
-        (" 40.5PX ", Some(2592)),
-        ("1.25e1px", Some(800)),
-        ("40.0000001px", Some(2560)),
-        ("-1px", None),
-        ("1.1px", None),
-        ("40.px", None),
-        ("NaNpx", None),
-        ("1e999px", None),
-        ("33554432px", None),
-        ("40pxpx", None),
-        ("4é", None),
-        ("40%", None),
+    let open = |v: &Value| exact_core_plan::parse_scalar_open(&plan, &line, v);
+    let full = |v: &Value| (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, v);
+    for (value, expected) in [
+        (Value::str("0px"), Set(Length(0))),
+        (Value::str(" 40.5PX "), Set(Length(2592))),
+        (Value::str("1.25e1px"), Set(Length(800))),
+        (Value::str("40.0000001px"), Set(Length(2560))),
+        (Value::Number(0.), Set(Factor(0))),
+        (Value::Number(1.5), Set(Factor(1.5_f32.to_bits()))),
+        (Value::str("1.25REM"), Set(Rem(1.25_f32.to_bits()))),
+        (Value::str(" NORMAL "), Set(Auto)),
+        (Value::str(""), Clear),
+        (Value::str("  "), Clear),
+        (Value::str(" unset "), Clear),
+        (Value::str("InHerit"), Clear),
     ] {
-        let value = exact_plan::Value::str(word);
-        let live = exact_core_plan::parse_scalar_open(&plan, &line, &value);
-        assert_eq!(live, units.map(|n| Set(Length(n))), "{word}");
-        let full = (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, &value);
-        match full {
-            Some(exact_core_plan::Declaration::Invalid(_)) => assert_eq!(live, None, "{word}"),
-            _ => assert_eq!(live, full, "{word}"),
-        }
+        assert_eq!(open(&value), Some(expected), "{value:?}");
+        assert_eq!(open(&value), full(&value), "{value:?}");
+    }
+    for word in ["1.1px", "33554432px"] {
+        let value = Value::str(word);
+        assert_eq!(open(&value), None);
+        assert_eq!(full(&value), None);
+    }
+    for word in [
+        "-1px", "40.px", "NaNpx", "1e999px", "40pxpx", "4é", "40%", "1.5",
+    ] {
+        let value = Value::str(word);
+        assert!(matches!(full(&value), Some(Invalid(_))), "{word}");
+        assert_eq!(open(&value), None, "{word}");
+    }
+    for n in [-1., f64::NAN, f64::INFINITY, f64::MAX] {
+        assert_eq!(open(&Value::Number(n)), None);
     }
 }

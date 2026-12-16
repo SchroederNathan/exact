@@ -118,6 +118,35 @@ component App:
         "",
     ),
     (
+        "cleared-leading",
+        r#"component App:
+  state height = "40px"
+  action change:
+    height = height == "40px" ? "" : (height == "" ? "40.5px" : (height == "40.5px" ? "normal" : "INHERIT"))
+  view:
+    column line-height="13px":
+      button "Go" press=change testId="go"
+      text "A" testId="letter" font-size=20 line-height=height
+"#,
+        " line-height=height",
+        "",
+    ),
+    (
+        "keyed-leading",
+        r#"component App:
+  state height = 1.5
+  action change:
+    height = height + 0.5
+  view:
+    column:
+      button "Go" press=change testId="go"
+      for i in range(1) key=i:
+        text "A" testId="letter" font-size=20 line-height=height
+"#,
+        " line-height=height",
+        "",
+    ),
+    (
         "responsive-leading",
         r#"component App:
   state capped = true
