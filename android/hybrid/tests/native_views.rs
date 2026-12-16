@@ -1165,12 +1165,25 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
                 .output()
                 .expect("invoke java")
         };
-        let missing = invoke(&[]);
-        let error = String::from_utf8_lossy(&missing.stderr);
-        assert!(
-            !missing.status.success()
-                && error.contains("Expected ten NativeEvent ordinals from Rust"),
-            "NativeViewHostTest must refuse missing ordinals: {missing:?}"
+        let refuse = |values: &[u32], reason: &str| {
+            let out = invoke(values);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.code() == Some(1) && stderr.contains(reason),
+                "NativeViewHostTest expected {reason}, got {}\nstdout: {}\nstderr: {stderr}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout)
+            );
+        };
+        refuse(
+            &[],
+            "IllegalArgumentException: Expected ten NativeEvent ordinals from Rust",
+        );
+        let mut wrong = ordinals;
+        wrong[0] = wrong[0].wrapping_add(1);
+        refuse(
+            &wrong,
+            "AssertionError: wire ordinals match exact_scene::NativeEvent",
         );
         let run = invoke(&ordinals);
         let stdout = String::from_utf8_lossy(&run.stdout);

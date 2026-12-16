@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 #[path = "../jvm/tools.rs"]
 mod tools;
 
+#[derive(Clone)]
 struct ParityCase {
     name: String,
     deltas: Vec<Vec<u8>>,
     expected_outgoing_visit: u64,
     expected_outgoing_node_id: u32,
-    expected_back_guarded: bool,
+    guard_byte: u8,
     expected_incoming_node_ids: Vec<u32>,
 }
 
@@ -139,7 +140,7 @@ fn capture_parity(
         deltas,
         expected_outgoing_visit: outgoing_row.visit,
         expected_outgoing_node_id: outgoing_row.node_id,
-        expected_back_guarded: outgoing_row.back_guarded,
+        guard_byte: u8::from(outgoing_row.back_guarded),
         expected_incoming_node_ids: incoming_ids,
     }
 }
@@ -158,7 +159,7 @@ fn write_parity_fixture(path: &Path, cases: &[ParityCase]) {
         }
         out.extend_from_slice(&c.expected_outgoing_visit.to_le_bytes());
         out.extend_from_slice(&c.expected_outgoing_node_id.to_le_bytes());
-        out.push(u8::from(c.expected_back_guarded));
+        out.push(c.guard_byte);
         out.extend_from_slice(&(c.expected_incoming_node_ids.len() as u32).to_le_bytes());
         for &id in &c.expected_incoming_node_ids {
             out.extend_from_slice(&id.to_le_bytes());
@@ -207,7 +208,7 @@ fn android_predictive_back_jvm_compile_and_regressions() {
     // Generate real engine wire parity cases (P11/P12) comparing Kotlin's resolveStackTarget
     // against live exact-core-engine deltas and actual Event::Back outcomes.
     let p = (390.0, 844.0);
-    let mut parity_cases = vec![
+    let parity_cases = vec![
         capture_parity(
             "push-detail",
             PARITY_GUARDED_AND_MODAL_APP,
@@ -282,8 +283,21 @@ fn android_predictive_back_jvm_compile_and_regressions() {
     let parity_file = stage.path().join("engine-parity.bin");
     write_parity_fixture(&parity_file, &parity_cases);
     write_parity_fixture(&stage.path().join("nine-cases.bin"), &parity_cases[..9]);
-    parity_cases[9].name = parity_cases[0].name.clone();
-    write_parity_fixture(&stage.path().join("duplicate-case.bin"), &parity_cases);
+    let seed = |file: &str, change: fn(&mut [ParityCase])| {
+        let mut cases = parity_cases.clone();
+        change(&mut cases);
+        write_parity_fixture(&stage.path().join(file), &cases);
+    };
+    seed("duplicate-name.bin", |cases| {
+        cases[9].name = cases[0].name.clone()
+    });
+    seed("duplicate-transition.bin", |cases| {
+        cases[9] = ParityCase {
+            name: cases[9].name.clone(),
+            ..cases[0].clone()
+        };
+    });
+    seed("invalid-guard.bin", |cases| cases[2].guard_byte = 2);
 
     let script = r#"
 set -euo pipefail
@@ -412,20 +426,22 @@ classpath="$stage/full-classes:$stage/jvm-stubs:$kotlin_stdlib:$android_jar"
 expect_parity_refusal() {
     local reason="$1"
     shift
-    if java -cp "$classpath" exact.android.PredictiveBackTest "$@" >"$stage/refusal.log" 2>&1; then
-        echo "PredictiveBackTest accepted invalid inputs, expected $reason" >&2
-        exit 1
-    fi
-    if ! grep -Fq "$reason" "$stage/refusal.log"; then
+    local status=0
+    java -cp "$classpath" exact.android.PredictiveBackTest "$@" >"$stage/refusal.log" 2>&1 || status=$?
+    if [ "$status" -ne 1 ] || ! grep -Fxq "Exception in thread \"main\" java.lang.$reason" "$stage/refusal.log"; then
+        echo "PredictiveBackTest $* exited with $status, expected $reason" >&2
         cat "$stage/refusal.log" >&2
         exit 1
     fi
 }
-expect_parity_refusal "Expected one engine parity file"
-expect_parity_refusal "real-engine parity cases: expected <10>, got <9>" "$stage/nine-cases.bin"
-expect_parity_refusal "distinct real-engine parity cases: expected <10>, got <9>" "$stage/duplicate-case.bin"
+expect_parity_refusal "IllegalArgumentException: Expected one engine parity file"
+expect_parity_refusal "IllegalArgumentException: Expected one engine parity file" "$parity_file" "$parity_file"
+expect_parity_refusal "AssertionError: real-engine parity cases: expected <10>, got <9>" "$stage/nine-cases.bin"
+expect_parity_refusal "AssertionError: distinct real-engine parity cases: expected <10>, got <9>" "$stage/duplicate-name.bin"
+expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/duplicate-transition.bin"
+expect_parity_refusal "AssertionError: invalid engine guard byte for guarded-top" "$stage/invalid-guard.bin"
 cat "$parity_file" "$parity_file" >"$stage/trailing.bin"
-expect_parity_refusal "trailing bytes after the engine parity cases" "$stage/trailing.bin"
+expect_parity_refusal "AssertionError: trailing bytes after the engine parity cases" "$stage/trailing.bin"
 java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
 "#;
 
@@ -454,6 +470,6 @@ java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
         stdout
             .lines()
             .any(|line| line == "PredictiveBackTest: all 9 suites passed"),
-        "missing pass banner in stdout:\n{stdout}"
+        "missing pass banner in stdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }

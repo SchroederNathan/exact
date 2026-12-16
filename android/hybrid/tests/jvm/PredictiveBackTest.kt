@@ -1322,12 +1322,14 @@ object PredictiveBackTest {
         val caseCount = buf.int
         requireEquals(10, caseCount, "real-engine parity cases")
         val verified = mutableSetOf<String>()
+        val transitions = mutableSetOf<ByteBuffer>()
         var seededCaught = false
         for (c in 0 until caseCount) {
             val nameLen = buf.int
             val nameBytes = ByteArray(nameLen)
             buf.get(nameBytes)
             val name = String(nameBytes, StandardCharsets.UTF_8)
+            val start = buf.position()
             val deltaCount = buf.int
             val scene = SceneState()
             for (d in 0 until deltaCount) {
@@ -1336,9 +1338,13 @@ object PredictiveBackTest {
                 buf.get(delta)
                 scene.applyDelta(delta)
             }
+            val transition = ByteBuffer.wrap(raw, start, buf.position() - start)
+            requireTrue(transitions.add(transition)) { "repeated engine transition for $name" }
             val expectedVisit = buf.long
             val expectedOutNode = buf.int
-            val expectedGuarded = buf.get().toInt() != 0
+            val guard = buf.get().toInt()
+            requireTrue(guard in 0..1) { "invalid engine guard byte for $name" }
+            val expectedGuarded = guard == 1
             val incCount = buf.int
             val expectedIncoming = IntArray(incCount) { buf.int }.sortedArray()
 
