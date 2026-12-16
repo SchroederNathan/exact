@@ -11,6 +11,7 @@ const modes = ['release', 'development'];
 const frames = 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))';
 const PANE_RGB = [253, 224, 71];
 const BEACON_RGB = [219, 39, 119];
+const DETAIL_MARKER_RGB = [37, 99, 235];
 const CLEAN_BG_RGB = [255, 255, 255];
 
 function once(source, from, to) {
@@ -21,12 +22,14 @@ function once(source, from, to) {
   return parts[0] + to + parts[1];
 }
 
-function patchMatchesColor(png, localX, localY, radius, [er, eg, eb]) {
+function findPatchMismatch(png, localX, localY, radius, [er, eg, eb]) {
   const x0 = Math.max(0, Math.floor(localX) - radius);
   const y0 = Math.max(0, Math.floor(localY) - radius);
   const x1 = Math.min(png.width - 1, Math.floor(localX) + radius);
   const y1 = Math.min(png.height - 1, Math.floor(localY) + radius);
-  if (x1 - x0 < radius * 2 || y1 - y0 < radius * 2) return false;
+  if (x1 - x0 < radius * 2 || y1 - y0 < radius * 2) {
+    return `patch bounds (${x0}..${x1}, ${y0}..${y1}) narrower than diameter ${radius * 2}`;
+  }
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
       const idx = (y * png.width + x) * 4;
@@ -35,35 +38,20 @@ function patchMatchesColor(png, localX, localY, radius, [er, eg, eb]) {
       const b = png.data[idx + 2];
       const a = png.data[idx + 3];
       if (Math.abs(r - er) > 4 || Math.abs(g - eg) > 4 || Math.abs(b - eb) > 4 || a !== 255) {
-        return false;
+        return `pixel (${x},${y}) was rgba(${r},${g},${b},${a}), expected solid rgb(${er},${eg},${eb})`;
       }
     }
   }
-  return true;
+  return null;
+}
+
+function patchMatchesColor(png, localX, localY, radius, expectedRgb) {
+  return findPatchMismatch(png, localX, localY, radius, expectedRgb) === null;
 }
 
 function assertSolidPatch(png, localX, localY, radius, expectedRgb, label) {
-  const [er, eg, eb] = expectedRgb;
-  const x0 = Math.max(0, Math.floor(localX) - radius);
-  const y0 = Math.max(0, Math.floor(localY) - radius);
-  const x1 = Math.min(png.width - 1, Math.floor(localX) + radius);
-  const y1 = Math.min(png.height - 1, Math.floor(localY) + radius);
-  expect(x1 - x0, `${label}: sampled patch width`).toBeGreaterThanOrEqual(radius * 2);
-  expect(y1 - y0, `${label}: sampled patch height`).toBeGreaterThanOrEqual(radius * 2);
-  for (let y = y0; y <= y1; y++) {
-    for (let x = x0; x <= x1; x++) {
-      const idx = (y * png.width + x) * 4;
-      const r = png.data[idx];
-      const g = png.data[idx + 1];
-      const b = png.data[idx + 2];
-      const a = png.data[idx + 3];
-      if (Math.abs(r - er) > 4 || Math.abs(g - eg) > 4 || Math.abs(b - eb) > 4 || a !== 255) {
-        throw Error(
-          `${label}: pixel (${x},${y}) was rgba(${r},${g},${b},${a}), expected solid rgb(${er},${eg},${eb})`,
-        );
-      }
-    }
-  }
+  const mismatch = findPatchMismatch(png, localX, localY, radius, expectedRgb);
+  if (mismatch) throw Error(`${label}: ${mismatch}`);
 }
 
 function countDifferingPixels(a, b) {
@@ -97,6 +85,7 @@ async function expectSeedRefusal(run, expected, label) {
 
 function routeSource({split = false, width = 480, height = 360} = {}) {
   const splitAttr = split ? ' navigationSplit=280' : '';
+  const beaconVis = split ? ' visibility="visible"' : '';
   return `routes nav:
   tab home "/" render=build:
     detail "/detail" render=build
@@ -118,13 +107,15 @@ component App:
             head title="Home"
             button press=openDetail position="absolute" left=20 top=20 width=140 height=44 testId="open-detail":
               text "Open Detail"
-            column position="absolute" left=40 top=100 width=240 height=120 background-color="#db2777" testId="inactive-beacon":
+            column position="absolute" left=40 top=100 width=240 height=120 background-color="#db2777"${beaconVis} testId="inactive-beacon":
               text ""
         if visit.name == "detail":
           column navigationKey=\`\${visit.id}\` position="absolute" inset=0 testId="detail-pane":
             head title="Detail"
             button press=back position="absolute" left=20 top=20 width=140 height=44 testId="go-back":
               text "Back"
+            column position="absolute" left=40 top=250 width=200 height=60 background-color="#2563eb" testId="detail-marker":
+              text ""
 `;
 }
 
@@ -138,6 +129,8 @@ function detailOnlyReferenceSource({width = 480, height = 360} = {}) {
       column position="absolute" inset=0 testId="detail-pane":
         button press=noop position="absolute" left=20 top=20 width=140 height=44 testId="go-back":
           text "Back"
+        column position="absolute" left=40 top=250 width=200 height=60 background-color="#2563eb" testId="detail-marker":
+          text ""
 `;
 }
 
@@ -146,9 +139,9 @@ describe('web inactive-route paint-through refusal', () => {
   const built = new Map();
 
   beforeAll(() => {
-    temp = mkdtempSync(resolve(tmpdir(), 'exact-inactive-paint-through-'));
     publisher = webPublisher();
-  });
+    temp = mkdtempSync(resolve(tmpdir(), 'exact-inactive-paint-through-'));
+  }, 120000);
 
   beforeEach(async () => {
     browser = await cdpBrowser();
@@ -230,11 +223,20 @@ describe('web inactive-route paint-through refusal', () => {
         expect(await evaluate('errors'), 'unexpected page error').toEqual([]);
         expect(failedResponses, 'unexpected HTTP failure').toEqual([]);
       };
+      const parkPointer = async () => {
+        await send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: viewport.width - 1,
+          y: viewport.height - 1,
+          button: 'none',
+          buttons: 0,
+        });
+      };
       const clickPoint = async (x, y) => {
         await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y, button: 'none', buttons: 0});
         await send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1});
         await send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1});
-        await evaluate(frames);
+        await parkPointer();
       };
       const boxOf = async testId => {
         const rect = await evaluate(`(() => {
@@ -249,7 +251,10 @@ describe('web inactive-route paint-through refusal', () => {
         return rect;
       };
       const captureClip = async clip => {
+        await parkPointer();
+        await evaluate(frames);
         const shot = await send('Page.captureScreenshot', {format: 'png', clip});
+        await assertCleanPage();
         return decodePng(Buffer.from(shot.data, 'base64'));
       };
       await send('Page.enable');
@@ -267,7 +272,12 @@ describe('web inactive-route paint-through refusal', () => {
           globalThis.get = id => document.querySelector('[data-testid="' + id + '"]');`,
       });
       await send('Page.navigate', {url: server.url.href});
-      await fixtureReady({evaluate}, 'inactive-route-paint-through', `document.readyState === 'complete' && (${readySignal})`);
+      const targetOrigin = JSON.stringify(server.url.origin);
+      await fixtureReady(
+        {evaluate},
+        'inactive-route-paint-through',
+        `location.origin === ${targetOrigin} && typeof get === 'function' && document.readyState === 'complete' && (${readySignal})`,
+      );
       await evaluate(frames);
       const result = await run({evaluate, clickPoint, boxOf, captureClip, assertCleanPage});
       await assertCleanPage();
@@ -291,9 +301,10 @@ describe('web inactive-route paint-through refusal', () => {
         const png = await captureClip(clip);
         assertSolidPatch(png, samplePoints.beaconX, samplePoints.beaconY, 6, CLEAN_BG_RGB, `${name} clean ref beacon (${mode})`);
         assertSolidPatch(png, samplePoints.paneX, samplePoints.paneY, 6, CLEAN_BG_RGB, `${name} clean ref pane (${mode})`);
+        assertSolidPatch(png, samplePoints.detailX, samplePoints.detailY, 6, DETAIL_MARKER_RGB, `${name} clean ref detail (${mode})`);
         return png;
       },
-      {viewport, readySignal: "!!get('detail-pane') && !!get('go-back')"},
+      {viewport, readySignal: "!!get('detail-pane') && !!get('go-back') && !!get('detail-marker')"},
     );
   }
 
@@ -303,16 +314,15 @@ describe('web inactive-route paint-through refusal', () => {
   ) {
     return withPage(
       product,
-      async ({evaluate, clickPoint, boxOf, captureClip, assertCleanPage}) => {
+      async ({evaluate, clickPoint, boxOf, captureClip}) => {
         const home = await boxOf('home-pane');
         const openDetail = await boxOf('open-detail');
         const beacon = await boxOf('inactive-beacon');
-        const topY = Math.ceil(openDetail.y + openDetail.height + 16);
         const clip = {
           x: Math.floor(home.x),
-          y: topY,
+          y: Math.floor(home.y),
           width: Math.floor(home.width),
-          height: Math.floor(home.y + home.height - topY),
+          height: Math.floor(home.height),
           scale: 1,
         };
         const samplePoints = {
@@ -320,6 +330,8 @@ describe('web inactive-route paint-through refusal', () => {
           beaconY: beacon.cy - clip.y,
           paneX: Math.min(clip.width - 20, Math.floor(beacon.x + beacon.width + 32 - clip.x)),
           paneY: beacon.cy - clip.y,
+          detailX: 0,
+          detailY: 0,
         };
         if (reference) expect(clip).toEqual(reference.clip);
 
@@ -328,133 +340,110 @@ describe('web inactive-route paint-through refusal', () => {
         assertSolidPatch(homePng, samplePoints.paneX, samplePoints.paneY, 6, PANE_RGB, `active home pane (${mode})`);
 
         await clickPoint(openDetail.cx, openDetail.cy);
-        const hiddenSignal = split
-          ? "location.pathname === '/detail' && !!get('go-back')?.onclick && get('home-pane')?.getAttribute('data-route-top') === 'false'"
-          : "location.pathname === '/detail' && !!get('go-back')?.onclick && !!get('home-pane')?.inert";
-        await fixtureReady({evaluate}, 'detail active', hiddenSignal);
-        await evaluate(frames);
+        await fixtureReady(
+          {evaluate},
+          'detail active',
+          "location.pathname === '/detail' && !!get('go-back') && !!get('detail-marker')",
+        );
+
+        const detailMarker = await boxOf('detail-marker');
+        samplePoints.detailX = detailMarker.cx - clip.x;
+        samplePoints.detailY = detailMarker.cy - clip.y;
 
         expect(await evaluate("!!get('home-pane') && !!get('inactive-beacon')")).toBe(true);
-        await assertCleanPage();
-
         const detailPng = await captureClip(clip);
+
         const beaconLeaked = patchMatchesColor(detailPng, samplePoints.beaconX, samplePoints.beaconY, 6, BEACON_RGB);
         const paneLeaked = patchMatchesColor(detailPng, samplePoints.paneX, samplePoints.paneY, 6, PANE_RGB);
+        const leaked = beaconLeaked && paneLeaked;
         if (reference) {
           const diffPixels = countDifferingPixels(detailPng, reference.png);
-          if (beaconLeaked && paneLeaked && diffPixels > 0) {
+          if (leaked && diffPixels > 0) {
             throw Error(diagnostic);
           }
           expect(diffPixels, `active /detail presented image diverged from clean reference (${mode})`).toBe(0);
-        } else if (beaconLeaked && paneLeaked) {
+        } else if (leaked) {
           throw Error(diagnostic);
         }
+
         assertSolidPatch(detailPng, samplePoints.beaconX, samplePoints.beaconY, 6, CLEAN_BG_RGB, `active /detail beacon (${mode})`);
         assertSolidPatch(detailPng, samplePoints.paneX, samplePoints.paneY, 6, CLEAN_BG_RGB, `active /detail pane (${mode})`);
+        assertSolidPatch(detailPng, samplePoints.detailX, samplePoints.detailY, 6, DETAIL_MARKER_RGB, `active /detail marker (${mode})`);
+        if (split) {
+          expect(await evaluate("get('home-pane')?.getAttribute('data-route-list')")).toBe('280');
+          expect(await evaluate("get('home-pane')?.getAttribute('data-route-top')")).toBe('false');
+        } else {
+          expect(await evaluate("!!get('home-pane')?.inert")).toBe(true);
+        }
 
         const goBack = await boxOf('go-back');
         await clickPoint(goBack.cx, goBack.cy);
-        const backSignal = split
-          ? "location.pathname === '/' && get('home-pane')?.getAttribute('data-route-top') === 'true'"
-          : "location.pathname === '/' && !get('home-pane')?.inert";
-        await fixtureReady({evaluate}, 'back to home', backSignal);
-        await evaluate(frames);
+        await fixtureReady({evaluate}, 'back to home', "location.pathname === '/' && !!get('open-detail')");
+        if (split) {
+          expect(await evaluate("get('home-pane')?.getAttribute('data-route-top')")).toBe('true');
+        } else {
+          expect(await evaluate("!!get('home-pane')?.inert")).toBe(false);
+        }
 
         const restoredPng = await captureClip(clip);
         assertSolidPatch(restoredPng, samplePoints.beaconX, samplePoints.beaconY, 6, BEACON_RGB, `restored home beacon (${mode})`);
         assertSolidPatch(restoredPng, samplePoints.paneX, samplePoints.paneY, 6, PANE_RGB, `restored home pane (${mode})`);
         return {clip, samplePoints, detailPng};
       },
-      {mutate, viewport, readySignal: "!!get('open-detail')?.onclick && !!get('inactive-beacon')"},
+      {mutate, viewport, readySignal: "!!get('open-detail') && !!get('inactive-beacon')"},
     );
   }
 
-  test('pushed route hides inactive stack pane in presented Chrome screenshot and refuses paint-through seed', async () => {
-    const viewport = {width: 480, height: 360};
-    const mutate = html =>
-      once(
-        html,
-        "'<style>[data-route-pane][inert]{visibility:hidden}</style>'",
-        "'<style>[data-route-pane][inert]{visibility:visible}</style>'",
-      );
+  async function runPaintThroughScenario({name, viewport, split, mutate, diagnosticPrefix}) {
     let releaseRefusal = null;
     for (const mode of modes) {
-      const product = await publish('stack-route', mode, routeSource({split: false, ...viewport}));
-      const honest = await verifyRoutePaintThrough(product, {
-        mode,
-        viewport,
-        diagnostic: `inactive route painted through active /detail route (${mode})`,
-      });
-      const referencePng = await captureDetailReference(
-        'stack-route',
-        mode,
-        viewport,
-        honest.clip,
-        honest.samplePoints,
-      );
+      const product = await publish(name, mode, routeSource({split, ...viewport}));
+      const diagnostic = `${diagnosticPrefix} (${mode})`;
+      const honest = await verifyRoutePaintThrough(product, {mode, viewport, split, diagnostic});
+      const referencePng = await captureDetailReference(name, mode, viewport, honest.clip, honest.samplePoints);
       expect(
         countDifferingPixels(honest.detailPng, referencePng),
-        `honest active /detail presented image diverged from clean reference (${mode})`,
+        `honest active /detail presented image diverged from clean reference (${name}/${mode})`,
       ).toBe(0);
       const reference = {clip: honest.clip, png: referencePng};
       const message = await expectSeedRefusal(
-        () =>
-          verifyRoutePaintThrough(product, {
-            mode,
-            viewport,
-            mutate,
-            reference,
-            diagnostic: `inactive route painted through active /detail route (${mode})`,
-          }),
-        `inactive route painted through active /detail route (${mode})`,
-        `inactive stack route paint-through seed (${mode})`,
+        () => verifyRoutePaintThrough(product, {mode, viewport, split, mutate, reference, diagnostic}),
+        diagnostic,
+        `${name} paint-through seed (${mode})`,
       );
       if (mode === 'release') releaseRefusal = message;
     }
+    return releaseRefusal;
+  }
+
+  test('pushed route hides inactive stack pane in presented Chrome screenshot and refuses paint-through seed', async () => {
+    const releaseRefusal = await runPaintThroughScenario({
+      name: 'stack-route',
+      viewport: {width: 480, height: 360},
+      split: false,
+      mutate: html =>
+        once(
+          html,
+          "'<style>[data-route-pane][inert]{visibility:hidden}</style>'",
+          "'<style>[data-route-pane][inert]{visibility:visible}</style>'",
+        ),
+      diagnosticPrefix: 'inactive route painted through active /detail route',
+    });
     console.info(`seed refused: inactive-route-visibility-visible :: ${releaseRefusal}`);
   }, 60000);
 
-  test('narrow split route hides inactive list pane in presented Chrome screenshot and refuses paint-through seed', async () => {
-    const viewport = {width: 390, height: 520};
-    const mutate = html =>
-      once(
-        html,
-        '[data-route-top=false]{visibility:hidden}@media (width<900px){[data-route-list][data-route-top=false],[data-route-list][data-route-top=false] *{visibility:hidden!important}}',
-        '[data-route-top=false]{visibility:visible}@media (width<900px){[data-route-list][data-route-top=false],[data-route-list][data-route-top=false] *{visibility:visible!important}}',
-      );
-    for (const mode of modes) {
-      const product = await publish('split-route', mode, routeSource({split: true, ...viewport}));
-      const honest = await verifyRoutePaintThrough(product, {
-        mode,
-        viewport,
-        split: true,
-        diagnostic: `inactive split route painted through active /detail route (${mode})`,
-      });
-      const referencePng = await captureDetailReference(
-        'split-route',
-        mode,
-        viewport,
-        honest.clip,
-        honest.samplePoints,
-      );
-      expect(
-        countDifferingPixels(honest.detailPng, referencePng),
-        `honest active split /detail presented image diverged from clean reference (${mode})`,
-      ).toBe(0);
-      const reference = {clip: honest.clip, png: referencePng};
-      await expectSeedRefusal(
-        () =>
-          verifyRoutePaintThrough(product, {
-            mode,
-            viewport,
-            split: true,
-            mutate,
-            reference,
-            diagnostic: `inactive split route painted through active /detail route (${mode})`,
-          }),
-        `inactive split route painted through active /detail route (${mode})`,
-        `inactive split route paint-through seed (${mode})`,
-      );
-    }
+  test('narrow split route hides inactive list pane and visible descendant in presented Chrome screenshot and refuses paint-through seed', async () => {
+    await runPaintThroughScenario({
+      name: 'split-route',
+      viewport: {width: 390, height: 520},
+      split: true,
+      mutate: html =>
+        once(
+          html,
+          '@media (width<900px){[data-route-list][data-route-top=false],[data-route-list][data-route-top=false] *{visibility:hidden!important}}',
+          '@media (width<900px){[data-route-list][data-route-top=false],[data-route-list][data-route-top=false] *{visibility:visible!important}}',
+        ),
+      diagnosticPrefix: 'inactive split route painted through active /detail route',
+    });
   }, 60000);
 });

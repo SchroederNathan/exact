@@ -3,6 +3,7 @@ tool_build = "cargo build --locked -p exact-cli --bin exact"
 check = "CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun test web/tests/inactive-route-paint-through-browser.test.mjs --timeout 60000"
 
 gate = false
+# defects-web-chrome runs this candidate each hour.
 daily = true
 platform = "linux"
 hourly_seconds = 20.0
