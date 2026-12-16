@@ -71,6 +71,19 @@ fn display_first_swaps_panels_when_the_list_empties_and_refills() {
 }
 
 #[test]
+fn display_at_reflows_when_the_index_or_the_list_changes() {
+    let source = include_str!("../../../core-plan/tests/fixtures/display-at.contract");
+    super::check_display_swap(source, &[24., 0.], &[0., 36.]);
+    super::check_display_swap(&source.replace("? 2 :", "? 0 :"), &[24., 0.], &[0., 0.]);
+    let first = include_str!("../../../core-plan/tests/fixtures/display-first.contract");
+    super::check_display_swap(
+        &first.replace("first(items)", "items.at(0)"),
+        &[24., 0.],
+        &[0., 36.],
+    );
+}
+
+#[test]
 fn display_length_guard_reflows_siblings_when_a_list_empties_and_refills() {
     super::check_display_swap(
         r#"component App:
@@ -218,6 +231,7 @@ fn display_length_guard_needs_the_dynamic_guard_link() {
         include_str!("../../../core-plan/tests/fixtures/display-prefix-suffix.contract"),
         include_str!("../../../core-plan/tests/fixtures/display-index-of.contract"),
         include_str!("../../../core-plan/tests/fixtures/display-first.contract"),
+        include_str!("../../../core-plan/tests/fixtures/display-at.contract"),
         r#"routes nav:
   home "/"
   cart "/cart"
