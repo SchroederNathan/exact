@@ -155,6 +155,10 @@ final class SessionView: UIView {
   var glassItems = Set<UInt32>()
   var projectedSubtitles: [String?] = []
   var projectedButton: String?
+  var projectedTint: UIColor?
+  var projectedBadge = false
+  var modal: ExactSceneEntry?
+  weak var projectedModal: UIViewController?
 
   func packedColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
     light == 0x0000_ffff ? .blue : .red
@@ -165,7 +169,7 @@ final class SessionView: UIView {
   func entryGroups() -> [UInt32: [ExactSceneEntry]] { entriesByOutlet }
   func modalEntryGroups() -> [(
     group: UInt32, outlet: UInt32, presentation: Int, entries: [ExactSceneEntry]
-  )] { [] }
+  )] { modal.map { [(9, 1, 0, [$0])] } ?? [] }
   func splitColumnNav(_ outlet: UInt32, _ col: UInt32) -> UINavigationController? { nil }
   func allowZeroScrollSeed() -> Bool { false }
   func worked(_ name: String, _ id: UInt32) {}
@@ -251,6 +255,16 @@ struct ChromeBarItemsMain {
 
     checkTitles(session, nav.navigationBar, detailVC.navigationItem)
 
+    let sheet = UIViewController()
+    session.controllers[3] = sheet
+    session.modals.navigation[9] = UINavigationController(rootViewController: sheet)
+    session.modal = ExactSceneEntry(visit: 3, node: 30, outlet: 1, column: 0)
+    session.applyModalChrome()
+    check(session.projectedModal === sheet, "module missed a modal route")
+    session.modal = nil
+    session.modals.navigation[9] = nil
+    session.controllers[3] = nil
+
     // Trailing items preserve left-to-right visual order via UIKit rightBarButtonItems reversal:
     // index 0 is rightmost (Settings gear), index 1 is to its left (Restore).
     let rightItems = detailVC.navigationItem.rightBarButtonItems ?? []
@@ -282,13 +296,16 @@ struct ChromeBarItemsMain {
     )
 
     snap.colours[24] = ExactSceneTextColour(light: 0x0000_ffff, dark: 0xff00_00ff)
-    session.refreshChromeItemTints([24])
+    snap.chromes[20]?.subtitle = 31
+    snap.subtitles[31] = "Tint"
+    session.applyNavigationChrome(changed: true, coverage: [], touched: [24, 31])
     check(
       detailVC.navigationItem.rightBarButtonItems?[0] === gear
         && gear.tintColor?.resolvedColor(with: light) == UIColor.blue,
       "foreground change missed or replaced the symbol item")
+    check(session.projectedTint == .blue, "module saw the previous tint")
     snap.colours[24] = nil
-    session.refreshChromeItemTints([24])
+    session.applyNavigationChrome(changed: false, coverage: [], touched: [24])
     check(gear.tintColor == nil, "removed foreground must restore UIKit tint")
 
     // Test identifier updates propagate live onto projected UIBarButtonItems after apply.
@@ -412,9 +429,16 @@ struct ChromeBarItemsMain {
     refreshChromeBadges(session, [26], [22, 25])
     check(first != nil && first != profile.image?.pngData(), "updated badge initial did not draw")
     snap.paints.removeValue(forKey: 25)
-    refreshChromeBadges(session, [25], [22])
+    snap.subtitles[31] = "No badge"
+    session.projectedSubtitles.removeAll()
+    session.applyNavigationChrome(changed: false, coverage: [], touched: [25, 31], ancestors: [22])
     check(
       profile.image == nil && profile.title == "Profile", "removed badge retained a stale image")
+    if #available(iOS 26, *) {
+      check(
+        session.projectedSubtitles == ["No badge"] && session.projectedButton == "Profile"
+          && !session.projectedBadge, "module saw a stale badge")
+    }
     if #available(iOS 26, *) {
       session.glassItems.remove(22)
       refreshChromeBadges(session, [22], [])

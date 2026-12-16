@@ -7,7 +7,13 @@ func textWeight(_ value: UInt32) -> UIFont.Weight {
 
 @MainActor
 func projectNativeNavigationItem(_ session: SessionView, _ controller: UIViewController) {
+  if controller === session.controllers[3] { session.projectedModal = controller }
   guard controller === session.controllers[2] else { return }
+  let item = controller.navigationItem
+  session.projectedTint = item.rightBarButtonItem?.tintColor?.resolvedColor(
+    with: UITraitCollection(userInterfaceStyle: .light))
+  session.projectedBadge = item.leftBarButtonItem?.image != nil
+  item.standardAppearance?.shadowColor = .magenta
   if #available(iOS 26, *) {
     session.projectedSubtitles.append(controller.navigationItem.subtitle)
     session.projectedButton = controller.navigationItem.leftBarButtonItem?.title
@@ -41,8 +47,7 @@ extension ChromeBarItemsMain {
       let button = UInt64(SceneTable.chromeitem.rawValue) << 32 | 22
       let originalButton = snap.store.texts[button]
       snap.store.texts[button] = "4:Done0:4:Done"
-      session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
-      session.refreshChromeTitles([31])
+      session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20], touched: [31])
       check(item.subtitle == "Build\u{a0}7", "subtitle update lost nonbreaking space")
       check(
         session.projectedSubtitles == ["Current run", "Build\u{a0}7"],
@@ -50,8 +55,11 @@ extension ChromeBarItemsMain {
       check(session.projectedButton == "Done", "module saw a stale button")
       snap.store.texts[button] = originalButton
       session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+      check(session.projectedSubtitles.count == 2, "button change projected a title")
       session.projectedSubtitles.removeAll()
+      item.standardAppearance?.shadowColor = .cyan
       session.refreshChromeTitles(nil)
+
       check(
         session.projectedSubtitles == [item.subtitle], "module missed a title appearance change")
     }
@@ -60,6 +68,11 @@ extension ChromeBarItemsMain {
       item.compactScrollEdgeAppearance,
     ] {
       check(a?.titleTextAttributes[.font] as? UIFont == medium, "inline heading lost its weight")
+    }
+    if #available(iOS 26, *) {
+      check(
+        item.standardAppearance?.shadowColor == .magenta,
+        "appearance refresh erased module decoration")
     }
     check(
       item.scrollEdgeAppearance?.backgroundEffect != nil, "styled title lost the bar's material")

@@ -649,12 +649,7 @@ extension SessionView {
       for row in revision.chrome_items { itemRoutes.insert(row.route) }
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
-        nodesRemoved: !removed.isEmpty)
-      #if BUTTON
-        refreshChromeItemTints(touched)
-      #endif
-      if !chromeChanged { refreshChromeTitles(touched) }
-      refreshChromeBadges(self, touched, ancestors)
+        nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors)
       let titleCoverageChanged = chromeChanged || !coverage.isEmpty
     #else
       let titleCoverageChanged = false

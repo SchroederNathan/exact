@@ -10,6 +10,7 @@ import QuartzCore
 
   /// Loaded modules can decorate any route in their session after a full projection or a title
   /// or appearance update. Button-only updates do not trigger this callback. Order is unspecified.
+  /// Routes projected before a module loads are not replayed.
   /// Filter controllers and apply changes idempotently. Do not retain a controller or replace its actions.
   @MainActor
   public protocol ExactNavigationItemObserver: AnyObject {

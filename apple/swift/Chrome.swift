@@ -343,14 +343,6 @@ extension SessionView {
   var projectedBarItems: [UInt32: UIBarButtonItem] {
     ChromeBarCache.attached(to: self)?.itemsByNode ?? [:]
   }
-  #if BUTTON
-    func refreshChromeItemTints(_ touched: Set<UInt32>) {
-      guard let snapshot, let cache = ChromeBarCache.attached(to: self) else { return }
-      for (id, item) in cache.itemsByNode where touched.contains(id) {
-        (item as? ProjectedBarButton)?.applyTint(id, in: snapshot, host: self)
-      }
-    }
-  #endif
   func updateChromeBarItemTestIdentifier(_ id: UInt32, _ identifier: String?) {
     guard let cache = ChromeBarCache.attached(to: self) else { return }
     let next = (identifier?.isEmpty == false) ? identifier : nil
@@ -560,9 +552,18 @@ extension SessionView {
   }
   func applyNavigationChrome(
     changed: Bool, coverage: Set<UInt32>, itemRoutes: Set<UInt32> = [], gates: Set<UInt32> = [],
-    nodesRemoved: Bool = false
+    nodesRemoved: Bool = false, touched: Set<UInt32> = [], ancestors: Set<UInt32> = []
   ) {
     guard let s = snapshot else { return }
+    // Reused buttons keep their identity. Refresh their faces before projecting the route.
+    if !touched.isEmpty || !ancestors.isEmpty {
+      #if BUTTON
+        for (id, item) in projectedBarItems where touched.contains(id) {
+          (item as? ProjectedBarButton)?.applyTint(id, in: s, host: self)
+        }
+      #endif
+      refreshChromeBadges(self, touched, ancestors)
+    }
     if !changed, !gates.isEmpty, let cache = ChromeBarCache.attached(to: self),
       !cache.backByNode.isEmpty
     {
@@ -616,6 +617,7 @@ extension SessionView {
       }
       for group in modalEntryGroups() { refreshItems(group.entries) }
     }
+    if !changed && !touched.isEmpty { refreshChromeTitles(touched) }
     for id in coverage {
       guard let view = views[id] else { continue }
       let row: ExactSceneCovered? = s.row(id, .covered)
