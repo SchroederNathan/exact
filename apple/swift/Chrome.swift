@@ -430,18 +430,18 @@ extension SessionView {
       let (id, generation) = (item.id, item.generation)
       let (title, symbol, label) = decodeChromeItemSpec(item.spec)
       let image = symbolImage(symbol, points: 22)
-      let action = UIAction(title: image == nil ? title : "", image: image) { [weak self] _ in
-        guard let self, let snap = snapshot, chromeItemRoute(id) == routeNode,
-          snap.acceptsTarget(id, generation: generation)
-        else { return }
-        self.dispatchPress(id, generation: generation, snapshot: snap)
-      }
-      let barButton = ProjectedBarButton(primaryAction: action)
-      if let menu = barMenu(self, id, barButton) {
-        barButton.primaryAction = nil
-        barButton.title = image == nil ? title : nil
-        barButton.image = image
-        barButton.menu = menu
+      let barButton = ProjectedBarButton()
+      barButton.title = image == nil ? title : nil
+      barButton.image = image
+      barButton.menu = barMenu(self, id, barButton)
+      if barButton.menu == nil {
+        barButton.primaryAction = UIAction { [weak self, weak barButton] _ in
+          guard let self, let snap = snapshot, chromeItemRoute(id) == routeNode,
+            let barButton, projectedBarItems[id] === barButton,
+            snap.acceptsTarget(id, generation: generation)
+          else { return }
+          self.dispatchPress(id, generation: generation, snapshot: snap)
+        }
       }
       barButton.isEnabled = (item.flags & (1 << 1)) == 0
       let a11yLabel = !label.isEmpty ? label : title
@@ -450,9 +450,7 @@ extension SessionView {
         if image != nil || title.isEmpty { barButton.title = a11yLabel }
         barButton.accessibilityLabel = a11yLabel
       }
-      if let testId = item.testId {
-        barButton.accessibilityIdentifier = testId
-      }
+      barButton.accessibilityIdentifier = item.testId
       #if BUTTON
         barButton.applyTint(id, in: s, host: self)
       #endif

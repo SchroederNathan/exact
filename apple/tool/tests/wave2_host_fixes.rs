@@ -1126,6 +1126,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "old route dispatched a moved button",
         ),
         (
+            "let barButton, projectedBarItems[id] === barButton,",
+            "",
+            "returning to a route revived a stale action",
+        ),
+        (
             "route: routeNode, back: backKey",
             "route: 0, back: backKey",
             "retag lost the current button action",
@@ -1218,6 +1223,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             || from.starts_with("chromeItemRoute(id)")
             || from.starts_with("let bar = controller.navigationController")
             || from.starts_with("|| needsAppearance")
+            || from.starts_with("let barButton, projectedBarItems")
             || from.starts_with("route: routeNode, back:")
             || from.starts_with("title.projected"))
             && !stdout.contains("CHROME_NATIVE_SUBTITLE")

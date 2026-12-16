@@ -86,6 +86,18 @@ extension ChromeBarItemsMain {
     retag(20)
     snap.chromes[40] = nil
 
+    beforeRetag?.performWithSender(nil, target: nil)
+    check(session.pressed.isEmpty, "returning to a route revived a stale action")
+    let previousButton = item.leftBarButtonItem!
+    snap.store.texts[button] = "6:Delete0:6:Delete"
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    previousButton.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.isEmpty, "replaced action reached a button on the same route")
+    check(item.leftBarButtonItem?.title == "Delete", "replacement lost its current title")
+    item.leftBarButtonItem?.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.map(\.0) == [22], "replacement lost its current action")
+    session.pressed.removeAll()
+
     let key = UInt64(7) << 32 | 22
     let removal = ExactSceneRemoval(table: SceneTable.node.rawValue, key: key)
     let explicit = ExactSceneRemoval(table: SceneTable.chromeitem.rawValue, key: 22)
@@ -101,6 +113,8 @@ extension ChromeBarItemsMain {
     check(affected == [10, 20], "button move missed a route")
     let original = snap.chromeItems[22]
     snap.chromeItems[22] = moved
+    stale?.performWithSender(nil, target: nil)
+    check(session.pressed.isEmpty, "old route dispatched a moved button")
     snap.kids[11] = [22]
     snap.chromes[10] = ExactSceneChrome(node: 10, bar: 0, mode: 0, large: 0, scroll: 0, header: 11)
     snap.subtitles[31] = "Moved"
@@ -110,7 +124,7 @@ extension ChromeBarItemsMain {
       session.projectedSubtitles == ["Moved"] && session.projectedButton == nil
         && item.leftBarButtonItem == nil, "old route kept a moved button")
     stale?.performWithSender(nil, target: nil)
-    check(stale != nil && session.pressed.isEmpty, "old route dispatched a moved button")
+    check(stale != nil && session.pressed.isEmpty, "retired route dispatched a moved button")
     session.controllers[1]?.navigationItem.leftBarButtonItem?.primaryAction?.performWithSender(
       nil, target: nil)
     check(session.pressed.count == 1 && session.pressed[0].0 == 22, "new route lost a moved button")
