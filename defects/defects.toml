@@ -499,10 +499,9 @@ expect = "Android probe skipped while check exited 0"
 id = "verifier-fail-open-and-dishonest-receipts-web-chrome"
 class = "verifier-fail-open-and-dishonest-receipts"
 platform = "web-chrome"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a verifier seed on this platform that makes a deficient receipt look successful on web-chrome."
+unit = "web-verifier-fail-open-browser"
+seed = "bar-verifier-accepts-invisible-outcome"
+expect = "bar verifier accepted invisible counter outcome in Chrome (release)"
 
 [[defect]]
 id = "verifier-fail-open-and-dishonest-receipts-web-safari"

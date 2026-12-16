@@ -266,6 +266,7 @@ function machine() {
 const observation=`
 self.bar={id:crypto.randomUUID(),lcp:0,cls:0,shifts:[],events:[],errors:[],pageshows:[],effects:[]};
 addEventListener('error',e=>bar.errors.push(e.message));
+addEventListener('unhandledrejection',e=>bar.errors.push(e.reason?.message||String(e.reason)));
 addEventListener('pageshow',e=>bar.pageshows.push({persisted:e.persisted,time:performance.now()}));
 new PerformanceObserver(l=>{for(const e of l.getEntries())bar.lcp=e.startTime}).observe({type:'largest-contentful-paint',buffered:true});
 new PerformanceObserver(l=>{for(const e of l.getEntries())if(!e.hadRecentInput){bar.cls+=e.value;bar.shifts.push({...e.toJSON(),sources:e.sources.map(s=>({node:s.node?.outerHTML.slice(0,300),previous:s.previousRect.toJSON(),current:s.currentRect.toJSON()}))})}}).observe({type:'layout-shift',buffered:true});
