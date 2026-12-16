@@ -136,7 +136,6 @@ function detailOnlyReferenceSource({width = 480, height = 360} = {}) {
 
 describe('web inactive-route paint-through refusal', () => {
   let temp, publisher, browser;
-  const built = new Map();
 
   beforeAll(() => {
     publisher = webPublisher();
@@ -157,8 +156,6 @@ describe('web inactive-route paint-through refusal', () => {
   });
 
   async function publish(name, mode, source) {
-    const key = `${name}:${mode}`;
-    if (built.has(key)) return built.get(key);
     const dir = mkdtempSync(join(temp, `${name}-${mode}-`));
     const out = join(dir, 'site');
     copyFileSync('apps/hello/app.json', join(dir, 'app.json'));
@@ -175,9 +172,7 @@ describe('web inactive-route paint-through refusal', () => {
     const result = JSON.parse(stdout);
     const messages = (result.findings ?? []).map(f => f.message).join('\n');
     expect(result.findings ?? [], messages).toEqual([]);
-    const product = {out, html: readFileSync(join(out, 'index.html'), 'utf8')};
-    built.set(key, product);
-    return product;
+    return {out, html: readFileSync(join(out, 'index.html'), 'utf8')};
   }
 
   async function withPage(
@@ -279,7 +274,7 @@ describe('web inactive-route paint-through refusal', () => {
         `location.origin === ${targetOrigin} && typeof get === 'function' && document.readyState === 'complete' && (${readySignal})`,
       );
       await evaluate(frames);
-      const result = await run({evaluate, clickPoint, boxOf, captureClip, assertCleanPage});
+      const result = await run({evaluate, clickPoint, boxOf, captureClip});
       await assertCleanPage();
       return result;
     } finally {
@@ -352,6 +347,7 @@ describe('web inactive-route paint-through refusal', () => {
 
         expect(await evaluate("!!get('home-pane') && !!get('inactive-beacon')")).toBe(true);
         const detailPng = await captureClip(clip);
+        assertSolidPatch(detailPng, samplePoints.detailX, samplePoints.detailY, 6, DETAIL_MARKER_RGB, `active /detail marker (${mode})`);
 
         const beaconLeaked = patchMatchesColor(detailPng, samplePoints.beaconX, samplePoints.beaconY, 6, BEACON_RGB);
         const paneLeaked = patchMatchesColor(detailPng, samplePoints.paneX, samplePoints.paneY, 6, PANE_RGB);
@@ -368,7 +364,6 @@ describe('web inactive-route paint-through refusal', () => {
 
         assertSolidPatch(detailPng, samplePoints.beaconX, samplePoints.beaconY, 6, CLEAN_BG_RGB, `active /detail beacon (${mode})`);
         assertSolidPatch(detailPng, samplePoints.paneX, samplePoints.paneY, 6, CLEAN_BG_RGB, `active /detail pane (${mode})`);
-        assertSolidPatch(detailPng, samplePoints.detailX, samplePoints.detailY, 6, DETAIL_MARKER_RGB, `active /detail marker (${mode})`);
         if (split) {
           expect(await evaluate("get('home-pane')?.getAttribute('data-route-list')")).toBe('280');
           expect(await evaluate("get('home-pane')?.getAttribute('data-route-top')")).toBe('false');
