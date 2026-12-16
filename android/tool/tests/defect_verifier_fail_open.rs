@@ -486,7 +486,7 @@ fn write_origin_leak_apk(root: &Path, sdk: &sdk::Sdk, stage: &Path, honest_apk: 
 
 fn verify_live_launch_on_emulator(emulator: &Emulator, apk: &Path, pkg: &str, dump_path: &str) {
     let serial = &emulator.serial;
-    let (ok, out, err) = emulator.adb(&["install", apk.to_str().unwrap()]);
+    let (ok, out, err) = emulator.adb(&["install", "-R", apk.to_str().unwrap()]);
     assert!(
         ok,
         "honest APK install failed on {serial}: stdout={out:?} stderr={err:?}"
@@ -716,7 +716,7 @@ fn run_probe() -> std::result::Result<(), &'static str> {
 
     emulator.require_accessible()?;
     let (install_ok, install_out, install_err) =
-        emulator.adb(&["install", tampered_apk.to_str().unwrap()]);
+        emulator.adb(&["install", "-R", tampered_apk.to_str().unwrap()]);
     let _guard = install_ok.then(|| InstalledApk {
         emulator: &emulator,
         pkg: &pkg,
