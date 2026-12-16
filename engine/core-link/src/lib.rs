@@ -6,7 +6,7 @@
 use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
     Admission, Declaration, Direction, GridLink, Links, Session, StyleColumn, StyleUnit,
-    StyleValue, ROUTES,
+    StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
@@ -135,13 +135,13 @@ pub const DYNAMIC: Links = Links {
         | exact_core_plan::TABS
         | exact_core_plan::PAINT_ORDER
         | exact_core_plan::VIEWPORT_MINIMA
-        | exact_core_plan::HIDDEN_TEXT
+        | HIDDEN_TEXT
         | exact_core_plan::TIMERS
         | exact_core_plan::CENTERED_CAPTION
         | exact_core_plan::IMAGES
         | exact_core_plan::DECODE_COMPONENTS
         | exact_core_plan::PAGINATED
-        | exact_core_plan::COMPONENTS
+        | COMPONENTS
         | exact_core_plan::ROOT_FONT
         | exact_core_plan::HOST_COMMANDS,
     style_column: None,
@@ -151,10 +151,8 @@ pub const DYNAMIC: Links = Links {
     styles: Some(&DYNAMIC_STYLES),
     routes: Some(ROUTES),
     regions: Some(exact_core_plan::delivering(
-        exact_core_plan::tab_regions_with::<
-            { IMAGE_ROWS | exact_core_plan::COMPONENTS | exact_core_plan::HIDDEN_TEXT },
-        >()
-        .with_descriptions(),
+        exact_core_plan::tab_regions_with::<{ IMAGE_ROWS | COMPONENTS | HIDDEN_TEXT }>()
+            .with_descriptions(),
         |program, p, region, scope, kept| {
             exact_core_plan::delivered_tabs(program, p, region, scope, kept, |p, region| {
                 Some(delivered(p).find(|fed| fed.0 == region)?.1)
@@ -565,13 +563,13 @@ fn emit_for_with_sites(
     let has_components = !p.component_defs.is_empty();
     let mut rows = unread | (choices & exact_core_plan::GUARD_CALLS);
     if exact_core_plan::visibility::selected(&admission.used) {
-        rows |= exact_core_plan::HIDDEN_TEXT;
+        rows |= HIDDEN_TEXT;
     }
     if with_images && admission.used.contains_key("node.Image") {
         rows |= exact_core_plan::IMAGES;
     }
     if has_components {
-        rows |= exact_core_plan::COMPONENTS;
+        rows |= COMPONENTS;
     }
     // The keyed regions that match at the places of a fetched list, and the resources they
     // read, are named here, in the decoder and the occurrences: a plan that has none selects
