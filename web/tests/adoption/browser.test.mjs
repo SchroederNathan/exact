@@ -500,31 +500,40 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
 }
 
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
-  test([engine,mode,'resource refresh before activation'].join('/'), async () => {
-    const origin=site(published.dirs.get('feed/'+mode),'script');
-    const page=await (await browserFor(engine,'none')).newPage();
-    try {
-      // A refresh can abort the previous request before it reaches the server.
-      await page.addInitScript(() => {
-        const send = window.fetch;
-        window.feedRequests = [];
-        window.fetch = function (url, options) {
-          if (url === location.origin + '/list/feed') feedRequests.push(options.cache);
-          return send.call(this, url, options);
-        };
-      });
-      await page.goto(origin.url,{waitUntil:'commit'});
-      await origin.requested;
-      const refresh=page.getByTestId('refresh');
-      await refresh.click();
-      await refresh.click();
-      expect(origin.counts().resources).toBe(0);
-      expect(await page.evaluate(()=>feedRequests)).toEqual([]);
-      origin.release();
-      await page.waitForLoadState();
-      expect(await page.evaluate(()=>feedRequests)).toEqual(['default', 'reload', 'reload']);
-    } finally { origin.close(); await page.context().close(); }
-  });
+  for (const seeded of [false,true]) {
+    const name = seeded ? 'seed/discard the second refresh' : 'resource refresh before activation';
+    test([engine,mode,name].join('/'), async () => {
+      const edit = editSource('forced.add(0);','if(!window.refreshed){window.refreshed=true;forced.add(0);}');
+      const origin = site(published.dirs.get('feed/'+mode),'script',seeded ? edit.apply : undefined);
+      const page = await (await browserFor(engine,'none')).newPage();
+      try {
+        // A refresh can abort the previous request before it reaches the server.
+        await page.addInitScript(() => {
+          const send = window.fetch;
+          window.requests = [];
+          window.fetch = function (url, options) {
+            requests.push([url, options?.cache, options?.signal]);
+            return send.call(this, url, options);
+          };
+        });
+        await page.goto(origin.url,{waitUntil:'commit'});
+        await origin.requested;
+        const refresh = page.getByTestId('refresh');
+        await refresh.click();
+        await refresh.click();
+        expect(origin.counts().resources).toBe(0);
+        expect(await page.evaluate(()=>requests)).toEqual([]);
+        origin.release();
+        await page.waitForLoadState();
+        expect(edit.hits()).toBe(Number(seeded));
+        const feed = origin.url + 'list/feed';
+        const calls = await page.evaluate(()=>requests.map(([url,cache,signal])=>[url,cache,signal?.aborted]));
+        expect(calls).toEqual(seeded
+          ? [[feed,'default',true], [feed,'reload',false]]
+          : [[feed,'default',true], [feed,'reload',true], [feed,'reload',false]]);
+      } finally { await page.context().close().finally(origin.close); }
+    });
+  }
 }
 
 // A text field read only by `change` keeps its document outside admission: an open change
