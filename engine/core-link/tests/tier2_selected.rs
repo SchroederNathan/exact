@@ -861,3 +861,32 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
         assert_eq!(open(&Value::Number(n)), None);
     }
 }
+
+#[test]
+fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
+    for (expression, required) in [
+        ("size", false),
+        ("`${size}px`", false),
+        ("`${size}REM`", true),
+        ("unit", true),
+        ("`${unit}m`", true),
+    ] {
+        let source = format!(
+            r#"component App:
+  state size = 2
+  state unit = "40px"
+  action change:
+    unit = size > 3 ? "1.5rem" : "1.5re"
+    size = size + 1
+  view:
+    column:
+      text "A" font-size=20 line-height={expression}
+      button "Go" press=change
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::emit(&plan).unwrap();
+        assert!(links.contains("open_line_height"), "{expression}");
+        assert_eq!(links.contains("BODY_READERS"), required, "{expression}");
+    }
+}

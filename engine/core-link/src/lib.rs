@@ -1200,10 +1200,11 @@ fn style_entries(
                 } else if style_operand(id).is_some_and(exact_core_plan::open_style_supported) {
                     computed = true;
                     open_scalar = true;
+                    // Regional rows need their open reader even without baked constants.
                     let binding = exact_plan::BindingsId(index as u32);
                     if id.codec() == exact_kernel_style::StyleCodec::Dimension
                         && !id.refuses_percent()
-                        && style::may_return_percent(p, &b)
+                        && style::may_return_unit(p, &b, "%")
                     {
                         table_choices.insert(binding);
                     }
@@ -1217,6 +1218,7 @@ fn style_entries(
                         }
                     }
                     if id == exact_kernel_style::StyleId::LineHeight {
+                        body |= style::may_return_unit(p, &b, "rem");
                         open_values.insert(format!(
                             "if b.id == {} {{ return exact_core_plan::open_line_height(v); }}",
                             b.id

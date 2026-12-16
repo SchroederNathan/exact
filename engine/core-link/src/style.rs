@@ -1024,9 +1024,9 @@ pub(super) fn guards(
     Some(std::iter::once((false, guard)).chain(alias))
 }
 
-// Only rule out a percentage when the final value is known. A branch
-// could skip the last instruction and return a different unit.
-pub(super) fn may_return_percent(plan: &Plan, binding: &BindingsRow) -> bool {
+// A branch may skip the last instruction. A short literal suffix may
+// complete a unit begun in the variable part of a concatenation.
+pub(super) fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
     use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
     let mut reader = exact_plan::bytes::Reader::new(plan.code(binding.expr));
     let mut possible = true;
@@ -1047,8 +1047,8 @@ pub(super) fn may_return_percent(plan: &Plan, binding: &BindingsRow) -> bool {
             _ => true,
         };
         fixed_suffix = op == Str && {
-            let suffix = plan.str(StrId(arg)).trim_end();
-            !suffix.is_empty() && !suffix.ends_with('%')
+            let suffix = plan.str(StrId(arg)).trim_end().to_ascii_lowercase();
+            !suffix.ends_with(unit) && !unit.ends_with(&suffix)
         };
     }
     true

@@ -18,8 +18,10 @@ fn check<const N: usize>(mut engine: impl Engine, initial: Option<f32>, updates:
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     drain_scene(&mut engine, &mut scene);
+    let mut first = None;
     if let Some(height) = initial {
         let letter = find(&mut engine, "letter");
+        assert_eq!(*first.get_or_insert(letter), letter);
         assert_eq!(scene.item(letter).unwrap().node.height, height);
     } else {
         assert!(matches!(
@@ -37,6 +39,7 @@ fn check<const N: usize>(mut engine: impl Engine, initial: Option<f32>, updates:
         assert_eq!(engine.run(), Verdict::Accepted);
         drain_scene(&mut engine, &mut scene);
         let letter = find(&mut engine, "letter");
+        assert_eq!(*first.get_or_insert(letter), letter);
         assert_eq!(scene.item(letter).unwrap().node.height, height);
         assert_eq!(scene.row::<exact_scene::Font>(letter).unwrap().0.size, font);
     }
@@ -111,5 +114,54 @@ fn keyed_line_height_follows_the_numeric_factor() {
         .unwrap(),
         Some(30.),
         sizes,
+    );
+}
+
+#[test]
+fn live_rem_line_height_tracks_the_body_under_a_fixed_font() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/relative-leading.with.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/relative-leading.plan"
+    )))
+    .unwrap();
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let nodes = ["direct", "mounted"].map(|id| find(&mut engine, id));
+        for (font, expected) in [
+            (None, 25.5),
+            (Some(24.), 36.),
+            (Some(16.), 24.),
+            (None, 32.),
+            (Some(28.), 56.),
+        ] {
+            if let Some(font) = font {
+                assert_eq!(
+                    engine.resize(Viewport { font, ..VIEWPORT }),
+                    Verdict::Accepted
+                );
+            } else {
+                let node = find(&mut engine, "go");
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+            }
+            drain_scene(&mut engine, &mut scene);
+            for node in nodes {
+                assert_eq!(scene.item(node).unwrap().node.height, expected, "{font:?}");
+                assert_eq!(scene.row::<exact_scene::Font>(node).unwrap().0.size, 20.);
+            }
+        }
+    }
+    check(CoreEngine::new(&plan, 7, host()).unwrap());
+    check(
+        CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, host(), LINKS)
+        .unwrap(),
     );
 }

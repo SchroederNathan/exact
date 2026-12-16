@@ -147,6 +147,22 @@ component App:
         "",
     ),
     (
+        "relative-leading",
+        r#"component App:
+  state height = "40px"
+  action change:
+    height = height == "40px" ? "1.5REM" : "2rem"
+  view:
+    column font-size=20:
+      button "Go" press=change testId="go"
+      text "A" testId="direct" line-height=height
+      if height != "":
+        text "B" testId="mounted" line-height=height
+"#,
+        "line-height=height",
+        "line-height=`40px`",
+    ),
+    (
         "responsive-leading",
         r#"component App:
   state capped = true
