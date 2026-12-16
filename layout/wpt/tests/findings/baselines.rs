@@ -448,3 +448,15 @@ fn reversing_a_vertical_row_preserves_its_last_baseline_participant() {
         CHECK,
     );
 }
+
+#[test]
+fn a_forced_text_break_cannot_replace_float_clearance() {
+    let page = format!(
+        r#"{AHEM}<div style="float:left;height:100px;width:10px"></div>
+        <div id="t" style="font:20px/1 Ahem" data-expected-height="40">1<br>2</div>"#
+    );
+    admit(&page, READY);
+    for clearing in [r#"<br clear="all">"#, r#"<br style="clear:both">"#] {
+        refuse(&page.replace("<br>", clearing), READY, "br context");
+    }
+}

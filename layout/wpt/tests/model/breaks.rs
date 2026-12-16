@@ -138,7 +138,11 @@ impl Build<'_, '_, '_> {
                     }
                     text.push_str(run);
                 }
-                Child::Element(id) if !needs_text && is_break(*id) => {
+                Child::Element(id)
+                    if !needs_text
+                        && is_break(*id)
+                        && self.styles[*id].clear == ClearSide::None =>
+                {
                     // The text engine consumes a forced-break item at U+2028.
                     // The DOM element stays selectable and admits no box observations.
                     text.push('\u{2028}');
