@@ -1,5 +1,5 @@
 check = "cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform ios-simulator"
-# With preparation, resident input and native controls take 977 s, accessibility takes 1220 s and textarea composition takes 115 s.
+# Allow 977 s for resident input and native controls, 1220 s for accessibility and 115 s for textarea composition.
 # Hourly derives the run deadline from the sum of its distinct candidates' effective phase allowances plus wrapper overhead.
 hourly_seconds = 2312.0
 # The candidates exit 77 when a foreign checkout holds every simulator slot.

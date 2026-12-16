@@ -4,7 +4,7 @@
 //! Only temporary copies of those sources carry the failing mutations.
 
 use exact_apple_tool::{
-    root, run_swift, sdk_tool,
+    run_swift, sdk_tool,
     simulator::{simctl, Simulator},
     strings, Failure,
 };
@@ -72,7 +72,7 @@ enum SceneFlag {
   static let layoutRtl: UInt32 = 1 << 18
   static let fieldMultiline: UInt32 = 1 << 19
 }
-struct ExactSceneHeader { var revision: UInt64 = 1; var generation: UInt32 = 1 }
+struct ExactSceneHeader { var revision: UInt64 = 17; var generation: UInt32 = 1 }
 struct ExactSceneTarget { var revision: UInt64; var node: UInt32; var generation: UInt32 }
 struct ExactSceneNode { var node: UInt32; var generation: UInt32; var flags: UInt32; var kind = SceneKind.field.rawValue }
 struct ExactSceneTextColour { var light: UInt32; var dark: UInt32 }
@@ -173,6 +173,7 @@ final class Snapshot {
 
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
+  // The session double drains one edit synchronously when the writer calls runPosted.
   var pending: (ExactSceneTarget, String)?
   var posts: [(ExactSceneTarget, String)] = []
   var focus: [(UInt32, SceneNativeEvent)] = []
@@ -303,7 +304,7 @@ struct TextAreaProbeMain {
     host.addSubview(single)
     host.installField(single)
     s.nodes[1] = ExactSceneNode(
-      node: 1, generation: 1,
+      node: 1, generation: 3,
       flags: SceneFlag.editable | SceneFlag.fieldPolicy | SceneFlag.fieldComputed | SceneFlag.fieldInput
     )
     s.texts[1] = "Single"
@@ -316,7 +317,7 @@ struct TextAreaProbeMain {
     host.addSubview(area)
     host.installTextArea(area)
     s.nodes[2] = ExactSceneNode(
-      node: 2, generation: 1,
+      node: 2, generation: 5,
       flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
         | SceneFlag.fieldComputed | SceneFlag.fieldInput | SceneFlag.fieldFocus | SceneFlag.fieldBlur
     )
@@ -457,6 +458,7 @@ struct TextAreaProbeMain {
         "bidi selection \(step) expected {4, 1}, got \(area.selectedRange)")
     }
     checkBidi("before echo")
+    s.header.revision += 1
     s.texts[2] = host.posts.last?.1
     s.styles[2]!.line_height_set = 1
     s.styles[2]!.line_height = 36
@@ -471,12 +473,16 @@ struct TextAreaProbeMain {
     host.textViewDidChangeSelection(area)
     host.textViewDidChange(area)
     settleComposition(2)
-    check(area.markedTextRange == nil && area.text == mixed
-      && area.selectedRange == NSRange(location: 4, length: 0),
-      "committing mixed text must leave the caret at the selection start")
-    check(host.posts.count == beforeBidi + 1, "commit repeated the mixed textarea edit")
+    func checkCommittedArea() {
+      check(area.markedTextRange == nil && area.text == mixed
+        && area.selectedRange == NSRange(location: 4, length: 0),
+        "committing mixed text must leave the caret at the selection start")
+      check(host.posts.count == beforeBidi + 1, "commit repeated the mixed textarea edit")
+    }
+    checkCommittedArea()
     host.fieldFace(2)
-    check(lineHeight() == 36, "settled textarea missed the new line height")
+    checkCommittedArea()
+    check(lineHeight() == 36, "the next style pass missed the new line height")
     s.styles[2] = nil
     host.fieldFace(2)
 
@@ -508,6 +514,7 @@ struct TextAreaProbeMain {
       check(singleSelection() == NSRange(location: 4, length: 1), "single-line selection changed \(step)")
     }
     checkSingle("before echo")
+    s.header.revision += 1
     s.texts[1] = host.posts.last?.1
     host.fieldFace(1)
     host.settleFields()
@@ -559,7 +566,7 @@ struct TextAreaProbeMain {
     s.hints[2]!.content_sizing = 0
 
     s.nodes[2] = ExactSceneNode(
-      node: 2, generation: 1,
+      node: 2, generation: 5,
       flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
         | SceneFlag.fieldComputed | SceneFlag.fieldReadonly
     )
@@ -624,7 +631,7 @@ struct TextAreaProbeMain {
 #[test]
 #[ignore = "runs on a reserved iOS simulator in the textarea defect unit"]
 fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
-    let swift = root().join("apple/swift");
+    let swift = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../swift");
     let read = |name: &str| fs::read_to_string(swift.join(name)).unwrap();
     let unobserved = read("Field.swift");
     let field = format!("{unobserved}\n{}", read("FieldEvents.swift"));
@@ -693,40 +700,64 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     };
     let canvas = compile("canvas", &field, &area, true);
     let core = compile("core", &field, &area, false);
-    let missing_events = compile("unobserved", &unobserved, &area, false);
-    let guard = "let replacesDraft = !fieldCompletion(input, .assignment)\n    if input.markedTextRange != nil {";
-    let ime = mutate(
-        &field,
-        guard,
+    let writer_seed = |name: &str, anchor: &str, replacement: &str| {
+        compile(name, &mutate(&field, anchor, replacement), &area, true)
+    };
+    let editor_seed = |name: &str, anchor: &str, replacement: &str| {
+        compile(name, &field, &mutate(&area, anchor, replacement), true)
+    };
+    let marked_area = "let replacesDraft = !fieldCompletion(input, .assignment)\n    if input.markedTextRange != nil {";
+    let marked_field = "let replacesDraft = !fieldCompletion(field, .assignment)\n        if field.markedTextRange != nil {";
+    let overwritten = writer_seed(
+        "overwrite",
+        marked_area,
         "let replacesDraft = !fieldCompletion(input, .assignment)\n    if false {",
     );
-    let overwritten = compile("overwrite", &ime, &area, true);
-    let collapse = mutate(
-        &field,
-        guard,
-        &format!("{guard}\n      (input as? UITextView)?.selectedRange.length = 0"),
-    );
-    let selection = compile("selection", &collapse, &area, true);
-    let repeat = mutate(
-        &field,
+    let seeds = [
+        (
+            compile("unobserved", &unobserved, &area, false),
+            "single-line field must deliver only the subscribed focus event",
+        ),
+        (
+            editor_seed("traits", "area.sceneTraits = traits", "area.accessibilityTraits = traits"),
+            "scene replaced native editor traits",
+        ),
+        (
+            editor_seed(
+                "readonly",
+                "let canEdit = enabled && editable && !readonly",
+                "let canEdit = enabled && editable",
+            ),
+            "readonly textarea must set UITextView.isEditable = false",
+        ),
+        (
+            editor_seed("restyled", "guard markedTextRange == nil else { return }", ""),
+            "restyled marked textarea text",
+        ),
+        (
+            writer_seed("selection", marked_area,
+                &format!("{marked_area}\n      (input as? UITextView)?.selectedRange.length = 0")),
+            "bidi selection after echo expected {4, 1}, got {4, 0}",
+        ),
+        (
+            writer_seed("field-selection", marked_field,
+                &format!("{marked_field}\n          if let start = field.selectedTextRange?.start {{\n            field.selectedTextRange = field.textRange(from: start, to: start)\n          }}")),
+            "single-line selection changed after echo",
+        ),
+        (
+            writer_seed(
+                "field-duplicate",
+                "if !marked { textFieldDidChangeSelection(field) }\n      if repeated { return }",
+                "if !marked { textFieldDidChangeSelection(field) }",
+            ),
+            "commit repeated the mixed single-line edit",
+        ),
+    ];
+    let duplicate = writer_seed(
+        "duplicate",
         "if !marked { textInputDidChangeSelection(input) }\n      if repeated { return }",
         "if !marked { textInputDidChangeSelection(input) }",
     );
-    let duplicate = compile("duplicate", &repeat, &area, true);
-    let early_style = mutate(&area, "guard markedTextRange == nil else { return }", "");
-    let restyled = compile("restyled", &field, &early_style, true);
-    let writable = mutate(
-        &area,
-        "let canEdit = enabled && editable && !readonly",
-        "let canEdit = enabled && editable",
-    );
-    let readonly = compile("readonly", &field, &writable, true);
-    let replaced = mutate(
-        &area,
-        "area.sceneTraits = traits",
-        "area.accessibilityTraits = traits",
-    );
-    let traits = compile("traits", &field, &replaced, true);
 
     let mut sim =
         Simulator::named_for_automation(&format!("textarea-{}", std::process::id())).unwrap();
@@ -757,25 +788,14 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
             .unwrap_or_else(|| panic!("{report}"))
             .to_owned()
     };
-    assert_eq!(
-        refusal(&missing_events),
-        "single-line field must deliver only the subscribed focus event"
-    );
-    assert_eq!(refusal(&traits), "scene replaced native editor traits");
     let ime_failure = refusal(&overwritten);
     assert!(
         ime_failure.starts_with("IME markedTextRange != nil MUST block engine overwrite"),
         "{ime_failure}"
     );
-    assert_eq!(
-        refusal(&readonly),
-        "readonly textarea must set UITextView.isEditable = false"
-    );
-    assert_eq!(refusal(&restyled), "restyled marked textarea text");
-    assert_eq!(
-        refusal(&selection),
-        "bidi selection after echo expected {4, 1}, got {4, 0}"
-    );
+    for (bin, expected) in seeds {
+        assert_eq!(refusal(&bin), expected, "{}", bin.display());
+    }
     let reason = refusal(&duplicate);
     assert_eq!(reason, "commit repeated the mixed textarea edit");
     sim.delete().unwrap();
