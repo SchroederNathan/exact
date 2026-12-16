@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 
-func drawsItsOwnText(_ view: UIView) -> Bool { view is UITextField }
+func drawsItsOwnText(_ view: UIView) -> Bool { view is UITextField || view is UITextView }
 
 // The snapshot double keeps placeholder strings in Swift, outside the C byte buffer.
 func stringBytes(_ read: (()) -> String) -> String { read(()) }
