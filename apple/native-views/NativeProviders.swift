@@ -13,6 +13,8 @@ protocol ModuleServiceLifetime: AnyObject {
 
 @MainActor
 final class AppModuleHost {
+  private static let token = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
   private weak var owner: AnyObject?
   var services: ModuleServiceLifetime?
   private var modules: [ObjectIdentifier: ExactModule] = [:]
@@ -71,9 +73,6 @@ final class AppModuleHost {
     objc_setAssociatedObject(owner, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return host
   }
-
-  private static let token = NSObject()
-  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
 
   static func attached(to owner: AnyObject) -> AppModuleHost? {
     objc_getAssociatedObject(owner, key) as? AppModuleHost

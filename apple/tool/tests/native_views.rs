@@ -82,6 +82,61 @@ final class MapInstance: ExactNativeInstance {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn navigation_observers_visit_only_loaded_modules_of_the_live_session() {
+    let apple = exact_apple_tool::root().join("apple");
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("ObserverProbe");
+    let sdk = Command::new("xcrun")
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        .unwrap();
+    assert!(sdk.status.success());
+    let sdk = String::from_utf8(sdk.stdout).unwrap();
+    let ios = Path::new(sdk.trim()).join("System/iOSSupport");
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let links = dir.path().join("Links.swift");
+    let hook = exact_apple_tool::build::native_views::NAVIGATION_ITEM_HOOK;
+    fs::write(&links, format!("import UIKit\n{hook}")).unwrap();
+    let build = Command::new("xcrun")
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-parse-as-library",
+            "-target",
+            &format!("{arch}-apple-ios17.0-macabi"),
+        ])
+        .arg("-Fsystem")
+        .arg(ios.join("System/Library/Frameworks"))
+        .arg("-L")
+        .arg(ios.join("usr/lib"))
+        .arg(links)
+        .arg(repo_root().join("modules/apple-runtime/ExactAppModules.swift"))
+        .arg(apple.join("native-views/NativeProviders.swift"))
+        .arg(apple.join("tool/tests/navigation/Observers.swift"))
+        .arg("-o")
+        .arg(&probe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(probe).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn native_view_host_and_app_swift_module_typecheck_for_ios_simulator() {
     let temp = tempfile::tempdir().unwrap();
     let scene_h = temp.path().join("Scene.h");
@@ -123,7 +178,8 @@ final class SessionView: UIView {
     fs::write(
         &links,
         format!(
-            "import UIKit\n{}",
+            "import UIKit\n{}{}",
+            exact_apple_tool::build::native_views::NAVIGATION_ITEM_HOOK,
             exact_apple_tool::build::native_views::NATIVE_VIEW_HOOKS
         ),
     )
@@ -150,6 +206,7 @@ extension SessionView {
   }
 }
 
+@inline(__always) private func projectNativeNavigationItem<T: UIView>(_: T, _: UIViewController) {}
 @inline(__always) private func nativeViewType<T: UIView>(_: T) -> UIView.Type? { nil }
 @inline(__always) private func nativeViewFace<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func frameNewNativeView<T: UIView>(_: T, _: UIView, _: CGRect) -> Bool { false }

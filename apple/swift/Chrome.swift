@@ -183,6 +183,8 @@ private final class ChromeBarCache {
     weak var controller: UIViewController?
     var routeNode: UInt32
   }
+  private static let token = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
   private var entries: [ObjectIdentifier: Entry] = [:]
   var titles: [ObjectIdentifier: ChromeTitle] = [:]
   var itemsByNode: [UInt32: UIBarButtonItem] = [:]
@@ -238,9 +240,6 @@ private final class ChromeBarCache {
         && binding.controller.map { liveControllers.contains(ObjectIdentifier($0)) } == true
     }
   }
-
-  private static let token = NSObject()
-  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
 
   static func attached(to view: SessionView) -> ChromeBarCache? {
     objc_getAssociatedObject(view, key) as? ChromeBarCache
