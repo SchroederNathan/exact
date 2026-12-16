@@ -346,8 +346,8 @@ pub(super) unsafe fn check(
     assert!(drain(form, None).is_empty());
     press(VK_TAB, false, 1)?;
     assert_eq!(GetFocus(), window.children().fields[0].hwnd);
-    let edits = drain(form, None);
-    let [(deleted, empty), (inserted, newline)] = &edits[..] else {
+    let changes = drain(form, None);
+    let [(deleted, empty), (inserted, newline)] = &changes[..] else {
         panic!("lost edits during focus transfer");
     };
     assert!(deleted.len() == 3 && empty.is_empty());
@@ -364,5 +364,125 @@ pub(super) unsafe fn check(
     press(VK_RETURN, false, 2)?;
     assert_eq!(settle(hwnd)?.left, left);
     assert!(drain(form, None).is_empty());
-    Ok(())
+
+    // Replace the TSF sink only while the queued keys run. Move the
+    // caret during Home or after X, before the following input.
+    note.set_limit(None);
+    let manager: ITfThreadMgr = CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
+    manager.Activate()?;
+    let document = manager.GetFocus()?;
+    let context = document.GetTop()?;
+    let store = note.store();
+    let text = store.to_interface::<ITextStoreACP>();
+    for (sample, reply, mask, key, expected) in [
+        ("B", Reply::Move, TS_AS_SEL_CHANGE, None, ""),
+        ("C", Reply::Move, TS_AS_TEXT_CHANGE, None, "X"),
+        ("D", Reply::Read, TS_AS_SEL_CHANGE, None, "XZ"),
+        ("E", Reply::Repeat, TS_AS_SEL_CHANGE, None, "XZ"),
+        ("F", Reply::Move, TS_AS_TEXT_CHANGE, Some(VK_DELETE), "X"),
+        ("G", Reply::Move, TS_AS_TEXT_CHANGE, Some(VK_Z), "X"),
+        ("H", Reply::Start, TS_AS_SEL_CHANGE, None, ""),
+    ] {
+        paste(form, &sample.repeat(16384))?;
+        press(VK_HOME, false, 1)?;
+        note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+        if let Some(key) = key {
+            press(key, key == VK_Z, 1)?;
+        } else {
+            note.handle(window, WM_CHAR, WPARAM(b'Z' as usize), LPARAM(1))?;
+        }
+        assert!(edits().next().is_none());
+        document.Pop(TF_POPF_ALL)?;
+        let service = windows_core::ComObject::new(Listener {
+            text: text.clone(),
+            reply,
+            fired: Cell::new(false),
+        });
+        let sink = service.to_interface::<ITextStoreACPSink>();
+        text.AdviseSink(&ITextStoreACPSink::IID, &sink, mask)?;
+        let placed = settle(hwnd);
+        text.UnadviseSink(&sink)?;
+        document.Push(&context)?;
+        placed?;
+        assert!(service.fired.get());
+        let delivered = drain(form, None);
+        assert_eq!(delivered.len(), expected.len(), "splices for {sample}");
+        let typed: String = delivered.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(typed, expected, "queued text for {sample}");
+        if matches!(reply, Reply::Move) {
+            assert_eq!(store.selection(), 1..1);
+            note.handle(window, WM_CHAR, WPARAM(b'Y' as usize), LPARAM(1))?;
+            assert_eq!(drain(form, None), [(1..1, "Y".to_owned())]);
+        }
+    }
+    manager.Deactivate()
+}
+
+#[derive(Clone, Copy)]
+enum Reply {
+    Read,
+    Repeat,
+    Move,
+    Start,
+}
+
+#[implement(ITextStoreACPSink, Agile = false)]
+struct Listener {
+    text: ITextStoreACP,
+    reply: Reply,
+    fired: Cell<bool>,
+}
+
+impl ITextStoreACPSink_Impl for Listener_Impl {
+    fn OnLockGranted(&self, _: TEXT_STORE_LOCK_FLAGS) -> Result<()> {
+        unsafe {
+            let mut selection = [TS_SELECTION_ACP::default()];
+            let mut count = 0;
+            self.text
+                .GetSelection(TS_DEFAULT_SELECTION, &mut selection, &mut count)?;
+            if count != 1 {
+                return Err(E_UNEXPECTED.into());
+            }
+            match self.reply {
+                Reply::Read => return Ok(()),
+                Reply::Repeat => (),
+                Reply::Start => selection[0].style.ase = TS_AE_START,
+                Reply::Move => {
+                    selection[0].acpStart = 1;
+                    selection[0].acpEnd = 1;
+                }
+            }
+            self.text.SetSelection(&selection)
+        }
+    }
+
+    fn OnSelectionChange(&self) -> Result<()> {
+        if self.fired.replace(true) {
+            return Ok(());
+        }
+        let access = match self.reply {
+            Reply::Read => TS_LF_READ,
+            _ => TS_LF_READWRITE,
+        };
+        unsafe { self.text.RequestLock(TS_LF_SYNC | access.0)?.ok() }
+    }
+
+    fn OnTextChange(&self, _: TEXT_STORE_TEXT_CHANGE_FLAGS, _: *const TS_TEXTCHANGE) -> Result<()> {
+        self.OnSelectionChange()
+    }
+    fn OnLayoutChange(&self, _: TsLayoutCode, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn OnStatusChange(&self, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn OnAttrsChange(&self, _: i32, _: i32, _: u32, _: *const windows_core::GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnStartEditTransaction(&self) -> Result<()> {
+        Ok(())
+    }
+    fn OnEndEditTransaction(&self) -> Result<()> {
+        Ok(())
+    }
 }

@@ -7,7 +7,7 @@ use exact_windows_editor::{
 };
 use exact_windows_password::{Element, Focus, Password};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
-use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
+use windows::Win32::{System::Diagnostics::Debug::MessageBeep, UI::TextServices::TS_E_NOLAYOUT};
 use windows_core::{ComObject, PCWSTR};
 
 const HORIZONTAL_PADDING: i32 = 10;
@@ -206,7 +206,7 @@ impl Control {
         }
     }
 
-    fn store(&self) -> ComObject<Store> {
+    pub(super) fn store(&self) -> ComObject<Store> {
         self.store.borrow().clone()
     }
 
@@ -261,7 +261,7 @@ impl Control {
         if store.edit_target().as_ref() == Some(&pending.target) {
             return Some(pending);
         }
-        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONWARNING);
+        let _ = MessageBeep(MB_ICONWARNING);
         None
     }
 
@@ -325,6 +325,7 @@ impl Control {
         let Active::Plain(binding) = active.as_ref() else {
             return Ok(());
         };
+        let service = store.service_epoch();
         while let Some(input) = pending.inputs.pop_front() {
             match input {
                 Input::Move(motion, extend, mut count) => {
@@ -352,7 +353,8 @@ impl Control {
                     }
                 }
             }
-            if pending.inputs.is_empty() {
+            if !pending.inputs.is_empty() && store.service_epoch() != service {
+                let _ = MessageBeep(MB_ICONWARNING);
                 return self.paint();
             }
             if matches!(pending.inputs.front(), Some(Input::Move(..))) {
@@ -366,6 +368,7 @@ impl Control {
                     Draw::Replay(&pending)
                 })?;
                 if store.edit_target().as_ref() != Some(&pending.target) {
+                    let _ = MessageBeep(MB_ICONWARNING);
                     return Ok(());
                 }
             }
@@ -373,7 +376,7 @@ impl Control {
                 return Ok(());
             }
         }
-        Ok(())
+        self.paint()
     }
 
     fn try_move(store: &Store, motion: Motion, extend: bool, count: &mut u16) -> Result<bool> {
@@ -616,7 +619,7 @@ impl Control {
             Ok(Some(text)) => text,
             Ok(None) => return Ok(()),
             Err(_) => {
-                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONWARNING);
+                let _ = MessageBeep(MB_ICONWARNING);
                 return Ok(());
             }
         };
