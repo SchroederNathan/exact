@@ -60,9 +60,14 @@ impl Drop for TempDir {
 fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     let jdk = tools::Jdk::resolve();
     let android_jar = tools::android_jar(36, false);
-    let (Some(kotlinc), Some(stdlib)) = tools::kotlin() else {
-        tools::unavailable("kotlinc and kotlin-stdlib.jar required");
-    };
+    let (compiler, library) = tools::kotlin();
+    let kotlinc = compiler.unwrap_or_else(|| tools::unavailable("kotlinc required"));
+    let stdlib = library.unwrap_or_else(|| {
+        tools::unavailable(&format!(
+            "kotlin-stdlib.jar not found beside {}",
+            kotlinc.display()
+        ))
+    });
 
     let root = repo_root();
     let nanos = std::time::SystemTime::now()
@@ -131,10 +136,11 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
-    let full_cp = format!("{}:{}", android_jar.display(), shell_classes.display());
+    let full_cp = std::env::join_paths([&android_jar, &shell_classes, &stdlib]).unwrap();
     run_checked(
         jdk.command(&kotlinc)
-            .args(["-jvm-target", "17", "-cp", &full_cp])
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&full_cp)
             .args(&full_kt)
             .arg("-d")
             .arg(&full_classes),
@@ -161,10 +167,11 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         }
     }
     stub_kt.sort();
+    let stub_cp = std::env::join_paths([&android_jar, &stdlib]).unwrap();
     run_checked(
         jdk.command(&kotlinc)
-            .args(["-jvm-target", "17", "-cp"])
-            .arg(&android_jar)
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&stub_cp)
             .args(&stub_kt)
             .arg("-d")
             .arg(&stub_classes),
@@ -297,10 +304,11 @@ object PlainStubParityTest {
     .unwrap();
     let plain_test_classes = stage.0.join("plain-test-classes");
     fs::create_dir_all(&plain_test_classes).unwrap();
-    let plain_compile_cp = format!("{}:{}", stub_classes.display(), android_jar.display());
+    let plain_compile_cp = std::env::join_paths([&stub_classes, &android_jar, &stdlib]).unwrap();
     run_checked(
         jdk.command(&kotlinc)
-            .args(["-jvm-target", "17", "-cp", &plain_compile_cp])
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&plain_compile_cp)
             .arg(format!("-Xfriend-paths={}", stub_classes.display()))
             .arg(&plain_test_src)
             .arg("-d")
@@ -343,8 +351,8 @@ object PlainStubParityTest {
     stub_video_kt.sort();
     run_checked(
         jdk.command(&kotlinc)
-            .args(["-jvm-target", "17", "-cp"])
-            .arg(&android_jar)
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&stub_cp)
             .args(&stub_video_kt)
             .arg("-d")
             .arg(&stub_video_classes),

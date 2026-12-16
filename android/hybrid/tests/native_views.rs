@@ -943,14 +943,19 @@ component NotFound:
     /// `tests/jvm/NativeViewHost*.kt` against `android.jar` and runs all 10 Kotlin JVM suites
     /// with wire ordinals derived directly from `exact_scene::NativeEvent`.
     #[test]
-    #[ignore = "requires the Android SDK, Kotlin and Java 17"]
+    #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
     fn jvm_native_view_host_suite_runs() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let jdk = tools::Jdk::resolve();
         let android_jar = tools::android_jar(36, true);
-        let (Some(kotlinc), Some(kotlin_stdlib)) = tools::kotlin() else {
-            tools::unavailable("kotlinc and kotlin-stdlib.jar required");
-        };
+        let (compiler, library) = tools::kotlin();
+        let kotlinc = compiler.unwrap_or_else(|| tools::unavailable("kotlinc required"));
+        let kotlin_stdlib = library.unwrap_or_else(|| {
+            tools::unavailable(&format!(
+                "kotlin-stdlib.jar not found beside {}",
+                kotlinc.display()
+            ))
+        });
 
         let scratch = ScratchDir(
             std::env::temp_dir().join(format!("exact-android-nv-jvm-{}", std::process::id())),
@@ -1046,8 +1051,8 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
         // 1. Compile production Kotlin sources strictly against the real Android SDK android.jar.
         let status = jdk
             .command(&kotlinc)
-            .args(["-jvm-target", "17", "-no-reflect", "-classpath"])
-            .arg(&android_jar)
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(std::env::join_paths([&android_jar, &kotlin_stdlib]).unwrap())
             .arg("-d")
             .arg(&prod_classes)
             .arg(&stub_kt)
@@ -1110,15 +1115,12 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
         );
 
         // 3. Compile JVM test suites against stubs + compiled production classes + android.jar.
-        let test_cp = format!(
-            "{}:{}:{}",
-            stub_classes.display(),
-            prod_classes.display(),
-            android_jar.display()
-        );
+        let test_cp =
+            std::env::join_paths([&stub_classes, &prod_classes, &android_jar, &kotlin_stdlib])
+                .unwrap();
         let test_status = jdk
             .command(&kotlinc)
-            .args(["-jvm-target", "17", "-no-reflect", "-classpath"])
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
             .arg(&test_cp)
             .arg(format!("-Xfriend-paths={}", prod_classes.display()))
             .arg("-d")

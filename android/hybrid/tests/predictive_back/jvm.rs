@@ -215,7 +215,7 @@ fn android_predictive_back_jvm_compile_and_regressions() {
     );
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let jdk = tools::Jdk::resolve();
-    let android_jar = tools::android_jar(34, true);
+    let android_jar = tools::android_jar(36, true);
     let (kotlinc, kotlin_stdlib) = tools::kotlin();
     let stage = TempDir::new("exact-pb-jvm");
 
@@ -325,14 +325,11 @@ kotlin_compiler_jar=""
 if [ ! -x "$kotlinc" ] && [ -d "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable" ]; then
     kotlin_compiler_jar=$(ls -1 "$HOME"/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/*/*/kotlin-compiler-embeddable-*.jar 2>/dev/null | sort -V | tail -1 || true)
 fi
-if [ ! -f "$kotlin_stdlib" ]; then
-    kotlin_stdlib="/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/lib/kotlin-stdlib.jar"
-fi
 if [ ! -f "$kotlin_stdlib" ] && [ -d "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib" ]; then
     kotlin_stdlib=$(ls -1 "$HOME"/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/*/*/kotlin-stdlib-*.jar 2>/dev/null | grep -v -- "-sources\|-javadoc" | sort -V | tail -1 || true)
 fi
 if [ ! -f "$kotlin_stdlib" ] || { [ ! -x "$kotlinc" ] && [ -z "$kotlin_compiler_jar" ]; }; then
-    echo "Kotlin compiler/stdlib unavailable (exit 77)" >&2
+    echo "Kotlin compiler or standard library missing from the host and Gradle cache" >&2
     exit 77
 fi
 
@@ -355,7 +352,7 @@ run_kotlinc() {
         java -cp "$compiler_cp" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
             -jvm-target 17 -no-stdlib -no-reflect -classpath "$cp" -d "$out_dir" "$@"
     else
-        "$kotlinc" -jvm-target 17 -no-reflect -classpath "$cp" -d "$out_dir" "$@"
+        "$kotlinc" -jvm-target 17 -no-stdlib -no-reflect -classpath "$cp" -d "$out_dir" "$@"
     fi
 }
 
@@ -472,9 +469,12 @@ java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
         .expect("invoke bash for PredictiveBackTest");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if out.status.code() == Some(77) {
+    if out.status.code() == Some(77)
+        && stderr.trim()
+            == "Kotlin compiler or standard library missing from the host and Gradle cache"
+    {
         drop(stage);
-        tools::unavailable(&stderr);
+        tools::unavailable(stderr.trim());
     }
     assert!(
         out.status.success(),
