@@ -1,4 +1,11 @@
-use super::{admit, compile};
+use super::{compile, Plan};
+
+fn portable_refusals(plan: &Plan) -> exact_core_plan::Counts {
+    exact_core_link::DYNAMIC
+        .admit_on(exact_core_plan::AdmissionHost::Portable, plan, |_, _| {})
+        .unwrap()
+        .missing
+}
 
 #[test]
 fn plain_text_accepts_only_inert_selection_and_outline_literals() {
@@ -12,7 +19,7 @@ fn plain_text_accepts_only_inert_selection_and_outline_literals() {
             ))
         };
         let label = plan("text \"Hello\"", "none");
-        assert_eq!(admit(&label).unwrap().missing, Default::default(), "{name}");
+        assert!(portable_refusals(&label).is_empty(), "{name}");
         exact_core_link::admit_ios(&label, false).unwrap();
         for node in [
             "input aria-label=\"Name\"",
@@ -26,7 +33,7 @@ fn plain_text_accepts_only_inert_selection_and_outline_literals() {
                 name != "outline-style",
                 "{node} {name}"
             );
-            let missing = admit(&control).unwrap().missing;
+            let missing = portable_refusals(&control);
             assert_eq!(missing.get(&format!("value.style.{key}")), Some(&1));
         }
     }
@@ -47,17 +54,14 @@ fn plain_text_accepts_only_inert_selection_and_outline_literals() {
 "#,
     );
     assert_eq!(
-        admit(&dynamic)
-            .unwrap()
-            .missing
-            .get("value.style.user_select"),
+        portable_refusals(&dynamic).get("value.style.user_select"),
         Some(&1)
     );
     for value in ["text", "all"] {
         let label = compile(&format!(
             "component App:\n  view:\n    text \"Hello\" user-select=\"{value}\"\n"
         ));
-        let missing = admit(&label).unwrap().missing;
+        let missing = portable_refusals(&label);
         assert_eq!(missing.get("value.style.user_select"), Some(&1));
     }
 }
@@ -179,7 +183,7 @@ fn outline_suppression_requires_a_passive_box_and_a_literal() {
 
 #[test]
 fn a_decoded_outline_cannot_hide_focus_or_theme_bindings() {
-    use exact_plan::{BindingKind, Plan};
+    use exact_plan::BindingKind;
     let view = compile("component App:\n  view:\n    view outline=\"none\"\n");
     let mut builder = exact_plan::builder::PlanBuilder::from_plan(view);
     builder.theme_entry("none", "", "#123456");
@@ -203,7 +207,7 @@ fn a_decoded_outline_cannot_hide_focus_or_theme_bindings() {
 
 #[test]
 fn repeated_outlines_check_each_value_and_the_whole_site() {
-    use exact_plan::{BindingKind, BindingsRange, Plan};
+    use exact_plan::{BindingKind, BindingsRange};
     let plan = compile("component App:\n  view:\n    view outline=\"none\" tabindex=0\n");
     let row = |kind| plan.bindings.iter().find(|b| b.kind == kind).unwrap();
     let outline = row(BindingKind::Style);
@@ -224,20 +228,12 @@ fn repeated_outlines_check_each_value_and_the_whole_site() {
                 len: rows.len() as u32,
             };
             let wire = Plan::decode(&repeated.encode()).unwrap();
-            let report = admit(&wire).unwrap();
-            if expected == 0 {
-                assert!(report.missing.is_empty(), "{:?}", report.missing);
+            let missing = portable_refusals(&wire);
+            let mut wanted = exact_core_plan::Counts::new();
+            if expected != 0 {
+                wanted.insert("value.style.outline_style".into(), expected);
             }
-            assert_eq!(
-                report
-                    .missing
-                    .get("value.style.outline_style")
-                    .copied()
-                    .unwrap_or(0),
-                expected,
-                "{n} outlines followed by {last:?}: {:?}",
-                report.missing
-            );
+            assert_eq!(missing, wanted, "{n} outlines followed by {last:?}");
         }
     }
 }
@@ -246,7 +242,6 @@ fn repeated_outlines_check_each_value_and_the_whole_site() {
 #[test]
 fn an_unlinked_opt_out_does_not_blame_the_text_filter() {
     use exact_core_plan::{native_tables::NativeTables, StyleColumn, UNREAD_ROWS};
-    use exact_plan::Plan;
     let mut links = exact_core_link::DYNAMIC.in_column(StyleColumn::Ios);
     links.native = Some(&NativeTables::UIKIT_TEST);
     for (style, value, key, themed) in [
