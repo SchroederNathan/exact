@@ -137,6 +137,7 @@ final class SessionView: UIView {
 
 extension SessionView {
   func verifyNativeViewHooks(_ id: UInt32, _ view: UIView, _ layer: CALayer?) -> Bool {
+    projectNativeNavigationItem(self, UIViewController())
     _ = nativeViewType(self)
     nativeViewFace(self, id)
     _ = frameNewNativeView(self, view, .zero)
@@ -166,7 +167,10 @@ extension SessionView {
         &app_mod,
         r#"import UIKit
 
-final class DemoMapModule: ExactModule {
+final class DemoMapModule: ExactModule, ExactNavigationItemObserver {
+  func updateNavigationItem(for controller: UIViewController) {
+    controller.navigationItem.prompt = "Map"
+  }
   override class var views: [String: ExactNativeFactory] {
     [
       "map-view": ExactNativeFactory(for: DemoMapModule.self) { mod, props, events in

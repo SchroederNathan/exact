@@ -1,10 +1,6 @@
 import ObjectiveC
 import UIKit
 
-private final class ChromeBarCacheAssocKey {
-  static let token = ChromeBarCacheAssocKey()
-}
-
 // A module can install a menu anywhere in the navigation item. Replace
 // only the buttons created here, in UIKit order from the outside edge.
 private class ProjectedBarButton: UIBarButtonItem {
@@ -243,18 +239,17 @@ private final class ChromeBarCache {
     }
   }
 
-  private static func assocKey() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(ChromeBarCacheAssocKey.token).toOpaque())
-  }
+  private static let token = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
 
   static func attached(to view: SessionView) -> ChromeBarCache? {
-    objc_getAssociatedObject(view, assocKey()) as? ChromeBarCache
+    objc_getAssociatedObject(view, key) as? ChromeBarCache
   }
 
   static func ensure(on view: SessionView) -> ChromeBarCache {
     if let existing = attached(to: view) { return existing }
     let cache = ChromeBarCache()
-    objc_setAssociatedObject(view, assocKey(), cache, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, cache, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return cache
   }
 }
@@ -371,6 +366,7 @@ extension SessionView {
   private func applyChromeBarItems(
     _ controller: UIViewController, routeNode: UInt32, chrome: ExactSceneChrome?, in s: Snapshot
   ) {
+    defer { projectNativeNavigationItem(self, controller) }
     let cache = ChromeBarCache.ensure(on: self)
     let backKey: ChromeBackKey?
     #if TEST_IDENTIFIERS || BACK_GUARDS
@@ -522,9 +518,11 @@ extension SessionView {
     guard let cache = ChromeBarCache.attached(to: self), let scene = snapshot else { return }
     for title in cache.titles.values {
       if let touched {
-        if title.subtitle != 0 && touched.contains(title.subtitle) {
-          title.updateSubtitle(in: scene)
-        }
+        guard title.subtitle != 0, touched.contains(title.subtitle),
+          let controller = title.controller
+        else { continue }
+        title.updateSubtitle(in: scene)
+        projectNativeNavigationItem(self, controller)
       } else {
         title.updateAppearance(traitCollection)
       }
@@ -633,6 +631,8 @@ extension SessionView {
     }
   }
 }
+@inline(__always)
+private func projectNativeNavigationItem<T: UIView>(_: T, _: UIViewController) {}
 @inline(__always)
 private func tabBarContentRectHook<T: UIView>(_: T) -> CGRect? { nil }
 @inline(__always)

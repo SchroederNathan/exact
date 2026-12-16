@@ -153,6 +153,7 @@ final class SessionView: UIView {
   var entriesByOutlet: [UInt32: [ExactSceneEntry]] = [:]
   var pressed: [(UInt32, UInt32)] = []
   var glassItems = Set<UInt32>()
+  var projectedSubtitles: [String?] = []
 
   func packedColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
     light == 0x0000_ffff ? .blue : .red

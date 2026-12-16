@@ -1106,6 +1106,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "inline heading lost its weight",
         ),
         (
+            "projectNativeNavigationItem(self, controller) }",
+            "_ = controller }",
+            "module missed a projected title",
+        ),
+        (
             "touched.contains(title.subtitle)",
             "false",
             "subtitle update lost nonbreaking space",
@@ -1171,7 +1176,9 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "removed badge retained a stale image",
         ),
     ] {
-        if from == "touched.contains(title.subtitle)" && !stdout.contains("CHROME_NATIVE_SUBTITLE")
+        if (from == "touched.contains(title.subtitle)"
+            || from.starts_with("projectNativeNavigationItem"))
+            && !stdout.contains("CHROME_NATIVE_SUBTITLE")
         {
             continue;
         }

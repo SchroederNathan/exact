@@ -7,6 +7,13 @@ import QuartzCore
 #else
   import UIKit
   public typealias ExactNativeView = UIView
+
+  /// Adopt on a view provider to decorate a route after UIKit receives its navigation item.
+  /// The same controller may be projected again. Do not retain it or replace its navigation actions.
+  @MainActor
+  public protocol ExactNavigationItemObserver: AnyObject {
+    func updateNavigationItem(for controller: UIViewController)
+  }
 #endif
 
 public enum ExactNativeAction {

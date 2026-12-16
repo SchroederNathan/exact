@@ -5,6 +5,14 @@ func textWeight(_ value: UInt32) -> UIFont.Weight {
   value == 500 ? .medium : .bold
 }
 
+@MainActor
+func projectNativeNavigationItem(_ session: SessionView, _ controller: UIViewController) {
+  guard controller === session.controllers[2] else { return }
+  if #available(iOS 26, *) {
+    session.projectedSubtitles.append(controller.navigationItem.subtitle)
+  }
+}
+
 extension ChromeBarItemsMain {
   static func checkTitles(_ session: SessionView, _ bar: UINavigationBar, _ item: UINavigationItem)
   {
@@ -17,6 +25,7 @@ extension ChromeBarItemsMain {
       ofSize: UIFont.preferredFont(forTextStyle: .headline, compatibleWith: bar.traitCollection)
         .pointSize,
       weight: .medium)
+    session.projectedSubtitles.removeAll()
     snap.subtitles[31] = "  Current\nrun "
     snap.chromes[20]?.title_weight = 500
     snap.chromes[20]?.subtitle = 31
@@ -29,6 +38,9 @@ extension ChromeBarItemsMain {
       check(item.subtitle == "Current run", "unrelated text changed subtitle")
       session.refreshChromeTitles([31])
       check(item.subtitle == "Build\u{a0}7", "subtitle update lost nonbreaking space")
+      check(
+        session.projectedSubtitles == ["Current run", "Build\u{a0}7"],
+        "module missed a projected title or received unrelated text")
     }
     for a in [
       item.standardAppearance, item.compactAppearance, item.scrollEdgeAppearance,
@@ -76,7 +88,10 @@ extension ChromeBarItemsMain {
     snap.chromes[20]?.title_weight = 0
     snap.chromes[20]?.subtitle = 0
     session.applyNavigationChrome(changed: true, coverage: [])
-    if #available(iOS 26, *) { check(item.subtitle == nil, "old subtitle survived removal") }
+    if #available(iOS 26, *) {
+      check(item.subtitle == nil, "old subtitle survived removal")
+      check(session.projectedSubtitles.last == .some(nil), "module missed subtitle removal")
+    }
     check(
       item.standardAppearance == nil && item.compactAppearance == nil
         && item.scrollEdgeAppearance == nil && item.compactScrollEdgeAppearance == nil,
