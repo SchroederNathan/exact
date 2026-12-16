@@ -375,5 +375,6 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         }
     }
     sim.delete().unwrap();
-    eprintln!("seed refused: {WITNESS} :: {}", witness.unwrap());
+    let refused = witness.unwrap();
+    eprintln!("seed refused: textarea-collapses-bidi-selection :: {refused}");
 }
