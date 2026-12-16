@@ -207,7 +207,7 @@ fn android_predictive_back_jvm_compile_and_regressions() {
     // Generate real engine wire parity cases (P11/P12) comparing Kotlin's resolveStackTarget
     // against live exact-core-engine deltas and actual Event::Back outcomes.
     let p = (390.0, 844.0);
-    let parity_cases = vec![
+    let mut parity_cases = vec![
         capture_parity(
             "push-detail",
             PARITY_GUARDED_AND_MODAL_APP,
@@ -281,6 +281,9 @@ fn android_predictive_back_jvm_compile_and_regressions() {
     ];
     let parity_file = stage.path().join("engine-parity.bin");
     write_parity_fixture(&parity_file, &parity_cases);
+    write_parity_fixture(&stage.path().join("nine-cases.bin"), &parity_cases[..9]);
+    parity_cases[9].name = parity_cases[0].name.clone();
+    write_parity_fixture(&stage.path().join("duplicate-case.bin"), &parity_cases);
 
     let script = r#"
 set -euo pipefail
@@ -406,14 +409,23 @@ if [ "${#stub_java[@]}" -gt 0 ]; then
     javac -source 17 -target 17 -cp "$android_jar" -d "$stage/jvm-stubs" "${stub_java[@]}"
 fi
 classpath="$stage/full-classes:$stage/jvm-stubs:$kotlin_stdlib:$android_jar"
-if java -cp "$classpath" exact.android.PredictiveBackTest >"$stage/missing.log" 2>&1; then
-    echo "PredictiveBackTest accepted a missing engine parity file" >&2
-    exit 1
-fi
-if ! grep -Fq "Expected one engine parity file" "$stage/missing.log"; then
-    cat "$stage/missing.log" >&2
-    exit 1
-fi
+expect_parity_refusal() {
+    local reason="$1"
+    shift
+    if java -cp "$classpath" exact.android.PredictiveBackTest "$@" >"$stage/refusal.log" 2>&1; then
+        echo "PredictiveBackTest accepted invalid inputs, expected $reason" >&2
+        exit 1
+    fi
+    if ! grep -Fq "$reason" "$stage/refusal.log"; then
+        cat "$stage/refusal.log" >&2
+        exit 1
+    fi
+}
+expect_parity_refusal "Expected one engine parity file"
+expect_parity_refusal "real-engine parity cases: expected <10>, got <9>" "$stage/nine-cases.bin"
+expect_parity_refusal "distinct real-engine parity cases: expected <10>, got <9>" "$stage/duplicate-case.bin"
+cat "$parity_file" "$parity_file" >"$stage/trailing.bin"
+expect_parity_refusal "trailing bytes after the engine parity cases" "$stage/trailing.bin"
 java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
 "#;
 

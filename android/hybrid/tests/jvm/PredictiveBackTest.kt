@@ -40,7 +40,7 @@ object PredictiveBackTest {
         testSheetControllerLifecycleAndStaleSwipeFence()
         testOriginSurfaceClipAndDescendantHelpers()
         testMultiOutletFoldableFencingAndCommitExit()
-        testRealEngineWireParity(File(args.single()))
+        testRealEngineWireParity(File(args[0]))
         println("PredictiveBackTest: all 9 suites passed")
     }
 
@@ -1320,8 +1320,8 @@ object PredictiveBackTest {
         val raw = fixtureFile.readBytes()
         val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
         val caseCount = buf.int
-        requireTrue(caseCount >= 9) { "expected >= 9 real-engine parity cases, got $caseCount" }
-        var verified = 0
+        requireEquals(10, caseCount, "real-engine parity cases")
+        val verified = mutableSetOf<String>()
         var seededCaught = false
         for (c in 0 until caseCount) {
             val nameLen = buf.int
@@ -1402,9 +1402,10 @@ object PredictiveBackTest {
                 }
                 seededCaught = true
             }
-            verified++
+            verified += name
         }
+        requireTrue(!buf.hasRemaining()) { "trailing bytes after the engine parity cases" }
         requireTrue(seededCaught) { "W1 seeded parity mutation must execute" }
-        requireEquals(caseCount, verified, "all real-engine parity cases verified")
+        requireEquals(caseCount, verified.size, "distinct real-engine parity cases")
     }
 }
