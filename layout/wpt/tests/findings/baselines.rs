@@ -435,3 +435,16 @@ fn alphanumeric_ahem_lines_share_their_first_baseline_with_an_orthogonal_item() 
     refuse(&page, CHECK, "font");
     refuse(&page.replace("A12", "A-2"), READY, "br context");
 }
+
+#[test]
+fn reversing_a_vertical_row_preserves_its_last_baseline_participant() {
+    admit(
+        r#"<div id="t" style="display:flex;position:relative;writing-mode:vertical-rl;align-items:last baseline">
+            <div style="display:flex;flex-direction:row-reverse;width:100px">
+                <div style="align-self:start;width:20px;height:20px"></div>
+                <div style="align-self:last baseline;width:20px;height:20px"></div>
+            </div>
+            <div style="width:20px;height:20px" data-offset-x="0"></div></div>"#,
+        CHECK,
+    );
+}

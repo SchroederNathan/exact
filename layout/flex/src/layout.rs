@@ -757,9 +757,12 @@ impl Layout {
                 self.baselines.first = Some(block_start + f_baselines.first.unwrap_or(size[1]));
                 self.first_aligned = aligned;
             }
-            if self.line == last_line
-                && (self.baselines.last.is_none() || aligned || !self.last_aligned && !reverse_row)
-            {
+            let last_fallback = if reverse_row && !vertical(c.writing) {
+                self.baselines.last.is_none()
+            } else {
+                !self.last_aligned
+            };
+            if self.line == last_line && (last_fallback || aligned) {
                 self.baselines.last = Some(block_start + f_baselines.last.unwrap_or(size[1]));
                 self.last_aligned = aligned;
             }

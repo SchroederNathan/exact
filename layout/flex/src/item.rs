@@ -58,7 +58,7 @@ pub(crate) struct Item {
 }
 
 impl Item {
-    /// Whether the item's shared baseline is measured from the cross end.
+    /// `None` excludes the item from sharing. `Some(true)` measures from the cross end.
     pub fn baseline_group(&self, c: &Container) -> Option<bool> {
         if !matches!(self.align, AlignItems::Baseline | AlignItems::LastBaseline)
             || c.sides(1 - c.main).into_iter().any(|side| self.auto[side])
