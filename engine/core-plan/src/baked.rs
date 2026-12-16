@@ -108,11 +108,7 @@ pub(crate) fn mount_operands(
                 .map(|id| p.binding(id))
                 .filter(|b| b.kind == BindingKind::Style)
             {
-                let key = crate::binding_name(&b);
-                let Some(prop) = crate::support::lookup(&key)
-                    .or_else(|| crate::terminal_style(&key))
-                    .and_then(|r| r.style())
-                else {
+                let Some(prop) = crate::support::binding_style(&b) else {
                     continue;
                 };
                 if crate::literal_value(p, &b).is_none()
@@ -257,6 +253,15 @@ pub(crate) fn region_value(
 }
 
 impl Values {
+    fn clear(&mut self, prop: StylePropId, written: bool, word: Option<&str>) {
+        if let Some(s) = word {
+            self.clears
+                .entry((prop, written))
+                .or_default()
+                .insert(s.to_owned());
+        }
+    }
+
     fn insert(
         &mut self,
         prop: StylePropId,
@@ -306,68 +311,36 @@ pub fn prepare_with<const SELECT: u32>(
             .map(|id| p.binding(id))
             .filter(|b| b.kind == BindingKind::Style)
         {
-            let key = crate::binding_name(&b);
-            let Some(prop) = crate::support::lookup(&key)
-                .or_else(|| crate::terminal_style(&key))
-                .and_then(|r| r.style())
-            else {
+            let Some(prop) = crate::support::binding_style(&b) else {
                 continue;
             };
-            let declaration = translate::linked_declaration(p, &b, links);
-            if let Some(crate::Declaration::Set(typed)) = declaration {
-                let raw = crate::literal_value(p, &b)?;
+            if let Some(raw) = crate::literal_value(p, &b) {
+                let typed = match translate::linked_declaration(p, &b, links) {
+                    Some(crate::Declaration::Set(v)) => Some(v),
+                    Some(crate::Declaration::Clear) if !scalar_clear(p, raw.as_str()) => None,
+                    _ => continue,
+                };
+                let mut store = |v: exact_plan::Value| {
+                    match typed {
+                        Some(t) => table.insert(prop, b.written, v, t)?,
+                        None => table.clear(prop, b.written, v.as_str()),
+                    }
+                    Some(())
+                };
                 if let Some(theme) = links.theme {
-                    let themed = (theme.themed)(
-                        p,
-                        exact_core::scene_delta::Field::Style(prop, b.written),
-                        raw.clone(),
-                    );
+                    let field = exact_core::scene_delta::Field::Style(prop, b.written);
+                    let themed = (theme.themed)(p, field, raw.clone());
                     if themed != raw {
-                        table.insert(prop, b.written, themed, typed)?;
+                        store(themed)?;
                     }
                 }
-                table.insert(prop, b.written, raw, typed)?;
-            } else if matches!(declaration, Some(crate::Declaration::Clear)) {
-                if let Some(raw) = crate::literal_value(p, &b) {
-                    if scalar_clear(p, raw.as_str()) {
-                        continue;
-                    }
-                    if let Some(s) = raw.as_str() {
-                        table
-                            .clears
-                            .entry((prop, b.written))
-                            .or_default()
-                            .insert(s.to_owned());
-                    }
-                    if let Some(theme) = links.theme {
-                        let themed = (theme.themed)(
-                            p,
-                            exact_core::scene_delta::Field::Style(prop, b.written),
-                            raw,
-                        );
-                        if let Some(s) = themed.as_str() {
-                            table
-                                .clears
-                                .entry((prop, b.written))
-                                .or_default()
-                                .insert(s.to_owned());
-                        }
-                    }
-                }
-            } else if crate::literal_value(p, &b).is_none()
-                && crate::regions::in_forest(p, span, node)
-            {
+                store(raw)?;
+            } else if crate::regions::in_forest(p, span, node) {
                 let unit = links.styles?;
                 if let Some(forms) = crate::guarded_forms::<SELECT>(p, &b, unit.parse) {
                     for (v, d) in forms {
                         if matches!(d, crate::Declaration::Clear) {
-                            if let Some(s) = table_clear(&v) {
-                                table
-                                    .clears
-                                    .entry((prop, b.written))
-                                    .or_default()
-                                    .insert(s.to_owned());
-                            }
+                            table.clear(prop, b.written, table_clear(&v));
                         } else if let Some(typed) = selected_in(prop, &v, &d, unit.named) {
                             table.insert(prop, b.written, v, typed)?;
                         }

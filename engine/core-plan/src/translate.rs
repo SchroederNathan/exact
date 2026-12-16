@@ -277,12 +277,7 @@ pub fn linked_declaration(
     if b.kind != exact_plan::BindingKind::Style {
         return None;
     }
-    let key = binding_name(b);
-    let rule @ Lower::Style(_) =
-        crate::support::lookup(&key).or_else(|| crate::terminal_style(&key))?
-    else {
-        return None;
-    };
+    let rule = Lower::Style(crate::support::binding_style(b)?);
     let v = code::Scan::default().literal(p.code(b.expr)).ok()?;
     match binding::<{ crate::STYLED }>(p, b, rule, v, links)? {
         Binding::Linked(_, v) => Some(crate::Declaration::Set(v)),

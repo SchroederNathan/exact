@@ -130,6 +130,13 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
     }
 }
 
+pub(crate) fn binding_style(b: &exact_plan::BindingsRow) -> Option<P> {
+    let key = crate::binding_name(b);
+    lookup(&key)
+        .or_else(|| crate::terminal_style(&key))?
+        .style()
+}
+
 /// The table's row of a key. An opcode has no row: admission asks the links' names for it
 /// where it counts the key.
 pub(crate) fn lookup(key: &str) -> Option<Lower> {
