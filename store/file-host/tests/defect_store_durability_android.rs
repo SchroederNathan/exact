@@ -80,9 +80,11 @@ mod android_device {
 
     impl ChildGuard {
         fn kill_and_wait(&mut self) -> std::process::ExitStatus {
-            let mut child = self.0.take().expect("child already reaped");
+            let child = self.0.as_mut().expect("child already reaped");
             child.kill().expect("SIGKILL Android writer child");
-            child.wait().expect("wait writer child")
+            let status = child.wait().expect("wait writer child");
+            self.0 = None;
+            status
         }
     }
 
@@ -221,7 +223,7 @@ mod android_device {
             writeln!(stdout, "{line}").expect("write child receipt");
             stdout.flush().expect("flush child receipt");
         };
-        for seq in 1u32.. {
+        for seq in 1u32..=u32::MAX {
             let durability = if seq % 4 == 1 {
                 Durability::Strict
             } else {
@@ -271,18 +273,18 @@ mod android_device {
             let child_stdout = child.stdout.take().expect("child stdout");
             let mut guard = ChildGuard(Some(child));
             let (line_tx, line_rx) = mpsc::channel();
-            let reader_thread = std::thread::spawn(move || {
+            let reader_thread = std::thread::spawn(move || -> Result<(), String> {
                 let mut reader = BufReader::new(child_stdout);
                 loop {
                     let mut line = String::new();
                     match reader.read_line(&mut line) {
-                        Ok(0) => break,
+                        Ok(0) => return Ok(()),
                         Ok(_) => {
                             if line_tx.send(line).is_err() {
-                                break;
+                                return Ok(());
                             }
                         }
-                        Err(_) => break,
+                        Err(err) => return Err(format!("read writer child stdout: {err}")),
                     }
                 }
             });
@@ -326,7 +328,10 @@ mod android_device {
                 "writer child must terminate via SIGKILL"
             );
 
-            reader_thread.join().expect("join stdout reader thread");
+            reader_thread
+                .join()
+                .expect("join stdout reader thread")
+                .expect("read Android writer child stdout cleanly");
             for line in line_rx.try_iter() {
                 if let Some(seq) = parse_strict_line(&line) {
                     assert!(
@@ -445,7 +450,8 @@ mod host_runner {
         }
         let cuts = cuts?;
         let strict_acks = strict_acks?;
-        (cuts == SIGKILL_CUTS && strict_acks > 0).then_some(SigkillReceipt { cuts, strict_acks })
+        (cuts == SIGKILL_CUTS && strict_acks >= SIGKILL_CUTS)
+            .then_some(SigkillReceipt { cuts, strict_acks })
     }
 
     fn parse_cuts_receipt(succeeded: bool, output: &str) -> Option<&str> {
@@ -931,6 +937,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; fini
 
             for bad in [
                 "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=0\nok\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
+                "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=19\nok\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
                 "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=10 strict_acks=20\nok\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
                 "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=22\nFAILED\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
                 "test android_device::android_native_store_sigkill_durability ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored;",
