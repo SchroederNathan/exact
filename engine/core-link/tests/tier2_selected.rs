@@ -808,7 +808,25 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
                 && b.id == exact_kernel_style::StyleId::LineHeight as u16
         })
         .unwrap();
-    let open = |v: &Value| exact_core_plan::parse_scalar_open(&plan, &line, v);
+    use exact_core_plan::open_line_height as open;
+    assert!(exact_core_link::emit(&plan)
+        .unwrap()
+        .contains("::open_line_height("));
+    let control = contract::compile(
+        r#"component App:
+  state size = 36
+  action resize:
+    size = size + 1
+  view:
+    column:
+      button "Grow" press=resize
+      text "A" font-size=(size * 0.5) line-height="13px"
+"#,
+    )
+    .unwrap();
+    let linked = exact_core_link::emit(&control).unwrap();
+    assert!(linked.contains("parse_scalar_open"));
+    assert!(!linked.contains("::open_line_height("));
     let full = |v: &Value| (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, v);
     for (value, expected) in [
         (Value::str("0px"), Set(Length(0))),

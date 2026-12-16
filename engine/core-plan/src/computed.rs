@@ -281,7 +281,8 @@ fn with_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
     unit.eq_ignore_ascii_case(expected).then_some(number)
 }
 
-fn line_height(value: &Value) -> Option<Declaration> {
+/// Read only the open line heights selected in this product.
+pub fn open_line_height(value: &Value) -> Option<Declaration> {
     use Declaration::{Clear, Set};
     if let Value::Number(n) = value {
         let factor = *n as f32;
@@ -540,9 +541,6 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
         return (f64::from(i32::MIN)..=f64::from(i32::MAX))
             .contains(&points)
             .then_some(Declaration::Set(StyleValue::Percent(points as i32)));
-    }
-    if property == exact_core::style_ir::StylePropId::LINE_HEIGHT {
-        return line_height(value);
     }
     if property == exact_core::style_ir::StylePropId::FONT_FAMILY {
         match value {

@@ -875,8 +875,8 @@ fn style_entries(
     } else {
         &METRIC_COLUMNS
     };
-    let mut arms = std::collections::BTreeSet::new();
-    let mut sizes = std::collections::BTreeSet::new();
+    let mut arms = BTreeSet::new();
+    let mut open_values = BTreeSet::new();
     let mut templates = BTreeSet::new();
     let mut insets = false;
     let mut font_math = false;
@@ -1200,13 +1200,12 @@ fn style_entries(
                 } else if style_operand(id).is_some_and(exact_core_plan::open_style_supported) {
                     computed = true;
                     open_scalar = true;
-                    // Mounted rows can require the open parser without any baked constants.
-                    if id == exact_kernel_style::StyleId::LineHeight
-                        || (id.codec() == exact_kernel_style::StyleCodec::Dimension
-                            && !id.refuses_percent()
-                            && style::may_return_percent(p, &b))
+                    let binding = exact_plan::BindingsId(index as u32);
+                    if id.codec() == exact_kernel_style::StyleCodec::Dimension
+                        && !id.refuses_percent()
+                        && style::may_return_percent(p, &b)
                     {
-                        table_choices.insert(exact_plan::BindingsId(index as u32));
+                        table_choices.insert(binding);
                     }
                     if let Some(value) = style::fixed_template(p, &b) {
                         if let Some(
@@ -1216,6 +1215,14 @@ fn style_entries(
                             arm(&value, d)?;
                             continue;
                         }
+                    }
+                    if id == exact_kernel_style::StyleId::LineHeight {
+                        open_values.insert(format!(
+                            "if b.id == {} {{ return exact_core_plan::open_line_height(v); }}",
+                            b.id
+                        ));
+                        table_choices.insert(binding);
+                        continue;
                     }
                     style::open_padding(p, &b, parse_fn, &mut arm)?;
                     for style::LengthTemplate {
@@ -1229,7 +1236,7 @@ fn style_entries(
                         table_choices.insert(exact_plan::BindingsId(index as u32));
                         let root =
                             u16::try_from(link_math(id, Some(combine), &mut insets)?).ok()?;
-                        sizes.insert(format!(
+                        open_values.insert(format!(
                             "if b.id == {} && b.written == {} {{ if let Some(px) = exact_core_plan::math_px(v, {prefix:?}, {suffix:?}, {subtract}) {{ return Some(Set(MathPx({root}, px))); }} }}",
                             b.id, b.written
                         ));
@@ -1313,26 +1320,19 @@ fn style_entries(
     let mut out =
         format!("Some(&exact_core_plan::StyleUnit {{ block: {block}, display_scope: {display_scope}, borders: {borders}, {named}");
     // A unit whose every literal is a column's has no arm to read the value.
-    let value = if arms.is_empty() && !open_scalar {
-        "_"
-    } else {
-        "v"
-    };
-    let plan = if templates.is_empty() && !open_scalar {
-        "_"
-    } else {
-        "p"
-    };
+    let argument = |used, name| if open_scalar || used { name } else { "_" };
+    let value = argument(!arms.is_empty(), "v");
+    let plan = argument(!templates.is_empty(), "p");
     write!(out, "parse: |{plan}, b, {value}| {{ #[allow(unused_imports)] use exact_core_plan::{{Declaration::*, StyleValue::*, Direction as Dir, paint::{{ShadowLayer, ShadowColour::*}}}}; match b.id {{\n").unwrap();
     for (_, arm) in arms {
         writeln!(out, "        {arm}").unwrap();
     }
     if open_scalar {
-        if sizes.is_empty() {
+        if open_values.is_empty() {
             out.push_str("        _ => exact_core_plan::parse_scalar_open(p, b, v), } }, bind: ");
         } else {
             out.push_str("        _ => {\n");
-            for arm in sizes {
+            for arm in open_values {
                 writeln!(out, "            {arm}").unwrap();
             }
             out.push_str("            exact_core_plan::parse_scalar_open(p, b, v) } } }, bind: ");
