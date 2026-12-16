@@ -1273,6 +1273,7 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     pair!("bound-box", 0, "style.binding-unlinked");
     pair!("display-empty", 0, "evaluator.body-unlinked");
     pair!("display-first", 0, "evaluator.body-unlinked");
+    pair!("display-at", 0, "evaluator.body-unlinked"; [24., 36., 24.]);
     pair!("bound-value", 0, "style.value-unlinked");
     pair!("metric", 0, "style.metric-unlinked");
     pair!("edge-binding", 0, "style.border-binding-unlinked");
