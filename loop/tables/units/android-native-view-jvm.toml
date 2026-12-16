@@ -16,10 +16,28 @@ jdk="${JAVA_HOME:-}"
 if [ -z "$jdk" ] || [ ! -f "$jdk/bin/java" ]; then
     jdk="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 fi
-if [ -f "$jdk/bin/java" ]; then PATH="$jdk/bin:$PATH"; fi
-command -v java && test "$(javac -version 2>&1 | sed -n 's/^javac \([0-9][0-9]*\).*/\1/p')" -ge 17
+if [ -f "$jdk/bin/java" ]; then
+    test -x "$jdk/bin/java" || exit 1
+    javac="$jdk/bin/javac"
+else
+    command -v java || exit 1
+    javac=javac
+fi
+version=$("$javac" -version 2>&1 | sed -n 's/^javac \([0-9][0-9]*\).*/\1/p')
+test -n "$version" && test "$version" -ge 17
 ''',
-    'test -x "${KOTLINC:-}" || test -x "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc" || test -x "$HOME/.local/kotlinc/bin/kotlinc" || command -v kotlinc',
+    '''
+for kc in "${KOTLINC:-}" "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc" "$HOME/.local/kotlinc/bin/kotlinc" "$(command -v kotlinc)"; do
+    test -f "$kc" || continue
+    compiler=$(realpath "$kc") || continue
+    prefix=$(dirname "$(dirname "$compiler")")
+    if test -f "${KOTLIN_STDLIB:-}" || test -f "$prefix/lib/kotlin-stdlib.jar" || test -f "$prefix/libexec/lib/kotlin-stdlib.jar"; then
+        test -x "$compiler"
+        exit $?
+    fi
+done
+exit 1
+''',
     '''
 for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
     test -n "$root" || continue
