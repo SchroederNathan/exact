@@ -1293,7 +1293,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
-  [25, "Index large sets of native expression bodies by complete byte sequence to bound compiler memory."],
+  [38, "Index native expression bodies to bound compiler memory and compile the indexed product fixture (LLP 1172.008.002 D1)."],
   [35, "Keep typed provider delivery and conditional clipboard admission alongside native list feedback and its checks (LLP 1172.008.003 D4)."],
   [120, "Select development evaluation while preserving platform-specific admission, settings and measurements (LLP 1172.008.002 D1)."],
   [2, "Guard the terminal wake and dispose of caught callback payloads."],

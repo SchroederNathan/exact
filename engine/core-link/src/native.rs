@@ -175,9 +175,11 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
             "    body: exact_core_eval::lower,\n    opcodes: exact_core_eval::supports,\n",
         );
     } else {
+        const MAX_BODY_PATTERNS: usize = 256;
+        const MAX_PATTERN_BYTES: usize = 256;
         // Thousands of overlapping slice patterns exhaust rustc's pattern checker.
         // The set already orders whole bodies by their bytes, including any shared prefixes.
-        if bodies.len() > 256 {
+        if bodies.len() > MAX_BODY_PATTERNS {
             out.push_str(
                 "    body: |wire| {\n        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n",
             );
@@ -206,7 +208,7 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
                 let code = exact_core_eval::linked_body(bytes)?;
                 // The pattern checker recurses once per byte in a slice pattern.
                 // Keep small dispatch tables intact and compare long bodies as slices.
-                if bytes.len() > 256 {
+                if bytes.len() > MAX_PATTERN_BYTES {
                     write!(out, "        _ if wire == b\"{}\"", bytes.escape_ascii()).unwrap();
                 } else {
                     write!(out, "        {bytes:?}").unwrap();
