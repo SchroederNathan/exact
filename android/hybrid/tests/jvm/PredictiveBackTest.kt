@@ -31,6 +31,7 @@ object PredictiveBackTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        require(args.size == 1) { "Expected one engine parity file" }
         testCurvesClampingAndScrim()
         testResolveStackTargetAndExactNativeHierarchy()
         testStackFrameGeometry()
@@ -39,9 +40,7 @@ object PredictiveBackTest {
         testSheetControllerLifecycleAndStaleSwipeFence()
         testOriginSurfaceClipAndDescendantHelpers()
         testMultiOutletFoldableFencingAndCommitExit()
-        if (args.isNotEmpty()) {
-            testRealEngineWireParity(File(args[0]))
-        }
+        testRealEngineWireParity(File(args.single()))
         println("PredictiveBackTest: all 9 suites passed")
     }
 
