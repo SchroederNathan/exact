@@ -9,6 +9,16 @@ pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
 pub(super) mod window_hooks;
 pub(super) use window_hooks::{attach_development_sources, attach_navigation_hosts, owner_policy};
 
+pub const TEXT_INPUT_ALIGNMENT: &str = "  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? { textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) } ?? .natural }\n";
+pub const TEXT_INPUT_DIRECTION: &str = r"  func applyTextInputDirection(_ id: UInt32, _ input: TextInputView) {
+    switch writingDirection(id) {
+    case .rightToLeft: input.semanticContentAttribute = .forceRightToLeft
+    case .leftToRight: input.semanticContentAttribute = .forceLeftToRight
+    default: input.semanticContentAttribute = .unspecified
+    }
+  }
+";
+
 /// C header declarations for the opt-in `ibex3` app carrier (`exact-apple-session --features ibex-carrier`).
 pub const IBEX_CARRIER_C_HEADER: &str = "\
 void *exact_ibex_carrier_create(const uint8_t *, size_t, const uint8_t *, size_t);\n\
@@ -672,20 +682,10 @@ impl SwiftHooks {
                     );
                 }
                 if self.text_styles {
-                    out.push_str(
-                        "  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? { textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) } ?? .natural }\n",
-                    );
+                    out.push_str(TEXT_INPUT_ALIGNMENT);
                 }
                 if self.typography {
-                    out.push_str(
-                        "  func applyTextInputDirection(_ id: UInt32, _ input: TextInputView) {\n\
-                         \x20   switch writingDirection(id) {\n\
-                         \x20   case .rightToLeft: input.semanticContentAttribute = .forceRightToLeft\n\
-                         \x20   case .leftToRight: input.semanticContentAttribute = .forceLeftToRight\n\
-                         \x20   default: input.semanticContentAttribute = .unspecified\n\
-                         \x20   }\n\
-                         \x20 }\n",
-                    );
+                    out.push_str(TEXT_INPUT_DIRECTION);
                 }
             }
         }

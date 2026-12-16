@@ -111,8 +111,8 @@ use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
 pub use swift_hooks::window_hooks::SCROLL_EDGE_HOOKS;
 pub use swift_hooks::{
-    emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, TIER2_TEXT_C_HEADER,
-    WORKER_ENGINE_C_HEADER,
+    emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, TEXT_INPUT_ALIGNMENT,
+    TEXT_INPUT_DIRECTION, TIER2_TEXT_C_HEADER, WORKER_ENGINE_C_HEADER,
 };
 pub mod resident;
 pub mod seed_patches;

@@ -2,7 +2,7 @@ check = "cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects -
 # Allow 977 s for resident input and native controls, 1220 s for accessibility and 126 s for textarea composition.
 # Hourly derives the run deadline from the sum of its distinct candidates' effective phase allowances plus wrapper overhead.
 hourly_seconds = 2323.0
-# The candidates exit 77 when a foreign checkout holds every simulator slot.
+# Candidates that use the session pool exit 77 when another checkout holds every slot.
 unavailable_exit = 77
 
 gate = false
