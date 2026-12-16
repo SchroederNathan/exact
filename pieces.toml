@@ -1861,6 +1861,7 @@ grow = [
   [110, "Share the layout driver's retained style and check complete equality and rollback (LLP 1190 C4)."],
   [85, "Admit passive outlines, distinguish style snapshots from presenters and check linked rows once per plan or node (LLP 1190)."],
   [36, "Carry background provenance from inspector routes and their resolved scrolls into native chrome (LLP 1263.001 D1)."],
+  [-1, "Keep plan validation and both admission entry points in one module (LLP 1190)."],
 ]
 
 [[piece]]
