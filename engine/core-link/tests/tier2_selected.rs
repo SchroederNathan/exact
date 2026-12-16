@@ -836,6 +836,10 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
         (Value::Number(0.), Set(Factor(0))),
         (Value::Number(1.5), Set(Factor(1.5_f32.to_bits()))),
         (Value::str("1.25REM"), Set(Rem(1.25_f32.to_bits()))),
+        (
+            Value::str("2.1267e37rem"),
+            Set(Rem(2.1267e37_f32.to_bits())),
+        ),
         (Value::str("\t.15e1rem\n"), Set(Rem(1.5_f32.to_bits()))),
         (Value::str(" NORMAL "), Set(Auto)),
         (Value::str(""), Clear),
@@ -864,6 +868,8 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
         "1.5rem\u{a0}",
         "\u{b}1rem",
         "1.5 rem",
+        "2.13e37rem",
+        "3e37rem",
         "3.4028235e38rem",
     ] {
         use exact_core::style_ir::{literal, StylePropId};

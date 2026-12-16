@@ -68,7 +68,9 @@ pub fn rem_line_height(number: &str) -> Option<V> {
         return None;
     }
     let n: f64 = number.parse().ok()?;
-    (n.abs() <= f64::from(f32::MAX) && n as f32 >= 0.).then_some(V::Rem((n as f32).to_bits()))
+    // The kernel first resolves relative lengths at the initial CSS font size.
+    let n = n as f32;
+    (n >= 0. && (n * 16.).is_finite()).then_some(V::Rem(n.to_bits()))
 }
 
 fn literal_colour(s: &str) -> Option<u32> {
