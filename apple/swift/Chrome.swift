@@ -428,8 +428,7 @@ extension SessionView {
         spec: chromeText(row.node, .chromeitem), testId: tid?.isEmpty == false ? tid : nil)
     }
     let sig = ChromeBarSignature(
-      back: backKey,
-      leading: leadingRows.map(itemKey), trailing: trailingRows.map(itemKey))
+      back: backKey, leading: leadingRows.map(itemKey), trailing: trailingRows.map(itemKey))
     guard cache.updateSignature(sig, for: controller, route: routeNode) else { return }
     func makeBarItem(_ item: ChromeBarItemKey) -> UIBarButtonItem {
       let (id, generation) = (item.id, item.generation)
@@ -589,8 +588,9 @@ extension SessionView {
     }
     for (outlet, group) in changed ? entryGroups() : [:] {
       for (col, colGroup) in Dictionary(grouping: group, by: \.column) {
-        let nav = col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)
-        guard let nav else { continue }
+        guard let nav = (col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)) else {
+          continue
+        }
         let hidden = syncChromeBackBindings(for: colGroup)
         nav.navigationBar.prefersLargeTitles = colGroup.contains { chrome($0.node)?.large == 1 }
         for entry in colGroup {
