@@ -262,6 +262,76 @@ fn a_calculated_line_height_from_a_fixed_helper_mounts() {
 }
 
 #[test]
+fn fixed_and_live_line_heights_share_a_mounted_property() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/mixed-leading.with.rs"));
+    const FIXED: Links = include!(concat!(env!("OUT_DIR"), "/mixed-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/mixed-leading.plan"
+    )))
+    .unwrap();
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        let ids = ["fixed", "live", "choice"];
+        let nodes = ids.map(|id| find(&mut engine, id));
+        for (step, expected) in [[38., 40., 25.5], [38., 40.5, 34.], [52., 40.5, 48.]]
+            .into_iter()
+            .enumerate()
+        {
+            if step == 1 {
+                let node = find(&mut engine, "go");
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+            } else if step == 2 {
+                assert_eq!(
+                    engine.resize(Viewport {
+                        font: 24.,
+                        ..VIEWPORT
+                    }),
+                    Verdict::Accepted
+                );
+            }
+            drain_scene(&mut engine, &mut scene);
+            for ((node, id), height) in nodes.into_iter().zip(ids).zip(expected) {
+                assert_eq!(find(&mut engine, id), node);
+                assert_eq!(
+                    scene.item(node).unwrap().node.height,
+                    height,
+                    "{id} step {step}"
+                );
+            }
+        }
+    }
+    check(CoreEngine::new(&plan, 7, host()).unwrap());
+    check(
+        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
+            &plan,
+            7,
+            host(),
+            LINKS,
+        )
+        .unwrap(),
+    );
+    refuses_incomplete::<{ LINKS.selection() }>(&plan, FIXED);
+    const NO_BODY: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            named: None,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    assert!(NO_BODY.styles.unwrap().font_math.is_some());
+    assert!(NO_BODY.styles.unwrap().insets.is_some());
+    let gaps = NO_BODY
+        .in_column(StyleColumn::Ios)
+        .admit_linked::<false, { LINKS.selection() }>(&plan)
+        .unwrap()
+        .missing;
+    assert!(gaps.contains_key("style.body-unlinked"), "{gaps:?}");
+}
+
+#[test]
 fn cleared_pixel_line_height_inherits_until_the_next_update() {
     const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/cleared-leading.with.rs"));
     let plan = Plan::decode(include_bytes!(concat!(

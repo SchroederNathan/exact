@@ -6,7 +6,7 @@ use crate::code::guarded_values;
 use crate::vocab::no_std_prelude::*;
 use alloc::collections::BTreeMap;
 use exact_core::{
-    style_ir::{StyleOperand, StyleValue},
+    style_ir::{literal, StyleOperand, StylePropId as P, StyleValue},
     CoreFault, SlotId, Turn,
 };
 use exact_plan::{BindingsId, BindingsRow, Plan, Value};
@@ -61,10 +61,24 @@ pub struct StyleUnit {
     pub baked: Option<crate::baked::Prepare>,
     pub paint: Option<&'static crate::paint::PaintUnit>,
     pub parse: StyleLink,
-    /// The live line-height reader is independent of any matching baked values.
-    pub line_height: Option<StyleLink>,
+    /// The selected readers for non-enumerated line heights.
+    pub line_height: Option<LineHeights>,
     pub bind: Option<Bind>,
 }
+/// Keep the template evaluator out of products with only ordinary scalar styles.
+#[derive(Clone, Copy)]
+pub struct LineHeights {
+    pub(crate) open: Option<StyleLink>,
+    template: fn(&Plan, &BindingsRow) -> Option<Value>,
+}
+
+pub const fn line_heights(open: Option<StyleLink>) -> Option<LineHeights> {
+    Some(LineHeights {
+        open,
+        template: crate::fixed_template,
+    })
+}
+
 pub type TypographyLink = fn(
     Box<dyn exact_core::layout_seam::LayoutDriver>,
 ) -> Result<Box<dyn exact_core::layout_seam::LayoutDriver>, String>;
@@ -100,12 +114,9 @@ pub const SCALAR_STYLES: StyleUnit = StyleUnit {
     parse: |_, _, _| None,
 };
 impl StyleUnit {
-    pub(crate) fn missing_environment(
-        &self,
-        prop: exact_core::style_ir::StylePropId,
-        value: StyleValue,
-    ) -> Option<&'static str> {
+    pub(crate) fn missing_environment(&self, prop: P, value: StyleValue) -> Option<&'static str> {
         match value {
+            StyleValue::Rem(_) if self.named.is_none() => Some("style.body-unlinked"),
             StyleValue::Inset(_) if self.insets.is_none() => Some("style.inset-unlinked"),
             StyleValue::Math(_)
                 if prop.font_math() && (self.font_math.is_none() || self.insets.is_none()) =>
@@ -127,10 +138,20 @@ impl StyleUnit {
             && b.id == crate::vocab::StyleId::LineHeight as u16
             && guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none()
         {
-            if self.named.is_none() && may_return_unit(p, b, "rem") {
-                return None;
+            let readers = self.line_height?;
+            match (readers.template)(p, b) {
+                Some(value) => match (self.parse)(p, b, &value)? {
+                    Declaration::Set(v)
+                        if self.missing_environment(P::LINE_HEIGHT, v).is_none() =>
+                    {
+                        self.parse
+                    }
+                    Declaration::Clear => self.parse,
+                    _ => return None,
+                },
+                None if self.named.is_none() && may_return_unit(p, b, "rem") => return None,
+                None => readers.open?,
             }
-            self.line_height?
         } else {
             self.parse
         };
@@ -203,8 +224,7 @@ pub(crate) struct Alternatives {
 /// Whether an open (unbounded) runtime style expression can be parsed dynamically by
 /// the dynamic style link (`exact_core_link::parse_style`). Display, overflow, grid
 /// templates, and shorthand keep closed admission so layout solver selection stays exact.
-pub fn open_style_supported(p: exact_core::style_ir::StylePropId) -> bool {
-    use exact_core::style_ir::StylePropId as P;
+pub fn open_style_supported(p: P) -> bool {
     p.limit().is_some()
         || p.scroll_spacing()
         || p.padding_side().is_some()
@@ -282,7 +302,7 @@ fn dynamic_style(
     p: &Plan,
     b: &BindingsRow,
     parse: StyleLink,
-    property: exact_core::style_ir::StylePropId,
+    property: P,
     tracked: Option<(u16, bool)>,
 ) -> Option<Box<dyn BoundStyle>> {
     let is_open = guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none();
@@ -327,7 +347,7 @@ pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
 
 pub(crate) use exact_num::css_f64 as parse_css_number_open;
 
-fn with_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
+fn strip_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
     let (number, unit) = token.split_at_checked(token.len().checked_sub(expected.len())?)?;
     unit.eq_ignore_ascii_case(expected).then_some(number)
 }
@@ -350,15 +370,15 @@ pub fn open_line_height(value: &Value) -> Option<Declaration> {
         return Some(Set(StyleValue::Auto));
     }
     let css = word.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
-    if let Some(number) = with_unit(css, "rem") {
-        return exact_core::style_ir::literal::rem_line_height(number).map(Set);
+    if let Some(number) = strip_unit(css, "rem") {
+        return literal::rem_line_height(number).map(Set);
     }
-    let px = parse_css_number_open(with_unit(s, "px")?)? as f32;
-    exact_core::style_ir::literal::pixel_line_height(px).map(Set)
+    let px = parse_css_number_open(strip_unit(s, "px")?)? as f32;
+    literal::pixel_line_height(px).map(Set)
 }
 
 fn parse_pixel_length_open(token: &str) -> Option<f32> {
-    let px = with_unit(token, "px");
+    let px = strip_unit(token, "px");
     let number = px.unwrap_or(token);
     let bytes = number.as_bytes();
     if px.is_some() && !bytes.is_empty() && bytes.len() <= 7 {
@@ -458,12 +478,8 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                 PaintField::Corner(i) => {
                     if let Some(text) = value.as_str() {
                         let text = text.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
-                        let end = text.len().saturating_sub(3);
-                        if text
-                            .get(end..)
-                            .is_some_and(|s| s.eq_ignore_ascii_case("rem"))
-                        {
-                            return PaintOp::rem(i, parse_css_number_open(&text[..end])? as f32)
+                        if let Some(number) = strip_unit(text, "rem") {
+                            return PaintOp::rem(i, parse_css_number_open(number)? as f32)
                                 .map(Declaration::Paint);
                         }
                     }
@@ -525,12 +541,8 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                 | PaintField::Border(_) => {
                     let raw = value.as_str()?.trim();
                     let resolved = crate::theme::colour(_p, raw).unwrap_or(raw);
-                    let lit = exact_core::style_ir::literal::Literal::Str(resolved);
-                    let pair = match exact_core::style_ir::literal::value_in(
-                        exact_core::style_ir::StylePropId::COLOR,
-                        lit,
-                        None,
-                    )? {
+                    let lit = literal::Literal::Str(resolved);
+                    let pair = match literal::value_in(P::COLOR, lit, None)? {
                         StyleValue::Color(c) => [c, c],
                         StyleValue::ColorPair(p) => p,
                         _ => return None,
@@ -576,7 +588,6 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
         })
         .filter(|_| crate::binding_closed_values(_p, b, |_| Some(())).is_none());
     if let Some(number) = percentage {
-        use exact_core::style_ir::StylePropId as P;
         let id = crate::vocab::StyleId::from_bit(u32::from(b.id))?;
         if id.codec() != exact_schema::StyleCodec::Dimension || id.refuses_percent() {
             return None;
@@ -592,7 +603,7 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
             .contains(&points)
             .then_some(Declaration::Set(StyleValue::Percent(points as i32)));
     }
-    if property == exact_core::style_ir::StylePropId::FONT_FAMILY {
+    if property == P::FONT_FAMILY {
         match value {
             Value::Number(n)
                 if n.is_finite()
@@ -613,11 +624,11 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
         }
     }
     let lit = match value {
-        Value::Bool(b) => exact_core::style_ir::literal::Literal::Bool(*b),
-        Value::Number(n) => exact_core::style_ir::literal::Literal::Number(*n),
-        v => exact_core::style_ir::literal::Literal::Str(v.as_str()?),
+        Value::Bool(b) => literal::Literal::Bool(*b),
+        Value::Number(n) => literal::Literal::Number(*n),
+        v => literal::Literal::Str(v.as_str()?),
     };
-    exact_core::style_ir::literal::value_in(property, lit, None).map(Declaration::Set)
+    literal::value_in(property, lit, None).map(Declaration::Set)
 }
 
 /// A changed border (or gesture-target height) can leave the frame unchanged. Its
@@ -631,7 +642,7 @@ pub fn bind_painted_style(
     let property = crate::support::binding_style(b)?;
     let is_border =
         property.border_width_side().is_some() || property.border_style_side().is_some();
-    let is_gesture_height = property == exact_core::style_ir::StylePropId::HEIGHT
+    let is_gesture_height = property == P::HEIGHT
         && p.bindings.iter().any(|x| {
             x.kind == exact_plan::BindingKind::Prop && x.id == crate::vocab::PropId::Dataset as u16
         });

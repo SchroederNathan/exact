@@ -44,9 +44,9 @@ mod paint_field;
 pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
     bind_selected_style, bind_style, display_forms, flex_columns, forms, guard_calls,
-    guarded_forms, literal_value, math_px, may_return_unit, open_line_height, open_style_supported,
-    parse_scalar_open, solvers, BoundStyle, Declaration, GridLink, StyleLink, StyleUnit,
-    SCALAR_STYLES,
+    guarded_forms, line_heights, literal_value, math_px, may_return_unit, open_line_height,
+    open_style_supported, parse_scalar_open, solvers, BoundStyle, Declaration, GridLink,
+    LineHeights, StyleLink, StyleUnit, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{

@@ -42,17 +42,16 @@ impl Mounted {
     ) -> Option<crate::Declaration> {
         let (unit, bindings) = self.dynamic.as_ref()?;
         let binding = bindings.get(&(p, written))?;
-        let parse = if p == StylePropId::LINE_HEIGHT {
-            unit.line_height?
-        } else {
-            unit.parse
-        };
         let value = match value {
             Literal::Number(n) => exact_plan::Value::Number(n),
             Literal::Str(s) => exact_plan::Value::str(s),
             Literal::Bool(b) => exact_plan::Value::Bool(b),
         };
-        parse(&self.plan, binding, &value)
+        // A fixed helper and a live row can share the same property and written flag.
+        (unit.parse)(&self.plan, binding, &value).or_else(|| {
+            (p == StylePropId::LINE_HEIGHT).then_some(())?;
+            (unit.line_height?.open?)(&self.plan, binding, &value)
+        })
     }
 }
 impl exact_core::style_ir::literal::Baked for Mounted {

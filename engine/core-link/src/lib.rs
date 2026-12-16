@@ -114,7 +114,7 @@ const DYNAMIC_STYLES: StyleUnit = StyleUnit {
     baked: Some(exact_core_plan::baked::prepare_with::<STYLE_CHOICES>),
     paint: Some(&BOUND_PAINT),
     parse: style::parse,
-    line_height: Some(style::parse),
+    line_height: exact_core_plan::line_heights(Some(style::parse)),
     bind: Some(exact_core_plan::bind_painted_style),
     offsets: Some(&exact_core_plan::OFFSET_BASES),
 };
@@ -253,7 +253,7 @@ const fn dynamic_for<const ROWS: u32>(column: StyleColumn) -> Links {
     const fn unit<const COLUMN: usize, const ROWS: u32>() -> StyleUnit {
         StyleUnit {
             parse: parse_in::<COLUMN>,
-            line_height: Some(parse_in::<COLUMN>),
+            line_height: exact_core_plan::line_heights(Some(parse_in::<COLUMN>)),
             paint: Some(&const { loader_paint::<ROWS>() }),
             ..DYNAMIC_STYLES
         }
@@ -277,7 +277,7 @@ const TERMINAL_STYLES: StyleUnit = StyleUnit {
     grid: Some(grid::TERMINAL_LINK),
     typography: Some(exact_core_layout::terminal::with_typography),
     parse: parse_in::<5>,
-    line_height: Some(parse_in::<5>),
+    line_height: exact_core_plan::line_heights(Some(parse_in::<5>)),
     ..DYNAMIC_STYLES
 };
 
@@ -897,7 +897,7 @@ fn style_entries(
     let mut table_choices = BTreeSet::new();
     let mut computed = grid_choices;
     let mut open_scalar = false;
-    let mut line_height = "None";
+    let mut line_height = None;
     let mut open_edge = false;
     let mut paints = false;
     let mut bound_paint = false;
@@ -1217,33 +1217,33 @@ fn style_entries(
                     {
                         table_choices.insert(binding);
                     }
-                    if let Some(value) = exact_core_plan::fixed_template(p, &b) {
+                    if id == StyleId::LineHeight {
+                        table_choices.insert(binding);
+                        if let Some(v) = exact_core_plan::fixed_template(p, &b) {
+                            arm(&v, parse_fn(p, &b, &v)?)?;
+                            line_height.get_or_insert("exact_core_plan::line_heights(None)");
+                        } else {
+                            body |= exact_core_plan::may_return_unit(p, &b, "rem");
+                            line_height = Some("exact_core_plan::line_heights(Some(|_, _, v| exact_core_plan::open_line_height(v)))");
+                        }
+                        continue;
+                    }
+                    if let Some(v) = exact_core_plan::fixed_template(p, &b) {
                         if let Some(
                             d @ Declaration::Set(StyleValue::Math(_) | StyleValue::Inset(_)),
-                        ) = parse_fn(p, &b, &value)
+                        ) = parse_fn(p, &b, &v)
                         {
-                            arm(&value, d)?;
+                            arm(&v, d)?;
                             continue;
                         }
                     }
-                    if id == StyleId::LineHeight {
-                        body |= exact_core_plan::may_return_unit(p, &b, "rem");
-                        line_height = "Some(|_, _, v| exact_core_plan::open_line_height(v))";
-                        table_choices.insert(binding);
-                        continue;
-                    }
                     style::open_padding(p, &b, parse_fn, &mut arm)?;
-                    for style::LengthTemplate {
-                        prefix,
-                        suffix,
-                        subtract,
-                        combine,
-                        id,
-                    } in style::open_lengths(p, &b, parse_fn)?
-                    {
+                    for term in style::open_lengths(p, &b, parse_fn)? {
+                        let (prefix, suffix, subtract) = (term.prefix, term.suffix, term.subtract);
                         table_choices.insert(binding);
                         let root =
-                            u16::try_from(link_math(id, Some(combine), &mut insets)?).ok()?;
+                            u16::try_from(link_math(term.id, Some(term.combine), &mut insets)?)
+                                .ok()?;
                         open_values.insert(format!(
                             "if b.id == {} && b.written == {} {{ if let Some(px) = exact_core_plan::math_px(v, {prefix:?}, {suffix:?}, {subtract}) {{ return Some(Set(MathPx({root}, px))); }} }}",
                             b.id, b.written
@@ -1320,6 +1320,7 @@ fn style_entries(
     } else {
         "None".into()
     };
+    let line_height = line_height.unwrap_or("None");
     let mut out =
         format!("Some(&exact_core_plan::StyleUnit {{ block: {block}, display_scope: {display_scope}, borders: {borders}, line_height: {line_height}, {named}");
     // A unit whose every literal is a column's has no arm to read the value.

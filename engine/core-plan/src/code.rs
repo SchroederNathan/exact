@@ -1277,14 +1277,8 @@ pub fn fixed_template(
 pub(crate) fn guarded_values<const SELECT: u32>(
     p: &exact_plan::Plan,
     b: &exact_plan::BindingsRow,
-    mut add: impl FnMut(exact_plan::Value) -> Option<()>,
+    add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
-    if b.kind == exact_plan::BindingKind::Style && b.id == crate::vocab::StyleId::LineHeight as u16
-    {
-        if let Some(value) = fixed_template(p, b) {
-            return add(value);
-        }
-    }
     domain::values::<SELECT>(p, b, false, false, add)
 }
 

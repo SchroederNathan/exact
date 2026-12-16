@@ -175,6 +175,24 @@ component App:
         "calc(3rem",
     ),
     (
+        "mixed-leading",
+        r#"fn leading(n: number) -> string = `calc(2rem + ${n}px)`
+component App:
+  state size = 40
+  action change:
+    size = size + 0.5
+  view:
+    column font-size=20:
+      button "Go" press=change testId="go"
+      if size > 0:
+        text "A" testId="fixed" line-height=leading(4)
+        text "B" testId="live" line-height=`${size}px`
+      text "C" testId="choice" line-height=(size == 40 ? "1.5rem" : "2rem")
+"#,
+        "line-height=`${size}px`",
+        "width=`${size}px`",
+    ),
+    (
         "cleared-leading",
         r#"component App:
   state height = "40px"
