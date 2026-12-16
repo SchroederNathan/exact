@@ -69,6 +69,64 @@ fn pixel_line_height_mounts_without_other_style_tables() {
     );
     assert_ne!(LINKS.selection() & MOUNTED_STYLE, 0);
     assert_eq!(WITHOUT.selection() & MOUNTED_STYLE, 0);
+    const MISSING_READER: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            parse: WITHOUT.styles.unwrap().parse,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    const MISSING_TABLE: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            baked: None,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    for links in [MISSING_READER, MISSING_TABLE] {
+        let missing = links
+            .in_column(StyleColumn::Ios)
+            .admit_linked::<{ LINKS.data.is_some() }, { LINKS.selection() }>(&plan)
+            .unwrap()
+            .missing;
+        assert!(!missing.contains_key("evaluator.body-unlinked"));
+        assert!(
+            missing.contains_key("regions.style-binding.computed"),
+            "{missing:?}"
+        );
+    }
+    let unmounted = LINKS
+        .in_column(StyleColumn::Ios)
+        .admit_linked::<{ LINKS.data.is_some() }, { LINKS.selection() & !MOUNTED_STYLE }>(&plan)
+        .unwrap()
+        .missing;
+    assert!(
+        unmounted.contains_key("regions.style-binding.computed"),
+        "{unmounted:?}"
+    );
+}
+
+#[test]
+fn a_calculated_line_height_from_a_fixed_helper_mounts() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/template-leading.with.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/template-leading.plan"
+    )))
+    .unwrap();
+    let sizes = [(38., 20.)];
+    check(CoreEngine::new(&plan, 7, host()).unwrap(), None, sizes);
+    check(
+        CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, host(), LINKS)
+        .unwrap(),
+        None,
+        sizes,
+    );
 }
 
 #[test]

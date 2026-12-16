@@ -866,6 +866,7 @@ fn style_entries(
     base_links: Links,
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
 ) -> Option<String> {
+    use exact_kernel_style::StyleId;
     use std::fmt::Write;
     let styles = base_links.styles?;
     let parse_fn = styles.parse;
@@ -921,7 +922,7 @@ fn style_entries(
                 && b.id == exact_kernel_style::PropId::FontShorthand as u16;
             continue;
         }
-        if b.id == exact_kernel_style::StyleId::GridTemplateColumns as u16 {
+        if b.id == StyleId::GridTemplateColumns as u16 {
             for (_, word) in exact_core_plan::grid_templates::<true>(p, &b) {
                 let tracks = grid::tracks(word)?;
                 templates.insert(format!("{word:?} => Some(&{tracks:?}),"));
@@ -930,7 +931,7 @@ fn style_entries(
             styled = true;
             continue;
         }
-        let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
+        let id = StyleId::from_bit(u32::from(b.id))?;
         let mut link_math = |orig_id, combine: Option<style::math::Combine>, insets: &mut bool| {
             if style_operand(id).is_some_and(|prop| prop.font_math()) {
                 font_math = true;
@@ -1104,13 +1105,12 @@ fn style_entries(
             continue;
         }
         styled = true;
-        if id == exact_kernel_style::StyleId::Rotate {
+        if id == StyleId::Rotate {
             *rotation.get_or_insert(false) |= exact_core_plan::literal_value(p, &b).is_none();
         }
-        scale_origin |= id == exact_kernel_style::StyleId::TransformOrigin;
+        scale_origin |= id == StyleId::TransformOrigin;
         borders |= style_operand(id).is_some_and(|p| p.border_style_side().is_some());
-        let paint = paint::field(id.name()).is_some()
-            || id == exact_kernel_style::StyleId::PlaceholderColor;
+        let paint = paint::field(id.name()).is_some() || id == StyleId::PlaceholderColor;
         // A literal a metric column decides has an answer for each column that gives it
         // one, and none from the column this process shows.
         if let Some(v) = exact_core_plan::literal_value(p, &b) {
@@ -1162,9 +1162,7 @@ fn style_entries(
         if paint
             || matches!(
                 id,
-                exact_kernel_style::StyleId::BoxShadow
-                    | exact_kernel_style::StyleId::Animation
-                    | exact_kernel_style::StyleId::ExitAnimation
+                StyleId::BoxShadow | StyleId::Animation | StyleId::ExitAnimation
             )
         {
             if let Some(v) = exact_core_plan::literal_value(p, &b) {
@@ -1214,10 +1212,12 @@ fn style_entries(
                         ) = parse_fn(p, &b, &value)
                         {
                             arm(&value, d)?;
-                            continue;
+                            if id != StyleId::LineHeight {
+                                continue;
+                            }
                         }
                     }
-                    if id == exact_kernel_style::StyleId::LineHeight {
+                    if id == StyleId::LineHeight {
                         body |= style::may_return_unit(p, &b, "rem");
                         open_values.insert(format!(
                             "if b.id == {} {{ return exact_core_plan::open_line_height(v); }}",
@@ -1251,7 +1251,7 @@ fn style_entries(
             }
             continue;
         };
-        if id == exact_kernel_style::StyleId::Display {
+        if id == StyleId::Display {
             let block = forms.iter().any(|(v, _)| v.as_str() == Some("block"));
             bound_block |= block;
             bound_display |= !block;
@@ -1371,7 +1371,7 @@ fn style_entries(
             write!(out, "{fields} => exact_core_plan::{edge}(p,b,parse), ").unwrap();
         }
         if selected_display {
-            let display = exact_kernel_style::StyleId::Display as u16;
+            let display = StyleId::Display as u16;
             write!(
                 out,
                 "{display} => exact_core_plan::bind_selected_style::<{choices}>(p,b,parse), "

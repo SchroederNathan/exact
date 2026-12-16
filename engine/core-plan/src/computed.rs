@@ -265,6 +265,15 @@ pub fn bind_scalar_style(
         .or_else(|| crate::terminal_style(&key))?
         .style()?;
     let is_open = guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none();
+    // A scalar reader for a different property cannot resolve an open line height.
+    if property == exact_core::style_ir::StylePropId::LINE_HEIGHT
+        && !matches!(
+            parse(p, b, &Value::Number(1.)),
+            Some(Declaration::Set(StyleValue::Factor(_)))
+        )
+    {
+        return None;
+    }
     (is_open && open_style_supported(property)).then(|| {
         Box::new(DynamicStyle {
             binding: *b,

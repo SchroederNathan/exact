@@ -115,6 +115,22 @@ component App:
         text "A" testId="letter" font-size=(diameter * 0.5) line-height=`${diameter}px`
 "#,
         " line-height=`${diameter}px`",
+        " width=`${diameter}px`",
+    ),
+    (
+        "template-leading",
+        r#"fn leading(n: number) -> string = `calc(2rem + ${n}px)`
+component App:
+  state visible = false
+  action show:
+    visible = true
+  view:
+    column:
+      button "Go" press=show testId="go"
+      if visible:
+        text "A" testId="letter" font-size=20 line-height=leading(4)
+"#,
+        " line-height=leading(4)",
         "",
     ),
     (
