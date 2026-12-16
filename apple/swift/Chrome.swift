@@ -85,6 +85,7 @@ extension UINavigationItem {
 }
 
 private struct ChromeBarSignature: Equatable {
+  let route: UInt32
   let back: ChromeBackKey?
   let leading: [ChromeBarItemKey]
   let trailing: [ChromeBarItemKey]
@@ -212,14 +213,12 @@ private final class ChromeBarCache {
   }
 
   @discardableResult
-  func updateSignature(_ next: ChromeBarSignature?, for controller: UIViewController, route: UInt32)
-    -> Bool
-  {
+  func updateSignature(_ next: ChromeBarSignature?, for controller: UIViewController) -> Bool {
     let key = ObjectIdentifier(controller)
-    if let old = entries[key], next == nil || old.controller === controller {
-      guard old.signature != next else { return false }
-      for item in old.signature.leading + old.signature.trailing where routeOfItem[item.id] == route
-      {
+    if let old = entries[key] {
+      let prior = old.signature
+      guard old.controller !== controller || prior != next else { return false }
+      for item in prior.leading + prior.trailing where routeOfItem[item.id] == prior.route {
         itemsByNode[item.id] = nil
         routeOfItem[item.id] = nil
       }
@@ -386,7 +385,7 @@ extension SessionView {
     #endif
     let hasHeader = chrome != nil && chrome?.bar != 2 && chrome?.header != 0
     guard hasHeader || backKey != nil else {
-      cache.updateSignature(nil, for: controller, route: routeNode)
+      cache.updateSignature(nil, for: controller)
       let bar = controller.navigationItem
       if bar.hidesBackButton
         || bar.leftBarButtonItems?.contains(where: { $0 is ProjectedBarButton }) == true
@@ -428,8 +427,9 @@ extension SessionView {
         spec: chromeText(row.node, .chromeitem), testId: tid?.isEmpty == false ? tid : nil)
     }
     let sig = ChromeBarSignature(
-      back: backKey, leading: leadingRows.map(itemKey), trailing: trailingRows.map(itemKey))
-    guard cache.updateSignature(sig, for: controller, route: routeNode) else { return }
+      route: routeNode, back: backKey, leading: leadingRows.map(itemKey),
+      trailing: trailingRows.map(itemKey))
+    guard cache.updateSignature(sig, for: controller) else { return }
     func makeBarItem(_ item: ChromeBarItemKey) -> UIBarButtonItem {
       let (id, generation) = (item.id, item.generation)
       let (title, symbol, label) = decodeChromeItemSpec(item.spec)

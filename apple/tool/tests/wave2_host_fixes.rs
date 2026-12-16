@@ -1126,6 +1126,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "old route dispatched a moved button",
         ),
         (
+            "route: routeNode, back: backKey",
+            "route: 0, back: backKey",
+            "retag lost the current button action",
+        ),
+        (
             "title.projected = false }",
             "title.projected = true }",
             "module received an inactive route",
@@ -1213,6 +1218,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             || from.starts_with("chromeItemRoute(id)")
             || from.starts_with("guard projected")
             || from.starts_with("|| needsAppearance")
+            || from.starts_with("route: routeNode, back:")
             || from.starts_with("title.projected"))
             && !stdout.contains("CHROME_NATIVE_SUBTITLE")
         {

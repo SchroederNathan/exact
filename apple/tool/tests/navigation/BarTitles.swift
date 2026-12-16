@@ -60,6 +60,24 @@ extension ChromeBarItemsMain {
       "reactivated title missed the new bar material")
     nav.navigationBar.scrollEdgeAppearance = edge
 
+    let beforeRetag = item.leftBarButtonItem?.primaryAction
+    let headerItems = snap.kids[21]!
+    func retag(_ route: UInt32) {
+      session.entriesByOutlet[1]![1].node = route
+      snap.chromes[route] = snap.chromes[20]
+      snap.chromes[route]?.node = route
+      for id in headerItems { snap.chromeItems[id]?.route = route }
+      session.applyNavigationChrome(changed: true, coverage: [])
+    }
+    retag(40)
+    beforeRetag?.performWithSender(nil, target: nil)
+    check(beforeRetag != nil && session.pressed.isEmpty, "retag kept the old route action")
+    item.leftBarButtonItem?.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.map(\.0) == [22], "retag lost the current button action")
+    session.pressed.removeAll()
+    retag(20)
+    snap.chromes[40] = nil
+
     let key = UInt64(7) << 32 | 22
     let removal = ExactSceneRemoval(table: SceneTable.node.rawValue, key: key)
     let explicit = ExactSceneRemoval(table: SceneTable.chromeitem.rawValue, key: 22)
