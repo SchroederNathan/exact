@@ -728,7 +728,8 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     );
     let traits = compile("traits", &field, &replaced, true);
 
-    let mut sim = Simulator::named(&format!("textarea-{}", std::process::id())).unwrap();
+    let mut sim =
+        Simulator::named_for_automation(&format!("textarea-{}", std::process::id())).unwrap();
     let run = |bin: &std::path::Path| simctl(&["spawn", &sim.id, bin.to_str().unwrap()]);
     for bin in [canvas, core] {
         let stdout = run(&bin).unwrap();
