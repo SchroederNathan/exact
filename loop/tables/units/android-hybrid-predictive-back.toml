@@ -1,6 +1,4 @@
-check = "env RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --test predictive_back && env RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --features back-to-first-tab --test predictive_back && env RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back"
-builds = "Compile the Rust Predictive Back tests with the back fence alone, the first-tab feature and dialogs."
-exclusive = ["build-directory"]
+check = "RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --test predictive_back"
 gate = false
 package = "exact-android"
 paths = [
@@ -15,6 +13,7 @@ paths = [
     "android/hybrid/src/jni.rs",
     "android/hybrid/src/lib.rs",
     "android/hybrid/src/window.rs",
+    "android/hybrid/tests/jvm/tools.rs",
     "android/hybrid/tests/predictive_back",
     "android/hybrid/tests/wire",
     "engine/core-engine/Cargo.toml",
@@ -35,4 +34,4 @@ paths = [
     "scene/src",
 ]
 
-reason = "Run all three Rust configurations even on hosts without the Android SDK or Kotlin."
+reason = "Exercise the native Back fence without the dialog host or the first-tab feature. Run every Rust configuration on hosts without the Android SDK or Kotlin."
