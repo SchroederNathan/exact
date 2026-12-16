@@ -2,6 +2,9 @@
 //! stub configurations against `android-36/android.jar` and running
 //! `exact.android.AndroidHybridRegressionTest` (`LLP 1177.010` W1 executable check).
 
+#[path = "jvm/tools.rs"]
+mod tools;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,47 +14,6 @@ fn repo_root() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("canonical repo root")
-}
-
-fn find_kotlinc() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("KOTLINC") {
-        let p = PathBuf::from(path);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_default();
-    for cand in [
-        PathBuf::from(
-            "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc",
-        ),
-        PathBuf::from(&home).join(".local/kotlinc/bin/kotlinc"),
-    ] {
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    let which = Command::new("sh")
-        .args(["-c", "command -v kotlinc"])
-        .output()
-        .ok()?;
-    if which.status.success() {
-        let s = String::from_utf8_lossy(&which.stdout).trim().to_owned();
-        if !s.is_empty() {
-            return Some(PathBuf::from(s));
-        }
-    }
-    None
-}
-
-fn find_android_jar() -> Option<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let sdk = std::env::var("ANDROID_HOME")
-        .or_else(|_| std::env::var("ANDROID_SDK_ROOT"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(home).join("Library/Android/sdk"));
-    let jar = sdk.join("platforms/android-36/android.jar");
-    jar.is_file().then_some(jar)
 }
 
 fn collect_files(dir: &Path, ext: &str, exclude_suffix: Option<&str>, out: &mut Vec<PathBuf>) {
@@ -96,58 +58,10 @@ impl Drop for TempDir {
 #[test]
 #[ignore = "compiles Android hybrid Kotlin host against android-36/android.jar and runs AndroidHybridRegressionTest on the JVM"]
 fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
-    let javac_major = Command::new("javac")
-        .arg("-version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            let text = format!(
-                "{} {}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            );
-            text.split_whitespace()
-                .nth(1)
-                .and_then(|ver| ver.split('.').next())
-                .and_then(|major| major.parse::<u32>().ok())
-        });
-    if javac_major.is_none_or(|v| v < 17) {
-        eprintln!(
-            "Android JVM test unavailable (exit 77): javac >= 17 required (found {javac_major:?})"
-        );
-        std::process::exit(77);
-    }
-    let Some(kotlinc) = find_kotlinc() else {
-        eprintln!("Android JVM test unavailable (exit 77): kotlinc not found");
-        std::process::exit(77);
-    };
-    let Some(android_jar) = find_android_jar() else {
-        eprintln!(
-            "Android JVM test unavailable (exit 77): platforms/android-36/android.jar not found"
-        );
-        std::process::exit(77);
-    };
-    let kotlinc = fs::canonicalize(&kotlinc).unwrap_or(kotlinc);
-    let Some(stdlib) = std::env::var("KOTLIN_STDLIB")
-        .map(PathBuf::from)
-        .ok()
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            let prefix = kotlinc.parent()?.parent()?;
-            [
-                prefix.join("lib/kotlin-stdlib.jar"),
-                prefix.join("libexec/lib/kotlin-stdlib.jar"),
-            ]
-            .into_iter()
-            .find(|p| p.is_file())
-        })
-    else {
-        eprintln!(
-            "Android JVM test unavailable (exit 77): kotlin-stdlib.jar not found beside {}",
-            kotlinc.display()
-        );
-        std::process::exit(77);
+    let jdk = tools::Jdk::resolve();
+    let android_jar = tools::android_jar(36, false);
+    let (Some(kotlinc), Some(stdlib)) = tools::kotlin() else {
+        tools::unavailable("kotlinc and kotlin-stdlib.jar required");
     };
 
     let root = repo_root();
@@ -181,7 +95,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         &mut shell_java,
     );
     run_checked(
-        Command::new("javac")
+        jdk.command("javac")
             .args(["--release", "17", "-cp"])
             .arg(&android_jar)
             .arg("-d")
@@ -198,7 +112,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         &mut jvm_stubs,
     );
     run_checked(
-        Command::new("javac")
+        jdk.command("javac")
             .args(["--release", "17", "-d"])
             .arg(&stub_android_classes)
             .args(&jvm_stubs),
@@ -219,7 +133,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     let full_cp = format!("{}:{}", android_jar.display(), shell_classes.display());
     run_checked(
-        Command::new(&kotlinc)
+        jdk.command(&kotlinc)
             .args(["-jvm-target", "17", "-cp", &full_cp])
             .args(&full_kt)
             .arg("-d")
@@ -248,7 +162,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     }
     stub_kt.sort();
     run_checked(
-        Command::new(&kotlinc)
+        jdk.command(&kotlinc)
             .args(["-jvm-target", "17", "-cp"])
             .arg(&android_jar)
             .args(&stub_kt)
@@ -385,7 +299,7 @@ object PlainStubParityTest {
     fs::create_dir_all(&plain_test_classes).unwrap();
     let plain_compile_cp = format!("{}:{}", stub_classes.display(), android_jar.display());
     run_checked(
-        Command::new(&kotlinc)
+        jdk.command(&kotlinc)
             .args(["-jvm-target", "17", "-cp", &plain_compile_cp])
             .arg(format!("-Xfriend-paths={}", stub_classes.display()))
             .arg(&plain_test_src)
@@ -406,7 +320,8 @@ object PlainStubParityTest {
         stdlib.display(),
     );
     let plain_stdout = run_checked(
-        Command::new("java").args(["-cp", &plain_run_cp, "exact.android.PlainStubParityTest"]),
+        jdk.command("java")
+            .args(["-cp", &plain_run_cp, "exact.android.PlainStubParityTest"]),
         "java PlainStubParityTest (stub variant with ExactNativeViewHostStubKt.class deleted)",
     );
     assert!(
@@ -427,7 +342,7 @@ object PlainStubParityTest {
     stub_video_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     stub_video_kt.sort();
     run_checked(
-        Command::new(&kotlinc)
+        jdk.command(&kotlinc)
             .args(["-jvm-target", "17", "-cp"])
             .arg(&android_jar)
             .args(&stub_video_kt)
@@ -448,7 +363,7 @@ object PlainStubParityTest {
         stdlib.display(),
     );
     let stub_video_stdout = run_checked(
-        Command::new("java").args(["-cp", &stub_video_run_cp, "exact.android.VideoCanvasTest"]),
+        jdk.command("java").args(["-cp", &stub_video_run_cp, "exact.android.VideoCanvasTest"]),
         "java VideoCanvasTest (plain-video stub variant with ExactNativeViewHostStubKt.class deleted)",
     );
     assert!(
@@ -465,7 +380,8 @@ object PlainStubParityTest {
         stdlib.display(),
     );
     let stdout = run_checked(
-        Command::new("java").args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"]),
+        jdk.command("java")
+            .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"]),
         "java AndroidHybridRegressionTest",
     );
     assert!(
@@ -473,7 +389,8 @@ object PlainStubParityTest {
         "unexpected JVM output: {stdout}"
     );
     let video_stdout = run_checked(
-        Command::new("java").args(["-cp", &run_cp, "exact.android.VideoCanvasTest"]),
+        jdk.command("java")
+            .args(["-cp", &run_cp, "exact.android.VideoCanvasTest"]),
         "java VideoCanvasTest",
     );
     assert!(

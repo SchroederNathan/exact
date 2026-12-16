@@ -1,7 +1,7 @@
 check = "RUSTFLAGS='--cfg exact_native --cfg exact_native_views' cargo test -p exact-android --test native_views -- --ignored --nocapture --exact native_view_tests::jvm_native_view_host_suite_runs"
-builds = "Compile the native scene event numbers and the Android native view host with exact_native and exact_native_views."
-exclusive = ["build-directory"]
 hourly_seconds = 100.0
+
+unavailable_exit = 77
 
 gate = false
 daily = true
@@ -9,47 +9,5 @@ daily = true
 package = "exact-android"
 
 paths = ["android/hybrid", "scene/tables/scene.json"]
-
-requires = [
-    '''
-jdk="${JAVA_HOME:-}"
-if [ -z "$jdk" ] || [ ! -f "$jdk/bin/java" ]; then
-    jdk="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-fi
-if [ -f "$jdk/bin/java" ]; then
-    test -x "$jdk/bin/java" || exit 1
-    javac="$jdk/bin/javac"
-else
-    command -v java || exit 1
-    javac=javac
-fi
-version=$("$javac" -version 2>&1 | sed -n 's/^javac \([0-9][0-9]*\).*/\1/p')
-test -n "$version" && test "$version" -ge 17
-''',
-    '''
-for kc in "${KOTLINC:-}" "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc" "$HOME/.local/kotlinc/bin/kotlinc" "$(command -v kotlinc)"; do
-    test -f "$kc" || continue
-    compiler=$(realpath "$kc") || continue
-    prefix=$(dirname "$(dirname "$compiler")")
-    if test -f "${KOTLIN_STDLIB:-}" || test -f "$prefix/lib/kotlin-stdlib.jar" || test -f "$prefix/libexec/lib/kotlin-stdlib.jar"; then
-        test -x "$compiler"
-        exit $?
-    fi
-done
-exit 1
-''',
-    '''
-for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
-    test -n "$root" || continue
-    for jar in "$root"/platforms/android-*/android.jar; do
-        test -f "$jar" || continue
-        api=${jar%/android.jar}
-        api=${api##*/android-}
-        test "${api%%[.-]*}" -ge 36 2>/dev/null && exit 0
-    done
-done
-exit 1
-''',
-]
 
 reason = "Run the native view host against Android framework doubles with event numbers from the Rust scene. A separate named filter makes a missing native build flag fail as an empty test run."

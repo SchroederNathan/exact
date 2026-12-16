@@ -2,7 +2,8 @@ use super::*;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+#[path = "../jvm/tools.rs"]
+mod tools;
 
 struct ParityCase {
     name: String,
@@ -198,6 +199,9 @@ fn android_predictive_back_jvm_compile_and_regressions() {
         "run with RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' so CoreEngine back-guard and fence enforcement are compiled"
     );
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let jdk = tools::Jdk::resolve();
+    let android_jar = tools::android_jar(34, true);
+    let (kotlinc, kotlin_stdlib) = tools::kotlin();
     let stage = TempDir::new("exact-pb-jvm");
 
     // Generate real engine wire parity cases (P11/P12) comparing Kotlin's resolveStackTarget
@@ -283,38 +287,15 @@ set -euo pipefail
 hybrid_root="$1"
 stage="$2"
 parity_file="$3"
-
-case "$(uname -s)" in
-    Linux) default_sdk="$HOME/Android/Sdk" ;;
-    Darwin) default_sdk="$HOME/Library/Android/sdk" ;;
-    *) echo "unsupported OS" >&2; exit 77 ;;
-esac
-sdk="${ANDROID_HOME:-$default_sdk}"
-android_jar=$(ls "$sdk"/platforms/android-3[4-9]/android.jar "$sdk"/platforms/android-[4-9][0-9]/android.jar 2>/dev/null | sort -V | tail -1 || true)
-if [ -z "$android_jar" ] || [ ! -f "$android_jar" ]; then
-    echo "API 34+ android.jar not found under $sdk/platforms (exit 77)" >&2
-    exit 77
-fi
-if ! command -v java >/dev/null 2>&1 || ! command -v javac >/dev/null 2>&1; then
-    echo "java/javac unavailable (exit 77)" >&2
-    exit 77
-fi
-
-kotlinc="${KOTLINC:-/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc}"
-if [ ! -x "$kotlinc" ] && [ -x "$HOME/.local/kotlinc/bin/kotlinc" ]; then
-    kotlinc="$HOME/.local/kotlinc/bin/kotlinc"
-fi
-if [ ! -x "$kotlinc" ] && command -v kotlinc >/dev/null 2>&1; then
-    kotlinc=$(command -v kotlinc)
-fi
+android_jar="$4"
+kotlinc="$5"
+kotlin_stdlib="$6"
 kotlin_compiler_jar=""
 if [ ! -x "$kotlinc" ] && [ -d "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable" ]; then
     kotlin_compiler_jar=$(ls -1 "$HOME"/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/*/*/kotlin-compiler-embeddable-*.jar 2>/dev/null | sort -V | tail -1 || true)
 fi
-kotlin_stdlib="${KOTLIN_STDLIB:-/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/lib/kotlin-stdlib.jar}"
-if [ ! -f "$kotlin_stdlib" ] && [ -x "$kotlinc" ]; then
-    kdir=$(CDPATH= cd -- "$(dirname -- "$kotlinc")/.." && pwd)
-    [ -f "$kdir/lib/kotlin-stdlib.jar" ] && kotlin_stdlib="$kdir/lib/kotlin-stdlib.jar"
+if [ ! -f "$kotlin_stdlib" ]; then
+    kotlin_stdlib="/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/lib/kotlin-stdlib.jar"
 fi
 if [ ! -f "$kotlin_stdlib" ] && [ -d "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib" ]; then
     kotlin_stdlib=$(ls -1 "$HOME"/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/*/*/kotlin-stdlib-*.jar 2>/dev/null | grep -v -- "-sources\|-javadoc" | sort -V | tail -1 || true)
@@ -436,18 +417,22 @@ fi
 java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
 "#;
 
-    let out = Command::new("bash")
+    let out = jdk
+        .command("bash")
         .args(["-c", script, "pb-jvm"])
         .arg(&root)
         .arg(stage.path())
         .arg(&parity_file)
+        .arg(android_jar)
+        .arg(kotlinc.unwrap_or_default())
+        .arg(kotlin_stdlib.unwrap_or_default())
         .output()
         .expect("invoke bash for PredictiveBackTest");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     if out.status.code() == Some(77) {
-        eprintln!("Android SDK / Kotlin compiler unavailable (exit 77):\n{stderr}");
-        std::process::exit(77);
+        drop(stage);
+        tools::unavailable(&stderr);
     }
     assert!(
         out.status.success(),
