@@ -1,7 +1,7 @@
 check = "cargo test -p exact-apple-tool --test s2_textarea -- --ignored --nocapture"
 builds = "Compile the UIKit field and textarea sources and their seeded copies for the simulator."
 exclusive = ["simulator"]
-hourly_seconds = 73.0
+hourly_seconds = 126.0
 
 gate = false
 # defects-ios-simulator runs this unit each hour.
