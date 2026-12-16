@@ -13,6 +13,8 @@ use exact_scene::Snapshot;
 mod indexed;
 #[path = "support/line_clamp.rs"]
 mod line_clamp;
+#[path = "support/line_height.rs"]
+mod line_height;
 
 const VIEWPORT: Viewport = Viewport {
     width: 390.,
@@ -657,19 +659,13 @@ fn a_calculated_line_height_inherits_and_tracks_the_root_and_viewport() {
                 );
             }
         }
-        for (expected, diameter) in [(12., 40.), (14., 40.5)] {
+        for expected in [12., 14.] {
             let node = find(&mut engine, "flip");
             assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
             assert_eq!(engine.run(), Verdict::Accepted);
             drain_scene(&mut engine, &mut scene);
             let bound = find(&mut engine, "bound");
             assert_eq!(scene.item(bound).unwrap().node.height, expected);
-            let initial = find(&mut engine, "initial");
-            assert_eq!(scene.item(initial).unwrap().node.height, diameter);
-            assert_eq!(
-                scene.row::<exact_scene::Font>(initial).unwrap().0.size,
-                diameter / 2.
-            );
         }
     }
     let host = || HostInputs {

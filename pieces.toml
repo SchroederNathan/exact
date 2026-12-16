@@ -1333,6 +1333,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [1, "Select the mounted parser for live line heights without other style tables (LLP 1172.004 E3)."],
   [35, "Keep typed provider delivery and conditional clipboard admission alongside native list feedback and its checks (LLP 1172.008.003 D4)."],
   [120, "Select development evaluation while preserving platform-specific admission, settings and measurements (LLP 1172.008.002 D1)."],
   [2, "Guard the terminal wake and dispose of caught callback payloads."],
