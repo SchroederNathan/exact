@@ -48,7 +48,7 @@ impl Mounted {
         // A fixed helper and a live row can share the same property and written flag.
         (unit.parse)(&self.plan, binding, &value).or_else(|| {
             (p == StylePropId::LINE_HEIGHT).then_some(())?;
-            (unit.line_height?.open?)(&self.plan, binding, &value)
+            (unit.line_height?.open?.0)(&self.plan, binding, &value)
         })
     }
 }

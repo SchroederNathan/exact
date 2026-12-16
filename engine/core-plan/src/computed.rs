@@ -65,16 +65,21 @@ pub struct StyleUnit {
     pub line_height: Option<LineHeights>,
     pub bind: Option<Bind>,
 }
-/// Keep the template evaluator out of products with only ordinary scalar styles.
+type UnitCheck = fn(&Plan, &BindingsRow, &str) -> bool;
+
+/// Only an open line height needs the unit check during admission.
 #[derive(Clone, Copy)]
 pub struct LineHeights {
-    pub(crate) open: Option<StyleLink>,
+    pub(crate) open: Option<(StyleLink, UnitCheck)>,
     template: fn(&Plan, &BindingsRow) -> Option<Value>,
 }
 
 pub const fn line_heights(open: Option<StyleLink>) -> Option<LineHeights> {
     Some(LineHeights {
-        open,
+        open: match open {
+            Some(read) => Some((read, may_return_unit)),
+            None => None,
+        },
         template: crate::fixed_template,
     })
 }
@@ -134,28 +139,32 @@ impl StyleUnit {
         paint: bool,
     ) -> Option<Box<dyn BoundStyle>> {
         let bind = (if paint { self.paint?.bind } else { self.bind })?;
-        let parse = if !paint
+        if !paint
             && b.id == crate::vocab::StyleId::LineHeight as u16
             && guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none()
         {
             let readers = self.line_height?;
-            match (readers.template)(p, b) {
-                Some(value) => match (self.parse)(p, b, &value)? {
-                    Declaration::Set(v)
-                        if self.missing_environment(P::LINE_HEIGHT, v).is_none() =>
-                    {
-                        self.parse
-                    }
-                    Declaration::Clear => self.parse,
-                    _ => return None,
-                },
-                None if self.named.is_none() && may_return_unit(p, b, "rem") => return None,
-                None => readers.open?,
+            if let Some(value) = (readers.template)(p, b) {
+                let valid = match (self.parse)(p, b, &value)? {
+                    Declaration::Set(v) => self.missing_environment(P::LINE_HEIGHT, v).is_none(),
+                    Declaration::Clear => true,
+                    _ => false,
+                };
+                valid.then_some(())?;
+            } else {
+                let (read, may_return) = readers.open?;
+                if self.named.is_none() && may_return(p, b, "rem") {
+                    return None;
+                }
+                return Some(Box::new(DynamicStyle {
+                    binding: *b,
+                    parse: self.parse,
+                    fallback: Some(read),
+                    tracked: None,
+                }));
             }
-        } else {
-            self.parse
-        };
-        bind(p, b, parse)
+        }
+        bind(p, b, self.parse)
     }
 }
 pub trait BoundStyle {
@@ -310,6 +319,7 @@ fn dynamic_style(
         Box::new(DynamicStyle {
             binding: *b,
             parse,
+            fallback: None,
             tracked,
         }) as Box<dyn BoundStyle>
     })
@@ -353,7 +363,7 @@ fn strip_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
 }
 
 /// Read live px and rem lengths, numeric factors, normal and inherited clears.
-/// Other values return None, which refuses the generated product's update.
+/// The caller tries exact linked declarations before using this reader.
 pub fn open_line_height(value: &Value) -> Option<Declaration> {
     use Declaration::{Clear, Set};
     if let Value::Number(n) = value {
@@ -677,6 +687,7 @@ fn choice_scalar(d: &Declaration, height: bool) -> Result<u32, CoreFault> {
 struct DynamicStyle {
     binding: BindingsRow,
     parse: StyleLink,
+    fallback: Option<StyleLink>,
     tracked: Option<(u16, bool)>,
 }
 
@@ -695,7 +706,9 @@ impl BoundStyle for DynamicStyle {
         let d = if matches!(value, Value::Option(None)) {
             Declaration::Clear
         } else {
-            (self.parse)(plan, &self.binding, value).ok_or(CoreFault::InvalidPlan)?
+            (self.parse)(plan, &self.binding, value)
+                .or_else(|| (self.fallback?)(plan, &self.binding, value))
+                .ok_or(CoreFault::InvalidPlan)?
         };
         if let Some((id, height)) = self.tracked {
             let scalar = choice_scalar(&d, height)?;

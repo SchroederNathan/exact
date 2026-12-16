@@ -193,6 +193,25 @@ component App:
         "width=`${size}px`",
     ),
     (
+        "linked-leading",
+        r#"fn leading(n: number) -> string = `calc(${n}rem + 4px)`
+component App:
+  state h = "calc(2rem + 4px)"
+  action change:
+    h = h == "calc(2rem + 4px)" ? "sample.heading" : (h == "sample.heading" ? "40px" : "calc(3rem + 4px)")
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Fixed" line-height=leading(2)
+      text "Token" line-height="sample.heading"
+      text "Direct" testId="direct" line-height=h
+      if h != "hidden":
+        text "Mounted" testId="mounted" line-height=h
+"#,
+        "line-height=leading(2)",
+        "line-height=leading(5)",
+    ),
+    (
         "cleared-leading",
         r#"component App:
   state height = "40px"
@@ -653,3 +672,27 @@ component Cards
     ("named", "component App\n  view\n    text \"A\" font-size=\"-exact-title1\"\n", "\"-exact-title1\"", "27"),
     ("fixed-paint", "component App\n  view\n    view width=\"0.875em\" background-color=\"red\"\n", " background-color=\"red\"", ""),
 ];
+
+pub fn compile(
+    output: &std::path::Path,
+    name: &str,
+    variant: &str,
+    source: &str,
+) -> exact_plan::Plan {
+    use std::fs;
+    let forma = match (name, variant) {
+        ("theme", "with") => Some("forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n"),
+        ("linked-leading", _) => Some("forma sample\n\ntheme\n  sample.heading: length = 26px\n"),
+        _ => None,
+    };
+    if let Some(forma) = forma {
+        let folder = output.join(format!("selection-{name}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("app.contract"), source).unwrap();
+        fs::write(folder.join("app.forma"), forma).unwrap();
+        contract::compile_path(&folder.join("app.contract"))
+    } else {
+        contract::compile(source)
+    }
+    .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+}

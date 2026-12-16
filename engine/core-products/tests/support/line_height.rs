@@ -446,3 +446,57 @@ fn live_rem_line_height_tracks_the_body_under_a_fixed_font() {
         .unwrap(),
     );
 }
+
+#[test]
+fn live_line_height_keeps_linked_calculations_and_theme_tokens() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/linked-leading.with.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/linked-leading.plan"
+    )))
+    .unwrap();
+    fn check(mut engine: impl Engine, generated: bool) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let nodes = ["direct", "mounted"].map(|id| find(&mut engine, id));
+        for (i, height) in [38., 52., 26., 40., 76.].into_iter().enumerate() {
+            if i == 1 {
+                assert_eq!(
+                    engine.resize(Viewport {
+                        font: 24.,
+                        ..VIEWPORT
+                    }),
+                    Verdict::Accepted
+                );
+            } else if i > 1 {
+                let node = find(&mut engine, "go");
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                if generated && i == 4 {
+                    assert_eq!(engine.run(), Verdict::CommitRefused);
+                    drain_scene(&mut engine, &mut scene);
+                    for node in nodes {
+                        assert_eq!(scene.item(node).unwrap().node.height, 40.);
+                    }
+                    return;
+                }
+                assert_eq!(engine.run(), Verdict::Accepted);
+            }
+            drain_scene(&mut engine, &mut scene);
+            for node in nodes {
+                assert_eq!(scene.item(node).unwrap().node.height, height, "step {i}");
+            }
+        }
+    }
+    check(CoreEngine::new(&plan, 7, host()).unwrap(), false);
+    check(
+        CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, host(), LINKS)
+        .unwrap(),
+        true,
+    );
+}
