@@ -193,6 +193,20 @@ impl Drop for TempDir {
 }
 
 #[test]
+fn only_a_single_ignored_jvm_filter_can_report_unavailable() {
+    let isolated = |args: &str| tools::isolated(args.split_whitespace().map(str::to_owned));
+    assert!(isolated(
+        "--ignored --exact probe --test-threads 1 --skip other"
+    ));
+    assert!(isolated("--ignored --exact --format=pretty -- probe"));
+    assert!(!isolated("--ignored --exact --test-threads 1"));
+    assert!(!isolated("--ignored --exact --skip probe"));
+    assert!(!isolated("--ignored --exact probe -- other"));
+    assert!(!isolated("--ignored -- probe --exact"));
+    assert!(!isolated("--include-ignored --exact probe"));
+}
+
+#[test]
 #[ignore = "compiles stub, dialog-only, routed-without-dialogs, and full Android hybrid Kotlin graphs against Android SDK and executes PredictiveBackTest with real-engine P11 wire parity on JVM"]
 fn android_predictive_back_jvm_compile_and_regressions() {
     assert!(
