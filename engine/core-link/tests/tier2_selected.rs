@@ -836,6 +836,7 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
         (Value::Number(0.), Set(Factor(0))),
         (Value::Number(1.5), Set(Factor(1.5_f32.to_bits()))),
         (Value::str("1.25REM"), Set(Rem(1.25_f32.to_bits()))),
+        (Value::str("\t.15e1rem\n"), Set(Rem(1.5_f32.to_bits()))),
         (Value::str(" NORMAL "), Set(Auto)),
         (Value::str(""), Clear),
         (Value::str("  "), Clear),
@@ -856,6 +857,24 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
         let value = Value::str(word);
         assert!(matches!(full(&value), Some(Invalid(_))), "{word}");
         assert_eq!(open(&value), None, "{word}");
+    }
+    for word in [
+        "1.rem",
+        "1.e2rem",
+        "1.5rem\u{a0}",
+        "\u{b}1rem",
+        "1.5 rem",
+        "3.4028235e38rem",
+    ] {
+        use exact_core::style_ir::{literal, StylePropId};
+        let value = Value::str(word);
+        assert!(matches!(full(&value), Some(Invalid(_))), "{word:?}");
+        assert_eq!(open(&value), None, "{word:?}");
+        assert_eq!(
+            literal::value(StylePropId::LINE_HEIGHT, literal::Literal::Str(word)),
+            None,
+            "{word:?}"
+        );
     }
     for n in [-1., f64::NAN, f64::INFINITY, f64::MAX] {
         assert_eq!(open(&Value::Number(n)), None);

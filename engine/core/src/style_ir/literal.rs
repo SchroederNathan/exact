@@ -61,6 +61,16 @@ pub fn pixel_line_height(px: f32) -> Option<V> {
     length(P::LINE_HEIGHT, f64::from(px), false)
 }
 
+/// A line height in rem, before the host supplies its body size.
+pub fn rem_line_height(number: &str) -> Option<V> {
+    // Rust accepts a trailing decimal point, including before an exponent. CSS requires a digit.
+    if number.split(['e', 'E']).next()?.ends_with('.') {
+        return None;
+    }
+    let n: f64 = number.parse().ok()?;
+    (n.abs() <= f64::from(f32::MAX) && n as f32 >= 0.).then_some(V::Rem((n as f32).to_bits()))
+}
+
 fn literal_colour(s: &str) -> Option<u32> {
     if s.eq_ignore_ascii_case("transparent") {
         return Some(0);
@@ -220,6 +230,7 @@ pub fn value_in(
         {
             Some(V::Factor((n as f32).to_bits()))
         }
+        (P::LINE_HEIGHT, Literal::Str(s)) => rem_line_height(s.strip_suffix("rem")?),
         (
             P::WIDTH
             | P::HEIGHT
@@ -297,8 +308,7 @@ pub fn value_in(
             | P::ROW_GAP
             | P::COLUMN_GAP
             | P::GAP
-            | P::BORDER
-            | P::LINE_HEIGHT,
+            | P::BORDER,
             Literal::Str(s),
         ) if s.ends_with("rem") => {
             let n: f32 = s.strip_suffix("rem")?.parse().ok()?;

@@ -281,7 +281,8 @@ fn with_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
     unit.eq_ignore_ascii_case(expected).then_some(number)
 }
 
-/// Read only the open line heights selected in this product.
+/// Read live px and rem lengths, numeric factors, normal and inherited clears.
+/// Other values return None, which refuses the generated product's update.
 pub fn open_line_height(value: &Value) -> Option<Declaration> {
     use Declaration::{Clear, Set};
     if let Value::Number(n) = value {
@@ -289,16 +290,17 @@ pub fn open_line_height(value: &Value) -> Option<Declaration> {
         return (*n >= 0. && factor.is_finite())
             .then_some(Set(StyleValue::Factor(factor.to_bits())));
     }
-    let s = value.as_str()?.trim();
+    let word = value.as_str()?;
+    let s = word.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("unset") || s.eq_ignore_ascii_case("inherit") {
         return Some(Clear);
     }
     if s.eq_ignore_ascii_case("normal") {
         return Some(Set(StyleValue::Auto));
     }
-    if let Some(number) = with_unit(s, "rem") {
-        let rem = parse_css_number_open(number)? as f32;
-        return (rem.is_finite() && rem >= 0.).then_some(Set(StyleValue::Rem(rem.to_bits())));
+    let css = word.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
+    if let Some(number) = with_unit(css, "rem") {
+        return exact_core::style_ir::literal::rem_line_height(number).map(Set);
     }
     let px = parse_css_number_open(with_unit(s, "px")?)? as f32;
     exact_core::style_ir::literal::pixel_line_height(px).map(Set)
