@@ -133,6 +133,16 @@ component App:
         "width=`${diameter}px`",
     ),
     (
+        "literal-leading",
+        r#"component App:
+  view:
+    column font-size=20:
+      text "A" testId="letter" line-height="1.5rem"
+"#,
+        "1.5rem",
+        "40px",
+    ),
+    (
         "unit-leading",
         r#"component App:
   state size = 1.5

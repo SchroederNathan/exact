@@ -936,6 +936,13 @@ fn style_entries(
             continue;
         }
         let id = StyleId::from_bit(u32::from(b.id))?;
+        let literal = exact_core_plan::literal_value(p, &b);
+        if id == StyleId::LineHeight {
+            body |= matches!(
+                literal.as_ref().and_then(|v| parse_fn(p, &b, v)),
+                Some(Declaration::Set(StyleValue::Rem(_)))
+            );
+        }
         let mut link_math = |orig_id, combine: Option<style::math::Combine>, insets: &mut bool| {
             if style_operand(id).is_some_and(|prop| prop.font_math()) {
                 font_math = true;
@@ -1110,23 +1117,23 @@ fn style_entries(
         }
         styled = true;
         if id == StyleId::Rotate {
-            *rotation.get_or_insert(false) |= exact_core_plan::literal_value(p, &b).is_none();
+            *rotation.get_or_insert(false) |= literal.is_none();
         }
         scale_origin |= id == StyleId::TransformOrigin;
         borders |= style_operand(id).is_some_and(|p| p.border_style_side().is_some());
         let paint = paint::field(id.name()).is_some() || id == StyleId::PlaceholderColor;
         // A literal a metric column decides has an answer for each column that gives it
         // one, and none from the column this process shows.
-        if let Some(v) = exact_core_plan::literal_value(p, &b) {
+        if let Some(v) = literal.as_ref() {
             let mut decided = false;
             for &col in metric_cols {
-                if let Some(decl) = metric(p, &b, &v, col) {
+                if let Some(decl) = metric(p, &b, v, col) {
                     named |= matches!(decl, Declaration::Set(v) if v.named_font().is_some());
                     lengths |= matches!(decl, Declaration::Set(StyleValue::LengthRamp(_)));
                     paints |= paint && matches!(decl, Declaration::Paint(_));
                     let expr = render_decl(decl)?;
                     let not = if b.written { "" } else { "!" };
-                    for (alias, guard) in style::guards(p, id, &v)? {
+                    for (alias, guard) in style::guards(p, id, v)? {
                         metrics.insert((
                             alias,
                             format!(
@@ -1157,10 +1164,10 @@ fn style_entries(
             Some(())
         };
         if let Some(declaration) = exact_core_plan::linked_declaration(p, &b, base_links) {
-            let v = exact_core_plan::literal_value(p, &b)?;
+            let v = literal.as_ref()?;
             baked |= !matches!(declaration, Declaration::Clear)
                 || !exact_core_plan::baked::scalar_clear(p, v.as_str());
-            arm(&v, declaration)?;
+            arm(v, declaration)?;
             continue;
         }
         if paint
@@ -1169,14 +1176,14 @@ fn style_entries(
                 StyleId::BoxShadow | StyleId::Animation | StyleId::ExitAnimation
             )
         {
-            if let Some(v) = exact_core_plan::literal_value(p, &b) {
-                let declaration = parse_fn(p, &b, &v)?;
+            if let Some(v) = literal.as_ref() {
+                let declaration = parse_fn(p, &b, v)?;
                 paints |= paint
                     && !matches!(
                         declaration,
                         Declaration::EmptyShadow | Declaration::EmptyAnim(_)
                     );
-                arm(&v, declaration)?;
+                arm(v, declaration)?;
                 continue;
             }
             if !paint {
@@ -1187,7 +1194,7 @@ fn style_entries(
             .is_some_and(|p| p.border_width_side().is_some() || p.border_style_side().is_some());
         let forms = exact_core_plan::guarded_forms::<STYLE_CHOICES>;
         let Some(forms) = forms(p, &b, parse_fn) else {
-            if exact_core_plan::literal_value(p, &b).is_none() {
+            if literal.is_none() {
                 if paint
                     && paint::field(id.name()).is_some_and(paint::PaintField::supports_open_scalar)
                 {
@@ -1285,7 +1292,7 @@ fn style_entries(
         (false, true, _) => "named: Some(exact_core::style_ir::named::LENGTHS_ONLY), ",
         (true, false, _) => "named: Some(exact_core_plan::NAMED_STYLES), ",
         (false, false, true) => "named: Some(exact_core::style_ir::named::BODY_READERS), ",
-        _ => "",
+        _ => "named: None, ",
     };
     let typography_fn = exact_core_plan::measures_typography(p).then_some(if terminal_surface {
         "exact_core_layout::terminal::with_typography"
@@ -1301,11 +1308,6 @@ fn style_entries(
             "Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}{typo}..exact_core_plan::SCALAR_STYLES }})"
         ));
     }
-    let named = if named.is_empty() {
-        "named: None, "
-    } else {
-        named
-    };
     let components = !p.component_defs.is_empty();
     let display_scope = if bound_display {
         format!("Some(exact_core_plan::display_in_scope::<{components}>)")
@@ -1483,10 +1485,7 @@ fn style_entries(
     } else {
         "None"
     };
-    let typography = match typography_fn {
-        Some(f) => format!("Some({f})"),
-        None => "None".to_owned(),
-    };
+    let typography = typography_fn.map_or_else(|| "None".into(), |f| format!("Some({f})"));
     write!(
         out,
         ", math: {math}, font_math: {font_math}, insets: {insets}, typography: {typography} }})"

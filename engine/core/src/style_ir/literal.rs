@@ -232,7 +232,10 @@ pub fn value_in(
         {
             Some(V::Factor((n as f32).to_bits()))
         }
-        (P::LINE_HEIGHT, Literal::Str(s)) => rem_line_height(s.strip_suffix("rem")?),
+        (P::LINE_HEIGHT, Literal::Str(s)) => {
+            names?;
+            rem_line_height(s.strip_suffix("rem")?)
+        }
         (
             P::WIDTH
             | P::HEIGHT

@@ -147,6 +147,51 @@ fn a_baked_factor_cannot_supply_the_live_line_height_reader() {
 }
 
 #[test]
+fn literal_rem_line_height_also_subscribes_under_a_fixed_font() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/literal-leading.with.rs"));
+    const PX: Links = include!(concat!(env!("OUT_DIR"), "/literal-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/literal-leading.plan"
+    )))
+    .unwrap();
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let letter = find(&mut engine, "letter");
+        assert_eq!(scene.item(letter).unwrap().node.height, 25.5);
+        assert_eq!(
+            engine.resize(Viewport {
+                font: 24.,
+                ..VIEWPORT
+            }),
+            Verdict::Accepted
+        );
+        drain_scene(&mut engine, &mut scene);
+        assert_eq!(scene.item(letter).unwrap().node.height, 36.);
+    }
+    check(CoreEngine::new(&plan, 7, host()).unwrap());
+    check(
+        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
+            &plan,
+            7,
+            host(),
+            LINKS,
+        )
+        .unwrap(),
+    );
+    assert!(LINKS.styles.unwrap().line_height.is_none());
+    assert!(PX.styles.unwrap().named.is_none());
+    assert!(!PX
+        .in_column(StyleColumn::Ios)
+        .admit_linked::<false, { PX.selection() }>(&plan)
+        .unwrap()
+        .missing
+        .is_empty());
+}
+
+#[test]
 fn pixel_links_cannot_supply_body_dependent_line_heights() {
     const REM: Links = include!(concat!(env!("OUT_DIR"), "/unit-leading.with.rs"));
     const PX: Links = include!(concat!(env!("OUT_DIR"), "/unit-leading.without.rs"));
