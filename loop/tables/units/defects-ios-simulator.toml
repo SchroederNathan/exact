@@ -10,7 +10,7 @@ platform = "macos"
 whole_tables = true
 cargo_inputs = true
 
-builds = "The candidates compile and drive the iOS simulator hosts and the control and accessibility observers."
+builds = "Compile and drive the iOS simulator hosts, the UIKit field and textarea probes, and the control and accessibility observers."
 exclusive = ["simulator", "target/skelios/device-hello-release"]
 simulator_slots = 2
 prebuilt = ["cache:apple-simulator", "cache:apple-device", "cache:apple-resident"]

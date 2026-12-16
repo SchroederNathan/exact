@@ -3,73 +3,20 @@
 //! Run the UIKit field and textarea sources on the pinned simulator (LLP 1245.000 S2).
 //! Only temporary copies of those sources carry the failing mutations.
 
-use exact_apple_tool::simulator::Simulator;
+use exact_apple_tool::{
+    root, run_swift, sdk_tool,
+    simulator::{simctl, Simulator},
+    strings, Failure,
+};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-fn sim_sdk() -> String {
-    let out = Command::new("xcrun")
-        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
-        .output()
-        .expect("xcrun --sdk iphonesimulator --show-sdk-path");
-    assert!(out.status.success());
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-fn sim_target() -> String {
-    let arch = std::env::consts::ARCH;
-    let swift_arch = if arch == "aarch64" { "arm64" } else { "x86_64" };
-    format!("{swift_arch}-apple-ios16.0-simulator")
-}
-
-fn run_on_sim(sim: &Simulator, bin: &Path) -> std::process::Output {
-    Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.id, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn")
-}
-
-fn compile_swift(files: &[&Path], defines: &[&str], out_bin: &Path) {
-    let sdk = sim_sdk();
-    let triple = sim_target();
-    let mut args = vec![
-        "swiftc".to_owned(),
-        "-parse-as-library".to_owned(),
-        "-sdk".to_owned(),
-        sdk,
-        "-target".to_owned(),
-        triple,
-        "-swift-version".to_owned(),
-        "5".to_owned(),
-    ];
-    for def in defines {
-        args.push("-D".to_owned());
-        args.push((*def).to_owned());
-    }
-    for file in files {
-        args.push(file.to_str().unwrap().to_owned());
-    }
-    args.push("-o".to_owned());
-    args.push(out_bin.to_str().unwrap().to_owned());
-    let out = Command::new("xcrun")
-        .args(&args)
-        .output()
-        .expect("run swiftc");
-    assert!(
-        out.status.success(),
-        "swiftc failed:\n{}",
-        String::from_utf8_lossy(&out.stderr)
+fn mutate(source: &str, anchor: &str, replacement: &str) -> String {
+    assert_eq!(
+        source.matches(anchor).count(),
+        1,
+        "ambiguous or missing {anchor}"
     );
+    source.replace(anchor, replacement)
 }
 
 const TEXTAREA_HARNESS_SWIFT: &str = r#"
@@ -576,174 +523,143 @@ struct TextAreaProbeMain {
 #[test]
 #[ignore = "runs on a reserved iOS simulator in the textarea defect unit"]
 fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
-    let root = repo_root();
-    let field_src = fs::read_to_string(root.join("apple/swift/Field.swift")).unwrap();
-    let events = fs::read_to_string(root.join("apple/swift/FieldEvents.swift")).unwrap();
-    let without_events = field_src;
-    let field_src = format!("{without_events}\n{events}");
-    let insets = fs::read_to_string(root.join("apple/swift/InsetTextField.swift")).unwrap();
-    let growing = fs::read_to_string(root.join("apple/swift/GrowingTextArea.swift")).unwrap();
-    let area_src = format!(
-        "{}\n{insets}\n{growing}",
-        fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap()
-    );
+    let swift = root().join("apple/swift");
+    let read = |name: &str| fs::read_to_string(swift.join(name)).unwrap();
+    let unobserved = read("Field.swift");
+    let field = format!("{unobserved}\n{}", read("FieldEvents.swift"));
+    let area = [
+        "TextArea.swift",
+        "InsetTextField.swift",
+        "GrowingTextArea.swift",
+    ]
+    .map(read)
+    .join("\n");
 
     let tmp = tempfile::tempdir().unwrap();
-    let field_path = tmp.path().join("Field.swift");
-    let area_path = tmp.path().join("TextArea.swift");
-    let harness_path = tmp.path().join("Harness.swift");
-    let bin = tmp.path().join("s2_textarea_bin");
-
-    fs::write(&field_path, &field_src).unwrap();
-    fs::write(&area_path, &area_src).unwrap();
-    fs::write(&harness_path, TEXTAREA_HARNESS_SWIFT).unwrap();
-
-    let defines = [
-        "FIELD",
-        "FIELD_POLICY",
-        "FIELD_INPUT",
-        "FIELD_CHANGE",
-        "CAPTURED_SHOWN",
-        "CANVAS_FIELD_EVENTS",
-    ];
-    compile_swift(&[&field_path, &area_path, &harness_path], &defines, &bin);
-
-    let core_bin = tmp.path().join("s2_textarea_core");
-    let core = &defines[..defines.len() - 1];
-    compile_swift(&[&field_path, &area_path, &harness_path], core, &core_bin);
-
-    // Omitting the selected event source leaves the unobserved editor's no-op in place.
-    let unobserved = tmp.path().join("Unobserved.swift");
-    let unobserved_bin = tmp.path().join("s2_textarea_unobserved");
-    fs::write(&unobserved, without_events).unwrap();
-    compile_swift(
-        &[&unobserved, &area_path, &harness_path],
-        core,
-        &unobserved_bin,
+    let dir = tmp.path();
+    let harness = dir.join("Harness.swift");
+    fs::write(&harness, TEXTAREA_HARNESS_SWIFT).unwrap();
+    let sdk = sdk_tool(
+        "xcrun",
+        &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
+    )
+    .unwrap();
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let target = format!("{arch}-apple-ios16.0-simulator");
+    let compile = |name: &str, field: &str, area: &str, canvas: bool| {
+        let writer = dir.join("Field.swift");
+        let editor = dir.join("TextArea.swift");
+        let bin = dir.join(name);
+        fs::write(&writer, field).unwrap();
+        fs::write(&editor, area).unwrap();
+        let mut args = strings(&[
+            "swiftc",
+            "-parse-as-library",
+            "-sdk",
+            &sdk,
+            "-target",
+            &target,
+            "-swift-version",
+            "5",
+            "-D",
+            "FIELD",
+            "-D",
+            "FIELD_POLICY",
+            "-D",
+            "FIELD_INPUT",
+            "-D",
+            "FIELD_CHANGE",
+            "-D",
+            "CAPTURED_SHOWN",
+        ]);
+        if canvas {
+            args.extend(strings(&["-D", "CANVAS_FIELD_EVENTS"]));
+        }
+        args.extend([writer, editor, harness.clone()].map(|path| path.display().to_string()));
+        args.extend(["-o".to_owned(), bin.display().to_string()]);
+        run_swift(&args, dir).unwrap();
+        bin
+    };
+    let canvas = compile("canvas", &field, &area, true);
+    let core = compile("core", &field, &area, false);
+    let missing_events = compile("unobserved", &unobserved, &area, false);
+    let guard = "let replacesDraft = !fieldCompletion(input, .assignment)\n    if input.markedTextRange != nil {";
+    let ime = mutate(
+        &field,
+        guard,
+        "let replacesDraft = !fieldCompletion(input, .assignment)\n    if false {",
     );
-
-    let guard = "if input.markedTextRange != nil {";
-    let seeded_ime = field_src.replacen(guard, "if false {", 1);
-    assert_ne!(
-        seeded_ime, field_src,
-        "W1 IME composition guard anchor must exist in Field.swift"
-    );
-    let seed_ime_path = tmp.path().join("FieldSeedIme.swift");
-    let seed_ime_bin = tmp.path().join("s2_textarea_seed_ime");
-    fs::write(&seed_ime_path, &seeded_ime).unwrap();
-    compile_swift(
-        &[&seed_ime_path, &area_path, &harness_path],
-        &defines,
-        &seed_ime_bin,
-    );
-
-    let collapsed = field_src.replacen(
+    let overwritten = compile("overwrite", &ime, &area, true);
+    let collapse = mutate(
+        &field,
         guard,
         &format!("{guard}\n      (input as? UITextView)?.selectedRange.length = 0"),
-        1,
     );
-    assert_ne!(collapsed, field_src);
-    let selection_path = tmp.path().join("FieldSeedSelection.swift");
-    let selection_bin = tmp.path().join("s2_textarea_seed_selection");
-    fs::write(&selection_path, collapsed).unwrap();
-    compile_swift(
-        &[&selection_path, &area_path, &harness_path],
-        &defines,
-        &selection_bin,
-    );
-
-    let seeded_ro = area_src.replacen(
+    let selection = compile("selection", &collapse, &area, true);
+    let writable = mutate(
+        &area,
         "let canEdit = enabled && editable && !readonly",
         "let canEdit = enabled && editable",
-        1,
     );
-    assert_ne!(
-        seeded_ro, area_src,
-        "W1 readonly anchor must exist in TextArea.swift"
-    );
-    let seed_ro_path = tmp.path().join("TextAreaSeedRo.swift");
-    let seed_ro_bin = tmp.path().join("s2_textarea_seed_ro");
-    fs::write(&seed_ro_path, &seeded_ro).unwrap();
-    compile_swift(
-        &[&field_path, &seed_ro_path, &harness_path],
-        &defines,
-        &seed_ro_bin,
-    );
-
-    let seed_traits = tmp.path().join("TextAreaSeedTraits.swift");
-    let traits_bin = tmp.path().join("s2_textarea_seed_traits");
-    let overwritten = area_src.replace(
+    let readonly = compile("readonly", &field, &writable, true);
+    let replaced = mutate(
+        &area,
         "area.sceneTraits = traits",
         "area.accessibilityTraits = traits",
     );
-    assert_ne!(overwritten, area_src);
-    fs::write(&seed_traits, overwritten).unwrap();
-    compile_swift(
-        &[&field_path, &seed_traits, &harness_path],
-        &defines,
-        &traits_bin,
-    );
+    let traits = compile("traits", &field, &replaced, true);
 
     let mut sim = Simulator::named(&format!("textarea-{}", std::process::id())).unwrap();
-
-    let res = run_on_sim(&sim, &bin);
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    let stderr = String::from_utf8_lossy(&res.stderr);
-    assert!(
-        res.status.success() && stdout.contains("S2_TEXTAREA_SIM_PASSED"),
-        "S2 TextArea simulator probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        res.status
-    );
-
-    let core = run_on_sim(&sim, &core_bin);
-    assert!(
-        core.status.success()
-            && String::from_utf8_lossy(&core.stdout).contains("S2_TEXTAREA_SIM_PASSED"),
-        "Core editor callbacks failed: {}",
-        String::from_utf8_lossy(&core.stderr)
-    );
-
-    let missing = run_on_sim(&sim, &unobserved_bin);
-    assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr)
-        .contains("single-line field must deliver only the subscribed focus event"));
-
-    let traits = run_on_sim(&sim, &traits_bin);
-    assert!(!traits.status.success());
-    assert!(String::from_utf8_lossy(&traits.stderr).contains("scene replaced native editor traits"));
-
-    let res_ime = run_on_sim(&sim, &seed_ime_bin);
-    assert!(
-        !res_ime.status.success(),
-        "the editor accepted an overwrite during composition"
-    );
-    let ime_err = String::from_utf8_lossy(&res_ime.stderr);
-    assert!(
-        ime_err.contains("IME markedTextRange != nil MUST block engine overwrite"),
-        "unexpected W1 IME seed stderr: {ime_err}"
-    );
-
-    let res_ro = run_on_sim(&sim, &seed_ro_bin);
-    assert!(
-        !res_ro.status.success(),
-        "the editor accepted a writable readonly textarea"
-    );
-    let ro_err = String::from_utf8_lossy(&res_ro.stderr);
-    assert!(
-        ro_err.contains("readonly textarea must set UITextView.isEditable = false"),
-        "unexpected W1 readonly seed stderr: {ro_err}"
-    );
-    let selection = run_on_sim(&sim, &selection_bin);
-    sim.delete().unwrap();
-    let errors = String::from_utf8_lossy(&selection.stderr);
-    assert_eq!(selection.status.code(), Some(2), "{errors}");
-    let refusal = errors
-        .lines()
-        .find_map(|line| line.strip_prefix("FAIL: "))
-        .unwrap_or_else(|| panic!("selection seed reported no failure: {errors}"));
+    let run = |bin: &std::path::Path| simctl(&["spawn", &sim.id, bin.to_str().unwrap()]);
+    for bin in [canvas, core] {
+        let stdout = run(&bin).unwrap();
+        assert!(
+            stdout.lines().any(|line| line == "S2_TEXTAREA_SIM_PASSED"),
+            "{stdout}"
+        );
+    }
+    let refusal = |bin: &std::path::Path| {
+        let error = run(bin).unwrap_err();
+        let Failure::Internal(report) = error else {
+            panic!("{error}")
+        };
+        assert!(
+            report
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with("refused (exit status: 2):"),
+            "{report}"
+        );
+        report
+            .lines()
+            .find_map(|line| line.strip_prefix("FAIL: "))
+            .unwrap_or_else(|| panic!("{report}"))
+            .to_owned()
+    };
     assert_eq!(
-        refusal,
+        refusal(&missing_events),
+        "single-line field must deliver only the subscribed focus event"
+    );
+    assert_eq!(refusal(&traits), "scene replaced native editor traits");
+    let ime_failure = refusal(&overwritten);
+    assert!(
+        ime_failure.starts_with("IME markedTextRange != nil MUST block engine overwrite"),
+        "{ime_failure}"
+    );
+    assert_eq!(
+        refusal(&readonly),
+        "readonly textarea must set UITextView.isEditable = false"
+    );
+    let reason = refusal(&selection);
+    assert_eq!(
+        reason,
         "bidi selection after echo expected {4, 1}, got {4, 0}"
     );
-    eprintln!("seed refused: textarea-collapses-bidi-selection :: {refusal}");
+    sim.delete().unwrap();
+    eprintln!("seed refused: textarea-collapses-bidi-selection :: {reason}");
 }
