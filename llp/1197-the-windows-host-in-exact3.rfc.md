@@ -409,7 +409,7 @@ redraws and one edit separately. Keep full context until D3 proves safe cuts.
 
 While measuring a plain interactive paragraph, preserve the full source,
 offsets and [variable axis requests](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_3/nn-dwrite_3-idwritefontfallback1).
-Apply two [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) until GetMetrics returns.
+Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) until GetMetrics returns.
 
 - From 512 UTF-16 units, reuse up to 1,024 whole sources of 1–16 units
   at offset zero. Match text, locale, direction, number substitution,
@@ -424,6 +424,15 @@ Apply two [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) until 
   the label and evict the oldest of 16 entries if full. Require at
   least floor(length / 32) hits. Discard this sample before measurement.
   Only a matching whole request can supply a font.
+- On a worker, also reuse whole requests for recurring pairs of short
+  runs in paragraphs of at least 16,384 UTF-16 units. Split the sample
+  on entry to and exit from U+0590–06FF. Match the run inside that
+  range with the entire run immediately before it. Require an ASCII
+  letter in the preceding run and at most 16 units in each. Apply the
+  same 16-entry rule and hit threshold to the pair. This leaves distinct
+  numbered prefixes on system fallback. Check for cancellation at each
+  lookup, including a cache hit. The sample determines only when to
+  install the callback. DirectWrite still receives the whole paragraph.
 - For dense text avoid repeated scans to the end. Try ending a contiguous
   [MapCharacters](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_2/nf-dwrite_2-idwritefontfallback-mapcharacters) request between Han characters or before a new [pictograph](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundary_Rules).
   Try 32–64, 128–160 and 512–544 units in order while the run approaches
@@ -576,6 +585,22 @@ paragraphs on system fallback. A callback added only for cancellation
 increased the median time to measure 65,536 units of mixed Latin,
 Hebrew and Arabic from 88.37 to 108.24 ms on Windows 11 x64. Alternate
 both paths in one process at 406 DIPs over eight warm pairs.
+
+On Windows 11 x64, compare four pairs of optimized builds at 96 and
+192 DPI. Run the new build first in pairs one and four.
+[Type W and X](../host/windows/tests/multiline/reflow/dense.rs)
+after 4,096 copies of `Latin עברית كتب `. Submit W for layout and
+request an 8 or 21 ms delay before X. Time from W through local
+`GdiFlush` after X, including the delay. At 8 ms the median fell from
+185.63 to 128.21 ms. At 21 ms it fell from 181.38 to 128.10 ms.
+Repeat with 4,200 copies of `Transit رحلات ` and 5,200 copies of
+`Lakes אגם `. All 48 delayed pairs improved. When both keys arrived
+before submission, the median paired cost rose by 0.75 ms across
+24 pairs. Check caret, text service hit, selection pixels and undo
+against fresh layout. This reduces the cost of a superseded request.
+A movement that needs the old rows can still require two full layouts.
+After Up and Home, queued Ctrl+Backspace took a median of 189.46 ms
+before the change and 189.21 ms after it across four pairs.
 
 Cancellation can arrive after the final check. Discard the
 entire reply even if measurement succeeded or Undo restored the text.
@@ -774,8 +799,11 @@ with a painted reference.
 
 In plain fields, apply edits directly until a movement needs missing
 geometry. Save that movement and subsequent keys in order. Include
-UTF-16 units, Backspace, Delete and line breaks. Record the repeat count
-and whether deletion is by word when the key arrives. Keep the original
+UTF-16 units, Backspace, Delete, line breaks and keyboard history
+commands. Record the repeat count and whether deletion is by word
+when the key arrives. Record one Undo for Ctrl+Z and one Redo for
+Ctrl+Y or Ctrl+Shift+Z per key message. Apply each in order, after
+the preceding edits have reached the live store. Keep the original
 focus binding and use the latest viewport. Check the revision,
 selection, active end and wrap side before accepting more input or
 resuming on paint. Retry the first pending key as each paragraph
@@ -805,9 +833,16 @@ after undo with the same keys painted one at a time. Wrapping can place the care
 In a full field, verify that a rejected insertion leaves Home visible.
 Page keys still need a painted viewport.
 
-If a text service changes the target, discard the
-old commands and signal the refusal. Never attach a new character to
-the stale commands. Use no such buffer for the private field.
+A text service can change the target while handling a notification
+from a queued key. Check the target before replay and between keys.
+Keep edits already applied, discard the remaining commands and signal
+the refusal. Take fresh input at the new target. Use no such buffer
+for the private field.
+
+Count a TSF write grant when it changes the text revision, selection,
+active end, wrap side, composition or conversion target. Compare this
+count across replay so the host's own edits can advance the caret.
+Reading the selection or writing it back unchanged must preserve the queue.
 
 [Test the draft](../host/windows/form/tests/desktop/reflow.rs) on a separate
 desktop. Paste a long paragraph, press Up and Home, then send two
@@ -818,11 +853,36 @@ the same keys on painted rows. Switch fields with Tab while Delete and
 Enter are pending. Require both edits in the original field. At the
 length limit, a refused Enter must leave the caret where Home put it.
 
-Finish pending input before switching focus, transferring text, changing
-history, submitting or processing a pointer gesture. Resolve the selection
-before interpreting Shift+Delete as Cut. At 64 commands or units,
-finish before buffering more. These boundaries can require synchronous
-layout. In the [mounted form](../host/windows/form/tests/desktop/services.rs)
+In a 16,384-unit paragraph, queue Home, X and Z. Move the caret from
+a TSF callback during Home and require neither letter. Move it after
+X and require only X. Repeat with Delete or Ctrl+Z in place of Z.
+Type Y and check its insertion at the new caret. Changing only the
+active end during Home must also stop replay. Reading the selection
+or repeating it unchanged must allow both X and Z.
+
+After Up, Home and two Ctrl+Backspace presses in one message, press
+Ctrl+Z, Ctrl+Y, Ctrl+Z and Ctrl+Shift+Z before the first repaint.
+Require all five changes in order after the rows arrive. Compare each
+range, replacement and final caret with the same keys on painted rows.
+Send WM_UNDO during a queued Redo and require the complete sequence
+before the call returns.
+
+On Windows 11 x64, compare four pairs of optimized builds, running
+the new build first in pairs one and four. Prefix 4,096 copies of
+`Latin עברית كتب ` with a digit and a space. Append 30 copies of
+`alpha beta `. After the queued word deletion, time from the first
+Ctrl+Z to the return of the last shortcut and to local GDI flush.
+With Undo alone, median dispatch fell from 93.98 to 0.005 ms and
+time through flush rose from 93.99 to 95.47 ms. With all four
+shortcuts, dispatch fell from 88.91 to 0.020 ms and time through
+flush fell from 187.60 to 177.36 ms. The window can process input
+while the worker lays out the original rows.
+
+Finish pending input before switching focus, transferring text, handling
+WM_UNDO or a menu command, submitting or processing a pointer gesture.
+Resolve the selection before interpreting Shift+Delete as Cut.
+At 64 commands or units, finish before buffering more. These
+boundaries can require synchronous layout. In the [mounted form](../host/windows/form/tests/desktop/services.rs)
 test Home followed immediately by typing, undo after a focus switch,
 arrows and a surrogate pair during a focus switch and an independent TSF
 selection. In an unbounded single-line input, paste a mixed-direction
@@ -996,8 +1056,9 @@ dismissal against the picker window itself.
   at build time. The private editor also opens a compiled Contract form.
   With `apps`, [decode the supplied plan once](../host/windows/form/src/admit.rs).
   Inspect every node, including inactive branches. A text field selects
-  fixed-form admission at the root URL. Never retry a rejected form as
-  a general display. With no fields, keep the supplied URL and require
+  form admission. Use the supplied URL for a routed form and require
+  `/` for a form without routes. Never retry a rejected form as a
+  general display. With no fields, keep the supplied URL and require
   the [display checks](../host/windows/src/lib.rs) from D1. Keep Profile
   exclusive to launches without a plan. Omit the general display from
   the default editor executable.
@@ -1007,7 +1068,41 @@ dismissal against the picker window itself.
   and an inactive editor. [Launch the same binary](../host/windows/form/tests/desktop/runner.rs)
   on a private Windows desktop. Open the deep link, replace Subject through
   UI Automation, close the draft and check that the old provider expires.
-  Refuse the same URL on a fixed form before opening an app window.
+  Refuse the same URL on a form without routes before opening a window.
+
+  In [Trip Journal](../host/windows/form/journal.contract), keep the
+  field and button mounts across navigation. Use the shared router for
+  the entry URL, submit, press and Back. Keep `/stop/Bay` as a deep link.
+  Carry typed names in an encoded query value so a slash or `..` cannot
+  change the path. Check that an empty name returns to the trip overview.
+  Queue Alt+Left and Browser Back after pending edits. Ignore repeats.
+  Keep the current selection, undo history and focus.
+  [Hold a frame](../host/windows/form/tests/plans.rs)
+  while submitting one stop and editing the next. From a second process,
+  check that Back restores the heading and the same text provider still
+  reports the selected draft.
+
+  In [Packing List](../host/windows/form/packing.contract), an `if`
+  can add or remove fields and buttons. Give each control its session,
+  node and mount generation. Check that the displayed revision belongs
+  to that mount. An edit can remove a control before its replacement
+  reaches the screen. [Read the live generation](../host/linux/src/host/stage.rs)
+  before dispatch, even while an earlier frame awaits presentation.
+  Discard input for retired controls. [Remove and restore a field](../host/windows/form/tests/plans.rs)
+  during a single held frame. Restore its last accepted value and start
+  a new edit history.
+
+  [Keep the windows](../host/windows/form/src/desktop.rs) of surviving
+  controls, including their selection and undo history. End a departing
+  field’s focus session, disconnect its automation provider and destroy
+  its window. Put the new controls in reading order. If focus belonged
+  to a removed control, give it to the control at the same position,
+  the last remaining control or the window when none remain.
+  [Hold a text range and a value provider](../host/windows/form/tests/desktop/runner.rs)
+  across repeated replacements. Check that both expire, that Tab follows
+  the new order and that Undo still works in a surviving field.
+  Navigate to a preview with no controls and use Browser Back from the
+  window. Require the returning field to regain focus with its draft.
 
   Keep the compiler out of the executable. The `host/windows/form`
   ceiling covers the executable, admission, field routing, clipboard,
@@ -1015,15 +1110,20 @@ dismissal against the picker window itself.
   per field or button to exercise focus, hit testing and UIA reads.
   W3 still needs retained editing surfaces with shared clipping and stacking.
   - Use one admission path for embedded and supplied plans. Before creating
-    a window, check the plan against the linked engine and require a fixed
-    tree of views, labels, plain fields and buttons. Each editable field
+    a window, check the plan against the linked engine. Allow views,
+    labels, plain fields and buttons in every branch. Reject a single-line
+    input that starts with a carriage return or line feed anywhere in
+    its value, including an [inactive input](../host/windows/form/tests/plans.rs).
+    Check literals during admission and computed string state at engine
+    startup, before publishing the first page. Only the combined
+    runner admits conditional regions. Each editable field
     owns a distinct state slot. Its input action assigns the incoming text
     directly to that slot. A supplied single-line input or button may
     invoke a local action without arguments.
     [Check every submit and press body](../host/windows/form/src/admit.rs)
     after collecting all fields. Reject a write to any editor’s slot,
     including one declared later in the form. Reject other handlers,
-    conditional mounts and app services. Only the embedded Profile may
+    repeated rows, match regions and app services. Only the embedded Profile may
     use a password field during this trial.
   - Keep [read-only fields](../host/windows/form/pickup.contract)
     focusable. Accept a constant `readonly=true` with a string literal or
