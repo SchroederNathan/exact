@@ -78,6 +78,39 @@ fn controls_cannot_supply_a_missing_outline_row() {
 }
 
 #[test]
+fn host_controls_cannot_supply_a_missing_regional_outline_row() {
+    use exact_core_plan::{keyed_regions_with, regions_with, CONTROLS, IMAGES, UNREAD_ROWS};
+
+    for (arm, missing, linked) in [
+        (
+            "if true:",
+            regions_with::<CONTROLS>(),
+            regions_with::<{ CONTROLS | UNREAD_ROWS }>(),
+        ),
+        (
+            "for i in range(2) key=i:",
+            keyed_regions_with::<CONTROLS>(),
+            keyed_regions_with::<{ CONTROLS | UNREAD_ROWS }>(),
+        ),
+    ] {
+        let plan = compile(&format!(
+            "component App:\n  view:\n    column:\n      {arm}\n        view outline=\"none\"\n"
+        ));
+        let mut links = exact_core_link::DYNAMIC;
+        links.property_mask = (links.property_mask & !IMAGES) | CONTROLS;
+        links.regions = Some(missing);
+        let refusals = links.admit(&plan).unwrap().missing;
+        assert_eq!(
+            refusals.get("regions.arm-bindings"),
+            Some(&1),
+            "{arm} {refusals:?}"
+        );
+        links.regions = Some(linked);
+        assert!(links.admit(&plan).unwrap().missing.is_empty(), "{arm}");
+    }
+}
+
+#[test]
 fn controls_cannot_supply_an_outline_presenter() {
     let plan = compile("component App:\n  view:\n    view tabindex=0 outline=\"none\"\n");
     let mut links = exact_core_link::DYNAMIC;

@@ -170,7 +170,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
         &self,
         node: exact_plan::NodesRow,
     ) -> impl Fn(&BindingsRow) -> Option<bool> + '_ {
-        use crate::vocab::{NodeType, StyleId};
+        use crate::vocab::NodeType;
         let passive = core::cell::LazyCell::new(move || passive(self.plan, &node));
         move |b| {
             if b.kind != BindingKind::Style
@@ -182,7 +182,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
             if !literal_none(self.plan, b) {
                 return Some(false);
             }
-            let outline = b.id == StyleId::OutlineStyle as u16;
+            let outline = outline_binding(b);
             if outline {
                 if !self.unthemed.get_or_init(|| unthemed_none(self.plan)) {
                     return Some(false);
@@ -283,10 +283,8 @@ fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
         .is_some_and(|id| p.str(exact_plan::StrId(id)) == "none")
 }
 
-fn literal_outline_none(p: &Plan, b: &BindingsRow) -> bool {
-    b.kind == BindingKind::Style
-        && b.id == crate::vocab::StyleId::OutlineStyle as u16
-        && literal_none(p, b)
+pub(super) fn outline_binding(b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::OutlineStyle as u16
 }
 
 fn unthemed_none(p: &Plan) -> bool {
@@ -306,10 +304,10 @@ pub fn uses_focus_ring_override(p: &Plan) -> bool {
 /// has already checked the theme.
 pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &exact_plan::NodesRow) -> bool {
     support::unread_style::<SELECT>(crate::vocab::StyleId::OutlineStyle as u16)
-        && node
-            .bindings
-            .iter()
-            .any(|id| literal_outline_none(p, &p.binding(id)))
+        && node.bindings.iter().any(|id| {
+            let binding = p.binding(id);
+            outline_binding(&binding) && literal_none(p, &binding)
+        })
         && !plain_label(p, node)
 }
 

@@ -1966,6 +1966,7 @@ grow = [
   [12, "Identify default route and scroll backgrounds on split primaries (LLP 1263.001 D1)."],
   [49, "Read the mounted link offer during authored assertions (LLP 1263.003 D1)."],
   [-1, "Keep plan validation and both admission entry points in one module (LLP 1190)."],
+  [-1, "Share the outline binding check across plan admission, regions and AppKit (LLP 1190)."],
 ]
 
 [[piece]]
