@@ -1463,4 +1463,3 @@
 {"command":"cargo test -p exact-windows-password","seconds":0.142,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-windows-form","seconds":0.247,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test ./docs/site/tests/worker.test.ts","seconds":0.095,"build_seconds":0.0,"evidence":"apportioned"}
-{"command":"RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back -- --include-ignored --nocapture && RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --test predictive_back && RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --features back-to-first-tab --test predictive_back","seconds":61.983,"build_seconds":0.441,"evidence":"measured"}
