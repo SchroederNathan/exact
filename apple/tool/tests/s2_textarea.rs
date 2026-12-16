@@ -121,6 +121,13 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let seeds = [
         (
             seed(
+                "field-overwrite", "Field.swift", marked_field,
+                "let replacesDraft = !fieldCompletion(field, .assignment)\n        if false {",
+            ),
+            "scene assignment overwrote the single-line mark",
+        ),
+        (
+            seed(
                 "direction", "Typography.swift",
                 "return raw - 1 == SceneKernelDirection.rtl.rawValue ? .rightToLeft : .leftToRight",
                 "return .leftToRight",

@@ -719,5 +719,23 @@ struct TextAreaProbeMain {
       caret == NSRange(location: 4, length: 0),
       "single-line commit expected caret {4, 0}, got \(caret)")
     check(host.posts.count == beforeSingle + 1, "commit repeated the mixed single-line edit")
+
+    // A later assignment differs from the live mark. The equal echo above cannot expose an overwrite.
+    single.setMarkedText("xyz", selectedRange: NSRange(location: 1, length: 1))
+    host.edit(single)
+    host.settleFields()
+    let markedValue = single.text
+    check(single.markedTextRange != nil, "single-line editor refused a second mark")
+    s.header.revision += 1
+    s.texts[1] = "Assigned"
+    host.fieldFace(1)
+    host.settleFields()
+    check(
+      single.text == markedValue && single.markedTextRange.flatMap { single.text(in: $0) } == "xyz",
+      "scene assignment overwrote the single-line mark")
+    single.unmarkText()
+    host.textFieldDidChangeSelection(single)
+    settleComposition(host, 1)
+    check(single.text == "Assigned", "single-line editor missed the postponed assignment")
   }
 }
