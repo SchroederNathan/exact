@@ -1,7 +1,7 @@
 check = "RUSTFLAGS='--cfg exact_native --cfg exact_native_views' cargo test -p exact-android --test native_views -- --ignored --nocapture --exact native_view_tests::jvm_native_view_host_suite_runs"
 builds = "Compile the native scene event numbers and the Android native view host with exact_native and exact_native_views."
 exclusive = ["build-directory"]
-hourly_seconds = 60.0
+hourly_seconds = 100.0
 
 gate = false
 daily = true
