@@ -194,7 +194,7 @@ impl Drop for TempDir {
 #[ignore = "compiles stub, dialog-only, routed-without-dialogs, and full Android hybrid Kotlin graphs against Android SDK and executes PredictiveBackTest with real-engine P11 wire parity on JVM"]
 fn android_predictive_back_jvm_compile_and_regressions() {
     assert!(
-        cfg!(exact_native),
+        cfg!(all(exact_native, exact_dialogs, exact_back_fence)),
         "run with RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' so CoreEngine back-guard and fence enforcement are compiled"
     );
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -424,7 +424,16 @@ done < <(find "$hybrid_root/tests/jvm/stubs" -name '*.java' | sort)
 if [ "${#stub_java[@]}" -gt 0 ]; then
     javac -source 17 -target 17 -cp "$android_jar" -d "$stage/jvm-stubs" "${stub_java[@]}"
 fi
-java -cp "$stage/full-classes:$stage/jvm-stubs:$kotlin_stdlib:$android_jar" exact.android.PredictiveBackTest "$parity_file"
+classpath="$stage/full-classes:$stage/jvm-stubs:$kotlin_stdlib:$android_jar"
+if java -cp "$classpath" exact.android.PredictiveBackTest >"$stage/missing.log" 2>&1; then
+    echo "PredictiveBackTest accepted a missing engine parity file" >&2
+    exit 1
+fi
+if ! grep -Fq "Expected one engine parity file" "$stage/missing.log"; then
+    cat "$stage/missing.log" >&2
+    exit 1
+fi
+java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
 "#;
 
     let out = Command::new("bash")
@@ -445,7 +454,9 @@ java -cp "$stage/full-classes:$stage/jvm-stubs:$kotlin_stdlib:$android_jar" exac
         "PredictiveBackTest compile/run failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("PredictiveBackTest: all 9 suites passed"),
+        stdout
+            .lines()
+            .any(|line| line == "PredictiveBackTest: all 9 suites passed"),
         "missing pass banner in stdout:\n{stdout}"
     );
 }
