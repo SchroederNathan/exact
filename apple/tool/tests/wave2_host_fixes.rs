@@ -1132,7 +1132,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         ),
         (
             "prior.trailing where owns(item)",
-            "prior.trailing",
+            "prior.trailing where owns(item) || (next != nil && prior.route != next?.route)",
             "swapping routes evicted a live action",
         ),
         (
