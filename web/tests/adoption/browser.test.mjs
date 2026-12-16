@@ -195,6 +195,7 @@ async function runOnce(engine, row, mutate) {
     }
     const refusedBoot = time === 'script' && ['refused','recovery'].includes(turn);
     const attempts = await page.evaluate(() => window.attempts);
+    if (row.nestedTurn) expect(await page.evaluate(()=>window.nestedTurn)).toEqual(row.nestedTurn);
     if (turn === 'recovery') await click('revise');
     const after = await read();
     const expected = {value:entered, model:refusedBoot ? 'a' : entered,
@@ -398,7 +399,6 @@ const activationSeeds = [
   ['keep the launch script during adoption','accepted','launchScript.remove();','queueMicrotask(()=>launchScript.remove());','resource'],
   ['discard accepted input','accepted',"drain(verdict!=='Accepted');",'drain(true);'],
   ['deliver refused input','refused',"drain(verdict!=='Accepted');",'drain(false);'],
-  ['discard another turn','nested','queueMicrotask(()=>turn(body));','drain(true);queueMicrotask(()=>turn(body));'],
 ];
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
   for (const [name,turn,needle,replacement,kind='routed'] of activationSeeds) test([engine,mode,'seed',name].join('/'), async () => {
@@ -408,6 +408,21 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
     const expected = turn === 'refused' ? 0 : 1;
     expect(failures.find(f=>f.name==='edits')).toEqual({name:'edits',seen:1-expected,want:expected});
     if (engine === 'firefox' && name === 'deliver refused input') console.info(`seed refused: deliver refused input :: edits were delivered after refusal (${mode})`);
+  });
+
+  test([engine,mode,'seed','discard another turn'].join('/'), async () => {
+    for (const seeded of [false,true]) {
+      const edit = editSource('if(cacheUndo){queueMicrotask(()=>turn(body));return;}',
+        `if(cacheUndo){${seeded ? 'drain(true);' : ''}queueMicrotask(()=>{
+          window.nestedTurn={attempts:window.attempts,edits:window.deliveries(),verdict:turn(body)};
+        });return;}`);
+      const row = {kind:'routed',mode,time:'script',action:'type',turn:'nested',history:'none',
+        nestedTurn:{attempts:1,edits:seeded ? 0 : 1,verdict:'CommitRefused'}};
+      const failures = await run(engine,row,edit.apply);
+      expect(edit.hits()).toBe(1);
+      if (seeded) expect(failures.find(f=>f.name==='edits')).toEqual({name:'edits',seen:0,want:1});
+      else expect(failures).toEqual([]);
+    }
   });
 
   test([engine,mode,'seed','unbind an adopted field'].join('/'), async () => {
