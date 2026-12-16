@@ -4,11 +4,11 @@
 //! Only temporary copies of those sources carry the failing mutations.
 
 use exact_apple_tool::{
-    run_swift, sdk_tool,
+    run_swift_in, sdk_tool,
     simulator::{simctl, Simulator},
     strings, Failure,
 };
-use std::fs;
+use std::{fs, path::PathBuf};
 
 fn mutate(source: &str, anchor: &str, replacement: &str) -> String {
     assert_eq!(
@@ -26,7 +26,7 @@ import UIKit
 enum SceneTable: UInt32 { case fieldhints = 1, textcolour = 2, fieldinsets = 3, textstyle = 4 }
 enum SceneKernelDirection: UInt32 { case ltr, rtl }
 enum SceneKernelHyphens: UInt32 { case none, manual, auto }
-enum SceneKernelWhiteSpace: UInt32 { case normal, pre, nowrap, prewrap, preline }
+enum SceneKernelWhiteSpace: UInt32 { case normal, prewrap, nowrap, preline, pre }
 enum SceneKernelTextOverflow: UInt32 { case clip, ellipsis }
 enum SceneKernelFontStyle: UInt32 { case normal, italic }
 enum SceneKernelFontVariantNumeric: UInt32 { case normal, tabularnums }
@@ -46,7 +46,10 @@ struct ExactSceneTextStyle {
   var whitespace: UInt32 = 0
   var decoration: UInt32 = 0
 }
-func textAlignment(_ raw: UInt32) -> NSTextAlignment { .natural }
+func textAlignment(_ raw: UInt32) -> NSTextAlignment {
+  let values: [NSTextAlignment] = [.left, .center, .right, .justified, .natural]
+  return values[Int(raw)]
+}
 func textDecoration(_ raw: UInt32) -> [NSAttributedString.Key: Any] { [:] }
 func drawsItsOwnText(_ view: UIView) -> Bool { view is UITextField }
 enum SceneNativeEvent: UInt32 { case focus = 4, blur = 5 }
@@ -113,12 +116,9 @@ struct FieldComposition {
 func fieldComposition(_ text: String, _ capture: FieldCapture) -> FieldComposition {
   FieldComposition(candidate: text)
 }
-@MainActor
-func exact_session_field_edit_queued(
-  _ session: UnsafeMutableRawPointer, _ id: UInt32, _ generation: UInt32
-) -> Bool {
-  let target = Unmanaged<SessionView>.fromOpaque(session).takeUnretainedValue().pending?.0
-  return target?.node == id && target?.generation == generation
+// The session double consumes each pending edit in runPosted, before settlement.
+func exact_session_field_edit_queued(_: UnsafeMutableRawPointer, _: UInt32, _: UInt32) -> Bool {
+  false
 }
 
 @MainActor
@@ -173,7 +173,6 @@ final class Snapshot {
 
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
-  // The session double drains one edit synchronously when the writer calls runPosted.
   var pending: (ExactSceneTarget, String)?
   var posts: [(ExactSceneTarget, String)] = []
   var focus: [(UInt32, SceneNativeEvent)] = []
@@ -187,7 +186,10 @@ final class SessionView: UIView {
   var postedRuns = 0
   var acknowledgement: CFRunLoopObserver?
 
-  func worked(_ kind: String, _ id: UInt32) {}
+  var writes: [UInt32: Int] = [:]
+  func worked(_ kind: String, _ id: UInt32) {
+    if kind == "field-write" { writes[id, default: 0] += 1 }
+  }
   func listensToFieldEdits() -> Bool { true }
   func refuse(_ msg: String) {}
   func rememberFloatingSearch(_ field: UITextField) {}
@@ -254,7 +256,10 @@ final class SessionView: UIView {
       r.secure != 0
     )
   }
-  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? { .natural }
+  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? {
+    guard let alignment = textStyle(id)?.alignment, alignment != 0 else { return .natural }
+    return textAlignment(alignment - 1)
+  }
 }
 
 @MainActor
@@ -410,7 +415,7 @@ struct TextAreaProbeMain {
     host.fieldFace(2)
     NotificationCenter.default.removeObserver(observer)
     host.settleFields()
-    area.becomeFirstResponder()
+    check(area.becomeFirstResponder(), "textarea refused focus")
     area.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
     check(area.markedTextRange != nil, "UITextView must have active markedTextRange for IME guard check")
     // Drain the edit turn produced by `setMarkedText` (mirrors engine answering the composition edit).
@@ -424,9 +429,9 @@ struct TextAreaProbeMain {
       "IME markedTextRange != nil MUST block engine overwrite during composition; got \(String(describing: area.text))"
     )
     func settleComposition(_ id: UInt32) {
-      let deadline = Date().addingTimeInterval(2)
+      let deadline = Date().addingTimeInterval(10)
       while host.composingFields[id] != nil && Date() < deadline {
-        RunLoop.main.run(mode: .default, before: deadline)
+        if !RunLoop.main.run(mode: .default, before: deadline) { break }
       }
       check(host.composingFields[id] == nil, "composition did not settle")
     }
@@ -447,6 +452,7 @@ struct TextAreaProbeMain {
     check(area.semanticContentAttribute == .forceRightToLeft, "textarea lost its RTL direction")
     area.selectedRange = NSRange(location: 3, length: 0)
     let beforeBidi = host.posts.count
+    let areaWrites = host.writes[2]
     let mixed = "A😀אבגZ"
     area.setMarkedText("אבג", selectedRange: NSRange(location: 1, length: 1))
     func checkBidi(_ step: String) {
@@ -458,6 +464,10 @@ struct TextAreaProbeMain {
         "bidi selection \(step) expected {4, 1}, got \(area.selectedRange)")
     }
     checkBidi("before echo")
+    func lineHeight() -> CGFloat? {
+      (area.textStorage.attribute(.paragraphStyle, at: 4, effectiveRange: nil) as? NSParagraphStyle)?.minimumLineHeight
+    }
+    let markedHeight = lineHeight()
     s.header.revision += 1
     s.texts[2] = host.posts.last?.1
     s.styles[2]!.line_height_set = 1
@@ -465,18 +475,16 @@ struct TextAreaProbeMain {
     host.fieldFace(2)
     host.settleFields()
     checkBidi("after echo")
-    func lineHeight() -> CGFloat? {
-      (area.textStorage.attribute(.paragraphStyle, at: 4, effectiveRange: nil) as? NSParagraphStyle)?.minimumLineHeight
-    }
-    check(lineHeight() != 36, "restyled marked textarea text")
+    check(markedHeight != 36 && lineHeight() == markedHeight, "restyled marked textarea text")
     area.unmarkText()
     host.textViewDidChangeSelection(area)
     host.textViewDidChange(area)
     settleComposition(2)
     func checkCommittedArea() {
-      check(area.markedTextRange == nil && area.text == mixed
-        && area.selectedRange == NSRange(location: 4, length: 0),
-        "committing mixed text must leave the caret at the selection start")
+      check(host.writes[2] == areaWrites, "rewrote the mixed textarea value on commit")
+      check(area.markedTextRange == nil && area.text == mixed, "textarea commit changed the text or mark")
+      check(area.selectedRange == NSRange(location: 4, length: 0),
+        "textarea commit expected caret {4, 0}, got \(area.selectedRange)")
       check(host.posts.count == beforeBidi + 1, "commit repeated the mixed textarea edit")
     }
     checkCommittedArea()
@@ -501,9 +509,15 @@ struct TextAreaProbeMain {
           length: single.offset(from: $0.start, to: $0.end))
       }
     }
-    let middle = single.position(from: single.beginningOfDocument, offset: 3)!
-    single.selectedTextRange = single.textRange(from: middle, to: middle)
+    guard let middle = single.position(from: single.beginningOfDocument, offset: 3),
+      let range = single.textRange(from: middle, to: middle)
+    else {
+      check(false, "missing single-line position after the emoji")
+      return
+    }
+    single.selectedTextRange = range
     let beforeSingle = host.posts.count
+    let singleWrites = host.writes[1]
     single.setMarkedText("abc", selectedRange: NSRange(location: 1, length: 1))
     host.edit(single)
     func checkSingle(_ step: String) {
@@ -523,11 +537,17 @@ struct TextAreaProbeMain {
     host.textFieldDidChangeSelection(single)
     host.edit(single)
     settleComposition(1)
-    check(single.markedTextRange == nil && single.text == "א😀abcז"
-      && singleSelection() == NSRange(location: 4, length: 0),
-      "single-line commit changed the text or caret")
+    check(host.writes[1] == singleWrites, "rewrote the mixed single-line value on commit")
+    check(single.markedTextRange == nil && single.text == "א😀abcז",
+      "single-line commit changed the text or mark")
+    guard let caret = singleSelection() else {
+      check(false, "single-line commit lost the selection")
+      return
+    }
+    check(caret == NSRange(location: 4, length: 0),
+      "single-line commit expected caret {4, 0}, got \(caret)")
     check(host.posts.count == beforeSingle + 1, "commit repeated the mixed single-line edit")
-    area.becomeFirstResponder()
+    check(area.becomeFirstResponder(), "textarea refused focus")
 
     // Drive UIKit's own edit callbacks through overflow and back. The mock
     // scene acknowledges each accepted value before the next keystroke.
@@ -548,7 +568,8 @@ struct TextAreaProbeMain {
         let expected = "A" + String(repeating: "\n", count: lines - 1)
         check(host.posts.count == count + 1 && host.posts.last?.1 == expected,
           "each insert or delete must deliver the complete value once")
-        s.texts[2] = expected
+        s.header.revision += 1
+        s.texts[2] = host.posts.last?.1
         host.fieldFace(2)
         host.settleFields()
         area.setNeedsLayout()
@@ -632,19 +653,6 @@ struct TextAreaProbeMain {
 #[ignore = "runs on a reserved iOS simulator in the textarea defect unit"]
 fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let swift = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../swift");
-    let read = |name: &str| fs::read_to_string(swift.join(name)).unwrap();
-    let unobserved = read("Field.swift");
-    let field = format!("{unobserved}\n{}", read("FieldEvents.swift"));
-    let area = [
-        "TextArea.swift",
-        "InsetTextField.swift",
-        "GrowingTextArea.swift",
-        "Typography.swift",
-        "TextStyle.swift",
-    ]
-    .map(read)
-    .join("\n");
-
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let harness = dir.join("Harness.swift");
@@ -660,15 +668,12 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "x86_64"
     };
     let target = format!("{arch}-apple-ios16.0-simulator");
-    let compile = |name: &str, field: &str, area: &str, canvas: bool| {
-        let writer = dir.join("Field.swift");
-        let editor = dir.join("TextArea.swift");
+    let compile = |name: &str, canvas: bool, sources: &[PathBuf]| {
         let bin = dir.join(name);
-        fs::write(&writer, field).unwrap();
-        fs::write(&editor, area).unwrap();
         let mut args = strings(&[
             "swiftc",
             "-parse-as-library",
+            "-whole-module-optimization",
             "-sdk",
             &sdk,
             "-target",
@@ -693,68 +698,120 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         if canvas {
             args.extend(strings(&["-D", "CANVAS_FIELD_EVENTS"]));
         }
-        args.extend([writer, editor, harness.clone()].map(|path| path.display().to_string()));
-        args.extend(["-o".to_owned(), bin.display().to_string()]);
-        run_swift(&args, dir).unwrap();
+        args.extend(sources.iter().map(|path| path.display().to_string()));
+        args.extend([
+            harness.display().to_string(),
+            "-o".to_owned(),
+            bin.display().to_string(),
+        ]);
+        run_swift_in(dir, &args, dir).unwrap();
         bin
     };
-    let canvas = compile("canvas", &field, &area, true);
-    let core = compile("core", &field, &area, false);
-    let writer_seed = |name: &str, anchor: &str, replacement: &str| {
-        compile(name, &mutate(&field, anchor, replacement), &area, true)
-    };
-    let editor_seed = |name: &str, anchor: &str, replacement: &str| {
-        compile(name, &field, &mutate(&area, anchor, replacement), true)
+    let mut sources = [
+        "Field.swift",
+        "TextArea.swift",
+        "InsetTextField.swift",
+        "GrowingTextArea.swift",
+        "Typography.swift",
+        "TextStyle.swift",
+    ]
+    .map(|file| swift.join(file))
+    .to_vec();
+    let unobserved = compile("unobserved", false, &sources);
+    sources.push(swift.join("FieldEvents.swift"));
+    let canvas = compile("canvas", true, &sources);
+    let core = compile("core", false, &sources);
+    let seed = |name: &str, file: &str, anchor: &str, replacement: &str| {
+        let mut inputs = sources.clone();
+        let source = inputs.iter_mut().find(|path| path.ends_with(file)).unwrap();
+        let text = fs::read_to_string(&*source).unwrap();
+        *source = dir.join(file);
+        fs::write(&*source, mutate(&text, anchor, replacement)).unwrap();
+        compile(name, true, &inputs)
     };
     let marked_area = "let replacesDraft = !fieldCompletion(input, .assignment)\n    if input.markedTextRange != nil {";
     let marked_field = "let replacesDraft = !fieldCompletion(field, .assignment)\n        if field.markedTextRange != nil {";
-    let overwritten = writer_seed(
+    let overwritten = seed(
         "overwrite",
+        "Field.swift",
         marked_area,
         "let replacesDraft = !fieldCompletion(input, .assignment)\n    if false {",
     );
     let seeds = [
         (
-            compile("unobserved", &unobserved, &area, false),
+            seed(
+                "direction", "Typography.swift",
+                "return raw - 1 == SceneKernelDirection.rtl.rawValue ? .rightToLeft : .leftToRight",
+                "return .leftToRight",
+            ),
+            "textarea lost its RTL direction",
+        ),
+        (
+            seed(
+                "field-direction", "Field.swift",
+                "case .rightToLeft: field.semanticContentAttribute = .forceRightToLeft",
+                "case .rightToLeft: field.semanticContentAttribute = .forceLeftToRight",
+            ),
+            "field lost its RTL direction",
+        ),
+        (
+            seed(
+                "rewrite", "Field.swift",
+                "func writeTextInput(_ id: UInt32, _ input: TextInputView, _ live: String, _ value: String) {\n    guard live != value else { return }",
+                "func writeTextInput(_ id: UInt32, _ input: TextInputView, _ live: String, _ value: String) {",
+            ),
+            "rewrote the mixed textarea value on commit",
+        ),
+        (
+            seed(
+                "field-rewrite", "Field.swift",
+                "private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) {\n    guard live != value else { return }",
+                "private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) {",
+            ),
+            "rewrote the mixed single-line value on commit",
+        ),
+        (
+            unobserved,
             "single-line field must deliver only the subscribed focus event",
         ),
         (
-            editor_seed("traits", "area.sceneTraits = traits", "area.accessibilityTraits = traits"),
+            seed("traits", "TextArea.swift", "area.sceneTraits = traits", "area.accessibilityTraits = traits"),
             "scene replaced native editor traits",
         ),
         (
-            editor_seed(
-                "readonly",
+            seed(
+                "readonly", "TextArea.swift",
                 "let canEdit = enabled && editable && !readonly",
                 "let canEdit = enabled && editable",
             ),
             "readonly textarea must set UITextView.isEditable = false",
         ),
         (
-            editor_seed("restyled", "guard markedTextRange == nil else { return }", ""),
+            seed("restyled", "GrowingTextArea.swift", "guard markedTextRange == nil else { return }", ""),
             "restyled marked textarea text",
         ),
         (
-            writer_seed("selection", marked_area,
+            seed("selection", "Field.swift", marked_area,
                 &format!("{marked_area}\n      (input as? UITextView)?.selectedRange.length = 0")),
             "bidi selection after echo expected {4, 1}, got {4, 0}",
         ),
         (
-            writer_seed("field-selection", marked_field,
+            seed("field-selection", "Field.swift", marked_field,
                 &format!("{marked_field}\n          if let start = field.selectedTextRange?.start {{\n            field.selectedTextRange = field.textRange(from: start, to: start)\n          }}")),
             "single-line selection changed after echo",
         ),
         (
-            writer_seed(
-                "field-duplicate",
+            seed(
+                "field-duplicate", "Field.swift",
                 "if !marked { textFieldDidChangeSelection(field) }\n      if repeated { return }",
                 "if !marked { textFieldDidChangeSelection(field) }",
             ),
             "commit repeated the mixed single-line edit",
         ),
     ];
-    let duplicate = writer_seed(
+    let duplicate = seed(
         "duplicate",
+        "Field.swift",
         "if !marked { textInputDidChangeSelection(input) }\n      if repeated { return }",
         "if !marked { textInputDidChangeSelection(input) }",
     );
@@ -770,7 +827,10 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         );
     }
     let refusal = |bin: &std::path::Path| {
-        let error = run(bin).unwrap_err();
+        let error = match run(bin) {
+            Err(error) => error,
+            Ok(stdout) => panic!("{} accepted its mutation: {stdout}", bin.display()),
+        };
         let Failure::Internal(report) = error else {
             panic!("{error}")
         };
@@ -794,7 +854,12 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "{ime_failure}"
     );
     for (bin, expected) in seeds {
-        assert_eq!(refusal(&bin), expected, "{}", bin.display());
+        let observed = refusal(&bin);
+        assert_eq!(observed, expected, "{}", bin.display());
+        eprintln!(
+            "{} refused: {observed}",
+            bin.file_name().unwrap().to_string_lossy()
+        );
     }
     let reason = refusal(&duplicate);
     assert_eq!(reason, "commit repeated the mixed textarea edit");

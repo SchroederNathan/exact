@@ -11,4 +11,4 @@ package = "exact-apple-tool"
 paths = ["apple/swift", "apple/tool"]
 requires = ["xcrun --find simctl", "xcrun --find swiftc"]
 
-reason = "Check mixed-direction text, selection and one committed edit in both UIKit editors. Reject a textarea that posts the edit again on commit."
+reason = "Check the direction, marked text, selection and final caret of both UIKit editors. Reject a textarea that posts the edit again on commit."
