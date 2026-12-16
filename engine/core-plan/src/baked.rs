@@ -3,16 +3,19 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use crate::{translate, Links, PlanRef};
+use crate::{translate, Declaration, Links, PlanRef};
 use alloc::collections::{BTreeMap, BTreeSet};
-use exact_core::style_ir::{literal::Literal, StylePropId, StyleValue};
-use exact_plan::{BindingKind, BindingsRow, Plan};
+use exact_core::style_ir::{
+    literal::{Baked, Literal},
+    StylePropId, StyleValue,
+};
+use exact_plan::{BindingKind, BindingsRow, NodesRow, Plan, Value};
 
 /// A plan without retained style operands carries only the absent pointer.
 pub(crate) struct Mounted {
     pub(crate) plan: PlanRef,
     pub(crate) paint: Option<crate::paint::PaintRows>,
-    pub(crate) values: Option<Box<dyn exact_core::style_ir::literal::Baked>>,
+    pub(crate) values: Option<Box<dyn Baked>>,
     pub(crate) dynamic: Option<(
         &'static crate::StyleUnit,
         BTreeMap<(StylePropId, bool), BindingsRow>,
@@ -20,13 +23,13 @@ pub(crate) struct Mounted {
 }
 pub(crate) trait Operands {
     fn paint(&self) -> Option<&crate::paint::PaintRows>;
-    fn values(&self) -> Option<&dyn exact_core::style_ir::literal::Baked>;
+    fn values(&self) -> Option<&dyn Baked>;
 }
 impl Operands for Mounted {
     fn paint(&self) -> Option<&crate::paint::PaintRows> {
         self.paint.as_ref()
     }
-    fn values(&self) -> Option<&dyn exact_core::style_ir::literal::Baked> {
+    fn values(&self) -> Option<&dyn Baked> {
         (self.values.is_some()
             || self.dynamic.is_some()
             || self.paint.as_ref().is_some_and(|p| p.has_regional()))
@@ -34,18 +37,13 @@ impl Operands for Mounted {
     }
 }
 impl Mounted {
-    fn read(
-        &self,
-        p: StylePropId,
-        written: bool,
-        value: Literal<'_>,
-    ) -> Option<crate::Declaration> {
+    fn read(&self, p: StylePropId, written: bool, value: Literal<'_>) -> Option<Declaration> {
         let (unit, bindings) = self.dynamic.as_ref()?;
         let binding = bindings.get(&(p, written))?;
         let value = match value {
-            Literal::Number(n) => exact_plan::Value::Number(n),
-            Literal::Str(s) => exact_plan::Value::str(s),
-            Literal::Bool(b) => exact_plan::Value::Bool(b),
+            Literal::Number(n) => Value::Number(n),
+            Literal::Str(s) => Value::str(s),
+            Literal::Bool(b) => Value::Bool(b),
         };
         // A fixed helper and a live row can share the same property and written flag.
         (unit.parse)(&self.plan, binding, &value).or_else(|| {
@@ -54,13 +52,13 @@ impl Mounted {
         })
     }
 }
-impl exact_core::style_ir::literal::Baked for Mounted {
+impl Baked for Mounted {
     fn get(&self, p: StylePropId, written: bool, value: Literal<'_>) -> Option<StyleValue> {
         if let Some(typed) = self.values.as_ref().and_then(|v| v.get(p, written, value)) {
             return Some(typed);
         }
         match self.read(p, written, value)? {
-            crate::Declaration::Set(v) => Some(v),
+            Declaration::Set(v) => Some(v),
             _ => None,
         }
     }
@@ -68,10 +66,7 @@ impl exact_core::style_ir::literal::Baked for Mounted {
         self.values
             .as_ref()
             .is_some_and(|v| v.clears(p, written, value))
-            || matches!(
-                self.read(p, written, value),
-                Some(crate::Declaration::Clear)
-            )
+            || matches!(self.read(p, written, value), Some(Declaration::Clear))
     }
     fn paint(&self, declaration: u32, ordinal: u16, value: Literal<'_>) -> Option<u32> {
         self.paint
@@ -79,6 +74,14 @@ impl exact_core::style_ir::literal::Baked for Mounted {
             .regional_choice(&self.plan, declaration, ordinal, value)
     }
 }
+fn styles(p: &Plan, node: NodesRow) -> impl Iterator<Item = (BindingsRow, StylePropId)> + '_ {
+    node.bindings.iter().filter_map(move |id| {
+        let b = p.binding(id);
+        (b.kind == BindingKind::Style).then_some(())?;
+        Some((b, crate::support::binding_style(&b)?))
+    })
+}
+
 #[inline(never)]
 pub(crate) fn mount_operands(
     p: &PlanRef,
@@ -101,15 +104,7 @@ pub(crate) fn mount_operands(
             if !crate::regions::in_forest(p, span, node) {
                 continue;
             }
-            for b in node
-                .bindings
-                .iter()
-                .map(|id| p.binding(id))
-                .filter(|b| b.kind == BindingKind::Style)
-            {
-                let Some(prop) = crate::support::binding_style(&b) else {
-                    continue;
-                };
+            for (b, prop) in styles(p, node) {
                 if crate::literal_value(p, &b).is_none()
                     && crate::computed::open_style_supported(prop)
                     && (links.product.is_none() || unit.prepare(p, &b, false).is_some())
@@ -132,7 +127,7 @@ pub(crate) fn mount_operands(
     })
 }
 
-pub type Prepare = fn(&Plan, Links) -> Option<Box<dyn exact_core::style_ir::literal::Baked>>;
+pub type Prepare = fn(&Plan, Links) -> Option<Box<dyn Baked>>;
 
 #[derive(Default)]
 struct Values {
@@ -140,7 +135,7 @@ struct Values {
     strings: BTreeMap<(StylePropId, bool), BTreeMap<String, StyleValue>>,
     clears: BTreeMap<(StylePropId, bool), BTreeSet<String>>,
 }
-impl exact_core::style_ir::literal::Baked for Values {
+impl Baked for Values {
     fn get(&self, p: StylePropId, written: bool, value: Literal<'_>) -> Option<StyleValue> {
         match value {
             Literal::Number(n) => self.numbers.get(&(p, written, n.to_bits())),
@@ -168,15 +163,15 @@ impl exact_core::style_ir::literal::Baked for Values {
 /// The named styles' link a product's style unit holds.
 type Names = Option<exact_core::style_ir::named::NamedStyles>;
 
-pub(crate) fn scalar(p: StylePropId, v: &exact_plan::Value, names: Names) -> Option<StyleValue> {
+pub(crate) fn scalar(p: StylePropId, v: &Value, names: Names) -> Option<StyleValue> {
     let literal = match v {
-        exact_plan::Value::Number(n) => Literal::Number(*n),
+        Value::Number(n) => Literal::Number(*n),
         v => Literal::Str(v.as_str()?),
     };
     exact_core::style_ir::literal::value_in(p, literal, names)
 }
 
-fn table_clear(v: &exact_plan::Value) -> Option<&str> {
+fn table_clear(v: &Value) -> Option<&str> {
     v.as_str()
         .filter(|s| !exact_core::style_ir::literal::clears(s))
 }
@@ -202,14 +197,10 @@ pub fn mounts_any(p: &Plan, bindings: &BTreeSet<exact_plan::BindingsId>) -> bool
 }
 
 /// Whether a generated product needs a mounted table for this regional alternative.
-pub fn needs_table(
-    p: StylePropId,
-    v: &exact_plan::Value,
-    declaration: &crate::Declaration,
-) -> bool {
+pub fn needs_table(p: StylePropId, v: &Value, declaration: &Declaration) -> bool {
     let names = Some(exact_core::style_ir::named::NAMED_STYLES);
     match declaration {
-        crate::Declaration::Clear => table_clear(v).is_some(),
+        Declaration::Clear => table_clear(v).is_some(),
         _ => selected_in(p, v, declaration, names).is_some(),
     }
 }
@@ -218,24 +209,24 @@ pub fn needs_table(
 /// whose style unit holds `names`.
 fn selected_in(
     p: StylePropId,
-    v: &exact_plan::Value,
-    declaration: &crate::Declaration,
+    v: &Value,
+    declaration: &Declaration,
     names: Names,
 ) -> Option<StyleValue> {
     if scalar(p, v, names).is_some() {
         return None;
     }
     match declaration {
-        crate::Declaration::Set(value) => Some(*value),
+        Declaration::Set(value) => Some(*value),
         _ => None,
     }
 }
 
 pub(crate) fn region_value(
     p: &Plan,
-    b: &exact_plan::BindingsRow,
+    b: &BindingsRow,
     prop: StylePropId,
-    v: &exact_plan::Value,
+    v: &Value,
     unit: Option<&crate::StyleUnit>,
 ) -> Option<()> {
     let names = unit.and_then(|unit| unit.named);
@@ -244,105 +235,83 @@ pub(crate) fn region_value(
     }
     let unit = unit?;
     match (unit.parse)(p, b, v)? {
-        crate::Declaration::Set(value) if unit.missing_environment(prop, value).is_some() => None,
-        crate::Declaration::Clear if table_clear(v).is_none() => Some(()),
-        crate::Declaration::Clear | crate::Declaration::Set(_) => unit.baked.map(drop),
+        Declaration::Set(value) if unit.missing_environment(prop, value).is_some() => None,
+        Declaration::Clear if table_clear(v).is_none() => Some(()),
+        Declaration::Clear | Declaration::Set(_) => unit.baked.map(drop),
         _ => None,
     }
 }
 
 impl Values {
-    fn clear(&mut self, prop: StylePropId, written: bool, word: Option<&str>) {
-        if let Some(s) = word {
-            self.clears
-                .entry((prop, written))
-                .or_default()
-                .insert(s.to_owned());
-        }
-    }
-
-    fn insert(
+    fn store(
         &mut self,
-        prop: StylePropId,
-        written: bool,
-        v: exact_plan::Value,
-        typed: StyleValue,
+        key: (StylePropId, bool),
+        value: &Value,
+        typed: Option<StyleValue>,
     ) -> Option<()> {
-        match v {
-            exact_plan::Value::Number(n) => {
-                self.numbers.insert((prop, written, n.to_bits()), typed);
+        match (typed, value) {
+            (Some(v), Value::Number(n)) => {
+                self.numbers.insert((key.0, key.1, n.to_bits()), v);
             }
-            s => {
+            (Some(v), s) => {
                 self.strings
-                    .entry((prop, written))
+                    .entry(key)
                     .or_default()
-                    .insert(s.as_str()?.into(), typed);
+                    .insert(s.as_str()?.into(), v);
+            }
+            (None, s) => {
+                if let Some(word) = s.as_str() {
+                    self.clears.entry(key).or_default().insert(word.into());
+                }
             }
         }
         Some(())
     }
 }
 
-pub fn prepare(p: &Plan, links: Links) -> Option<Box<dyn exact_core::style_ir::literal::Baked>> {
+pub fn prepare(p: &Plan, links: Links) -> Option<Box<dyn Baked>> {
     prepare_with::<0>(p, links)
 }
 
 /// [`prepare`] for a product whose plan has a guard that makes a call of the admission
 /// table's `guards` block ([`crate::guard_calls`]).
-pub fn prepare_guarded(
-    p: &Plan,
-    links: Links,
-) -> Option<Box<dyn exact_core::style_ir::literal::Baked>> {
+pub fn prepare_guarded(p: &Plan, links: Links) -> Option<Box<dyn Baked>> {
     prepare_with::<{ crate::GUARD_CALLS }>(p, links)
 }
 
 /// Prepare mounted values with the same guard and display proofs as the binder.
-pub fn prepare_with<const SELECT: u32>(
-    p: &Plan,
-    links: Links,
-) -> Option<Box<dyn exact_core::style_ir::literal::Baked>> {
+pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn Baked>> {
     let mut table = Values::default();
     let span = links.regions.and_then(|r| (r.interval)(p));
     for node in p.nodes.iter() {
-        for b in node
-            .bindings
-            .iter()
-            .map(|id| p.binding(id))
-            .filter(|b| b.kind == BindingKind::Style)
-        {
-            let Some(prop) = crate::support::binding_style(&b) else {
-                continue;
-            };
+        for (b, prop) in styles(p, node) {
             if let Some(raw) = crate::literal_value(p, &b) {
                 let typed = match translate::linked_declaration(p, &b, links) {
-                    Some(crate::Declaration::Set(v)) => Some(v),
-                    Some(crate::Declaration::Clear) if !scalar_clear(p, raw.as_str()) => None,
+                    Some(Declaration::Set(v)) => Some(v),
+                    Some(Declaration::Clear) if !scalar_clear(p, raw.as_str()) => None,
                     _ => continue,
                 };
-                let mut store = |v: exact_plan::Value| {
-                    match typed {
-                        Some(t) => table.insert(prop, b.written, v, t)?,
-                        None => table.clear(prop, b.written, v.as_str()),
-                    }
-                    Some(())
-                };
+                let mut store = |v: &Value| table.store((prop, b.written), v, typed);
                 if let Some(theme) = links.theme {
                     let field = exact_core::scene_delta::Field::Style(prop, b.written);
                     let themed = (theme.themed)(p, field, raw.clone());
                     if themed != raw {
-                        store(themed)?;
+                        store(&themed)?;
                     }
                 }
-                store(raw)?;
+                store(&raw)?;
             } else if crate::regions::in_forest(p, span, node) {
                 let unit = links.styles?;
                 if let Some(forms) = crate::guarded_forms::<SELECT>(p, &b, unit.parse) {
                     for (v, d) in forms {
-                        if matches!(d, crate::Declaration::Clear) {
-                            table.clear(prop, b.written, table_clear(&v));
-                        } else if let Some(typed) = selected_in(prop, &v, &d, unit.named) {
-                            table.insert(prop, b.written, v, typed)?;
-                        }
+                        let value = match d {
+                            Declaration::Clear if table_clear(&v).is_some() => None,
+                            _ => match selected_in(prop, &v, &d, unit.named) {
+                                Some(t) => Some(t),
+                                None => continue,
+                            },
+                        };
+                        table.store((prop, b.written), &v, value)?;
                     }
                 } else if (links.product.is_some() && unit.prepare(p, &b, false).is_none())
                     || !crate::computed::open_style_supported(prop)
