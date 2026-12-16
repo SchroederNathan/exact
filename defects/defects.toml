@@ -340,10 +340,9 @@ expect = "mixed-direction composition leaked mid-batch commit and clobbered BiDi
 id = "multi-browser-divergence-web-chrome"
 class = "multi-browser-divergence"
 platform = "web-chrome"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a scheduled cross-browser comparison that refuses a platform-specific divergence on web-chrome."
+unit = "web-multi-browser-divergence-browser"
+seed = "chrome-platform-divergence"
+expect = "cross-browser divergence: chromium diverged from peer"
 
 [[defect]]
 id = "multi-browser-divergence-web-safari"
