@@ -1287,11 +1287,13 @@ fn style_entries(
     } else {
         "None"
     };
+    let scalar = arms.is_empty() && metrics.is_empty() && !open_scalar;
     let named = match (named, lengths, body) {
         (true, true, _) => "named: Some(exact_core::style_ir::named::WITH_LENGTHS), ",
         (false, true, _) => "named: Some(exact_core::style_ir::named::LENGTHS_ONLY), ",
         (true, false, _) => "named: Some(exact_core_plan::NAMED_STYLES), ",
         (false, false, true) => "named: Some(exact_core::style_ir::named::BODY_READERS), ",
+        _ if scalar => "",
         _ => "named: None, ",
     };
     let typography_fn = exact_core_plan::measures_typography(p).then_some(if terminal_surface {
@@ -1299,11 +1301,8 @@ fn style_entries(
     } else {
         "exact_core_layout::with_typography"
     });
-    if arms.is_empty() && metrics.is_empty() && !open_scalar {
-        let typo = match typography_fn {
-            Some(f) => format!("typography: Some({f}), "),
-            None => String::new(),
-        };
+    if scalar {
+        let typo = typography_fn.map_or_else(String::new, |f| format!("typography: Some({f}), "));
         return Some(format!(
             "Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}{typo}..exact_core_plan::SCALAR_STYLES }})"
         ));
