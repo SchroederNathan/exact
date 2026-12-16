@@ -1321,3 +1321,27 @@ fn flex_rows_export_the_group_at_each_physical_edge() {
         }
     }
 }
+
+#[test]
+fn a_cross_axis_auto_margin_excludes_the_item_from_baseline_sharing() {
+    let row = BoxStyle {
+        flex_direction: FlexDirection::RowReverse,
+        size: [LengthValue::Px(100.); 2],
+        ..container()
+    };
+    let mut end = BoxStyle {
+        align_self: AlignSelf::Baseline,
+        size: [LengthValue::Auto, LengthValue::Px(20.)],
+        ..item(20.)
+    };
+    end.margin[0] = LengthValue::Auto;
+    let start = BoxStyle {
+        align_self: AlignSelf::FlexStart,
+        size: [LengthValue::Auto, LengthValue::Px(40.)],
+        ..item(20.)
+    };
+    let result = solve(row, &[end, start]);
+    let lines = result.fragments[result.root.0 as usize].baselines;
+    assert_eq!(lines.first, Some(px(40.)));
+    assert_eq!(lines.last, Some(px(100.)));
+}
