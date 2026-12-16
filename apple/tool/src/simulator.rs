@@ -1,6 +1,7 @@
 use crate::{build::Product, root, run, sdk_tool, strings, tool_command, Failure, Result, SUITE};
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     fs,
     io::{BufRead, BufReader, Read, Seek},
     path::PathBuf,
@@ -179,27 +180,186 @@ pub fn pin() -> SimulatorPin<'static> {
     serde_json::from_str(include_str!("../simulator-pin.json")).expect("valid simulator pin")
 }
 
+fn parse_json_unique_keys(raw: &str) -> std::result::Result<Value, String> {
+    let value: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    enum Container {
+        Object {
+            expect_key: bool,
+            keys: BTreeSet<String>,
+        },
+        Array,
+    }
+    let bytes = raw.as_bytes();
+    let mut stack: Vec<Container> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                stack.push(Container::Object {
+                    expect_key: true,
+                    keys: BTreeSet::new(),
+                });
+                i += 1;
+            }
+            b'}' => {
+                if !matches!(stack.pop(), Some(Container::Object { .. })) {
+                    return Err("unbalanced JSON object".to_owned());
+                }
+                i += 1;
+            }
+            b'[' => {
+                stack.push(Container::Array);
+                i += 1;
+            }
+            b']' => {
+                if !matches!(stack.pop(), Some(Container::Array)) {
+                    return Err("unbalanced JSON array".to_owned());
+                }
+                i += 1;
+            }
+            b',' => {
+                if let Some(Container::Object { expect_key, .. }) = stack.last_mut() {
+                    *expect_key = true;
+                }
+                i += 1;
+            }
+            b':' => {
+                if let Some(Container::Object { expect_key, .. }) = stack.last_mut() {
+                    *expect_key = false;
+                }
+                i += 1;
+            }
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if i >= bytes.len() {
+                    return Err("unterminated JSON string".to_owned());
+                }
+                let end = i;
+                i += 1;
+                if let Some(Container::Object { expect_key, keys }) = stack.last_mut() {
+                    if *expect_key {
+                        let key: String = serde_json::from_str(&raw[start..=end])
+                            .map_err(|e| format!("invalid JSON key: {e}"))?;
+                        if !keys.insert(key.clone()) {
+                            return Err(format!("duplicate JSON object key {key:?}"));
+                        }
+                        *expect_key = false;
+                    }
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    if !stack.is_empty() {
+        return Err("unclosed JSON container".to_owned());
+    }
+    Ok(value)
+}
+
+fn validate_identifier_rows(value: &Value, label: &str, target: &str) -> Result<bool> {
+    let rows = value
+        .as_array()
+        .ok_or_else(|| format!("simctl inventory {label} is not a JSON array"))?;
+    let mut matched = false;
+    for row in rows {
+        let obj = row
+            .as_object()
+            .ok_or_else(|| format!("simctl inventory {label} entry is not a JSON object"))?;
+        let id = obj
+            .get("identifier")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                format!("simctl inventory {label} entry is missing string identifier")
+            })?;
+        if id == target {
+            matched = true;
+        }
+    }
+    Ok(matched)
+}
+
 impl SimulatorPin<'_> {
     pub fn validate(self, inventory: &str) -> Result<String> {
-        let list: Value = serde_json::from_str(inventory).map_err(|e| e.to_string())?;
-        let runtime = list["runtimes"]
+        let list = parse_json_unique_keys(inventory)
+            .map_err(|e| format!("simctl inventory is not valid JSON: {e}"))?;
+        let runtimes = list["runtimes"]
             .as_array()
-            .ok_or("simctl inventory has no runtime list")?
-            .iter()
-            .find(|row| row["identifier"] == self.runtime && row["isAvailable"] == true)
-            .ok_or_else(|| {
-                Failure::environment(format!(
-                    "simulator requires {}; install it in Xcode Settings > Components",
-                    self.runtime,
-                ))
-            })?;
-        let includes_device = |rows: &Value| {
-            rows.as_array()
-                .is_some_and(|rows| rows.iter().any(|row| row["identifier"] == self.device_type))
+            .ok_or("simctl inventory has no runtime list")?;
+        let mut matched_runtime: Option<&serde_json::Map<String, Value>> = None;
+        for row in runtimes {
+            let obj = row
+                .as_object()
+                .ok_or("simctl inventory runtime entry is not a JSON object")?;
+            let id = obj
+                .get("identifier")
+                .and_then(Value::as_str)
+                .ok_or("simctl inventory runtime entry is missing string identifier")?;
+            let _available = obj
+                .get("isAvailable")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| format!("simctl runtime {id} is missing boolean isAvailable"))?;
+            if let Some(avail_err) = obj.get("availabilityError") {
+                if !avail_err.is_null() && !avail_err.is_string() {
+                    return Err(
+                        format!("simctl runtime {id} has non-string availabilityError").into(),
+                    );
+                }
+            }
+            if id == self.runtime {
+                if matched_runtime.is_some() {
+                    return Err(format!(
+                        "simctl inventory contains duplicate entries for runtime {}",
+                        self.runtime
+                    )
+                    .into());
+                }
+                matched_runtime = Some(obj);
+            }
+        }
+        let has_device_type =
+            validate_identifier_rows(&list["devicetypes"], "devicetypes", self.device_type)?;
+        let Some(runtime) = matched_runtime else {
+            return Err(Failure::environment(format!(
+                "simulator requires {}; install it in Xcode Settings > Components",
+                self.runtime,
+            )));
         };
-        if !includes_device(&list["devicetypes"])
-            || !includes_device(&runtime["supportedDeviceTypes"])
-        {
+        if !runtime["isAvailable"].as_bool().unwrap_or(false) {
+            if let Some(detail) = runtime
+                .get("availabilityError")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Err(format!(
+                    "simulator runtime {} is unavailable: {detail}",
+                    self.runtime
+                )
+                .into());
+            }
+            return Err(Failure::environment(format!(
+                "simulator requires {}; install it in Xcode Settings > Components",
+                self.runtime,
+            )));
+        }
+        let supported_on_runtime = validate_identifier_rows(
+            &runtime["supportedDeviceTypes"],
+            &format!("runtime {} supportedDeviceTypes", self.runtime),
+            self.device_type,
+        )?;
+        if !has_device_type || !supported_on_runtime {
             return Err(Failure::environment(format!(
                 "simulator requires {} on {}; install Xcode and the simulator components that support it",
                 self.device_type, self.runtime,
@@ -207,11 +367,15 @@ impl SimulatorPin<'_> {
         }
         Ok(format!(
             "Simulator iOS {} ({}) on {}",
-            runtime["version"]
-                .as_str()
+            runtime
+                .get("version")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .ok_or("simulator runtime has no version")?,
-            runtime["buildversion"]
-                .as_str()
+            runtime
+                .get("buildversion")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .ok_or("simulator runtime has no build version")?,
             self.device_type,
         ))
@@ -321,6 +485,72 @@ mod pin_tests {
             assert!(matches!(error, Failure::Environment(ref message)
                 if message.contains(pin.device_type) && message.contains("install")));
         }
+    }
+
+    #[test]
+    fn runtime_availability_error_and_malformed_inventory_are_internal_failures() {
+        let pin = pin();
+        for detail in ["Input/output error", "Bad CPU type in executable"] {
+            let mut list: Value = serde_json::from_str(INVENTORY).unwrap();
+            let row = list["runtimes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["identifier"] == pin.runtime)
+                .unwrap();
+            row["isAvailable"] = false.into();
+            row["availabilityError"] = detail.into();
+            let error = pin.validate(&list.to_string()).unwrap_err();
+            assert!(
+                matches!(error, Failure::Internal(ref message) if message.contains(detail)),
+                "{error:?}"
+            );
+        }
+
+        // Missing isAvailable, malformed supportedDeviceTypes, malformed devicetypes, and duplicate keys fail hard.
+        let mut missing_avail: Value = serde_json::from_str(INVENTORY).unwrap();
+        missing_avail["runtimes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["identifier"] == pin.runtime)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("isAvailable");
+        assert!(matches!(
+            pin.validate(&missing_avail.to_string()).unwrap_err(),
+            Failure::Internal(_)
+        ));
+
+        let mut bad_supported: Value = serde_json::from_str(INVENTORY).unwrap();
+        bad_supported["runtimes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["identifier"] == pin.runtime)
+            .unwrap()["supportedDeviceTypes"] = serde_json::json!({"bad": true});
+        assert!(matches!(
+            pin.validate(&bad_supported.to_string()).unwrap_err(),
+            Failure::Internal(_)
+        ));
+
+        let mut bad_devicetypes: Value = serde_json::from_str(INVENTORY).unwrap();
+        bad_devicetypes["devicetypes"] = serde_json::json!([{"name": "no-id"}]);
+        assert!(matches!(
+            pin.validate(&bad_devicetypes.to_string()).unwrap_err(),
+            Failure::Internal(_)
+        ));
+
+        let dup_keys = format!(
+            r#"{{"runtimes":[{{"identifier":"{rt}","isAvailable":false,"isAvailable":true,"version":"26.5","buildversion":"23F77","supportedDeviceTypes":[{{"identifier":"{dt}"}}]}}],"devicetypes":[{{"identifier":"{dt}"}}]}}"#,
+            rt = pin.runtime,
+            dt = pin.device_type,
+        );
+        assert!(matches!(
+            pin.validate(&dup_keys).unwrap_err(),
+            Failure::Internal(ref message) if message.contains("duplicate JSON object key")
+        ));
     }
 }
 

@@ -1,7 +1,8 @@
 check = "cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform ios-simulator"
 # Resident input and native controls take 977 s with preparation. The accessibility run took 1220 s including preparation.
+# Inactive-route paint-through took 307 s on macOS for release/development simulator builds and live framebuffer walks (budgeted at 400 s).
 # Hourly derives the run deadline from the sum of its distinct candidates' effective phase allowances plus wrapper overhead.
-hourly_seconds = 2197.0
+hourly_seconds = 2597.0
 # The candidates exit 77 when a foreign checkout holds every simulator slot.
 unavailable_exit = 77
 
