@@ -48,7 +48,10 @@ impl Mounted {
         // A fixed helper and a live row can share the same property and written flag.
         (unit.parse)(&self.plan, binding, &value).or_else(|| {
             (p == StylePropId::LINE_HEIGHT).then_some(())?;
-            (unit.line_height?.open?.0)(&self.plan, binding, &value)
+            match (unit.line_height?.open?)(&self.plan, binding, &value)? {
+                Declaration::Set(v) if unit.missing_environment(p, v).is_some() => None,
+                d => Some(d),
+            }
         })
     }
 }
@@ -92,12 +95,9 @@ pub(crate) fn mount_operands(
     let paint = unit
         .paint
         .and_then(|paint| (paint.prepare)(p, unit.parse, unit.metric, links.style_column));
-    let values = if stateful {
-        unit.baked.and_then(|prepare| prepare(p, links))
-    } else {
-        None
-    };
-    let dynamic = if stateful {
+    let (mut values, mut dynamic) = (None, None);
+    if stateful {
+        values = unit.baked.and_then(|prepare| prepare(p, links));
         let mut map = BTreeMap::new();
         let span = links.regions.and_then(|r| (r.interval)(p));
         for node in p.nodes.iter() {
@@ -113,10 +113,8 @@ pub(crate) fn mount_operands(
                 }
             }
         }
-        (!map.is_empty()).then_some((unit, map))
-    } else {
-        None
-    };
+        dynamic = (!map.is_empty()).then_some((unit, map));
+    }
     (paint.is_some() || values.is_some() || dynamic.is_some()).then(|| {
         Box::new(Mounted {
             plan: p.clone(),

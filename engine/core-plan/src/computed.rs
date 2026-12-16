@@ -26,7 +26,8 @@ pub enum Declaration {
     Invalid(String),
 }
 
-pub type Bind = fn(&Plan, &BindingsRow, StyleLink) -> Option<Box<dyn BoundStyle>>;
+type Binding = Box<dyn BoundStyle>;
+pub type Bind = fn(&Plan, &BindingsRow, StyleLink) -> Option<Binding>;
 pub type StyleLink = fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>;
 pub type BlockGuard = fn(
     &Plan,
@@ -65,23 +66,21 @@ pub struct StyleUnit {
     pub line_height: Option<LineHeights>,
     pub bind: Option<Bind>,
 }
-type UnitCheck = fn(&Plan, &BindingsRow, &str) -> bool;
 
-/// Only an open line height needs the unit check during admission.
+/// The function pointer keeps template evaluation and dynamic binding out of
+/// products without live line heights. Only open bindings need the unit scan.
 #[derive(Clone, Copy)]
 pub struct LineHeights {
-    pub(crate) open: Option<(StyleLink, UnitCheck)>,
-    template: fn(&Plan, &BindingsRow) -> Option<Value>,
+    pub(crate) open: Option<StyleLink>,
+    prepare: fn(&StyleUnit, &Plan, &BindingsRow) -> Option<Binding>,
 }
 
 pub const fn line_heights(open: Option<StyleLink>) -> Option<LineHeights> {
-    Some(LineHeights {
-        open: match open {
-            Some(read) => Some((read, may_return_unit)),
-            None => None,
-        },
-        template: crate::fixed_template,
-    })
+    let prepare = match open {
+        Some(_) => StyleUnit::prepare_height::<true>,
+        None => StyleUnit::prepare_height::<false>,
+    };
+    Some(LineHeights { open, prepare })
 }
 
 pub type TypographyLink = fn(
@@ -132,39 +131,40 @@ impl StyleUnit {
         }
     }
 
-    pub(crate) fn prepare(
-        self,
-        p: &Plan,
-        b: &BindingsRow,
-        paint: bool,
-    ) -> Option<Box<dyn BoundStyle>> {
+    pub(crate) fn prepare(&self, p: &Plan, b: &BindingsRow, paint: bool) -> Option<Binding> {
         let bind = (if paint { self.paint?.bind } else { self.bind })?;
-        if !paint
-            && b.id == crate::vocab::StyleId::LineHeight as u16
-            && guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none()
-        {
-            let readers = self.line_height?;
-            if let Some(value) = (readers.template)(p, b) {
-                let valid = match (self.parse)(p, b, &value)? {
-                    Declaration::Set(v) => self.missing_environment(P::LINE_HEIGHT, v).is_none(),
-                    Declaration::Clear => true,
-                    _ => false,
-                };
-                valid.then_some(())?;
-            } else {
-                let (read, may_return) = readers.open?;
-                if self.named.is_none() && may_return(p, b, "rem") {
-                    return None;
-                }
-                return Some(Box::new(DynamicStyle {
-                    binding: *b,
-                    parse: self.parse,
-                    fallback: Some(read),
-                    tracked: None,
-                }));
+        if !paint && b.id == crate::vocab::StyleId::LineHeight as u16 {
+            if let Some(readers) = self.line_height {
+                return (readers.prepare)(self, p, b);
             }
         }
         bind(p, b, self.parse)
+    }
+
+    fn prepare_height<const OPEN: bool>(&self, p: &Plan, b: &BindingsRow) -> Option<Binding> {
+        if guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_some() {
+            return self.bind?(p, b, self.parse);
+        }
+        let fallback = if let Some(value) = crate::fixed_template(p, b) {
+            match (self.parse)(p, b, &value)? {
+                Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {
+                    None
+                }
+                Declaration::Clear => None,
+                _ => return None,
+            }
+        } else {
+            if !OPEN || (self.named.is_none() && may_return_unit(p, b, "rem")) {
+                return None;
+            }
+            self.line_height?.open
+        };
+        Some(Box::new(DynamicStyle {
+            binding: *b,
+            parse: self.parse,
+            fallback,
+            tracked: None,
+        }))
     }
 }
 pub trait BoundStyle {
@@ -182,7 +182,7 @@ pub trait BoundStyle {
 }
 // A product selecting both ordinary and physical-edge bindings keeps each link root.
 #[inline(never)]
-pub fn bind_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Box<dyn BoundStyle>> {
+pub fn bind_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Binding> {
     bind_selected_style::<0>(p, b, parse)
 }
 
@@ -191,18 +191,14 @@ pub fn bind_selected_style<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
     parse: StyleLink,
-) -> Option<Box<dyn BoundStyle>> {
+) -> Option<Binding> {
     Some(Box::new(alternatives::<SELECT>(p, b, parse)?))
 }
 
 /// [`bind_style`] for a product whose plan has a guard that makes a call of the admission
 /// table's `guards` block ([`crate::guard_calls`]).
 #[inline(never)]
-pub fn bind_guarded_style(
-    p: &Plan,
-    b: &BindingsRow,
-    parse: StyleLink,
-) -> Option<Box<dyn BoundStyle>> {
+pub fn bind_guarded_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Binding> {
     bind_selected_style::<{ crate::GUARD_CALLS }>(p, b, parse)
 }
 
@@ -296,11 +292,7 @@ pub fn open_style_supported(p: P) -> bool {
 /// (e.g. compiled-once components taking numeric `width`, `height`, or `border-radius` props)
 /// without linking the full CSS parser into `exact_core_product`.
 #[inline(never)]
-pub fn bind_scalar_style(
-    p: &Plan,
-    b: &BindingsRow,
-    parse: StyleLink,
-) -> Option<Box<dyn BoundStyle>> {
+pub fn bind_scalar_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Binding> {
     if let Some(table) = alternatives::<{ crate::GUARD_CALLS }>(p, b, parse) {
         return Some(Box::new(table));
     }
@@ -313,15 +305,15 @@ fn dynamic_style(
     parse: StyleLink,
     property: P,
     tracked: Option<(u16, bool)>,
-) -> Option<Box<dyn BoundStyle>> {
+) -> Option<Binding> {
     let is_open = guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none();
-    (is_open && open_style_supported(property)).then(|| {
+    (is_open && property != P::LINE_HEIGHT && open_style_supported(property)).then(|| {
         Box::new(DynamicStyle {
             binding: *b,
             parse,
             fallback: None,
             tracked,
-        }) as Box<dyn BoundStyle>
+        }) as Binding
     })
 }
 
@@ -662,11 +654,7 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
 /// A changed border (or gesture-target height) can leave the frame unchanged. Its
 /// selected scalar also belongs to the immutable host row used to decide whether to
 /// publish side rows.
-pub fn bind_painted_style(
-    p: &Plan,
-    b: &BindingsRow,
-    parse: StyleLink,
-) -> Option<Box<dyn BoundStyle>> {
+pub fn bind_painted_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Binding> {
     let property = crate::support::binding_style(b)?;
     let is_border =
         property.border_width_side().is_some() || property.border_style_side().is_some();
@@ -739,7 +727,7 @@ impl BoundStyle for DynamicStyle {
 
 /// The product selected a bound physical edge by its schema ordinal.
 #[inline(never)]
-pub fn bind_border(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Box<dyn BoundStyle>> {
+pub fn bind_border(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Binding> {
     Some(Box::new(BorderBinding(
         b.id,
         false,
@@ -748,11 +736,7 @@ pub fn bind_border(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Box<dy
 }
 
 #[inline(never)]
-pub fn bind_guarded_border(
-    p: &Plan,
-    b: &BindingsRow,
-    parse: StyleLink,
-) -> Option<Box<dyn BoundStyle>> {
+pub fn bind_guarded_border(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Binding> {
     Some(Box::new(BorderBinding(
         b.id,
         false,
