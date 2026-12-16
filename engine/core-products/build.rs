@@ -54,22 +54,11 @@ fn main() {
     }
     let plan = contract::compile(&source).unwrap();
     fs::write(output.join("indexed.plan"), plan.encode()).unwrap();
-    fs::write(
-        output.join("indexed.links.rs"),
-        exact_core_link::emit(&plan).unwrap(),
-    )
-    .unwrap();
+    let links = exact_core_link::emit(&plan).unwrap();
+    fs::write(output.join("indexed.links.rs"), links).unwrap();
 
-    let hello_source = "../../apps/hello/app.contract";
-    println!("cargo:rerun-if-changed={hello_source}");
-    let plan = contract::compile(include_str!("../../apps/hello/app.contract")).unwrap();
-    fs::write(output.join("hello.plan"), plan.encode()).unwrap();
-    fs::write(
-        output.join("hello.links.rs"),
-        exact_core_link::emit(&plan).unwrap(),
-    )
-    .unwrap();
     for (name, source) in [
+        ("hello", "../../apps/hello/app.contract"),
         (
             "opacity-only",
             "../core-engine/tests/fixtures/opacity-only.contract",

@@ -185,13 +185,9 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
             );
             for bytes in bodies {
                 let code = exact_core_eval::linked_body(bytes)?;
-                writeln!(
-                    out,
-                    "            (b\"{}\", {}),",
-                    bytes.escape_ascii(),
-                    code.trim_end()
-                )
-                .unwrap();
+                let wire = bytes.escape_ascii();
+                let steps = code.trim_end();
+                writeln!(out, "            (b\"{wire}\", {steps}),").unwrap();
             }
             out.push_str(
                 r#"        ];
