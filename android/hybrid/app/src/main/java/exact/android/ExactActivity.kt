@@ -106,10 +106,6 @@ class ExactActivity : WakeActivity() {
     private var windowBgCleared: Boolean = false
     private var reportedFullyDrawn: Boolean = false
     private lateinit var windowInsets: ExactWindowInsets
-    internal data class WindowSample(
-        val width: Float, val height: Float, val font: Float, val top: Float, val right: Float,
-        val bottom: Float, val left: Float, val keyboard: Float,
-    )
     private var darkMode = false
     private var activityResumed = false
     private val clipboard = if (ExactClipboardWriter.selected) {
@@ -157,7 +153,7 @@ class ExactActivity : WakeActivity() {
         scene.tier2.attachFonts(fonts)
         measurer = PlanTextMeasurer(density, fonts, scene.tier2.createShaper())
 
-        // Start layout and launch requests before the root view receives its first insets.
+        // Sample now so boot and launch requests can start before the first inset callback.
         windowInsets = ExactWindowInsets(this, density, ::resizeWindow)
         val initialWindow = windowInsets.current
         val bootDark = darkMode

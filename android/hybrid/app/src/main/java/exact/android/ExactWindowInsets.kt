@@ -9,8 +9,12 @@ import android.view.View
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsController
-import exact.android.ExactActivity.WindowSample
 import kotlin.math.roundToInt
+
+internal data class WindowSample(
+    val width: Float, val height: Float, val font: Float, val top: Float, val right: Float,
+    val bottom: Float, val left: Float, val keyboard: Float,
+)
 
 /** UI-thread window measurements. Only immutable samples cross to the session owner. */
 internal class ExactWindowInsets(
