@@ -61,6 +61,8 @@ pub struct StyleUnit {
     pub baked: Option<crate::baked::Prepare>,
     pub paint: Option<&'static crate::paint::PaintUnit>,
     pub parse: StyleLink,
+    /// The live line-height reader is independent of any matching baked values.
+    pub line_height: Option<StyleLink>,
     pub bind: Option<Bind>,
 }
 pub type TypographyLink = fn(
@@ -94,6 +96,7 @@ pub const SCALAR_STYLES: StyleUnit = StyleUnit {
     baked: None,
     paint: None,
     bind: None,
+    line_height: None,
     parse: |_, _, _| None,
 };
 impl StyleUnit {
@@ -119,7 +122,19 @@ impl StyleUnit {
         b: &BindingsRow,
         paint: bool,
     ) -> Option<Box<dyn BoundStyle>> {
-        (if paint { self.paint?.bind } else { self.bind })?(p, b, self.parse)
+        let bind = (if paint { self.paint?.bind } else { self.bind })?;
+        let parse = if !paint
+            && b.id == crate::vocab::StyleId::LineHeight as u16
+            && guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none()
+        {
+            if self.named.is_none() && may_return_unit(p, b, "rem") {
+                return None;
+            }
+            self.line_height?
+        } else {
+            self.parse
+        };
+        bind(p, b, parse)
     }
 }
 pub trait BoundStyle {
@@ -265,15 +280,6 @@ pub fn bind_scalar_style(
         .or_else(|| crate::terminal_style(&key))?
         .style()?;
     let is_open = guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none();
-    // A scalar reader for a different property cannot resolve an open line height.
-    if property == exact_core::style_ir::StylePropId::LINE_HEIGHT
-        && !matches!(
-            parse(p, b, &Value::Number(1.)),
-            Some(Declaration::Set(StyleValue::Factor(_)))
-        )
-    {
-        return None;
-    }
     (is_open && open_style_supported(property)).then(|| {
         Box::new(DynamicStyle {
             binding: *b,
@@ -281,6 +287,36 @@ pub fn bind_scalar_style(
             tracked: None,
         }) as Box<dyn BoundStyle>
     })
+}
+
+/// A branch may skip the last instruction. A short literal suffix may
+/// complete a unit begun in the variable part of a concatenation.
+pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
+    use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
+    let mut reader = exact_plan::bytes::Reader::new(plan.code(binding.expr));
+    let mut possible = true;
+    let mut fixed_suffix = false;
+    while !reader.is_empty() {
+        let Ok((op, args)) = exact_core_eval::instruction(&mut reader) else {
+            return true;
+        };
+        let arg = args[0] as u32;
+        possible = match op {
+            Return => return possible,
+            Jump | JumpIfFalse | JumpIfNone | Map | Filter => return true,
+            Number | Add | Sub | Mul | Div | Rem | Neg | LoadIndex => false,
+            LoadSlot => plan.type_(plan.slot(SlotsId(arg)).ty).kind != TypeKind::Number,
+            LoadDerive => plan.type_(plan.derives[arg as usize].ty).kind != TypeKind::Number,
+            Concat => !fixed_suffix,
+            DropLocal => possible,
+            _ => true,
+        };
+        fixed_suffix = op == Str && {
+            let suffix = plan.str(StrId(arg)).trim_end().to_ascii_lowercase();
+            !suffix.ends_with(unit) && !unit.ends_with(&suffix)
+        };
+    }
+    true
 }
 
 pub(crate) use exact_num::css_f64 as parse_css_number_open;

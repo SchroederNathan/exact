@@ -13,7 +13,10 @@ pub(crate) struct Mounted {
     pub(crate) plan: PlanRef,
     pub(crate) paint: Option<crate::paint::PaintRows>,
     pub(crate) values: Option<Box<dyn exact_core::style_ir::literal::Baked>>,
-    pub(crate) dynamic: Option<(crate::StyleLink, BTreeMap<(StylePropId, bool), BindingsRow>)>,
+    pub(crate) dynamic: Option<(
+        &'static crate::StyleUnit,
+        BTreeMap<(StylePropId, bool), BindingsRow>,
+    )>,
 }
 pub(crate) trait Operands {
     fn paint(&self) -> Option<&crate::paint::PaintRows>;
@@ -30,46 +33,46 @@ impl Operands for Mounted {
         .then_some(self)
     }
 }
+impl Mounted {
+    fn read(
+        &self,
+        p: StylePropId,
+        written: bool,
+        value: Literal<'_>,
+    ) -> Option<crate::Declaration> {
+        let (unit, bindings) = self.dynamic.as_ref()?;
+        let binding = bindings.get(&(p, written))?;
+        let parse = if p == StylePropId::LINE_HEIGHT {
+            unit.line_height?
+        } else {
+            unit.parse
+        };
+        let value = match value {
+            Literal::Number(n) => exact_plan::Value::Number(n),
+            Literal::Str(s) => exact_plan::Value::str(s),
+            Literal::Bool(b) => exact_plan::Value::Bool(b),
+        };
+        parse(&self.plan, binding, &value)
+    }
+}
 impl exact_core::style_ir::literal::Baked for Mounted {
     fn get(&self, p: StylePropId, written: bool, value: Literal<'_>) -> Option<StyleValue> {
         if let Some(typed) = self.values.as_ref().and_then(|v| v.get(p, written, value)) {
             return Some(typed);
         }
-        let (parse, bindings) = self.dynamic.as_ref()?;
-        let binding = bindings.get(&(p, written))?;
-        let val = match value {
-            Literal::Number(n) => exact_plan::Value::Number(n),
-            Literal::Str(s) => exact_plan::Value::str(s),
-            Literal::Bool(b) => exact_plan::Value::Bool(b),
-        };
-        match parse(&self.plan, binding, &val)? {
+        match self.read(p, written, value)? {
             crate::Declaration::Set(v) => Some(v),
             _ => None,
         }
     }
     fn clears(&self, p: StylePropId, written: bool, value: Literal<'_>) -> bool {
-        if self
-            .values
+        self.values
             .as_ref()
             .is_some_and(|v| v.clears(p, written, value))
-        {
-            return true;
-        }
-        let Some((parse, bindings)) = self.dynamic.as_ref() else {
-            return false;
-        };
-        let Some(binding) = bindings.get(&(p, written)) else {
-            return false;
-        };
-        let val = match value {
-            Literal::Number(n) => exact_plan::Value::Number(n),
-            Literal::Str(s) => exact_plan::Value::str(s),
-            Literal::Bool(b) => exact_plan::Value::Bool(b),
-        };
-        matches!(
-            parse(&self.plan, binding, &val),
-            Some(crate::Declaration::Clear)
-        )
+            || matches!(
+                self.read(p, written, value),
+                Some(crate::Declaration::Clear)
+            )
     }
     fn paint(&self, declaration: u32, ordinal: u16, value: Literal<'_>) -> Option<u32> {
         self.paint
@@ -120,7 +123,7 @@ pub(crate) fn mount_operands(
                 }
             }
         }
-        (!map.is_empty()).then_some((unit.parse, map))
+        (!map.is_empty()).then_some((unit, map))
     } else {
         None
     };
@@ -246,6 +249,7 @@ pub(crate) fn region_value(
     }
     let unit = unit?;
     match (unit.parse)(p, b, v)? {
+        crate::Declaration::Set(value) if unit.missing_environment(prop, value).is_some() => None,
         crate::Declaration::Clear if table_clear(v).is_none() => Some(()),
         crate::Declaration::Clear | crate::Declaration::Set(_) => unit.baked.map(drop),
         _ => None,

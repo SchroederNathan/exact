@@ -35,8 +35,8 @@ mod code;
 pub use code::bubbling_keys;
 pub use code::{
     active_press_cue, binding_closed_values, binding_literal_value, closed_string_words,
-    closed_values, closed_words, display_toggles, has_press_action, literal_numbers,
-    optional_displays,
+    closed_values, closed_words, display_toggles, fixed_template, has_press_action,
+    literal_numbers, optional_displays,
 };
 mod computed;
 pub mod paint;
@@ -44,7 +44,7 @@ mod paint_field;
 pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
     bind_selected_style, bind_style, display_forms, flex_columns, forms, guard_calls,
-    guarded_forms, literal_value, math_px, open_line_height, open_style_supported,
+    guarded_forms, literal_value, math_px, may_return_unit, open_line_height, open_style_supported,
     parse_scalar_open, solvers, BoundStyle, Declaration, GridLink, StyleLink, StyleUnit,
     SCALAR_STYLES,
 };

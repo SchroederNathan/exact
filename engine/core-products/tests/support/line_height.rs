@@ -71,7 +71,7 @@ fn pixel_line_height_mounts_without_other_style_tables() {
     assert_eq!(WITHOUT.selection() & MOUNTED_STYLE, 0);
     const MISSING_READER: Links = Links {
         styles: Some(&exact_core_plan::StyleUnit {
-            parse: WITHOUT.styles.unwrap().parse,
+            line_height: WITHOUT.styles.unwrap().line_height,
             ..*LINKS.styles.unwrap()
         }),
         ..LINKS
@@ -103,6 +103,93 @@ fn pixel_line_height_mounts_without_other_style_tables() {
     assert!(
         unmounted.contains_key("regions.style-binding.computed"),
         "{unmounted:?}"
+    );
+}
+
+fn refuses_incomplete<const SELECT: u32>(plan: &Plan, links: Links) {
+    let missing = links
+        .in_column(StyleColumn::Ios)
+        .admit_linked::<false, SELECT>(plan)
+        .unwrap()
+        .missing;
+    assert!(
+        !missing.contains_key("evaluator.body-unlinked"),
+        "{missing:?}"
+    );
+    assert!(
+        missing.contains_key("regions.style-binding.computed"),
+        "{missing:?}"
+    );
+}
+
+#[test]
+fn a_baked_factor_cannot_supply_the_live_line_height_reader() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/factor-leading.with.rs"));
+    const WIDTH: Links = include!(concat!(env!("OUT_DIR"), "/factor-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/factor-leading.plan"
+    )))
+    .unwrap();
+    check(
+        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
+            &plan,
+            7,
+            host(),
+            LINKS,
+        )
+        .unwrap(),
+        None,
+        [(40., 20.)],
+    );
+    assert_eq!(LINKS.selection(), WIDTH.selection());
+    refuses_incomplete::<{ WIDTH.selection() }>(&plan, WIDTH);
+}
+
+#[test]
+fn pixel_links_cannot_supply_body_dependent_line_heights() {
+    const REM: Links = include!(concat!(env!("OUT_DIR"), "/unit-leading.with.rs"));
+    const PX: Links = include!(concat!(env!("OUT_DIR"), "/unit-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/unit-leading.plan"
+    )))
+    .unwrap();
+    assert!(REM.styles.unwrap().named.is_some());
+    assert!(PX.styles.unwrap().named.is_none());
+    assert_eq!(REM.selection(), PX.selection());
+    refuses_incomplete::<{ PX.selection() }>(&plan, PX);
+}
+
+#[test]
+fn fixed_line_height_needs_its_own_calculation_and_environment() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/template-leading.with.rs"));
+    const OTHER: Links = include!(concat!(env!("OUT_DIR"), "/template-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/template-leading.plan"
+    )))
+    .unwrap();
+    const NO_FONT: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            font_math: None,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    const NO_INSETS: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            insets: None,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    for links in [OTHER, NO_FONT, NO_INSETS] {
+        refuses_incomplete::<{ LINKS.selection() }>(&plan, links);
+    }
+    assert!(
+        !include_str!(concat!(env!("OUT_DIR"), "/template-leading.with.rs"))
+            .contains("open_line_height")
     );
 }
 

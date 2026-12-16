@@ -118,6 +118,37 @@ component App:
         " width=`${diameter}px`",
     ),
     (
+        "factor-leading",
+        r#"component App:
+  state diameter = 36
+  action change:
+    diameter = diameter + 4
+  view:
+    column line-height=1:
+      button "Go" press=change testId="go"
+      if diameter > 36:
+        text "A" testId="letter" font-size=20 line-height=`${diameter}px`
+"#,
+        "line-height=`${diameter}px`",
+        "width=`${diameter}px`",
+    ),
+    (
+        "unit-leading",
+        r#"component App:
+  state size = 1.5
+  action change:
+    size = size + 0.5
+  view:
+    column font-size=20:
+      button "Go" press=change testId="go"
+      text "A" testId="direct" line-height=`${size}rem`
+      if size > 0:
+        text "B" testId="mounted" line-height=`${size}rem`
+"#,
+        "`${size}rem`",
+        "`${size}px`",
+    ),
+    (
         "template-leading",
         r#"fn leading(n: number) -> string = `calc(2rem + ${n}px)`
 component App:
@@ -130,8 +161,8 @@ component App:
       if visible:
         text "A" testId="letter" font-size=20 line-height=leading(4)
 "#,
-        " line-height=leading(4)",
-        "",
+        "calc(2rem",
+        "calc(3rem",
     ),
     (
         "cleared-leading",

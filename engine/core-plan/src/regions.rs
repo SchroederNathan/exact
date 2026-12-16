@@ -142,6 +142,7 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
                             if closed.is_none()
                                 && (super::code::guarded_values::<ROWS>(p, b, |_| Some(()))
                                     .is_some()
+                                    // Regional line heights read live values through the mounted table.
                                     || (property == exact_core::style_ir::StylePropId::LINE_HEIGHT
                                         && unit.and_then(|u| u.baked).is_none())
                                     || unit.and_then(|u| u.prepare(p, b, false)).is_none())

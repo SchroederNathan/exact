@@ -114,6 +114,7 @@ const DYNAMIC_STYLES: StyleUnit = StyleUnit {
     baked: Some(exact_core_plan::baked::prepare_with::<STYLE_CHOICES>),
     paint: Some(&BOUND_PAINT),
     parse: style::parse,
+    line_height: Some(style::parse),
     bind: Some(exact_core_plan::bind_painted_style),
     offsets: Some(&exact_core_plan::OFFSET_BASES),
 };
@@ -252,6 +253,7 @@ const fn dynamic_for<const ROWS: u32>(column: StyleColumn) -> Links {
     const fn unit<const COLUMN: usize, const ROWS: u32>() -> StyleUnit {
         StyleUnit {
             parse: parse_in::<COLUMN>,
+            line_height: Some(parse_in::<COLUMN>),
             paint: Some(&const { loader_paint::<ROWS>() }),
             ..DYNAMIC_STYLES
         }
@@ -275,6 +277,7 @@ const TERMINAL_STYLES: StyleUnit = StyleUnit {
     grid: Some(grid::TERMINAL_LINK),
     typography: Some(exact_core_layout::terminal::with_typography),
     parse: parse_in::<5>,
+    line_height: Some(parse_in::<5>),
     ..DYNAMIC_STYLES
 };
 
@@ -894,6 +897,7 @@ fn style_entries(
     let mut table_choices = BTreeSet::new();
     let mut computed = grid_choices;
     let mut open_scalar = false;
+    let mut line_height = "None";
     let mut open_edge = false;
     let mut paints = false;
     let mut bound_paint = false;
@@ -1198,31 +1202,26 @@ fn style_entries(
                 } else if style_operand(id).is_some_and(exact_core_plan::open_style_supported) {
                     computed = true;
                     open_scalar = true;
-                    // Regional rows need their open reader even without baked constants.
+                    // Regional rows need the mounted table even without baked constants.
                     let binding = exact_plan::BindingsId(index as u32);
                     if id.codec() == exact_kernel_style::StyleCodec::Dimension
                         && !id.refuses_percent()
-                        && style::may_return_unit(p, &b, "%")
+                        && exact_core_plan::may_return_unit(p, &b, "%")
                     {
                         table_choices.insert(binding);
                     }
-                    if let Some(value) = style::fixed_template(p, &b) {
+                    if let Some(value) = exact_core_plan::fixed_template(p, &b) {
                         if let Some(
                             d @ Declaration::Set(StyleValue::Math(_) | StyleValue::Inset(_)),
                         ) = parse_fn(p, &b, &value)
                         {
                             arm(&value, d)?;
-                            if id != StyleId::LineHeight {
-                                continue;
-                            }
+                            continue;
                         }
                     }
                     if id == StyleId::LineHeight {
-                        body |= style::may_return_unit(p, &b, "rem");
-                        open_values.insert(format!(
-                            "if b.id == {} {{ return exact_core_plan::open_line_height(v); }}",
-                            b.id
-                        ));
+                        body |= exact_core_plan::may_return_unit(p, &b, "rem");
+                        line_height = "Some(|_, _, v| exact_core_plan::open_line_height(v))";
                         table_choices.insert(binding);
                         continue;
                     }
@@ -1235,7 +1234,7 @@ fn style_entries(
                         id,
                     } in style::open_lengths(p, &b, parse_fn)?
                     {
-                        table_choices.insert(exact_plan::BindingsId(index as u32));
+                        table_choices.insert(binding);
                         let root =
                             u16::try_from(link_math(id, Some(combine), &mut insets)?).ok()?;
                         open_values.insert(format!(
@@ -1320,7 +1319,7 @@ fn style_entries(
         "None".into()
     };
     let mut out =
-        format!("Some(&exact_core_plan::StyleUnit {{ block: {block}, display_scope: {display_scope}, borders: {borders}, {named}");
+        format!("Some(&exact_core_plan::StyleUnit {{ block: {block}, display_scope: {display_scope}, borders: {borders}, line_height: {line_height}, {named}");
     // A unit whose every literal is a column's has no arm to read the value.
     let argument = |used, name| if open_scalar || used { name } else { "_" };
     let value = argument(!arms.is_empty(), "v");

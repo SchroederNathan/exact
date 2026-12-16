@@ -1024,36 +1024,6 @@ pub(super) fn guards(
     Some(std::iter::once((false, guard)).chain(alias))
 }
 
-// A branch may skip the last instruction. A short literal suffix may
-// complete a unit begun in the variable part of a concatenation.
-pub(super) fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
-    use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
-    let mut reader = exact_plan::bytes::Reader::new(plan.code(binding.expr));
-    let mut possible = true;
-    let mut fixed_suffix = false;
-    while !reader.is_empty() {
-        let Ok((op, args)) = exact_core_eval::instruction(&mut reader) else {
-            return true;
-        };
-        let arg = args[0] as u32;
-        possible = match op {
-            Return => return possible,
-            Jump | JumpIfFalse | JumpIfNone | Map | Filter => return true,
-            Number | Add | Sub | Mul | Div | Rem | Neg | LoadIndex => false,
-            LoadSlot => plan.type_(plan.slot(SlotsId(arg)).ty).kind != TypeKind::Number,
-            LoadDerive => plan.type_(plan.derives[arg as usize].ty).kind != TypeKind::Number,
-            Concat => !fixed_suffix,
-            DropLocal => possible,
-            _ => true,
-        };
-        fixed_suffix = op == Str && {
-            let suffix = plan.str(StrId(arg)).trim_end().to_ascii_lowercase();
-            !suffix.ends_with(unit) && !unit.ends_with(&suffix)
-        };
-    }
-    true
-}
-
 /// A product needs the host reading even if a conditional overlay is absent
 /// at boot. Keep the numeric expression in Contract and link its surrounding
 /// CSS once. Match both delimiters again when the actual value arrives.
@@ -1205,48 +1175,6 @@ pub(super) fn open_padding(
         }
     }
     Some(())
-}
-
-/// A helper can construct a fixed CSS expression after lowering its arguments
-/// to locals. Evaluate only straight-line templates with the plan's own text
-/// conversions. The emitted guard still compares the entire runtime string.
-pub(super) fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<Value> {
-    use exact_core_eval::{Scope, Step, Trap};
-    use exact_plan::{Opcode, Stdlib};
-    struct Closed;
-    impl Scope for Closed {
-        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
-            Err(Trap::Malformed { pc })
-        }
-        fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
-            None
-        }
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            None
-        }
-    }
-    let code = p.code(b.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
-    let mut joined = false;
-    while !reader.is_empty() {
-        let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
-        match op {
-            Opcode::Number
-            | Opcode::Str
-            | Opcode::BindLocal
-            | Opcode::LoadLocal
-            | Opcode::DropLocal
-            | Opcode::Neg
-            | Opcode::Return => {}
-            Opcode::Call if args[0] == Stdlib::ToString as u64 => {}
-            Opcode::Concat => joined = true,
-            _ => return None,
-        }
-    }
-    if !joined {
-        return None;
-    }
-    exact_core_eval::run(&exact_core_eval::lower(code).ok()?, p, &mut Closed).ok()
 }
 
 #[cfg(test)]
