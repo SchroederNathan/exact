@@ -24,10 +24,10 @@ pub(crate) mod theme_batch;
 pub const DEFAULT_ALLOW_ROLES: bool = cfg!(not(any(target_os = "ios", exact_no_scene_colours)));
 
 pub(crate) fn line_height_reader(p: &Plan) -> &'static str {
-    if p.theme.iter().any(|r| r.kind == 1) {
-        "exact_core_plan::line_heights(Some(exact_core_plan::themed_line_height))"
+    if exact_core_plan::LineHeights::needs_theme(p) {
+        "Some(exact_core_plan::LineHeights::with_theme(exact_core_plan::themed_line_height))"
     } else {
-        "exact_core_plan::line_heights(Some(|_, _, v| exact_core_plan::open_line_height(v)))"
+        "Some(exact_core_plan::LineHeights::PLAIN)"
     }
 }
 

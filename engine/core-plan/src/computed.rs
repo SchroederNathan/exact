@@ -68,19 +68,31 @@ pub struct StyleUnit {
 }
 
 /// The function pointer keeps template evaluation and dynamic binding out of
-/// products without live line heights. Only open bindings need the unit scan.
+/// products without non-enumerated line heights. Only open bindings need the unit scan.
 #[derive(Clone, Copy)]
 pub struct LineHeights {
     pub(crate) open: Option<StyleLink>,
     prepare: fn(&StyleUnit, &Plan, &BindingsRow) -> Option<Binding>,
 }
 
-pub const fn line_heights(open: Option<StyleLink>) -> Option<LineHeights> {
-    let prepare = match open {
-        Some(_) => StyleUnit::prepare_height::<true>,
-        None => StyleUnit::prepare_height::<false>,
+impl LineHeights {
+    pub const FIXED: Self = Self {
+        open: None,
+        prepare: StyleUnit::prepare_height::<false, false>,
     };
-    Some(LineHeights { open, prepare })
+    pub const PLAIN: Self = Self {
+        open: Some(|_, _, v| open_line_height(v)),
+        prepare: StyleUnit::prepare_height::<true, false>,
+    };
+    pub const fn with_theme(reader: StyleLink) -> Self {
+        Self {
+            open: Some(reader),
+            prepare: StyleUnit::prepare_height::<true, true>,
+        }
+    }
+    pub fn needs_theme(p: &Plan) -> bool {
+        p.theme.iter().any(|row| row.kind == 1)
+    }
 }
 
 pub type TypographyLink = fn(
@@ -141,7 +153,11 @@ impl StyleUnit {
         bind(p, b, self.parse)
     }
 
-    fn prepare_height<const OPEN: bool>(&self, p: &Plan, b: &BindingsRow) -> Option<Binding> {
+    fn prepare_height<const OPEN: bool, const THEMED: bool>(
+        &self,
+        p: &Plan,
+        b: &BindingsRow,
+    ) -> Option<Binding> {
         if guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_some() {
             return self.bind?(p, b, self.parse);
         }
@@ -154,7 +170,10 @@ impl StyleUnit {
                 _ => return None,
             }
         } else {
-            if !OPEN || (self.named.is_none() && may_return_unit(p, b, "rem")) {
+            if !OPEN
+                || (!THEMED && LineHeights::needs_theme(p))
+                || (self.named.is_none() && may_return_unit(p, b, "rem"))
+            {
                 return None;
             }
             self.line_height?.open
@@ -363,7 +382,7 @@ fn strip_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
 /// A direct binding can name a scalar that row mounting resolves through the theme.
 pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<Declaration> {
     match value.as_str() {
-        Some(s) => line_height_word(crate::theme::fixed_scalar(p, s).unwrap_or(s)),
+        Some(s) => line_height_word(crate::theme::fixed_scalar(p, s.trim()).unwrap_or(s)),
         None => open_line_height(value),
     }
 }

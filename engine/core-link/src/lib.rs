@@ -114,7 +114,7 @@ const DYNAMIC_STYLES: StyleUnit = StyleUnit {
     baked: Some(exact_core_plan::baked::prepare_with::<STYLE_CHOICES>),
     paint: Some(&BOUND_PAINT),
     parse: style::parse,
-    line_height: exact_core_plan::line_heights(Some(style::parse)),
+    line_height: Some(exact_core_plan::LineHeights::with_theme(style::parse)),
     bind: Some(exact_core_plan::bind_painted_style),
     offsets: Some(&exact_core_plan::OFFSET_BASES),
 };
@@ -253,7 +253,7 @@ const fn dynamic_for<const ROWS: u32>(column: StyleColumn) -> Links {
     const fn unit<const COLUMN: usize, const ROWS: u32>() -> StyleUnit {
         StyleUnit {
             parse: parse_in::<COLUMN>,
-            line_height: exact_core_plan::line_heights(Some(parse_in::<COLUMN>)),
+            line_height: Some(exact_core_plan::LineHeights::with_theme(parse_in::<COLUMN>)),
             paint: Some(&const { loader_paint::<ROWS>() }),
             ..DYNAMIC_STYLES
         }
@@ -277,7 +277,7 @@ const TERMINAL_STYLES: StyleUnit = StyleUnit {
     grid: Some(grid::TERMINAL_LINK),
     typography: Some(exact_core_layout::terminal::with_typography),
     parse: parse_in::<5>,
-    line_height: exact_core_plan::line_heights(Some(parse_in::<5>)),
+    line_height: Some(exact_core_plan::LineHeights::with_theme(parse_in::<5>)),
     ..DYNAMIC_STYLES
 };
 
@@ -1221,7 +1221,7 @@ fn style_entries(
                         table_choices.insert(binding);
                         if let Some(v) = exact_core_plan::fixed_template(p, &b) {
                             arm(&v, parse_fn(p, &b, &v)?)?;
-                            line_height.get_or_insert("exact_core_plan::line_heights(None)");
+                            line_height.get_or_insert("Some(exact_core_plan::LineHeights::FIXED)");
                         } else {
                             body |= exact_core_plan::may_return_unit(p, &b, "rem");
                             line_height = Some(style::line_height_reader(p));

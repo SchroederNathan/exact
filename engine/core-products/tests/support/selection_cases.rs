@@ -198,7 +198,7 @@ component App:
 component App:
   state h = "calc(2rem + 4px)"
   action change:
-    h = h == "calc(2rem + 4px)" ? "sample.heading" : (h == "sample.heading" ? "sample.smallHeight" : (h == "sample.smallHeight" ? "40px" : "calc(3rem + 4px)"))
+    h = h == "calc(2rem + 4px)" ? " sample.heading " : (h == " sample.heading " ? " sample.smallHeight " : (h == " sample.smallHeight " ? "40px" : "calc(3rem + 4px)"))
   action broken:
     h = "40.px"
   view:

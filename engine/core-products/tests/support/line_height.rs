@@ -234,7 +234,7 @@ fn fixed_line_height_needs_its_own_calculation_and_environment() {
     }
     assert!(
         !include_str!(concat!(env!("OUT_DIR"), "/template-leading.with.rs"))
-            .contains("open_line_height")
+            .contains("LineHeights::PLAIN")
     );
 }
 
@@ -517,6 +517,15 @@ fn a_line_height_template_can_name_a_relative_theme_length() {
     assert!(LINKS.styles.unwrap().named.is_some());
     assert!(PX.styles.unwrap().named.is_none());
     refuses_incomplete::<{ PX.selection() }>(&plan, PX);
+    const PLAIN: Links = include!(concat!(env!("OUT_DIR"), "/unit-leading.with.rs"));
+    const WRONG_READER: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            line_height: PLAIN.styles.unwrap().line_height,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    refuses_incomplete::<{ LINKS.selection() }>(&plan, WRONG_READER);
     fn check(mut engine: impl Engine) {
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();

@@ -811,7 +811,7 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
     use exact_core_plan::open_line_height as open;
     assert!(exact_core_link::emit(&plan)
         .unwrap()
-        .contains("::open_line_height("));
+        .contains("LineHeights::PLAIN"));
     let control = contract::compile(
         r#"component App:
   state size = 36
@@ -826,7 +826,7 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
     .unwrap();
     let linked = exact_core_link::emit(&control).unwrap();
     assert!(linked.contains("parse_scalar_open"));
-    assert!(!linked.contains("::open_line_height("));
+    assert!(!linked.contains("LineHeights::PLAIN"));
     let full = |v: &Value| (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, v);
     for (value, expected) in [
         (Value::str("0px"), Set(Length(0))),
@@ -911,7 +911,7 @@ fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
         );
         let plan = contract::compile(&source).unwrap();
         let links = exact_core_link::emit(&plan).unwrap();
-        assert!(links.contains("open_line_height"), "{expression}");
+        assert!(links.contains("LineHeights::PLAIN"), "{expression}");
         assert_eq!(links.contains("BODY_READERS"), required, "{expression}");
     }
 }
