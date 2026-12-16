@@ -10,6 +10,28 @@ package = "exact-android"
 
 paths = ["android/hybrid", "scene/tables/scene.json"]
 
-requires = ['''command -v java >/dev/null 2>&1 && command -v javac >/dev/null 2>&1 && v=$(javac -version 2>&1 | sed -n 's/^javac \([0-9][0-9]*\).*/\1/p' | head -n 1) && [ -n "$v" ] && [ "$v" -ge 17 ] && { [ -x "${KOTLINC:-}" ] || [ -x "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc" ] || [ -x "$HOME/.local/kotlinc/bin/kotlinc" ] || command -v kotlinc >/dev/null 2>&1; } && [ -f "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}/platforms/android-36/android.jar" ]''']
+requires = [
+    '''
+jdk="${JAVA_HOME:-}"
+if [ -z "$jdk" ] || [ ! -f "$jdk/bin/java" ]; then
+    jdk="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+fi
+if [ -f "$jdk/bin/java" ]; then PATH="$jdk/bin:$PATH"; fi
+command -v java && test "$(javac -version 2>&1 | sed -n 's/^javac \([0-9][0-9]*\).*/\1/p')" -ge 17
+''',
+    'test -x "${KOTLINC:-}" || test -x "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc" || test -x "$HOME/.local/kotlinc/bin/kotlinc" || command -v kotlinc',
+    '''
+for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
+    test -n "$root" || continue
+    for jar in "$root"/platforms/android-*/android.jar; do
+        test -f "$jar" || continue
+        api=${jar%/android.jar}
+        api=${api##*/android-}
+        test "${api%%[.-]*}" -ge 36 2>/dev/null && exit 0
+    done
+done
+exit 1
+''',
+]
 
 reason = "Run the native view host against Android framework doubles with event numbers from the Rust scene. A separate named filter makes a missing native build flag fail as an empty test run."
