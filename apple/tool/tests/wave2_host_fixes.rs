@@ -1111,14 +1111,34 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "module missed a projected title",
         ),
         (
-            "table == SceneTable.node.rawValue || ",
+            "r.table == SceneTable.node.rawValue || ",
             "",
             "removed button lost its route",
+        ),
+        (
+            "if let old = chromeItemRoute(row.node) { routes.insert(old) }",
+            "_ = row",
+            "button move missed a route",
+        ),
+        (
+            "chromeItemRoute(id) == routeNode,",
+            "",
+            "old route dispatched a moved button",
         ),
         (
             "title.projected = false }",
             "title.projected = true }",
             "module received an inactive route",
+        ),
+        (
+            "guard projected, let controller else",
+            "guard let controller else",
+            "detached title lost its bar material",
+        ),
+        (
+            "|| needsAppearance {",
+            "{",
+            "reactivated title missed the new bar material",
         ),
         (
             "touched.contains(title.subtitle)",
@@ -1188,7 +1208,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     ] {
         if (from == "touched.contains(title.subtitle)"
             || from.starts_with("projectNativeNavigationItem")
-            || from.starts_with("table == SceneTable.node")
+            || from.starts_with("r.table == SceneTable.node")
+            || from.starts_with("if let old = chromeItemRoute")
+            || from.starts_with("chromeItemRoute(id)")
+            || from.starts_with("guard projected")
+            || from.starts_with("|| needsAppearance")
             || from.starts_with("title.projected"))
             && !stdout.contains("CHROME_NATIVE_SUBTITLE")
         {

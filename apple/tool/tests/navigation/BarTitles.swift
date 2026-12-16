@@ -29,31 +29,78 @@ extension ChromeBarItemsMain {
     let previous = snap.store.texts[button]
     let subtitle = snap.subtitles[31]
     session.projectedSubtitles.removeAll()
+    let nav = session.navigation[1]!
+    let stack = nav.viewControllers
+    let edge = nav.navigationBar.scrollEdgeAppearance
+    nav.setViewControllers([stack[0]], animated: false)
+    check(stack[1].navigationController == nil, "inactive tab stayed attached")
     session.entriesByOutlet[1]?.removeLast()
     session.applyNavigationChrome(changed: true, coverage: [])
     snap.subtitles[31] = "Retained"
     snap.store.texts[button] = "4:Done0:4:Done"
     session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20], touched: [31])
-    session.refreshChromeTitles(nil)
     check(session.projectedSubtitles.isEmpty, "module received an inactive route")
+    let changed = edge!.copy()
+    changed.shadowColor = .systemIndigo
+    nav.navigationBar.scrollEdgeAppearance = changed
+    session.refreshChromeTitles(nil)
+    check(
+      item.scrollEdgeAppearance?.backgroundEffect != nil
+        && item.scrollEdgeAppearance?.shadowColor == .systemOrange,
+      "detached title lost its bar material")
+    nav.setViewControllers(stack, animated: false)
     session.entriesByOutlet[1] = entries
     session.applyNavigationChrome(changed: true, coverage: [])
     check(
       session.projectedSubtitles == ["Retained"] && session.projectedButton == "Done",
       "reactivated route mixed revisions")
+    check(
+      item.scrollEdgeAppearance?.backgroundEffect != nil
+        && item.scrollEdgeAppearance?.shadowColor == .systemIndigo,
+      "reactivated title missed the new bar material")
+    nav.navigationBar.scrollEdgeAppearance = edge
 
     let key = UInt64(7) << 32 | 22
-    let route = session.removedChromeItemRoute(SceneTable.node.rawValue, key)
+    let removal = Revision(removals: [.init(table: SceneTable.node.rawValue, key: key)])
+    let explicit = Revision(removals: [.init(table: SceneTable.chromeitem.rawValue, key: 22)])
+    let routes = session.chromeItemRoutes(removal)
     check(
-      route == 20 && session.removedChromeItemRoute(SceneTable.chromeitem.rawValue, 22) == route,
+      routes == [20] && session.chromeItemRoutes(explicit) == routes,
       "removed button lost its route")
+    let stale = item.leftBarButtonItem?.primaryAction
+    var moved = snap.chromeItems[22]!
+    moved.route = 10
+    moved.header = 11
+    let affected = session.chromeItemRoutes(Revision(chrome_items: [moved]))
+    check(affected == [10, 20], "button move missed a route")
+    let original = snap.chromeItems[22]
+    snap.chromeItems[22] = moved
+    snap.kids[11] = [22]
+    snap.chromes[10] = ExactSceneChrome(node: 10, bar: 0, mode: 0, large: 0, scroll: 0, header: 11)
+    snap.subtitles[31] = "Moved"
+    session.projectedSubtitles.removeAll()
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: affected, touched: [31])
+    check(
+      session.projectedSubtitles == ["Moved"] && session.projectedButton == nil
+        && item.leftBarButtonItem == nil, "old route kept a moved button")
+    stale?.performWithSender(nil, target: nil)
+    check(stale != nil && session.pressed.isEmpty, "old route dispatched a moved button")
+    session.controllers[1]?.navigationItem.leftBarButtonItem?.primaryAction?.performWithSender(
+      nil, target: nil)
+    check(session.pressed.count == 1 && session.pressed[0].0 == 22, "new route lost a moved button")
+    session.pressed.removeAll()
+    snap.chromeItems[22] = original
+    snap.kids[11] = nil
+    snap.chromes[10] = nil
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: affected)
+
     let kids = snap.kids[21]
     let row = snap.chromeItems.removeValue(forKey: 22)
     snap.kids[21]?.removeAll { $0 == 22 }
     snap.subtitles[31] = "Removed"
     session.projectedSubtitles.removeAll()
     session.applyNavigationChrome(
-      changed: false, coverage: [], itemRoutes: [route!],
+      changed: false, coverage: [], itemRoutes: routes,
       nodesRemoved: true, touched: [31])
     check(
       session.projectedSubtitles == ["Removed"] && session.projectedButton == nil

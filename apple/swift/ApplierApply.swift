@@ -232,8 +232,9 @@ extension SessionView {
       var scrolls = Set((geometry + removed).compactMap(scrollAncestor))
     #endif
     #if NAV_CHROME
-      var itemRoutes = Set(
-        revision.removals.compactMap { removedChromeItemRoute($0.table, $0.key) })
+      let itemRoutes = chromeItemRoutes(revision)
+    #else
+      let itemRoutes: Set<UInt32> = []
     #endif
     #if SCROLL && VIEWPORT && NAV_CHROME
       // Navigation can retag a controller without moving its view.
@@ -334,7 +335,8 @@ extension SessionView {
       touched.insert(UInt32(truncatingIfNeeded: r.key))
     }
     prepareHeaderSearch(
-      self, snapshot, revision, navChanged || !generations.isEmpty, &touched, &gates, &geometry)
+      self, snapshot, revision, navChanged || !generations.isEmpty || !itemRoutes.isEmpty, &touched,
+      &gates, &geometry)
     var ancestors = Set<UInt32>()
     for id in Array(touched) {
       var at = snapshot.parent(id)
@@ -639,7 +641,6 @@ extension SessionView {
       let chromeChanged =
         navChanged || !replaced.isEmpty || !revision.chrome.isEmpty
         || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
-      for row in revision.chrome_items { itemRoutes.insert(row.route) }
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
         nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors)

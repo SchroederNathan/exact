@@ -100,6 +100,7 @@ private final class ChromeTitle {
   private var transparent = false
   private(set) var subtitle: UInt32 = 0
   var projected = false
+  private var needsAppearance = false
 
   init(_ controller: UIViewController) {
     self.controller = controller
@@ -118,7 +119,7 @@ private final class ChromeTitle {
     if subtitle != 0 || previous != 0 { updateSubtitle(in: scene) }
     let next = row?.title_weight ?? 0
     let clear = row?.mode == 2
-    if next != weight || clear != transparent {
+    if next != weight || clear != transparent || needsAppearance {
       weight = next
       transparent = clear
       updateAppearance(traits, on: bar)
@@ -138,7 +139,8 @@ private final class ChromeTitle {
   }
 
   func updateAppearance(_ traits: UITraitCollection, on pending: UINavigationBar? = nil) {
-    guard let controller else { return }
+    needsAppearance = !projected
+    guard projected, let controller else { return }
     let item = controller.navigationItem
     let bar = pending ?? controller.navigationController?.navigationBar
     func face(_ index: Int, _ base: UINavigationBarAppearance?) -> UINavigationBarAppearance? {
@@ -273,19 +275,25 @@ private func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
 
 extension SessionView {
   func chrome(_ id: UInt32) -> ExactSceneChrome? { snapshot?.row(id, .chrome) }
-  // Removing a node also removes its side rows without a separate chrome item removal.
-  func removedChromeItemRoute(_ table: UInt32, _ key: UInt64) -> UInt32? {
-    guard table == SceneTable.node.rawValue || table == SceneTable.chromeitem.rawValue else {
-      return nil
-    }
-    let item: ExactSceneChromeItem? = snapshot?.row(UInt32(truncatingIfNeeded: key), .chromeitem)
-    return item?.route
+  private func chromeItemRoute(_ id: UInt32) -> UInt32? {
+    (snapshot?.row(id, .chromeitem) as ExactSceneChromeItem?)?.route
   }
-  func chromeTitle(_ id: UInt32) -> String {
-    guard let s = snapshot else { return "" }
-    return stringBytes {
-      exact_snapshot_side_text(s.raw, SceneTable.chrome.rawValue, UInt64(id), $0)
+  // Read the old snapshot before applying moves or implicit side-row removals.
+  func chromeItemRoutes(_ revision: Revision) -> Set<UInt32> {
+    var routes = Set<UInt32>()
+    for r in revision.removals
+    where r.table == SceneTable.node.rawValue || r.table == SceneTable.chromeitem.rawValue {
+      if let old = chromeItemRoute(UInt32(truncatingIfNeeded: r.key)) { routes.insert(old) }
     }
+    for row in revision.chrome_items {
+      if let old = chromeItemRoute(row.node) { routes.insert(old) }
+      routes.insert(row.route)
+    }
+    return routes
+  }
+  private func chromeText(_ id: UInt32, _ table: SceneTable) -> String {
+    guard let s = snapshot else { return "" }
+    return stringBytes { exact_snapshot_side_text(s.raw, table.rawValue, UInt64(id), $0) }
   }
   func chromeRect(_ entry: ExactSceneEntry) -> CGRect {
     guard let c = controllers[entry.visit] else { return bounds }
@@ -307,12 +315,6 @@ extension SessionView {
       by: UIEdgeInsets(
         top: content.minY - whole.minY, left: content.minX - whole.minX,
         bottom: whole.maxY - content.maxY, right: whole.maxX - content.maxX))
-  }
-  func chromeItemSpec(_ id: UInt32) -> String {
-    guard let s = snapshot else { return "" }
-    return stringBytes {
-      exact_snapshot_side_text(s.raw, SceneTable.chromeitem.rawValue, UInt64(id), $0)
-    }
   }
   func chromeOwnsBackTestIdentifier(_ id: UInt32) -> Bool {
     ChromeBarCache.attached(to: self)?.backByNode[id]?.controller != nil
@@ -420,7 +422,8 @@ extension SessionView {
     func itemKey(_ generation: UInt32, _ row: ExactSceneChromeItem) -> ChromeBarItemKey {
       let tid = testIdentifier(row.node)
       return ChromeBarItemKey(
-        id: row.node, generation: generation, flags: row.flags, spec: chromeItemSpec(row.node),
+        id: row.node, generation: generation, flags: row.flags,
+        spec: chromeText(row.node, .chromeitem),
         testId: (tid?.isEmpty == false) ? tid : nil)
     }
     let sig = ChromeBarSignature(
@@ -432,9 +435,9 @@ extension SessionView {
       let (title, symbol, label) = decodeChromeItemSpec(item.spec)
       let image = symbolImage(symbol, points: 22)
       let action = UIAction(title: image == nil ? title : "", image: image) { [weak self] _ in
-        guard let self, let snap = snapshot, snap.acceptsTarget(id, generation: generation) else {
-          return
-        }
+        guard let self, let snap = snapshot, chromeItemRoute(id) == routeNode,
+          snap.acceptsTarget(id, generation: generation)
+        else { return }
         self.dispatchPress(id, generation: generation, snapshot: snap)
       }
       let barButton = ProjectedBarButton(primaryAction: action)
@@ -498,7 +501,7 @@ extension SessionView {
     _ c: UIViewController, _ node: UInt32, in scene: Snapshot, on bar: UINavigationBar
   ) -> ExactSceneChrome? {
     let row = chrome(node)
-    c.title = chromeTitle(node)
+    c.title = chromeText(node, .chrome)
     c.navigationItem.largeTitleDisplayMode = row?.large == 1 ? .always : .never
     let key = ObjectIdentifier(c)
     let prior = ChromeBarCache.attached(to: self)?.titles[key]
@@ -542,9 +545,7 @@ extension SessionView {
     group: UInt32? = nil
   ) {
     let hidden = syncChromeBackBindings(for: entries)
-    nav.navigationBar.prefersLargeTitles = entries.contains {
-      chrome($0.node)?.large == 1
-    }
+    nav.navigationBar.prefersLargeTitles = entries.contains { chrome($0.node)?.large == 1 }
     for entry in entries {
       guard let c = controllers[entry.visit] else { continue }
       let r = projectChromeTitle(c, entry.node, in: s, on: nav.navigationBar)
