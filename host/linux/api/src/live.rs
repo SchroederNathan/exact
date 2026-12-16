@@ -5,6 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const FILE: &str = "app.queries";
 
+pub fn receipt(app: &App) -> Option<&Receipt> {
+    match &app.payload {
+        Some(Payload::Queries(r)) => Some(r),
+        #[cfg(feature = "activity-queries")]
+        Some(Payload::ActivityQueries(_, r)) => Some(r),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
@@ -12,9 +21,18 @@ pub struct Receipt {
     digest: Option<[u8; 32]>,
 }
 
+#[cfg(feature = "query-clock")]
+pub fn needs_clock(plan: &Plan) -> bool {
+    exact_origin_state::time::reads_wall_clock(plan)
+        || plan
+            .bindings
+            .iter()
+            .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Datetime as u16)
+}
+
 pub(super) fn provider(_plan: &Plan) -> Provider {
     #[cfg(feature = "query-clock")]
-    if exact_origin_state::time::reads_wall_clock(_plan) {
+    if needs_clock(_plan) {
         return Provider::TimedQueries;
     }
     Provider::Queries
@@ -22,20 +40,21 @@ pub(super) fn provider(_plan: &Plan) -> Provider {
 
 /// Each surface has one locally linked provider. Installed query products have none.
 pub fn drawing_services(p: &Plan, providers: &[(String, usize)]) -> Result<(), String> {
-    let mut arities = BTreeMap::new();
-    for (name, arity) in providers {
-        if arities.insert(name.as_str(), *arity).is_some() {
-            return Err(format!("duplicate provider for canvas surface {name}"));
-        }
-    }
-    let complete = p
-        .surfaces
-        .iter()
-        .all(|row| arities.get(p.str(row.name)) == Some(&(row.args.len as usize)));
-    services(p, complete)
+    services(p, providers, false, false)
 }
 
-fn services(p: &Plan, supported_surfaces: bool) -> Result<(), String> {
+/// A drawing presenter with a page also checks the files before opening the query worker.
+pub fn drawing_bundle(p: &Plan, providers: &[(String, usize)]) -> Result<(), String> {
+    exact_core_link::reader::bundled_entry(p)?;
+    services(p, providers, true, false)
+}
+
+pub(super) fn services(
+    p: &Plan,
+    providers: &[(String, usize)],
+    bundled_page: bool,
+    activities: bool,
+) -> Result<(), String> {
     let mut missing = BTreeSet::new();
     let status = |name: &str| {
         matches!(name, "exactDelivery" | "exactActivities")
@@ -43,6 +62,10 @@ fn services(p: &Plan, supported_surfaces: bool) -> Result<(), String> {
     };
     for row in &p.sources {
         let name = p.str(row.name);
+        #[cfg(feature = "activity-queries")]
+        if activities && activity::is_send(name) {
+            continue;
+        }
         if exact_plan::host_owned_source(name) && name != "exactViewport" && !status(name) {
             missing.insert(name);
         }
@@ -63,14 +86,19 @@ fn services(p: &Plan, supported_surfaces: bool) -> Result<(), String> {
             missing.insert(name);
         }
     }
-    if !supported_surfaces {
+    let mut arities = BTreeMap::new();
+    for (name, arity) in providers {
+        if arities.insert(name.as_str(), *arity).is_some() {
+            return Err(format!("duplicate provider for canvas surface {name}"));
+        }
+    }
+    if p.surfaces
+        .iter()
+        .any(|row| arities.get(p.str(row.name)) != Some(&(row.args.len as usize)))
+    {
         missing.insert("drawing surfaces");
     }
-    if exact_core_link::reader::selected(p)
-        || p.nodes
-            .iter()
-            .any(|n| NodeType::from_wire(n.node_type) == Some(NodeType::WebView))
-    {
+    if !bundled_page && exact_core_link::reader::selected(p) {
         missing.insert("embedded document");
     }
     if !p.fetches.is_empty() {
@@ -84,7 +112,7 @@ fn services(p: &Plan, supported_surfaces: bool) -> Result<(), String> {
     }) {
         missing.insert("delivery commands");
     }
-    if !p.mutations.is_empty() {
+    if !activities && !p.mutations.is_empty() {
         missing.insert("mutations");
     }
     if !missing.is_empty() {
@@ -112,24 +140,26 @@ pub(super) fn validate(app: &App, p: &Plan, r: &Receipt) -> Result<(), String> {
     {
         return Err("Linux live Rust requires one declared module".into());
     }
-    services(p, p.surfaces.is_empty())
+    services(p, &[], false, false)
 }
 
 pub fn describe(root: &Path, p: &Plan, dev: bool, package: &str) -> Result<App, String> {
-    services(p, p.surfaces.is_empty())?;
-    let payload = Payload::Queries(Receipt {
-        package: package.to_owned(),
-        digest: None,
-    });
+    services(p, &[], false, false)?;
+    let payload = Payload::Queries(Receipt::new(package));
     super::describe_inner(root, p, dev, Some(payload))
 }
 
-fn fingerprint(file: &Path, plan: &Plan, package: &str) -> Result<[u8; 32], String> {
+fn fingerprint(
+    file: &Path,
+    provider: Provider,
+    body: &[u8],
+    package: &str,
+) -> Result<[u8; 32], String> {
     let mut worker = fs::File::open(file).map_err(|e| format!("open {FILE}: {e}"))?;
     let mut hash = Sha256::new();
-    hash.update(provider(plan).protocol());
+    hash.update(provider.protocol());
     hash.update(Sha256::digest(package.as_bytes()));
-    hash.update(Sha256::digest(plan.encode()));
+    hash.update(Sha256::digest(body));
     let n = std::io::copy(&mut worker, &mut hash).map_err(|e| e.to_string())?;
     if n == 0 {
         return Err("empty Linux Rust worker".into());
@@ -137,18 +167,58 @@ fn fingerprint(file: &Path, plan: &Plan, package: &str) -> Result<[u8; 32], Stri
     Ok(hash.finalize().into())
 }
 
+impl Receipt {
+    pub(super) fn new(package: &str) -> Self {
+        Self {
+            package: package.to_owned(),
+            digest: None,
+        }
+    }
+
+    pub(super) fn write(&self, out: &mut Vec<u8>) -> Result<(), String> {
+        self.digest.ok_or("unbound Linux query worker")?;
+        serde_json::to_writer(&mut *out, self).map_err(|e| e.to_string())?;
+        out.push(b'\n');
+        Ok(())
+    }
+
+    pub(super) fn read<'a>(
+        bytes: &'a [u8],
+        file: &Path,
+        presenter: Provider,
+    ) -> Result<(Self, &'a [u8]), String> {
+        let split = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or("missing query plan")?;
+        let r: Self = serde_json::from_slice(&bytes[..split]).map_err(|e| e.to_string())?;
+        let body = &bytes[split + 1..];
+        if r.package.is_empty() || r.digest != Some(fingerprint(file, presenter, body, &r.package)?)
+        {
+            return Err("Linux query worker and plan do not match".into());
+        }
+        Ok((r, body))
+    }
+}
+
 pub fn seal(app: &mut App, plan: &Plan, file: &Path) -> Result<(), String> {
-    let Some(Payload::Queries(r)) = &mut app.payload else {
-        return Err("missing query provider".into());
+    let presenter = app.provider(plan);
+    let (r, body) = match &mut app.payload {
+        Some(Payload::Queries(r)) => (r, plan.encode()),
+        #[cfg(feature = "activity-queries")]
+        Some(Payload::ActivityQueries(entry, r)) => {
+            let mut body = Vec::new();
+            activity::encode(&mut body, entry, plan)?;
+            (r, body)
+        }
+        _ => return Err("missing query provider".into()),
     };
-    r.digest = Some(fingerprint(file, plan, &r.package)?);
+    r.digest = Some(fingerprint(file, presenter, &body, &r.package)?);
     Ok(())
 }
 
 pub(super) fn encode(out: &mut Vec<u8>, r: &Receipt, p: &Plan) -> Result<(), String> {
-    r.digest.ok_or("unbound Linux query worker")?;
-    serde_json::to_writer(&mut *out, r).map_err(|e| e.to_string())?;
-    out.push(b'\n');
+    r.write(out)?;
     out.extend(p.encode());
     Ok(())
 }
@@ -158,15 +228,8 @@ pub fn decode(bytes: &[u8], file: &Path, presenter: Provider) -> Result<(App, Pl
     if header.protocol != presenter.protocol() {
         return Err("expected Linux query presenter".into());
     }
-    let split = body
-        .iter()
-        .position(|&b| b == b'\n')
-        .ok_or("missing query plan")?;
-    let r: Receipt = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
-    let p = Plan::decode(&body[split + 1..]).map_err(|e| format!("{e:?}"))?;
-    if r.digest != Some(fingerprint(file, &p, &r.package)?) {
-        return Err("Linux query worker and plan do not match".into());
-    }
+    let (r, body) = Receipt::read(body, file, presenter)?;
+    let p = Plan::decode(body).map_err(|e| format!("{e:?}"))?;
     header.app.payload = Some(Payload::Queries(r));
     Ok((validate_header::<false, true>(header, &p)?, p))
 }

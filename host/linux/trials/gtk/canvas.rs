@@ -27,7 +27,8 @@ use std::{
 /// the entire backing as straight RGBA pixels.
 pub type Render = Box<dyn FnMut(&CanvasDrawing) -> Result<api::Raster, String>>;
 
-struct Session<P> {
+struct Session<P, H> {
+    pages: H,
     engine: CoreDrawing,
     projector: Option<Box<dyn Projector<P>>>,
     providers: BTreeSet<String>,
@@ -45,13 +46,21 @@ struct Session<P> {
     scene: exact_scene::Snapshot,
     display: TerminalCompanion,
     nav: Navigation,
+    fields: FieldEvents,
     typed: HashMap<u32, String>,
     scroll: HashMap<u32, f32>,
     pictures: HashMap<String, crate::Picture>,
     ack: Option<CanvasAcknowledgement>,
     shown: Option<Painted>,
-    held: bool,
     dirty: bool,
+}
+
+/// Rebuild the app from its files only after the previous session returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Exit {
+    Closed,
+    Reload,
 }
 
 /// Run a locally linked drawing source against a separate query worker.
@@ -64,7 +73,7 @@ pub fn run<D: DrawingSource + Send + 'static>(
     data: D,
     scale: f64,
     painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
-) -> Result<(), String> {
+) -> Result<Exit, String> {
     run_with_projector::<_, Motion>(name, plan, file, data, scale, painter, None)
 }
 
@@ -77,7 +86,61 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
     scale: f64,
     painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
     projector: Option<Box<dyn Projector<P>>>,
-) -> Result<(), String> {
+) -> Result<Exit, String> {
+    launch(
+        name,
+        plan,
+        file,
+        data,
+        scale,
+        painter,
+        projector,
+        |plan, roster, _| api::live::drawing_services(plan, roster),
+    )
+}
+
+/// Resolve the page and its named siblings beside the query executable.
+#[cfg(feature = "guest-trial")]
+pub fn run_with_bundle<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    name: String,
+    plan: exact_plan::Plan,
+    file: PathBuf,
+    data: D,
+    scale: f64,
+    painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
+    projector: Option<Box<dyn Projector<P>>>,
+    names: &[&str],
+) -> Result<Exit, String> {
+    launch(
+        name,
+        plan,
+        file,
+        data,
+        scale,
+        painter,
+        projector,
+        |plan, roster, file| {
+            api::live::drawing_bundle(plan, roster)?;
+            let root = file.parent().ok_or("missing query directory")?;
+            reader::Documents::bundled(plan, root, names)
+        },
+    )
+}
+
+fn launch<
+    D: DrawingSource + Send + 'static,
+    P: Into<Motion> + 'static,
+    H: Http + Send + 'static,
+>(
+    name: String,
+    plan: exact_plan::Plan,
+    file: PathBuf,
+    data: D,
+    scale: f64,
+    painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
+    projector: Option<Box<dyn Projector<P>>>,
+    admit: impl FnOnce(&exact_plan::Plan, &[(String, usize)], &std::path::Path) -> Result<H, String>,
+) -> Result<Exit, String> {
     let mut roster = data.canvas_surfaces();
     let drawers = roster.len();
     let mut providers = BTreeSet::new();
@@ -86,9 +149,14 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
         roster.push((name.to_owned(), arity));
         providers.insert(name.to_owned());
     }
-    api::live::drawing_services(&plan, &roster)?;
+    let pages = admit(&plan, &roster, &file)?;
     let (queries, supervisor) = crate::live::Queries::start(file)?;
-    let result = window(name, Options::default(), move |font, channels| {
+    let exit = Rc::new(Cell::new(Exit::Closed));
+    let options = Options {
+        canvas_exit: Some(exit.clone()),
+        ..Default::default()
+    };
+    let result = window(name, options, move |font, channels| {
         let size = match channels.events.recv() {
             Ok(Action::Size(w, h)) => worker::dimensions(w, h)?,
             _ => return Ok(()),
@@ -137,6 +205,7 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
             wake(),
         )?;
         let mut session = Session {
+            pages,
             engine,
             projector,
             providers,
@@ -154,12 +223,12 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
             scene: Default::default(),
             display: Default::default(),
             nav: Default::default(),
+            fields: FieldEvents::default(),
             typed: HashMap::new(),
             scroll: HashMap::new(),
             pictures: HashMap::new(),
             ack: None,
             shown: None,
-            held: false,
             dirty: false,
         };
         session.settle()?;
@@ -177,7 +246,7 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
         )
     });
     supervisor.join().map_err(|_| "query supervisor failed")?;
-    result
+    result.map(|()| exit.get())
 }
 
 type Backings = HashMap<(u32, u32), (Render, Arc<api::Raster>)>;
@@ -215,7 +284,28 @@ fn update(
 #[path = "../../tests/desktop/canvas.rs"]
 mod tests;
 
-impl<P: Into<Motion> + 'static> Session<P> {
+fn take_reload(engine: &mut CoreDrawing) -> bool {
+    engine
+        .drain_terminal_commands()
+        .into_iter()
+        .any(|(name, args)| name == "reload" && args.is_empty())
+}
+
+fn run_turns(engine: &mut CoreDrawing) -> Result<(), String> {
+    loop {
+        match engine.run() {
+            Verdict::Idle => break,
+            v @ (Verdict::Suspended | Verdict::QueueFull | Verdict::CommitRefused) => {
+                return Err(format!("canvas turn failed with {v:?}"));
+            }
+            _ => {}
+        }
+    }
+    engine.forget_turns(engine.next_turn_index());
+    Ok(())
+}
+
+impl<P: Into<Motion> + 'static, H> Session<P, H> {
     fn post(&mut self, target: Target, event: Event) {
         let identity = self.engine.shown_identity();
         self.engine
@@ -223,15 +313,7 @@ impl<P: Into<Motion> + 'static> Session<P> {
     }
 
     fn pump(&mut self) -> Result<(), String> {
-        loop {
-            match self.engine.run() {
-                Verdict::Idle => break,
-                v @ (Verdict::Suspended | Verdict::QueueFull | Verdict::CommitRefused) => {
-                    return Err(format!("canvas turn failed with {v:?}"));
-                }
-                _ => {}
-            }
-        }
+        run_turns(&mut self.engine)?;
         for entry in self.mail.take() {
             if let Mail::Called(key, value) = entry {
                 if let Some(cap) = self.pending.remove(&key) {
@@ -278,7 +360,7 @@ impl<P: Into<Motion> + 'static> Session<P> {
     }
 
     fn publish(&mut self) -> Result<(), String> {
-        if self.held || self.ack.is_some() {
+        if self.ack.is_some() {
             return Ok(());
         }
         let frame = if self.projector.is_some() {
@@ -336,7 +418,7 @@ fn projection_canvas<'a>(
     Ok((!nav.covered(scene, binding.node)).then_some(canvas))
 }
 
-impl<P: Into<Motion> + 'static> Backend for Session<P> {
+impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: View {
@@ -356,8 +438,12 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
             presented: self.shown.as_ref(),
         }
     }
+    fn take_reload(&mut self) -> bool {
+        take_reload(&mut self.engine)
+    }
+
     fn provider(&self) -> &impl Http {
-        &()
+        &self.pages
     }
     fn projections(&self, controls: &[Control]) -> Result<Vec<Layer>, String> {
         let Some(projector) = &self.projector else {
@@ -426,7 +512,6 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
         self.dirty
     }
     fn hold(&mut self) {
-        self.held = true;
         self.dirty = false;
     }
     fn present(
@@ -435,7 +520,6 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
         _: &[exact_image_api::ImageSize],
     ) -> Result<(), String> {
         self.shown = Some(painted);
-        self.held = false;
         if let Some(ack) = self.ack.take() {
             if self.engine.acknowledge_canvas(&ack) != Verdict::Accepted {
                 return Err("canvas presentation refused".into());
@@ -444,8 +528,13 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {
-        self.pump()?;
-        self.publish()
+        self.pump()
+    }
+    fn picture(&mut self, _: f64) -> Result<Option<crate::Frame>, String> {
+        // Take the scene after any waiting input. A later turn can invalidate
+        // document grants before the worker collects the frame's controls.
+        self.publish()?;
+        Ok(None)
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
@@ -456,6 +545,12 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
                 }
                 self.dirty = true;
             }
+            #[cfg(feature = "guest-trial")]
+            Action::Measured(value) => {
+                value.apply(&mut self.engine)?;
+            }
+            #[cfg(feature = "guest-trial")]
+            Action::Message(value) => value.apply(&mut self.engine)?,
             Action::Press(t) => {
                 self.post(t, Event::Press { node: t.node });
             }
@@ -472,7 +567,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
             Action::Back(_) => {
                 self.engine.post(Event::Back);
             }
-            _ => {}
+            other => self.fields.apply(&mut self.engine, &self.display, other)?,
         }
         self.settle()
     }
@@ -684,13 +779,15 @@ impl Playback {
 }
 
 pub(super) struct Display {
+    fields: bool,
     playback: Rc<RefCell<Playback>>,
     close: UnboundedSender<Result<(), String>>,
 }
 
 impl Display {
-    pub(super) fn new(close: UnboundedSender<Result<(), String>>) -> Self {
+    pub(super) fn new(close: UnboundedSender<Result<(), String>>, fields: bool) -> Self {
         Self {
+            fields,
             playback: Rc::default(),
             close,
         }
@@ -766,4 +863,106 @@ impl Display {
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct FieldEvents {
+    active: Option<(Target, u64)>,
+}
+
+impl FieldEvents {
+    fn apply(
+        &mut self,
+        engine: &mut CoreEngine,
+        display: &TerminalCompanion,
+        action: Action,
+    ) -> Result<(), String> {
+        let current = |t: Target| engine.node_generation(t.node) == Some(t.generation);
+        match action {
+            Action::Editor(t, serial, entered) if current(t) => {
+                if entered {
+                    if self.active.is_some_and(|(_, n)| n >= serial) {
+                        return Ok(());
+                    }
+                    self.active = Some((t, serial));
+                } else {
+                    if self.active != Some((t, serial)) {
+                        return Ok(());
+                    }
+                    self.active = None;
+                }
+                engine.terminal_focus(t.node, entered)?;
+            }
+            Action::FieldKey(t, key)
+                if current(t)
+                    && self.active.is_some_and(|(active, _)| active == t)
+                    && display
+                        .nodes
+                        .get(&t.node)
+                        .is_some_and(|m| m.has_key && !m.secure) =>
+            {
+                engine.dispatch_terminal_key(Some(t.node), None, &key)?;
+            }
+            Action::Hover(t, over)
+                if current(t)
+                    && display
+                        .nodes
+                        .get(&t.node)
+                        .is_some_and(|m| m.has_hover && !m.pointer_ignored) =>
+            {
+                engine.terminal_hover(t.node, over)?;
+            }
+            Action::Submit(t) if current(t) => engine.terminal_submit(t.node)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Display {
+    pub(super) fn watch(&self, widget: &Widget, control: &Control, input: &Sender<Action>) {
+        if !self.fields || !control.meta.has_key || control.meta.secure {
+            return;
+        }
+        let target = control.target;
+        let tx = input.clone();
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if let Some(name) = field_key(key, mods) {
+                let _ = tx.send(Action::FieldKey(target, name));
+            }
+            glib::Propagation::Proceed
+        });
+        widget.add_controller(keys);
+    }
+}
+
+fn field_key(key: gdk::Key, mods: gdk::ModifierType) -> Option<String> {
+    use gdk::{Key as K, ModifierType as M};
+    if mods.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK | M::HYPER_MASK)
+    {
+        return None;
+    }
+    let name = match key {
+        K::Return | K::KP_Enter => "Enter",
+        K::BackSpace => "Backspace",
+        K::Delete | K::KP_Delete => "Delete",
+        K::Tab | K::ISO_Left_Tab => "Tab",
+        K::Up | K::KP_Up => "ArrowUp",
+        K::Down | K::KP_Down => "ArrowDown",
+        K::Left | K::KP_Left => "ArrowLeft",
+        K::Right | K::KP_Right => "ArrowRight",
+        K::Home | K::KP_Home => "Home",
+        K::End | K::KP_End => "End",
+        K::Page_Up | K::KP_Page_Up => "PageUp",
+        K::Page_Down | K::KP_Page_Down => "PageDown",
+        _ => {
+            return key
+                .to_unicode()
+                .filter(|c| !c.is_control())
+                .map(|c| c.to_string())
+        }
+    };
+    Some(name.into())
 }

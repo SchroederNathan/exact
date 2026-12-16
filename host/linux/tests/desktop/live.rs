@@ -25,6 +25,18 @@ fn seeded_live_queries_bind_the_sibling_plan_and_provider() {
         std::fs::write(&path, src).unwrap();
         contract::compile_path(&path).unwrap()
     };
+    let plain = compile(SOURCE);
+    let app = live::describe(root.path(), &plain, false, "sample").unwrap();
+    assert_eq!(app.provider(&plain), Provider::Queries);
+    let time = r#"time datetime=1700000300000 format="countdown""#;
+    let countdown =
+        compile(&SOURCE.replace("      button", &format!("      {time}\n      button")));
+    let app = live::describe(root.path(), &countdown, false, "sample").unwrap();
+    assert_eq!(app.provider(&countdown), Provider::TimedQueries);
+    let untimed = compile(&format!("component App:\n  view:\n    {time}\n"));
+    assert!(describe(root.path(), &untimed, false)
+        .unwrap_err()
+        .contains("Datetime"));
     let timed = format!(
         "type Clock = {{ epochAtZero: number }}\n{}",
         SOURCE.replace(
@@ -253,6 +265,53 @@ fn seeded_live_queries_require_every_drawer_and_refuse_other_services() {
     }
     let blocked = compile(&source.replace("n = n + 1", "deliveryActivate()"));
     assert!(live::drawing_services(&blocked, &drawer)
+        .unwrap_err()
+        .contains("delivery commands"));
+}
+
+#[test]
+fn seeded_live_page_requires_a_bundle_and_all_drawers() {
+    let root = tempfile::tempdir().unwrap();
+    let entry = root.path().join("app.contract");
+    let compile = |source: &str| {
+        std::fs::write(&entry, source).unwrap();
+        contract::compile_path(&entry).unwrap()
+    };
+    let source = SOURCE
+        .replace(
+            "  action increment:",
+            "  action receive(payload):\n    n = 3\n  action increment:",
+        )
+        .replace(
+            "    column:",
+            r#"    column:
+      canvas surface=plot(n) width=120 height=80
+      if n == 1:
+        iframe src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
+      else:
+        iframe src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive"#,
+        );
+    let plan = compile(&source);
+    let drawer = [("plot".to_owned(), 1)];
+    assert!(live::describe(root.path(), &plan, false, "sample")
+        .unwrap_err()
+        .contains("embedded document"));
+    assert!(live::drawing_services(&plan, &drawer)
+        .unwrap_err()
+        .contains("embedded document"));
+    live::drawing_bundle(&plan, &drawer).unwrap();
+    assert!(live::drawing_bundle(&plan, &[])
+        .unwrap_err()
+        .contains("drawing surfaces"));
+    for changed in [
+        source.replacen("allow-scripts ", "", 1),
+        source.replacen("index.html", "other.html", 1),
+        source.replacen("message=receive", "", 1),
+    ] {
+        assert!(live::drawing_bundle(&compile(&changed), &drawer).is_err());
+    }
+    let blocked = compile(&source.replace("n = n + 1", "deliveryActivate()"));
+    assert!(live::drawing_bundle(&blocked, &drawer)
         .unwrap_err()
         .contains("delivery commands"));
 }

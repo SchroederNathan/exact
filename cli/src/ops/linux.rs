@@ -98,6 +98,13 @@ pub(super) fn ordinary(
 ) -> Result<(api::App, Option<exact_plan::Plan>), String> {
     use exact_static_web::rust_snapshot;
     let package = rust_snapshot::package(root).map_err(|e| e.detail)?;
+    if api::activity::requested(plan) {
+        if let Some(name) = &package {
+            live::selection(root, name)?;
+        }
+        let app = api::activity::compile_for(root, plan, dev, package.as_deref())?;
+        return Ok((app, None));
+    }
     if exact_core_plan::clipboard_writer_required(plan)
         || plan
             .modules
@@ -219,6 +226,8 @@ fn stamp(
                 | api::Provider::Script
                 | api::Provider::Documents
                 | api::Provider::Queries
+                | api::Provider::Activities
+                | api::Provider::ActivityQueries
                 | api::Provider::TimedQueries
         )
     {
@@ -302,7 +311,7 @@ fn debian(
     for file in ["app", "app.exact"].iter().chain(resources) {
         fs::copy(dir.join(file), lib.join(file))?;
     }
-    if matches!(app.payload, Some(api::Payload::Queries(_))) {
+    if api::live::receipt(app).is_some() {
         fs::copy(dir.join(api::live::FILE), lib.join(api::live::FILE))?;
     }
     let (details, comment) = if let Some(profile) = app.regions {
@@ -402,6 +411,9 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             "requires": "Install the matching Debian package and select its handler for browser sign-in. Development and portable builds keep separate accounts."
         });
     }
+    if provider.has_activities() {
+        result["activities"] = api::activity::report();
+    }
     let account = result["account"]["requires"].as_str().map(str::to_owned);
     let trial = "Linux game trial. Full HD missed frame and input budgets. Physical displays and a second GPU remain unqualified.";
     if let Some(world) = app.world {
@@ -415,6 +427,8 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             result,
             if let Some(message) = account.as_deref() {
                 message
+            } else if provider.has_activities() {
+                api::activity::LIFETIME
             } else if let Some(profile) = app.regions {
                 profile.summary()
             } else if app.world.is_some() {
@@ -442,6 +456,9 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
     }
     if let Some(message) = account {
         text.push_str(&format!("\n{message}"));
+    }
+    if product.provider.has_activities() {
+        text.push_str(&format!("\n{}", api::activity::LIFETIME));
     }
     if matches!(product.provider, api::Provider::World(_)) {
         text.push_str(&format!("\n{trial}"));
@@ -525,6 +542,8 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
                 | api::Provider::Regions
                 | api::Provider::Script
                 | api::Provider::Queries
+                | api::Provider::Activities
+                | api::Provider::ActivityQueries
                 | api::Provider::TimedQueries
         ) {
             match launch(&next) {
