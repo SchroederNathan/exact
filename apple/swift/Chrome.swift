@@ -4,6 +4,7 @@ import UIKit
 // A module can install a menu anywhere in the navigation item. Replace
 // only the buttons created here, in UIKit order from the outside edge.
 private class ProjectedBarButton: UIBarButtonItem {
+  weak var owner: UIViewController?
   #if BUTTON
     private var foreground: UInt64?
     func applyTint(_ id: UInt32, in scene: Snapshot, host: SessionView) {
@@ -188,24 +189,17 @@ private final class ChromeBarCache {
   private var entries: [ObjectIdentifier: Entry] = [:]
   var titles: [ObjectIdentifier: ChromeTitle] = [:]
   var itemsByNode: [UInt32: UIBarButtonItem] = [:]
-  var routeOfItem: [UInt32: UInt32] = [:]
   var backByNode: [UInt32: BackBinding] = [:]
 
   func sharingButton(_ id: UInt32, window: UIWindow) -> (UIViewController, UIBarButtonItem)? {
-    guard let item = itemsByNode[id] else { return nil }
-    for entry in entries.values {
-      guard let controller = entry.controller, controller.viewIfLoaded?.window === window,
-        let nav = controller.navigationController, nav.topViewController === controller,
-        !nav.isNavigationBarHidden
-      else { continue }
-      let bar = controller.navigationItem
-      if bar.leftBarButtonItems?.contains(item) == true
-        || bar.rightBarButtonItems?.contains(item) == true
-      {
-        return (controller, item)
-      }
-    }
-    return nil
+    guard let item = itemsByNode[id] as? ProjectedBarButton, let controller = item.owner,
+      controller.viewIfLoaded?.window === window,
+      let nav = controller.navigationController, nav.topViewController === controller,
+      !nav.isNavigationBarHidden
+    else { return nil }
+    let bar = controller.navigationItem
+    return bar.leftBarButtonItems?.contains(item) == true
+      || bar.rightBarButtonItems?.contains(item) == true ? (controller, item) : nil
   }
 
   @discardableResult
@@ -213,10 +207,17 @@ private final class ChromeBarCache {
     let key = ObjectIdentifier(controller)
     if let old = entries[key] {
       let prior = old.signature
-      guard old.controller !== controller || prior != next else { return false }
-      for item in prior.leading + prior.trailing where routeOfItem[item.id] == prior.route {
+      // A different tab can take the same node while this controller is detached.
+      func owns(_ item: ChromeBarItemKey) -> Bool {
+        (itemsByNode[item.id] as? ProjectedBarButton)?.owner === controller
+      }
+      if old.controller === controller, prior == next,
+        prior.leading.allSatisfy(owns), prior.trailing.allSatisfy(owns)
+      {
+        return false
+      }
+      for item in prior.leading + prior.trailing where owns(item) {
         itemsByNode[item.id] = nil
-        routeOfItem[item.id] = nil
       }
     }
     entries[key] = next.map { Entry(controller: controller, signature: $0) }
@@ -228,9 +229,8 @@ private final class ChromeBarCache {
       controller.map { liveControllers.contains(ObjectIdentifier($0)) } == true
     }
     entries = entries.filter { live($0.value.controller) }
-    for id in Array(itemsByNode.keys) where !isLiveNode(id) {
-      itemsByNode.removeValue(forKey: id)
-      routeOfItem.removeValue(forKey: id)
+    itemsByNode = itemsByNode.filter { id, item in
+      isLiveNode(id) && live((item as? ProjectedBarButton)?.owner)
     }
     titles = titles.filter { live($0.value.controller) }
     backByNode = backByNode.filter { isLiveNode($0.key) && live($0.value.controller) }
@@ -431,6 +431,7 @@ extension SessionView {
       let (title, symbol, label) = decodeChromeItemSpec(item.spec)
       let image = symbolImage(symbol, points: 22)
       let barButton = ProjectedBarButton()
+      barButton.owner = controller
       barButton.title = image == nil ? title : nil
       barButton.image = image
       barButton.menu = barMenu(self, id, barButton)
@@ -456,7 +457,6 @@ extension SessionView {
       #endif
       projectChromeBadge(self, id, barButton)
       cache.itemsByNode[id] = barButton
-      cache.routeOfItem[id] = routeNode
       return barButton
     }
     var leftItems: [UIBarButtonItem] = []

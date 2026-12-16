@@ -154,6 +154,60 @@ extension ChromeBarItemsMain {
     session.applyNavigationChrome(changed: true, coverage: [])
   }
 
+  static func checkButtonOwners() {
+    let session = SessionView()
+    let scene = Snapshot()
+    session.snapshot = scene
+    let a = UIViewController()
+    let b = UIViewController()
+    let nav = UINavigationController()
+    session.navigation[1] = nav
+    session.controllers = [1: a, 2: b]
+    func show(_ entries: [(UInt64, UInt32)]) {
+      session.entriesByOutlet[1] = entries.map {
+        ExactSceneEntry(visit: $0.0, node: $0.1, outlet: 1, column: 0)
+      }
+      nav.setViewControllers(entries.map { session.controllers[$0.0]! }, animated: false)
+      session.applyNavigationChrome(changed: true, coverage: [])
+      session.pressed.removeAll()
+    }
+    func button(_ id: UInt32, on route: UInt32, title: String) {
+      let header = route + 1
+      scene.kids[header] = [id]
+      scene.chromes[route] = ExactSceneChrome(
+        node: route, bar: 0, mode: 0, large: 0, scroll: 0, header: header)
+      scene.chromeItems[id] = ExactSceneChromeItem(
+        node: id, route: route, header: header, ordinal: 0, flags: 0)
+      scene.store.texts[UInt64(SceneTable.chromeitem.rawValue) << 32 | UInt64(id)] =
+        "\(title.utf8.count):\(title)0:0:"
+    }
+    func tap(_ controller: UIViewController) {
+      controller.navigationItem.leftBarButtonItem?.primaryAction?.performWithSender(
+        nil, target: nil)
+    }
+
+    button(22, on: 20, title: "Edit")
+    show([(1, 20)])
+    let first = a.navigationItem.leftBarButtonItem
+    button(22, on: 30, title: "Done")
+    show([(2, 30)])
+    tap(b)
+    check(session.pressed.map(\.0) == [22], "second tab lost its action")
+    button(22, on: 20, title: "Edit")
+    show([(1, 20)])
+    tap(a)
+    check(session.pressed.map(\.0) == [22], "reactivated tab lost its action")
+    first?.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.count == 1, "reactivation revived a displaced button")
+
+    button(32, on: 30, title: "Save")
+    show([(1, 20), (2, 30)])
+    show([(1, 30), (2, 20)])
+    tap(a)
+    tap(b)
+    check(session.pressed.map(\.0) == [32, 22], "swapping routes evicted a live action")
+  }
+
   static func checkTitles(_ session: SessionView, _ bar: UINavigationBar, _ item: UINavigationItem)
   {
     guard let snap = session.snapshot else { fatalError() }
@@ -257,5 +311,6 @@ extension ChromeBarItemsMain {
       item.standardAppearance == nil && item.compactAppearance == nil
         && item.scrollEdgeAppearance == nil && item.compactScrollEdgeAppearance == nil,
       "clearing heading weight kept a styled appearance")
+    checkButtonOwners()
   }
 }

@@ -1126,6 +1126,16 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "old route dispatched a moved button",
         ),
         (
+            "prior.leading.allSatisfy(owns)",
+            "true",
+            "reactivated tab lost its action",
+        ),
+        (
+            "prior.trailing where owns(item)",
+            "prior.trailing",
+            "swapping routes evicted a live action",
+        ),
+        (
             "let barButton, projectedBarItems[id] === barButton,",
             "",
             "returning to a route revived a stale action",
