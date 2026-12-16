@@ -9,6 +9,19 @@ pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
 pub(super) mod window_hooks;
 pub(super) use window_hooks::{attach_development_sources, attach_navigation_hosts, owner_policy};
 
+pub const TEXT_INPUT_HINTS: &str = r"  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {
+    guard let snapshot, let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return false }
+    let value = stringBytes { count in exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), count) }
+    let colour = r.coloured != 0 ? packedControlColour(r.light, r.dark) : nil
+    input.textInputSetPlaceholder(value, colour: colour)
+    return input.textInputApplyTraits(
+      field_capitalization(r.capitalization),
+      r.keyboard == 1 ? UIView(frame: .zero) : nil, field_keyboard(r.keyboard),
+      field_returnkey(r.returnkey), fieldContent(r.content),
+      r.correction_off != 0 ? .no : .default, r.spelling_off != 0 ? .no : .default,
+      r.secure != 0)
+  }
+";
 pub const TEXT_INPUT_ALIGNMENT: &str = "  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? { textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) } ?? .natural }\n";
 pub const TEXT_INPUT_DIRECTION: &str = r"  func applyTextInputDirection(_ id: UInt32, _ input: TextInputView) {
     switch writingDirection(id) {
@@ -666,20 +679,7 @@ impl SwiftHooks {
             }
             if self.textarea {
                 if self.native_hints {
-                    out.push_str(
-                        "  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {\n\
-                         \x20   guard let snapshot, let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return false }\n\
-                         \x20   let value = stringBytes { count in exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), count) }\n\
-                         \x20   let colour = r.coloured != 0 ? packedControlColour(r.light, r.dark) : nil\n\
-                         \x20   input.textInputSetPlaceholder(value, colour: colour)\n\
-                         \x20   return input.textInputApplyTraits(\n\
-                         \x20     field_capitalization(r.capitalization),\n\
-                         \x20     r.keyboard == 1 ? UIView(frame: .zero) : nil, field_keyboard(r.keyboard),\n\
-                         \x20     field_returnkey(r.returnkey), fieldContent(r.content),\n\
-                         \x20     r.correction_off != 0 ? .no : .default, r.spelling_off != 0 ? .no : .default,\n\
-                         \x20     r.secure != 0)\n\
-                         \x20 }\n",
-                    );
+                    out.push_str(TEXT_INPUT_HINTS);
                 }
                 if self.text_styles {
                     out.push_str(TEXT_INPUT_ALIGNMENT);

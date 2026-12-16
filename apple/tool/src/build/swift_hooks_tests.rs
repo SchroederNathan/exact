@@ -495,9 +495,9 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     assert!(wired.contains("func retireTextArea(_ view: SessionView"));
     assert!(wired.contains("func disposeTextArea(_ view: SessionView"));
     assert!(wired.contains("func applyTextAreaGate(_ view: SessionView"));
-    assert!(wired.contains("func applyTextInputHints(_ id: UInt32"));
-    assert!(wired.contains("func textInputAlignmentFor(_ id: UInt32"));
-    assert!(wired.contains("func applyTextInputDirection(_ id: UInt32"));
+    assert!(wired.contains(super::TEXT_INPUT_HINTS));
+    assert!(wired.contains(super::TEXT_INPUT_ALIGNMENT));
+    assert!(wired.contains(super::TEXT_INPUT_DIRECTION));
     assert!(wired.contains("view is UITextView"));
 
     // P9: apps/hello, apps/shop, apps/caltrain, and apps/notes (input-only) must NOT select TextArea.swift.
