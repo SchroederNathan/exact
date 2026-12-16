@@ -21,6 +21,7 @@ extension ChromeBarItemsMain {
     let original = bar.standardAppearance.titleTextAttributes[.font] as? UIFont
     let edge = UINavigationBarAppearance()
     edge.backgroundEffect = UIBlurEffect(style: .systemMaterial)
+    edge.shadowColor = .systemOrange
     bar.scrollEdgeAppearance = edge
     let medium = UIFont.systemFont(
       ofSize: UIFont.preferredFont(forTextStyle: .headline, compatibleWith: bar.traitCollection)
@@ -70,7 +71,8 @@ extension ChromeBarItemsMain {
     let pendingItem = pending.navigationItem
     check(pending.title == "Detail", "push began without its heading")
     check(
-      pendingItem.scrollEdgeAppearance?.backgroundEffect != nil,
+      pendingItem.scrollEdgeAppearance?.backgroundEffect != nil
+        && pendingItem.scrollEdgeAppearance?.shadowColor == edge.shadowColor,
       "unattached item lost the destination bar's material")
     check(
       pendingItem.standardAppearance?.titleTextAttributes[.font] as? UIFont == medium,
