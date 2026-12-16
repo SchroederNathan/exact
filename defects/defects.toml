@@ -315,8 +315,9 @@ id = "rtl-and-bidi-composition-ios-simulator"
 class = "rtl-and-bidi-composition"
 platform = "ios-simulator"
 unit = "apple-textarea-bidi-defect"
-seed = "textarea-repeats-bidi-commit"
-expect = "commit repeated the mixed textarea edit"
+seed = "textarea-collapses-bidi-selection"
+expect = ""
+awaited = "Add a mixed-direction input-method seed with exact text and selection witnesses on ios-simulator."
 
 [[defect]]
 id = "rtl-and-bidi-composition-iphone"

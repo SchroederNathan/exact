@@ -8,7 +8,7 @@ gate = false
 daily = true
 platform = "macos"
 package = "exact-apple-tool"
-paths = ["apple/swift", "apple/tool"]
+paths = ["apple/swift", "apple/tool", "scene"]
 requires = ["xcrun --find simctl", "xcrun --find swiftc"]
 
-reason = "Check the direction, marked text, selection and final caret of both UIKit editors. Reject a textarea that posts the edit again on commit."
+reason = "Check both UIKit editors with mixed-direction marked text and native field hints. Reject a textarea that collapses the selection when the scene echoes the edit."

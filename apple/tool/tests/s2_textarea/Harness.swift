@@ -1,99 +1,27 @@
 import Foundation
 import UIKit
 
-enum SceneTable: UInt32 {
-  case fieldhints = 1
-  case textcolour = 2
-  case fieldinsets = 3
-  case textstyle = 4
-}
-enum SceneKernelDirection: UInt32 { case ltr, rtl }
-enum SceneKernelHyphens: UInt32 { case none, manual, auto }
-enum SceneKernelWhiteSpace: UInt32 { case normal, prewrap, nowrap, preline, pre }
-enum SceneKernelTextOverflow: UInt32 { case clip, ellipsis }
-enum SceneKernelFontStyle: UInt32 { case normal, italic }
-enum SceneKernelFontVariantNumeric: UInt32 { case normal, tabularnums }
-enum SceneKind: UInt32 { case button, field, select }
-struct ExactSceneTextStyle {
-  var direction: UInt32
-  var line_height_set: UInt32 = 0
-  var line_height: Float = 0
-  var spacing: Float = 0
-  var weight: UInt32 = 0
-  var slant: UInt32 = 0
-  var numeric: UInt32 = 0
-  var alignment: UInt32 = 0
-  var clamp: UInt32 = 0
-  var overflow: UInt32 = 0
-  var hyphens: UInt32 = 0
-  var whitespace: UInt32 = 0
-  var decoration: UInt32 = 0
-}
-func textAlignment(_ raw: UInt32) -> NSTextAlignment {
-  let values: [NSTextAlignment] = [.left, .center, .right, .justified, .natural]
-  return values[Int(raw)]
-}
-func textDecoration(_ raw: UInt32) -> [NSAttributedString.Key: Any] { [:] }
 func drawsItsOwnText(_ view: UIView) -> Bool { view is UITextField }
-enum SceneNativeEvent: UInt32 {
-  case focus = 4
-  case blur = 5
+
+// The snapshot double keeps placeholder strings in Swift, outside the C byte buffer.
+func stringBytes(_ read: (()) -> String) -> String { read(()) }
+func exact_snapshot_side_text(_ snapshot: Snapshot, _ table: UInt32, _ node: UInt64, _: ())
+  -> String
+{
+  precondition(table == SceneTable.fieldhints.rawValue)
+  return snapshot.placeholders[UInt32(node)] ?? ""
 }
-enum SceneFlag {
-  static let pressable: UInt32 = 1 << 0
-  static let editable: UInt32 = 1 << 1
-  static let focusable: UInt32 = 1 << 2
-  static let scrolls: UInt32 = 1 << 3
-  static let disabled: UInt32 = 1 << 4
-  static let fieldPolicy: UInt32 = 1 << 5
-  static let fieldLiteral: UInt32 = 1 << 6
-  static let fieldComputed: UInt32 = 1 << 7
-  static let fieldEditable: UInt32 = 1 << 8
-  static let fieldReadonly: UInt32 = 1 << 9
-  static let fieldInput: UInt32 = 1 << 10
-  static let fieldChange: UInt32 = 1 << 11
-  static let fieldFocus: UInt32 = 1 << 12
-  static let fieldBlur: UInt32 = 1 << 13
-  static let fieldKey: UInt32 = 1 << 14
-  static let nativeHover: UInt32 = 1 << 15
-  static let fieldSubmit: UInt32 = 1 << 16
-  static let authoredInert: UInt32 = 1 << 17
-  static let layoutRtl: UInt32 = 1 << 18
-  static let fieldMultiline: UInt32 = 1 << 19
+
+extension ExactSceneNode {
+  init(node: UInt32, generation: UInt32, flags: UInt32) {
+    self.init()
+    self.node = node
+    self.generation = generation
+    kind = SceneKind.field.rawValue
+    self.flags = flags
+  }
 }
-struct ExactSceneHeader {
-  var revision: UInt64 = 17
-  var generation: UInt32 = 1
-}
-struct ExactSceneTarget {
-  var revision: UInt64
-  var node: UInt32
-  var generation: UInt32
-}
-struct ExactSceneNode {
-  var node: UInt32
-  var generation: UInt32
-  var flags: UInt32
-  var kind = SceneKind.field.rawValue
-}
-struct ExactSceneTextColour {
-  var light: UInt32
-  var dark: UInt32
-}
-struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
-struct ExactSceneFieldHints {
-  var content_sizing: UInt32 = 0
-  var capitalization: UInt32 = 1
-  var keyboard: UInt32 = 0
-  var returnkey: UInt32 = 0
-  var content: UInt32 = 0
-  var correction_off: UInt32 = 0
-  var spelling_off: UInt32 = 0
-  var secure: UInt32 = 0
-  var coloured: UInt32 = 0
-  var light: UInt32 = 0
-  var dark: UInt32 = 0
-}
+
 final class ShownAuthority {
   let raw = OpaquePointer(bitPattern: 0x100)!
 }
@@ -140,8 +68,7 @@ func postFieldText(
 
 func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }
 final class Snapshot {
-  let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
-  deinit { raw.deallocate() }
+  var raw: Snapshot { self }
   var header = ExactSceneHeader()
   var nodes: [UInt32: ExactSceneNode] = [:]
   var texts: [UInt32: String] = [:]
@@ -152,6 +79,27 @@ final class Snapshot {
   var hints: [UInt32: ExactSceneFieldHints] = [:]
   var placeholders: [UInt32: String] = [:]
   var inertIds = Set<UInt32>()
+
+  init() {
+    header.revision = 17
+    header.generation = 1
+    for id: UInt32 in [1, 2, 3] {
+      var row = ExactSceneFieldHints()
+      row.node = id
+      row.capitalization = 1
+      row.returnkey = 1
+      hints[id] = row
+    }
+  }
+
+  func setRightToLeft(_ id: UInt32) {
+    nodes[id]!.flags |= SceneFlag.layoutRtl
+    var row = ExactSceneTextStyle()
+    row.node = id
+    row.direction = SceneKernelDirection.rtl.rawValue + 1
+    row.alignment = SceneKernelTextAlign.right.rawValue + 1
+    styles[id] = row
+  }
 
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   func node(_ id: Int64) -> ExactSceneNode? { UInt32(exactly: id).flatMap { nodes[$0] } }
@@ -175,6 +123,7 @@ final class Snapshot {
     case .textcolour: return colours[id] as? T
     case .fieldinsets: return insets[id] as? T
     case .textstyle: return styles[id] as? T
+    default: return nil
     }
   }
 }
@@ -245,22 +194,6 @@ final class SessionView: UIView {
   {}
   func unpostedFieldCapture(_ field: UITextField, matching value: String) -> FieldCapture? { nil }
   func clearUnpostedFieldCapture(_ field: UITextField) {}
-  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {
-    guard let snapshot, let r = snapshot.hints[id] else { return false }
-    let value = snapshot.placeholders[id] ?? ""
-    let colour = r.coloured != 0 ? packedControlColour(r.light, r.dark) : nil
-    input.textInputSetPlaceholder(value, colour: colour)
-    return input.textInputApplyTraits(
-      r.capitalization == 0 ? .none : .sentences,
-      nil,
-      r.keyboard == 5 ? .emailAddress : .default,
-      r.returnkey == 1 ? .done : .default,
-      nil,
-      r.correction_off != 0 ? .no : .default,
-      r.spelling_off != 0 ? .no : .default,
-      r.secure != 0
-    )
-  }
 }
 
 @MainActor
@@ -332,11 +265,11 @@ struct TextAreaProbeMain {
         | SceneFlag.fieldBlur
     )
     s.fonts[2] = 18
-    s.colours[2] = ExactSceneTextColour(light: 0x1122_33FF, dark: 0x1122_33FF)
-    s.hints[2] = ExactSceneFieldHints(
-      capitalization: 1, keyboard: 0, returnkey: 0, coloured: 1, light: 0x8899_AAFF,
-      dark: 0x8899_AAFF)
-    s.insets[2] = ExactSceneFieldInsets(top: 3, right: 7, bottom: 5, left: 19)
+    s.colours[2] = ExactSceneTextColour(node: 2, light: 0x1122_33FF, dark: 0x1122_33FF)
+    s.hints[2]!.coloured = 1
+    s.hints[2]!.light = 0x8899_AAFF
+    s.hints[2]!.dark = 0x8899_AAFF
+    s.insets[2] = ExactSceneFieldInsets(node: 2, top: 3, right: 7, bottom: 5, left: 19)
     s.placeholders[2] = "Write, then fold"
     s.texts[2] = ""
     host.fieldFace(2)
@@ -431,7 +364,6 @@ struct TextAreaProbeMain {
       host.focus.count == 4 && host.focus.last?.0 == 2 && host.focus.last?.1 == .blur,
       "textarea blur event must post")
 
-    // A different engine value must wait until the mark clears.
     s.texts[2] = "Line 1\nLine 2\nLine 3"
     let observer = NotificationCenter.default.addObserver(
       forName: NSTextStorage.didProcessEditingNotification, object: area.textStorage, queue: nil
@@ -444,7 +376,6 @@ struct TextAreaProbeMain {
     check(
       area.markedTextRange != nil, "UITextView must have active markedTextRange for IME guard check"
     )
-    // Drain the edit turn produced by `setMarkedText` (mirrors engine answering the composition edit).
     host.settleFields()
     let markedSnapshot = area.text ?? ""
     s.texts[2] = "EngineOverwrite"
@@ -452,7 +383,7 @@ struct TextAreaProbeMain {
     host.settleFields()
     check(
       area.text == markedSnapshot,
-      "IME markedTextRange != nil MUST block engine overwrite during composition; got \(String(describing: area.text))"
+      "scene assignment overwrote the textarea mark"
     )
     area.unmarkText()
     host.textViewDidChangeSelection(area)
@@ -466,13 +397,11 @@ struct TextAreaProbeMain {
     checkMixedField(host, s, single)
     check(area.becomeFirstResponder(), "textarea refused focus")
 
-    // Drive UIKit's own edit callbacks through overflow and back. The mock
-    // scene acknowledges each accepted value before the next keystroke.
     s.hints[2]!.content_sizing = 1
     area.frame.size.height = 100
     for insets: ExactSceneFieldInsets in [
-      .init(top: 3, right: 7, bottom: 5, left: 19),
-      .init(top: 0, right: 0, bottom: 0, left: 0),
+      .init(node: 2, top: 3, right: 7, bottom: 5, left: 19),
+      .init(node: 2, top: 0, right: 0, bottom: 0, left: 0),
     ] {
       s.insets[2] = insets
       s.texts[2] = "A"
@@ -587,21 +516,25 @@ struct TextAreaProbeMain {
     _ host: SessionView, _ s: Snapshot, _ area: GrowingTextArea
   ) {
     // The emoji occupies two UTF-16 units. The middle Hebrew letter starts at offset four.
-    let rtl = ExactSceneTextStyle(direction: SceneKernelDirection.rtl.rawValue + 1)
-    s.styles[2] = rtl
+    s.setRightToLeft(2)
     s.hints[2]!.content_sizing = 1
     s.texts[2] = "A😀Z"
     host.fieldFace(2)
-    check(area.semanticContentAttribute == .forceRightToLeft, "textarea lost its RTL direction")
+    func checkAppearance(_ suffix: String = "") {
+      check(
+        area.semanticContentAttribute == .forceRightToLeft,
+        "textarea lost its RTL direction\(suffix)")
+      check(area.textAlignment == .right, "textarea lost its right alignment\(suffix)")
+      check(area.returnKeyType == .done, "textarea missed the Done return key\(suffix)")
+    }
+    checkAppearance()
     area.selectedRange = NSRange(location: 3, length: 0)
     let beforeBidi = host.posts.count
     let areaWrites = host.writes[2]
     let mixed = "A😀אבגZ"
     area.setMarkedText("אבג", selectedRange: NSRange(location: 1, length: 1))
     func checkBidi(_ step: String) {
-      check(
-        area.semanticContentAttribute == .forceRightToLeft,
-        "textarea lost its RTL direction \(step)")
+      checkAppearance(" \(step)")
       check(
         host.posts.count == beforeBidi + 1 && host.posts.last?.0.node == 2
           && host.posts.last?.1 == mixed, "expected one mixed textarea edit \(step)")
@@ -610,7 +543,7 @@ struct TextAreaProbeMain {
         "mixed text or marked range changed \(step)")
       check(
         area.selectedRange == NSRange(location: 4, length: 1),
-        "bidi selection \(step) expected {4, 1}, got \(area.selectedRange)")
+        "\(area.text ?? "") \(step) expected UTF-16 selection {4, 1}, got \(area.selectedRange)")
     }
     checkBidi("before echo")
     func lineHeight() -> CGFloat? {
@@ -631,9 +564,7 @@ struct TextAreaProbeMain {
     host.textViewDidChange(area)
     settleComposition(host, 2)
     func checkCommittedArea() {
-      check(
-        area.semanticContentAttribute == .forceRightToLeft,
-        "textarea lost its RTL direction on commit")
+      checkAppearance(" on commit")
       check(host.writes[2] == areaWrites, "rewrote the mixed textarea value on commit")
       check(
         area.markedTextRange == nil && area.text == mixed,
@@ -648,14 +579,22 @@ struct TextAreaProbeMain {
     checkCommittedArea()
     check(lineHeight() == 36, "the next style pass missed the new line height")
     s.styles[2] = nil
+    s.nodes[2]!.flags &= ~SceneFlag.layoutRtl
     host.fieldFace(2)
   }
 
   private static func checkMixedField(_ host: SessionView, _ s: Snapshot, _ single: UITextField) {
-    s.styles[1] = ExactSceneTextStyle(direction: SceneKernelDirection.rtl.rawValue + 1)
+    s.setRightToLeft(1)
     s.texts[1] = "א😀ז"
     host.fieldFace(1)
-    check(single.semanticContentAttribute == .forceRightToLeft, "field lost its RTL direction")
+    func checkAppearance(_ suffix: String = "") {
+      check(
+        single.semanticContentAttribute == .forceRightToLeft,
+        "field lost its RTL direction\(suffix)")
+      check(single.textAlignment == .right, "field lost its right alignment\(suffix)")
+      check(single.returnKeyType == .done, "field missed the Done return key\(suffix)")
+    }
+    checkAppearance()
     check(single.becomeFirstResponder(), "single-line editor refused focus")
     // The standalone probe has no UIApplication to route UIControl actions.
     let edit = NSStringFromSelector(#selector(SessionView.edit(_:)))
@@ -681,9 +620,7 @@ struct TextAreaProbeMain {
     single.setMarkedText("abc", selectedRange: NSRange(location: 1, length: 1))
     host.edit(single)
     func checkSingle(_ step: String) {
-      check(
-        single.semanticContentAttribute == .forceRightToLeft, "field lost its RTL direction \(step)"
-      )
+      checkAppearance(" \(step)")
       check(
         host.posts.count == beforeSingle + 1 && host.posts.last?.0.node == 1
           && host.posts.last?.1 == "א😀abcז", "expected one mixed single-line edit \(step)")
@@ -704,9 +641,7 @@ struct TextAreaProbeMain {
     host.textFieldDidChangeSelection(single)
     host.edit(single)
     settleComposition(host, 1)
-    check(
-      single.semanticContentAttribute == .forceRightToLeft, "field lost its RTL direction on commit"
-    )
+    checkAppearance(" on commit")
     check(host.writes[1] == singleWrites, "rewrote the mixed single-line value on commit")
     check(
       single.markedTextRange == nil && single.text == "א😀abcז",
