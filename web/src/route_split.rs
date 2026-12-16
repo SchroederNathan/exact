@@ -268,8 +268,48 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         ""
     };
     if !plan.route_splits.is_empty() {
-        let mut style = String::from(
-            "[data-route-top=false]{visibility:hidden;pointer-events:none}\
+        let mut by_min: std::collections::BTreeMap<u32, Vec<u32>> =
+            std::collections::BTreeMap::new();
+        for s in &plan.route_splits {
+            let widths = by_min.entry(s.min_width).or_default();
+            if !widths.contains(&s.width) {
+                widths.push(s.width);
+            }
+        }
+        let sheet = !sheet_style(plan).is_empty();
+        let sheet_exclude = if sheet {
+            ",:has(+[data-route-top=true][navigationpresentation=modal])"
+        } else {
+            ""
+        };
+        let sheet_not = if sheet {
+            ":not(:has(+[data-route-top=true][navigationpresentation=modal]))"
+        } else {
+            ""
+        };
+        let mut style = format!(
+            "@layer{{[data-route-top]{{transition-behavior:normal!important}}\
+[data-route-top=false]:not([data-route-list]{sheet_exclude}){{clip-path:polygon(0 0)!important}}"
+        );
+        for min_w in by_min.keys() {
+            let rule = format!(
+                "@container exact-split (width<{min_w}px){{[data-route-list][data-route-min=\"{min_w}\"][data-route-top=false]{sheet_not}{{clip-path:polygon(0 0)!important}}}}"
+            );
+            if embed {
+                style.push_str(&rule);
+            } else {
+                style.push_str(&format!(
+                    "@media not (horizontal-viewport-segments:2){{{rule}}}"
+                ));
+            }
+        }
+        if !embed {
+            style.push_str(
+                "@media (horizontal-viewport-segments:2){[data-route-col=\"0\"][data-route-split-fold-hide]{clip-path:polygon(0 0)!important}}",
+            );
+        }
+        style.push_str(
+            "}[data-route-top=false]{visibility:hidden;pointer-events:none}\
 [data-route-split-empty]{display:none}\
 [data-route-split-host],:has(>[data-route-top]){container:exact-split/inline-size;min-inline-size:0}",
         );
@@ -280,14 +320,6 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
 [data-route-split-sep]{position:absolute;top:0;bottom:0;inline-size:8px;margin-inline-start:-4px;cursor:col-resize;pointer-events:auto;touch-action:none;user-select:none}\
 [data-route-split-sep]:focus-visible{outline:2px solid currentColor;outline-offset:-2px}",
             );
-        }
-        let mut by_min: std::collections::BTreeMap<u32, Vec<u32>> =
-            std::collections::BTreeMap::new();
-        for s in &plan.route_splits {
-            let widths = by_min.entry(s.min_width).or_default();
-            if !widths.contains(&s.width) {
-                widths.push(s.width);
-            }
         }
         // Collect nested (col 0 -> col 1) split pairs for zero-CLS 3-pane cold SSR fallback.
         let mut nested_by_min: std::collections::BTreeMap<u32, Vec<(u32, u32, u32, u32)>> =
@@ -365,9 +397,19 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
     }
     // An explicitly visible child can paint through a hidden ancestor.
     let covered = "[data-route-list][data-route-top=false]";
+    let non_list_exclude = if bound(plan) {
+        "[data-route-width],[data-route-list],:has(+[data-route-top=true][navigationpresentation=modal])"
+    } else if !sheet_style(plan).is_empty() {
+        "[data-route-list],:has(+[data-route-top=true][navigationpresentation=modal])"
+    } else {
+        "[data-route-list]"
+    };
     let mut style = format!(
-        "[data-route-top=false]{{visibility:hidden}}\
-         @media (width<{SPLIT_MINIMUM_PX}px){{{covered},{covered} *{{visibility:hidden!important}}}}"
+        "@layer{{[data-route-top]{{transition-behavior:normal!important}}\
+[data-route-top=false]:not({non_list_exclude}){{clip-path:polygon(0 0)!important}}\
+@media (width<{SPLIT_MINIMUM_PX}px){{{covered}{{clip-path:polygon(0 0)!important}}}}}}\
+[data-route-top=false]{{visibility:hidden}}\
+@media (width<{SPLIT_MINIMUM_PX}px){{{covered},{covered} *{{visibility:hidden!important}}}}"
     );
     let mut widths: Vec<_> = (0..plan.nodes.len())
         .filter_map(|site| width(plan, site))

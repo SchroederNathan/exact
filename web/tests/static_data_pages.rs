@@ -709,8 +709,10 @@ component App:
     assert_eq!(tab_env.exit_code, 0, "{:?}", tab_env.findings);
     let tab_html = fs::read_to_string(tab_out.join("index.html")).unwrap();
     assert!(
-        tab_html.contains("[role=tabpanel]:has(>[data-route-pane][inert])"),
-        "tabpanel page must emit inactive tabpanel pointer-events:none covering CSS: {tab_html}"
+        tab_html.contains(
+            "@layer{:where([data-route-pane=\"\"][inert]){visibility:hidden}[data-route-pane]{transition-behavior:normal!important}[data-route-pane=\"\"][inert]{clip-path:polygon(0 0)!important}[role=tabpanel]:has(>[data-route-pane=\"\"][inert]):not(:has(>[data-route-pane]:not([data-route-pane=\"\"][inert]))){pointer-events:none!important}}"
+        ),
+        "tabpanel page must emit inactive tabpanel covering CSS with clip-path and pointer-events covering: {tab_html}"
     );
 }
 

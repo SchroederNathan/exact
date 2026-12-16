@@ -273,7 +273,9 @@ pub(crate) fn script(
     if routed {
         let split_active = crate::routes::split::active(plan, census);
         let cover = crate::output::covering_script_if(
-            crate::routes::joined(plan) && !page.covered && !split_active,
+            crate::routes::joined(plan)
+                && (!page.covered || census.embed.is_some())
+                && !split_active,
             crate::output::plan_has_tabpanel(plan),
         );
         if census.split_regions && !cover.is_empty() {
@@ -803,15 +805,14 @@ pub(crate) fn script(
         (true, false) => "if(row.pins)pinChildren(node,row);",
     };
     let inert = if crate::routes::joined(plan) {
+        let snap = "for(const a of node.parentElement?.getAttribute?.('role')==='tabpanel'?node.parentElement.getAnimations?.()||[]:[])if(a.transitionProperty==='pointer-events')a.cancel();for(let c=1,k=0,n=node.querySelectorAll?.('*').length||0;c&&k<=n;k++){c=0;for(const a of node.getAnimations?.({subtree:true})||[])if(a.transitionProperty==='interactivity'||a.transitionProperty==='pointer-events'){a.cancel();c++;}}";
         if controls.change {
-            "if(row.inert!==undefined){const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert){node.inert=inert;if(node.inert)controlInside(node,controlEnd);}}"
-        } else if plan.facts.binding_graph.get() {
-            "if(row.inert!==undefined){const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert)node.inert=inert;}"
+            format!("if(row.inert!==undefined){{const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert){{node.inert=inert;{snap}if(node.inert)controlInside(node,controlEnd);}}}}")
         } else {
-            "if(row.inert!==undefined)node.inert=!!row.inert||row.attrs.inert==='';"
+            format!("if(row.inert!==undefined){{const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert){{node.inert=inert;{snap}}}}}")
         }
     } else {
-        ""
+        String::new()
     };
     // Retained hover targets keep their listener table when the full session takes over.
     let multi = if cold && !plan_hover {
@@ -949,11 +950,14 @@ pub(crate) fn script(
         split_inert = format!("if(!row.split){{{inert}}}");
         &split_inert
     } else {
-        inert
+        &inert
     };
     row_hooks
         .attrs
         .insert_str(0, crate::bindings::data_attr_step(plan));
+    row_hooks
+        .attrs
+        .insert_str(0, crate::output::inert_attr_guard(plan));
     row_hooks.settle_cancelled_input = !routed;
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));

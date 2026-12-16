@@ -172,6 +172,8 @@ function routeSplitInert(pane,next){
     if(active&&pane.contains(active))active.blur?.();
   }
   pane.inert=next;
+  for(const a of pane.parentElement?.getAttribute?.('role')==='tabpanel'?pane.parentElement.getAnimations?.()||[]:[])if(a.transitionProperty==='pointer-events')a.cancel();
+  for(let c=1,k=0,n=pane.querySelectorAll?.('*').length||0;c&&k<=n;k++){c=0;for(const a of pane.getAnimations?.({subtree:true})||[])if(a.transitionProperty==='interactivity'||a.transitionProperty==='pointer-events'){a.cancel();c++;}}
   /*split-control{*/if(next)controlInside(pane,controlEnd);/*}else{*//*}split-control*/
 }
 function routeSplitCommit(){

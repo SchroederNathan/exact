@@ -12,15 +12,59 @@ use std::{
     path::Path,
 };
 
-pub(crate) const COVERING_CSS: &str = "[data-route-pane][inert]{visibility:hidden}";
+// Anonymous `@layer` ahead of author stylesheets (LLP 1172.007.000 D6): normal
+// zero-specificity `visibility:hidden` yields to author table collapse, while
+// `!important` clip and discrete-transition suppression on persistent route-pane
+// markers beat author layers without disturbing active descendant transitions.
+pub(crate) const COVERING_CSS: &str = concat!(
+    "@layer{",
+    ":where([data-route-pane=\"\"][inert]){visibility:hidden}",
+    "[data-route-pane]{transition-behavior:normal!important}",
+    "[data-route-pane=\"\"][inert]{clip-path:polygon(0 0)!important}",
+    "}"
+);
 pub(crate) const TABPANEL_COVERING_CSS: &str = concat!(
-    "[data-route-pane][inert]{visibility:hidden}",
-    "[role=tabpanel]:has(>[data-route-pane][inert]):not(:has(>[data-route-pane]:not([inert]))){pointer-events:none}"
+    "@layer{",
+    ":where([data-route-pane=\"\"][inert]){visibility:hidden}",
+    "[data-route-pane]{transition-behavior:normal!important}",
+    "[data-route-pane=\"\"][inert]{clip-path:polygon(0 0)!important}",
+    "[role=tabpanel]:has(>[data-route-pane=\"\"][inert]):not(:has(>[data-route-pane]:not([data-route-pane=\"\"][inert]))){pointer-events:none!important}",
+    "}"
 );
 pub(crate) const DOCUMENT_END: &str = "</body></html>";
 
 pub(crate) fn plan_has_tabpanel(plan: &crate::plan::Plan) -> bool {
     (0..plan.nodes.len()).any(|site| is_tabpanel(plan, site))
+}
+
+pub(crate) fn inert_attr_guard(plan: &crate::plan::Plan) -> &'static str {
+    let has_inert = (0..plan.nodes.len())
+        .any(|s| crate::projection::props::has_prop(plan, s, exact_kernel_style::PropId::Inert));
+    if crate::routes::joined(plan) && has_inert {
+        "if(name==='inert'&&row.inert!==undefined)continue;"
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn append_cold_pane_attrs(
+    plan: &crate::plan::Plan,
+    flags: (bool, bool, bool, bool),
+    attrs: &mut String,
+) -> bool {
+    let (split, list, covered, authored_inert) = flags;
+    if covered {
+        if !split && !list {
+            attrs.push_str(" data-route-pane");
+        }
+        if !authored_inert {
+            attrs.push_str(" inert");
+            return false;
+        }
+    } else if !split && !list && crate::routes::joined(plan) && plan_has_tabpanel(plan) {
+        attrs.push_str(" data-route-pane=\"0\"");
+    }
+    true
 }
 
 pub(crate) fn is_tabpanel(plan: &crate::plan::Plan, site: usize) -> bool {
@@ -42,9 +86,9 @@ pub(crate) fn covering_script_if(needed: bool, tabpanel: bool) -> String {
         return String::new();
     }
     if tabpanel {
-        format!("document.head.insertAdjacentHTML('beforeend','<style>{TABPANEL_COVERING_CSS}</style>');")
+        format!("document.head.insertAdjacentHTML('afterbegin','<style>{TABPANEL_COVERING_CSS}</style>');")
     } else {
-        format!("document.head.insertAdjacentHTML('beforeend','<style>{COVERING_CSS}</style>');")
+        format!("document.head.insertAdjacentHTML('afterbegin','<style>{COVERING_CSS}</style>');")
     }
 }
 
