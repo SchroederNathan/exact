@@ -909,6 +909,11 @@ component App:
         inputs.platform = Box::new(label.clone());
         // The device uses shared layout metrics and UIKit typography.
         let links = exact_core_plan::Links {
+            #[cfg(exact_native)]
+            native: Some(
+                &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
+            ),
+            #[cfg(not(exact_native))]
             native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
             ..exact_core_link::DYNAMIC.in_column(Column::Web)
         };

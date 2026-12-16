@@ -91,6 +91,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   func clear() {
     guard entry != nil else { return }
     entry = nil
+    if let host { refreshInspectorPaint(host, panel, nil) }
     if let saved = sheetBackground {
       saved.content.backgroundColor = saved.color
       saved.content.isOpaque = saved.opaque
@@ -140,7 +141,11 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
     show(.inspector)
     view.layoutIfNeeded()
     let attached = isShowing(.inspector)
-    if !attached { clear() }
+    if attached {
+      refreshInspectorPaint(host, panel, next)
+    } else {
+      clear()
+    }
     if attached || next.column == 3 { settle(next, stamp, attached: attached) }
     return attached
   }
@@ -326,3 +331,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
   }
   return mounted
 }
+
+@inline(__always)
+private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
+{}

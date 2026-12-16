@@ -1215,6 +1215,8 @@ grow = [
   [15, "Restore the sheet background when the inspector gives up its column material (LLP 1263.001 D1)."],
   [7, "Release the navigation item before transferring an inspector visit between splits (LLP 1263.001 D1)."],
   [5, "Check passive outlines without selecting the UIKit appearance presenter (LLP 1190)."],
+  [37, "Select the standalone iOS wall clock for exactTime readers and share the local offset with origin launches (LLP 1027.000.000)."],
+  [55, "Yield default route and scroll backgrounds only while UIKit hosts an inspector (LLP 1263.001 D1)."],
 ]
 
 [[piece]]
@@ -1858,6 +1860,7 @@ grow = [
   [2, "Share the live document check between height observations and reader events (LLP 1253.002 D4)."],
   [110, "Share the layout driver's retained style and check complete equality and rollback (LLP 1190 C4)."],
   [85, "Admit passive outlines, distinguish style snapshots from presenters and check linked rows once per plan or node (LLP 1190)."],
+  [36, "Carry background provenance from inspector routes and their resolved scrolls into native chrome (LLP 1263.001 D1)."],
 ]
 
 [[piece]]
@@ -3234,6 +3237,7 @@ grow = [
   [11, "Select the swap chain alpha mode once from the window’s animation and initial timer (LLP 1197 D4)."],
   [37, "Sample a bounded run of queued wheel input and keep the next distinct event for dispatch (LLP 1197 D1)."],
   [31, "Compile the native tally shaders during the Windows build and share their entry points with cross builds (LLP 1197 D4)."],
+  [2, "Use verified static input rows in the Windows hardware trial (LLP 1197 D4)."],
 ]
 
 [[piece]]
@@ -3263,6 +3267,8 @@ grow = [
   [39, "Skip line breaking far above the clip while preserving visible wrapped overflow (LLP 1231 D3)."],
   [24, "Prepare windowed list viewports before publishing the first or resized frame (LLP 1231 D2)."],
   [22, "Resolve consecutive turns on one displayed scrollport before reporting its position (LLP 1231 D11)."],
+  [163, "Measure ink bounds on static control lists and preserve the ordinary paint loop for other content (LLP 1231 D3)."],
+  [119, "Stream lines with their measured widths and compare all whitespace modes with a complete-line oracle (LLP 1231 D5)."],
 ]
 
 [[piece]]
@@ -3576,6 +3582,7 @@ grow = [
   [55, "Keep opening keystrokes through the first local Mac store answers (LLP 1258.001 D2.1)."],
   [31, "Read current sheet geometry on worker retry and retire covered page measurements (LLP 1263.000 D3)."],
   [-4, "Use the plan predicate for AppKit focus ring selection (LLP 1252 D3)."],
+  [2, "Keep the standalone iOS wall clock out of both AppKit archive recipes."],
 ]
 
 [[piece]]

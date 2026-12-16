@@ -40,6 +40,8 @@ const MODAL_BOUNDS_HARNESS: &str = concat!(
     "\nfunc isSceneContentPublisher(_ view: UIView) -> Bool { view is SceneContent }\n",
     include_str!("../../../swift/SplitHost.swift"),
     "\n",
+    include_str!("InspectorPaintHarness.swift"),
+    "\n",
     include_str!("InspectorTransfer.swift"),
     "\n",
     include_str!("ModalBoundsHarness.swift")
@@ -385,7 +387,8 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         .unwrap();
     let lookup = identifiers[start..].split_once("\n}").unwrap().0;
     let inspector = fs::read_to_string(swift_dir.join("Inspector.swift")).unwrap();
-    let inspector = format!("@MainActor\n{lookup}\n}}\n{inspector}");
+    let paint = fs::read_to_string(swift_dir.join("InspectorPaint.swift")).unwrap();
+    let inspector = format!("@MainActor\n{lookup}\n}}\n{inspector}\n{paint}");
     fs::write(
         &harness_path,
         format!("{MODAL_BOUNDS_HARNESS}\n{inspector}"),
@@ -432,6 +435,16 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "teardown-seed",
         "clear()\n      releaseSidebar()",
         "releaseSidebar()",
+    )?;
+    let fill_seed = collapse_seed(
+        "fill-seed",
+        "let flags = row?.implicit_backgrounds ?? 0",
+        "let flags: UInt32 = 0",
+    )?;
+    let release_seed = collapse_seed(
+        "release-seed",
+        "refreshInspectorPaint(host, panel, nil)",
+        "()",
     )?;
     let opaque_seed = collapse_seed(
         "opaque-seed",
@@ -665,6 +678,18 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
                     .iter()
                     .any(|f| f == "teardown retained the inspector"),
                 "{teardown:?}"
+            );
+            let fill = run_probe(&mut device, &fill_seed, &["--only=collapse"])?;
+            assert!(
+                fill.iter().any(|f| f == "opaque inspector defaults"),
+                "{fill:?}"
+            );
+            let release = run_probe(&mut device, &release_seed, &["--only=collapse"])?;
+            assert!(
+                release
+                    .iter()
+                    .any(|f| f == "sheet did not restore current fills"),
+                "{release:?}"
             );
             let opaque = run_probe(&mut device, &opaque_seed, &["--only=collapse"])?;
             assert!(

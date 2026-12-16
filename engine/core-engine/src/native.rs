@@ -19,6 +19,7 @@ struct NavNode {
     children: Vec<u32>,
     name: Option<String>,
     scrolls: bool,
+    implicit_background: bool,
     disabled: bool,
     symbol: Option<String>,
 }
@@ -38,6 +39,7 @@ pub(super) struct NavUpdate {
     children: Option<Vec<u32>>,
     name: Option<String>,
     scrolls: bool,
+    implicit_background: bool,
     disabled: bool,
     symbol: Option<String>,
     route: Option<NavRoute>,
@@ -71,7 +73,7 @@ impl Navigation {
     pub fn extract(
         host: &HostRow,
         site: Site,
-        control: &str,
+        plan: &exact_plan::Plan,
         children: Option<Vec<u32>>,
     ) -> Result<NavUpdate, String> {
         let props_read = &host.row.properties;
@@ -107,7 +109,7 @@ impl Navigation {
             node_type: Some(node_type),
             role: role.as_deref(),
             heading_level: props_read.heading_level().map(i64::from),
-            control_type: Some(control),
+            control_type: Some(site.control(plan).unwrap_or("text")),
             semantic_tag: semantic_tag.as_deref(),
             has_href,
             has_popover,
@@ -151,19 +153,28 @@ impl Navigation {
         } else {
             None
         };
+        let scrolls = matches!(node_type, NodeType::ScrollView | NodeType::List);
+        let implicit_background =
+            (route.is_some() || (scrolls && name.is_some())) && site.implicit_background(plan);
         Ok(NavUpdate {
             facts,
             children,
             name,
-            scrolls: matches!(node_type, NodeType::ScrollView | NodeType::List),
+            scrolls,
+            implicit_background,
             disabled,
             symbol,
             route,
         })
     }
 
-    pub fn node(&mut self, host: &HostRow, site: Site, control: &str) -> Result<(), String> {
-        let update = Self::extract(host, site, control, Some(host.children.clone()))?;
+    pub fn node(
+        &mut self,
+        host: &HostRow,
+        site: Site,
+        plan: &exact_plan::Plan,
+    ) -> Result<(), String> {
+        let update = Self::extract(host, site, plan, Some(host.children.clone()))?;
         self.apply(host.node, update);
         Ok(())
     }
@@ -197,6 +208,7 @@ impl Navigation {
                 children,
                 name: update.name,
                 scrolls: update.scrolls,
+                implicit_background: update.implicit_background,
                 disabled: update.disabled,
                 symbol: update.symbol,
             },
@@ -378,6 +390,20 @@ impl Navigation {
                 }
             }
             let back = route_back.map_or(0, |name| self.find_back_control(r.node, name));
+            let implicit_backgrounds =
+                if r.key
+                    .and_then(|key| sides.entries.get(&key))
+                    .is_some_and(|(entry, _)| {
+                        entry.node == r.node
+                            && entry.presentation == exact_scene::Presentation::Inspector as u32
+                    })
+                {
+                    let implicit =
+                        |id| u32::from(self.nodes.get(&id).is_some_and(|n| n.implicit_background));
+                    implicit(r.node) | (implicit(scroll) << 1)
+                } else {
+                    0
+                };
             insert(
                 sides,
                 exact_scene::Chrome::new(
@@ -390,6 +416,7 @@ impl Navigation {
                     back,
                     title_weight,
                     subtitle,
+                    implicit_backgrounds,
                 ),
                 title,
             );

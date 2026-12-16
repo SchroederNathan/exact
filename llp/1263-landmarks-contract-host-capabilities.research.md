@@ -88,6 +88,8 @@ At the default text size the header occupied 40⅓ points. In Landmarks the firs
 
 There are three independent surfaces above the split controller’s material. The visit’s content view can hide it even with a transparent route and list. The route and list can each hide it even with a clear content view. Test the controller independently by mounting the same visit twice around a collapse, starting with a distinct sheet background. Check that only the attached controller goes clear, and that the sheet recovers its own color and opacity. Compare transparent content with the grouped list defaults separately (LLP 1263.001 D1).
 
+On the open dual display the system material became visible only after all three surfaces yielded. Forcing both fills clear in the contract also made the compact sheet’s white cards disappear into the white background. The resolved color alone cannot establish who supplied it. An explicit declaration can produce the same pair of colors as a grouped default. Read the compiler’s authored flag and leave both colors in the scene so the same visit can regain its grouped background without another layout.
+
 ### R12. Choosing a value and repeating a press
 
 A native segmented control gives two equal choices in a 370-point row. Its accessible items expose their titles but omit the individual button identifiers. A tap on the selected segment can leave the value unchanged without delivering the button’s action. Keep the two button actions for a tab list that permits repeated presses. A control that chooses a value would require a different contract.

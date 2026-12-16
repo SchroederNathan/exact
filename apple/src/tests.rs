@@ -34,6 +34,81 @@ fn hello_at(id: u64, width: f32, height: f32, font: f32) -> Session {
     Session::boot::<true>(&plan.encode(), id, width, height, font, Box::new(Measured)).unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn standalone_wall_clock_matches_the_first_elapsed_reading() {
+    use exact_plan::Value;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Isolate TZ from concurrent tests and require a nonzero, fractional-hour offset.
+    const CHILD: &str = "EXACT_TEST_STANDALONE_WALL_CLOCK";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::standalone_wall_clock_matches_the_first_elapsed_reading",
+            ])
+            .env(CHILD, "1")
+            .env("TZ", "Asia/Kathmandu")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && log.contains("1 passed"),
+            "{log}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let bytes = contract::compile(
+        r#"component App:
+  resource wall = exactTime()
+  view:
+    text wall.epochAtZero
+"#,
+    )
+    .unwrap()
+    .encode();
+    let unix_ms = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            * 1_000.
+    };
+    for uptime in [0., 86_400_000.] {
+        let before = unix_ms();
+        let mut session = if uptime == 0. {
+            Session::boot::<true>(&bytes, 1, 390., 700., 17., Box::new(Measured)).unwrap()
+        } else {
+            let mut session =
+                Session::boot::<false>(&bytes, 1, 390., 700., 17., Box::new(Measured)).unwrap();
+            let engine = session.engine().unwrap();
+            assert_eq!(
+                engine.engine.live_clock(Box::new(move || uptime)),
+                Verdict::Accepted
+            );
+            engine.open("/").unwrap();
+            session
+        };
+        let after = unix_ms();
+        let engine = &session.engine().unwrap().engine;
+        let Some(Value::Record(wall)) = engine.resource_by_name("wall") else {
+            panic!("exactTime must settle at boot");
+        };
+        let Value::Number(epoch) = wall[0] else {
+            panic!("expected Unix milliseconds")
+        };
+        assert_eq!(engine.now_ms(), uptime);
+        assert!(
+            (before - 1.0..=after + 1.0).contains(&(epoch + uptime)),
+            "{epoch} + {uptime}"
+        );
+        assert_eq!(wall[1], Value::Number(345.));
+    }
+    assert_eq!(hello(2).engine().unwrap().engine.wall_time(), (0., 0.));
+}
+
 #[test]
 fn seeded_haptic_commands_drain_once_in_order_without_consuming_other_commands() {
     let label = contract::compile("component App\n  view\n    text \"haptic\"\n").unwrap();

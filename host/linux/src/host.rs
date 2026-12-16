@@ -491,9 +491,14 @@ where
         pixels: Vec<u32>,
         mut native: impl FnMut(u32, Kind, Rect) -> bool,
     ) -> Painted {
-        paint_with::<false>(&self.view(), pixels, &mut native, None, &|_| {
-            Effect::default()
-        })
+        paint_with::<false>(
+            &self.view(),
+            pixels,
+            &mut native,
+            None,
+            &|_| Effect::default(),
+            None,
+        )
     }
 
     /// The presenter must draw the returned batch over the base frame, including on expose.
@@ -520,6 +525,17 @@ where
         self.stage_layers::<false>(pixels, quads, effect)
     }
 
+    /// Draw without native controls or per-frame effects. Only a presented
+    /// frame of this revision can supply offscreen input targets.
+    pub fn stage_static_layers<const HARDWARE: bool>(
+        &self,
+        pixels: Vec<u32>,
+        quads: &mut Vec<crate::paint::Quad>,
+    ) -> Painted {
+        let previous = self.presented.as_ref().filter(|_| self.unshown.is_none());
+        crate::paint::paint_static::<HARDWARE>(&self.view(), pixels, quads, previous)
+    }
+
     /// With a hardware clear, a nonempty batch carries only the dimensions
     /// of its base. An empty batch always carries the complete CPU image.
     pub fn stage_layers<const HARDWARE: bool>(
@@ -534,6 +550,7 @@ where
             &mut |_, _, _| false,
             Some(quads),
             &effect,
+            None,
         )
     }
 

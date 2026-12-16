@@ -390,6 +390,8 @@ impl TurnLog {
 pub(super) struct ClockState {
     pub(super) clock: Option<Box<dyn FnMut() -> f64>>,
     pub(super) boot_clock: f64,
+    #[cfg(any(exact_wall_clock, feature = "development"))]
+    pub(super) wall_clock: Option<fn() -> Result<(f64, f64), &'static str>>,
     #[cfg(not(exact_core_no_std))]
     pub(super) arm: clock_arm::ClockArm,
 }

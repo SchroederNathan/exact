@@ -53,6 +53,128 @@ pub struct Painted {
     pub scrollers: Vec<Scroller>,
     /// How many scene nodes the walk painted or passed through.
     pub visited: usize,
+    rows: Option<RowRun>,
+}
+
+/// The largest distance a row's ink can reach above or below its top.
+/// The displayed hit targets already hold the individual row positions.
+#[derive(Clone, Copy, Debug)]
+struct RowRun {
+    revision: u64,
+    above: i32,
+    below: i32,
+}
+
+impl RowRun {
+    fn check(view: &View<'_>, shown: &Painted) -> Option<Self> {
+        let [port] = shown.scrollers.as_slice() else {
+            return None;
+        };
+        if view.snapshot.roots() != [port.node] || !view.companion.open_modals.is_empty() {
+            return None;
+        }
+        let root = view.snapshot.item(port.node)?;
+        if root.children.is_empty()
+            || root.children.len() != shown.controls.len()
+            || !whole(root.node.y)
+            || !whole(port.offset.round())
+        {
+            return None;
+        }
+        let mut run = Self {
+            revision: view.companion.revision,
+            above: 0,
+            below: 0,
+        };
+        for (&id, control) in root.children.iter().zip(&shown.controls) {
+            if id != control.node {
+                return None;
+            }
+            let row = view.snapshot.item(id)?;
+            let r = row.node;
+            let kind = Kind::of(r.kind)?;
+            if r.flags & (flag::SCROLLS | flag::EDITABLE) != 0
+                || kind == Kind::Text
+                || kind.drawn_by_role()
+                || !whole(r.y)
+                || !whole(r.height)
+            {
+                return None;
+            }
+            run.below = run.below.max(control.rect.h);
+            for &label in &row.children {
+                let child = view.snapshot.item(label)?;
+                let c = child.node;
+                if !child.children.is_empty()
+                    || Kind::of(c.kind)? != Kind::Text
+                    || c.flags
+                        & (flag::SCROLLS | flag::PRESSABLE | flag::FOCUSABLE | flag::EDITABLE)
+                        != 0
+                    || !whole(c.y)
+                    || !whole(c.height)
+                {
+                    return None;
+                }
+                let (_, text) = view.snapshot.row::<Text>(label)?;
+                // A line consumes at least one byte. A label can wrap below
+                // its layout box, or precede the top of its containing row.
+                let lines = i32::try_from(text.len()).ok()?.checked_add(1)?;
+                let line = font::LINE.checked_mul(text_scale(view.snapshot, label))?;
+                let reach = lines.checked_mul(i32::try_from(line).ok()?)?;
+                run.above = run.above.max(-(c.y as i32));
+                run.below = run
+                    .below
+                    .max((c.y as i32).checked_add(reach.max(c.height as i32))?);
+            }
+        }
+        Some(run)
+    }
+}
+
+// Integer translations commute with snapping only while the composed
+// positions (port, offset, row, label and height) stay exact in f32.
+fn whole(n: f32) -> bool {
+    n.abs() <= (1 << 21) as f32 && n.fract() == 0.
+}
+
+impl Painted {
+    /// This frame's input rows were verified to contain no editors.
+    pub fn has_only_readonly_rows(&self) -> bool {
+        self.rows.is_some()
+    }
+}
+
+pub(crate) fn paint_static<const HARDWARE: bool>(
+    view: &View<'_>,
+    pixels: Vec<u32>,
+    quads: &mut Vec<Quad>,
+    previous: Option<&Painted>,
+) -> Painted {
+    let eligible = HARDWARE
+        && view.focus.is_none()
+        && view.caret.is_none()
+        && view.companion.open_modals.is_empty()
+        && view.snapshot.roots().len() == 1;
+    let reuse = previous.filter(|old| {
+        eligible
+            && old
+                .rows
+                .is_some_and(|run| run.revision == view.companion.revision)
+            && (old.frame.width, old.frame.height) == view.size
+            && old.scrollers.len() == 1
+    });
+    let mut painted = paint_with::<HARDWARE>(
+        view,
+        pixels,
+        &mut |_, _, _| false,
+        Some(quads),
+        &|_| Effect::default(),
+        reuse,
+    );
+    if eligible && painted.rows.is_none() {
+        painted.rows = RowRun::check(view, &painted);
+    }
+    painted
 }
 
 /// What a frame is painted from: one applied revision and the host's presentation state.
@@ -82,9 +204,14 @@ struct Inherited {
 }
 
 pub fn paint(view: &View<'_>) -> Painted {
-    paint_with::<false>(view, Vec::new(), &mut |_, _, _| false, None, &|_| {
-        Effect::default()
-    })
+    paint_with::<false>(
+        view,
+        Vec::new(),
+        &mut |_, _, _| false,
+        None,
+        &|_| Effect::default(),
+        None,
+    )
 }
 
 /// One opaque fill in paint order. Clipping does not move the corners.
@@ -140,6 +267,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     native: &mut impl FnMut(u32, Kind, Rect) -> bool,
     mut batch: Option<&mut Vec<Quad>>,
     effect: &impl Fn(u32) -> Effect,
+    previous: Option<&Painted>,
 ) -> Painted {
     let (width, height) = view.size;
     let mut frame = Frame {
@@ -157,6 +285,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         controls: Vec::new(),
         scrollers: Vec::new(),
         visited: 0,
+        rows: None,
     };
     let bounds = out.frame.bounds();
     let whole = Inherited {
@@ -167,7 +296,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     };
     for &root in view.snapshot.roots() {
         node(
-            view, &mut out, root, whole, false, native, &mut batch, effect,
+            view, &mut out, root, whole, false, native, &mut batch, effect, previous,
         );
     }
     for dialog in open_dialogs(view) {
@@ -194,6 +323,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             native,
             &mut batch,
             effect,
+            None,
         );
     }
     if let Some(quads) = batch {
@@ -226,6 +356,7 @@ fn is_dialog(meta: Option<&TerminalNodeMeta>) -> bool {
     meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn node(
     view: &View<'_>,
     out: &mut Painted,
@@ -235,6 +366,7 @@ fn node(
     native: &mut impl FnMut(u32, Kind, Rect) -> bool,
     batch: &mut Option<&mut Vec<Quad>>,
     effect: &impl Fn(u32) -> Effect,
+    previous: Option<&Painted>,
 ) {
     let snapshot = view.snapshot;
     let Some(item) = snapshot.item(id) else {
@@ -352,8 +484,34 @@ fn node(
         if children.len() > 1 && !order.is_empty() && !children.iter().map(rank).is_sorted() {
             children.to_mut().sort_by_key(rank);
         }
-        for &child in children.iter() {
-            node(view, out, child, below, in_dialog, native, batch, effect);
+        if let Some((old, run, port)) = previous.and_then(|old| {
+            let port = out.scrollers.first()?;
+            (port.node == id && old.controls.len() == children.len() && whole(port.offset.round()))
+                .then_some((old, old.rows?, *port))
+        }) {
+            let shift = old.scrollers[0].offset.round() as i32 - port.offset.round() as i32;
+            let clip = below.clip.rect;
+            out.rows = Some(run);
+            out.controls.reserve_exact(children.len());
+            for (&child, mut target) in children.iter().zip(old.controls.iter().copied()) {
+                target.rect.y += shift;
+                if target.node == child
+                    && (target.rect.y.saturating_add(run.below) <= clip.y
+                        || target.rect.y.saturating_sub(run.above) >= clip.y + clip.h)
+                {
+                    out.controls.push(target);
+                } else {
+                    node(
+                        view, out, child, below, in_dialog, native, batch, effect, None,
+                    );
+                }
+            }
+        } else {
+            for &child in children.iter() {
+                node(
+                    view, out, child, below, in_dialog, native, batch, effect, None,
+                );
+            }
         }
     }
     if view.focus == Some(id) {
@@ -530,6 +688,12 @@ pub fn label(snapshot: &Snapshot, control: u32) -> String {
     texts.join(" ")
 }
 
+fn text_scale(snapshot: &Snapshot, id: u32) -> u32 {
+    let size = snapshot.row::<Font>(id).map(|(font, _)| font.size);
+    let size = size.or(snapshot.row::<Heading>(id).map(|(heading, _)| heading.size));
+    font::scale(size.unwrap_or(font::SIZE))
+}
+
 /// A text node's lines, broken as layout measured them.
 fn lines(
     view: &View<'_>,
@@ -545,9 +709,7 @@ fn lines(
         return;
     }
     let snapshot = view.snapshot;
-    let size = snapshot.row::<Font>(id).map(|(font, _)| font.size);
-    let size = size.or(snapshot.row::<Heading>(id).map(|(heading, _)| heading.size));
-    let scale = font::scale(size.unwrap_or(font::SIZE));
+    let scale = text_scale(snapshot, id);
     let white_space = match view.companion.nodes.get(&id).map_or(0, |m| m.white_space) {
         1 => WhiteSpace::Nowrap,
         2 => WhiteSpace::Pre,
@@ -559,19 +721,26 @@ fn lines(
         .row::<TextStyle>(id)
         .map_or(0, |(style, _)| style.alignment);
     let limit = rect.w.max(0) as u32 / scale;
-    for (index, line) in wrapped_for_paint(text, limit, white_space, scale, rect.y, clip.rect.y)
-        .iter()
-        .enumerate()
-    {
-        let spare = rect.w - (font::width(line.trim_end()) * scale) as i32;
-        let left = match alignment {
-            1 => rect.x + spare.max(0) / 2,
-            2 => rect.x + spare.max(0),
-            _ => rect.x,
-        };
-        let top = rect.y + (index as u32 * font::LINE * scale) as i32;
-        frame.text(line, left, top, scale, clip, ink);
-    }
+    let mut index = 0;
+    wrapped_for_paint(
+        text,
+        limit,
+        white_space,
+        scale,
+        rect.y,
+        clip.rect.y,
+        |line, width| {
+            let spare = rect.w - (width * scale) as i32;
+            let left = match alignment {
+                1 => rect.x + spare.max(0) / 2,
+                2 => rect.x + spare.max(0),
+                _ => rect.x,
+            };
+            let top = rect.y + (index * font::LINE * scale) as i32;
+            frame.text(line, left, top, scale, clip, ink);
+            index += 1;
+        },
+    );
 }
 
 fn wrapped_for_paint(
@@ -581,34 +750,39 @@ fn wrapped_for_paint(
     scale: u32,
     top: i32,
     clip_top: i32,
-) -> Vec<String> {
+    emit: impl FnMut(&str, u32),
+) {
     if top < clip_top {
         // Each additional line consumes at least one byte, even a blank
         // paragraph. The layout box alone cannot rule out visible overflow.
         let line = u64::from(font::LINE) * u64::from(scale);
         let bound = line.saturating_mul(text.len() as u64 + 1);
         if bound <= u64::from(clip_top.abs_diff(top)) {
-            return Vec::new();
+            return;
         }
     }
-    font::wrap(text, Some(limit), space)
+    font::each_line(text, Some(limit), space, emit);
 }
 
 #[test]
 fn seeded_distant_text_skips_wrap_but_keeps_visible_overflow() {
+    let collect = |text: &str, limit, space, scale, top, clip_top| {
+        let mut lines = Vec::new();
+        wrapped_for_paint(text, limit, space, scale, top, clip_top, |line, _| {
+            lines.push(line.to_owned())
+        });
+        lines
+    };
     use WhiteSpace::*;
     let height = font::LINE as i32 * 2;
     for space in [Normal, Nowrap, Pre, PreLine, PreWrap] {
         for text in ["a b c", "\n\nA", " \n\n x  ", "ä 文 x", ""] {
             let lines = font::wrap(text, Some(1), space);
             let last = lines.len() as i32 * height;
-            assert_eq!(wrapped_for_paint(text, 1, space, 2, -last, -1), lines);
-            assert!(wrapped_for_paint(text, 1, space, 2, -400_000, 0).is_empty());
+            assert_eq!(collect(text, 1, space, 2, -last, -1), lines);
+            assert!(collect(text, 1, space, 2, -400_000, 0).is_empty());
         }
     }
-    assert_eq!(
-        wrapped_for_paint("\n\nA", 1, Pre, 2, -3 * height + 1, 0).len(),
-        3
-    );
-    assert!(!wrapped_for_paint("x", 1, Pre, u32::MAX, i32::MIN, i32::MAX).is_empty());
+    assert_eq!(collect("\n\nA", 1, Pre, 2, -3 * height + 1, 0).len(), 3);
+    assert!(!collect("x", 1, Pre, u32::MAX, i32::MIN, i32::MAX).is_empty());
 }

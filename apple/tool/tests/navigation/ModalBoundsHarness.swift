@@ -95,6 +95,7 @@ final class SessionView: UIView {
   var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
   let modals = ModalChain()
+  var paintProbe = InspectorPaintProbe()
   var routeDetents: [UInt32: [UISheetPresentationController.Detent]] = [:]
   var entryByNode: [UInt32: ExactSceneEntry] = [:]
   var installing = false
@@ -299,6 +300,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         check(attached == info.visit && !split.isCollapsed, "missing initial inspector")
         let panel = host.controllers[info.visit]
         func checkMaterial() {
+          host.checkInspectorPaint(info, check)
           check(
             panel?.view.backgroundColor == .clear && panel?.view.isOpaque == false,
             "inspector masks column material")
@@ -347,6 +349,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         check(
           panel?.view.backgroundColor == .systemGroupedBackground && panel?.view.isOpaque == true,
           "sheet retained column transparency")
+        host.checkSheetPaint(info, check)
         check(nav.viewControllers == stack && nav.view.window === window, "lost compact detail")
         panel?.view.backgroundColor = .secondarySystemGroupedBackground
         panel?.view.isOpaque = false
