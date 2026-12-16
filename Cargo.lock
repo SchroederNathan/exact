@@ -2394,6 +2394,7 @@ dependencies = [
 name = "exact-linux"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "contract",
  "exact-auth-door",
  "exact-auth-oauth",
@@ -2455,6 +2456,7 @@ dependencies = [
 name = "exact-linux-api"
 version = "0.1.0"
 dependencies = [
+ "contract",
  "exact-auth-oauth",
  "exact-core-link",
  "exact-core-plan",
@@ -2463,6 +2465,7 @@ dependencies = [
  "exact-motion",
  "exact-origin-state",
  "exact-plan",
+ "exact-plan-analysis",
  "exact-scene",
  "exact-schema",
  "exact-svg-file",
@@ -3747,6 +3750,7 @@ dependencies = [
  "exact-windows-password",
  "windows",
  "windows-core",
+ "windows-numerics",
  "windows-sys 0.61.2",
 ]
 
