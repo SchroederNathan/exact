@@ -399,30 +399,33 @@ impl Simulator {
             return Ok(simulator);
         }
         simulator.create_device()?;
-        simctl(&["boot", &simulator.id])?;
+        // CoreSimulator can spend much of a cold start inside boot itself.
         let deadline = Instant::now() + Duration::from_secs(300);
+        let remaining = || deadline.saturating_duration_since(Instant::now());
+        simctl_with_limit(&["boot", &simulator.id], remaining())?;
+        let probe = [
+            "spawn",
+            &simulator.id,
+            "launchctl",
+            "print",
+            "system/com.apple.SpringBoard",
+        ];
         loop {
-            let state = simctl(&[
-                "spawn",
-                &simulator.id,
-                "launchctl",
-                "print",
-                "system/com.apple.SpringBoard",
-            ]);
+            let state = simctl_with_limit(&probe, remaining().min(Duration::from_secs(30)));
             if state
                 .as_ref()
                 .is_ok_and(|output| output.lines().any(|line| line.trim() == "state = running"))
             {
                 return Ok(simulator);
             }
-            if Instant::now() >= deadline {
+            if remaining().is_zero() {
                 return Err(Failure::environment(format!(
                     "SpringBoard did not start on {}; inspect CoreSimulator: {:?}",
                     simulator.id,
                     state.err()
                 )));
             }
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(remaining().min(Duration::from_secs(2)));
         }
     }
 
