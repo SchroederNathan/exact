@@ -318,36 +318,43 @@ mod pin_tests {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
+#[cfg(test)]
+#[path = "simulator_tests.rs"]
+mod tests;
 
-    #[test]
-    fn a_stopped_simctl_wait_is_killed_and_reaped_at_the_deadline() {
-        let mut child = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                "kill -STOP $$; exec /usr/bin/xcrun simctl list devices -j",
-            ])
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        let limit = Duration::from_millis(100);
-        let before = Instant::now();
-        let error = wait_for_simctl(&mut child, "bootstatus seeded-device -b", limit).unwrap_err();
-        assert!(before.elapsed() < Duration::from_secs(5));
-        assert!(
-            error
-                .to_string()
-                .contains("bootstatus seeded-device -b exceeded its 100ms deadline"),
-            "{error}"
-        );
-        assert!(child.try_wait().unwrap().is_some());
-        assert!(exact_session_host::lease::process_identity(pid)
-            .unwrap()
-            .is_none());
+fn wait_for_springboard(
+    id: &str,
+    mut remaining: impl FnMut() -> Duration,
+    mut probe: impl FnMut(Duration) -> Result<String>,
+) -> Result<()> {
+    let interval = Duration::from_secs(2);
+    let mut last = String::from("boot used the entire startup budget");
+    loop {
+        let left = remaining();
+        if left.is_zero() {
+            break;
+        }
+        last = match probe(left.min(Duration::from_secs(30))) {
+            Ok(output) => {
+                let state = output
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| line.starts_with("state = "));
+                match state {
+                    Some("state = running") => return Ok(()),
+                    other => other.unwrap_or("launchctl reported no state").to_owned(),
+                }
+            }
+            Err(error) => error.to_string(),
+        };
+        if remaining() <= interval {
+            break;
+        }
+        std::thread::sleep(interval);
     }
+    Err(Failure::environment(format!(
+        "SpringBoard did not start on {id} ({last}); inspect CoreSimulator"
+    )))
 }
 
 /// Delete a device this caller owns, including one whose boot failed.
@@ -410,23 +417,10 @@ impl Simulator {
             "print",
             "system/com.apple.SpringBoard",
         ];
-        loop {
-            let state = simctl_with_limit(&probe, remaining().min(Duration::from_secs(30)));
-            if state
-                .as_ref()
-                .is_ok_and(|output| output.lines().any(|line| line.trim() == "state = running"))
-            {
-                return Ok(simulator);
-            }
-            if remaining().is_zero() {
-                return Err(Failure::environment(format!(
-                    "SpringBoard did not start on {}; inspect CoreSimulator: {:?}",
-                    simulator.id,
-                    state.err()
-                )));
-            }
-            std::thread::sleep(remaining().min(Duration::from_secs(2)));
-        }
+        wait_for_springboard(&simulator.id, remaining, |limit| {
+            simctl_with_limit(&probe, limit)
+        })?;
+        Ok(simulator)
     }
 
     fn unbooted(session: &str, allow_borrowed: bool) -> Result<Self> {
