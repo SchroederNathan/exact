@@ -23,7 +23,32 @@ const TEXTAREA_HARNESS_SWIFT: &str = r#"
 import Foundation
 import UIKit
 
-enum SceneTable: UInt32 { case fieldhints = 1, textcolour = 2, fieldinsets = 3 }
+enum SceneTable: UInt32 { case fieldhints = 1, textcolour = 2, fieldinsets = 3, textstyle = 4 }
+enum SceneKernelDirection: UInt32 { case ltr, rtl }
+enum SceneKernelHyphens: UInt32 { case none, manual, auto }
+enum SceneKernelWhiteSpace: UInt32 { case normal, pre, nowrap, prewrap, preline }
+enum SceneKernelTextOverflow: UInt32 { case clip, ellipsis }
+enum SceneKernelFontStyle: UInt32 { case normal, italic }
+enum SceneKernelFontVariantNumeric: UInt32 { case normal, tabularnums }
+enum SceneKind: UInt32 { case button, field, select }
+struct ExactSceneTextStyle {
+  var direction: UInt32
+  var line_height_set: UInt32 = 0
+  var line_height: Float = 0
+  var spacing: Float = 0
+  var weight: UInt32 = 0
+  var slant: UInt32 = 0
+  var numeric: UInt32 = 0
+  var alignment: UInt32 = 0
+  var clamp: UInt32 = 0
+  var overflow: UInt32 = 0
+  var hyphens: UInt32 = 0
+  var whitespace: UInt32 = 0
+  var decoration: UInt32 = 0
+}
+func textAlignment(_ raw: UInt32) -> NSTextAlignment { .natural }
+func textDecoration(_ raw: UInt32) -> [NSAttributedString.Key: Any] { [:] }
+func drawsItsOwnText(_ view: UIView) -> Bool { view is UITextField }
 enum SceneNativeEvent: UInt32 { case focus = 4, blur = 5 }
 enum SceneFlag {
   static let pressable: UInt32 = 1 << 0
@@ -49,7 +74,7 @@ enum SceneFlag {
 }
 struct ExactSceneHeader { var revision: UInt64 = 1; var generation: UInt32 = 1 }
 struct ExactSceneTarget { var revision: UInt64; var node: UInt32; var generation: UInt32 }
-struct ExactSceneNode { var node: UInt32; var generation: UInt32; var flags: UInt32 }
+struct ExactSceneNode { var node: UInt32; var generation: UInt32; var flags: UInt32; var kind = SceneKind.field.rawValue }
 struct ExactSceneTextColour { var light: UInt32; var dark: UInt32 }
 struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
 struct ExactSceneFieldHints {
@@ -88,20 +113,24 @@ struct FieldComposition {
 func fieldComposition(_ text: String, _ capture: FieldCapture) -> FieldComposition {
   FieldComposition(candidate: text)
 }
+@MainActor
 func exact_session_field_edit_queued(
   _ session: UnsafeMutableRawPointer, _ id: UInt32, _ generation: UInt32
-) -> Bool { false }
+) -> Bool {
+  let target = Unmanaged<SessionView>.fromOpaque(session).takeUnretainedValue().pending?.0
+  return target?.node == id && target?.generation == generation
+}
 
-var g_posted_texts: [(ExactSceneTarget, String)] = []
-var g_posted_focus: [(UInt32, SceneNativeEvent)] = []
-
+@MainActor
 func postFieldText(
   _ session: UnsafeMutableRawPointer, _ target: UnsafePointer<ExactSceneTarget>,
   _ identity: OpaquePointer, _ bytes: UnsafePointer<UInt8>?, _ count: Int,
   _ capture: FieldCapture, _ queued: UnsafeMutablePointer<Bool>
 ) -> Bool {
   let text = bytes.map { String(decoding: UnsafeBufferPointer(start: $0, count: count), as: UTF8.self) } ?? ""
-  g_posted_texts.append((target.pointee, text))
+  let host = Unmanaged<SessionView>.fromOpaque(session).takeUnretainedValue()
+  precondition(host.pending == nil)
+  host.pending = (target.pointee, text)
   queued.pointee = true
   return true
 }
@@ -114,6 +143,7 @@ final class Snapshot {
   var nodes: [UInt32: ExactSceneNode] = [:]
   var texts: [UInt32: String] = [:]
   var fonts: [UInt32: Float] = [:]
+  var styles: [UInt32: ExactSceneTextStyle] = [:]
   var colours: [UInt32: ExactSceneTextColour] = [:]
   var insets: [UInt32: ExactSceneFieldInsets] = [:]
   var hints: [UInt32: ExactSceneFieldHints] = [:]
@@ -121,6 +151,8 @@ final class Snapshot {
   var inertIds = Set<UInt32>()
 
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
+  func node(_ id: Int64) -> ExactSceneNode? { UInt32(exactly: id).flatMap { nodes[$0] } }
+  func parent<T>(_ id: T) -> Int64 { -1 }
   func text(_ id: UInt32) -> String { texts[id] ?? "" }
   func font(_ id: UInt32) -> Float? { fonts[id] }
   func inert(_ id: UInt32) -> Bool { inertIds.contains(id) }
@@ -134,12 +166,17 @@ final class Snapshot {
     case .fieldhints: return hints[id] as? T
     case .textcolour: return colours[id] as? T
     case .fieldinsets: return insets[id] as? T
+    case .textstyle: return styles[id] as? T
     }
   }
 }
 
 final class SessionView: UIView {
-  var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
+  var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
+  var pending: (ExactSceneTarget, String)?
+  var posts: [(ExactSceneTarget, String)] = []
+  var focus: [(UInt32, SceneNativeEvent)] = []
+  var typographyCache: AnyObject?
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
   var fieldValues: [UInt32: String] = [:]
@@ -149,14 +186,27 @@ final class SessionView: UIView {
   var postedRuns = 0
   var acknowledgement: CFRunLoopObserver?
 
-  deinit { session?.deallocate() }
   func worked(_ kind: String, _ id: UInt32) {}
   func listensToFieldEdits() -> Bool { true }
   func refuse(_ msg: String) {}
   func rememberFloatingSearch(_ field: UITextField) {}
   func preserveSearchFont(_ field: UITextField, _ scene: Snapshot, _ id: UInt32) -> Bool { false }
   func sessionError() -> String { "err" }
-  func runPosted(shown: Bool = false) {}
+  func runPosted(shown: Bool = false) {
+    guard shown, let (target, value) = pending, let snapshot,
+      target.revision == snapshot.header.revision,
+      snapshot.acceptsTarget(target.node, generation: target.generation)
+    else { preconditionFailure("missing or stale field post") }
+    pending = nil
+    posts.append((target, value))
+  }
+  func applyTextInputDirection(_ id: UInt32, _ input: TextInputView) {
+    switch writingDirection(id) {
+    case .rightToLeft: input.semanticContentAttribute = .forceRightToLeft
+    case .leftToRight: input.semanticContentAttribute = .forceLeftToRight
+    default: input.semanticContentAttribute = .unspecified
+    }
+  }
   func platformFont(_ id: UInt32) -> UIFont {
     UIFont.systemFont(ofSize: CGFloat(snapshot?.font(id) ?? 16))
   }
@@ -176,7 +226,7 @@ final class SessionView: UIView {
     _ = deliverText(shown, delivered, capture: capture)
   }
   func nativeInput(_ target: NativeTarget, _ kind: SceneNativeEvent) {
-    g_posted_focus.append((target.target.node, kind))
+    focus.append((target.target.node, kind))
   }
   func compositionCapture(_ id: UInt32, extending capture: FieldCapture) -> FieldCapture { capture }
   func retainCompositionCapture(_ id: UInt32, _ capture: FieldCapture) {}
@@ -247,7 +297,6 @@ struct TextAreaProbeMain {
         "recycled editor kept scene traits")
     }
 
-    // 1. Mount both UITextField (id=1) and SceneTextArea/UITextView (id=2) side by side.
     let single = UITextField(frame: CGRect(x: 16, y: 20, width: 300, height: 40))
     single.tag = 1
     host.views[1] = single
@@ -299,7 +348,6 @@ struct TextAreaProbeMain {
     area.layoutIfNeeded()
     check(area.isScrollEnabled, "a fixed textarea keeps native scrolling")
 
-    // Placeholder is visible when text is empty, and hides once multiline text is synced.
     let placeholderLabel = area.subviews.compactMap { $0 as? UILabel }.first
     check(placeholderLabel != nil, "SceneTextArea must host placeholder UILabel")
     check(placeholderLabel?.isHidden == false, "placeholder must be visible when textarea text is empty")
@@ -314,7 +362,6 @@ struct TextAreaProbeMain {
     check(area.textContainerInset == .zero && placeholderLabel?.frame.origin == .zero,
       "removing the scene insets must clear the editor and placeholder together")
 
-    // 2. Controlled multiline value sync with embedded newlines hides placeholder.
     s.texts[2] = "Line 1\nLine 2"
     host.fieldFace(2)
     check(area.text == "Line 1\nLine 2", "textarea must preserve embedded newlines; got \(String(describing: area.text))")
@@ -322,11 +369,11 @@ struct TextAreaProbeMain {
 
     host.textFieldDidBeginEditing(single)
     host.textFieldDidEndEditing(single)
-    check(g_posted_focus.isEmpty, "unsubscribed field must not post")
+    check(host.focus.isEmpty, "unsubscribed field must not post")
     s.nodes[1]!.flags |= SceneFlag.fieldFocus
     host.textFieldDidBeginEditing(single)
     host.textFieldDidEndEditing(single)
-    check(g_posted_focus.count == 1 && g_posted_focus[0].0 == 1 && g_posted_focus[0].1 == .focus,
+    check(host.focus.count == 1 && host.focus[0].0 == 1 && host.focus[0].1 == .focus,
       "single-line field must deliver only the subscribed focus event")
     s.nodes[1]!.flags |= SceneFlag.fieldBlur
     s.inertIds.insert(1)
@@ -338,25 +385,23 @@ struct TextAreaProbeMain {
     let stale = UITextField()
     stale.tag = 1
     host.textFieldDidEndEditing(stale)
-    check(g_posted_focus.count == 1, "stale, disabled and inert editors must not post")
+    check(host.focus.count == 1, "stale, disabled and inert editors must not post")
     host.textFieldDidEndEditing(single)
-    check(g_posted_focus.count == 2 && g_posted_focus.last?.1 == .blur,
+    check(host.focus.count == 2 && host.focus.last?.1 == .blur,
       "subscribed field must deliver blur once")
 
-    // 3. Focus, multiline edit input delivery, and blur events.
     host.textViewDidBeginEditing(area)
-    check(g_posted_focus.count == 3 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
+    check(host.focus.count == 3 && host.focus.last?.0 == 2 && host.focus.last?.1 == .focus, "textarea focus event must post")
     area.text = "Line 1\nLine 2\nLine 3"
     host.textViewDidChange(area)
     check(
-      g_posted_texts.last?.0.node == 2 && g_posted_texts.last?.1 == "Line 1\nLine 2\nLine 3",
-      "textarea edit must post full multiline string; got \(g_posted_texts)"
+      host.posts.last?.0.node == 2 && host.posts.last?.1 == "Line 1\nLine 2\nLine 3",
+      "textarea edit must post full multiline string; got \(host.posts)"
     )
     host.textViewDidEndEditing(area)
-    check(g_posted_focus.count == 4 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .blur, "textarea blur event must post")
+    check(host.focus.count == 4 && host.focus.last?.0 == 2 && host.focus.last?.1 == .blur, "textarea blur event must post")
 
-    // 4. IME composition guard (`markedTextRange != nil`): engine echo/assignment during active
-    //    IME composition MUST NOT overwrite the live marked text until composition finishes!
+    // A different engine value must wait until the mark clears.
     s.texts[2] = "Line 1\nLine 2\nLine 3"
     let observer = NotificationCenter.default.addObserver(
       forName: NSTextStorage.didProcessEditingNotification, object: area.textStorage, queue: nil
@@ -377,46 +422,105 @@ struct TextAreaProbeMain {
       area.text == markedSnapshot,
       "IME markedTextRange != nil MUST block engine overwrite during composition; got \(String(describing: area.text))"
     )
-    func commitMarkedText() {
-      area.unmarkText()
-      host.textViewDidChangeSelection(area)
+    func settleComposition(_ id: UInt32) {
       let deadline = Date().addingTimeInterval(2)
-      while host.composingFields[2] != nil && Date() < deadline {
+      while host.composingFields[id] != nil && Date() < deadline {
         RunLoop.main.run(mode: .default, before: deadline)
       }
-      check(host.composingFields[2] == nil, "textarea composition did not settle")
+      check(host.composingFields[id] == nil, "composition did not settle")
     }
-    commitMarkedText()
+    area.unmarkText()
+    host.textViewDidChangeSelection(area)
+    settleComposition(2)
     check(
       area.text == "EngineOverwrite",
       "after IME composition ends, postponed engine value must settle; got \(String(describing: area.text))"
     )
 
     // The emoji occupies two UTF-16 units. The middle Hebrew letter starts at offset four.
+    let rtl = ExactSceneTextStyle(direction: SceneKernelDirection.rtl.rawValue + 1)
+    s.styles[2] = rtl
+    s.hints[2]!.content_sizing = 1
     s.texts[2] = "A😀Z"
     host.fieldFace(2)
+    check(area.semanticContentAttribute == .forceRightToLeft, "textarea lost its RTL direction")
     area.selectedRange = NSRange(location: 3, length: 0)
-    let beforeBidi = g_posted_texts.count
+    let beforeBidi = host.posts.count
     let mixed = "A😀אבגZ"
     area.setMarkedText("אבג", selectedRange: NSRange(location: 1, length: 1))
     func checkBidi(_ step: String) {
-      check(g_posted_texts.count == beforeBidi + 1 && g_posted_texts.last?.0.node == 2
-        && g_posted_texts.last?.1 == mixed, "expected one mixed textarea edit \(step)")
+      check(host.posts.count == beforeBidi + 1 && host.posts.last?.0.node == 2
+        && host.posts.last?.1 == mixed, "expected one mixed textarea edit \(step)")
       check(area.text == mixed && area.markedTextRange.flatMap { area.text(in: $0) } == "אבג",
         "mixed text or marked range changed \(step)")
       check(area.selectedRange == NSRange(location: 4, length: 1),
         "bidi selection \(step) expected {4, 1}, got \(area.selectedRange)")
     }
     checkBidi("before echo")
-    s.texts[2] = mixed
+    s.texts[2] = host.posts.last?.1
+    s.styles[2]!.line_height_set = 1
+    s.styles[2]!.line_height = 36
     host.fieldFace(2)
     host.settleFields()
     checkBidi("after echo")
-    commitMarkedText()
+    func lineHeight() -> CGFloat? {
+      (area.textStorage.attribute(.paragraphStyle, at: 4, effectiveRange: nil) as? NSParagraphStyle)?.minimumLineHeight
+    }
+    check(lineHeight() != 36, "restyled marked textarea text")
+    area.unmarkText()
+    host.textViewDidChangeSelection(area)
+    host.textViewDidChange(area)
+    settleComposition(2)
     check(area.markedTextRange == nil && area.text == mixed
       && area.selectedRange == NSRange(location: 4, length: 0),
       "committing mixed text must leave the caret at the selection start")
-    check(g_posted_texts.count == beforeBidi + 1, "commit repeated the mixed textarea edit")
+    check(host.posts.count == beforeBidi + 1, "commit repeated the mixed textarea edit")
+    host.fieldFace(2)
+    check(lineHeight() == 36, "settled textarea missed the new line height")
+    s.styles[2] = nil
+    host.fieldFace(2)
+
+    s.styles[1] = rtl
+    s.texts[1] = "א😀ז"
+    host.fieldFace(1)
+    check(single.semanticContentAttribute == .forceRightToLeft, "field lost its RTL direction")
+    check(single.becomeFirstResponder(), "single-line editor refused focus")
+    // The standalone probe has no UIApplication to route UIControl actions.
+    let edit = NSStringFromSelector(#selector(SessionView.edit(_:)))
+    check(single.actions(forTarget: host, forControlEvent: .editingChanged) == [edit],
+      "single-line edit handler was not installed")
+    func singleSelection() -> NSRange? {
+      single.selectedTextRange.map {
+        NSRange(location: single.offset(from: single.beginningOfDocument, to: $0.start),
+          length: single.offset(from: $0.start, to: $0.end))
+      }
+    }
+    let middle = single.position(from: single.beginningOfDocument, offset: 3)!
+    single.selectedTextRange = single.textRange(from: middle, to: middle)
+    let beforeSingle = host.posts.count
+    single.setMarkedText("abc", selectedRange: NSRange(location: 1, length: 1))
+    host.edit(single)
+    func checkSingle(_ step: String) {
+      check(host.posts.count == beforeSingle + 1 && host.posts.last?.0.node == 1
+        && host.posts.last?.1 == "א😀abcז", "expected one mixed single-line edit \(step)")
+      check(single.text == "א😀abcז" && single.markedTextRange.flatMap { single.text(in: $0) } == "abc",
+        "single-line text or mark changed \(step)")
+      check(singleSelection() == NSRange(location: 4, length: 1), "single-line selection changed \(step)")
+    }
+    checkSingle("before echo")
+    s.texts[1] = host.posts.last?.1
+    host.fieldFace(1)
+    host.settleFields()
+    checkSingle("after echo")
+    single.unmarkText()
+    host.textFieldDidChangeSelection(single)
+    host.edit(single)
+    settleComposition(1)
+    check(single.markedTextRange == nil && single.text == "א😀abcז"
+      && singleSelection() == NSRange(location: 4, length: 0),
+      "single-line commit changed the text or caret")
+    check(host.posts.count == beforeSingle + 1, "commit repeated the mixed single-line edit")
+    area.becomeFirstResponder()
 
     // Drive UIKit's own edit callbacks through overflow and back. The mock
     // scene acknowledges each accepted value before the next keystroke.
@@ -432,10 +536,10 @@ struct TextAreaProbeMain {
       area.selectedRange = NSRange(location: 1, length: 0)
       let original = area.frame
       for lines in [2, 3, 4, 5, 6, 5, 4, 3, 2, 1] {
-        let count = g_posted_texts.count
+        let count = host.posts.count
         if lines > area.text.count { area.insertText("\n") } else { area.deleteBackward() }
         let expected = "A" + String(repeating: "\n", count: lines - 1)
-        check(g_posted_texts.count == count + 1 && g_posted_texts.last?.1 == expected,
+        check(host.posts.count == count + 1 && host.posts.last?.1 == expected,
           "each insert or delete must deliver the complete value once")
         s.texts[2] = expected
         host.fieldFace(2)
@@ -454,7 +558,6 @@ struct TextAreaProbeMain {
     }
     s.hints[2]!.content_sizing = 0
 
-    // 5. Readonly & disabled gating (`isEditable`, `shouldChangeTextIn`).
     s.nodes[2] = ExactSceneNode(
       node: 2, generation: 1,
       flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
@@ -469,7 +572,6 @@ struct TextAreaProbeMain {
     area.textInputApplyEnabled(false, editable: true, readonly: false)
     check(area.isEditable == false && area.isUserInteractionEnabled == false, "disabled textarea must disable editing and interaction")
 
-    // 6. Change-only textarea (id=3): edits stage draft without immediate post, then flush on blur.
     let changeArea = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
     changeArea.tag = 3
     host.views[3] = changeArea
@@ -482,18 +584,18 @@ struct TextAreaProbeMain {
     )
     s.texts[3] = "Initial"
     host.fieldFace(3)
-    let countBefore = g_posted_texts.count
+    let countBefore = host.posts.count
     host.textViewDidBeginEditing(changeArea)
     changeArea.text = "Initial\nEdited"
     host.textViewDidChange(changeArea)
-    check(g_posted_texts.count == countBefore, "change-only textarea must defer post until blur")
+    check(host.posts.count == countBefore, "change-only textarea must defer post until blur")
     s.header.revision += 1
     host.textViewDidEndEditing(changeArea)
     check(
-      g_posted_texts.count == countBefore + 1 && g_posted_texts.last?.0.node == 3
-        && g_posted_texts.last?.0.revision == s.header.revision
-        && g_posted_texts.last?.1 == "Initial\nEdited",
-      "change-only textarea must flush draft on blur; got \(g_posted_texts)"
+      host.posts.count == countBefore + 1 && host.posts.last?.0.node == 3
+        && host.posts.last?.0.revision == s.header.revision
+        && host.posts.last?.1 == "Initial\nEdited",
+      "change-only textarea must flush draft on blur; got \(host.posts)"
     )
 
     for replace in [false, true] {
@@ -504,11 +606,10 @@ struct TextAreaProbeMain {
       s.header.revision += 1
       if replace { s.nodes[3]?.generation += 1 } else { s.inertIds.insert(3) }
       host.textViewDidEndEditing(changeArea)
-      check(g_posted_texts.count == countBefore + 1, "inert and replaced fields must drop drafts")
+      check(host.posts.count == countBefore + 1, "inert and replaced fields must drop drafts")
       s.inertIds.remove(3)
     }
 
-    // 7. Row recycling cleanup via shared resetRecycledInput clears SceneTextArea state.
     host.resetRecycledInput(3, changeArea)
     check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
     check(host.fieldValues[3] == nil && host.dirtyFields[3] == nil, "resetRecycledInput must clear session field maps")
@@ -531,6 +632,8 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "TextArea.swift",
         "InsetTextField.swift",
         "GrowingTextArea.swift",
+        "Typography.swift",
+        "TextStyle.swift",
     ]
     .map(read)
     .join("\n");
@@ -575,6 +678,10 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
             "FIELD_CHANGE",
             "-D",
             "CAPTURED_SHOWN",
+            "-D",
+            "TEXT_STYLES",
+            "-D",
+            "TYPOGRAPHY",
         ]);
         if canvas {
             args.extend(strings(&["-D", "CANVAS_FIELD_EVENTS"]));
@@ -600,6 +707,14 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         &format!("{guard}\n      (input as? UITextView)?.selectedRange.length = 0"),
     );
     let selection = compile("selection", &collapse, &area, true);
+    let repeat = mutate(
+        &field,
+        "if !marked { textInputDidChangeSelection(input) }\n      if repeated { return }",
+        "if !marked { textInputDidChangeSelection(input) }",
+    );
+    let duplicate = compile("duplicate", &repeat, &area, true);
+    let early_style = mutate(&area, "guard markedTextRange == nil else { return }", "");
+    let restyled = compile("restyled", &field, &early_style, true);
     let writable = mutate(
         &area,
         "let canEdit = enabled && editable && !readonly",
@@ -655,11 +770,13 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         refusal(&readonly),
         "readonly textarea must set UITextView.isEditable = false"
     );
-    let reason = refusal(&selection);
+    assert_eq!(refusal(&restyled), "restyled marked textarea text");
     assert_eq!(
-        reason,
+        refusal(&selection),
         "bidi selection after echo expected {4, 1}, got {4, 0}"
     );
+    let reason = refusal(&duplicate);
+    assert_eq!(reason, "commit repeated the mixed textarea edit");
     sim.delete().unwrap();
-    eprintln!("seed refused: textarea-collapses-bidi-selection :: {reason}");
+    eprintln!("seed refused: textarea-repeats-bidi-commit :: {reason}");
 }
