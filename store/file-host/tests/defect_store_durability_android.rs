@@ -1,7 +1,9 @@
-//! LLP 1207 D7. Format 2 NativeDirectory must retain every acknowledged strict
-//! commit across Android SIGKILL crash cuts and reject omitted-flush seeds on
-//! Android storage before the defect row can qualify.
+//! LLP 1207 D7. Format 2 NativeDirectory retains every acknowledged strict commit
+//! across SIGKILL on Android, and the native cut suite run on the device refuses
+//! its omitted-flush seed.
 #![cfg(unix)]
+
+const SIGKILL_CUTS: usize = 20;
 
 type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
@@ -15,24 +17,33 @@ fn pair(seq: u32) -> Rows {
 }
 
 fn verify_prefix(rows: &Rows, strict: u32) -> Result<usize, &'static str> {
-    if !rows.len().is_multiple_of(2) {
+    let (pairs, remainder) = rows.as_chunks::<2>();
+    if !remainder.is_empty() {
         return Err("a batch recovered only one row");
     }
-    let commits = rows.len() / 2;
-    if commits < strict as usize {
+    if pairs.len() < strict as usize {
         return Err("an acknowledged strict batch is missing");
     }
-    for (i, chunk) in rows.chunks_exact(2).enumerate() {
-        if chunk != pair(i as u32 + 1) {
+    for (i, chunk) in pairs.iter().enumerate() {
+        if chunk.as_slice() != pair(i as u32 + 1).as_slice() {
             return Err("recovery does not contain a whole ordered prefix");
         }
     }
-    Ok(commits)
+    Ok(pairs.len())
+}
+
+fn parse_strict_line(line: &str) -> Option<u32> {
+    let complete = line.strip_suffix('\n')?;
+    complete
+        .trim_end_matches('\r')
+        .strip_prefix("STRICT ")?
+        .parse()
+        .ok()
 }
 
 #[cfg(target_os = "android")]
 mod android_device {
-    use super::{pair, verify_prefix, Rows};
+    use super::{pair, parse_strict_line, verify_prefix, Rows, SIGKILL_CUTS};
     use exact_store_api::{
         Batch, Bound, Durability, Operation, Range, Refusal, Store, StoreDirectory,
     };
@@ -44,12 +55,15 @@ mod android_device {
         io::{BufRead, BufReader, Write},
         os::unix::process::ExitStatusExt,
         path::Path,
-        process::{Command, Stdio},
-        time::Duration,
+        process::{Child, Command, Stdio},
+        sync::mpsc,
+        time::{Duration, Instant},
     };
 
     const PARTITION: u128 = 7;
-    const SIGKILL_CUTS: usize = 20;
+    const MAX_STRICT_BEFORE_MAINTENANCE: u32 = 64;
+    const WAIT_LIMIT: Duration = Duration::from_secs(15);
+    const LOCK_CHECK_LIMIT: Duration = Duration::from_secs(5);
 
     fn directory() -> NativeDirectory {
         NativeDirectory::new(
@@ -60,6 +74,25 @@ mod android_device {
                 ..Default::default()
             },
         )
+    }
+
+    struct ChildGuard(Option<Child>);
+
+    impl ChildGuard {
+        fn kill_and_wait(&mut self) -> std::process::ExitStatus {
+            let mut child = self.0.take().expect("child already reaped");
+            child.kill().expect("SIGKILL Android writer child");
+            child.wait().expect("wait writer child")
+        }
+    }
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 
     fn read_all_rows(store: &exact_store_file_host::Handle) -> Rows {
@@ -104,10 +137,31 @@ mod android_device {
         }
     }
 
+    fn assert_overlapping_open_refused(path: &Path) {
+        let target = path.to_path_buf();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = directory().open(&target, 1).err();
+            let _ = tx.send(result);
+        });
+        let err = rx
+            .recv_timeout(LOCK_CHECK_LIMIT)
+            .expect("overlapping open blocked instead of failing nonblocking flock");
+        assert!(
+            matches!(err, Some(Refusal::Busy)),
+            "live Android writer must exclude overlapping opener, got {err:?}"
+        );
+    }
+
     fn verify_recovered(path: &Path, strict: u32, check_continuation: bool) {
         let read = read_independent(path);
         assert_eq!(read.epoch, 1, "recovered epoch must remain 1");
         let commits = verify_prefix(&read.rows, strict).expect("recovered prefix invalid");
+        assert_eq!(
+            verify_prefix(&read.rows, u32::try_from(commits + 1).unwrap()),
+            Err("an acknowledged strict batch is missing"),
+            "recovery predicate must reject a strict floor above the recovered rows"
+        );
 
         let mut reopened = directory()
             .open(path, 1)
@@ -161,6 +215,8 @@ mod android_device {
             .open(Path::new(&path), 1)
             .expect("child open NativeDirectory");
         let mut stdout = std::io::stdout().lock();
+        writeln!(stdout).expect("start child receipts on fresh line");
+        stdout.flush().expect("flush initial newline");
         let mut record = |line: &str| {
             writeln!(stdout, "{line}").expect("write child receipt");
             stdout.flush().expect("flush child receipt");
@@ -193,7 +249,6 @@ mod android_device {
         let executable = std::env::current_exe().expect("resolve current_exe");
         let mut rng = 0x15b9_6f1c_a62c_3b79_u64;
         let mut strict_total = 0usize;
-        let mut relaxed_tail = 0usize;
 
         for attempt in 0..SIGKILL_CUTS {
             let path = tmp.path().join(format!("cut-{attempt}"));
@@ -213,94 +268,97 @@ mod android_device {
                 .spawn()
                 .expect("spawn Android store writer child");
 
-            let mut stdout = BufReader::new(child.stdout.take().expect("child stdout"));
-            let mut line = String::new();
+            let child_stdout = child.stdout.take().expect("child stdout");
+            let mut guard = ChildGuard(Some(child));
+            let (line_tx, line_rx) = mpsc::channel();
+            let reader_thread = std::thread::spawn(move || {
+                let mut reader = BufReader::new(child_stdout);
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if line_tx.send(line).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            let deadline = Instant::now() + WAIT_LIMIT;
             let mut strict = 0u32;
             let mut saw_maintenance = false;
             while strict == 0 || !saw_maintenance {
-                line.clear();
-                assert_ne!(
-                    stdout.read_line(&mut line).expect("read child stdout"),
-                    0,
-                    "writer child exited before strict commit and maintenance"
-                );
-                let trimmed = line.trim_end();
-                if let Some(seq) = trimmed.strip_prefix("STRICT ") {
-                    strict = seq.parse().expect("parse STRICT sequence");
-                } else if trimmed == "MAINTENANCE" {
+                let remaining = deadline
+                    .checked_duration_since(Instant::now())
+                    .expect("timed out waiting for child STRICT and MAINTENANCE receipts");
+                let line = line_rx
+                    .recv_timeout(remaining)
+                    .expect("writer child exited or stalled before strict commit and maintenance");
+                if let Some(seq) = parse_strict_line(&line) {
+                    assert!(
+                        seq >= strict,
+                        "STRICT sequence moved backwards: {seq} < {strict}"
+                    );
+                    strict = seq;
+                    assert!(
+                        saw_maintenance || strict <= MAX_STRICT_BEFORE_MAINTENANCE,
+                        "maintenance did not trigger within {MAX_STRICT_BEFORE_MAINTENANCE} commits"
+                    );
+                } else if line.strip_suffix('\n').map(str::trim_end) == Some("MAINTENANCE") {
                     saw_maintenance = true;
                 }
             }
 
-            let overlapping_open = (attempt == 0).then(|| directory().open(&path, 1));
+            if attempt == 0 {
+                assert_overlapping_open_refused(&path);
+            }
             rng ^= rng << 13;
             rng ^= rng >> 7;
             rng ^= rng << 17;
             std::thread::sleep(Duration::from_micros(rng % 15_000));
-            child.kill().expect("SIGKILL Android writer child");
+            let status = guard.kill_and_wait();
             assert_eq!(
-                child.wait().expect("wait writer child").signal(),
+                status.signal(),
                 Some(9),
                 "writer child must terminate via SIGKILL"
             );
-            if let Some(open) = overlapping_open {
-                assert!(
-                    matches!(open, Err(Refusal::Busy)),
-                    "live Android writer must exclude overlapping opener"
-                );
-            }
 
-            loop {
-                line.clear();
-                if stdout.read_line(&mut line).expect("drain child stdout") == 0 {
-                    break;
-                }
-                if let Some(seq) = line.trim_end().strip_prefix("STRICT ") {
-                    strict = seq.parse().expect("parse trailing STRICT sequence");
+            reader_thread.join().expect("join stdout reader thread");
+            for line in line_rx.try_iter() {
+                if let Some(seq) = parse_strict_line(&line) {
+                    assert!(
+                        seq >= strict,
+                        "trailing STRICT moved backwards: {seq} < {strict}"
+                    );
+                    strict = seq;
                 }
             }
-            assert!(strict >= 1, "at least one strict commit must acknowledge");
             strict_total += strict.div_ceil(4) as usize;
 
             verify_recovered(&path, strict, attempt == 0);
-            if attempt > 0 {
-                let reopened = directory()
-                    .open(&path, 1)
-                    .expect("reopen to sample relaxed tail");
-                let has_tail = reopened
-                    .get(&pair(strict + 1)[0].0)
-                    .expect("get relaxed tail")
-                    .is_some();
-                relaxed_tail += usize::from(has_tail);
-                directory().close(reopened).expect("close tail sample");
-            }
             fs::remove_dir_all(&path).expect("clean attempt dir");
         }
 
-        assert!(
-            strict_total >= SIGKILL_CUTS,
-            "expected at least {SIGKILL_CUTS} strict acknowledgements, saw {strict_total}"
-        );
-        println!(
-            "sigkill_verified cuts={SIGKILL_CUTS} strict_acks={strict_total} relaxed_tails={relaxed_tail}"
-        );
+        println!("sigkill_verified cuts={SIGKILL_CUTS} strict_acks={strict_total}");
     }
 }
 
 #[cfg(not(target_os = "android"))]
 mod host_runner {
-    use super::{pair, verify_prefix};
+    use super::{pair, parse_strict_line, verify_prefix, SIGKILL_CUTS};
     use std::{
         fs,
         path::{Path, PathBuf},
         process::Command,
     };
 
-    const HYBRID_MIN_API: u32 = 29;
+    const MIN_API: u32 = 29;
     const REQUIRED_ABI: &str = "arm64-v8a";
     const PINNED_NDK: &str = "27.1.12297006";
     const ANDROID_TARGET: &str = "aarch64-linux-android";
-    const EXPECTED_CUTS: usize = 20;
 
     const CUTS_TESTS: [&str; 3] = [
         "native::cuts_tests::cut_preserves_promised_prefix",
@@ -315,26 +373,13 @@ mod host_runner {
             .expect("canonical repo root")
     }
 
-    fn compatible_arm64_api(sdk: &str, abilist: &str, primary_abi: &str) -> Option<(u32, String)> {
+    fn compatible_arm64_api(sdk: &str, primary_abi: &str) -> Option<(u32, String)> {
         let api: u32 = sdk.trim().parse().ok()?;
-        if api < HYBRID_MIN_API {
+        if api < MIN_API {
             return None;
         }
         let primary = primary_abi.trim();
-        let supports_arm64 = abilist
-            .split(',')
-            .map(str::trim)
-            .chain(std::iter::once(primary))
-            .any(|abi| abi == REQUIRED_ABI);
-        if !supports_arm64 {
-            return None;
-        }
-        let reported_abi = if primary.is_empty() {
-            REQUIRED_ABI
-        } else {
-            primary
-        };
-        Some((api, reported_abi.to_owned()))
+        (primary == REQUIRED_ABI).then(|| (api, primary.to_owned()))
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,32 +445,53 @@ mod host_runner {
         }
         let cuts = cuts?;
         let strict_acks = strict_acks?;
-        (cuts == EXPECTED_CUTS && strict_acks >= EXPECTED_CUTS)
-            .then_some(SigkillReceipt { cuts, strict_acks })
+        (cuts == SIGKILL_CUTS && strict_acks > 0).then_some(SigkillReceipt { cuts, strict_acks })
     }
 
-    fn parse_cuts_receipt(succeeded: bool, output: &str) -> Option<&'static str> {
+    fn parse_cuts_receipt(succeeded: bool, output: &str) -> Option<&str> {
         if !succeeded {
             return None;
         }
         let cut_body = test_section(output, CUTS_TESTS[0])?;
-        let _second_cut_body = test_section(output, CUTS_TESTS[1])?;
+        test_section(output, CUTS_TESTS[1])?;
         let slot_seed_body = test_section(output, CUTS_TESTS[2])?;
         let summary_ok = output.lines().any(|line| {
             line.trim()
                 .starts_with("test result: ok. 3 passed; 0 failed; 0 ignored;")
         });
-        let barrier_caught = cut_body
-            .iter()
-            .any(|line| line.starts_with("reply before barrier: reply preceded its log barrier;"));
+        let barrier_line = cut_body.iter().copied().find(|line| {
+            line.starts_with("reply before barrier: reply preceded its log barrier;")
+        })?;
         let dir_sync_caught = cut_body.iter().any(|line| {
             *line == "host never syncs a directory: published root names unavailable bytes"
         });
         let slot_seed_caught = slot_seed_body
             .iter()
             .any(|line| line.contains("invalid data"));
-        (summary_ok && barrier_caught && dir_sync_caught && slot_seed_caught)
-            .then_some("reply preceded its log barrier")
+        (summary_ok && dir_sync_caught && slot_seed_caught).then_some(barrier_line)
+    }
+
+    fn format_cargo_json_errors(stdout: &str, stderr: &str) -> String {
+        let rendered: Vec<String> = stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|v| {
+                v.get("reason").and_then(serde_json::Value::as_str) == Some("compiler-message")
+            })
+            .filter_map(|v| {
+                v.get("message")
+                    .and_then(|m| m.get("rendered"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+        if !rendered.is_empty() {
+            format!("{}\n{stderr}", rendered.join("\n"))
+        } else if !stdout.trim().is_empty() {
+            format!("{stdout}\n{stderr}")
+        } else {
+            stderr.to_owned()
+        }
     }
 
     struct Emulator {
@@ -473,12 +539,11 @@ mod host_runner {
 
         fn compatible_api_and_abi(&self) -> Option<(u32, String)> {
             let (sdk_ok, sdk, _) = self.adb(&["shell", "getprop", "ro.build.version.sdk"]);
-            let (list_ok, abilist, _) = self.adb(&["shell", "getprop", "ro.product.cpu.abilist"]);
             let (abi_ok, primary, _) = self.adb(&["shell", "getprop", "ro.product.cpu.abi"]);
-            if !sdk_ok || (!list_ok && !abi_ok) {
+            if !sdk_ok || !abi_ok {
                 return None;
             }
-            compatible_arm64_api(&sdk, &abilist, &primary)
+            compatible_arm64_api(&sdk, &primary)
         }
     }
 
@@ -622,6 +687,7 @@ mod host_runner {
             .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", &ndk.clang)
             .args([
                 "test",
+                "--locked",
                 "--release",
                 "--no-run",
                 "--offline",
@@ -636,14 +702,15 @@ mod host_runner {
             ])
             .output()
             .expect("invoke cargo test --no-run for aarch64-linux-android");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             out.status.success(),
             "Android cross-compile failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
+            format_cargo_json_errors(&stdout, &stderr)
         );
         let mut lib_tests = None;
         let mut sigkill_tests = None;
-        let stdout = String::from_utf8_lossy(&out.stdout);
         for line in stdout.lines() {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
@@ -795,14 +862,15 @@ mod host_runner {
             "--test-threads=1",
         ]);
         let cuts_combined = format!("{cuts_out}\n{cuts_err}");
-        let barrier_refusal = parse_cuts_receipt(cuts_ok, &cuts_combined).unwrap_or_else(|| {
+        let barrier_line = parse_cuts_receipt(cuts_ok, &cuts_combined).unwrap_or_else(|| {
             panic!(
                 "Android NativeDirectory omitted-flush crash-cut suite did not qualify (ok={cuts_ok}):\n{cuts_combined}"
             )
         });
 
+        eprintln!();
         eprintln!(
-            "seed refused: android-store-omitted-flush :: Android API {} ({}) NativeDirectory recovered {} strict commits across {} SIGKILL cuts and caught omitted-flush seed: {barrier_refusal}",
+            "seed refused: android-store-omitted-flush :: Android API {} ({}) NativeDirectory recovered {} strict commits across {} SIGKILL cuts; {barrier_line}",
             emulator.api, emulator.abi, sigkill.strict_acks, sigkill.cuts
         );
         Ok(())
@@ -831,10 +899,23 @@ mod host_runner {
         }
 
         #[test]
-        fn sigkill_receipt_requires_pass_zero_ignored_and_minimum_strict_acks() {
+        fn strict_line_parser_requires_newline_termination() {
+            assert_eq!(parse_strict_line("STRICT 1\n"), Some(1));
+            assert_eq!(parse_strict_line("STRICT 13\r\n"), Some(13));
+            assert_eq!(parse_strict_line("STRICT 1"), None);
+            assert_eq!(parse_strict_line("STRICT "), None);
+            assert_eq!(
+                parse_strict_line("test android_device::child ... STRICT 1\n"),
+                None
+            );
+            assert_eq!(parse_strict_line("MAINTENANCE\n"), None);
+        }
+
+        #[test]
+        fn sigkill_receipt_requires_pass_zero_ignored_and_expected_cuts() {
             let good = "\
 running 1 test
-test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=42 relaxed_tails=12
+test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=22
 ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1.20s
@@ -843,15 +924,15 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; fini
                 parse_sigkill_receipt(true, good),
                 Some(SigkillReceipt {
                     cuts: 20,
-                    strict_acks: 42
+                    strict_acks: 22
                 })
             );
             assert_eq!(parse_sigkill_receipt(false, good), None);
 
             for bad in [
-                "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=19 relaxed_tails=0\nok\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
-                "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=10 strict_acks=20 relaxed_tails=0\nok\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
-                "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=42 relaxed_tails=0\nFAILED\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
+                "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=0\nok\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
+                "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=10 strict_acks=20\nok\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
+                "test android_device::android_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=22\nFAILED\ntest result: ok. 1 passed; 0 failed; 0 ignored;",
                 "test android_device::android_native_store_sigkill_durability ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored;",
                 "",
             ] {
@@ -875,7 +956,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 387 filtered out; fi
 ";
             assert_eq!(
                 parse_cuts_receipt(true, good),
-                Some("reply preceded its log barrier")
+                Some("reply before barrier: reply preceded its log barrier; 460 commit cuts, 838 restarted recovery cuts")
             );
             assert_eq!(parse_cuts_receipt(false, good), None);
 
@@ -899,18 +980,27 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 387 filtered out; fi
         }
 
         #[test]
-        fn compatible_arm64_api_rejects_old_or_non_arm64_emulators() {
+        fn compatible_arm64_api_requires_native_arm64_primary_abi_and_min_api() {
             assert_eq!(
-                compatible_arm64_api("36\r\n", "arm64-v8a", "arm64-v8a"),
+                compatible_arm64_api("36\r\n", "arm64-v8a"),
                 Some((36, "arm64-v8a".to_owned()))
             );
             assert_eq!(
-                compatible_arm64_api("29", "arm64-v8a,armeabi-v7a", "arm64-v8a"),
+                compatible_arm64_api("29", "arm64-v8a"),
                 Some((29, "arm64-v8a".to_owned()))
             );
-            assert_eq!(compatible_arm64_api("28", "arm64-v8a", "arm64-v8a"), None);
-            assert_eq!(compatible_arm64_api("36", "x86_64,x86", "x86_64"), None);
-            assert_eq!(compatible_arm64_api("", "arm64-v8a", "arm64-v8a"), None);
+            assert_eq!(compatible_arm64_api("28", "arm64-v8a"), None);
+            assert_eq!(compatible_arm64_api("36", "x86_64"), None);
+            assert_eq!(compatible_arm64_api("36", ""), None);
+            assert_eq!(compatible_arm64_api("", "arm64-v8a"), None);
+        }
+
+        #[test]
+        fn cargo_json_error_formatter_extracts_rendered_compiler_messages() {
+            let stdout = r#"{"reason":"compiler-message","message":{"rendered":"error[E0425]: cannot find value `x`"}}"#;
+            let formatted = format_cargo_json_errors(stdout, "error: could not compile");
+            assert!(formatted.contains("error[E0425]"), "{formatted}");
+            assert!(formatted.contains("could not compile"), "{formatted}");
         }
     }
 }
