@@ -26,10 +26,9 @@
 id = "inactive-route-paint-through-web-chrome"
 class = "inactive-route-paint-through"
 platform = "web-chrome"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Compare a presented image in a scheduled Chrome seed that exposes inactive-route paint-through."
+unit = "web-inactive-route-paint-through-browser"
+seed = "inactive-route-visibility-visible"
+expect = "inactive route painted through active /detail route (release)"
 
 [[defect]]
 id = "inactive-route-paint-through-web-safari"
