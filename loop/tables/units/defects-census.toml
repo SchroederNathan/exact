@@ -83,6 +83,7 @@ paths = [
     "data/seam/tests",
     "delivery/tests",
     "diag/tests",
+    "docs/site/tests",
     "engine/api/tests",
     "engine/carrier/tests",
     "engine/core-cost/tests",
