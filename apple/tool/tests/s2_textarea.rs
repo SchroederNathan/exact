@@ -5,10 +5,14 @@
 
 use exact_apple_tool::{
     run_swift_in, sdk_tool,
-    simulator::{simctl, Simulator},
-    strings, Failure,
+    simulator::{simctl_output, Simulator},
+    strings,
 };
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 fn mutate(source: &str, anchor: &str, replacement: &str) -> String {
     assert_eq!(
@@ -652,7 +656,7 @@ struct TextAreaProbeMain {
 #[test]
 #[ignore = "runs on a reserved iOS simulator in the textarea defect unit"]
 fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
-    let swift = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../swift");
+    let swift = Path::new(env!("CARGO_MANIFEST_DIR")).join("../swift");
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let harness = dir.join("Harness.swift");
@@ -717,6 +721,8 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     ]
     .map(|file| swift.join(file))
     .to_vec();
+    let mut sim =
+        Simulator::named_for_automation(&format!("textarea-{}", std::process::id())).unwrap();
     let unobserved = compile("unobserved", false, &sources);
     sources.push(swift.join("FieldEvents.swift"));
     let canvas = compile("canvas", true, &sources);
@@ -816,36 +822,36 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "if !marked { textInputDidChangeSelection(input) }",
     );
 
-    let mut sim =
-        Simulator::named_for_automation(&format!("textarea-{}", std::process::id())).unwrap();
-    let run = |bin: &std::path::Path| simctl(&["spawn", &sim.id, bin.to_str().unwrap()]);
-    for bin in [canvas, core] {
-        let stdout = run(&bin).unwrap();
+    let run = |bin: &Path, seconds| {
+        simctl_output(
+            &["spawn", &sim.id, bin.to_str().unwrap()],
+            Duration::from_secs(seconds),
+        )
+        .unwrap()
+    };
+    // The first UIKit process also waits for services starting after SpringBoard.
+    for (bin, seconds) in [(canvas, 120), (core, 30)] {
+        let output = run(&bin, seconds);
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            stdout.lines().any(|line| line == "S2_TEXTAREA_SIM_PASSED"),
-            "{stdout}"
+            output.status.success() && stdout.lines().any(|line| line == "S2_TEXTAREA_SIM_PASSED"),
+            "{}: {output:?}",
+            bin.display()
         );
     }
-    let refusal = |bin: &std::path::Path| {
-        let error = match run(bin) {
-            Err(error) => error,
-            Ok(stdout) => panic!("{} accepted its mutation: {stdout}", bin.display()),
-        };
-        let Failure::Internal(report) = error else {
-            panic!("{error}")
-        };
-        assert!(
-            report
-                .lines()
-                .next()
-                .unwrap()
-                .ends_with("refused (exit status: 2):"),
-            "{report}"
+    let refusal = |bin: &Path| {
+        let output = run(bin, 30);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{}: {output:?}",
+            bin.display()
         );
-        report
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        stderr
             .lines()
             .find_map(|line| line.strip_prefix("FAIL: "))
-            .unwrap_or_else(|| panic!("{report}"))
+            .unwrap_or_else(|| panic!("{}: {output:?}", bin.display()))
             .to_owned()
     };
     let ime_failure = refusal(&overwritten);
