@@ -1043,7 +1043,7 @@ component NotFound:
     /// `tests/jvm/NativeViewHost*.kt` against `android.jar` and runs all 10 Kotlin JVM suites
     /// with wire ordinals derived directly from `exact_scene::NativeEvent`.
     #[test]
-    #[ignore]
+    #[ignore = "requires the Android SDK, Kotlin and Java 17"]
     fn jvm_native_view_host_suite_runs() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let android_jar =
@@ -1270,17 +1270,30 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             NativeEvent::Message as u32,
             NativeEvent::Submit as u32,
         ];
-        let run = Command::new(&java_bin)
-            .arg("-cp")
-            .arg(&cp)
-            .arg("exact.android.NativeViewHostTest")
-            .args(ordinals.iter().map(u32::to_string))
-            .output()
-            .expect("invoke java");
+        let invoke = |values: &[u32]| {
+            Command::new(&java_bin)
+                .arg("-cp")
+                .arg(&cp)
+                .arg("exact.android.NativeViewHostTest")
+                .args(values.iter().map(u32::to_string))
+                .output()
+                .expect("invoke java")
+        };
+        let missing = invoke(&[]);
+        let error = String::from_utf8_lossy(&missing.stderr);
         assert!(
-            run.status.success(),
-            "NativeViewHostTest failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&run.stdout),
+            !missing.status.success()
+                && error.contains("Expected ten NativeEvent ordinals from Rust"),
+            "NativeViewHostTest must refuse missing ordinals: {missing:?}"
+        );
+        let run = invoke(&ordinals);
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success()
+                && stdout
+                    .lines()
+                    .any(|line| line == "NativeViewHostTest: all 10 suites passed"),
+            "NativeViewHostTest did not finish all suites:\nstdout: {stdout}\nstderr: {}",
             String::from_utf8_lossy(&run.stderr)
         );
     }
