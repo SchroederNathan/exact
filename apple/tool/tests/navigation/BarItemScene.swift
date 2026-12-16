@@ -4,6 +4,7 @@ import UIKit
 enum SceneTable: UInt32 {
   case chrome = 1
   case chromeitem = 2
+  case node = 6
   case covered = 3
   case paint = 4
   case textcolour = 5
@@ -132,6 +133,7 @@ final class Snapshot {
     switch table {
     case .chrome: return chromes[id] as? T
     case .chromeitem: return chromeItems[id] as? T
+    case .node: return node(id) as? T
     case .covered: return covered[id] as? T
     case .textcolour: return colours[id] as? T
     case .paint: return paints[id] as? T

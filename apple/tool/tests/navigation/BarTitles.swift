@@ -21,6 +21,52 @@ func projectNativeNavigationItem(_ session: SessionView, _ controller: UIViewCon
 }
 
 extension ChromeBarItemsMain {
+  @available(iOS 26, *)
+  static func checkRouteChanges(_ session: SessionView, _ snap: Snapshot, _ item: UINavigationItem)
+  {
+    let entries = session.entriesByOutlet[1]
+    let button = UInt64(SceneTable.chromeitem.rawValue) << 32 | 22
+    let previous = snap.store.texts[button]
+    let subtitle = snap.subtitles[31]
+    session.projectedSubtitles.removeAll()
+    session.entriesByOutlet[1]?.removeLast()
+    session.applyNavigationChrome(changed: true, coverage: [])
+    snap.subtitles[31] = "Retained"
+    snap.store.texts[button] = "4:Done0:4:Done"
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20], touched: [31])
+    session.refreshChromeTitles(nil)
+    check(session.projectedSubtitles.isEmpty, "module received an inactive route")
+    session.entriesByOutlet[1] = entries
+    session.applyNavigationChrome(changed: true, coverage: [])
+    check(
+      session.projectedSubtitles == ["Retained"] && session.projectedButton == "Done",
+      "reactivated route mixed revisions")
+
+    let key = UInt64(7) << 32 | 22
+    let route = session.removedChromeItemRoute(SceneTable.node.rawValue, key)
+    check(
+      route == 20 && session.removedChromeItemRoute(SceneTable.chromeitem.rawValue, 22) == route,
+      "removed button lost its route")
+    let kids = snap.kids[21]
+    let row = snap.chromeItems.removeValue(forKey: 22)
+    snap.kids[21]?.removeAll { $0 == 22 }
+    snap.subtitles[31] = "Removed"
+    session.projectedSubtitles.removeAll()
+    session.applyNavigationChrome(
+      changed: false, coverage: [], itemRoutes: [route!],
+      nodesRemoved: true, touched: [31])
+    check(
+      session.projectedSubtitles == ["Removed"] && session.projectedButton == nil
+        && item.leftBarButtonItem == nil && session.projectedBarItems[22] == nil,
+      "removed button survived its node")
+
+    snap.kids[21] = kids
+    snap.chromeItems[22] = row
+    snap.store.texts[button] = previous
+    snap.subtitles[31] = subtitle
+    session.applyNavigationChrome(changed: true, coverage: [])
+  }
+
   static func checkTitles(_ session: SessionView, _ bar: UINavigationBar, _ item: UINavigationItem)
   {
     guard let snap = session.snapshot else { fatalError() }
@@ -73,6 +119,7 @@ extension ChromeBarItemsMain {
       check(
         item.standardAppearance?.shadowColor == .magenta,
         "appearance refresh erased module decoration")
+      checkRouteChanges(session, snap, item)
     }
     check(
       item.scrollEdgeAppearance?.backgroundEffect != nil, "styled title lost the bar's material")

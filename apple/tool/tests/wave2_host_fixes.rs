@@ -1111,6 +1111,16 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "module missed a projected title",
         ),
         (
+            "table == SceneTable.node.rawValue || ",
+            "",
+            "removed button lost its route",
+        ),
+        (
+            "title.projected = false }",
+            "title.projected = true }",
+            "module received an inactive route",
+        ),
+        (
             "touched.contains(title.subtitle)",
             "false",
             "subtitle update lost nonbreaking space",
@@ -1177,7 +1187,9 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         ),
     ] {
         if (from == "touched.contains(title.subtitle)"
-            || from.starts_with("projectNativeNavigationItem"))
+            || from.starts_with("projectNativeNavigationItem")
+            || from.starts_with("table == SceneTable.node")
+            || from.starts_with("title.projected"))
             && !stdout.contains("CHROME_NATIVE_SUBTITLE")
         {
             continue;

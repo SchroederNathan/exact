@@ -8,9 +8,11 @@ import QuartzCore
   import UIKit
   public typealias ExactNativeView = UIView
 
-  /// Loaded modules can decorate any route in their session after a full projection or a title
-  /// or appearance update. Button-only updates do not trigger this callback. Order is unspecified.
-  /// Routes projected before a module loads are not replayed.
+  /// Loaded modules can decorate any projected route in the session. A full projection,
+  /// subtitle refresh or Dynamic Type refresh of a styled title can repeat the callback.
+  /// Button-only changes and inactive tabs do not trigger it. Order is unspecified.
+  /// An animated push can begin before the first callback. Earlier projections are not replayed
+  /// when a module loads, including through a deferred view mount.
   /// Filter controllers and apply changes idempotently. Do not retain a controller or replace its actions.
   @MainActor
   public protocol ExactNavigationItemObserver: AnyObject {

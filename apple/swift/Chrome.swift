@@ -99,6 +99,7 @@ private final class ChromeTitle {
   private var weight: UInt32 = 0
   private var transparent = false
   private(set) var subtitle: UInt32 = 0
+  var projected = false
 
   init(_ controller: UIViewController) {
     self.controller = controller
@@ -226,19 +227,16 @@ private final class ChromeBarCache {
   }
 
   func prune(liveControllers: Set<ObjectIdentifier>, isLiveNode: (UInt32) -> Bool) {
-    entries = entries.filter { key, entry in
-      entry.controller != nil && liveControllers.contains(key)
+    func live(_ controller: UIViewController?) -> Bool {
+      controller.map { liveControllers.contains(ObjectIdentifier($0)) } == true
     }
+    entries = entries.filter { live($0.value.controller) }
     for id in Array(itemsByNode.keys) where !isLiveNode(id) {
       itemsByNode.removeValue(forKey: id)
       routeOfItem.removeValue(forKey: id)
     }
-    titles = titles.filter { key, title in title.controller != nil && liveControllers.contains(key)
-    }
-    backByNode = backByNode.filter { id, binding in
-      isLiveNode(id)
-        && binding.controller.map { liveControllers.contains(ObjectIdentifier($0)) } == true
-    }
+    titles = titles.filter { live($0.value.controller) }
+    backByNode = backByNode.filter { isLiveNode($0.key) && live($0.value.controller) }
   }
 
   static func attached(to view: SessionView) -> ChromeBarCache? {
@@ -275,6 +273,14 @@ private func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
 
 extension SessionView {
   func chrome(_ id: UInt32) -> ExactSceneChrome? { snapshot?.row(id, .chrome) }
+  // Removing a node also removes its side rows without a separate chrome item removal.
+  func removedChromeItemRoute(_ table: UInt32, _ key: UInt64) -> UInt32? {
+    guard table == SceneTable.node.rawValue || table == SceneTable.chromeitem.rawValue else {
+      return nil
+    }
+    let item: ExactSceneChromeItem? = snapshot?.row(UInt32(truncatingIfNeeded: key), .chromeitem)
+    return item?.route
+  }
   func chromeTitle(_ id: UInt32) -> String {
     guard let s = snapshot else { return "" }
     return stringBytes {
@@ -499,6 +505,7 @@ extension SessionView {
     let styled = row.map { $0.mode == 2 || $0.subtitle != 0 || $0.title_weight != 0 } ?? false
     guard styled || prior != nil else { return row }
     let title = prior.flatMap { $0.controller === c ? $0 : nil } ?? ChromeTitle(c)
+    title.projected = true
     title.apply(row, in: scene, traits: traitCollection, on: bar)
     ChromeBarCache.ensure(on: self).titles[key] = styled ? title : nil
     return row
@@ -514,7 +521,7 @@ extension SessionView {
       } else {
         title.updateAppearance(traitCollection)
       }
-      projectNativeNavigationItem(self, controller)
+      if title.projected { projectNativeNavigationItem(self, controller) }
     }
   }
 
@@ -574,6 +581,9 @@ extension SessionView {
         applyChromeBarItems(
           controller, routeNode: binding.routeNode, chrome: chrome(binding.routeNode), in: s)
       }
+    }
+    if changed, let cache = ChromeBarCache.attached(to: self) {
+      for title in cache.titles.values { title.projected = false }
     }
     for (outlet, group) in changed ? entryGroups() : [:] {
       for (col, colGroup) in Dictionary(grouping: group, by: \.column) {
