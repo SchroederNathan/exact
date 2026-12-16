@@ -66,7 +66,16 @@ fn product(
     if cfg!(target_os = "ios") {
         host.column = Column::Ios;
     }
-    Interim::product(plan, id, host, links)
+    let plan = plan.into_plan();
+    #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
+    let settings = !cfg!(exact_core_dynamic) || plan.root_settings_required();
+    let mut engine = Interim::product(plan, id, host, links)?;
+    prepare_apple(&mut engine);
+    #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
+    if settings {
+        crate::settings::install(&mut engine);
+    }
+    Ok(engine)
 }
 
 /// The platform's plain measurer answering the core's styled request as the current
@@ -130,7 +139,6 @@ pub(super) fn engine(
     ))]
     let has_plan = plan.clone();
     let mut engine = product(plan, id, host)?;
-    prepare_apple(&mut engine);
     #[cfg(all(exact_core_product, not(exact_apple_world)))]
     maybe_enable_row_pairs(&mut engine, &has_plan);
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -153,7 +161,6 @@ pub(super) fn engine_in_app(
         column,
     };
     let mut engine = product(app.plan().clone(), id, host)?;
-    prepare_apple(&mut engine);
     #[cfg(not(exact_apple_world))]
     maybe_enable_row_pairs(&mut engine, app.plan());
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -179,7 +186,6 @@ pub(super) fn engine_styled_in_app(
         column,
     };
     let mut engine = product(app.plan().clone(), id, host)?;
-    prepare_apple(&mut engine);
     #[cfg(not(exact_apple_world))]
     maybe_enable_row_pairs(&mut engine, app.plan());
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -211,7 +217,6 @@ pub(super) fn engine_styled(
     ))]
     let has_plan = plan.clone();
     let mut engine = product(plan, id, host)?;
-    prepare_apple(&mut engine);
     #[cfg(all(exact_core_product, not(exact_apple_world)))]
     maybe_enable_row_pairs(&mut engine, &has_plan);
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -230,7 +235,9 @@ pub const PAGE_LINKED: bool = match LINKS.data {
 mod local;
 
 #[cfg(any(exact_wall_clock, all(test, unix)))]
-fn wall_clock() -> Result<(f64, f64), &'static str> {
+fn wall_clock(
+    facts: &mut exact_core_plan::host_facts::HostFacts,
+) -> Result<(f64, f64), &'static str> {
     let mut now = core::mem::MaybeUninit::<libc::timespec>::uninit();
     // SAFETY: clock_gettime initializes the local record on success.
     let now = unsafe {
@@ -242,8 +249,20 @@ fn wall_clock() -> Result<(f64, f64), &'static str> {
     let seconds =
         u64::try_from(now.tv_sec).map_err(|_| "the system date precedes the Unix epoch")?;
     let epoch = seconds as f64 * 1_000. + now.tv_nsec as f64 / 1_000_000.;
-    Ok((epoch, local::utc_offset(seconds)?))
+    let offset = local::utc_offset(seconds)?;
+    #[cfg(target_vendor = "apple")]
+    {
+        let (zone, locale) = clock_place::device();
+        clock_place::apply(facts, &zone, &locale);
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = facts;
+    Ok((epoch, offset))
 }
+
+#[cfg(any(all(exact_wall_clock, target_vendor = "apple"), all(test, unix)))]
+#[path = "clock_place.rs"]
+pub(super) mod clock_place;
 
 fn prepare_apple(engine: &mut Interim) {
     #[cfg(any(exact_wall_clock, all(test, unix)))]

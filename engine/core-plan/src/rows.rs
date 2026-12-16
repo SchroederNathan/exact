@@ -26,8 +26,9 @@ impl crate::Links {
         // Host controls cannot replace a missing style link or presenter.
         if matches!(
             key,
-            "regions.style-binding.computed"
-                | "style.value-unlinked"
+            "style.value-unlinked"
+                | support::VISIBILITY_KEY
+                | "value.style.visibility"
                 | "style.outline_style"
                 | "style.rotate"
                 | "style.rotate_axis"
@@ -39,6 +40,8 @@ impl crate::Links {
         ) {
             return false;
         }
+        // The region builder already accounted for host controls. A region
+        // it refused here would fail again when the session opens.
         key.starts_with("style.")
             || key.starts_with("value.style.")
             || key.starts_with("style-binding.")
@@ -47,7 +50,6 @@ impl crate::Links {
             || key.starts_with("nodes.")
             || key.starts_with("prop.")
             || key.starts_with("value.prop.")
-            || key.starts_with("regions.")
             || key.starts_with("timers.")
             || key.starts_with("completion.timers.")
             || key.starts_with("list.")

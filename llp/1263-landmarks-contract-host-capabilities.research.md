@@ -61,9 +61,14 @@ Check the gallery with no launch argument, then Home with an explicit root and C
 
 ### R7. A fixture has to reach the app
 
-Thirteen original hostless scenarios reached the migrated app’s data module. The entry imported a JSON file, so compiling the entry alone stopped all thirteen before the first observation. Run the original scenario bodies with the app’s own import through the native development build (LLP 1208 D4). Five checks observe badges, the map, gallery, detail and collection layouts. Four more read committed collection edits. The remaining four require a context menu, a search control or a navigation input.
+Thirteen original hostless scenarios reached the migrated app’s data module. The entry imported a JSON file, so compiling the entry alone stopped all thirteen before the first observation. Run the original scenario bodies with the app’s own import through the native development build (LLP 1208 D4). Five checks observe badges, the map, gallery, detail and collection layouts. Four more read committed collection edits. Two exercise search focus and a new location with the same inspector selection. Two open context menus.
 
 Remove the earned badge from the first landmark in a copy of the data. Opening the badge list must fail the check for `badge-1001`. Restore the data and run the same check again. This distinguishes live fixture data from a constant answer. It does not measure home indicator clearance on a device.
+
+Running the 31 original tests individually on the migrated app gives eighteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
+
+The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. All thirteen remaining tests name hosts. Five parse and require a host to run. Eight stop earlier at a transfer action or a state read during a drag. The complete file stops at the first `dragenter` action.
+
 ### R8. A visible label can outlive a wrong edit
 
 A detail title alone does not tell whether Favorite appended the correct landmark. Read the computed collection after the data turn. Adding and removing a favorite, accepting a picker selection and confirming deletion exercise four original assertions on nested fields. Changing one expected ID must identify the mismatching path. The same read can check the initial query and the depth of an inspector stack. UIKit still owns the side-strip gesture and search field.
@@ -84,6 +89,8 @@ A separate UIKit double-column split with a transparent navigation bar and a chi
 
 At the default text size the header occupied 40⅓ points. In Landmarks the first row began 40⅓ points below the empty detail’s list top and 64⅓ points below the selected page’s list top. Both positions returned after a 240-point drag, a native clear and a new query. The selected page also kept its adjustment after closing and reopening the device with Info visible and returning to the gallery. The two measurements distinguish the header’s own height from the clearance UIKit supplies (LLP 1263.002, LLP 1263.004).
 
+The release velocity matters for the intermediate assertion at `/`. A simulator replay moved from (600, 315) to (600, 75) at 960 points per second and lifted immediately, matching the original 250 ms movement. The eighth row started 586⅓ points below the list top and settled 93 points above it, satisfying the 340-point upper bound. A second replay moved at 300 points per second and held for 200 ms before lifting. The same row settled 356⅓ points below the list top. Both restored the first row to 40⅓ points after clearing and retyping. Keep the bound for the original gesture. Measure displacement separately when testing a drag that stops before release.
+
 ### R11. What covers the inspector?
 
 There are three independent surfaces above the split controller’s material. The visit’s content view can hide it even with a transparent route and list. The route and list can each hide it even with a clear content view. Test the controller independently by mounting the same visit twice around a collapse, starting with a distinct sheet background. Check that only the attached controller goes clear, and that the sheet recovers its own color and opacity. Compare transparent content with the grouped list defaults separately (LLP 1263.001 D1).
@@ -93,6 +100,118 @@ On the open dual display the system material became visible only after all three
 ### R12. Choosing a value and repeating a press
 
 A native segmented control gives two equal choices in a 370-point row. Its accessible items expose their titles but omit the individual button identifiers. A tap on the selected segment can leave the value unchanged without delivering the button’s action. Keep the two button actions for a tab list that permits repeated presses. A control that chooses a value would require a different contract.
+
+### R13. What belongs to a Mac grouped card?
+
+Measure a grouped form twice, once on the window and once in an attached sheet. Hide the scroll background and sample the centre of the card away from text, corners and separators. On macOS 27.2.1 a transparent capture of a 410 × 385 point form at 1× gave black at 8/255 opacity in light appearance and white at 8/255 in dark appearance in both windows.
+
+Check the overlay on a coloured ground. At the same point, a background of sRGB (51, 133, 222) gave (49, 129, 215) in light appearance and (57, 137, 223) in dark appearance. Both values held in the two windows with ordinary and increased contrast. Sample the card separately from the separator. The latter reached 20/255 opacity over the clear background.
+
+All 16 captures showed three lines for four visible rows. The card spanned x = 20 through 389. The lines spanned x = 30 through 379 at y = 110, 175 and 240. A line occupies one point between rows in this sample. The pixels immediately above and below each line matched the card. A black or white overlay of 12/255 over the tinted card predicts every line sample within one byte per channel. Applying 20/255 over the card would count the card twice.
+
+The fill belongs to the section. An explicit list colour belongs to the list and an unpainted pinned header borrows it. Test the header’s position and the layer’s fill through a change of appearance with an inset applied. A matching opaque colour cannot establish ownership. LLP 1258.003 D4 governs the selection.
+
+### R14. Which inset belongs to a UIKit row?
+
+Put a five-row inset grouped table in a navigation controller. Use the default content configuration, a star on the second and fourth rows and disclosure indicators on the last three. Capture both reading directions in light and dark appearance. Read the label and cell frames in window coordinates and sample each line at 3×.
+
+On the Duo simulator (iOS 27.1), the 466 and 951 point windows both reported 84 points of right safe area in left-to-right layout. The cards began at x = 20 and measured 362 and 847 points across. On the phone simulator (iOS 27.2), the 402 point window had no side inset and the card began at x = 16 with width 370. These outer margins belong to the controller.
+
+All 48 lines began at the label, 20 points inside the card for plain rows and 60 for rows with the star at the default body size. Each ended 20 points before the trailing edge even beside a disclosure indicator. The distances mirrored in right-to-left layout. Each line occupied the last point of its row. There was no fifth line. Drawing the system separator over the secondary grouped background gave the same sampled sRGB values as the table, (231, 231, 232) in light appearance and (56, 56, 59) in dark appearance.
+
+LLP 1263.004 D5 uses the measured inner distances. A change in the controller’s safe area can move the card without changing those distances. The measurements cover this configuration only. Custom cells, other text sizes and swipe interactions need separate comparisons.
+
+### R15. Where does the section text start?
+
+An inset-grouped table in a navigation controller supplied a default header, a plain text row and a footer. Six simulator runs measured the leading edges of the three label frames at 3× display scale. In left-to-right layout the phone at 402 × 874 on iOS 27.2 placed the card at 16 points and all three labels at 36. The Duo at 466 × 678 and 951 × 669 on iOS 27.1 placed the card at 20 and the labels at 40. In right-to-left layout the row ended 20 points inside the opposite card edge, including on the Duo with its 84-point right safe area. The footer extended one display pixel beyond the row label and the heading extended two. On the open Duo the three right edges were 847, 847⅓ and 847⅔ points.
+
+In the open Duo inspector the list began at 587 points, the Metadata heading at 619 and the Coordinates row at 627. A fixed 32-point label inset missed the row by eight points on the Duo and four on the phone. LLP 1263.004 D6 follows the card and its text inset independently. This comparison covers the default text size and plain rows. An image can move a row’s title farther inward.
+
+### R16. A badge can fit while its symbol is too small
+
+On a 402 by 874 point iPhone simulator, the map and route filled the window. Opening the five badges left the toggle 50 points above the bottom edge. The 76 point badge tiles alone could pass every frame check while a default-size hexagon hid behind each white glyph. Measure the system image with its requested font (LLP 1172.006 §1 and LLP 1252). In each 3× screenshot, count pixels within 12 levels per RGB channel of the badge color in the central 60 point square. The reference and the corrected host both gave 141 by 158 pixel bounds on all five hexagons. Omitting the font reduced their width to 49 or 50 pixels.
+
+In the collection editor the name, description and grid each left 26 points at both sides. The Select button began 20 points inside the card. The first tile began 20 points below the button. Check both distances relative to the native button because its intrinsic height can change. These are native view observations, separate from the authored tests in R7.
+
+### R17. A symbol-only command can lose its foreground
+
+On an iPhone 17 Pro simulator with iOS 27.2 the collection editor gave Delete a system red foreground. Its header button had a symbol and an accessible name but no caption. The bar kept the action and lost the colour. The scene needs the button's own foreground independently of the caption. LLP 1172.007 E7 lets UIKit resolve the tint. In light and dark appearances Delete was red both before the alert and after Keep. Back stayed disabled until Done. Opening the collection by URL and pressing Back after Done returned to the home menu.
+
+### R18. A zero inset can change the grid below a button
+
+Select with zero padding measured 72 by 34 points. The reference measured 48⅓ by 20⅓. Both cards left 20 points above and below Select. At 17 point body size the UIKit label measured 48 by 20⅓. A button width of 47⅔ moved the final letter to a second line. With outward title rounding and the box supplying both insets, the button measured 48 by 20⅓ and the card matched the reference height of 394⅓. Its top still differed by 1⅔ points. At the largest standard text size, the 62⅓ by 27⅔ point title fit on one line in a 63 by 27⅔ point button.
+
+For AppKit push cells the measured width of each of three captions at 13, 17 and 23 points exceeded the rounded text width by 24 points. Keep this allowance on AppKit. LLP 1258.003 D1 distinguishes an axis with two authored insets on UIKit.
+
+### R19. The editor can be taller than its text
+
+The missing 1⅔ points in R18 came from the Name field. A 17 point label measured 20⅓ points high. A borderless UIKit text field with the same font measured 22. With 16 points of padding on each edge the field grew from 52⅓ to 54. The Description field, grid and first tile then began at 282, 462 and 522⅓ points down the window, matching the reference on the 402 by 874 point iOS 27.2 simulator.
+
+At the largest standard text size the field measured 61⅓ points including padding. In both runs the Description field kept its explicit 120 point outer height. Compare the single-line editor with the native control at each size and measure a label with the same sample separately (LLP 1172.006 §1).
+
+### R20. A stable field frame can hide a keyboard difference
+
+Typing in Name left the field and grid at the same coordinates in both hosts. After Return the reference had no keyboard and the port still had one. The single-line field has an Enter hint and no submit handler. Compare first responder ownership as well as the final frames (LLP 1263.002 D3).
+
+### R21. Scroll travel and the accessible frame can disagree
+
+On the 402 by 874 point iPhone simulator, the collection editor reached the same last row in both builds. The grid ended at 520 points with the keyboard up and 814 after Return. Yet the scroll view reported the entire 874 point window to accessibility even while the keyboard covered its lower portion.
+
+Read the scroll frame, the Name field and the grid at rest, on focus, at the end, after Return and back at the top. With the visible area from LLP 1245.000 S3, the frame began at 116 points throughout. Its five heights were 724, 430, 430, 724 and 724 points, matching the reference. The two content frames kept their positions at each checkpoint. On the Duo simulator, changing just the share of an inset paid by document padding left the accessible edge aligned with the reorder target.
+
+### R22. The accent can stop at a navigation boundary
+
+The grouped list supplied a tint while the symbol renderer read the label colour. Giving the symbol its platform colour exposed a second loss. Resolving the default accent to a literal produced blue even inside a purple view. Keeping the accent live repaired an ordinary list. In a split route both the image and its parent still reported blue. The route content view sits outside the ancestor that supplied the accent. LLP 1263.004 D7 carries that accent across the controller boundary.
+
+On the Duo simulator with iOS 27.1, the most frequent saturated icon colour in Landmarks was RGB (97, 85, 245) in the reference and the repaired build, folded, expanded and folded again. The intermediate literal colour was (0, 136, 255). The glyphs still cover less area in the repaired build. The expanded primary column also retains a grouped card, separators and disclosures. Compare those independently of colour.
+
+### R23. A correctly measured row can shrink the leading symbol
+
+On the Duo simulator with iOS 27.1 a standard UIKit cell and a sidebar cell both supplied a large body symbol configuration. The compact title started at 80 points and the sidebar title at 74. The images had different intrinsic widths but shared a center within each layout. Fitting each image to the reserved layout slot shrank all three symbols.
+
+With LLP 1263.004 D8, the visible building, map and book in the compact list measured 23⅓ by 22⅔, 22 by 21 and 18 by 23 points. The reference measured 24 by 22⅔, 22 by 21 and 18 by 23. The open sidebar retained those dimensions but centered the symbols two points left of the reference. The app’s explicit 12-point gap adds four points to the grouped default. Treat alignment and the expanded presentation as separate checks.
+
+### R24. A sidebar can precede the first detail
+
+On the Duo simulator with iOS 27.1 the home route expanded from 466 to 951 points with a 320-point primary column. Its navigation controller remained a direct child of the screen. Selecting a detail at the same width installed the split controller and made the sidebar button appear. The reference offered that button before selection.
+
+With LLP 1263.001 D1 the expanded root and selected detail use the same native split arrangement. The primary page reported 82 points of top and bottom clearance. The secondary stack reported 320 points on the left and 84 on the right. Folding returned the primary page to the screen with 24 points above and 34 below. Check controller identity across selection and clearing, a one-point gap and disappearance of the second frame. A secondary stack with zero pages exposed Hide Sidebar but lost Show Sidebar after the first tap. A blank native page gave UIKit the missing navigation item. In both the reference and the revised host the two controls measured 40 by 40 points at (256, 28) and (24, 28). After reopening and selecting the first destination, the Asia strip began at (320, 377⅔) in both. The section name had the same frame but appeared as static text in the reference and a generic element in the revised host. Check accessibility and sidebar row style separately.
+
+### R25. A heading can have the right frame and lose its text role
+
+The Asia section label in R24 had the header trait. A query for static text returned zero matches in the port and one in the reference. On iOS 26.5 the same difference affected both the mounted and synthesized text fixtures. A bare label did not supply the missing trait to a direct traits read. Use the two explicit traits in LLP 1263.004 D9. Keep the heading role on grouped content and verify the replacement control on reuse.
+
+### R26. A picture link can lose its corners on first display
+
+The first card in the Asia strip measured 196 by 140 points. Its control had a mask of zero width and height. Styling runs before mounting assigns the new bounds. This also leaves a resized link with its old mask. Use the frame from the publication that supplies the paint, as for a plain box in LLP 1263.003. Check that the mask excludes the corner and keeps the far edge on first display and after widening the link. Scrollers still need the live bounds origin.
+
+### R27. Equal travel can hide a clipped card
+
+On the open Duo simulator the vertical list occupied 951 points. It reserved 320 on the left and 84 on the right. The Asia strip’s 658 points of content travelled 111 points inside a 547 point reading area in both builds. The port stopped drawing at x = 867. The reference showed the next photograph to the screen edge.
+
+A wider native viewport alone lost the start of the strip. UIKit supplied both insets for a wide scrollable child placed directly in the list. A plain group filling only the safe width yielded zero on both sides. The list’s own measured padding credit distinguishes that group from a fixed gutter. Reuse the scroll adjustment in LLP 1245.000 S3 for any remainder. The first card still starts at x = 348 and the last ends at x = 853 after a swipe. The accessible width stays 547. No card needs a new layout.
+
+### R28. A button can lose its foreground without losing its tint
+
+On a folded Duo simulator the prominent glass button over the photograph had black text on all five launches. It turned white after opening the device. A UIKit button in the same parent had white text, the same indigo tint and no explicit foreground. Clearing the configured label’s attributed text in a plain title update reproduced the loss. Leave the label to the configuration under LLP 1258.003 D1. All five launches then showed white text, as did four launches of the reference. The test on iOS 26.5 also checks that recycling releases the configuration.
+
+### R29. A compact card can cover the native sidebar
+
+The Duo simulator on iOS 27.1 placed the first row at (20, 82) in a 320-point primary column. The reference and the port agreed on the 280 by 52 point hit area. The port retained a grouped card, separators and three disclosure symbols over the column material. Clearing only the generated fills and the content backing exposed UIKit’s material without changing the scroll’s 82-point top and bottom insets.
+
+With LLP 1263.001 D1, a fresh expanded root had no selection. The selected trait followed Landmarks, a nested landmark, Collections, Map and Landmarks again. All three link frames stayed fixed. Hiding and showing the sidebar preserved the search field and the detail strip’s position in both builds. Folding the home page brought back the card, separators and arrows. The probe checks duplicate links, a full-width visit key and a change of background ownership while attached. The check covers a grouped list in the shared native split. It leaves other split presentations and desktop sidebars open.
+
+### R30. A gradient with the right stops can still draw nothing
+
+On the Duo simulator with iOS 27.1 the first three photo overlays measured 196 by 140 points. Their gradient layers measured zero by zero. The UIKit style pass saw the view’s previous bounds. The route and sheet probe on iOS 26.5 reproduced the failure on first display and resize. Sharing the clip’s published size fixed both. Giving the probe a stale initial frame still fails the first check.
+
+Compare the central 496 pixels of each of the first two Asia cards in the expanded view. Across the lower 210 rows the mean absolute channel difference from the reference fell from 28.76 to 2.56 on a scale of 0 to 255. Across the upper 210 rows it stayed at 1.33. The measurement includes the captions and does not establish exact text or image sampling parity. See LLP 1263.001 D2.
+
+### R31. An inline photo and a promised file serve different receivers
+
+Four unchanged scenarios read the migrated app’s drag offers. A card and a tile each provide a name and literal HTML containing a photo. Neither offers a standalone JPEG. A collection with landmarks offers JPEG files and an empty collection offers nothing. The card also supplies its ID under the app’s own type. All four passed in the authored runner and count toward the eighteen in R7.
+
+Read the mounted source through LLP 1263.003 D1. This checks the formats before a lift. A receiver still needs a host test to prove the promised data arrives or a drop changes the collection.
 
 ## Confidence and exit criteria
 

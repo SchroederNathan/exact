@@ -714,12 +714,12 @@ fn exercise_mail(ibex: bool) {
     let probe = run_with_probe_and_script(
         &out.join("MailBench.app/Contents/MacOS/MailBench"),
         &home.path().join("script.json"),
-        Some("key:Tab:48;key:j:38;key:s:1;range:batch:25"),
+        Some("key:Tab:48;key:j:38;key:s:1;range:batch:50"),
     );
     assert_eq!(probe["script"]["missed"], serde_json::json!([]));
     assert_eq!(probe["script"]["steps"], 4);
     let texts = probe["texts"].as_array().unwrap();
-    for text in ["Updates", "Thread 50001", "later unread 25"] {
+    for text in ["Updates", "Thread 50001", "later unread 50"] {
         assert!(texts.iter().any(|value| value == text), "missing {text}");
     }
     let bytes = fs::read(home.path().join("report.json")).unwrap();

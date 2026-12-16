@@ -15,10 +15,11 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }
-    swift.push_str(&format!(
-        "let macPressMouse = {}\n",
-        selected.mouse_press && !selected.origin
-    ));
+    swift.push_str(if selected.mouse_press && !selected.origin {
+        "let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"
+    } else {
+        "let macMouseActivation: UInt32? = nil\n"
+    });
     emit_window_page(selected, header, swift);
     emit_video_and_world_links(selected, swift);
     emit_form_control_links(selected, swift);
@@ -474,10 +475,9 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
     let hasBounds = ((fc?.flags ?? 0) & (1 << 2)) != 0
     let minVal = hasBounds ? Double(fc?.min ?? 0) : 0.0
     let maxVal = hasBounds ? Double(fc?.max ?? 100) : 100.0
-    let stepVal = hasBounds ? Double(fc?.step ?? 1) : 1.0
     let val = hasBounds ? Double(fc?.value ?? 50) : ((minVal + maxVal) * 0.5)
     rg.configure(
-      value: val, min: minVal, max: maxVal, step: stepVal, disabled: off, label: label, testId: testId)
+      value: val, min: minVal, max: maxVal, disabled: off, label: label, testId: testId)
     return true
   }
   return false

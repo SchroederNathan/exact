@@ -22,8 +22,8 @@ impl Rect {
         Self {
             x: left,
             y: top,
-            w: (right - left).max(0),
-            h: (bottom - top).max(0),
+            w: right.saturating_sub(left).max(0),
+            h: bottom.saturating_sub(top).max(0),
         }
     }
 
@@ -190,13 +190,29 @@ pub struct Picture {
     pub pixels: Vec<u32>,
 }
 
+/// Centre the fitted picture in its box, before snapping to display pixels.
+pub(crate) fn image_box(fit: u32, w: i32, h: i32, iw: f64, ih: f64) -> [f64; 4] {
+    let (w, h) = (f64::from(w), f64::from(h));
+    let (x, y) = (w / iw, h / ih);
+    let scale = match fit {
+        2 => x.min(y),
+        3 => x.max(y),
+        4 => 1.,
+        5 => 1f64.min(x).min(y),
+        _ => return [0., 0., w, h],
+    };
+    let (width, height) = (iw * scale, ih * scale);
+    [(w - width) / 2., (h - height) / 2., width, height]
+}
+
 /// The pixels of one presented frame, row by row from the top left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
     /// Each pixel as `0xFFRRGGBB`. With hardware commands, an empty
-    /// buffer represents the uniform ground below the commands.
+    /// buffer represents the uniform ground below the commands. A single
+    /// word in a desktop viewport fills the surface until a partial draw.
     pub pixels: Vec<u32>,
 }
 
@@ -209,17 +225,11 @@ impl Frame {
         }
     }
 
-    pub(crate) fn with_pixels(width: u32, height: u32, ground: u32, mut pixels: Vec<u32>) -> Self {
-        let count = (width * height) as usize;
-        if pixels.capacity() < count {
-            return Self::new(width, height, ground);
-        }
-        pixels.clear();
-        pixels.resize(count, opaque(ground));
-        Self {
-            width,
-            height,
-            pixels,
+    fn solid(&self) -> Option<u32> {
+        match self.pixels.as_slice() {
+            [] => Some(opaque(crate::paint::GROUND)),
+            [ink] => Some(*ink),
+            _ => None,
         }
     }
 
@@ -234,17 +244,14 @@ impl Frame {
 
     pub fn pixel(&self, x: i32, y: i32) -> Option<u32> {
         self.bounds().contains(x, y).then(|| {
-            if self.pixels.is_empty() {
-                opaque(crate::paint::GROUND)
-            } else {
-                self.pixels[(y as u32 * self.width + x as u32) as usize]
-            }
+            self.solid()
+                .unwrap_or_else(|| self.pixels[(y as u32 * self.width + x as u32) as usize])
         })
     }
 
     fn materialize(&mut self) {
-        if self.pixels.is_empty() {
-            *self = Self::new(self.width, self.height, crate::paint::GROUND);
+        if let Some(ink) = self.solid() {
+            self.pixels.resize((self.width * self.height) as usize, ink);
         }
     }
 
@@ -272,7 +279,6 @@ impl Frame {
 
     /// Fill `rect`'s rounded shape with `rgba`.
     pub fn fill(&mut self, rect: Rect, radii: Radii, clip: Clip, rgba: u32) {
-        self.materialize();
         let seen = rect.intersect(clip.rect).intersect(self.bounds());
         if seen.is_empty() || rgba & 0xff == 0 {
             return;
@@ -281,6 +287,11 @@ impl Frame {
             // Equal corners cut the same columns on both sides. Fit once.
             let corner = fitted(rect, radii)[0];
             let ink = opaque(rgba);
+            if self.pixels.len() == 1 && seen == self.bounds() && corner == (0, 0) {
+                self.pixels[0] = ink;
+                return;
+            }
+            self.materialize();
             for y in seen.y..seen.y + seen.h {
                 let edge = (y - rect.y).min(rect.y + rect.h - 1 - y);
                 let inset = cut(corner, edge);
@@ -293,6 +304,7 @@ impl Frame {
             }
             return;
         }
+        self.materialize();
         for y in seen.y..seen.y + seen.h {
             let (left, right) = span(rect, radii, y);
             self.row(clip, y, left, right, rgba);
@@ -405,19 +417,12 @@ impl Frame {
     /// pixel nearest it: a picture the size of its box is drawn pixel for pixel.
     pub fn picture(&mut self, picture: &Picture, rect: Rect, clip: Clip) {
         self.materialize();
-        let Some(expected) = (picture.width as usize).checked_mul(picture.height as usize) else {
-            return;
-        };
+        let (pw, ph) = (picture.width as usize, picture.height as usize);
         let seen = rect.intersect(clip.rect).intersect(self.bounds());
-        if expected == 0
-            || picture.pixels.len() != expected
-            || rect.w <= 0
-            || rect.h <= 0
-            || seen.is_empty()
+        if seen.is_empty() || pw == 0 || ph == 0 || pw.checked_mul(ph) != Some(picture.pixels.len())
         {
             return;
         }
-        let (pw, ph) = (picture.width as usize, picture.height as usize);
         let (rw, rh) = (rect.w as usize, rect.h as usize);
         for y in seen.y..seen.y + seen.h {
             let from = (y - rect.y) as usize * ph / rh;
@@ -434,12 +439,8 @@ impl Frame {
     /// each way, so that a pixel stays a square with hard edges.
     pub fn scaled(&self, scale: u32) -> Self {
         let scale = scale.max(1);
-        if self.pixels.is_empty() {
-            return Self::new(
-                self.width * scale,
-                self.height * scale,
-                crate::paint::GROUND,
-            );
+        if let Some(ink) = self.solid() {
+            return Self::new(self.width * scale, self.height * scale, ink.rotate_left(8));
         }
         let mut pixels = Vec::with_capacity(self.pixels.len() * (scale * scale) as usize);
         for row in self.pixels.chunks(self.width.max(1) as usize) {
@@ -461,15 +462,14 @@ impl Frame {
     /// The frame as a binary PPM image, for a person or a test to look at.
     pub fn ppm(&self) -> Vec<u8> {
         let mut out = format!("P6\n{} {}\n255\n", self.width, self.height).into_bytes();
-        if self.pixels.is_empty() {
-            let rgb = crate::paint::GROUND.to_be_bytes();
+        if let Some(ink) = self.solid() {
             for _ in 0..self.width * self.height {
-                out.extend_from_slice(&rgb[..3]);
+                out.extend_from_slice(&ink.to_be_bytes()[1..]);
             }
-            return out;
-        }
-        for pixel in &self.pixels {
-            out.extend_from_slice(&[(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]);
+        } else {
+            for pixel in &self.pixels {
+                out.extend_from_slice(&pixel.to_be_bytes()[1..]);
+            }
         }
         out
     }

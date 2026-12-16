@@ -103,13 +103,55 @@ fn shown_hyphens_match_the_paragraph_without_changing_source_offsets() {
 }
 
 #[test]
+fn host_controls_cannot_turn_an_unsupported_visibility_into_hidden_text() {
+    let plan =
+        contract::compile("component App:\n  view:\n    text \"Visible\" visibility=\"visible\"\n")
+            .unwrap();
+    let mut links = exact_core_link::DYNAMIC;
+    links.property_mask |= exact_core_plan::CONTROLS;
+    let error = exact_core_engine::CoreEngine::selected(plan, 1, host(VIEWPORT), links)
+        .err()
+        .expect("a visibility declaration must be checked before the scene can hide text");
+    assert!(error.contains("value.style.visibility"), "{error}");
+}
+
+#[test]
+fn a_missing_hidden_text_reader_is_refused_before_open() {
+    use exact_core_plan::{regions_with, CONTROLS, IMAGES};
+
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    scroll height=48:
+      if true:
+        text "Reserved" visibility="hidden"
+"#,
+    )
+    .unwrap();
+    let mut links = exact_core_link::DYNAMIC;
+    links.property_mask = (links.property_mask & !IMAGES) | CONTROLS;
+    links.regions = Some(regions_with::<0>());
+    let error = exact_core_engine::CoreEngine::selected(plan, 1, host(VIEWPORT), links)
+        .err()
+        .expect("a missing region reader must fail admission");
+    assert!(error.contains("regions.arm-bindings"), "{error}");
+}
+
+const SHORT_SCROLL: &str = "scroll height=32";
+
+#[test]
 fn hidden_text_keeps_its_measured_space_without_paint_or_accessibility() {
+    check_hidden_label("column");
+    check_hidden_label(SHORT_SCROLL);
+}
+
+fn check_hidden_label(parent: &str) {
     use exact_engine_api::{Answered, Question};
     let render = |visibility: &str| {
         let plan = contract::compile(&format!(
             r##"component App:
   view:
-    column:
+    {parent}:
       text "Hello world" testId="greeting" aria-label="Greeting" background-color="#ff0000" {visibility}
       text "After"
 "##
@@ -153,6 +195,7 @@ fn hidden_text_keeps_its_measured_space_without_paint_or_accessibility() {
         expected.flags = exact_scene::flag::AUTHOREDINERT;
         assert_eq!(suppressed.items[1].node, expected);
         assert_eq!(suppressed.items[2], bare.items[2]);
+        assert_eq!(suppressed.sides.scroll_extents, bare.sides.scroll_extents);
         assert!(expected.height > 0.);
         assert_eq!(suppressed.items[2].node.y, expected.y + expected.height);
         assert!(!suppressed
@@ -190,21 +233,28 @@ fn a_host_presents_hello_and_can_refuse_its_frozen_revision() {
 
 #[test]
 fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
+    check_mounted_labels("column");
+    check_mounted_labels(SHORT_SCROLL);
+}
+
+fn check_mounted_labels(parent: &str) {
     use exact_engine_api::{Answered, Event, Question};
-    let source = r#"component App:
+    let source = format!(
+        r#"component App:
   state shown = true
   action toggle:
     shown = !shown
   view:
-    column:
+    {parent}:
       button "Toggle" press=toggle testId="toggle"
       if shown:
         for i in range(2) key=i:
-          text `Reserved ${i}` visibility="hidden" height=24 aria-label="Private"
+          text `Reserved ${{i}}` visibility="hidden" height=24 aria-label="Private"
       text "Footer"
-"#;
+"#
+    );
     let mut engine =
-        exact_core_engine::CoreEngine::new(&contract::compile(source).unwrap(), 1, host(VIEWPORT))
+        exact_core_engine::CoreEngine::new(&contract::compile(&source).unwrap(), 1, host(VIEWPORT))
             .unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -230,6 +280,15 @@ fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
         assert!(words.iter().any(|s| s == "Footer"));
         assert!(!words.iter().any(|s| s.starts_with("Reserved")));
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        if parent == SHORT_SCROLL {
+            let footer = scene.item(footer).unwrap().node;
+            let port = scene.item(root).unwrap().node;
+            assert_eq!(port.kind, exact_scene::Kind::Scroll as u32);
+            assert_eq!(port.height, 32.);
+            let maximum = f64::from((footer.y + footer.height - port.height).max(0.));
+            assert!(!mounted || maximum > 0.);
+            assert_scroll_end(&mut engine, root, maximum);
+        }
         if footer_at.len() < 3 {
             assert_eq!(
                 engine.post(Event::Press { node: children[0] }),
@@ -240,6 +299,49 @@ fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
     }
     assert_eq!(footer_at[0], footer_at[1] + 48.);
     assert_eq!(footer_at[0], footer_at[2]);
+}
+
+#[test]
+fn the_last_hidden_label_sets_the_bottom_of_the_scroll_range() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    scroll height=32:
+      text "First" height=24
+      text "Reserved" height=48 visibility="hidden"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let ack = received(&mut engine, &mut scene);
+    let scroll = scene.tables().roots[0];
+    let last = scene.item(scroll).unwrap().children[1];
+    assert!(scene.inert(last));
+    let extent = scene.row::<exact_scene::ScrollExtent>(scroll).unwrap().0;
+    assert_eq!(extent.height, 24. + 48.);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    assert_scroll_end(&mut engine, scroll, 24. + 48. - 32.);
+}
+
+fn assert_scroll_end(engine: &mut exact_core_engine::CoreEngine, node: u32, maximum: f64) {
+    use exact_engine_api::{Cause, Event, ScrollMotion};
+    let end = Event::Scroll {
+        node,
+        motion: ScrollMotion::End,
+        position: None,
+    };
+    assert_eq!(engine.post(end), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let Cause::Event(Event::Scroll {
+        position: Some(pos),
+        ..
+    }) = engine.turns(0).last().unwrap().cause
+    else {
+        panic!("missing scroll position");
+    };
+    assert_eq!((pos.offset, pos.maximum), (maximum, maximum));
 }
 
 #[cfg(exact_native)]
@@ -577,5 +679,108 @@ fn date_input_keeps_accepted_verdict_when_change_is_refused_or_skipped() {
     assert_eq!(
         engine.slot_by_name("log"),
         Some(&Value::str("readonly 2026-12-10"))
+    );
+}
+
+#[cfg(exact_select_control)]
+#[test]
+fn native_popup_follows_the_host_font_within_authored_heights() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      select font-size="1rem" align-self="flex-start" min-height=44 aria-label="Size":
+        option "Tall" value="t"
+      select font-size="1rem" height=40 aria-label="Fixed":
+        option "Tall" value="t"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.set_native_button_sizing(true);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for (step, font) in [16., 52., 16.].into_iter().enumerate() {
+        if step > 0 {
+            assert_eq!(
+                engine.resize(exact_engine_api::Viewport { font, ..VIEWPORT }),
+                Verdict::Accepted
+            );
+        }
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
+        assert_eq!(scene.item(controls[0]).unwrap().node.height, font.max(44.));
+        assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
+    }
+}
+
+#[test]
+fn select_control_reports_bound_value_without_option_labels() {
+    use super::find;
+    use exact_engine_api::{Answered, Event, Question};
+    use exact_plan::Value;
+
+    let plan = contract::compile(
+        r#"component App:
+  state country = "CA"
+  state note = ""
+  action choose(next: string):
+    country = next
+  action setNote(next: string):
+    note = next
+  view:
+    column testId="card":
+      text "Region"
+      select value=country change=choose aria-label="Country" testId="country":
+        option (country == "CA" ? "Canada (current)" : "Canada") value="CA"
+        option "France" value="FR"
+      select value=note change=setNote aria-label="Empty" testId="empty":
+        option "None" value=""
+        option "One" value="1"
+      select aria-label="Unbound" testId="unbound":
+        option "Alpha" value="a"
+        option "Beta" value="b"
+      text "Done"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+
+    let read_text = |engine: &mut exact_core_engine::CoreEngine, id: &str| {
+        let node = find(engine, id).unwrap();
+        let Ok(Answered::Texts(parts)) = engine.sync(Question::Text { node }) else {
+            panic!("text query failed for {id}");
+        };
+        parts
+    };
+
+    // Direct select queries return the bound value, never concatenated option labels.
+    assert_eq!(read_text(&mut engine, "country"), vec!["CA"]);
+    assert_eq!(read_text(&mut engine, "empty"), vec![""]);
+    assert_eq!(read_text(&mut engine, "unbound"), Vec::<String>::new());
+
+    // Container queries include each bound select value and omit every unselected option label.
+    assert_eq!(
+        read_text(&mut engine, "card"),
+        vec!["Region", "CA", "", "Done"]
+    );
+
+    // Updating the bound state updates both direct and container text queries.
+    let node = find(&mut engine, "country").unwrap();
+    assert_eq!(
+        engine.post(Event::Text {
+            node,
+            text: "FR".into(),
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.slot_by_name("country"), Some(&Value::str("FR")));
+    assert_eq!(read_text(&mut engine, "country"), vec!["FR"]);
+    assert_eq!(
+        read_text(&mut engine, "card"),
+        vec!["Region", "FR", "", "Done"]
     );
 }

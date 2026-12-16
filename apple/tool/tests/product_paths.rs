@@ -644,10 +644,16 @@ fn stripped_hello_adds_zero_wall_clock_bytes() -> Result<()> {
     let map = exact_apple_tool::ledger::product_link_map(&hello)?;
     for symbol in exact_apple_tool::ledger::live_symbols(&map)? {
         let name = String::from_utf8_lossy(symbol);
-        assert!(
-            !name.contains("wall_clock") && !name.contains("localtime_r"),
-            "{name}"
-        );
+        for forbidden in [
+            "wall_clock",
+            "localtime_r",
+            "CFTimeZoneCopyDefault",
+            "CFTimeZoneGetName",
+            "CFLocaleCopyCurrent",
+            "CFLocaleGetIdentifier",
+        ] {
+            assert!(!name.contains(forbidden), "{name}");
+        }
     }
     Ok(())
 }

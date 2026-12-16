@@ -2,6 +2,34 @@ use super::*;
 use crate::api::Range;
 use exact_engine_api::{FailureKind, Reply};
 
+#[path = "test_driver_tests/clock_budget_tests.rs"]
+mod clock_budget_tests;
+#[path = "test_driver_tests/clock_real_tests.rs"]
+mod clock_real_tests;
+#[path = "test_driver_tests/controls_tests.rs"]
+mod controls_tests;
+#[path = "test_driver_tests/menu_tests.rs"]
+mod menu_tests;
+#[path = "test_driver_tests/source_error_code_tests.rs"]
+mod source_error_code_tests;
+#[path = "test_driver_tests/tap_name_tests.rs"]
+mod tap_name_tests;
+
+#[path = "test_driver_tests/back_guard_tests.rs"]
+mod back_guard_tests;
+#[path = "test_driver_tests/reload_tests.rs"]
+mod reload_tests;
+
+#[path = "test_driver_tests/scrollend_tests.rs"]
+mod scrollend_tests;
+
+#[path = "test_driver_tests/authored_scroll_tests.rs"]
+mod authored_scroll_tests;
+#[path = "test_driver_tests/select_text_tests.rs"]
+mod select_text_tests;
+#[path = "test_driver_tests/toggle_tap_tests.rs"]
+mod toggle_tap_tests;
+
 const APP: &str = r#"type Item = {
   title: string,
 }
@@ -44,6 +72,10 @@ fn verification_replay_opens_the_origin_notes_collection() {
     assert!(matches!(
         call(&client, Op::TestValue("draft".into())).unwrap(),
         Answer::TestValue(Err(_))
+    ));
+    assert!(matches!(
+        call(&client, Op::DragOffer("add".into())).unwrap(),
+        Answer::DragOffer(Err(_))
     ));
     let sources = crate::authored::Sources::read(&app).unwrap();
     let source_revision = sources.publication_contract_revision().unwrap();
@@ -740,173 +772,6 @@ fn hostless_test_runs_type_and_request_assertions_on_notes() {
 }
 
 #[test]
-fn hostless_test_drives_select_range_dialog_modal_route_svg_role_and_app_ts() {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.json"),
-        r#"{"app":{"id":"dev.exact.wave9","name":"Wave 9"}}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.ts"),
-        r#"export function doubleVal(n: number): { doubled: number; label: string } {
-  return { doubled: n * 2, label: "x2=" + (n * 2) };
-}
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
-        r#"routes nav:
-  home "/" render=build
-  detail "/detail" render=build
-
-type Calc = {
-  doubled: number,
-  label: string,
-}
-
-component App:
-  state city = "sf"
-  state level = 2
-  state cleared = false
-  resource calc = doubleVal(level) as shape Calc else empty(doubled=0, label="empty")
-
-  action setCity(v: string):
-    city = v
-  action setLevel(v: number):
-    level = v
-  action showConfirm:
-    showModal("confirm")
-  action doClear:
-    cleared = true
-  action openDetail:
-    nav = push(nav, "detail")
-
-  view:
-    main:
-      for e in stack(nav) key=e.id:
-        if e.name == "home":
-          column navigationKey=`${e.id}`:
-            svg viewBox="0 0 24 24" width=24 height=24 role="img" aria-label="Icon":
-              circle cx=12 cy=12 r=8
-            select value=city change=setCity aria-label="City" testId="city":
-              option value="sf" "San Francisco"
-              option value="ny" "New York"
-            text city testId="city-out"
-            input type="range" value=level min=0 max=10 input=setLevel aria-label="Level" testId="level"
-            text calc.label testId="calc-out"
-            button press=showConfirm testId="open-action-modal":
-              text "Show"
-            button commandfor="confirm" command="show-modal" testId="open-cmd-modal":
-              text "Cmd Show"
-            button press=openDetail testId="go-detail":
-              text "Detail"
-            text (cleared ? "cleared" : "active") testId="cleared-out"
-            dialog id="confirm" role="alertdialog" aria-label="Confirm":
-              text "Confirm reset?"
-              button commandfor="confirm" command="close" testId="cancel-clear":
-                text "Cancel"
-              button commandfor="confirm" command="close" press=doClear testId="confirm-clear":
-                text "Confirm"
-        else:
-          column navigationKey=`${e.id}` navigationPresentation="modal":
-            text "Detail sheet" testId="detail-out"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.test.contract"),
-        r#"test "drives select, range, app.ts, dialog, svg role=img, and modal route":
-  at "/"
-  expect text "city-out" == "sf"
-  expect text "calc-out" == "x2=4"
-  type "city" "ny"
-  expect text "city-out" == "ny"
-  type "level" "7"
-  expect text "calc-out" == "x2=14"
-  tap "open-action-modal"
-  tap "open-cmd-modal"
-  tap "confirm-clear"
-  expect text "cleared-out" == "cleared"
-  tap "go-detail"
-  expect text "detail-out" == "Detail sheet"
-"#,
-    )
-    .unwrap();
-    let outcome = exact_test(&dir.0, "app.test.contract");
-    assert!(
-        outcome.findings.is_empty(),
-        "select/range/dialog/svg/modal/app.ts test must pass under exact test: {:?}",
-        outcome.findings
-    );
-    assert_eq!(outcome.text, "1 tests, 0 failed");
-}
-
-#[test]
-fn hostless_test_suggests_near_match_testid_and_explains_missing_request_body() {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.json"),
-        r#"{"app":{"id":"dev.exact.r8-hints","name":"Hints"}}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
-        r#"type Item = {
-  id: string,
-}
-
-source save(id: string) -> Item:
-  url "http://127.0.0.1:43210/items/{id}"
-  method "PATCH"
-  body json
-
-component App:
-  mutation saved as shape Item
-  action go:
-    send saved = save("1")
-  view:
-    main:
-      text "Hello" testId="Detail-name"
-      button press=go testId="save-btn":
-        text "Save"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.test.contract"),
-        r#"test "case typo suggests real testId":
-  at "/"
-  expect text "detail-name" == "Hello"
-
-test "missing request body explains JSON body":
-  at "/"
-  tap "save-btn"
-  expect request PATCH "http://127.0.0.1:43210/items/1"
-"#,
-    )
-    .unwrap();
-    let outcome = exact_test(&dir.0, "app.test.contract");
-    assert_eq!(outcome.text, "2 tests, 2 failed");
-    assert!(
-        outcome
-            .findings
-            .iter()
-            .any(|f| f.message.contains(r#"(did you mean "Detail-name"?)"#)),
-        "expected near-match testId hint: {:?}",
-        outcome.findings
-    );
-    assert!(
-        outcome.findings.iter().any(|f| f
-            .message
-            .contains("request carried a JSON body; include the expected body after the URL")),
-        "expected request body hint: {:?}",
-        outcome.findings
-    );
-}
-
-#[test]
 fn committed_state_assertions_read_the_live_plan() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(
@@ -1244,11 +1109,9 @@ component App:
     );
     let entry = "export { load } from './items';";
     write("app.ts", entry);
-    write(
-        "items.ts",
-        r#"let reads = 0;
-export function load() { return {title: "Hill " + (++reads)}; }"#,
-    );
+    let items = r#"let reads = 0;
+export function load() { return {title: "Hill " + (++reads)}; }"#;
+    write("items.ts", items);
     let source = r#"test "first"
   clock settle
   expect text "status" == "Hill 1"
@@ -1262,6 +1125,7 @@ test "second"
         assert_eq!(sources, ["load"]);
         let source =
             std::fs::read_to_string(app.join("items.ts")).map_err(|_| "missing items.ts")?;
+        std::fs::remove_file(app.join("items.ts")).unwrap();
         Ok(exact_js_ibex_compile::compile_module("items.ts", &source)
             .unwrap()
             .bytes)
@@ -1289,11 +1153,11 @@ test "second"
         .unwrap();
         if index == 0 {
             std::fs::remove_file(dir.0.join("app.ts")).unwrap();
-            std::fs::remove_file(dir.0.join("items.ts")).unwrap();
         }
     }
 
     write("app.ts", entry);
+    reload_tests::single_test_reload(&dir.0, items, build);
     let refused = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), build);
     assert!(
         refused.findings[0].message.contains("missing items.ts"),
@@ -1477,4 +1341,70 @@ fn date_input_commit_survives_checkpoint_reopen_when_change_refuses() {
         },
     )
     .unwrap();
+}
+
+#[test]
+fn authored_drag_reads_the_live_offer_without_lifting_the_link() {
+    let app = r#"component App:
+  state active = true
+  state lifted = false
+  action switchOff:
+    active = false
+  action lift:
+    lifted = true
+  view:
+    column:
+      link href="/one" testId="card" draggable=active dataTransfer=DataTransfer(text="Café", html="<b>Café</b>", pictures=["assets/a.jpg"], type="x-exact/place", data="É1") dragstart=lift:
+        text "A different caption"
+      link href="/two" testId="photos" draggable=true dataTransfer=DataTransfer(files=["assets/a.jpg", "assets/b b.png"], names=["A", "B"]):
+        text "Photos"
+      button "Hide" testId="off" press=switchOff
+"#;
+    let script = r#"test "live"
+  clock settle
+  expect drag "card" has "text/plain" == "Café"
+  expect drag "card" has "text/html" == "<b>Café</b>"
+  expect drag "card" has "x-exact/place" == "É1"
+  expect drag "card" missing "image/jpeg"
+  expect drag "photos" has "image/jpeg" name "A.jpg"
+  expect drag "photos" has "image/png" name "B.png"
+  expect drag "photos" missing "text/plain"
+  expect state lifted == false
+  tap "off"
+  clock settle
+  expect drag "card" none
+"#;
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(dir.0.join("app.contract"), app).unwrap();
+    std::fs::create_dir(dir.0.join("assets")).unwrap();
+    for file in ["a.jpg", "b b.png"] {
+        std::fs::write(dir.0.join("assets").join(file), [1]).unwrap();
+    }
+    let run = |src: &str| {
+        std::fs::write(dir.0.join("app.test.contract"), src).unwrap();
+        exact_test(&dir.0, "app.test.contract")
+    };
+    let result = run(script);
+    assert!(result.findings.is_empty(), "{:?}", result.findings);
+    for (before, after) in [
+        ("Café", "Cafe"),
+        ("É1", "É2"),
+        (r#"missing "image/jpeg""#, r#"has "image/jpeg""#),
+        ("B.png", "A.jpg"),
+        (r#""card" none"#, r#""gone" none"#),
+        (r#""card" none"#, r#""photos" none"#),
+    ] {
+        let changed = script.replacen(before, after, 1);
+        let failed = run(&changed);
+        assert!(!failed.findings.is_empty(), "{after}");
+    }
+    std::fs::remove_file(dir.0.join("assets/b b.png")).unwrap();
+    let bad = run(script);
+    assert!(
+        bad.findings
+            .iter()
+            .any(|f| f.message.contains("invalid bundled drag file")),
+        "{:?}",
+        bad.findings
+    );
 }

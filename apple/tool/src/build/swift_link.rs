@@ -423,10 +423,10 @@ pub(super) fn compile_and_link(
     );
     sdui::attach(&root(), ctx.sdui, &mut bridge, &mut sources);
     fs::write(ctx.out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
-    let mut args = strings(&[
-        "--sdk",
-        ctx.sdk_name,
-        "swiftc",
+    let driver = ["--sdk", ctx.sdk_name, "swiftc"];
+    let target = ["-sdk", ctx.sdk, "-target", ctx.triple];
+    let mut args = strings(&driver);
+    args.extend(strings(&[
         "-parse-as-library",
         SWIFT_OPTIMIZATION,
         "-whole-module-optimization",
@@ -434,12 +434,9 @@ pub(super) fn compile_and_link(
         "5",
         "-module-name",
         "ExactHello",
-        "-sdk",
-        ctx.sdk,
-        "-target",
-        ctx.triple,
-        "-import-objc-header",
-    ]);
+    ]));
+    args.extend(strings(&target));
+    args.push("-import-objc-header".into());
     args.push(ctx.out.join("Bridge.h").display().to_string());
     let separate = (development || ctx.own.module_host)
         && !ctx.compile_only
@@ -450,18 +447,14 @@ pub(super) fn compile_and_link(
     source_paths(&mut args, ctx.out, ctx.sdk);
     let mut link = Vec::new();
     if separate {
-        link.extend(strings(&[
-            "--sdk",
-            ctx.sdk_name,
-            "swiftc",
-            "-sdk",
-            ctx.sdk,
-            "-target",
-            ctx.triple,
-        ]));
+        link.extend(strings(&driver));
+        link.extend(strings(&target));
         paths::link_paths(&mut link);
     } else {
         paths::link_paths(&mut args);
+        if simulator && ctx.own.is_core() && !ctx.compile_only {
+            args.extend(native_views::reuse::cache_flags(ctx.out)?);
+        }
     }
     if ctx.clipboard_writer {
         super::clipboard::attach(
@@ -1059,9 +1052,7 @@ fn link_and_finalize(
         .extend(ctx.own.packages.purposes.clone());
     opts.authentication_schemes = ctx.own.packages.callbacks.iter().cloned().collect();
     for scheme in ctx.own.packages.url_schemes() {
-        if !opts.url_schemes.contains(&scheme) {
-            opts.url_schemes.push(scheme);
-        }
+        opts.add_url_scheme(&scheme);
     }
     let plist = ctx
         .own

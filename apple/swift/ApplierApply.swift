@@ -650,6 +650,9 @@ extension SessionView {
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
         nodesRemoved: !removed.isEmpty)
+      #if BUTTON
+        refreshChromeItemTints(touched)
+      #endif
       if !chromeChanged { refreshChromeTitles(touched) }
       refreshChromeBadges(self, touched, ancestors)
       let titleCoverageChanged = chromeChanged || !coverage.isEmpty
@@ -671,8 +674,11 @@ extension SessionView {
           revision, mounted: created + replaced + reparented + movedRoots + entryScope)
       }
     #endif
-    #if APPEARANCE && (SCROLL || NOTES)
-      applySectionHeaders(self, snapshot, scrolls, touched)
+    #if APPEARANCE
+      groupedLines.apply(self, snapshot, touched, ancestors)
+      #if SCROLL || NOTES
+        applySectionHeaders(self, snapshot, scrolls, touched)
+      #endif
     #endif
     announceModal()
     #if ALERTS
@@ -790,6 +796,7 @@ extension SessionView {
       view.removeFromSuperview()
     }
     #if APPEARANCE
+      groupedLines.retire(id, departing)
       if let layer = layers.removeValue(forKey: id) {
         paintCache.removeValue(forKey: ObjectIdentifier(layer))
         #if NAVIGATION || ALERTS
@@ -837,7 +844,7 @@ extension SessionView {
       view.accessibilityLabel =
         (role == .none || role == .list || role == .listitem) && !hasLabel ? "" : s.name(id)
     }
-    setSceneTraits(self, view, role.traits.union(disabled ? .notEnabled : []))
+    setSceneTraits(self, view, role.traits(for: n.kind).union(disabled ? .notEnabled : []))
     if !(view is UIImageView) && !isVideoViewHook(self, view) && !isNativeViewHook(self, view) {
       view.isAccessibilityElement = role != .none && role != .list && role != .listitem
     }
@@ -1219,7 +1226,7 @@ extension SessionView {
           // when the label's origin is on a pixel. Never lose a final line.
           backing.size.height = ceil(backing.height * scale) / scale
         }
-        frameView(object, backing)
+        frameView(object, stripBacking(object, backing))
       }
       if object is UIScrollView { locateScrollInset(id, under: target) }
     }
@@ -1404,3 +1411,5 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {
   view.accessibilityTraits = traits
 }
+
+@inline(__always) private func stripBacking<T: UIView>(_: T, _ frame: CGRect) -> CGRect { frame }

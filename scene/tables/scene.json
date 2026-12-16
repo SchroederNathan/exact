@@ -101,6 +101,7 @@
     {
       "name": "heading",
       "uikit": "header",
+      "uikit_text_trait": "staticText",
       "name_from": "content",
       "control": false
     },
@@ -673,7 +674,17 @@
     },
     {
       "name": "switch",
-      "uikit": "button",
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "button"
+        ],
+        "ios17_traits": [
+          "toggleButton"
+        ],
+        "source": "A UIButton or pressable toggle with role=\"switch\": UIAccessibilityTraits.button (and .toggleButton on iOS 17+), with .selected while aria-checked is true; a native input switch keeps UISwitch's own traits"
+      },
       "appkit": "button",
       "name_from": "content",
       "control": true
@@ -795,7 +806,7 @@
       "name": "checked",
       "prop": "accessibilityChecked",
       "uikit": "selected",
-      "source": "aria-checked on a radio: UIAccessibilityTraits.selected, as a chosen segment or a checkmarked row"
+      "source": "aria-checked on a radio or switch: UIAccessibilityTraits.selected, as a chosen segment, checkmarked row, or toggling button"
     },
     {
       "name": "pressed",
@@ -1694,6 +1705,14 @@
     {
       "name": "Site",
       "rows": "sites",
+      "native_fields": [
+        [
+          "grouped_edges",
+          "u32",
+          [0, 15],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image."
+        ]
+      ],
       "key": [
         "node"
       ],
@@ -2843,7 +2862,7 @@
           "implicit_backgrounds",
           "u32",
           [0, 3],
-          "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to the inspector column."
+          "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to an attached sidebar or inspector."
         ],
         [
           "title",
@@ -4834,6 +4853,14 @@
     },
     {
       "name": "MeasureParagraph",
+      "native_fields": [
+        [
+          "single_line_field",
+          "u32",
+          [0, 1],
+          "Measure a single-line editor. Text and text areas leave this clear."
+        ]
+      ],
       "fields": [
         [
           "strut",
@@ -4974,8 +5001,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 117,
-  "admission_version": 118,
+  "native_version": 121,
+  "admission_version": 122,
   "field_traits": {
     "content": [
       [
@@ -5601,8 +5628,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 208,
-  "admission_vector_version": 209,
+  "native_vector_version": 212,
+  "admission_vector_version": 213,
   "vector_kinds": [
     {
       "name": "Svg",

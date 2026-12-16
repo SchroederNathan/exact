@@ -105,8 +105,81 @@ fn standalone_wall_clock_matches_the_first_elapsed_reading() {
             "{epoch} + {uptime}"
         );
         assert_eq!(wall[1], Value::Number(345.));
+        #[cfg(target_vendor = "apple")]
+        {
+            let (zone, identifier) = core_product::clock_place::device();
+            let expected = core_foundation::timezone::CFTimeZone::default().name();
+            assert_eq!(zone, expected.to_string());
+            let locale = identifier.split('@').next().unwrap().replace('_', "-");
+            assert!(!locale.is_empty());
+            for field in &wall[2..=4] {
+                assert_eq!(*field, Value::str(&locale));
+            }
+            assert_eq!(wall[5], Value::str(&zone));
+        }
     }
     assert_eq!(hello(2).engine().unwrap().engine.wall_time(), (0., 0.));
+}
+
+#[cfg(unix)]
+#[test]
+fn standalone_wall_clock_projects_the_place_at_open() {
+    use exact_plan::Value;
+
+    let bytes = contract::compile(
+        r#"type Place = { timeZone: string, locale: string, formatLocale: string, resolvedLocale: string }
+component App:
+  resource place = exactTime() as shape Place
+  view:
+    text place.timeZone
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut session =
+        Session::boot::<false>(&bytes, 1, 390., 700., 17., Box::new(Measured)).unwrap();
+    let loaded = session.engine().unwrap();
+    loaded.engine.set_wall_clock(|facts| {
+        core_product::clock_place::apply(facts, "America/St_Johns", "en_CA@calendar=gregorian");
+        Ok((1_700_000_000_000., -210.))
+    });
+    loaded.open("/").unwrap();
+    let Some(Value::Record(place)) = loaded.engine.resource_by_name("place") else {
+        panic!("exactTime must settle at boot");
+    };
+    assert_eq!(place[0], Value::str("America/St_Johns"));
+    for field in &place[1..=3] {
+        assert_eq!(*field, Value::str("en-CA"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn standalone_wall_clock_keeps_each_missing_setting_at_its_default() {
+    use exact_core_plan::host_facts::HostFacts;
+
+    for (zone, identifier, expected_zone, expected_locale) in [
+        ("", "", "UTC", "en-US"),
+        ("Asia/Tokyo", "@calendar=gregorian", "Asia/Tokyo", "en-US"),
+        ("", "zh_Hans_CN", "UTC", "zh-Hans-CN"),
+        ("Etc/GMT+3", "en_CA", "Etc/GMT+3", "en-CA"),
+        ("bad zone", "es-419@collation=standard", "UTC", "es-419"),
+        ("", "en__CA", "UTC", "en-US"),
+        ("", "12_CA", "UTC", "en-US"),
+        ("", "en_!", "UTC", "en-US"),
+        ("", "en_CA1234567", "UTC", "en-US"),
+    ] {
+        let mut facts = HostFacts::default();
+        core_product::clock_place::apply(&mut facts, zone, identifier);
+        assert_eq!(facts.time_zone, expected_zone);
+        assert_eq!(facts.locale, expected_locale);
+        assert_eq!(facts.resolved_locale, expected_locale);
+        if expected_locale == "en-US" {
+            assert!(facts.format_locale.is_empty());
+        } else {
+            assert_eq!(facts.format_locale, expected_locale);
+        }
+    }
 }
 
 #[test]
