@@ -617,7 +617,6 @@ extension SessionView {
       }
       for group in modalEntryGroups() { refreshItems(group.entries) }
     }
-    if !changed && !touched.isEmpty { refreshChromeTitles(touched) }
     for id in coverage {
       guard let view = views[id] else { continue }
       let row: ExactSceneCovered? = s.row(id, .covered)
@@ -630,6 +629,7 @@ extension SessionView {
         liveControllers: Set(controllers.values.map(ObjectIdentifier.init)),
         isLiveNode: { s.node($0) != nil })
     }
+    if !changed && !touched.isEmpty { refreshChromeTitles(touched) }
   }
 }
 @inline(__always)
