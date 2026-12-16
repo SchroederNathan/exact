@@ -1256,10 +1256,26 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let navigation = fs::read_to_string(root.join("apple/swift/Navigation.swift")).unwrap();
     let start = navigation.find("  func barsMoving()").unwrap();
     let end = start + navigation[start..].find("\n  }").unwrap() + 4;
+    let applier = fs::read_to_string(root.join("apple/swift/ApplierApply.swift")).unwrap();
+    let search = applier.find("    prepareHeaderSearch(").unwrap();
+    let after = search + applier[search..].find("\n    var ancestors").unwrap();
     let text = format!(
-        "{}\nextension SessionView {{\n{}\n}}\n",
+        r#"{}
+extension SessionView {{
+{}
+  func applySearchRemoval(_ snapshot: Snapshot) {{
+    let navChanged = false, generations: Set<UInt32> = [], itemRoutes: Set<UInt32> = [10]
+    var revision = Revision()
+    revision.header.whole = 0
+    revision.removals = [.init(table: SceneTable.node.rawValue)]
+    var touched = Set<UInt32>(), gates = Set<UInt32>(), geometry = [UInt32]()
+{}
+  }}
+}}
+"#,
         fs::read_to_string(&source).unwrap(),
-        &navigation[start..end]
+        &navigation[start..end],
+        &applier[search..after]
     );
     let seed = tmp.path().join("SearchResults.swift");
     fs::write(&seed, &text).unwrap();
@@ -1275,6 +1291,11 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
         "{out:?}"
     );
     for (from, to, failure) in [
+        (
+            " || !itemRoutes.isEmpty",
+            "",
+            "a removed field retained its search controller",
+        ),
         (
             "page = secondary?.topViewController",
             "page = nil",

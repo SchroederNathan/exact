@@ -22,6 +22,7 @@ struct ExactSceneChromeItem {
 enum Table { case chrome, chromeitem }
 final class Snapshot {
   var entries = [ExactSceneEntry()]
+  var fields: [UInt32] = [12]
   var target: UInt32 = 20
   var generation: UInt32 = 1
   func children(_ id: UInt32) -> [UInt32] { [12] }
@@ -82,7 +83,7 @@ final class Search: UISearchController {
 typealias ExactSceneNode = ExactContentOwnerId
 enum SceneKind: UInt32 { case field = 5 }
 enum SceneFlag { static let disabled: UInt32 = 1, editable: UInt32 = 2 }
-enum SceneTable: UInt32 { case chrome, chromeitem }
+enum SceneTable: UInt32 { case node, chrome, chromeitem }
 extension ExactContentOwnerId {
   var flags: UInt32 { SceneFlag.editable }
   var kind: UInt32 { SceneKind.field.rawValue }
@@ -92,7 +93,7 @@ extension ExactSceneChromeItem { var header: UInt32 { 11 } }
 extension Snapshot {
   func name(_ id: UInt32) -> String { "Search" }
   func nativeTarget(_ id: UInt32) -> UInt32? { id }
-  func subtree(_ ids: [UInt32]) -> [UInt32] { [12] }
+  func subtree(_ ids: [UInt32]) -> [UInt32] { fields }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { true }
 }
 struct Revision {
@@ -184,6 +185,11 @@ func checkSearchClear() {
   prepareHeaderSearch(host, scene, Revision(), true, &touched, &gates, &geometry)
   precondition(field.delegate !== forwarder && host.views[12] !== field)
   precondition(forwarder.textFieldShouldClear?(field) == false, "retired field accepted Clear")
+  scene.fields = []
+  host.applySearchRemoval(scene)
+  precondition(
+    source.navigationItem.searchController == nil && host.views[12] == nil,
+    "a removed field retained its search controller")
 }
 
 // A detached search bar can retain its last presentation until the sidebar returns.
