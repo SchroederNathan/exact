@@ -526,37 +526,8 @@ fn a_line_height_template_can_name_a_relative_theme_length() {
         ..LINKS
     };
     refuses_incomplete::<{ LINKS.selection() }>(&plan, WRONG_READER);
-    fn check(mut engine: impl Engine) {
-        engine.open("/").unwrap();
-        let mut scene = Snapshot::default();
-        drain_scene(&mut engine, &mut scene);
-        let nodes = ["direct", "mounted"].map(|id| find(&mut engine, id));
-        for (font, expected) in [
-            (Some(17.), 25.5),
-            (None, 34.),
-            (Some(20.), 40.),
-            (Some(24.), 48.),
-        ] {
-            if let Some(font) = font {
-                if font != VIEWPORT.font {
-                    assert_eq!(
-                        engine.resize(Viewport { font, ..VIEWPORT }),
-                        Verdict::Accepted
-                    );
-                }
-            } else {
-                let node = find(&mut engine, "go");
-                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-                assert_eq!(engine.run(), Verdict::Accepted);
-            }
-            drain_scene(&mut engine, &mut scene);
-            for node in nodes {
-                assert_eq!(scene.item(node).unwrap().node.height, expected, "{font:?}");
-            }
-        }
-    }
-    check(CoreEngine::new(&plan, 7, host()).unwrap());
-    check(
+    check_theme_length(CoreEngine::new(&plan, 7, host()).unwrap(), 2.);
+    check_theme_length(
         CoreEngine::<
             { LINKS.data.is_some() },
             { edits(&LINKS) },
@@ -564,5 +535,61 @@ fn a_line_height_template_can_name_a_relative_theme_length() {
             { LINKS.selection() },
         >::product(&plan, 7, host(), LINKS)
         .unwrap(),
+        2.,
     );
+}
+
+#[test]
+fn a_padded_line_height_token_suffix_retains_the_body_reader() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/prefix-leading.with.rs"));
+    const PX: Links = include!(concat!(env!("OUT_DIR"), "/prefix-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/prefix-leading.plan"
+    )))
+    .unwrap();
+    assert!(LINKS.styles.unwrap().named.is_some());
+    assert!(PX.styles.unwrap().named.is_none());
+    refuses_incomplete::<{ PX.selection() }>(&plan, PX);
+    check_theme_length(CoreEngine::new(&plan, 7, host()).unwrap(), 1.5);
+    check_theme_length(
+        CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, host(), LINKS)
+        .unwrap(),
+        1.5,
+    );
+}
+
+fn check_theme_length(mut engine: impl Engine, changed: f32) {
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    drain_scene(&mut engine, &mut scene);
+    let nodes = ["direct", "mounted"].map(|id| find(&mut engine, id));
+    for (font, expected) in [
+        (Some(17.), 25.5),
+        (None, 17. * changed),
+        (Some(20.), 20. * changed),
+        (Some(24.), 24. * changed),
+    ] {
+        if let Some(font) = font {
+            if font != VIEWPORT.font {
+                assert_eq!(
+                    engine.resize(Viewport { font, ..VIEWPORT }),
+                    Verdict::Accepted
+                );
+            }
+        } else {
+            let node = find(&mut engine, "go");
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+        drain_scene(&mut engine, &mut scene);
+        for node in nodes {
+            assert_eq!(scene.item(node).unwrap().node.height, expected, "{font:?}");
+        }
+    }
 }

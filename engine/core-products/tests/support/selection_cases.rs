@@ -232,6 +232,22 @@ component App:
         "line-height=`${h}px`",
     ),
     (
+        "prefix-leading",
+        r#"component App:
+  state pad = ""
+  action change:
+    pad = pad == "" ? " " : ""
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Direct" testId="direct" line-height=`${pad} sample.smallHeight `
+      if pad != "hidden":
+        text "Mounted" testId="mounted" line-height=`${pad} sample.smallHeight `
+"#,
+        "line-height=`${pad} sample.smallHeight `",
+        "line-height=`${pad}px`",
+    ),
+    (
         "cleared-leading",
         r#"component App:
   state height = "40px"
@@ -702,7 +718,7 @@ pub fn compile(
     use std::fs;
     let forma = match (name, variant) {
         ("theme", "with") => Some("forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n"),
-        ("linked-leading" | "token-leading", _) => Some(
+        ("linked-leading" | "token-leading" | "prefix-leading", _) => Some(
             "forma sample\n\ntheme\n  sample.heading: length = 26px\n  sample.smallHeight: length = 1.5rem\n  sample.largeHeight: length = 2rem\n",
         ),
         _ => None,

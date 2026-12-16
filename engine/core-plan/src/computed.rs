@@ -364,7 +364,7 @@ pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
                 && strip_unit(unit, suffix).is_none()
                 && !plan.theme.iter().any(|row| {
                     row.kind == 1
-                        && plan.str(row.name).ends_with(suffix)
+                        && plan.str(row.name).ends_with(suffix.trim_start())
                         && strip_unit(plan.str(row.value).trim(), unit).is_some()
                 })
         };
