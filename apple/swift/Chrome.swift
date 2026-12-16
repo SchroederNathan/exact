@@ -366,7 +366,6 @@ extension SessionView {
   private func applyChromeBarItems(
     _ controller: UIViewController, routeNode: UInt32, chrome: ExactSceneChrome?, in s: Snapshot
   ) {
-    defer { projectNativeNavigationItem(self, controller) }
     let cache = ChromeBarCache.ensure(on: self)
     let backKey: ChromeBackKey?
     #if TEST_IDENTIFIERS || BACK_GUARDS
@@ -517,15 +516,14 @@ extension SessionView {
   func refreshChromeTitles(_ touched: Set<UInt32>?) {
     guard let cache = ChromeBarCache.attached(to: self), let scene = snapshot else { return }
     for title in cache.titles.values {
+      guard let controller = title.controller else { continue }
       if let touched {
-        guard title.subtitle != 0, touched.contains(title.subtitle),
-          let controller = title.controller
-        else { continue }
+        guard title.subtitle != 0, touched.contains(title.subtitle) else { continue }
         title.updateSubtitle(in: scene)
-        projectNativeNavigationItem(self, controller)
       } else {
         title.updateAppearance(traitCollection)
       }
+      projectNativeNavigationItem(self, controller)
     }
   }
 
@@ -555,6 +553,7 @@ extension SessionView {
       let scroll = r.flatMap { $0.scroll != 0 ? views[$0.scroll] as? UIScrollView : nil }
       c.setContentScrollView(scroll, for: .top)
       applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
+      projectNativeNavigationItem(self, c)
     }
     if let group, deferPendingModalBarHidden(self, group: group, hidden: hidden) { return }
     nav.setNavigationBarHidden(hidden, animated: false)
@@ -593,6 +592,7 @@ extension SessionView {
           }
           c.setContentScrollView(scroll, for: .top)
           applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
+          projectNativeNavigationItem(self, c)
         }
         if col != 0 || !deferPendingNavigationBarHidden(self, outlet: outlet, hidden: hidden) {
           nav.setNavigationBarHidden(hidden, animated: false)

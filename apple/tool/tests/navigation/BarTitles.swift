@@ -10,6 +10,7 @@ func projectNativeNavigationItem(_ session: SessionView, _ controller: UIViewCon
   guard controller === session.controllers[2] else { return }
   if #available(iOS 26, *) {
     session.projectedSubtitles.append(controller.navigationItem.subtitle)
+    session.projectedButton = controller.navigationItem.leftBarButtonItem?.title
   }
 }
 
@@ -36,11 +37,21 @@ extension ChromeBarItemsMain {
       snap.subtitles[31] = "Build\u{a0}7"
       session.refreshChromeTitles([32])
       check(item.subtitle == "Current run", "unrelated text changed subtitle")
+      let button = UInt64(SceneTable.chromeitem.rawValue) << 32 | 22
+      let originalButton = snap.store.texts[button]
+      snap.store.texts[button] = "4:Done0:4:Done"
+      session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
       session.refreshChromeTitles([31])
       check(item.subtitle == "Build\u{a0}7", "subtitle update lost nonbreaking space")
       check(
         session.projectedSubtitles == ["Current run", "Build\u{a0}7"],
         "module missed a projected title or received unrelated text")
+      check(session.projectedButton == "Done", "module saw a stale button")
+      snap.store.texts[button] = originalButton
+      session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+      session.projectedSubtitles.removeAll()
+      session.refreshChromeTitles(nil)
+      check(session.projectedSubtitles == [item.subtitle], "module missed a title appearance change")
     }
     for a in [
       item.standardAppearance, item.compactAppearance, item.scrollEdgeAppearance,

@@ -1106,8 +1106,8 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "inline heading lost its weight",
         ),
         (
-            "projectNativeNavigationItem(self, controller) }",
-            "_ = controller }",
+            "projectNativeNavigationItem(self, controller)",
+            "_ = controller",
             "module missed a projected title",
         ),
         (
