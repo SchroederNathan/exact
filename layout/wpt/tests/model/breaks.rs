@@ -2,11 +2,11 @@ use super::*;
 
 fn break_run(run: &str) -> bool {
     let bytes = run.as_bytes();
-    bytes.first().is_some_and(u8::is_ascii_alphabetic)
-        && bytes.last().is_some_and(u8::is_ascii_alphabetic)
+    bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
         && bytes
             .iter()
-            .all(|ch| ch.is_ascii_alphabetic() || *ch == b' ')
+            .all(|ch| ch.is_ascii_alphanumeric() || *ch == b' ')
 }
 
 impl Build<'_, '_, '_> {
