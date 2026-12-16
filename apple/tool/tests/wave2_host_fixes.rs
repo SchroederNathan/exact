@@ -1096,8 +1096,8 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "scoped update lost a leading menu",
         ),
         (
-            "pending ?? controller.navigationController?.navigationBar",
-            "controller.navigationController?.navigationBar",
+            "updateAppearance(traits, on: bar)",
+            "updateAppearance(traits, on: controller?.navigationController?.navigationBar ?? UINavigationBar())",
             "unattached item lost the destination bar",
         ),
         (
