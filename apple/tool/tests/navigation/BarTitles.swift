@@ -52,7 +52,8 @@ extension ChromeBarItemsMain {
       session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
       session.projectedSubtitles.removeAll()
       session.refreshChromeTitles(nil)
-      check(session.projectedSubtitles == [item.subtitle], "module missed a title appearance change")
+      check(
+        session.projectedSubtitles == [item.subtitle], "module missed a title appearance change")
     }
     for a in [
       item.standardAppearance, item.compactAppearance, item.scrollEdgeAppearance,

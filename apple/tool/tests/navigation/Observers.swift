@@ -21,8 +21,10 @@ final class Second: Observer {}
 
 @main @MainActor struct Run {
   static func main() {
-    let a = SessionView(), b = SessionView()
-    let first = UIViewController(), second = UIViewController()
+    let a = SessionView()
+    let b = SessionView()
+    let first = UIViewController()
+    let second = UIViewController()
     a.project(first)
     precondition(AppModuleHost.attached(to: a) == nil)
     let host = AppModuleHost.owned(by: a)
