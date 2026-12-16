@@ -239,8 +239,6 @@ struct ChromeBarItemsMain {
     check(headerView.isHidden, "authored header view must be hidden when covered by native bar")
     check(detailVC.title == "Detail", "native title must match header heading")
 
-    checkTitles(session, nav.navigationBar, detailVC.navigationItem)
-
     // Leading item supplements Back button.
     check(
       detailVC.navigationItem.leftItemsSupplementBackButton,
@@ -249,6 +247,8 @@ struct ChromeBarItemsMain {
     check(
       leftItems.count == 1 && leftItems[0].title == "Edit",
       "expected 1 leading item 'Edit', got \(leftItems.count)")
+
+    checkTitles(session, nav.navigationBar, detailVC.navigationItem)
 
     // Trailing items preserve left-to-right visual order via UIKit rightBarButtonItems reversal:
     // index 0 is rightmost (Settings gear), index 1 is to its left (Restore).
