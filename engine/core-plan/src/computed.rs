@@ -276,17 +276,16 @@ pub fn bind_scalar_style(
 
 pub(crate) use exact_num::css_f64 as parse_css_number_open;
 
+fn pixel_number(token: &str) -> Option<&str> {
+    let (number, unit) = token.split_at_checked(token.len().checked_sub(2)?)?;
+    unit.eq_ignore_ascii_case("px").then_some(number)
+}
+
 fn parse_pixel_length_open(token: &str) -> Option<f32> {
-    let pixels = token
-        .get(token.len().saturating_sub(2)..)
-        .is_some_and(|unit| unit.eq_ignore_ascii_case("px"));
-    let number = if pixels {
-        &token[..token.len() - 2]
-    } else {
-        token
-    };
+    let px = pixel_number(token);
+    let number = px.unwrap_or(token);
     let bytes = number.as_bytes();
-    if pixels && !bytes.is_empty() && bytes.len() <= 7 {
+    if px.is_some() && !bytes.is_empty() && bytes.len() <= 7 {
         let (neg, digits) = if bytes[0] == b'-' {
             (true, &bytes[1..])
         } else {
@@ -304,7 +303,7 @@ fn parse_pixel_length_open(token: &str) -> Option<f32> {
     let value = parse_css_number_open(number)?;
     let mantissa = number.split(['e', 'E']).next()?;
     if value.abs() > f32::MAX as f64
-        || (!pixels && mantissa.bytes().any(|b| b.is_ascii_digit() && b != b'0'))
+        || (px.is_none() && mantissa.bytes().any(|b| b.is_ascii_digit() && b != b'0'))
     {
         return None;
     }
@@ -519,6 +518,12 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
         return (f64::from(i32::MIN)..=f64::from(i32::MAX))
             .contains(&points)
             .then_some(Declaration::Set(StyleValue::Percent(points as i32)));
+    }
+    if property == exact_core::style_ir::StylePropId::LINE_HEIGHT {
+        if let Some(n) = value.as_str().and_then(|s| pixel_number(s.trim())) {
+            let px = parse_css_number_open(n)? as f32;
+            return exact_core::style_ir::literal::pixel_line_height(px).map(Declaration::Set);
+        }
     }
     if property == exact_core::style_ir::StylePropId::FONT_FAMILY {
         match value {

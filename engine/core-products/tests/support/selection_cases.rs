@@ -106,13 +106,17 @@ component App:
         "responsive-leading",
         r#"component App:
   state capped = true
+  state diameter = 36
   action toggle:
+    diameter = diameter + (capped ? 4 : 0.5)
     capped = !capped
   view:
     column font-size=11 line-height="min(0.875rem, 16px, 4vw)":
       text "Count" testId="axis"
       text "Fixed" testId="fixed" line-height="13px"
       text "Bound" testId="bound" line-height=(capped ? "min(0.875rem, 16px, 4vw)" : "12px")
+      if diameter > 36:
+        text "A" testId="initial" font-size=(diameter * 0.5) line-height=`${diameter}px`
       button "Toggle" press=toggle testId="flip"
 "#,
         "min(0.875rem, 16px, 4vw)",

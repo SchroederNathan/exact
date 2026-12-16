@@ -595,11 +595,7 @@ fn set(
                     StyleValue::Factor(n.to_bits())
                 }
                 exact_kernel_style::LineHeight::Length(n) => {
-                    let units = f64::from(n) * 64.;
-                    if units != f64::from(units as i32) || units < 0. {
-                        return None;
-                    }
-                    StyleValue::Length(units as i32)
+                    exact_core::style_ir::literal::pixel_line_height(n)?
                 }
                 _ => return None,
             },

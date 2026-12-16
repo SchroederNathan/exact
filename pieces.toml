@@ -2984,6 +2984,7 @@ seeded = "cargo test -p exact-core --test slot_identity seeded_refused_turn"
 interface = "engine/api"
 ceiling = 28000
 grow = [
+  [3, "Share the exact pixel line height conversion between the linker and mounted text (LLP 1172.004 E7)."],
   [24, "Check current turn text before allocating an equal replacement."],
   [49, "Safe-area visibility subscriptions, per-axis grid limits and compact text measurement."],
   [45, "Read candidate document order and prepare instance retirements before commit."],

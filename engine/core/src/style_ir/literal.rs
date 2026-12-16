@@ -56,6 +56,11 @@ fn length(property: P, n: f64, signed: bool) -> Option<V> {
     }
 }
 
+/// Pixel line heights must fit the nonnegative fixed-point leading on a text run.
+pub fn pixel_line_height(px: f32) -> Option<V> {
+    length(P::LINE_HEIGHT, f64::from(px), false)
+}
+
 fn literal_colour(s: &str) -> Option<u32> {
     if s.eq_ignore_ascii_case("transparent") {
         return Some(0);

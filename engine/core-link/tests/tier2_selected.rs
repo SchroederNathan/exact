@@ -784,3 +784,48 @@ component App:
         assert!(!links.contains("clamp(12px, calc(100vh - 16rem - 160px), 48px)"));
     }
 }
+
+#[test]
+fn open_pixel_line_height_accepts_the_same_lengths_as_the_full_reader() {
+    use exact_core_plan::{Declaration::Set, StyleValue::Length};
+    let plan = contract::compile(
+        r#"component App:
+  state height = 36
+  view:
+    text "A" line-height=`${height}px`
+"#,
+    )
+    .unwrap();
+    let line = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    for (word, units) in [
+        ("0px", Some(0)),
+        (" 40.5PX ", Some(2592)),
+        ("1.25e1px", Some(800)),
+        ("40.0000001px", Some(2560)),
+        ("-1px", None),
+        ("1.1px", None),
+        ("40.px", None),
+        ("NaNpx", None),
+        ("1e999px", None),
+        ("33554432px", None),
+        ("40pxpx", None),
+        ("4é", None),
+        ("40%", None),
+    ] {
+        let value = exact_plan::Value::str(word);
+        let live = exact_core_plan::parse_scalar_open(&plan, &line, &value);
+        assert_eq!(live, units.map(|n| Set(Length(n))), "{word}");
+        let full = (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, &value);
+        match full {
+            Some(exact_core_plan::Declaration::Invalid(_)) => assert_eq!(live, None, "{word}"),
+            _ => assert_eq!(live, full, "{word}"),
+        }
+    }
+}
