@@ -460,7 +460,7 @@ fn live_line_height_keeps_linked_calculations_and_theme_tokens() {
         let mut scene = Snapshot::default();
         drain_scene(&mut engine, &mut scene);
         let nodes = ["direct", "mounted"].map(|id| find(&mut engine, id));
-        for (i, height) in [38., 52., 26., 40., 76.].into_iter().enumerate() {
+        for (i, height) in [38., 52., 26., 36., 40., 76.].into_iter().enumerate() {
             if i == 1 {
                 assert_eq!(
                     engine.resize(Viewport {
@@ -470,16 +470,20 @@ fn live_line_height_keeps_linked_calculations_and_theme_tokens() {
                     Verdict::Accepted
                 );
             } else if i > 1 {
-                let node = find(&mut engine, "go");
-                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-                if generated && i == 4 {
-                    assert_eq!(engine.run(), Verdict::CommitRefused);
-                    drain_scene(&mut engine, &mut scene);
-                    for node in nodes {
-                        assert_eq!(scene.item(node).unwrap().node.height, 40.);
+                if generated && i == 5 {
+                    for id in ["broken", "go"] {
+                        let node = find(&mut engine, id);
+                        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                        assert_eq!(engine.run(), Verdict::CommitRefused);
+                        drain_scene(&mut engine, &mut scene);
+                        for node in nodes {
+                            assert_eq!(scene.item(node).unwrap().node.height, 40.);
+                        }
                     }
                     return;
                 }
+                let node = find(&mut engine, "go");
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
                 assert_eq!(engine.run(), Verdict::Accepted);
             }
             drain_scene(&mut engine, &mut scene);
@@ -498,5 +502,58 @@ fn live_line_height_keeps_linked_calculations_and_theme_tokens() {
         >::product(&plan, 7, host(), LINKS)
         .unwrap(),
         true,
+    );
+}
+
+#[test]
+fn a_line_height_template_can_name_a_relative_theme_length() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/token-leading.with.rs"));
+    const PX: Links = include!(concat!(env!("OUT_DIR"), "/token-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/token-leading.plan"
+    )))
+    .unwrap();
+    assert!(LINKS.styles.unwrap().named.is_some());
+    assert!(PX.styles.unwrap().named.is_none());
+    refuses_incomplete::<{ PX.selection() }>(&plan, PX);
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let nodes = ["direct", "mounted"].map(|id| find(&mut engine, id));
+        for (font, expected) in [
+            (Some(17.), 25.5),
+            (None, 34.),
+            (Some(20.), 40.),
+            (Some(24.), 48.),
+        ] {
+            if let Some(font) = font {
+                if font != VIEWPORT.font {
+                    assert_eq!(
+                        engine.resize(Viewport { font, ..VIEWPORT }),
+                        Verdict::Accepted
+                    );
+                }
+            } else {
+                let node = find(&mut engine, "go");
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+            }
+            drain_scene(&mut engine, &mut scene);
+            for node in nodes {
+                assert_eq!(scene.item(node).unwrap().node.height, expected, "{font:?}");
+            }
+        }
+    }
+    check(CoreEngine::new(&plan, 7, host()).unwrap());
+    check(
+        CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, host(), LINKS)
+        .unwrap(),
     );
 }

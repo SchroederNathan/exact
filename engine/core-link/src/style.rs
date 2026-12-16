@@ -23,6 +23,14 @@ pub(crate) mod theme_batch;
 
 pub const DEFAULT_ALLOW_ROLES: bool = cfg!(not(any(target_os = "ios", exact_no_scene_colours)));
 
+pub(crate) fn line_height_reader(p: &Plan) -> &'static str {
+    if p.theme.iter().any(|r| r.kind == 1) {
+        "exact_core_plan::line_heights(Some(exact_core_plan::themed_line_height))"
+    } else {
+        "exact_core_plan::line_heights(Some(|_, _, v| exact_core_plan::open_line_height(v)))"
+    }
+}
+
 /// Parse represented fields with the same row setter as the current engine.
 /// A valid row with additional context or precision stays outside the admission domain,
 /// and so does a value a metric column decides: no column is given here.

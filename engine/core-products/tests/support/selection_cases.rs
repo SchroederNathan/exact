@@ -198,18 +198,38 @@ component App:
 component App:
   state h = "calc(2rem + 4px)"
   action change:
-    h = h == "calc(2rem + 4px)" ? "sample.heading" : (h == "sample.heading" ? "40px" : "calc(3rem + 4px)")
+    h = h == "calc(2rem + 4px)" ? "sample.heading" : (h == "sample.heading" ? "sample.smallHeight" : (h == "sample.smallHeight" ? "40px" : "calc(3rem + 4px)"))
+  action broken:
+    h = "40.px"
   view:
     column font-size=20:
       button "Go" testId="go" press=change
       text "Fixed" line-height=leading(2)
+      button "Invalid" testId="broken" press=broken
       text "Token" line-height="sample.heading"
+      text "Relative" line-height="sample.smallHeight"
       text "Direct" testId="direct" line-height=h
       if h != "hidden":
         text "Mounted" testId="mounted" line-height=h
 "#,
         "line-height=leading(2)",
         "line-height=leading(5)",
+    ),
+    (
+        "token-leading",
+        r#"component App:
+  state h = "small"
+  action change:
+    h = h == "small" ? "large" : "small"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Direct" testId="direct" line-height=`sample.${h}Height`
+      if h != "hidden":
+        text "Mounted" testId="mounted" line-height=`sample.${h}Height`
+"#,
+        "line-height=`sample.${h}Height`",
+        "line-height=`${h}px`",
     ),
     (
         "cleared-leading",
@@ -682,7 +702,9 @@ pub fn compile(
     use std::fs;
     let forma = match (name, variant) {
         ("theme", "with") => Some("forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n"),
-        ("linked-leading", _) => Some("forma sample\n\ntheme\n  sample.heading: length = 26px\n"),
+        ("linked-leading" | "token-leading", _) => Some(
+            "forma sample\n\ntheme\n  sample.heading: length = 26px\n  sample.smallHeight: length = 1.5rem\n  sample.largeHeight: length = 2rem\n",
+        ),
         _ => None,
     };
     if let Some(forma) = forma {

@@ -348,8 +348,14 @@ pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
             _ => true,
         };
         fixed_suffix = op == Str && {
-            let suffix = plan.str(StrId(arg)).trim_end().to_ascii_lowercase();
-            !suffix.ends_with(unit) && !unit.ends_with(&suffix)
+            let suffix = plan.str(StrId(arg)).trim_end();
+            strip_unit(suffix, unit).is_none()
+                && strip_unit(unit, suffix).is_none()
+                && !plan.theme.iter().any(|row| {
+                    row.kind == 1
+                        && plan.str(row.name).ends_with(suffix)
+                        && strip_unit(plan.str(row.value).trim(), unit).is_some()
+                })
         };
     }
     true
@@ -362,16 +368,28 @@ fn strip_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
     unit.eq_ignore_ascii_case(expected).then_some(number)
 }
 
+/// A direct binding can name a scalar that row mounting resolves through the theme.
+pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<Declaration> {
+    match value.as_str() {
+        Some(s) => line_height_word(crate::theme::fixed_scalar(p, s).unwrap_or(s)),
+        None => open_line_height(value),
+    }
+}
+
 /// Read live px and rem lengths, numeric factors, normal and inherited clears.
 /// The caller tries exact linked declarations before using this reader.
 pub fn open_line_height(value: &Value) -> Option<Declaration> {
-    use Declaration::{Clear, Set};
     if let Value::Number(n) = value {
         let factor = *n as f32;
         return (*n >= 0. && factor.is_finite())
-            .then_some(Set(StyleValue::Factor(factor.to_bits())));
+            .then_some(Declaration::Set(StyleValue::Factor(factor.to_bits())));
     }
-    let word = value.as_str()?;
+    line_height_word(value.as_str()?)
+}
+
+fn line_height_word(word: &str) -> Option<Declaration> {
+    use Declaration::{Clear, Set};
+    // The kernel trims Unicode whitespace for keywords and pixels, CSS whitespace for rem.
     let s = word.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("unset") || s.eq_ignore_ascii_case("inherit") {
         return Some(Clear);

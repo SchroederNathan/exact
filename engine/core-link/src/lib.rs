@@ -1224,7 +1224,7 @@ fn style_entries(
                             line_height.get_or_insert("exact_core_plan::line_heights(None)");
                         } else {
                             body |= exact_core_plan::may_return_unit(p, &b, "rem");
-                            line_height = Some("exact_core_plan::line_heights(Some(|_, _, v| exact_core_plan::open_line_height(v)))");
+                            line_height = Some(style::line_height_reader(p));
                         }
                         continue;
                     }
