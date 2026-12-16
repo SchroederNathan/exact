@@ -1,20 +1,9 @@
 #![cfg(target_os = "macos")]
 
-//! Automated iOS Simulator + W1 verification for LLP 1245.000 Slice S2 (Multiline `textarea`):
-//! compiles the real production `apple/swift/Field.swift` + `apple/swift/TextArea.swift`
-//! for `iphonesimulator` and executes them on a real iOS Simulator via `xcrun simctl spawn`,
-//! each paired with W1 negative controls:
-//! 1. Shared `TextInputView` protocol conformance across `UITextField` and `SceneTextArea` (`UITextView`).
-//! 2. Controlled value sync, newline preservation, placeholder visibility & tint colour, font/ink/alignment/direction styling.
-//! 3. IME composition guard (`markedTextRange != nil`): engine value assignment during active composition
-//!    postpones overwriting live marked text until composition ends, then settles cleanly.
-//! 4. Readonly (`SceneFlag.fieldReadonly`) and disabled (`SceneFlag.disabled`) gating via `textView(_:shouldChangeTextIn:replacementText:)`
-//!    and `textInputApplyEnabled`.
-//! 5. Input, change-only (draft flushed on blur), and focus/blur native event posting + `resetRecycledInput` cleanup.
-//! 6. Paired W1 negative controls:
-//!    - Bypassing the `markedTextRange != nil` IME composition guard in `Field.swift` MUST fail the IME test.
-//!    - Bypassing `isEditable` readonly gating in `TextArea.swift` MUST fail the readonly gate test.
+//! Run the UIKit field and textarea sources on the pinned simulator (LLP 1245.000 S2).
+//! Only temporary copies of those sources carry the failing mutations.
 
+use exact_apple_tool::simulator::Simulator;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,98 +15,6 @@ fn repo_root() -> PathBuf {
         .parent()
         .unwrap()
         .to_path_buf()
-}
-
-struct SimulatorLease {
-    udid: String,
-    booted_by_us: bool,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-static SIM_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-impl Drop for SimulatorLease {
-    fn drop(&mut self) {
-        if self.booted_by_us {
-            let _ = Command::new("xcrun")
-                .args(["simctl", "shutdown", &self.udid])
-                .output();
-        }
-    }
-}
-
-fn acquire_simulator() -> Option<SimulatorLease> {
-    let guard = SIM_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let devices = json.get("devices")?.as_object()?;
-    let mut runtimes: Vec<(&String, &serde_json::Value)> = devices
-        .iter()
-        .filter(|(rt, _)| rt.contains("iOS"))
-        .collect();
-    runtimes.sort_by(|a, b| b.0.cmp(a.0));
-    let mut fallback_iphone: Option<String> = None;
-    for (_, list) in runtimes {
-        let Some(arr) = list.as_array() else {
-            continue;
-        };
-        for dev in arr {
-            if !dev
-                .get("isAvailable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(udid) = dev.get("udid").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let state = dev.get("state").and_then(|v| v.as_str()).unwrap_or("");
-            let name = dev.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if state == "Booted" {
-                return Some(SimulatorLease {
-                    udid: udid.to_owned(),
-                    booted_by_us: false,
-                    _guard: guard,
-                });
-            }
-            if fallback_iphone.is_none() && name.contains("iPhone") {
-                fallback_iphone = Some(udid.to_owned());
-            }
-        }
-    }
-    let udid = fallback_iphone?;
-    let boot = Command::new("xcrun")
-        .args(["simctl", "boot", &udid])
-        .output()
-        .ok()?;
-    if !boot.status.success()
-        && !String::from_utf8_lossy(&boot.stderr)
-            .contains("Unable to boot device in current state: Booted")
-    {
-        return None;
-    }
-    let ready = Command::new("xcrun")
-        .args(["simctl", "bootstatus", &udid, "-b"])
-        .output()
-        .ok()?;
-    if !ready.status.success() {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "shutdown", &udid])
-            .output();
-        return None;
-    }
-    Some(SimulatorLease {
-        udid,
-        booted_by_us: true,
-        _guard: guard,
-    })
 }
 
 fn sim_sdk() -> String {
@@ -135,9 +32,9 @@ fn sim_target() -> String {
     format!("{swift_arch}-apple-ios16.0-simulator")
 }
 
-fn run_on_sim(sim: &SimulatorLease, bin: &Path) -> std::process::Output {
+fn run_on_sim(sim: &Simulator, bin: &Path) -> std::process::Output {
     Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
+        .args(["simctl", "spawn", &sim.id, bin.to_str().unwrap()])
         .output()
         .expect("simctl spawn")
 }
@@ -533,17 +430,46 @@ struct TextAreaProbeMain {
       area.text == markedSnapshot,
       "IME markedTextRange != nil MUST block engine overwrite during composition; got \(String(describing: area.text))"
     )
-    // Ending composition via unmarkText + selection change releases the postponed engine value.
-    area.unmarkText()
-    host.textViewDidChangeSelection(area)
-    let deadline = Date().addingTimeInterval(2)
-    while host.composingFields[2] != nil && Date() < deadline {
-      RunLoop.main.run(mode: .default, before: deadline)
+    func commitMarkedText() {
+      area.unmarkText()
+      host.textViewDidChangeSelection(area)
+      let deadline = Date().addingTimeInterval(2)
+      while host.composingFields[2] != nil && Date() < deadline {
+        RunLoop.main.run(mode: .default, before: deadline)
+      }
+      check(host.composingFields[2] == nil, "textarea composition did not settle")
     }
+    commitMarkedText()
     check(
       area.text == "EngineOverwrite",
       "after IME composition ends, postponed engine value must settle; got \(String(describing: area.text))"
     )
+
+    // The emoji occupies two UTF-16 units. The middle Hebrew letter starts at offset four.
+    s.texts[2] = "A😀Z"
+    host.fieldFace(2)
+    area.selectedRange = NSRange(location: 3, length: 0)
+    let beforeBidi = g_posted_texts.count
+    let mixed = "A😀אבגZ"
+    area.setMarkedText("אבג", selectedRange: NSRange(location: 1, length: 1))
+    func checkBidi(_ step: String) {
+      check(g_posted_texts.count == beforeBidi + 1 && g_posted_texts.last?.0.node == 2
+        && g_posted_texts.last?.1 == mixed, "expected one mixed textarea edit \(step)")
+      check(area.text == mixed && area.markedTextRange.flatMap { area.text(in: $0) } == "אבג",
+        "mixed text or marked range changed \(step)")
+      check(area.selectedRange == NSRange(location: 4, length: 1),
+        "bidi selection \(step) expected {4, 1}, got \(area.selectedRange)")
+    }
+    checkBidi("before echo")
+    s.texts[2] = mixed
+    host.fieldFace(2)
+    host.settleFields()
+    checkBidi("after echo")
+    commitMarkedText()
+    check(area.markedTextRange == nil && area.text == mixed
+      && area.selectedRange == NSRange(location: 4, length: 0),
+      "committing mixed text must leave the caret at the selection start")
+    check(g_posted_texts.count == beforeBidi + 1, "commit repeated the mixed textarea edit")
 
     // Drive UIKit's own edit callbacks through overflow and back. The mock
     // scene acknowledges each accepted value before the next keystroke.
@@ -648,6 +574,7 @@ struct TextAreaProbeMain {
 "#;
 
 #[test]
+#[ignore = "runs on a reserved iOS simulator in the textarea defect unit"]
 fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let root = repo_root();
     let field_src = fs::read_to_string(root.join("apple/swift/Field.swift")).unwrap();
@@ -695,9 +622,8 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         &unobserved_bin,
     );
 
-    // W1 negative control 1: bypassing the `input.markedTextRange != nil` IME guard in Field.swift
-    // MUST fail the active IME composition test.
-    let seeded_ime = field_src.replacen("if input.markedTextRange != nil {", "if false {", 1);
+    let guard = "if input.markedTextRange != nil {";
+    let seeded_ime = field_src.replacen(guard, "if false {", 1);
     assert_ne!(
         seeded_ime, field_src,
         "W1 IME composition guard anchor must exist in Field.swift"
@@ -711,8 +637,21 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         &seed_ime_bin,
     );
 
-    // W1 negative control 2: ignoring `readonly` in TextArea.swift `textInputApplyEnabled`
-    // MUST fail the readonly `isEditable == false` check.
+    let collapsed = field_src.replacen(
+        guard,
+        &format!("{guard}\n      (input as? UITextView)?.selectedRange.length = 0"),
+        1,
+    );
+    assert_ne!(collapsed, field_src);
+    let selection_path = tmp.path().join("FieldSeedSelection.swift");
+    let selection_bin = tmp.path().join("s2_textarea_seed_selection");
+    fs::write(&selection_path, collapsed).unwrap();
+    compile_swift(
+        &[&selection_path, &area_path, &harness_path],
+        &defines,
+        &selection_bin,
+    );
+
     let seeded_ro = area_src.replacen(
         "let canEdit = enabled && editable && !readonly",
         "let canEdit = enabled && editable",
@@ -745,10 +684,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         &traits_bin,
     );
 
-    let Some(sim) = acquire_simulator() else {
-        eprintln!("no iOS Simulator runtime available; verified compilation only");
-        return;
-    };
+    let mut sim = Simulator::named(&format!("textarea-{}", std::process::id())).unwrap();
 
     let res = run_on_sim(&sim, &bin);
     let stdout = String::from_utf8_lossy(&res.stdout);
@@ -779,7 +715,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let res_ime = run_on_sim(&sim, &seed_ime_bin);
     assert!(
         !res_ime.status.success(),
-        "W1 negative control 1 (bypassing IME markedTextRange guard) MUST fail"
+        "the editor accepted an overwrite during composition"
     );
     let ime_err = String::from_utf8_lossy(&res_ime.stderr);
     assert!(
@@ -790,11 +726,24 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let res_ro = run_on_sim(&sim, &seed_ro_bin);
     assert!(
         !res_ro.status.success(),
-        "W1 negative control 2 (ignoring readonly on UITextView.isEditable) MUST fail"
+        "the editor accepted a writable readonly textarea"
     );
     let ro_err = String::from_utf8_lossy(&res_ro.stderr);
     assert!(
         ro_err.contains("readonly textarea must set UITextView.isEditable = false"),
         "unexpected W1 readonly seed stderr: {ro_err}"
     );
+    let selection = run_on_sim(&sim, &selection_bin);
+    sim.delete().unwrap();
+    let errors = String::from_utf8_lossy(&selection.stderr);
+    assert_eq!(selection.status.code(), Some(2), "{errors}");
+    let refusal = errors
+        .lines()
+        .find_map(|line| line.strip_prefix("FAIL: "))
+        .unwrap_or_else(|| panic!("selection seed reported no failure: {errors}"));
+    assert_eq!(
+        refusal,
+        "bidi selection after echo expected {4, 1}, got {4, 0}"
+    );
+    eprintln!("seed refused: textarea-collapses-bidi-selection :: {refusal}");
 }

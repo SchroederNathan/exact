@@ -1,0 +1,14 @@
+check = "cargo test -p exact-apple-tool --test s2_textarea -- --ignored --nocapture"
+builds = "Compile the UIKit field and textarea sources and their seeded copies for the simulator."
+exclusive = ["simulator"]
+hourly_seconds = 26.61
+
+gate = false
+# defects-ios-simulator runs this unit each hour.
+daily = true
+platform = "macos"
+package = "exact-apple-tool"
+paths = ["apple/swift", "apple/tool"]
+requires = ["xcrun --find simctl", "xcrun --find swiftc"]
+
+reason = "Verify that a mixed-direction edit keeps its marked text and selection when the app echoes it. Reject a writer that collapses the selection."

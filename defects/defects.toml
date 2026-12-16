@@ -314,8 +314,8 @@ awaited = "Add a mixed-direction input-method seed with exact text and selection
 id = "rtl-and-bidi-composition-ios-simulator"
 class = "rtl-and-bidi-composition"
 platform = "ios-simulator"
-unit = ""
-seed = ""
+unit = "apple-textarea-bidi-defect"
+seed = "textarea-collapses-bidi-selection"
 expect = ""
 awaited = "Add a mixed-direction input-method seed with exact text and selection witnesses on ios-simulator."
 
