@@ -303,8 +303,9 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
     let plan = contract::compile("component App\n  view\n    text \"Gate\"\n").unwrap();
     let runtime = transaction_template(include_str!("mutation.js"), false).unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    for visit in [false, true] {
-        assert!(route_turn(&plan, runtime.clone(), visit, false).is_ok());
+    for blur in [false, true] {
+        plan.facts.route_blur.set(blur);
+        assert!(route_turn(&plan, runtime.clone(), false).is_ok());
         for anchor in [
             "sync();gates();",
             "commitView();",
@@ -314,7 +315,7 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
         ] {
             for replacement in [String::new(), anchor.repeat(2)] {
                 assert!(
-                    route_turn(&plan, runtime.replace(anchor, &replacement), visit, false)
+                    route_turn(&plan, runtime.replace(anchor, &replacement), false)
                         .unwrap_err()
                         .contains(anchor)
                 );

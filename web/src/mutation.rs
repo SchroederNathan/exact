@@ -590,7 +590,7 @@ pub(crate) fn script(
         },
     );
     let runtime = if routed {
-        route_turn(plan, runtime, visit, local)?
+        route_turn(plan, runtime, local)?
     } else {
         runtime
     };
@@ -1288,7 +1288,7 @@ pub(crate) fn script(
         });
         js.push_str(&crate::shapes::arguments(
             plan,
-            host_runtime(plan, visit, census, reply_cause)?,
+            host_runtime(plan, census, reply_cause)?,
             crate::shapes::HOST,
         )?);
         if routed {

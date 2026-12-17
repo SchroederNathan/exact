@@ -29,12 +29,7 @@ pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
     Ok((any_send, app_send))
 }
 
-pub(super) fn host_runtime(
-    plan: &Plan,
-    visit: bool,
-    census: &Census,
-    reply_cause: bool,
-) -> Checked<String> {
+pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> Checked<String> {
     let window = crate::window_mode::enabled(plan);
     let blur = plan.facts.route_blur.get();
     let modes = crate::mode::retained(plan);
@@ -143,14 +138,6 @@ pub(super) fn host_runtime(
             MEMBER_TARGET,
             "hostTargets[0][resources[e.resource].family??e.resource]",
         )?;
-    }
-    if visit {
-        for (anchor, replacement) in [
-            ("commitView=()=>{", "commitView=visit=>{"),
-            ("hostCommit();", "hostCommit(visit);"),
-        ] {
-            runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
-        }
     }
     if census.uses_omitted_style_reader() {
         runtime = omitted_style_runtime(&runtime)?;
@@ -347,12 +334,7 @@ pub(super) fn inspector_sites(json: String) -> String {
     out
 }
 
-pub(super) fn route_turn(
-    plan: &Plan,
-    mut runtime: String,
-    visit: bool,
-    local: bool,
-) -> Checked<String> {
+pub(super) fn route_turn(plan: &Plan, mut runtime: String, local: bool) -> Checked<String> {
     let hook = crate::active::events::replace_once;
     const SYNC: &str = "sync();gates();";
     let (prepare_hook, gates) = if local {
@@ -362,16 +344,8 @@ pub(super) fn route_turn(
     } else {
         (SYNC, "sync();routeGates();")
     };
-    let (prepare, invoke) = if visit {
-        (
-            format!("const visit=routeState();{gates}"),
-            "commitView(visit);",
-        )
-    } else {
-        (gates.into(), "commitView();")
-    };
     let commit = crate::routes::commit_body(true);
-    runtime = hook(&runtime, prepare_hook, &prepare)?;
+    runtime = hook(&runtime, prepare_hook, gates)?;
     let snapshot = if plan.facts.route_blur.get() {
         // Only the enclosing turn can release requests, timers and persisted writes.
         // A successful blur supplies the timer keys for the final view.
@@ -412,13 +386,15 @@ pub(super) fn route_turn(
     } else {
         "return {navigation:nav,slots:read(),"
     };
+    if runtime.matches("commitView();").count() != 1 {
+        return Err("a routed turn must call commitView(); exactly once".into());
+    }
     for (anchor, replacement) in [
-        ("commitView();", invoke),
+        ("return {slots:read(),", snapshot),
         (
             "function commitView(){patch(r,prepared);}",
             &format!("function commitView(){{{commit}}}"),
         ),
-        ("return {slots:read(),", snapshot),
         (
             "restore(saved.slots);",
             "restore(saved.slots);nav=saved.navigation;",
