@@ -301,6 +301,11 @@ impl Facts {
     pub(crate) fn local_style_turn(&self) -> bool {
         self.live_style_choice || self.live_length
     }
+
+    // Only the document owns the turn. Split transactions exclude router writes.
+    pub(crate) fn blur_redirects(&self) -> bool {
+        self.route_blur.get() && !self.tx_split
+    }
 }
 
 #[derive(Clone)]

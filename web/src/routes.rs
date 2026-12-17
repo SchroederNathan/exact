@@ -1253,8 +1253,10 @@ pub(crate) fn session(
     }
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
-    let source = select_template(&source, "keep-arrival", has_continuation || blurs);
-    let source = select_template(&source, "commit-blur", blurs);
+    let redirects = plan.facts.blur_redirects();
+    let source = select_template(&source, "keep-arrival", has_continuation || redirects);
+    let source = select_template(&source, "commit-blur", redirects);
+    let source = select_template(&source, "field-blur", blurs);
     let source = select_template(&source, "tx-split", plan.facts.tx_split);
     let source = select_template(&source, "cold-continuation", continuation);
     let source = select_template(&source, "continuation", has_continuation);

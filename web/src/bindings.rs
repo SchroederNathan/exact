@@ -978,16 +978,14 @@ pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
 pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<String, String> {
     let route_blur = plan.facts.route_blur.get();
     let journal = plan.facts.cache_journal.get();
-    // Synchronous input during preparation needs a fresh turn against the settled view.
-    // Only the departing field's own listener can enter the publishing turn.
+    // A journal defers other input from the start of preparation. Without one,
+    // only publication needs the guard for the departing field.
     let mut entry = match (journal, route_blur) {
         (true, _) => "if(cacheUndo){queueMicrotask(()=>turn(body));return;}",
         (false, true) => "if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}routeBlur.enter=false;",
         (false, false) => "",
     }.to_owned();
-    // A split transaction admits only link navigation. Its blur handlers cannot
-    // redirect, so the cold document has no arrival to retry (region_tx::eligible).
-    if route_blur && !plan.facts.tx_split {
+    if plan.facts.blur_redirects() {
         entry.push_str("if(!routeBlur.arrival&&(traversing===true||traversing==='link'))return routeReceive(arguments);");
     }
     if instances && plan.facts.cold_region.is_none() && (journal || plan.facts.binding_graph.get())

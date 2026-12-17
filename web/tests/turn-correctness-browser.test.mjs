@@ -265,8 +265,8 @@ test('deferred links preserve Back and Forward and the pending address during in
  const missing=await run(s=>once(s,'function turn(body){',
   "function turn(body){if(traversing==='link')return routeReceive(arguments);"));
  expect(missing[1]).toEqual(['routeReceive is not defined']);
- const eager=await run(s=>once(s,'function turn(body){',
-  "function turn(body){if(traversing==='link')routeBlur.arrival={redirected:true};"));
+ const eager=await run(s=>once(s,'function routeCommit(){',
+  "function routeCommit(){if(traversing==='link'&&routeTop()[2]!==location.pathname)history.replaceState(null,'',routeTop()[2]);"));
  expect(eager).toEqual([result[0],order,order,'edit@example.com',2,['AbortError']]);
 });
 

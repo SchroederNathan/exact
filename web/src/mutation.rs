@@ -316,7 +316,6 @@ pub(crate) fn script(
         js.push_str(&session);
     }
     // A deferred module must share the document's field, admission and undo records.
-    // The outer navigation owns the arrival, pending actions, retry and timer keys.
     if route_blur {
         js.push_str("const routeBlur={};");
     }

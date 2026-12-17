@@ -535,7 +535,19 @@ fn deferred_navigation_blur_fixture_publishes() {
         home,
         &format!("{shared}\n{home}"),
     );
-    publish("blur-store", &source, false);
+    publish_with("blur-store", &source, false, |out| {
+        let mut navigation = false;
+        for file in std::fs::read_dir(out.join("regions")).unwrap() {
+            let body = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            if body.contains("function _routeCommit(") {
+                navigation = true;
+                assert!(body.contains("routeBlur.field=a"));
+            }
+            assert!(!body.contains("routeBlur.arrival"));
+            assert!(!body.contains("routeReceive("));
+        }
+        assert!(navigation);
+    });
 }
 
 #[test]
