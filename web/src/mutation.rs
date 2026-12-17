@@ -597,39 +597,37 @@ pub(crate) fn script(
     let has_guards = routed && !plan.route_guards.is_empty();
     let has_settled_guards = has_guards && plan.route_hold_slot().is_some();
     let has_split_push = routed && !plan.route_splits.is_empty();
-    let runtime = runtime
-        .replace(
-            "/*guard.enforce*/",
-            if has_guards {
-                "routeGuardEnforce();"
-            } else {
-                ""
-            },
+    let (save_guard, restore_guard) = if has_settled_guards {
+        (
+            "fence:routeFenceNext,holding:routeHolding,",
+            "routeFenceNext=saved.fence;routeHolding=saved.holding;",
         )
-        .replace(
+    } else {
+        ("fence:routeFenceNext,", "routeFenceNext=saved.fence;")
+    };
+    let mut runtime = runtime;
+    for (marker, enabled, body) in [
+        ("/*guard.enforce*/", has_guards, "routeGuardEnforce();"),
+        (
             "/*guard.settled*/",
-            if has_settled_guards {
-                "routeSettled.add(entry.resource);"
-            } else {
-                ""
-            },
-        )
-        .replace(
+            has_settled_guards,
+            "routeSettled.add(entry.resource);",
+        ),
+        ("/*guard.save*/", has_guards, save_guard),
+        ("/*guard.restore*/", has_guards, restore_guard),
+        (
             "/*split-push.save*/",
-            if has_split_push {
-                "splitPush:routeSplitPush,"
-            } else {
-                ""
-            },
-        )
-        .replace(
+            has_split_push,
+            "splitPush:routeSplitPush,",
+        ),
+        (
             "/*split-push.restore*/",
-            if has_split_push {
-                "routeSplitPush=saved.splitPush;"
-            } else {
-                ""
-            },
-        );
+            has_split_push,
+            "routeSplitPush=saved.splitPush;",
+        ),
+    ] {
+        runtime = runtime.replace(marker, if enabled { body } else { "" });
+    }
     let runtime = runtime.replace("/*route.prepare*/", "");
     let window_pins = census.mode_children && crate::window_mode::managed_pins(plan);
     let runtime = crate::window_mode::turn(plan, runtime, window_pins)?;

@@ -474,7 +474,7 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
     }
     js.push_str("};");
     let hold_check = if has_settled {
-        "if(g[3].length&&!g[3].every(r=>routeSettled.has(r)))return {...cur,held:true};"
+        "if(g[3].length&&(routeFenceNext||!g[3].every(r=>routeSettled.has(r))))return {...cur,held:true};"
     } else {
         ""
     };

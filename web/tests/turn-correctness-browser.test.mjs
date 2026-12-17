@@ -448,6 +448,81 @@ for(const name of ['blur-whole','blur-whole-release']){
  });
 }
 
+function trackResets(){
+ window.fences=[];
+ const store=Storage.prototype.setItem,post=BroadcastChannel.prototype.postMessage;
+ Storage.prototype.setItem=function(key,value){
+  if(key.startsWith('exact:af:'))fences.push(['store',location.pathname,JSON.parse(value)]);
+  return store.apply(this,arguments);
+ };
+ BroadcastChannel.prototype.postMessage=function(data){
+  if(this.name.startsWith('exact:af:'))fences.push(['message',location.pathname,data]);
+  return post.apply(this,arguments);
+ };
+}
+for(const name of ['blur-guard','blur-guard-release','blur-guard-cold-release']){
+ test(name+' publishes a guarded reset only after history accepts it',async()=>{
+  const cold=name.includes('cold'),target=cold?'/redirect':'/other';
+  const run=(refuse,mutate)=>page(name,async e=>{
+   const before=await e(`(()=>{
+    const push=history.pushState,replace=history.replaceState;
+    window.fetch=()=>new Promise(()=>{});
+    window.resumeWrites=()=>{history.pushState=push;history.replaceState=replace};
+    if(${refuse})history.pushState=history.replaceState=()=>{throw new DOMException('refused','SecurityError')};
+    window.readReset=()=>{
+     const {authGen,router}=navigation.currentEntry.getState();
+     return [location.pathname,get('route').textContent,router.stack.at(-1)[2],authGen,
+      fences.map(([kind,path,p])=>[kind,path,p.u,p.g===authGen]),pageErrors];
+    };
+    get('modal-blur').focus();
+    click('push');
+    return readReset();
+   })()`);
+   if(cold)await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')");
+   const after=await e('readReset()');
+   if(!refuse)return [before,after];
+   return [before,after,await e("resumeWrites();click('push');readReset()")];
+  },mutate,"!!navigation.currentEntry?.getState()?.router",`(${trackResets})()`);
+  const clean=url=>[url,url,url,'0',[],[]],home=clean('/');
+  expect(await run(true)).toEqual([home,home,clean('/detail')]);
+  const [before,after]=await run(false);
+  expect(Number(after[3])).toBeGreaterThan(0);
+  expect(after).toEqual([target,target,target,after[3],[['store',target,target,true],['message',target,target,true]],[]]);
+  expect(before).toEqual(cold?home:after);
+  const stale=await run(true,s=>once(s,(s.includes('$c.routeFenceNext=saved.fence;')?'$c.':'')+'routeFenceNext=saved.fence;',''));
+  expect(stale[2][4]).toEqual([['store','/detail',target,true],['message','/detail',target,true]]);
+  const early=await run(true,s=>once(s,'routeFenceBump(d.url);','routeFenceBump(d.url);routeFenceCommit();'));
+  expect(early[1][4]).toHaveLength(cold?4:2);
+  expect(early[1][4][0]).toEqual(['store','/',target,false]);
+ });
+}
+
+test('a refused reset keeps the settled guard and the next redirect depth',async()=>{
+ function visit(after){
+  const {pushState,replaceState}=history;
+  if(after)history.pushState=history.replaceState=()=>{throw new DOMException('refused','SecurityError')};
+  const read=()=>[location.pathname,navigation.currentEntry.getState().router.stack.length,
+   ['home','waiting','detail','login'].filter(get),pageErrors];
+  get('sign-out').focus();
+  click('visit');
+  const first=read();
+  if(!after)return first;
+  Object.assign(history,{pushState,replaceState});
+  click(after);
+  return [first,read()];
+ }
+ const run=(after,mutate)=>page('blur-guard-session',e=>e(`(${visit})(${JSON.stringify(after)})`),mutate,
+  "document.querySelector('[data-testid=allowed]')?.textContent==='true'",
+  "window.fetch=async()=>Response.json({ok:true})");
+ const home=['/',1,['home'],[]],detail=['/detail',2,['home','detail'],[]];
+ expect(await run('visit')).toEqual([home,detail]);
+ expect(await run('leave')).toEqual([home,['/login',1,['login'],[]]]);
+ expect(await run('')).toEqual(['/detail',2,['waiting'],[]]);
+ expect(await run('',s=>once(s,'routeFenceNext||!g[3].every','!g[3].every'))).toEqual(detail);
+ const held=await run('leave',s=>once(s,'routeHolding=saved.holding;',''));
+ expect(held).toEqual([home,['/login',2,['home','login'],[]]]);
+});
+
 function modeOnBlur(refuse){
  const state=()=>[document.body.dataset.exactMode,getComputedStyle(get('reader')).rowGap];
  const push=history.pushState;

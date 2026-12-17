@@ -122,7 +122,7 @@ fn seeded_checkpoint_requires_each_save_and_restore_once() {
         assert!(retained.contains("routeLocals=saved.instances;keptFinish(saved.kept,true);}"));
         let local = super::checkpoint(&template, true, false, Some(&kept)).unwrap();
         let local = crate::routes::select_template(&local, "delivery", false);
-        assert!(local.contains("slots:read(),/*split-push.save*/kept:keptBegin(),instances:structuredClone(routeLocals)};"));
+        assert!(local.contains("slots:read(),/*guard.save*//*split-push.save*/kept:keptBegin(),instances:structuredClone(routeLocals)};"));
         let plain = super::checkpoint(&template, false, false, None).unwrap();
         assert!(!plain.contains("routeLocals"));
         for name in [

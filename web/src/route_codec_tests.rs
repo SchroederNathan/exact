@@ -1203,7 +1203,10 @@ const savedBeforeReset = structuredClone(hState);
 const visitBeforeReset = nav.stack.at(-1)[0];
 const genBefore = routeAuthGen;
 nav = routeMove('reset', nav, '/login');
+const staged = [routeAuthGen, store.has(routeAfKey)];
+stamp('/login', false);
 const genAfter = routeAuthGen;
+const stamped = hState.authGen;
 // Simulate a cold reload whose history.state still carries the pre-reset authGen.
 let adoptedStaleVisit = null;
 (() => {{
@@ -1215,6 +1218,8 @@ let adoptedStaleVisit = null;
 console.log(JSON.stringify({{
   bootUrl: nav.stack.at(-1)[2],
   genBefore,
+  staged,
+  stamped,
   genAfter,
   savedAuthGen: savedBeforeReset?.authGen,
   adoptedStaleVisit,
@@ -1232,6 +1237,8 @@ console.log(JSON.stringify({{
     let res: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(res["bootUrl"], "/login");
     assert_eq!(res["genBefore"], "0");
+    assert_eq!(res["staged"], serde_json::json!(["0", false]));
+    assert_eq!(res["stamped"], res["genAfter"]);
     let gen_after: u64 = res["genAfter"]
         .as_str()
         .expect("genAfter string")

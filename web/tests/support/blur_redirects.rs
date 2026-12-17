@@ -59,6 +59,23 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     );
     publish("blur-key-window-release", &key, false);
     publish_link_focus(&cold);
+    let guarded = |source: &str, action: &str, target: &str| {
+        let guard = guarded_detail(source);
+        let guard = replace_fixture(&guard, "    showModal(\"notice\")\n", "");
+        replace_fixture(
+            &guard,
+            action,
+            &format!("    nav = reset(nav, \"{target}\")\n"),
+        )
+    };
+    super::covered_publications("blur-guard", &guarded(source, redirect, "/other"));
+    let guard = guarded(&cold, "    nav = push(nav, \"/redirect\")\n", "/redirect");
+    publish("blur-guard-cold-release", &guard, false);
+    publish(
+        "blur-guard-session",
+        include_str!("../fixtures/turn-blur-guard.contract"),
+        true,
+    );
     for (layout, first, indent, condition) in [
         ("flat", &flat, "      ", "top(nav)"),
         ("view", &cold, "            ", "e"),
@@ -141,8 +158,12 @@ fn publish_link_focus(source: &str) {
         "            text e.name",
         r#"            text e.name role="heading" testId=`head-${e.name}`"#,
     );
+    publish("blur-link-focus-release", &guarded_detail(&link), false);
+}
+
+fn guarded_detail(source: &str) -> String {
     let link = replace_fixture(
-        &link,
+        source,
         "    detail \"/detail\"",
         "    detail \"/detail\":\n      when allowed else redirect login",
     );
@@ -151,10 +172,9 @@ fn publish_link_focus(source: &str) {
         "  notfound",
         "  login \"/login\" ?next: string = \"\"\n  notfound",
     );
-    let link = replace_fixture(
+    replace_fixture(
         &link,
         "  state divisor = 0",
         "  state allowed = true\n  state divisor = 0",
-    );
-    publish("blur-link-focus-release", &link, false);
+    )
 }
