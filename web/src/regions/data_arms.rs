@@ -323,8 +323,8 @@ pub(super) fn split(
             }
             out.push_str("const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;");
             out.push_str(if blur {
-                // On a failed redirect the browser still owns the loaded arrival.
-                // Passing false settles that entry without replaying any blur.
+                // A failed import discards the captured actions. A different field
+                // focused during the wait still belongs to the browser's arrival.
                 "const again=turn.error.again;
 function resume(blur){
   if(t!==regionVisit||u!==location.href)return;
@@ -333,7 +333,7 @@ function resume(blur){
   try{if(turn(...a)==='Deferred')return}finally{routeBlur.retry=null;if(tr)traversing=false}
   if(tr)routeRestore();
 }
-p.then(()=>resume(again),e=>{if(tr&&again)resume(false);console.error(e)});"
+p.then(()=>resume(again),e=>{if(tr&&again)resume([]);console.error(e)});"
             } else {
                 "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}routeRestore();})()):turn(...a)),e=>console.error(e));"
             });
@@ -376,7 +376,7 @@ p.then(()=>resume(again),e=>{if(tr&&again)resume(false);console.error(e)});"
   routeBlur.retry=null;
   routeBlur.steps=[];
   for(const again of retry||[])routeFieldEvent({target:a},again);
-  if(!routeBlur.pending&&retry!==false)a?.blur();
+  if(!routeBlur.pending)a?.blur();
   if(routeBlur.pending)throw routeBlur.pending;
 }finally{routeBlur.field=routeBlur.steps=routeBlur.pending=null}",
                 ),

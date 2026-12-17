@@ -548,7 +548,7 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
   expect(await run('push')).toEqual([home,home,home,[],[],1,[]]);
   expect(await run('back')).toEqual([waiting,home,detail,[],[],1,[]]);
   expect(await run('supersede')).toEqual([waiting,other,other,['/other'],[],1,[]]);
-  const stale=await run('back',s=>once(s,'if(tr&&again)resume(false);',''));
+  const stale=await run('back',s=>once(s,'if(tr&&again)resume([]);',''));
   expect(stale).toEqual([waiting,waiting,detail,[],[],1,[]]);
  });
 }
@@ -625,6 +625,26 @@ for(const name of ['blur-two-flat-release','blur-two-view-release']){
   const early=await run(s=>once(s,"if(turn(...a)==='Deferred')return","turn(...a)"));
   expect(early).toEqual(['push',settled]);
  });
+ test(name+' keeps Forward when another field redirects after an import fails on Back',async()=>{
+  const run=mutate=>twoRoutes(name,async(e,release)=>{
+   await e("get('push').focus();click('push');get('modal-blur').focus();navigation.back().finished");
+   await e(`new Promise(done=>{
+    get('refuse-blur').focus();
+    const failed=Error('redirect failed'),log=console.error;
+    console.error=e=>{if(e===failed){console.error=log;done()}else log(e)};
+    holds.redirected.reject(failed);
+   })`);
+   const waiting=await e("[get('route').textContent,document.activeElement?.dataset.testid??null]");
+   await release('second');
+   return [waiting,await e('readState()'),await e('navigation.canGoForward')];
+  },mutate);
+  const second=['/second','/second','10',['/detail','/second'],[['/second','again']],
+   ['modal-blur','refuse-blur'],[]];
+  expect(await run()).toEqual([['/detail',null],second,true]);
+  const skipped=await run(s=>once(s,'if(!routeBlur.pending)a?.blur()',
+   'if(!routeBlur.pending&&retry?.length!==0)a?.blur()'));
+  expect(skipped).toEqual([['/','push'],second,false]);
+ });
 }
 
 function focusWhileLoading(){
@@ -656,7 +676,7 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
   "!!navigation.currentEntry?.getState()?.router");
   const expected=[[true,'/'],'/redirect','1',true,[['/redirect',false,1]],['/'],['/redirect'],[]];
   expect(await run(s=>s)).toEqual(expected);
-  const late=await run(s=>once(s,'if(!routeBlur.pending&&retry!==false)','if(!retry)'));
+  const late=await run(s=>once(s,'if(!routeBlur.pending)a?.blur()','if(!retry)a?.blur()'));
   expect(late).toEqual([[true,'/'],'/redirect','1',true,[['/redirect',true,0]],['/redirect'],['/redirect'],[]]);
  });
 }
