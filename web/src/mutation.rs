@@ -181,6 +181,7 @@ pub(crate) fn script(
     let routed = routed && !standalone;
     let route_blur = routed && crate::routes::has_blur_handler(plan);
     plan.facts.route_blur.set(route_blur);
+    controls.route_blur = route_blur;
     let kept_windows = if routed {
         crate::list_window::kept_ports(
             plan,

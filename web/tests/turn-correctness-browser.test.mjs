@@ -392,6 +392,65 @@ for(const name of ['blur-frag','blur-frag-release']){
  });
 }
 
+function watchEdit(kind){
+ if(kind==='back')click('push');
+ const field=get('modal-blur'),events=[],posts=[],writes=[];
+ for(const type of ['input','change','blur'])field.addEventListener(type,e=>events.push([type,e.isTrusted]),true);
+ if(kind==='reenter')field.addEventListener('blur',()=>{
+  field.value='later';
+  field.dispatchEvent(new Event('change',{bubbles:true}));
+ },{capture:true,once:true});
+ window.fetch=(_,init)=>{posts.push([location.pathname,JSON.parse(init.body).value]);return new Promise(()=>{})};
+ for(const method of ['pushState','replaceState']){
+  const write=history[method];
+  history[method]=function(...args){
+   writes.push([method,args[2],get('saved').textContent,get('notice').open]);
+   if(kind==='refuse')throw new DOMException('refused','SecurityError');
+   return write.apply(this,args);
+  };
+ }
+ window.editState=()=>[events,location.pathname,get('route').textContent,get('saved').textContent,
+  field.value,get('notice').open,writes,posts,pageErrors];
+ field.focus();
+ field.select();
+}
+async function sendEdit(name,kind,mutate){
+ return page(name,async(evaluate,send)=>{
+  await evaluate(`(${watchEdit})(${JSON.stringify(kind)})`);
+  await send('Input.insertText',{text:'fresh'});
+  expect(await evaluate("[get('modal-blur').value,get('saved').textContent]")).toEqual(['fresh','initial']);
+  if(kind==='back')await evaluate("navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e})");
+  else await evaluate("click('push')");
+  if(kind==='cold')await fixtureReady({evaluate},name,"__exactLoaded.has('redirected')");
+  return evaluate('editState()');
+ },mutate,"!!navigation.currentEntry?.getState()?.router");
+}
+const nativeEdit=[['input',true],['change',true],['blur',true]];
+for(const name of ['blur-edit','blur-edit-release','blur-plain-edit','blur-plain-edit-release']){
+ test(name+' delivers the native change before the departing field saves its edit',async()=>{
+  const accepted=method=>[nativeEdit,'/other','/other','fresh','fresh',true,[[method,'/other','fresh',false]],[['/other','fresh']],[]];
+  expect(await sendEdit(name,'push')).toEqual(accepted('pushState'));
+  expect(await sendEdit(name,'back')).toEqual(accepted('replaceState'));
+  expect(await sendEdit(name,'refuse')).toEqual([nativeEdit,'/','/','initial','initial',false,[['pushState','/other','fresh',false]],[],[]]);
+  const stale=await sendEdit(name,'push',s=>once(s,'e.isTrusted?routeFieldEvent(e,run):run()','run()'));
+  expect(stale[7]).toEqual([['/other','initial']]);
+  const early=await sendEdit(name,'push',s=>once(s,'if(routeBlur.field){for(const id of dialogCommands)','if(false){for(const id of dialogCommands)'));
+  expect(early[6]).toEqual([['pushState','/other','fresh',true]]);
+ });
+ test(name+' defers a synthetic change on the same field until after the redirect',async()=>{
+  const final=value=>[[...nativeEdit,['change',false]],'/other','/other','later','later',true,
+   [['pushState','/other',value,false]],[['/other',value]],[]];
+  expect(await sendEdit(name,'reenter')).toEqual(final('fresh'));
+  const mixed=await sendEdit(name,'reenter',s=>once(s,'e.isTrusted?routeFieldEvent(e,run):run()','routeFieldEvent(e,run)'));
+  expect(mixed).toEqual(final('later'));
+ });
+}
+test('a cold redirect replays the edit captured before blur',async()=>{
+ const read=await sendEdit('blur-cold-edit-release','cold');
+ expect(read).toEqual([nativeEdit,'/redirect','/redirect','fresh','fresh',true,
+  [['pushState','/redirect','fresh',false]],[['/redirect','fresh']],[]]);
+});
+
 function coldPush(outcome){
  const writes=[],posts=[];
  const read=()=>[location.pathname,get('route').textContent,

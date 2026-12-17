@@ -201,6 +201,25 @@ fn nested_focus_commit_fixture_publishes() {
     publish("focus", include_str!("fixtures/turn-focus.contract"), true);
 }
 
+fn change_before_blur(source: &str) -> String {
+    let edit = replace_fixture(source, "    showModal(\"notice\")\n", "");
+    let edit = replace_fixture(
+        &edit,
+        "  state divisor = 0",
+        r#"  state saved = "initial"
+  action commit(value: string):
+    saved = value
+    showModal("notice")
+  state divisor = 0"#,
+    );
+    let edit = replace_fixture(&edit, "storeDraft(\"redirect\")", "storeDraft(saved)");
+    replace_fixture(
+        &edit,
+        "      input blur=redirect",
+        "      text saved testId=\"saved\"\n      input value=saved change=commit blur=redirect",
+    )
+}
+
 #[test]
 fn route_blur_fixtures_publish() {
     covered_publications(
@@ -286,6 +305,7 @@ component App:
         &format!("            if e.name == \"redirected\":\n{items}\n            text e.name"),
     );
     publish("blur-coldview-release", &cold, false);
+    publish("blur-cold-edit-release", &change_before_blur(&cold), false);
     for (layout, first, indent, condition) in [
         ("flat", &flat, "      ", "top(nav)"),
         ("view", &cold, "            ", "e"),
@@ -356,6 +376,8 @@ component Trigger(onExit: action(), keyName: string):
         .split_once("      for t in nav.tabs key=t.name:")
         .unwrap();
     covered_publications("blur-plain", plain);
+    covered_publications("blur-edit", &change_before_blur(source));
+    covered_publications("blur-plain-edit", &change_before_blur(plain));
     let (_, editor) = source.split_once("component Editor:").unwrap();
     let instances = format!(
         "{plain}      for id in [0, 1] key=id:\n        Editor(id=id)\ncomponent Editor:{editor}"

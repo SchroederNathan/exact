@@ -29,7 +29,7 @@ pub(crate) struct Selection {
     dialog: bool,
     close_dialog: bool,
     defer_dialog: bool,
-    blur_dialog: bool,
+    field_dialog: bool,
     pub(crate) focus: bool,
     select_text: bool,
     reveal: bool,
@@ -215,7 +215,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 }
             }
         }
-        seen.blur_dialog = seen.dialog && plan.router.is_some() && blur_opens_dialog(plan);
+        seen.field_dialog = seen.dialog && plan.router.is_some() && field_opens_dialog(plan);
         let sync_handler_codes =
             handler_roots(plan, |e| matches!(e, EventKind::Press | EventKind::Submit));
         seen.activation_gated_handler = reached(plan, sync_handler_codes).any(|name| {
@@ -301,13 +301,13 @@ fn body_shows_dialog(plan: &Plan, body: Code) -> bool {
         .any(|i| dialog_command(plan, &i))
 }
 
-// A framed field can forward its blur through several callers. Follow only
+// A framed field can forward its edit or blur through several callers. Follow only
 // the matching action prop at each use, visiting shared targets once.
-fn blur_opens_dialog(plan: &Plan) -> bool {
+fn field_opens_dialog(plan: &Plan) -> bool {
     let mut pending: Vec<_> = plan
         .handlers
         .iter()
-        .filter(|h| h.event == EventKind::Blur)
+        .filter(|h| matches!(h.event, EventKind::Blur | EventKind::Change))
         .map(|h| h.action)
         .collect();
     let mut seen = std::collections::BTreeSet::new();
@@ -546,6 +546,10 @@ pub(crate) fn menu_turn(plan: &Plan, event: exact_plan::EventKind, turn: String)
 }
 
 impl Selection {
+    fn departing_dialog(&self, plan: &Plan) -> bool {
+        self.field_dialog && plan.facts.route_blur.get()
+    }
+
     fn ordered(&self) -> bool {
         self.focus
             || self.blur
@@ -581,7 +585,7 @@ pub(crate) fn turn_template(plan: &Plan, template: &str, popovers: bool) -> Resu
         (true, false) => ["", "", "prepareBrowserDialogs();", "", "", "", ""].map(String::from),
         (true, true) => {
             let mut hooks = TRANSACTION.map(|parts| stack(parts, popovers));
-            if selection.blur_dialog && plan.facts.route_blur.get() {
+            if selection.departing_dialog(plan) {
                 // A departing field shares the outer turn's queue. An ordinary button
                 // keeps the dialog transaction that closes a partially opened dialog.
                 hooks[2].insert_str(0, "if(routeBlur.field){for(const id of dialogCommands)browserCommands.push([openBrowserDialog,id]);prepareBrowserDialogs()}else ");
@@ -674,10 +678,9 @@ pub(crate) fn wire(
         return Err("browser Command showModal needs the live dialog transaction".into());
     }
     let mut script = String::new();
-    let ordered =
-        scoped || selection.ordered() || selection.blur_dialog && plan.facts.route_blur.get();
+    let command_queue = scoped || selection.ordered() || selection.departing_dialog(plan);
     if selection.dialog {
-        if ordered {
+        if command_queue {
             let dialog = crate::routes::select_template(
                 include_str!("focus-dialog.js"),
                 "close-dialog",
@@ -765,7 +768,7 @@ pub(crate) fn wire(
     if selection.blur {
         script.push_str(include_str!("blur-target.js"));
     }
-    if ordered {
+    if command_queue {
         // The route splitter wraps a stable turn declaration to retry a missing view.
         if data_module {
             runtime = module_turn(&runtime)?;
