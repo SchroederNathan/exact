@@ -134,7 +134,8 @@ internal class LayoutPan(
         ended = true
         if (cancelled && target.policy and 16 != 0) {
             send(target.id, PAN_CANCEL, "")
-        } else if (target.policy and 8 != 0) {
+        } else {
+            // The owner must retire the contact even without a release listener.
             send(target.id, PAN_RELEASE, if (cancelled) "0,0" else "${vx / density},${vy / density}")
         }
     }

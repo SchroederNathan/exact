@@ -226,7 +226,12 @@ fn android_pointer_occlusion_blocks_covered_targets_and_refuses_seeds() {
 #[cfg(all(exact_native, exact_android_canvas))]
 #[test]
 fn a_covered_route_accepts_only_its_active_pan_cleanup() {
-    for (kind, value, listener) in [(37, "", "pancancel=restore"), (16, "0,0", "")] {
+    for (kind, value, listener) in [
+        (37, "", "pancancel=restore"),
+        (16, "0,0", ""),
+        (16, "20,0", ""),
+        (16, "20,0", "pancancel=restore"),
+    ] {
         for nested in [false, true] {
             let target = if nested {
                 "    column:\n      column"
@@ -271,7 +276,7 @@ fn a_covered_route_accepts_only_its_active_pan_cleanup() {
             app.publish();
             assert!(app.scene.occluded(node));
             assert!(!send(&mut app, 29, "10,0", 3));
-            assert!(!send(&mut app, 16, "20,0", 4));
+            assert!(!send(&mut app, 16, "invalid", 4));
             assert!(
                 send(&mut app, kind, value, 5),
                 "kind {kind}, nested {nested}"
@@ -282,4 +287,76 @@ fn a_covered_route_accepts_only_its_active_pan_cleanup() {
             assert_eq!(app.text("offset"), "Offset 0");
         }
     }
+}
+
+#[cfg(all(exact_native, exact_android_canvas))]
+#[test]
+fn pan_lift_resolves_an_interruption_from_the_last_move_before_ui_ack() {
+    for (listener, expected) in [("pancancel=restore", "Offset -1"), ("", "Offset 0")] {
+        let mut app = App::open(&format!(
+            r#"component App:
+  state x = 0
+  action drag(dx: number, dy: number):
+    x = x + dx
+  action settle(vx: number, vy: number):
+    x = vx
+  action restore:
+    x = -1
+  view:
+    button appearance="none" pan=drag panrelease=settle {listener} disabled=(x > 40) width=300 height=200 testId="drawer":
+      text `Offset ${{x}}` testId="offset"
+"#
+        ));
+        let (node, generation) = app.target(app.node("drawer"));
+        let rev = app.scene.revision;
+        assert!(app
+            .session
+            .native_event(rev, node, generation, 29, "45,0".into(), 1));
+        let delta = app.session.take_delta().unwrap().to_vec();
+        assert!(!app
+            .session
+            .native_event(rev, node, generation + 1, 16, "50,0".into(), 2));
+        assert!(app
+            .session
+            .native_event(rev, node, generation, 16, "50,0".into(), 3));
+        app.scene.apply(&delta);
+        assert!(app.session.acknowledge_in_flight());
+        app.publish();
+        assert_eq!(app.text("offset"), expected);
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas))]
+#[test]
+fn pan_lift_without_release_handler_retires_covered_cleanup() {
+    let actions = r#"  action drag(x: number, y: number):
+    homeTaps = 1
+  action restore:
+    homeTaps = 0
+  action bumpHome:"#;
+    let app_source = ROUTED_OCCLUSION_APP
+        .replace("  action bumpHome:", actions)
+        .replace(
+            "button press=bumpHome",
+            "button pan=drag pancancel=restore press=bumpHome",
+        );
+    let mut app = App::open(&app_source);
+    let (node, generation) = app.target(app.node("home-btn"));
+    let rev = app.scene.revision;
+    assert!(app
+        .session
+        .native_event(rev, node, generation, 29, "45,0".into(), 1));
+    assert!(app
+        .session
+        .native_event(rev, node, generation, 16, "0.0,0.0".into(), 2));
+    app.publish();
+    assert!(app.session.open_url_at("/detail", 3));
+    app.publish();
+    assert!(app.scene.occluded(node));
+    assert!(!app
+        .session
+        .native_event(app.scene.revision, node, generation, 37, String::new(), 4));
+    assert!(app.session.back(5));
+    app.publish();
+    assert_eq!(app.text("home-count"), "Home: 1");
 }

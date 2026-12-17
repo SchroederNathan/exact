@@ -698,13 +698,10 @@ where
                     return Ok(*input);
                 }
                 #[cfg(exact_canvas_pans)]
-                if let Event::Native {
-                    request: 0, value, ..
-                } = &*input
+                if matches!(&*input, Event::Native { request: 0, .. })
+                    && self.finishing_pan(target, kind).is_some()
                 {
-                    if self.pan_cleanup(target, kind, value).is_some() {
-                        return Ok(*input);
-                    }
+                    return Ok(*input);
                 }
                 // A worker may have disabled a previewed target since release.
                 // Admit only its cleanup, even if it becomes enabled again.

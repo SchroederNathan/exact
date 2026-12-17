@@ -774,8 +774,15 @@ object AndroidHybridRegressionTest {
         check(events.isEmpty())
         chart.motion = null
         check(target(30f, 2f) == null)
-        chart.motion = motion(4)
-        check(target(30f, 2f)?.id == chart.id)
+        for (policy in listOf(4, 20)) {
+            events.clear()
+            chart.motion = motion(policy)
+            val moving = begin(checkNotNull(target(30f, 2f)))
+            moving.move(50f, 20f)
+            moving.release(50f, 20f, 80f, 0f)
+            moving.cancel()
+            check(events == listOf(Triple(3, pan, "20.0,0.0"), Triple(3, release, "40.0,0.0")))
+        }
         chart.motion = motion(6)
         check(target(2f, 30f)?.id == chart.id && target(30f, 2f) == null)
 

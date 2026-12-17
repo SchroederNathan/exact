@@ -204,31 +204,20 @@ where
         })
     }
 
-    /// Only the contact that moved this mount may finish under a cover.
+    /// A release can follow a movement which covered or disabled its own target
+    /// before the canvas received the resulting scene.
     #[cfg(all(exact_native, exact_canvas_pans))]
-    pub(super) fn pan_cleanup(
+    pub(super) fn finishing_pan(
         &self,
         target: Target,
         kind: exact_scene::NativeEvent,
-        value: &str,
     ) -> Option<exact_core::SlotId> {
         use exact_scene::NativeEvent as E;
         let (start, slot) = self.receiver.pan?;
-        if (start.node, start.generation) != (target.node, target.generation)
+        if !matches!(kind, E::PanCancel | E::PanRelease)
+            || (start.node, start.generation) != (target.node, target.generation)
             || target.revision < start.revision
         {
-            return None;
-        }
-        let session = self.session.as_ref()?;
-        let cancel = session
-            .handler(slot, exact_plan::EventKind::Pancancel)
-            .is_some();
-        let expected = if cancel {
-            (E::PanCancel, "")
-        } else {
-            (E::PanRelease, "0,0")
-        };
-        if (kind, value) != expected {
             return None;
         }
         self.mounted_target(target).filter(|id| *id == slot)
@@ -751,7 +740,24 @@ where
                 };
                 let slot = self.live_native_slot(*target, true);
                 #[cfg(exact_canvas_pans)]
-                let slot = slot.or_else(|| self.pan_cleanup(*target, *kind, value));
+                if let Some(id) = self.finishing_pan(*target, *kind) {
+                    use exact_plan::EventKind::{Pancancel, Panrelease};
+                    self.receiver.pan = None;
+                    let session = self.session.as_ref().expect("mounted pan");
+                    let (event, values) =
+                        if slot.is_some() && self.navigable(*target, *kind).is_some() {
+                            (event_kind, args)
+                        } else if session.handler(id, Pancancel).is_some() {
+                            (Pancancel, Vec::new())
+                        } else {
+                            (Panrelease, vec![Value::Number(0.); 2])
+                        };
+                    return if session.handler(id, event).is_some() {
+                        self.deliver_action_args(id, event, &values, writes)
+                    } else {
+                        Verdict::Accepted
+                    };
+                }
                 let Some(id) = slot else {
                     return Verdict::Dropped;
                 };
@@ -764,15 +770,8 @@ where
                 }
                 let result = self.deliver_action_args(id, event_kind, &args, writes);
                 #[cfg(exact_canvas_pans)]
-                {
-                    use exact_scene::NativeEvent as E;
-                    if *kind == E::Pan && result == Verdict::Accepted {
-                        self.receiver.pan = Some((*target, id));
-                    } else if matches!(kind, E::PanCancel | E::PanRelease)
-                        && self.receiver.pan.is_some_and(|(_, active)| active == id)
-                    {
-                        self.receiver.pan = None;
-                    }
+                if *kind == exact_scene::NativeEvent::Pan && result == Verdict::Accepted {
+                    self.receiver.pan = Some((*target, id));
                 }
                 result
             }
