@@ -83,7 +83,7 @@ export function countResetRows(matrix, seed, development) {
   };
 }
 
-function stackDigest(site, mode, seed) {
+function stackDigest(site, mode, seed, inputs) {
   const digest = createHash('sha256');
   for (const path of readdirSync(site,{recursive:true}).sort()) {
     if (path.endsWith('.html') || path.endsWith('.js') || path.endsWith('.json')) {
@@ -92,6 +92,11 @@ function stackDigest(site, mode, seed) {
         if (seed && path === 'index.html') bytes = seedPublication(bytes.toString(),seed);
         if (mode === 'dev') bytes = withoutDevelopmentHost(bytes.toString());
       }
+      if (path === 'provenance.json' && mode === 'dev') {
+        const text = bytes.toString();
+        assert.equal(JSON.parse(text).inputs_sha256,inputs,'stack provenance matches the compiled inputs');
+        bytes = text.replace(inputs,'');
+      }
       digest.update(path+'\0').update(bytes);
     }
   }
@@ -99,18 +104,23 @@ function stackDigest(site, mode, seed) {
 }
 
 export function assertStackPublication(site, mode) {
-  // A fresh entry skips placement until its first route verb.
-  // The joined runtime checks that decoded fields belong to the record itself.
-  // The development provenance digests the plan's encoding, which carries each style's row.
+  // Only the input fingerprint follows the compiler. Pin every other provenance byte.
+  const inputs = mode === 'dev' ? readFileSync(site+'.sha256','utf8') : null;
+  if (mode === 'dev') assert.match(inputs,/^[a-f0-9]{64}$/);
   const expected = {
-    dev: '779e8668e04849670cdb1854e7897d2900b0f3d4d70d91bce440c5ed6de5403b',
+    dev: 'e2dd32f8476ff5c2cbc0d5a16922750a0b1e12ed59a915645ba7f24abaa71b79',
     release: '0f88554d4138a9e97d03b226d8ddb313f480637ce3f02b9d2161dfc5751a24f2',
   };
   const message = 'stack-only publication matches its recorded artifacts';
-  const check = seed => assert.equal(stackDigest(site,mode,seed),expected[mode],message);
+  const check = seed => assert.equal(stackDigest(site,mode,seed,inputs),expected[mode],message);
   check();
   assert.throws(()=>check('route'),error=>error.code==='ERR_ASSERTION' && error.message.startsWith(message));
-  if (mode === 'dev') check('host');
+  if (mode === 'dev') {
+    check('host');
+    const stale = (inputs[0] === '0' ? '1' : '0') + inputs.slice(1);
+    assert.throws(()=>stackDigest(site,mode,null,stale),
+      error=>error.code==='ERR_ASSERTION' && error.message.startsWith('stack provenance matches the compiled inputs'));
+  }
 }
 
 export async function retainedScrollAndFocus(page, {click,frame}) {
