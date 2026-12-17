@@ -452,6 +452,18 @@ pub(super) fn route_turn(
         &prepare
     };
     runtime = crate::active::events::replace_once(&runtime, prepare_hook, prepare)?;
+    // The browser can refuse history after the departing field has changed the view.
+    // Reuse the rows saved before either patch so rollback cannot start a new turn.
+    let snapshot = if crate::routes::commit_blurs(plan) {
+        runtime = crate::active::events::replace_once(
+            &runtime,
+            "turn.error=error;",
+            "turn.error=error;if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);",
+        )?;
+        "return {rows:prepared,navigation:nav,slots:read(),"
+    } else {
+        "return {navigation:nav,slots:read(),"
+    };
     for (anchor, replacement) in [
         (
             "commitView();",
@@ -465,10 +477,7 @@ pub(super) fn route_turn(
             "function commitView(){patch(r,prepared);}",
             &format!("function commitView(){{patch(r,prepared);{commit}}}"),
         ),
-        (
-            "return {slots:read(),",
-            "return {navigation:nav,slots:read(),",
-        ),
+        ("return {slots:read(),", snapshot),
         (
             "restore(saved.slots);",
             "restore(saved.slots);nav=saved.navigation;",

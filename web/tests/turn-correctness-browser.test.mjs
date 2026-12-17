@@ -318,7 +318,7 @@ async function duringBlur(kind) {
    get('modal-blur').blur();
   });
  }else get(kind==='refuse'?'refuse-blur':'modal-blur').focus();
- if(kind==='rollback')beforePush();
+ if(kind==='rollback')window.beforePush?.();
  if(kind==='traverse'){
   try{await navigation.back().finished}
   catch(error){if(error.name!=='AbortError')throw error}
@@ -327,10 +327,7 @@ async function duringBlur(kind) {
  const result={writes:writes.slice(),requests:requests.slice(),modals,errors:pageErrors};
  if(kind==='rollback'){
   result.open=get('notice').open;
-  result.restored=restored();
-  result.path=location.pathname;
-  click('list');
-  await frame();
+  if(window.restored)result.restored=restored();
  }
  const route=()=>[location.pathname,get('route').textContent,navigation.currentEntry.getState().router.stack.at(-1)[2]];
  result.route=route();
@@ -358,7 +355,7 @@ async function duringBlur(kind) {
 }
 function runBlur(name,kind,mutate=s=>s){
  return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)})`),
-  html=>mutate(kind==='rollback'?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
+  html=>mutate(kind==='rollback'&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
 }
 for(const name of ['blur-plain','blur-plain-release']){
  test(name+' queues unrelated actions even without a covered region',async()=>{
@@ -368,6 +365,8 @@ for(const name of ['blur-plain','blur-plain-release']){
   expect(await run('reentry')).toEqual({...visit,writes:[push,redirect],requests:[['POST','/other',2]]});
   expect(await run('interrupt')).toEqual({...visit,route:['/detail','/detail','/detail'],
    writes:[redirect,['pushState','/detail','/detail',1]],requests:[['POST','/other',1]]});
+  expect(await run('rollback')).toEqual({route:['/','/','/'],writes:[redirect],blurred:'0',requests:[],
+   modals:0,errors:[],open:false,draft:null});
   const mixed=await run('reentry',s=>once(s,'if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}',''));
   expect(mixed).toEqual({...visit,route:['/detail','/other','/other'],writes:[push],requests:[['POST','/detail',1]]});
  });
@@ -379,8 +378,8 @@ for(const name of ['blur-dialog','blur-dialog-release']){
    requests:[['POST','/detail',1]],modals:1,errors:[]};
   expect(await runBlur(name,'redirect')).toEqual(visit);
   const rollback=await runBlur(name,'rollback');
-  expect([rollback.writes,rollback.path,rollback.open,rollback.modals,rollback.requests,rollback.errors])
-   .toEqual([[push],'/',false,0,[],[]]);
+  expect(rollback).toEqual({route:['/','/','/'],writes:[push],blurred:'0',requests:[],modals:0,
+   errors:[],open:false,restored:[true,true,true],draft:'preserved'});
   const early=await runBlur(name,'redirect',s=>once(s,'if(previous&&routeBlur.field)previous.push(...commands);else ',''));
   expect(early).toEqual({...visit,writes:[['pushState','/detail','/detail',1]]});
  });
@@ -390,7 +389,7 @@ for(const name of ['blur','blur-release']){
  const push=['pushState','/detail','/detail',0], redirect=['pushState','/other','/other',0];
  const visit={route:['/other','/other','/other'],blurred:'1',requests:[['POST','/other',1]],modals:1,errors:[]};
  const refused={route:['/detail','/detail','/detail'],writes:[push],blurred:'0',requests:[],modals:0,draft:'preserved',errors:[]};
- const rollback={...refused,open:false,route:['/','/','/'],path:'/',writes:[redirect],restored:[true,true,true]};
+ const rollback={...refused,open:false,route:['/','/','/'],writes:[redirect],restored:[true,true,true]};
  test(name+' keeps the owner of a refused blur and defers unrelated input',async()=>{
   expect(await run('refuse')).toEqual(refused);
   expect(await run('reentry')).toEqual({...visit,writes:[push,redirect],requests:[['POST','/other',2]]});
@@ -402,6 +401,8 @@ for(const name of ['blur','blur-release']){
   const pushed=await run('traverse',s=>once(s,"history[push?'pushState':'replaceState']","history.pushState"));
   expect(pushed).toEqual({...visit,writes:[redirect],journey:[]});
   expect(await run('rollback')).toEqual(rollback);
+  const stale=await run('rollback',s=>once(s,'if(saved?.rows&&prepared!==saved.rows)','if(false)'));
+  expect(stale).toEqual({...rollback,route:['/','/other','/'],blurred:'1',draft:null});
  });
  test(name+' detects discarded owners and premature effects',async()=>{
   const lost=await run('refuse',s=>once(s,s.includes('$c.routeSeen')?'else $c.routeSeen=seen;':'else routeSeen=seen;',''));
