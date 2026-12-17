@@ -452,9 +452,34 @@ pub(super) fn route_turn(
         &prepare
     };
     runtime = crate::active::events::replace_once(&runtime, prepare_hook, prepare)?;
-    // History can refuse after patching. Reuse the saved rows without evaluating the view again.
     let snapshot = if crate::routes::commit_blurs(plan) {
-        runtime = crate::active::events::replace_once(
+        // Only the enclosing turn can release requests, timers and persisted writes.
+        // A successful blur supplies the timer keys for the final view.
+        let hook = crate::active::events::replace_once;
+        if !local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan) {
+            let (outer, nested) = if plan.timers.is_empty() {
+                ("", "")
+            } else {
+                runtime = hook(
+                    &runtime,
+                    "/*clock.prepare*/",
+                    "/*clock.prepare*/if(!routeBlur.field)routeBlur.timing=timing;",
+                )?;
+                ("const {timing}=routeBlur;", "routeBlur.timing=timing;")
+            };
+            runtime = hook(
+                &runtime,
+                "/*clock.release*/",
+                &format!("if(!routeBlur.field){{{outer}/*clock.release*/"),
+            )?;
+            runtime = hook(
+                &runtime,
+                "/*mode.accept*/",
+                &format!("}}else{{{nested}verdict='Accepted';}}/*mode.accept*/"),
+            )?;
+        }
+        // History can refuse after patching. Restore the rows without evaluating the view again.
+        runtime = hook(
             &runtime,
             "turn.error=error;",
             "if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);turn.error=error;",

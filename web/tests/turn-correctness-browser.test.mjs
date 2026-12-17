@@ -26,7 +26,7 @@ beforeAll(async()=>{
  browser=await cdpBrowser();
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp&&!published)rmSync(temp,{recursive:true,force:true})});
-async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`){
+async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`,init=''){
  const source=readFileSync(resolve(temp,name+'.html'),'utf8');
  site=name.startsWith('blur-')?resolve(temp,name):null;
  boot=null;
@@ -39,7 +39,14 @@ async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`)
  }else html=site?scripts.edit(site,source,mutate):mutate(source);
  const {targetId,sessionId}=await browser.page(),send=(m,p={})=>browser.cdp.send(m,p,sessionId);
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
- try{await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:"globalThis.pageErrors=[];addEventListener('error',e=>pageErrors.push(e.message));"});await send('Page.navigate',{url:server.url.href});await fixtureReady({evaluate},name,ready);await evaluate(`globalThis.get=id=>document.querySelector('[data-testid="'+id+'"]');globalThis.click=id=>get(id).click();`);return await check(evaluate,send);}finally{await browser.cdp.send('Target.closeTarget',{targetId})}
+ try{
+  await send('Page.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument',{source:"globalThis.pageErrors=[];addEventListener('error',e=>pageErrors.push(e.message));"+init});
+  await send('Page.navigate',{url:server.url.href});
+  await fixtureReady({evaluate},name,ready);
+  await evaluate(`globalThis.get=id=>document.querySelector('[data-testid="'+id+'"]');globalThis.click=id=>get(id).click();`);
+  return await check(evaluate,send);
+ }finally{await browser.cdp.send('Target.closeTarget',{targetId})}
 }
 
 async function controls(evaluate){
@@ -195,10 +202,46 @@ test('a focused field submits on blur through the deferred navigation module',as
  },"!!document.querySelector('[data-testid=vip-input]')");
  const submissions=afterBlur=>[[['POST','/',false],['POST','/order',afterBlur],['POST','/',true]],'Joined 3',[]];
  expect(await run(s=>s)).toEqual(submissions(true));
- expect(await run(s=>once(s,'if(routeBlur.field)return;',''))).toEqual(submissions(false));
- expect(await run(s=>once(s,'if(routeBlur.field)return;','if(routeFocus.field)return;')))
+ expect(await run(s=>once(s,'if(!routeBlur.field){','if(true){'))).toEqual(submissions(false));
+ expect(await run(s=>once(s,'if(!routeBlur.field){','if(!routeFocus.field){')))
   .toEqual([[],null,['routeFocus is not defined']]);
 });
+
+function singleTimer(){
+ let pending,now=0;
+ window.armed=[];
+ window.exactClock={
+  now:()=>now,
+  set(f,delay){armed.push([delay,location.pathname]);return pending=f},
+  clear(id){if(id===pending)pending=undefined},
+ };
+ window.fire=()=>{now=300;pending?.()};
+}
+function timerBlur(refuse){
+ const push=history.pushState;
+ history.pushState=function(...args){
+  if(refuse)throw new DOMException('history write rejected','SecurityError');
+  return push.apply(this,args);
+ };
+ get('modal-blur').focus();
+ click('push');
+ const before=get('ticks').textContent;
+ fire();
+ return [location.pathname,armed,before,get('ticks').textContent,pageErrors];
+}
+for(const name of ['blur-timer','blur-timer-release']){
+ test(name+' arms the final timer only after the browser accepts the redirect',async()=>{
+  const run=(refuse,mutate=s=>s)=>page(name,evaluate=>evaluate(`(${timerBlur})(${refuse})`),
+   mutate,"!!navigation.currentEntry?.getState()?.router",`(${singleTimer})();`);
+  expect(await run(true)).toEqual(['/',[],'0','0',[]]);
+  expect(await run(false)).toEqual(['/other',[[300,'/other']],'0','1',[]]);
+  const early=await run(true,s=>once(s,'if(!routeBlur.field){const {timing}=routeBlur;',
+   'if(true){'));
+  expect(early).toEqual(['/',[[300,'/']],'0','1',[]]);
+  const stale=await run(false,s=>once(s,'const {timing}=routeBlur;',''));
+  expect(stale).toEqual(['/other',[],'0','0',[]]);
+ });
+}
 
 async function persistedBlur(evaluate,send){
  const saved=await evaluate(`(()=>{
@@ -234,7 +277,7 @@ for(const name of ['blur-persist','blur-persist-release']){
  test(name+' saves neither edit when the browser refuses a redirect',async()=>{
   const run=mutate=>page(name,persistedBlur,mutate,"!!document.querySelector('[data-testid=push]')?.onclick");
   expect(await run(s=>s)).toEqual([['/',[],[]],['0','0'],'/other',{pushed:'1',blurred:'1'},[]]);
-  const early=await run(s=>once(s,'if(!routeBlur.field)persistSave();','persistSave();'));
+  const early=await run(s=>once(s,'if(!routeBlur.field){','if(true){'));
   expect(early).toEqual([['/',[['pushed','1'],['blurred','1']],[]],['1','1'],'/other',{pushed:'2',blurred:'2'},[]]);
  });
 }
@@ -465,7 +508,7 @@ for(const name of ['blur','blur-release','blur-instance','blur-instance-release'
   expect(lost).toEqual({...refused,draft:''});
   const early=await run('redirect',s=>once(s,'if(previous&&routeBlur.field)previous.push(...commands);else ',''));
   expect(early).toEqual({...visit,writes:[['pushState','/other','/other',1]]});
-  const leaking=await run('rollback',s=>once(s,'function release(){if(routeBlur.field)return;','function release(){'));
+  const leaking=await run('rollback',s=>once(s,'if(!routeBlur.field){','if(true){'));
   expect(leaking).toEqual({...rollback,requests:[['POST','/',0]]});
   const unrelated=await run('reentry',s=>once(s,'routeBlur.field!==e.target','!publishing'));
   expect(unrelated).toEqual({...visit,writes:[push],route:['/detail','/other','/other'],requests:[['POST','/detail',1]]});

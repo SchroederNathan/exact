@@ -228,6 +228,22 @@ fn route_blur_fixtures_publish() {
         .replace(redirect, "    nav = back(nav)\n")
         .replace(effects, "");
     covered_publications("blur-pop", &pop);
+    let timed = replace_fixture(
+        &source.replace(effects, ""),
+        "  state blurred = 0",
+        "  state blurred = 0\n  state ticks = 0",
+    );
+    let timed = replace_fixture(
+        &timed,
+        "  view:\n    main",
+        "  action count:\n    ticks = ticks + 1\n  task countLater when blurred > 0:\n    after(300, count)\n  view:\n    main",
+    );
+    let timed = replace_fixture(
+        &timed,
+        "      text top(nav).url",
+        "      text `${ticks}` testId=\"ticks\"\n      text top(nav).url",
+    );
+    covered_publications("blur-timer", &timed);
     let persisted = replace_fixture(
         source,
         "  state blurred = 0",
