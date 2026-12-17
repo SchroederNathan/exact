@@ -1,5 +1,5 @@
 check = "cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions"
-hourly_seconds = 192.0
+hourly_seconds = 148.0
 
 unavailable_exit = 77
 

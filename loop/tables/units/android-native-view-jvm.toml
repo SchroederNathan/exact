@@ -1,5 +1,5 @@
 check = "RUSTFLAGS='--cfg exact_native --cfg exact_native_views' cargo test -p exact-android --test native_views -- --ignored --nocapture --exact native_view_tests::jvm_native_view_host_suite_runs"
-hourly_seconds = 89.0
+hourly_seconds = 139.0
 
 unavailable_exit = 77
 
