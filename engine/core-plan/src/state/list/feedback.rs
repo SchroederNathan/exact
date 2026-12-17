@@ -977,6 +977,32 @@ impl List {
             // anchor before another report, so also bound the saved pair.
             let limit = 4.2 - lead[ahead].min(remaining);
             lead[back] = behind.max(1.).min(limit);
+            // A partial front row already extends the buffer. Count its
+            // overhang when a refill is needed, so the rear row can leave
+            // in the same update. Keep at least two viewports for a turn.
+            if lead[ahead] == 2.
+                && remaining >= 2.
+                && behind > 2.
+                && distance <= 0.5
+                && loaded(ahead) < 2. * h
+            {
+                let edge = if ahead == 0 {
+                    start - 2. * h
+                } else {
+                    end + 2. * h
+                };
+                if let Ok(Some(row)) = index.row_at(edge) {
+                    let left = index.prefix(row).unwrap();
+                    let extra = if ahead == 0 {
+                        edge - left
+                    } else if left < edge {
+                        index.prefix(row + 1).unwrap() - edge
+                    } else {
+                        0.
+                    };
+                    lead[back] = lead[back].min(limit - (extra / h).min(0.125));
+                }
+            }
             lead[ahead] = lead[ahead].min(4.2 - lead[back]);
             return;
         }

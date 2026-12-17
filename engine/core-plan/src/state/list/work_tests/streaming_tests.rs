@@ -168,3 +168,59 @@ fn same_height_on_a_new_branch_subscribes_to_its_inputs() {
         assert_eq!(s.reader().get(row).unwrap().frame()[3], expected);
     }
 }
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_fine_scroll_releases_rows_as_new_ones_arrive() {
+    let source = r#"component App
+  state offset = 0
+  action moved(x: number, y: number)
+    offset = y
+  view
+    list listStyle="none" scroll=moved virtualized=true estimated-item-height=36 height=728 width=120 box-sizing="border-box" padding-top=4 padding-bottom=8 testId="window"
+      for i in range(2000) key=i
+        view height=36
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 728 * 64)).unwrap();
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    let mut at = 12004.;
+    settle(&mut s, id, at);
+    let range = |s: &Session| {
+        let mut indices = s
+            .list(id)
+            .unwrap()
+            .mounted
+            .iter()
+            .filter_map(|row| match row.child {
+                Child::Row(i) => Some(i),
+                _ => None,
+            });
+        (indices.next().unwrap(), indices.next_back().unwrap() + 1)
+    };
+    for step in [12_f64, -12., 6., -6., 24., -24.] {
+        // Fill both reserves before measuring the interior of the list.
+        for _ in 0..16 {
+            at += 300. * step.signum();
+            settle(&mut s, id, at);
+        }
+        let mut exchanges = 0;
+        for _ in 0..36 {
+            let previous = range(&s);
+            at += step;
+            settle(&mut s, id, at);
+            let (first, end) = range(&s);
+            assert!(4. + 36. * first as f64 <= at - 1456.);
+            assert!(4. + 36. * end as f64 >= at + 728. + 1456.);
+            assert!(s.window_quiet_interval(id).is_none());
+            assert_eq!(end - first, 106);
+            if previous != (first, end) {
+                assert_eq!(previous.0.abs_diff(first), 1);
+                assert_eq!(previous.1.abs_diff(end), 1);
+                exchanges += 1;
+            }
+        }
+        assert_eq!(exchanges, step.abs() as usize);
+    }
+}
