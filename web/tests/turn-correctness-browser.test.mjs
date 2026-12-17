@@ -667,20 +667,30 @@ async function ordinaryDialog(evaluate){
  }`);
  return evaluate("[get('second').open,get('focused').textContent,landing,pageErrors]");
 }
-for(const name of ['blur-dialog','blur-dialog-release']){
+for(const name of ['blur-dialog','blur-dialog-release','blur-button','blur-button-release']){
  test(name+' rolls back a button dialog when opening it throws',async()=>{
-  const run=mutate=>page(name,ordinaryDialog,source=>once(mutate(source),'function land(){',
-   'window.duringOpen=land;function land(){'),"!!navigation.currentEntry?.getState()?.router");
+  const run=mutate=>page(name,ordinaryDialog,source=>{
+   if(name.startsWith('blur-button')){
+    expect(source).not.toContain('function openBrowserDialog(');
+    expect(source).not.toContain('let browserCommands;');
+   }
+   return once(mutate(source),'function land(){','window.duringOpen=land;function land(){');
+  },"!!navigation.currentEntry?.getState()?.router");
   expect(await run(s=>s)).toEqual([false,'0','Queued',[]]);
   expect(await run(s=>once(s,'try{closeDialogs(_d);}','try{}'))).toEqual([true,'0','Queued',[]]);
   const early=await run(s=>once(s,"if(dialogBusy){queueMicrotask(land);return 'Queued';}",""));
   expect(early).toEqual([false,'0','Accepted',[]]);
  });
+}
+for(const name of ['blur-dialog','blur-dialog-release','blur-forwarded','blur-forwarded-release']){
  test(name+' holds a dialog-only blur until the enclosing push succeeds',async()=>{
   const push=['pushState','/detail','/detail',0];
   const visit={route:['/detail','/detail','/detail'],writes:[push],blurred:'1',
    requests:[['POST','/detail',1]],modals:1,errors:[]};
-  expect(await runBlur(name,'redirect')).toEqual(visit);
+  expect(await runBlur(name,'redirect',source=>{
+   if(name.startsWith('blur-forwarded'))expect(source).toContain('$f[0](');
+   return source;
+  })).toEqual(visit);
   const rollback=await runBlur(name,'rollback');
   expect(rollback).toEqual({route:['/','/','/'],writes:[push],blurred:'0',requests:[],modals:0,
    errors:[],open:false,restored:[true,true,true],draft:'preserved'});

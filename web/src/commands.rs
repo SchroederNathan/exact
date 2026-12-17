@@ -1,7 +1,7 @@
 //! Browser commands validate their declared target before a turn commits.
 use crate::plan::Plan;
 use crate::projection::props::{self, idref};
-use exact_plan::{Code, Opcode};
+use exact_plan::{Code, EventKind, Opcode};
 use std::{cell::Cell, rc::Rc};
 
 const ROWS: &[(&str, &str)] = &[("showModal", "dialog"), ("close", "dialog")];
@@ -29,6 +29,7 @@ pub(crate) struct Selection {
     dialog: bool,
     close_dialog: bool,
     defer_dialog: bool,
+    blur_dialog: bool,
     pub(crate) focus: bool,
     select_text: bool,
     reveal: bool,
@@ -111,26 +112,25 @@ pub(crate) fn handler_body(
     (body, captures_row)
 }
 
+fn handler_roots(plan: &Plan, include: impl Fn(EventKind) -> bool) -> Vec<Code> {
+    plan.view_handlers()
+        .filter(|h| include(h.event))
+        .map(|h| h.action)
+        .chain(plan.component_use_actions.iter().map(|a| a.target))
+        .map(|id| plan.action(id).body)
+        .collect()
+}
+
 fn command_roots(plan: &Plan) -> Vec<Code> {
     if plan.facts.cold_region.is_some() {
-        crate::regions::codes(plan)
-    } else {
-        plan.view_handlers()
-            .map(|h| plan.action(h.action).body)
-            .chain(
-                plan.component_use_actions
-                    .iter()
-                    .map(|ua| plan.action(ua.target).body),
-            )
-            .chain(
-                plan.mutations
-                    .iter()
-                    .filter_map(|m| m.then.map(|a| plan.action(a).body)),
-            )
-            .chain(plan.timers.iter().map(|t| plan.action(t.action).body))
-            .chain(plan.facts.replies.actions().map(|id| plan.action(id).body))
-            .collect()
+        return crate::regions::codes(plan);
     }
+    let mut roots = handler_roots(plan, |_| true);
+    let replies = plan.mutations.iter().filter_map(|m| m.then);
+    let timers = plan.timers.iter().map(|t| t.action);
+    let actions = replies.chain(timers).chain(plan.facts.replies.actions());
+    roots.extend(actions.map(|id| plan.action(id).body));
+    roots
 }
 
 pub(crate) fn reaches_command(plan: &Plan, name: &str) -> bool {
@@ -139,14 +139,13 @@ pub(crate) fn reaches_command(plan: &Plan, name: &str) -> bool {
 
 pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
     plan.facts.commands.get_or_init(|| {
+        let roots = command_roots(plan);
         let mut seen = Selection {
             // Defer when a handler can navigate and open a dialog in the same turn.
             // A separate navigation button must not disable dialog rollback.
-            defer_dialog: plan
-                .view_handlers()
-                .any(|h| h.event == exact_plan::EventKind::Close)
+            defer_dialog: plan.view_handlers().any(|h| h.event == EventKind::Close)
                 || plan.router.is_some_and(|router| {
-                    command_roots(plan).into_iter().any(|body| {
+                    roots.iter().any(|&body| {
                         reached(plan, vec![body]).any(|op| op == "showModal")
                             && crate::active::access(plan, body, Opcode::StoreSlot)
                                 .contains(&router.0)
@@ -160,7 +159,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
         });
         seen.focus = seen.context || plan.facts.mounted_refs;
         seen.browser = seen.focus;
-        for instruction in crate::active::walk(plan, command_roots(plan)) {
+        for instruction in crate::active::walk(plan, roots) {
             if instruction.op == Opcode::Command
                 && instruction.args[1] == 7
                 && plan.str(exact_plan::StrId(instruction.args[0] as u32)) == "scrollIntoView"
@@ -216,21 +215,9 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 }
             }
         }
-        let sync_handler_codes: Vec<Code> = plan
-            .view_handlers()
-            .filter(|h| {
-                matches!(
-                    h.event,
-                    exact_plan::EventKind::Press | exact_plan::EventKind::Submit
-                )
-            })
-            .map(|h| plan.action(h.action).body)
-            .chain(
-                plan.component_use_actions
-                    .iter()
-                    .map(|ua| plan.action(ua.target).body),
-            )
-            .collect();
+        seen.blur_dialog = seen.dialog && plan.router.is_some() && blur_opens_dialog(plan);
+        let sync_handler_codes =
+            handler_roots(plan, |e| matches!(e, EventKind::Press | EventKind::Submit));
         seen.activation_gated_handler = reached(plan, sync_handler_codes).any(|name| {
             !matches!(
                 name,
@@ -312,6 +299,35 @@ fn body_shows_dialog(plan: &Plan, body: Code) -> bool {
     exact_plan::bytecode::instructions(plan.code(body))
         .flatten()
         .any(|i| dialog_command(plan, &i))
+}
+
+// A framed field can forward its blur through several callers. Follow only
+// the matching action prop at each use, visiting shared targets once.
+fn blur_opens_dialog(plan: &Plan) -> bool {
+    let mut pending: Vec<_> = plan
+        .handlers
+        .iter()
+        .filter(|h| h.event == EventKind::Blur)
+        .map(|h| h.action)
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(action) = pending.pop() {
+        if !seen.insert(action.0) {
+            continue;
+        }
+        if let Some((def, slot)) = plan.component_action_prop(action) {
+            pending.extend(
+                plan.component_use_frames
+                    .iter()
+                    .filter(|f| plan.component_use(f.use_id).def == def)
+                    .filter_map(|f| f.action_args.iter().nth(slot as usize))
+                    .map(|id| plan.component_use_action(id).target),
+            );
+        } else if body_shows_dialog(plan, plan.action(action).body) {
+            return true;
+        }
+    }
+    false
 }
 
 fn can_remove_dialog(plan: &Plan, body: Code, dialog: usize) -> bool {
@@ -565,7 +581,7 @@ pub(crate) fn turn_template(plan: &Plan, template: &str, popovers: bool) -> Resu
         (true, false) => ["", "", "prepareBrowserDialogs();", "", "", "", ""].map(String::from),
         (true, true) => {
             let mut hooks = TRANSACTION.map(|parts| stack(parts, popovers));
-            if crate::routes::commit_blurs(plan) {
+            if selection.blur_dialog && crate::routes::commit_blurs(plan) {
                 // A departing field shares the outer turn's queue. An ordinary button
                 // keeps the dialog transaction that closes a partially opened dialog.
                 hooks[2].insert_str(0, "if(routeBlur.field){for(const id of dialogCommands)browserCommands.push([openBrowserDialog,id]);prepareBrowserDialogs()}else ");
@@ -659,7 +675,7 @@ pub(crate) fn wire(
     }
     let mut script = String::new();
     let ordered =
-        scoped || selection.ordered() || selection.dialog && crate::routes::commit_blurs(plan);
+        scoped || selection.ordered() || selection.blur_dialog && crate::routes::commit_blurs(plan);
     if selection.dialog {
         if ordered {
             let dialog = crate::routes::select_template(

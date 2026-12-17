@@ -297,6 +297,26 @@ component App:
       dialog id="notice""#,
     );
     covered_publications("blur-dialog", &dialog);
+    let button = replace_fixture(&dialog, "    showModal(\"notice\")\n", "");
+    covered_publications("blur-button", &button);
+    // Two uses keep the callback in the component frame instead of inlining it.
+    let forwarded = replace_fixture(
+        &dialog,
+        r#"      input blur=redirect aria-label="Redirect" testId="modal-blur""#,
+        r#"      Wrapper(onExit=redirect, keyName="modal-blur")
+      Wrapper(onExit=receive, keyName="quiet-blur")"#,
+    ) + r#"
+component Wrapper(onExit: action(), keyName: string):
+  view:
+    column:
+      Trigger(onExit=onExit, keyName=keyName)
+
+component Trigger(onExit: action(), keyName: string):
+  view:
+    column:
+      input blur=onExit aria-label="Redirect" testId=keyName
+"#;
+    covered_publications("blur-forwarded", &forwarded);
     let (plain, _) = source
         .split_once("      for t in nav.tabs key=t.name:")
         .unwrap();
