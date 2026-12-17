@@ -1,10 +1,10 @@
 use super::*;
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[path = "../jvm/tools.rs"]
 mod tools;
+use tools::{cached_jar, cached_kotlin};
 
 #[derive(Clone)]
 struct ParityCase {
@@ -408,109 +408,6 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
     );
 }
 
-fn cached_jar(cache: &Path, module: &str) -> Option<PathBuf> {
-    cached_jars(cache, module).pop().map(|(_, path)| path)
-}
-
-fn cached_jars(cache: &Path, module: &str) -> Vec<(String, PathBuf)> {
-    let dir = cache.join(module);
-    let versions = match dir.read_dir() {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => panic!("cannot read {}: {e}", dir.display()),
-    };
-    let (_, artifact) = module.rsplit_once('/').unwrap();
-    let mut jars = Vec::new();
-    for entry in versions {
-        let entry = entry.unwrap();
-        if !entry.file_type().unwrap().is_dir() {
-            continue;
-        }
-        let version = entry.file_name();
-        let version = version.to_string_lossy();
-        let release = version.split('-').next().unwrap();
-        let Ok(key) = release
-            .split('.')
-            .map(str::parse)
-            .collect::<Result<Vec<u32>, _>>()
-        else {
-            continue;
-        };
-        // Match the primary artifact exactly. A cache may hold only sources or metadata.
-        let file = format!("{artifact}-{version}.jar");
-        for hash in entry.path().read_dir().unwrap() {
-            let hash = hash.unwrap();
-            if !hash.file_type().unwrap().is_dir() {
-                continue;
-            }
-            let jar = hash.path().join(&file);
-            match jar.metadata() {
-                Ok(m) if m.is_file() => {
-                    jars.push((key.clone(), version == release, version.to_string(), jar))
-                }
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => panic!("cannot inspect {}: {e}", jar.display()),
-            }
-        }
-    }
-    jars.sort_unstable();
-    jars.into_iter()
-        .map(|(_, _, version, path)| (version, path))
-        .collect()
-}
-
-fn cached_kotlin(cache: &Path, library: Option<PathBuf>) -> Option<(PathBuf, PathBuf)> {
-    let mut compilers = cached_jars(cache, "org.jetbrains.kotlin/kotlin-compiler-embeddable");
-    if let Some(library) = library {
-        return compilers.pop().map(|(_, compiler)| (compiler, library));
-    }
-    // Another project can leave a newer library whose metadata the compiler cannot read.
-    let mut libraries = cached_jars(cache, "org.jetbrains.kotlin/kotlin-stdlib")
-        .into_iter()
-        .collect::<std::collections::BTreeMap<_, _>>();
-    compilers.into_iter().rev().find_map(|(version, compiler)| {
-        libraries
-            .remove(&version)
-            .map(|library| (compiler, library))
-    })
-}
-
-fn back_kotlin() -> (PathBuf, Vec<OsString>) {
-    if let Some((compiler, library)) = tools::kotlin() {
-        return (library, vec![compiler.into_os_string()]);
-    }
-    let cache = tools::setting("HOME").map(|home| home.join(".gradle/caches/modules-2/files-2.1"));
-    let cached = |module: &str| cached_jar(cache.as_deref()?, module);
-    let library = tools::setting("KOTLIN_STDLIB");
-    let (compiler, library) = cache
-        .as_deref()
-        .and_then(|cache| cached_kotlin(cache, library))
-        .unwrap_or_else(|| {
-            tools::unavailable(
-                "no Kotlin compiler and matching standard library in the Gradle cache",
-            )
-        });
-    let mut jars = vec![compiler, library.clone()];
-    jars.extend(
-        [
-            "org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm",
-            "org.jetbrains.kotlin/kotlin-script-runtime",
-            "org.jetbrains.kotlin/kotlin-reflect",
-            "org.jetbrains/annotations",
-        ]
-        .into_iter()
-        .filter_map(cached),
-    );
-    let command = vec![
-        "java".into(),
-        "-cp".into(),
-        std::env::join_paths(jars).unwrap(),
-        "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler".into(),
-    ];
-    (library, command)
-}
-
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -629,10 +526,15 @@ fn gradle_fallback_selects_the_newest_primary_jar() {
     };
     jar("2.5.0", "-sources");
     jar("2.4.20", "-javadoc");
-    assert_eq!(cached_jar(cache.path(), module), None);
+    assert_eq!(cached_jar(cache.path(), module, None), None);
     jar("2.4.9", "");
     let expected = jar("2.4.10", "");
-    assert_eq!(cached_jar(cache.path(), module), Some(expected));
+    assert_eq!(
+        cached_jar(cache.path(), module, Some("2.4.9")),
+        Some(jar("2.4.9", ""))
+    );
+    assert_eq!(cached_jar(cache.path(), module, Some("2.3.0")), None);
+    assert_eq!(cached_jar(cache.path(), module, None), Some(expected));
 }
 
 #[cfg(unix)]
@@ -733,15 +635,23 @@ fn gradle_kotlin_uses_the_newest_complete_release() {
     let newest = compiler("2.5.0");
     library("2.6.0");
     assert_eq!(cached_kotlin(cache, None), None);
-    let expected = (compiler("2.4.10"), library("2.4.10"));
+    let expected = (
+        String::from("2.4.10"),
+        compiler("2.4.10"),
+        library("2.4.10"),
+    );
     compiler("2.4.9");
     library("2.4.9");
+    assert_eq!(cached_kotlin(cache, None), Some(expected.clone()));
+    let directory =
+        cache.join("org.jetbrains.kotlin/kotlin-stdlib/2.5.0/hash/kotlin-stdlib-2.5.0.jar");
+    fs::create_dir_all(&directory).unwrap();
     assert_eq!(cached_kotlin(cache, None), Some(expected));
     let explicit = cache.join("selected.jar");
     fs::write(&explicit, []).unwrap();
     assert_eq!(
         cached_kotlin(cache, Some(explicit.clone())),
-        Some((newest, explicit))
+        Some(("2.5.0".to_string(), newest, explicit))
     );
 }
 
@@ -753,13 +663,31 @@ fn an_unreadable_gradle_jar_is_a_probe_error() {
     let hash = cache.path().join(module).join("2.4.0/hash");
     fs::create_dir_all(&hash).unwrap();
     let jar = hash.join("kotlin-stdlib-2.4.0.jar");
+    let reject = |prefix: &str| {
+        let error = std::panic::catch_unwind(|| cached_jar(cache.path(), module, None))
+            .expect_err("a broken cache entry must fail");
+        let reason = error.downcast_ref::<String>().unwrap();
+        assert!(
+            reason.starts_with(prefix) && reason.contains(jar.to_str().unwrap()),
+            "{reason}"
+        );
+    };
     std::os::unix::fs::symlink(&jar, &jar).unwrap();
-    let error = std::panic::catch_unwind(|| cached_jar(cache.path(), module))
-        .expect_err("an unreadable cache entry must fail");
-    assert!(error
-        .downcast_ref::<String>()
-        .unwrap()
-        .starts_with("cannot inspect "));
+    reject("cannot inspect ");
+    fs::remove_file(&jar).unwrap();
+    std::os::unix::fs::symlink(hash.join("missing"), &jar).unwrap();
+    reject("cannot resolve ");
+    fs::remove_file(&jar).unwrap();
+    fs::create_dir(&jar).unwrap();
+    reject("not a file: ");
+
+    let other = cache
+        .path()
+        .join(module)
+        .join("2.3.0/hash/kotlin-stdlib-2.3.0.jar");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, []).unwrap();
+    assert_eq!(cached_jar(cache.path(), module, None), Some(other));
 }
 
 #[test]
@@ -844,7 +772,7 @@ fn android_predictive_back_jvm_compile_and_regressions() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let jdk = tools::Jdk::resolve();
     let android_jar = tools::android_jar(36, true);
-    let (kotlin_stdlib, compiler) = back_kotlin();
+    let (kotlinc, kotlin_stdlib) = tools::kotlin(&jdk);
     let stage = TempDir::new("exact-pb-jvm");
 
     let p = (390.0, 844.0);
@@ -1005,6 +933,7 @@ if [ "${#stub_java[@]}" -gt 0 ]; then
 fi
 "#;
 
+    let compiler = kotlinc();
     let out = jdk
         .command("bash")
         .args(["-c", script, "pb-jvm"])
@@ -1012,7 +941,8 @@ fi
         .arg(stage.path())
         .arg(&android_jar)
         .arg(&kotlin_stdlib)
-        .args(compiler)
+        .arg(compiler.get_program())
+        .args(compiler.get_args())
         .output()
         .expect("invoke bash for PredictiveBackTest");
     assert!(

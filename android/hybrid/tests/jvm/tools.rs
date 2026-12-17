@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(super) fn setting(key: &str) -> Option<PathBuf> {
+fn setting(key: &str) -> Option<PathBuf> {
     env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -310,7 +310,7 @@ pub(super) fn sdk_from(roots: &[PathBuf], minimum: u32, allow_newer: bool) -> Pa
     ))
 }
 
-pub fn kotlin() -> Option<(PathBuf, PathBuf)> {
+pub fn kotlin(jdk: &Jdk) -> (impl Fn() -> Command + '_, PathBuf) {
     let studio = "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc";
     let path = env::var_os("PATH").unwrap_or_default();
     let selected = setting("KOTLINC");
@@ -336,7 +336,48 @@ pub fn kotlin() -> Option<(PathBuf, PathBuf)> {
                 .map(|dir| dir.join("kotlinc")),
         );
     }
-    kotlin_from(candidates, library, selected.is_some())
+    let (program, args, stdlib) = match kotlin_from(candidates, library.clone(), selected.is_some())
+    {
+        Some((compiler, stdlib)) => (compiler, Vec::new(), stdlib),
+        None => {
+            let cache = setting("HOME")
+                .unwrap_or_else(|| {
+                    unavailable(
+                        "no installed Kotlin compiler or home directory for the Gradle cache",
+                    )
+                })
+                .join(".gradle/caches/modules-2/files-2.1");
+            let (version, compiler, stdlib) = cached_kotlin(&cache, library).unwrap_or_else(|| {
+                unavailable("no Kotlin compiler and matching standard library installed or cached")
+            });
+            let mut jars = vec![compiler, stdlib.clone()];
+            let jar = |module, release| cached_jar(&cache, module, release);
+            // Script runtime follows the compiler version. Reflection can be an older dependency.
+            let reflect = "org.jetbrains.kotlin/kotlin-reflect";
+            jars.extend(jar(
+                "org.jetbrains.kotlin/kotlin-script-runtime",
+                Some(&version),
+            ));
+            jars.extend(jar(reflect, Some(&version)).or_else(|| jar(reflect, None)));
+            jars.extend(jar(
+                "org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm",
+                None,
+            ));
+            jars.extend(jar("org.jetbrains/annotations", None));
+            let args = vec![
+                "-cp".into(),
+                env::join_paths(jars).unwrap(),
+                "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler".into(),
+            ];
+            (PathBuf::from("java"), args, stdlib)
+        }
+    };
+    let command = move || {
+        let mut cmd = jdk.command(&program);
+        cmd.args(&args);
+        cmd
+    };
+    (command, stdlib)
 }
 
 pub(super) fn kotlin_from(
@@ -387,6 +428,88 @@ pub(super) fn kotlin_from(
                 "KOTLINC at {} needs an adjacent standard library or an explicit KOTLIN_STDLIB",
                 candidate.display()
             );
+        }
+    }
+    search.check();
+    None
+}
+
+impl Search {
+    fn directories(&mut self, root: &Path) -> Vec<PathBuf> {
+        let Some(entries) = self.inspect(root, root.read_dir()) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|entry| {
+                let entry = self.inspect(root, entry)?;
+                let path = entry.path();
+                self.inspect(&path, entry.file_type())?
+                    .is_dir()
+                    .then_some(path)
+            })
+            .collect()
+    }
+
+    fn jars(&mut self, cache: &Path, module: &str) -> Vec<(String, PathBuf)> {
+        let (_, artifact) = module.rsplit_once('/').unwrap();
+        let mut jars = Vec::new();
+        for dir in self.directories(&cache.join(module)) {
+            let version = dir.file_name().unwrap().to_string_lossy();
+            let release = version.split('-').next().unwrap();
+            let Ok(key) = release
+                .split('.')
+                .map(str::parse)
+                .collect::<Result<Vec<u32>, _>>()
+            else {
+                continue;
+            };
+            // A cache may hold only sources or metadata for this release.
+            let file = format!("{artifact}-{version}.jar");
+            for hash in self.directories(&dir) {
+                let jar = hash.join(&file);
+                if self.file(&jar) {
+                    jars.push((key.clone(), version == release, version.to_string(), jar));
+                }
+            }
+        }
+        jars.sort_unstable();
+        jars.into_iter()
+            .rev()
+            .map(|(_, _, version, path)| (version, path))
+            .collect()
+    }
+}
+
+pub(super) fn cached_jar(cache: &Path, module: &str, release: Option<&str>) -> Option<PathBuf> {
+    let mut search = Search::default();
+    let result = search
+        .jars(cache, module)
+        .into_iter()
+        .find(|(v, _)| release.is_none_or(|r| v == r));
+    if result.is_none() {
+        search.check();
+    }
+    result.map(|(_, path)| path)
+}
+
+pub(super) fn cached_kotlin(
+    cache: &Path,
+    library: Option<PathBuf>,
+) -> Option<(String, PathBuf, PathBuf)> {
+    let mut search = Search::default();
+    let compilers = search.jars(cache, "org.jetbrains.kotlin/kotlin-compiler-embeddable");
+    // A newer library from another project can contain metadata the compiler cannot read.
+    let libraries = if library.is_none() {
+        search.jars(cache, "org.jetbrains.kotlin/kotlin-stdlib")
+    } else {
+        Vec::new()
+    };
+    for (version, compiler) in compilers {
+        if let Some(library) = library {
+            return Some((version, compiler, library));
+        }
+        if let Some((_, path)) = libraries.iter().find(|(v, _)| *v == version) {
+            return Some((version, compiler, path.clone()));
         }
     }
     search.check();

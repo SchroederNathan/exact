@@ -948,8 +948,7 @@ component NotFound:
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let jdk = tools::Jdk::resolve();
         let android_jar = tools::android_jar(36, true);
-        let (kotlinc, kotlin_stdlib) = tools::kotlin()
-            .unwrap_or_else(|| tools::unavailable("kotlinc and kotlin-stdlib.jar required"));
+        let (kotlinc, kotlin_stdlib) = tools::kotlin(&jdk);
 
         let scratch = ScratchDir(
             std::env::temp_dir().join(format!("exact-android-nv-jvm-{}", std::process::id())),
@@ -1043,8 +1042,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
         .unwrap();
 
         // 1. Compile production Kotlin sources strictly against the real Android SDK android.jar.
-        let status = jdk
-            .command(&kotlinc)
+        let status = kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
             .arg(std::env::join_paths([&android_jar, &kotlin_stdlib]).unwrap())
             .arg("-d")
@@ -1112,8 +1110,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
         let test_cp =
             std::env::join_paths([&stub_classes, &prod_classes, &android_jar, &kotlin_stdlib])
                 .unwrap();
-        let test_status = jdk
-            .command(&kotlinc)
+        let test_status = kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
             .arg(&test_cp)
             .arg(format!("-Xfriend-paths={}", prod_classes.display()))

@@ -60,8 +60,7 @@ impl Drop for TempDir {
 fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     let jdk = tools::Jdk::resolve();
     let android_jar = tools::android_jar(36, false);
-    let (kotlinc, stdlib) = tools::kotlin()
-        .unwrap_or_else(|| tools::unavailable("kotlinc and kotlin-stdlib.jar required"));
+    let (kotlinc, stdlib) = tools::kotlin(&jdk);
 
     let root = repo_root();
     let nanos = std::time::SystemTime::now()
@@ -132,7 +131,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     let full_cp = std::env::join_paths([&android_jar, &shell_classes, &stdlib]).unwrap();
     run_checked(
-        jdk.command(&kotlinc)
+        kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
             .arg(&full_cp)
             .args(&full_kt)
@@ -163,7 +162,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     stub_kt.sort();
     let stub_cp = std::env::join_paths([&android_jar, &stdlib]).unwrap();
     run_checked(
-        jdk.command(&kotlinc)
+        kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
             .arg(&stub_cp)
             .args(&stub_kt)
@@ -300,7 +299,7 @@ object PlainStubParityTest {
     fs::create_dir_all(&plain_test_classes).unwrap();
     let plain_compile_cp = std::env::join_paths([&stub_classes, &android_jar, &stdlib]).unwrap();
     run_checked(
-        jdk.command(&kotlinc)
+        kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
             .arg(&plain_compile_cp)
             .arg(format!("-Xfriend-paths={}", stub_classes.display()))
@@ -346,7 +345,7 @@ object PlainStubParityTest {
     stub_video_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     stub_video_kt.sort();
     run_checked(
-        jdk.command(&kotlinc)
+        kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
             .arg(&stub_cp)
             .args(&stub_video_kt)
