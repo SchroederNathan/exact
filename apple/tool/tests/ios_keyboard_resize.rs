@@ -41,13 +41,6 @@ fn sim_target() -> String {
     format!("{swift_arch}-apple-ios16.0-simulator")
 }
 
-fn run_on_sim(sim: &Simulator, bin: &Path) -> std::process::Output {
-    Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.id, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn")
-}
-
 const KEYBOARD_LINKS_SWIFT: &str = r#"
 import UIKit
 
@@ -103,6 +96,11 @@ struct ExactViewportSample {
   var preferences: UInt32 = 0
 }
 struct ExactColumnRect { var column: UInt32 = 0; var x_px: Float = 0; var width_px: Float = 0; var visible: Bool = false }
+struct ExactNativeBand {}
+func exact_session_resize_placed_chain(
+  _ session: UnsafeMutableRawPointer?, _ sample: UnsafePointer<ExactViewportSample>?, _ gap: Float,
+  _ bands: UnsafePointer<ExactNativeBand>?, _ count: Int
+) -> Int32 { fatalError("keyboard-only plan sent a native hierarchy") }
 func exact_session_resize_placed(
   _ session: UnsafeMutableRawPointer?, _ sample: UnsafePointer<ExactViewportSample>?, _ gap: Float
 ) -> Int32 {
@@ -150,6 +148,7 @@ struct ExactSceneNode {
   var generation: UInt32 = 1
 }
 struct FocusScene {
+  var generation: UInt32 = 1
   var flags = 0
   var blocked = false
   func node(_ id: UInt32) -> FocusScene? { id == 7 ? self : nil }
@@ -164,14 +163,30 @@ struct FocusScene {
   weak var editor: UISearchTextField?
   weak var host: SessionView?
   let id: UInt32 = 7
+  func current(_ bar: UISearchBar) -> SessionView? {
+    guard let host, let editor, host.views[id] === editor else { return nil }
+    return host
+  }
 }
 final class HeaderSearch: UISearchController {
+  override var isActive: Bool {
+    get { openSearch }
+    set { openSearch = newValue }
+  }
+  var openSearch = true
   let events = SearchEvents()
 }
 final class SearchEditor: UISearchTextField, TextInputView {
   var textInputHost: SessionView? { searchFieldOwner(self) }
   var textInputIsEnabled: Bool { true }
-  override var isFirstResponder: Bool { true }
+  var editingNow = true
+  var attempts = 0
+  override var isFirstResponder: Bool { editingNow }
+  override func becomeFirstResponder() -> Bool {
+    attempts += 1
+    editingNow = true
+    return true
+  }
   var dismissed = false
   override func endEditing(_ force: Bool) -> Bool {
     dismissed = true
@@ -214,6 +229,7 @@ final class SessionView: UIView {
     let session = UnsafeMutableRawPointer(bitPattern: 1)
     var views: [UInt32: UIView] = [:]
     var snapshot: FocusScene? = FocusScene()
+    func textInputPermitsEdit(_ input: UITextField) -> Bool { input.isEnabled }
     var calls: [String] = []
     override func endEditing(_ force: Bool) -> Bool {
       calls.append(force ? "forced" : "blur")
@@ -341,6 +357,34 @@ struct KeyboardResizeMain {
       session.mockFocus = false
       session.applyAutofocus(candidates, owner: UnsafeMutableRawPointer(bitPattern: 2)!)
       check(session.calls.isEmpty, "stale owner cannot take focus")
+      editor.removeFromSuperview()
+      session.snapshot?.flags = SceneFlag.autofocus
+      session.applyAutofocus(candidates, owner: owner)
+      check(session.calls.isEmpty, "a detached field cannot take focus")
+      session.addSubview(editor)
+      finishQueuedWork()
+      check(session.calls == ["focus"], "a newly presented editor must focus on attachment")
+      session.calls.removeAll()
+      editor.removeFromSuperview()
+      session.applyAutofocus(candidates, owner: owner)
+      session.snapshot?.generation = 2
+      session.addSubview(editor)
+      finishQueuedWork()
+      check(session.calls.isEmpty, "a replacement generation cannot inherit a focus request")
+      editor.removeFromSuperview()
+      session.applyAutofocus(candidates, owner: owner)
+      session.applyEditorCommand(3, 0)
+      session.addSubview(editor)
+      finishQueuedWork()
+      check(session.calls.isEmpty, "dismissal cancels focus before attachment")
+      editor.removeFromSuperview()
+      session.applyAutofocus(candidates, owner: owner)
+      session.addSubview(editor)
+      session.mockFocus = true
+      finishQueuedWork()
+      check(session.calls.isEmpty, "a responder acquired before the retry keeps focus")
+      session.mockFocus = false
+      session.snapshot?.flags = 0
       candidates.removeAll()
       session.collectAutofocus(ExactSceneNode(generation: 2), replacing: first, into: &candidates)
       session.applyAutofocus([8] + candidates + candidates, owner: owner)
@@ -607,6 +651,57 @@ struct KeyboardResizeMain {
       check(floatingSearchEditor(nav) == nil, "retired field remained accessible")
       session.views[binding.id] = search
       session.addSubview(search)
+      func moveSidebar(_ change: () -> Void) {
+        preserveSidebarEdit(nav)
+        search.editingNow = false
+        change()
+        finishQueuedWork()
+      }
+      moveSidebar {}
+      check(search.editingNow && search.attempts == 1, "moving the sidebar ended an active edit")
+      moveSidebar { search.editingNow = true }
+      check(search.attempts == 1, "duplicated native focus")
+      moveSidebar { searchController.openSearch = false }
+      searchController.openSearch = true
+      moveSidebar {}
+      check(!search.editingNow, "a dismissed search reopened on the next move")
+      search.editingNow = true
+      moveSidebar { peer.mockFocus = true }
+      peer.mockFocus = false
+      check(!search.editingNow, "sidebar took focus from another editor")
+      search.editingNow = true
+      moveSidebar { session.views.removeValue(forKey: binding.id) }
+      session.views[binding.id] = search
+      check(!search.editingNow, "sidebar revived a retired field")
+      search.editingNow = true
+      moveSidebar { search.isEnabled = false }
+      search.isEnabled = true
+      check(!search.editingNow, "sidebar resumed disabled input")
+      search.editingNow = true
+      moveSidebar { window.current = false }
+      window.current = true
+      check(!search.editingNow, "inactive window restored an edit")
+      // An active search can continue with a new toolbar field. A UITextRange
+      // from the previous input cannot identify a selection in its replacement.
+      let nextField = SearchEditor()
+      session.addSubview(nextField)
+      nextField.editingNow = false
+      search.editingNow = true
+      search.text = "🌲Alps"
+      nextField.text = search.text
+      let start = search.position(from: search.beginningOfDocument, offset: 2)!
+      let end = search.position(from: search.beginningOfDocument, offset: 4)!
+      search.selectedTextRange = search.textRange(from: start, to: end)
+      moveSidebar {
+        binding.editor = nextField
+        session.views[binding.id] = nextField
+      }
+      check(nextField.editingNow && !search.editingNow, "replacement field lost the edit")
+      check(nextField.selectedTextRange.flatMap { nextField.text(in: $0) } == "Al", "replacement field lost the selection")
+      nextField.removeFromSuperview()
+      binding.editor = search
+      session.views[binding.id] = search
+      search.editingNow = true
       NotificationCenter.default.post(name: UITextField.textDidBeginEditingNotification, object: search)
       postKeyboard(UIResponder.keyboardWillShowNotification, screenRect: openRect)
       let replacementSearch = UISearchTextField()
@@ -1074,8 +1169,26 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let hidden = kb_src.replacen(" || view.accessibilityElementsHidden", "", 1);
     assert_ne!(hidden, kb_src);
     let hidden_bin = compile_full(tmp.path(), &hidden, "keyboard_hidden");
+    let steal = kb_src.replace(
+        "host.textInputPermitsEdit(field), KeyboardHost.firstResponder(in: window) == nil,",
+        "host.textInputPermitsEdit(field),",
+    );
+    assert_ne!(steal, kb_src);
+    let steal_bin = compile_full(tmp.path(), &steal, "keyboard_steal");
+    let missed = kb_src.replace(
+        "func preserveSidebarEdit(_ primary: UINavigationController) {",
+        "func preserveSidebarEdit(_ primary: UINavigationController) { return",
+    );
+    assert_ne!(missed, kb_src);
+    let missed_bin = compile_full(tmp.path(), &missed, "keyboard_missing_resume");
+    let selection = kb_src.replace(
+        "field.selectedTextRange = range",
+        "field.selectedTextRange = nil",
+    );
+    assert_ne!(selection, kb_src);
+    let selection_bin = compile_full(tmp.path(), &selection, "keyboard_selection");
     let sim = Simulator::fresh_named("keyboard-resize").expect("owned simulator");
-    let res = run_on_sim(&sim, &bin);
+    let res = sim.run_probe(&bin).expect("run keyboard probe");
     let stdout = String::from_utf8_lossy(&res.stdout);
     let stderr = String::from_utf8_lossy(&res.stderr);
     assert!(
@@ -1084,6 +1197,9 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (&selection_bin, "replacement field lost the selection"),
+        (&steal_bin, "sidebar took focus from another editor"),
+        (&missed_bin, "moving the sidebar ended an active edit"),
         (&missed_zero_bin, "undocking must clear settled height"),
         (&hidden_bin, "covered editor remained accessible"),
         (&duplicate_bin, "navigation bar published the editor twice"),
@@ -1112,72 +1228,33 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             &focus_bin,
             "presented editor must receive focus and local dismissal",
         ),
+        (
+            &refocus_bin,
+            "retained and unmarked fields cannot recapture focus",
+        ),
+        (&forced_bin, "command-only order and local dismissal"),
+        (&stale_end_bin, "stale completion must be ignored"),
+        (
+            &partial_bin,
+            "partial-width keyboard must leave the viewport and fold sample unchanged",
+        ),
+        (
+            &no_observers_bin,
+            "first-open keyboardWillChangeFrameNotification must shrink",
+        ),
+        (
+            &race_seed_bin,
+            "first-open keyboardWillChangeFrameNotification must shrink",
+        ),
+        (&stale_hide_bin, "keyboardWillHideNotification must restore"),
     ] {
-        let result = run_on_sim(&sim, binary);
+        let result = sim.run_probe(binary).expect("run keyboard mutation");
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
             !result.status.success() && error.contains(failure),
-            "{failure}: {error}"
+            "{}: expected {failure}, got {}: {error}",
+            binary.display(),
+            result.status
         );
     }
-
-    let refocused = run_on_sim(&sim, &refocus_bin);
-    assert!(!refocused.status.success());
-    assert!(String::from_utf8_lossy(&refocused.stderr)
-        .contains("retained and unmarked fields cannot recapture focus"));
-
-    let forced = run_on_sim(&sim, &forced_bin);
-    assert!(!forced.status.success());
-    assert!(
-        String::from_utf8_lossy(&forced.stderr).contains("command-only order and local dismissal")
-    );
-
-    let stale = run_on_sim(&sim, &stale_end_bin);
-    assert!(!stale.status.success());
-    assert!(String::from_utf8_lossy(&stale.stderr).contains("stale completion must be ignored"));
-
-    let partial_res = run_on_sim(&sim, &partial_bin);
-    assert!(!partial_res.status.success());
-    assert!(
-        String::from_utf8_lossy(&partial_res.stderr)
-            .contains("partial-width keyboard must leave the viewport and fold sample unchanged"),
-        "unexpected partial-width seed stderr: {}",
-        String::from_utf8_lossy(&partial_res.stderr)
-    );
-
-    let no_obs_res = run_on_sim(&sim, &no_observers_bin);
-    assert!(
-        !no_obs_res.status.success(),
-        "W1 seeded KeyboardHost.swift without keyboard observers MUST fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&no_obs_res.stderr)
-            .contains("first-open keyboardWillChangeFrameNotification must shrink"),
-        "unexpected no-observers stderr: {}",
-        String::from_utf8_lossy(&no_obs_res.stderr)
-    );
-
-    let race_res = run_on_sim(&sim, &race_seed_bin);
-    assert!(
-        !race_res.status.success(),
-        "W1 seeded KeyboardHost.swift ignoring laidOutMinY MUST fail the first-open race"
-    );
-    assert!(
-        String::from_utf8_lossy(&race_res.stderr)
-            .contains("first-open keyboardWillChangeFrameNotification must shrink"),
-        "unexpected race seed stderr: {}",
-        String::from_utf8_lossy(&race_res.stderr)
-    );
-
-    let stale_hide_res = run_on_sim(&sim, &stale_hide_bin);
-    assert!(
-        !stale_hide_res.status.success(),
-        "W1 seeded KeyboardHost.swift falling back to stale keyboardLayoutGuide on hide MUST fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&stale_hide_res.stderr)
-            .contains("keyboardWillHideNotification must restore"),
-        "unexpected stale-hide stderr: {}",
-        String::from_utf8_lossy(&stale_hide_res.stderr)
-    );
 }

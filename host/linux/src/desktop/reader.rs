@@ -26,6 +26,7 @@ enum Page {
 }
 
 /// Only admission can add bundled documents. A computed source has no file key.
+#[cfg_attr(test, derive(Default))]
 pub struct Documents(Vec<(usize, Page)>);
 
 impl crate::Http for Documents {
@@ -96,7 +97,7 @@ impl Documents {
             .filter(|page| match page {
                 Page::Passive(body) => !body.contains('\0'),
                 #[cfg(feature = "guest-trial")]
-                Page::Bundle(bundle) => bundle.entry == *source,
+                Page::Bundle(bundle) => bundle.0.entry == *source,
             });
         let grant = Grant {
             visit,
@@ -172,14 +173,12 @@ impl Grant {
 
     pub(super) fn current(&self, host: &Surface<'_>, visit: u64) -> bool {
         let scene = host.view.snapshot;
-        let node = self.target.node;
         self.visit == visit
             && self.session == scene.header.session
             && host.engine.webview_policy(self.session, self.target) == Some(self.resource)
             && host
                 .engine
-                .webview_grant(node)
-                .is_some_and(|(_, _, source)| self.source == source)
+                .webview_source_matches(self.session, self.target, &self.source)
     }
 }
 
@@ -427,8 +426,33 @@ async fn start(owner: &Weak<Load>, page: Page) -> Option<()> {
     }
 }
 
-async fn prepare(
-    owner: &Weak<Load>,
+/// Start a blank guest before launching a worker or displaying the page edition.
+/// No application page or message channel exists during this check.
+#[cfg(feature = "page-activities")]
+pub(super) fn check_process() -> Result<(), String> {
+    gtk4::init().map_err(|e| e.to_string())?;
+    let probe = async {
+        let context = web::WebContext::new();
+        let view = filtered_view(glib::Bytes::from_static(RULE), POLICY, Some(&context)).await?;
+        let answer = view
+            .evaluate_javascript_future("1", None, None)
+            .await
+            .ok()?;
+        (answer.to_int32() == 1).then_some(())
+    };
+    glib::MainContext::default()
+        .block_on(glib::future_with_timeout(
+            std::time::Duration::from_secs(30),
+            probe,
+        ))
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            "Cannot start WebKit. Check the Linux browser installation and relaunch.".into()
+        })
+}
+
+async fn filtered_view(
     rules: glib::Bytes,
     policy: &str,
     context: Option<&web::WebContext>,
@@ -436,7 +460,6 @@ async fn prepare(
     let dir = tempfile::tempdir().ok()?;
     let store = web::UserContentFilterStore::new(dir.path().to_str()?);
     let rule = store.save_future("offline", &rules).await.ok()?;
-    let load = owner.upgrade()?;
     let manager = web::UserContentManager::new();
     manager.add_filter(&rule);
     let session = web::NetworkSession::new_ephemeral();
@@ -480,6 +503,17 @@ async fn prepare(
         r.cancel();
         true
     });
+    Some(view)
+}
+
+async fn prepare(
+    owner: &Weak<Load>,
+    rules: glib::Bytes,
+    policy: &str,
+    context: Option<&web::WebContext>,
+) -> Option<web::WebView> {
+    let view = filtered_view(rules, policy, context).await?;
+    let load = owner.upgrade()?;
     let process = owner.clone();
     view.connect_web_process_terminated(move |_, _| refuse(&process));
     let failed = owner.clone();
@@ -648,6 +682,7 @@ fn seeded_reader_sources_accept_only_inline_html() {
 
 #[test]
 fn seeded_reader_reports_load_once_after_the_first_accepted_measurement() {
+    use super::backend::Backend as _;
     let plan = contract::compile(
         r#"component App:
   state loads = 0
@@ -691,12 +726,18 @@ fn seeded_reader_reports_load_once_after_the_first_accepted_measurement() {
     host.size_document(detached).unwrap();
     host.size_document(measure(&mount, 180.)).unwrap();
     check(&host, "Loads 0");
+    let staged = host.stage();
+    host.hold_presentation();
     host.size_document(measure(&mount, 240.)).unwrap();
+    assert!(grant.current(&host.surface(), 1));
+    assert!(!grant.current(&host.surface(), 2));
+    host.present(staged).unwrap();
     check(&host, "Loads 1");
     host.size_document(measure(&mount, 240.)).unwrap();
     check(&host, "Loads 1");
     let pending = Arc::default();
     host.press(host.find("replace").unwrap()).unwrap();
+    assert!(!grant.current(&host.surface(), 1));
     host.size_document(measure(&pending, 240.)).unwrap();
     check(&host, "Loads 1");
 }
