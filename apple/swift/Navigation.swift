@@ -85,7 +85,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
   private static let placeholderVisitBit: UInt64 = 1 << 63
 
-  fileprivate var backGuardsActive: Bool {
+  var backGuardsActive: Bool {
     #if BACK_GUARDS && RESIDENT
       return usesBackGuards
     #elseif BACK_GUARDS
@@ -181,9 +181,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           #if NATIVE_HINTS && DEVELOPMENT
             worked("navigation-stack", outlet)
           #endif
-          #if DEVELOPMENT
-            worked("back-pop-staged", outlet)
-          #endif
+          worked("back-pop-staged", outlet)
           pendingPops[outlet] = stack.last
           continue
         }
@@ -982,9 +980,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
 
     func updateBackGuard(_ entry: ExactSceneEntry) {
-      #if DEVELOPMENT
-        worked("back-guard-check", entry.node)
-      #endif
+      worked("back-guard-check", entry.node)
       guard entry.visit < Self.placeholderVisitBit else { return }
       let ownerNav: UINavigationController? =
         entry.modal_group != 0
@@ -1006,9 +1002,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         && (entry.backGuarded
           || (nav.topViewController === controller && inspectorGuardsDetail(self, nav)))
       guard (item.routeBackAction != nil) != guarded else { return }
-      #if DEVELOPMENT
-        worked("back-guard-update", entry.node)
-      #endif
+      worked("back-guard-update", entry.node)
       // backAction preserves UIKit's button appearance and replaces its tap action.
       // https://developer.apple.com/documentation/uikit/uinavigationitem/backaction
       item.routeBackAction =
@@ -1054,15 +1048,20 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       let tabbedDelta =
         snapshot?.header.whole == 0
         && snapshot?.entries.contains { $0.presented_stack != 0 } == true
-      var orderParents: Set<ObjectIdentifier> = []
+    #else
+      let tabbedDelta = false
     #endif
+    var orderParents: Set<ObjectIdentifier> = []
     for (outlet, nav) in navigation {
       if tabBarOwnsOutletHook(self, outlet) {
         layoutTabBarHostHook(self)
         continue
       }
       layoutSplitColumns(outlet)
-      if splitColumnCount(outlet) > 1 { continue }
+      if splitColumnCount(outlet) > 1 {
+        if !tabbedDelta { orderParents.insert(ObjectIdentifier(self)) }
+        continue
+      }
       let placed =
         snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)
       var frame = bounds
@@ -1145,11 +1144,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       #else
         let target = placed?.0 ?? self
       #endif
-      if nav.view.superview !== target {
+      let inserting = nav.view.superview !== target
+      if inserting || !tabbedDelta { orderParents.insert(ObjectIdentifier(target)) }
+      if inserting {
         worked("navigation-insert", outlet)
-        #if NATIVE_HINTS
-          orderParents.insert(ObjectIdentifier(target))
-        #endif
         #if ALERTS
           attachStack(nav, to: target)
         #else
@@ -1163,46 +1161,39 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       #endif
       nav.view.layoutIfNeeded()
     }
-    #if NATIVE_HINTS
-      if tabbedDelta && orderParents.isEmpty { return }
-    #endif
-    if let snapshot = snapshot {
+    if tabbedDelta && orderParents.isEmpty { return }
+    if let snapshot, !orderParents.isEmpty {
       for id in mountOrder(snapshot.all) {
-        #if NATIVE_HINTS
-          if tabbedDelta {
-            let parents = [navigation[id]?.view.superview, views[id]?.superview]
-            guard
-              parents.compactMap({ $0.map(ObjectIdentifier.init) }).contains(
-                where: orderParents.contains)
-            else { continue }
-          }
-        #endif
-        #if DEVELOPMENT
-          if navigation[id]?.view.superview != nil { worked("ordered", id) }
-          if views[id]?.superview != nil { worked("ordered", id) }
-        #endif
-        if let view = views[id] {
-          view.superview?.bringSubviewToFront(view)
+        // Restore only siblings of outlets. Raising a scroll view's document
+        // here would cover UIKit's edge effect and scroll indicators.
+        if let view = views[id], let parent = view.superview,
+          orderParents.contains(ObjectIdentifier(parent))
+        {
+          worked("ordered", id)
+          parent.bringSubviewToFront(view)
           #if APPEARANCE
             if let layer = layers[id] {
               view.layer.superlayer?.insertSublayer(layer, below: view.layer)
             }
           #endif
         }
+        guard let nav = navigation[id], !tabBarOwnsOutletHook(self, id) else { continue }
         if splitColumnCount(id) > 1 {
-          if let primary = navigation[id]?.view, primary.superview === self {
-            bringSubviewToFront(primary)
-          }
+          guard orderParents.contains(ObjectIdentifier(self)) else { continue }
+          if nav.view.superview === self { bringSubviewToFront(nav.view) }
           for sec in splitColumnNavs() where splitColumnOwner(sec)?.outlet == id {
             let container = columnContainer(sec)
             container.view.superview?.bringSubviewToFront(container.view)
           }
-        } else if let view = navigation[id]?.view, !tabBarOwnsOutletHook(self, id) {
-          view.superview?.bringSubviewToFront(view)
+        } else if let parent = nav.view.superview, orderParents.contains(ObjectIdentifier(parent)) {
+          parent.bringSubviewToFront(nav.view)
+        } else {
+          continue
         }
+        worked("ordered", id)
       }
-      restoreExitOrderHook(self)
     }
+    restoreExitOrderHook(self)
   }
   #if ALERTS
     func attachStack(

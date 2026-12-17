@@ -1,6 +1,8 @@
 //! Apple timings are resolved once per plan and gated per mounted row. Rotation, scale,
 //! opacity and dimensions come from the mounted row, including in keyed lists.
 pub use crate::paint::rotates;
+
+pub mod literals;
 use crate::sites::{enclosing, literal_prop};
 use crate::AdmissionHost;
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
@@ -701,6 +703,15 @@ fn gesture_owner<const PRESENCE: bool>(plan: &Plan, node: &NodesRow) -> Option<G
         });
     }
     gesture_dataset::<PRESENCE>(plan, node.arm, dataset.expr)
+}
+
+pub fn pane_layout(dataset: &str) -> Option<String> {
+    exact_core_eval::native_props::string_property(dataset, "pane-layout").filter(|mode| {
+        matches!(
+            mode.as_str(),
+            "split" | "horizontal" | "vertical" | "overlay"
+        )
+    })
 }
 
 pub fn gesture_spec(dataset: &str) -> Option<String> {
