@@ -726,7 +726,7 @@ pub(crate) fn script(
         }
         let bindings =
             crate::shapes::kept(plan, crate::bindings::runtime(scoped)?, scoped, root_only)?;
-        let bindings = crate::bindings::cache_runtime(plan, bindings)?;
+        let bindings = crate::bindings::cache_runtime(plan, bindings, instances && !cold)?;
         js.push_str(&crate::leaf_updates::runtime(plan, bindings)?);
         crate::bindings::rollback(&runtime, plan.facts.cold_region.is_some())?
     } else {

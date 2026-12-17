@@ -743,10 +743,12 @@ pub(crate) fn wire(
         if data_module {
             runtime = module_turn(&runtime)?;
         }
+        let turn =
+            crate::routes::select_template(include_str!("focus-turn.js"), "module", data_module);
         script.push_str(&crate::routes::select_template(
-            include_str!("focus-turn.js"),
-            "module",
-            data_module,
+            &turn,
+            "commit-blur",
+            crate::routes::commit_blurs(plan),
         ));
     }
     script.push_str(&runtime);

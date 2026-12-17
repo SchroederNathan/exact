@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import assert from 'node:assert/strict';
 import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -326,6 +327,16 @@ async function forwardScalar(page, mode, size = 2) {
 const rowsAre = (size, count) => Array.from({length:size}, (_, index) => `${index}:${count}`);
 const rows = page => page.evaluate(`[...document.querySelectorAll('[data-testid=retained]')].map(node=>node.textContent)`);
 
+function blurOnPush(id, url, blur) {
+  return async ({page}) => {
+    await page.evaluate(`matrix.calls=[]; matrix.node(${JSON.stringify(id)}).focus(); matrix.node('push').click()`);
+    await frame(page);
+    assertFrame('blur settles before history', await read(page), {url,view:url,blur});
+    assert.deepEqual(await page.evaluate('matrix.blurs'), ['/detail'], 'blur starts after publication');
+    assert.deepEqual(await page.evaluate('matrix.calls'), [['pushState',url,url,0]], 'blur supplies one final history operation');
+  };
+}
+
 const checks = {
   async 'scroll-marker'({page}) {
     const marker = await page.evaluate(`fetch(location.href).then(r=>r.text()).then(html=>
@@ -441,13 +452,7 @@ const checks = {
     }
   },
 
-  async 'throwing-blur'({page}) {
-    await page.evaluate("matrix.node('refuse-blur').focus(); matrix.node('push').click()");
-    await frame(page);
-    assertFrame('throwing blur refuses only itself', await read(page), {url:'/detail', view:'/detail', blur:'0'});
-    assert.deepEqual(await page.evaluate('matrix.blurs'), ['/detail'], 'throwing blur starts after publication');
-  },
-
+  'throwing-blur': blurOnPush('refuse-blur','/detail','0'),
   async 'dialog-focus'({page}) {
     await click(page, 'reveal');
     await frame(page);
@@ -706,15 +711,7 @@ const checks = {
     ], 'real input and each held chunk both accept');
   },
 
-  async 'blur-navigates'({page}) {
-    await page.evaluate("matrix.calls=[]; matrix.node('navigate-blur').focus(); matrix.node('push').click()");
-    await frame(page);
-    assertFrame('blur navigation supplies the final route', await read(page), {url:'/other', view:'/other', blur:'1'});
-    assert.deepEqual(await page.evaluate('matrix.calls'), [['pushState','/other','/other',0]],
-      'blur navigation causes exactly one browser operation after publication');
-    assert.deepEqual(await page.evaluate('matrix.blurs'), ['/detail'], 'navigating blur starts after publication');
-  },
-
+  'blur-navigates': blurOnPush('navigate-blur','/other','1'),
   async 'supersession'({open, mode}) {
     const readings = [];
     for (const size of [8, 64]) {
@@ -1379,16 +1376,6 @@ export function historyCommitTests({test, tab, afterAll}) {
     }
   }
   for (const mode of ['dev','release']) {
-    test(`history commits delayed blur seed/${mode}`, async () => {
-      const seed = source => attachProbe(source,
-        'if(!publishing||!cacheUndo)return run(e);', 'return run(e);');
-      await assert.rejects(() => run('blur-navigates', mode, {seed}), error => {
-        assert.equal(error.code, 'ERR_ASSERTION');
-        assert.equal(error.message.split('\n',1)[0], 'blur navigation causes exactly one browser operation after publication');
-        assert.deepEqual(error.actual, [['pushState','/detail','/detail',0],['pushState','/other','/other',0]]);
-        return true;
-      });
-    }, deadline);
     for (const size of [24,192]) for (const scrollers of [true,false]) {
       test(`history commits window write law/${mode}/${size}/${Number(scrollers)}`,
         ()=>windowWork(mode,size,scrollers),deadline);
@@ -1399,6 +1386,8 @@ export function historyCommitTests({test, tab, afterAll}) {
     },deadline);
   }
   const seeds = [
+    ['blur-navigates','delayed-blur','blur supplies one final history operation',['dev','release'],
+      [['pushState','/detail','/detail',0],['pushState','/other','/other',0]]],
     ['held-release-chunk','drop-held-input','real input and each held chunk both accept',['dev','release']],
     ['window-reload','manual-window','declared element scroller leaves document reload to Chromium',['dev','release']],
     ['supersession','history-scan','push and tab change enumerate no history',['dev','release']],
@@ -1408,11 +1397,12 @@ export function historyCommitTests({test, tab, afterAll}) {
     ['scalar-forward','pop-rescan','scalar pop enumerates history once',['dev','release']],
     ['retained-scroll-and-focus','scroll-on-focus','landing focus does not scroll to the offscreen heading',['dev','release']],
   ];
-  for (const [name, seed, label, modes] of seeds) for (const mode of modes) {
+  for (const [name, seed, label, modes, actual] of seeds) for (const mode of modes) {
     const options = specs.find(([candidate])=>name===candidate)[1];
     test(`history commits seed ${seed}/${mode}`,async()=>{
       await assert.rejects(()=>run(name,mode,{...options,seed}),
-        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===label);
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===label&&
+          (!actual||isDeepStrictEqual(error.actual,actual)));
       console.info('HISTORY_SEED',JSON.stringify({seed,mode,assertion:label}));
     },deadline);
   }

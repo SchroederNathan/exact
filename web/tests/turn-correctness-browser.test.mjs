@@ -137,6 +137,107 @@ test('non-reentrant publication is refused by the same native blur check',async(
  expect(actual.entries).toBe(2);
 });
 
+// A failed commit can replace records without changing the size of either cache.
+function trackBlurWrites(html) {
+ return once(html,'function cacheRefuse(){',`
+    window.beforePush=()=>{
+      const scope=acceptedScope;
+      const saved=[bindingCache,regionCache].map(cache=>[cache,new Map(cache)]);
+      window.restored=()=>[
+        scope===acceptedScope,
+        ...saved.map(([cache,old])=>cache.size===old.size&&[...old].every(([key,value])=>cache.get(key)===value))
+      ];
+    };
+    function cacheRefuse(){`);
+}
+async function duringBlur(kind) {
+ const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+ const field=get('draft-0');
+ field.value='preserved';
+ field.dispatchEvent(new InputEvent('input',{bubbles:true,data:field.value}));
+ if(kind==='traverse'){
+  click('push');
+  await frame();
+ }
+ const writes=[];
+ let modals=0;
+ const show=HTMLDialogElement.prototype.showModal;
+ HTMLDialogElement.prototype.showModal=function(){modals++;return show.call(this)};
+ for(const method of ['pushState','replaceState']){
+  const write=history[method];
+  history[method]=function(...args){
+   writes.push([method,args[2],get('route').textContent,modals]);
+   if(kind==='rollback')throw new DOMException('history write rejected','SecurityError');
+   return write.apply(this,args);
+  };
+ }
+ if(kind==='reentry'){
+  navigation.addEventListener('currententrychange',function blur(event){
+   if(event.navigationType!=='push')return;
+   navigation.removeEventListener('currententrychange',blur);
+   get('modal-blur').focus();
+   get('modal-blur').blur();
+  });
+ }else get(kind==='refuse'?'refuse-blur':'modal-blur').focus();
+ if(kind==='rollback')beforePush();
+ if(kind==='traverse'){
+  try{await navigation.back().finished}
+  catch(error){if(error.name!=='AbortError')throw error}
+ }else click('push');
+ await frame();
+ const result={writes:writes.slice(),modals,errors:pageErrors};
+ if(kind==='rollback'){
+  result.restored=restored();
+  result.path=location.pathname;
+  click('list');
+  await frame();
+ }
+ result.route=[location.pathname,get('route').textContent,navigation.currentEntry.getState().router.stack.at(-1)[2]];
+ result.blurred=get('blurred').textContent;
+ if(kind==='refuse'){
+  for(const id of ['other','list','back']){click(id);await frame()}
+ }
+ if(kind==='refuse'||kind==='rollback'){
+  const input=get('draft-0');
+  result.draft=input&&!input.closest('[inert]')?input.value:null;
+ }
+ return result;
+}
+for(const name of ['blur','blur-release']){
+ const run=(kind,mutate=s=>s)=>page(name,
+  evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)})`),
+  html=>mutate(kind==='rollback'?trackBlurWrites(html):html), "document.readyState==='complete'");
+ const push=['pushState','/detail','/detail',0], redirect=['pushState','/other','/other',0];
+ const visit={route:['/other','/other','/other'],blurred:'1',modals:1,errors:[]};
+ const refused={route:['/detail','/detail','/detail'],writes:[push],blurred:'0',modals:0,draft:'preserved',errors:[]};
+ const rollback={...refused,route:['/','/','/'],path:'/',writes:[redirect],restored:[true,true,true]};
+ test(name+' keeps the owner of a refused blur and defers unrelated input',async()=>{
+  expect(await run('refuse')).toEqual(refused);
+  expect(await run('reentry')).toEqual({...visit,writes:[push,redirect]});
+ });
+ test(name+' releases one redirect effect after a successful history call',async()=>{
+  expect(await run('redirect')).toEqual({...visit,writes:[redirect]});
+  expect(await run('traverse')).toEqual({...visit,writes:[['replaceState','/other','/other',0]]});
+  expect(await run('rollback')).toEqual(rollback);
+ });
+ test(name+' detects discarded owners and premature effects',async()=>{
+  const lost=await run('refuse',s=>once(s,'else routeSeen=seen;',''));
+  expect(lost).toEqual({...refused,draft:''});
+  const early=await run('redirect',s=>once(s,'if(previous&&routeFocus.field)previous.push(...commands);else ',''));
+  expect(early).toEqual({...visit,writes:[['pushState','/other','/other',1]]});
+  const unrelated=await run('reentry',s=>once(s,'routeFocus.field!==e.target','!publishing'));
+  expect(unrelated).toEqual({...visit,writes:[push],route:['/detail','/other','/other']});
+ });
+ test(name+' detects lost outer and inner undo records and early retirement',async()=>{
+  for(const mutation of ['cacheUndo=routeFocus.undo;','for(const op of cacheUndo)routeFocus.undo.push(op)']){
+   const lost=await run('rollback',s=>once(s,mutation,''));
+   expect(lost).toEqual({...rollback,restored:[true,false,false]});
+  }
+  const early=await run('rollback',s=>once(s,'if(!routeFocus.undo){scopeRetire(','{scopeRetire('));
+  expect(early).toEqual({...rollback,restored:[false,true,true]});
+ });
+}
+
 async function signedZero(evaluate){return evaluate(`(()=>{if(get('equal').textContent!=='true')throw Error('Contract zero equality changed');const signs=[get('sign').textContent];click('flip');signs.push(get('sign').textContent);click('flip');signs.push(get('sign').textContent);return signs;})()`)}
 const wantedZero=['-Infinity|-Infinity|-Infinity','Infinity|Infinity|Infinity','-Infinity|-Infinity|-Infinity'];
 test('scalar, list and record derive caches distinguish both signs of zero',async()=>{

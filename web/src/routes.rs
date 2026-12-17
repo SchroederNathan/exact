@@ -1251,6 +1251,7 @@ pub(crate) fn session(
     }
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
+    let source = select_template(&source, "commit-blur", commit_blurs(plan));
     let source = select_template(&source, "cold-continuation", continuation);
     let source = select_template(&source, "continuation", has_continuation);
     let source = select_template(&source, "startup", startup);

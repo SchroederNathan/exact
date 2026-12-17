@@ -30,6 +30,7 @@ export function reloadClamp(html,css) {
 
 function mutation({seed, fixture}) {
   if (typeof seed === 'function') return seed;
+  if (seed === 'delayed-blur') return source => attachProbe(source, 'function cacheBlur(e,run){', 'return run(e);');
   if (seed === 'eager-retirement' && fixture === undefined) {
     return source => attachProbe(source, retirementAnchor, 'if(target)routeRetire(nav);', true);
   }

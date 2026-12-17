@@ -998,7 +998,14 @@ pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<S
             ),
             (
                 "/*cache.accept*/",
-                if journal { "cacheUndo=null;" } else { "" },
+                if !journal {
+                    ""
+                } else if crate::routes::commit_blurs(plan) {
+                    // The enclosing history write can still refuse an accepted blur.
+                    "if(!routeFocus.undo)cacheUndo=null;"
+                } else {
+                    "cacheUndo=null;"
+                },
             ),
         ],
     )
@@ -1022,7 +1029,7 @@ pub(crate) fn cache_declarations(plan: &Plan) -> &'static str {
     }
 }
 
-pub(crate) fn cache_runtime(plan: &Plan, runtime: String) -> Result<String, String> {
+pub(crate) fn cache_runtime(plan: &Plan, runtime: String, scopes: bool) -> Result<String, String> {
     if !plan.facts.covered_regions.get() {
         return Ok(runtime);
     }
@@ -1040,7 +1047,11 @@ pub(crate) fn cache_runtime(plan: &Plan, runtime: String) -> Result<String, Stri
         ],
     )?;
     // Preparation may replace cache records still owned by the accepted view.
-    Ok(format!("{}{runtime}", include_str!("binding-journal.js")))
+    let journal =
+        crate::routes::select_template(include_str!("binding-journal.js"), "scopes", scopes);
+    let journal =
+        crate::routes::select_template(&journal, "commit-blur", crate::routes::commit_blurs(plan));
+    Ok(format!("{journal}{runtime}"))
 }
 pub(crate) fn dom(
     source: &str,
@@ -1320,11 +1331,26 @@ fn scope_header(plan: &Plan, locals: bool) -> Result<String, String> {
     let retire = crate::active::events::replace_once(retire, "/*scope.entry.retired*/", &forget)?;
     Ok(format!("{}{retire}", include_str!("binding-scopes.js")))
 }
-pub(crate) fn scope_wire(script: &str, commit: &str, snapshot: bool) -> Result<String, String> {
-    if snapshot {
+pub(crate) fn scope_wire(
+    plan: &Plan,
+    script: &str,
+    commit: &str,
+    snapshot: bool,
+) -> Result<String, String> {
+    let source = if snapshot {
         hooks(script, SCOPE_COMMIT_HOOKS)
     } else {
         crate::active::events::replace_once(script, commit, &format!("{commit}{RETIRE}"))
+    }?;
+    if plan.facts.covered_regions.get() && crate::routes::commit_blurs(plan) {
+        // Only the outer commit can retire the previously accepted scope.
+        crate::active::events::replace_once(
+            &source,
+            RETIRE,
+            &format!("if(!routeFocus.undo){{{RETIRE}}}"),
+        )
+    } else {
+        Ok(source)
     }
 }
 

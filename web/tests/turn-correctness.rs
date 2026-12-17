@@ -181,6 +181,11 @@ fn nested_focus_commit_fixture_publishes() {
 }
 
 #[test]
+fn covered_blur_fixture_publishes() {
+    covered_publications("blur", include_str!("fixtures/turn-blur.contract"));
+}
+
+#[test]
 fn signed_zero_cache_fixture_publishes() {
     publish("zero", include_str!("fixtures/turn-zero.contract"), true);
 }
