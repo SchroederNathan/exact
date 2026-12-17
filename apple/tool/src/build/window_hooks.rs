@@ -623,6 +623,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#);
     }
     if hooks.scroll
+        && hooks.viewport
         && (hooks.owner.scroll_policy || hooks.resident || hooks.development)
         && !hooks.canvas
     {

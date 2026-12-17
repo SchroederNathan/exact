@@ -120,6 +120,26 @@ component App
 }
 
 #[test]
+fn development_links_scroll_policy_only_with_the_viewport_writer() {
+    for scroll in [false, true] {
+        for viewport in [false, true] {
+            let hooks = crate::build::swift_hooks::SwiftHooks {
+                development: true,
+                scroll,
+                viewport,
+                ..Default::default()
+            };
+            let mut out = String::new();
+            hooks.emit(&mut out);
+            assert_eq!(
+                out.contains("ViewportScrollInsets.Policy"),
+                scroll && viewport
+            );
+        }
+    }
+}
+
+#[test]
 fn authored_scroll_policy_selects_the_existing_viewport_writer() {
     for (declaration, selected) in [
         ("", false),
