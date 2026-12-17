@@ -663,6 +663,17 @@ fn runtime_for(
         }
         out.push_str(INPUT_END);
     }
+    if routed && hooks.covered_regions && kinds.contains(&EventKind::Blur) {
+        // The route commit reads the destination after blur. Give that handler
+        // its own rollback boundary while the outer commit owns history.
+        out.push_str(
+            "if(row.event[0]==='blur'){n.addEventListener('blur',e=>{\
+             if(!publishing||!cacheUndo)return run(e);\
+             const outer=cacheUndo;cacheUndo=null;\
+             try{run(e)}finally{cacheUndo=outer}\
+             },row.event[1]==='Capture');return;}",
+        );
+    }
     if kinds.contains(&EventKind::Selectionchange) || kinds.contains(&EventKind::Select) {
         removal.push_str(include_str!("selection.js"));
         out.push_str("if(row.event[0]==='selectionchange'||row.event[0]==='select'){attachSelection(n,row.event[0],run);return;}");

@@ -958,6 +958,7 @@ pub(crate) fn script(
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));
     row_hooks.route_blur = crate::routes::commit_blurs(plan);
+    row_hooks.covered_regions = plan.facts.covered_regions.get();
     row_hooks.unbound_multi_input = !routed
         && multi
         && plan.view_nodes().any(|(_, node)| {

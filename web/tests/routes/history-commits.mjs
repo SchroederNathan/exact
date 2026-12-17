@@ -1379,6 +1379,16 @@ export function historyCommitTests({test, tab, afterAll}) {
     }
   }
   for (const mode of ['dev','release']) {
+    test(`history commits delayed blur seed/${mode}`, async () => {
+      const seed = source => attachProbe(source,
+        'if(!publishing||!cacheUndo)return run(e);', 'return run(e);');
+      await assert.rejects(() => run('blur-navigates', mode, {seed}), error => {
+        assert.equal(error.code, 'ERR_ASSERTION');
+        assert.equal(error.message.split('\n',1)[0], 'blur navigation causes exactly one browser operation after publication');
+        assert.deepEqual(error.actual, [['pushState','/detail','/detail',0],['pushState','/other','/other',0]]);
+        return true;
+      });
+    }, deadline);
     for (const size of [24,192]) for (const scrollers of [true,false]) {
       test(`history commits window write law/${mode}/${size}/${Number(scrollers)}`,
         ()=>windowWork(mode,size,scrollers),deadline);

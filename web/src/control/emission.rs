@@ -74,6 +74,7 @@ pub(crate) struct RowHooks {
     pub(crate) ordered: bool,
     /// The route commit blurs a focused node that listens for `blur` (`events::focused_blur`).
     pub(crate) route_blur: bool,
+    pub(crate) covered_regions: bool,
     /// A removed row retires the managed controls inside it.
     pub(crate) control_drop: bool,
     /// Page contains admitted native views that forward events by name into handlers.
@@ -112,6 +113,7 @@ impl Default for RowHooks {
             text_input: false,
             ordered: false,
             route_blur: false,
+            covered_regions: false,
             control_drop: false,
             native_views: false,
             after_patch: "",
