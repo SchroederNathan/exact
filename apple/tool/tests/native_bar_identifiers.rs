@@ -782,18 +782,27 @@ enum Main {
         check(ownsStack(), "the selected tab must still own the stack after the transition")
         check(window.windowScene?.activationState == .foregroundActive,
               "tab visibility requires an active scene")
+        // Add the marker after the handoff so a frozen preview cannot supply its colour.
+        let detail = detailVC.view!
+        let marker = UIView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
+        marker.backgroundColor = .magenta
+        marker.center = CGPoint(x: detail.bounds.midX, y: detail.bounds.midY)
+        detail.addSubview(marker)
         func showsStack() -> Bool {
-          guard nav.view.window === window, nav.view.isDescendant(of: controller.view) else { return false }
-          var visible = nav.view.convert(nav.view.bounds, to: window)
-          var ancestor: UIView? = nav.view
-          while let view = ancestor {
-            if view.isHidden || view.alpha == 0 { return false }
-            if view.clipsToBounds || view === window {
-              visible = visible.intersection(view.convert(view.bounds, to: window))
-            }
-            ancestor = view.superview
+          let point = detail.convert(marker.center, to: window)
+          guard marker.window === window, marker.isDescendant(of: nav.view),
+            nav.view.isDescendant(of: controller.view), window.bounds.contains(point)
+          else { return false }
+          var pixel = [UInt8](repeating: 0, count: 4)
+          pixel.withUnsafeMutableBytes { bytes in
+            let context = CGContext(
+              data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+            context.translateBy(x: 0.5 - point.x, y: 0.5 - point.y)
+            window.layer.render(in: context)
           }
-          return !visible.isEmpty
+          return pixel == [255, 0, 255, 255]
         }
         check(showsStack(), "the navigation stack must be visible when the tab transition finishes")
         let slot = selected.viewController!.view!
@@ -808,7 +817,13 @@ enum Main {
         nav.view.transform = CGAffineTransform(translationX: 2 * window.bounds.width, y: 0)
         check(!showsStack(), "an offscreen stack must not count as visible")
         nav.view.transform = transform
+        let cover = UIView(frame: slot.bounds)
+        cover.backgroundColor = .black
+        slot.addSubview(cover)
+        check(!showsStack(), "an opaque sibling must hide the selected stack")
+        cover.removeFromSuperview()
         check(showsStack(), "the visibility controls must restore the selected stack")
+        marker.removeFromSuperview()
       }
     }
 
