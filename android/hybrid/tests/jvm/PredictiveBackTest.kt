@@ -1294,14 +1294,16 @@ object PredictiveBackTest {
         requireEquals(1L, inspTarget.singleIncomingVisit, "inspector dismiss_group fences second swipe to base A")
     }
 
-    private fun assertEngineWireParity(
-        name: String,
-        scene: SceneState,
-        expectedVisit: Long,
-        expectedOutNode: Int,
-        expectedGuarded: Boolean,
-        expectedIncoming: IntArray,
-    ) {
+    private data class BackExpectation(
+        val name: String,
+        val expectedVisit: Long,
+        val expectedOutNode: Int,
+        val expectedGuarded: Boolean,
+        val expectedIncoming: IntArray,
+        val successor: Long,
+    )
+
+    private fun BackExpectation.check(scene: SceneState) {
         val target = ExactPredictiveBack.resolveStackTarget(scene)
         requireTrue(target != null) {
             val n = scene.nodes[expectedOutNode]
@@ -1314,6 +1316,7 @@ object PredictiveBackTest {
         requireTrue(actualIncoming.contentEquals(expectedIncoming)) {
             "parity[$name] incomingNodeIds: expected ${expectedIncoming.contentToString()}, got ${actualIncoming.contentToString()}"
         }
+        requireEquals(successor, target.singleIncomingVisit, "parity[$name] singleIncomingVisit")
     }
 
     private fun ByteBuffer.readCount(label: String, width: Int = 1): Int {
@@ -1330,8 +1333,7 @@ object PredictiveBackTest {
         val caseCount = buf.int
         requireEquals(10, caseCount, "real-engine parity cases")
         val verified = mutableSetOf<String>()
-        // Enabled and disabled Back handlers produce the same guarded entry.
-        data class BackFrame(val entries: List<SceneEntry>, val guardDisabled: Boolean?)
+        data class BackFrame(val entries: Map<Long, SceneEntry>, val guardDisabled: Boolean?)
         val transitions = mutableSetOf<BackFrame>()
         var seededCaught = false
         repeat(caseCount) {
@@ -1354,8 +1356,10 @@ object PredictiveBackTest {
                     "engine revision did not advance during $name"
                 }
             }
-            // Only the routed state at Back matters, independent of earlier frames and viewport size.
-            val routing = scene.entries.map { it.copy(colX = 0f, colW = 0f) }
+            // Layout, serialization order and earlier frames do not change the route at Back.
+            val routing = scene.entries.associate { it.visit to it.copy(colX = 0f, colW = 0f) }
+            requireTrue(routing.size == scene.entries.size) { "duplicate engine visit during $name" }
+            // The guarded and disabled variants in PARITY_GUARDED_AND_MODAL_APP share one entry.
             val handler = scene.nodes.values.singleOrNull { it.testId == "guarded-back" }
             requireTrue(transitions.add(BackFrame(routing, handler?.isDisabled))) { "repeated engine transition for $name" }
             val expectedVisit = buf.long
@@ -1363,10 +1367,12 @@ object PredictiveBackTest {
             val guard = buf.get().toInt()
             requireTrue(guard in 0..1) { "invalid engine guard byte for $name" }
             val expectedGuarded = guard == 1
-            val incCount = buf.readCount("incoming count", Int.SIZE_BYTES)
-            val expectedIncoming = IntArray(incCount) { buf.int }.sortedArray()
-
-            assertEngineWireParity(name, scene, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)
+            val incCount = buf.readCount("incoming count", Int.SIZE_BYTES + Long.SIZE_BYTES)
+            val revealed = List(incCount) { buf.int to buf.long }
+            val expectedIncoming = revealed.map { it.first }.sorted().toIntArray()
+            val successor = revealed.singleOrNull()?.second ?: ExactPredictiveBack.UNSET_VISIT
+            val expected = BackExpectation(name, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming, successor)
+            expected.check(scene)
 
             if (!seededCaught && scene.entries.size >= 2 && !expectedGuarded && expectedIncoming.isNotEmpty()) {
                 fun refuse(reason: String, check: () -> Unit) {
@@ -1380,15 +1386,15 @@ object PredictiveBackTest {
                 }
                 val visit = expectedVisit xor 1L
                 refuse("outgoingVisit: expected <$visit>, got <$expectedVisit>") {
-                    assertEngineWireParity(name, scene, visit, expectedOutNode, expectedGuarded, expectedIncoming)
+                    expected.copy(expectedVisit = visit).check(scene)
                 }
                 val node = expectedOutNode xor 1
                 refuse("outgoingNodeId: expected <$node>, got <$expectedOutNode>") {
-                    assertEngineWireParity(name, scene, expectedVisit, node, expectedGuarded, expectedIncoming)
+                    expected.copy(expectedOutNode = node).check(scene)
                 }
                 val incoming = expectedIncoming.copyOf().apply { this[0] = this[0] xor 1 }
                 refuse("incomingNodeIds: expected ${incoming.contentToString()}, got ${expectedIncoming.contentToString()}") {
-                    assertEngineWireParity(name, scene, expectedVisit, expectedOutNode, expectedGuarded, incoming)
+                    expected.copy(expectedIncoming = incoming).check(scene)
                 }
 
                 fun withEntries(change: (SceneEntry) -> SceneEntry) = SceneState().apply {
@@ -1409,7 +1415,7 @@ object PredictiveBackTest {
                 requireEquals(null, ExactPredictiveBack.resolveStackTarget(stripped), "missing isBackTop")
                 val hidden = withEntries { it.copy(isBackIncoming = false) }
                 refuse("incomingNodeIds: expected ${expectedIncoming.contentToString()}, got []") {
-                    assertEngineWireParity(name, hidden, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)
+                    expected.check(hidden)
                 }
                 seededCaught = true
             }

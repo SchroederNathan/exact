@@ -13,7 +13,7 @@ struct ParityCase {
     expected_outgoing_visit: u64,
     expected_outgoing_node_id: u32,
     guard_byte: u8,
-    expected_incoming_node_ids: Vec<u32>,
+    expected_incoming: Vec<(u32, u64)>,
 }
 
 enum BackOutcome {
@@ -93,8 +93,8 @@ fn capture_parity(
     if disabled {
         assert!(delta.is_none(), "{name}: disabled Back published a change");
     }
-    if let Some(after_delta) = delta {
-        mirror.apply(&after_delta);
+    if let Some(after_delta) = delta.as_deref() {
+        mirror.apply(after_delta);
     }
     let after_top = session.back_top_visit();
     if guarded {
@@ -136,13 +136,25 @@ fn capture_parity(
             "{name}: guarded Back revealed a visit"
         );
     }
+    // The next swipe is fenced to the visit that actually survived Back.
+    let mut expected_incoming = Vec::new();
+    if !incoming_ids.is_empty() {
+        let after = decode_entr_from_delta(delta.as_deref().expect("Back must publish a delta"));
+        for id in incoming_ids {
+            let row = after
+                .iter()
+                .find(|row| row.node_id == id)
+                .unwrap_or_else(|| panic!("{name}: revealed node {id} has no surviving entry"));
+            expected_incoming.push((id, row.visit));
+        }
+    }
     ParityCase {
         name: name.to_string(),
         deltas,
         expected_outgoing_visit: outgoing_row.visit,
         expected_outgoing_node_id: outgoing_row.node_id,
         guard_byte: u8::from(outgoing_row.back_guarded),
-        expected_incoming_node_ids: incoming_ids,
+        expected_incoming,
     }
 }
 
@@ -161,9 +173,10 @@ fn parity_fixture(cases: &[ParityCase]) -> Vec<u8> {
         out.extend_from_slice(&c.expected_outgoing_visit.to_le_bytes());
         out.extend_from_slice(&c.expected_outgoing_node_id.to_le_bytes());
         out.push(c.guard_byte);
-        out.extend_from_slice(&(c.expected_incoming_node_ids.len() as u32).to_le_bytes());
-        for &id in &c.expected_incoming_node_ids {
+        out.extend_from_slice(&(c.expected_incoming.len() as u32).to_le_bytes());
+        for &(id, visit) in &c.expected_incoming {
             out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&visit.to_le_bytes());
         }
     }
     out
@@ -253,12 +266,47 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
     }
     reject(&parity_fixture(&replay), duplicate);
 
+    fn change_entries(
+        case: &mut ParityCase,
+        change: impl FnOnce(&mut [exact_android::entries_delta::EntryDeltaRow]),
+    ) {
+        let delta = case.deltas.last_mut().unwrap();
+        let mut entries = decode_entr_from_delta(delta);
+        let mut tail = Vec::new();
+        encode_entries_tail(&mut tail, &entries);
+        assert!(delta.ends_with(&tail));
+        delta.truncate(delta.len() - tail.len());
+        change(&mut entries);
+        encode_entries_tail(delta, &entries);
+    }
+    let mut reordered = repeated.clone();
+    change_entries(reordered.last_mut().unwrap(), |rows| rows.reverse());
+    reject(&parity_fixture(&reordered), duplicate);
+    seed(
+        "duplicate engine visit during wide-split-col1-push",
+        |cases| {
+            change_entries(cases.last_mut().unwrap(), |rows| {
+                rows[0].visit = rows[1].visit
+            });
+        },
+    );
+    let successor = cases[0].expected_incoming[0].1;
+    let wrong = successor ^ 0x1000;
+    let mut altered = cases.to_vec();
+    change_entries(&mut altered[0], |rows| {
+        rows.iter_mut()
+            .find(|row| row.is_back_incoming)
+            .unwrap()
+            .visit = wrong;
+    });
+    reject(
+        &parity_fixture(&altered),
+        &format!("parity[push-detail] singleIncomingVisit: expected <{successor}>, got <{wrong}>"),
+    );
+
     // The last byte of the encoded entry is padding. It cannot distinguish two pushes.
     let delta = repeated.last_mut().unwrap().deltas.last_mut().unwrap();
     let entries = decode_entr_from_delta(delta);
-    let mut tail = Vec::new();
-    encode_entries_tail(&mut tail, &entries);
-    assert!(delta.ends_with(&tail));
     *delta.last_mut().unwrap() = 1;
     assert_eq!(decode_entr_from_delta(delta), entries);
     reject(&parity_fixture(&repeated), duplicate);
@@ -281,8 +329,9 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
     reject(&malformed, "invalid engine case name");
 
     let delta_count = name + cases[0].name.len();
-    let incoming = &cases.last().unwrap().expected_incoming_node_ids;
-    let incoming_count = valid.len() - (incoming.len() + 1) * size_of::<u32>();
+    let incoming = &cases.last().unwrap().expected_incoming;
+    let incoming_count =
+        valid.len() - size_of::<u32>() - incoming.len() * (size_of::<u32>() + size_of::<u64>());
     let too_many = (valid.len() as u32 + 1).to_le_bytes();
     for (field, offset) in [
         ("name length", size_of::<u32>()),
