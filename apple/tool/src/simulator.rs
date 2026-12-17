@@ -85,7 +85,8 @@ fn simctl_with_limit(args: &[&str], limit: Duration) -> Result<String> {
     crate::checked_output("simctl", args, simctl_output(args, limit)?)
 }
 
-/// A seeded probe must distinguish its own exit code from a crash or a simulator failure.
+/// Return both streams and the status even when simctl exits unsuccessfully.
+/// Launch, capture and deadline failures return an error.
 pub fn simctl_output(args: &[&str], limit: Duration) -> Result<Output> {
     let mut command = tool_command("xcrun");
     command.arg("simctl").args(args).current_dir(root());
