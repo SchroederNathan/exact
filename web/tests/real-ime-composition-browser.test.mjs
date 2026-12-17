@@ -786,7 +786,9 @@ test('real Chromium CDP IME composition refuses marked-text overwrite, double-co
     try {
       servers[mode].setSeed(PRIMARY_SEED);
       const overwriteErr = await captureAsyncError(() => runImeJourney(browser, servers[mode].origin, mode));
-      expect(overwriteErr, `${PRIMARY_SEED} (${mode})`).toContain('marked text overwritten during active IME composition');
+      expect(overwriteErr, `${PRIMARY_SEED} (${mode})`).toBe(
+        `marked text overwritten during active IME composition (${mode}): draft-input.value="server-reset" expected="かん"`,
+      );
       if (mode === 'release') primaryDiagnostic = overwriteErr;
 
       servers[mode].setSeed('chrome-ime-double-commit');
@@ -814,5 +816,5 @@ test('real Chromium CDP IME composition refuses marked-text overwrite, double-co
     }
   }
   expect(primaryDiagnostic).not.toBeNull();
-  console.error(`seed refused: ${PRIMARY_SEED} :: ${primaryDiagnostic}`);
+  console.error(`seed refused: chrome-ime-composition :: ${primaryDiagnostic}`);
 }, 90_000);
