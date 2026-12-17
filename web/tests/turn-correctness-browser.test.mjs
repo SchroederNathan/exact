@@ -404,7 +404,8 @@ for(const name of ['blur-dialog','blur-dialog-release']){
   expect(early).toEqual({...visit,writes:[['pushState','/detail','/detail',1]]});
  });
 }
-for(const name of ['blur','blur-release']){
+for(const name of ['blur','blur-release','blur-instance','blur-instance-release']){
+ const flat=name.startsWith('blur-instance');
  const run=(kind,mutate)=>runBlur(name,kind,mutate);
  const push=['pushState','/detail','/detail',0], redirect=['pushState','/other','/other',0];
  const visit={route:['/other','/other','/other'],blurred:'1',requests:[['POST','/other',1]],modals:1,errors:[]};
@@ -422,7 +423,7 @@ for(const name of ['blur','blur-release']){
   expect(pushed).toEqual({...visit,writes:[redirect],journey:[]});
   expect(await run('rollback')).toEqual(rollback);
   const stale=await run('rollback',s=>once(s,'if(saved?.rows&&prepared!==saved.rows)','if(false)'));
-  expect(stale).toEqual({...rollback,route:['/','/other','/'],blurred:'1',draft:null});
+  expect(stale).toEqual({...rollback,route:['/','/other','/'],blurred:'1',draft:flat?'preserved':null});
  });
  test(name+' detects discarded owners and premature effects',async()=>{
   const lost=await run('refuse',s=>once(s,s.includes('$c.routeSeen')?'else $c.routeSeen=seen;':'else routeSeen=seen;',''));
@@ -437,7 +438,7 @@ for(const name of ['blur','blur-release']){
  test(name+' detects lost outer and inner undo records and early retirement',async()=>{
   for(const mutation of ['cacheUndo=routeBlur.undo;','for(const op of cacheUndo)routeBlur.undo.push(op)']){
    const lost=await run('rollback',s=>once(s,mutation,''));
-   expect(lost).toEqual({...rollback,restored:[true,false,false]});
+   expect(lost).toEqual({...rollback,restored:[true,false,flat]});
   }
   const early=await run('rollback',s=>once(s,'if(!routeBlur.undo){scopeRetire(','{scopeRetire('));
   expect(early).toEqual({...rollback,restored:[false,true,true]});

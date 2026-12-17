@@ -664,7 +664,7 @@ fn runtime_for(
         out.push_str(INPUT_END);
     }
     if route_blur && kinds.contains(&EventKind::Blur) {
-        if hooks.covered_regions {
+        if hooks.cache_journal {
             out.push_str(
                 "if(row.event[0]==='blur'){n.addEventListener('blur',e=>cacheBlur(e,run),row.event[1]==='Capture');return;}",
             );

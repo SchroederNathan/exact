@@ -981,7 +981,7 @@ pub(crate) fn cache_turn(
     instances: bool,
     routed: bool,
 ) -> Result<String, String> {
-    let journal = plan.facts.covered_regions.get();
+    let journal = plan.facts.cache_journal.get();
     // A staged dialog takes reentry before the cache or scope can change.
     let scope = instances
         && plan.facts.cold_region.is_none()
@@ -1019,7 +1019,7 @@ pub(crate) fn cache_turn(
 fn cache_reentry(plan: &Plan, routed: bool) -> &'static str {
     // A platform notification can synchronously submit input during preparation.
     // Run that input against the settled view, with its own rollback boundary.
-    if plan.facts.covered_regions.get() {
+    if plan.facts.cache_journal.get() {
         "if(cacheUndo){queueMicrotask(()=>turn(body));return;}"
     } else if routed && crate::routes::commit_blurs(plan) {
         // Only the departing field's own listener can enter the publishing turn.
@@ -1030,7 +1030,7 @@ fn cache_reentry(plan: &Plan, routed: bool) -> &'static str {
 }
 
 pub(crate) fn cache_declarations(plan: &Plan) -> &'static str {
-    if plan.facts.covered_regions.get() {
+    if plan.facts.cache_journal.get() {
         "const bindingCache=cacheTrack(new Map()),regionCache=cacheTrack(new Map());"
     } else {
         "const bindingCache=new Map(),regionCache=new Map();"
@@ -1038,7 +1038,7 @@ pub(crate) fn cache_declarations(plan: &Plan) -> &'static str {
 }
 
 pub(crate) fn cache_runtime(plan: &Plan, runtime: String, scopes: bool) -> Result<String, String> {
-    if !plan.facts.covered_regions.get() {
+    if !plan.facts.cache_journal.get() {
         return Ok(runtime);
     }
     let runtime = hooks(
@@ -1338,7 +1338,7 @@ fn scope_header(plan: &Plan, locals: bool) -> Result<String, String> {
     };
     let retire = crate::active::events::replace_once(retire, "/*scope.entry.retired*/", &forget)?;
     // Visiting each prepared scope includes keys created and dropped in the same turn.
-    let retire = if plan.facts.covered_regions.get() && crate::routes::commit_blurs(plan) {
+    let retire = if plan.facts.cache_journal.get() && crate::routes::commit_blurs(plan) {
         crate::active::events::replace_once(
             &retire,
             "walk(old,next);",
@@ -1360,7 +1360,7 @@ pub(crate) fn scope_wire(
     } else {
         crate::active::events::replace_once(script, commit, &format!("{commit}{RETIRE}"))
     }?;
-    if plan.facts.covered_regions.get() && crate::routes::commit_blurs(plan) {
+    if plan.facts.cache_journal.get() && crate::routes::commit_blurs(plan) {
         // Only the outer commit can retire the previously accepted scope.
         crate::active::events::replace_once(
             &source,

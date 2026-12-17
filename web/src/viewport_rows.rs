@@ -417,7 +417,7 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         } else {
             ""
         };
-        let cached = if plan.facts.covered_regions.get() {
+        let cached = if plan.facts.cache_journal.get() {
             "bindingCache.clear();regionCache.clear();if(typeof deriveCache!=='undefined')deriveCache.clear();"
         } else {
             ""

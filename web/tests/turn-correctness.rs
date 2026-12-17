@@ -208,6 +208,11 @@ fn route_blur_fixtures_publish() {
         .split_once("      for t in nav.tabs key=t.name:")
         .unwrap();
     covered_publications("blur-plain", plain);
+    let (_, editor) = source.split_once("component Editor:").unwrap();
+    let instances = format!(
+        "{plain}      for id in [0, 1] key=id:\n        Editor(id=id)\ncomponent Editor:{editor}"
+    );
+    covered_publications("blur-instance", &instances);
     let pop = source
         .replace(redirect, "    nav = back(nav)\n")
         .replace(effects, "");

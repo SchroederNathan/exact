@@ -298,7 +298,7 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
     } else {
         helper
     };
-    let helper = if plan.facts.covered_regions.get() {
+    let helper = if plan.facts.cache_journal.get() {
         journal(&helper)?
     } else {
         helper
