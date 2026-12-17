@@ -1,4 +1,5 @@
 use super::*;
+use exact_android::entries_delta::EntryDeltaRow;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,19 @@ enum BackOutcome {
     Pop,
     Intercept,
     Disabled,
+}
+
+fn published_top_matches(entries: &[EntryDeltaRow], live: Option<u64>) -> bool {
+    let mut marked = entries.iter().filter(|row| row.is_back_top);
+    match live {
+        None => marked.next().is_none(),
+        Some(visit) => {
+            marked
+                .next()
+                .is_some_and(|row| row.visit == visit && row.selected && !row.is_placeholder())
+                && marked.next().is_none()
+        }
+    }
 }
 
 /// Drive a real `Session` to a pushed state, capture every wire `delta_buf`, execute `session.back()`,
@@ -72,13 +86,8 @@ fn capture_parity(
         .find(|e| e.visit == expected_top_visit)
         .unwrap_or_else(|| panic!("{name}: missing top entry for visit {expected_top_visit}"));
     assert!(
-        outgoing_row.is_back_top,
-        "{name}: ENTR wire row for top visit must carry is_back_top flag"
-    );
-    assert_eq!(
-        before_entries.iter().filter(|e| e.is_back_top).count(),
-        1,
-        "{name}: exactly one ENTR row may carry is_back_top"
+        published_top_matches(&before_entries, Some(expected_top_visit)),
+        "{name}: published Back top must select the outgoing visit"
     );
 
     let guarded = !matches!(expected, BackOutcome::Pop);
@@ -138,8 +147,12 @@ fn capture_parity(
     }
     // The next swipe is fenced to the visit that actually survived Back.
     let mut expected_incoming = Vec::new();
-    if !incoming_ids.is_empty() {
+    if !guarded {
         let after = decode_entr_from_delta(delta.as_deref().expect("Back must publish a delta"));
+        assert!(
+            published_top_matches(&after, after_top),
+            "{name}: published Back top and live Back fence disagree"
+        );
         for &id in &incoming_ids {
             let row = after
                 .iter()
@@ -274,10 +287,7 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
     }
     reject(&parity_fixture(&replay), duplicate);
 
-    fn change_entries(
-        case: &mut ParityCase,
-        change: impl FnOnce(&mut [exact_android::entries_delta::EntryDeltaRow]),
-    ) {
+    fn change_entries(case: &mut ParityCase, change: impl FnOnce(&mut [EntryDeltaRow])) {
         let delta = case.deltas.last_mut().unwrap();
         let mut entries = decode_entr_from_delta(delta);
         let mut tail = Vec::new();
@@ -762,21 +772,9 @@ fn only_a_single_ignored_jvm_filter_can_report_unavailable() {
     assert!(!isolated("--include-ignored --exact probe"));
 }
 
-#[test]
-#[ignore = "compiles stub, dialog-only, routed-without-dialogs, and full Android hybrid Kotlin graphs against Android SDK and executes PredictiveBackTest with real-engine P11 wire parity on JVM"]
-fn android_predictive_back_jvm_compile_and_regressions() {
-    assert!(
-        cfg!(all(exact_native, exact_dialogs, exact_back_fence)),
-        "run with RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' so CoreEngine back-guard and fence enforcement are compiled"
-    );
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let jdk = tools::Jdk::resolve();
-    let android_jar = tools::android_jar(36, true);
-    let (kotlinc, kotlin_stdlib) = tools::kotlin(&jdk);
-    let stage = TempDir::new("exact-pb-jvm");
-
+fn engine_cases() -> Vec<ParityCase> {
     let p = (390.0, 844.0);
-    let parity_cases = vec![
+    vec![
         push_detail("push-detail"),
         capture_parity(
             "push-3-deep",
@@ -841,7 +839,44 @@ fn android_predictive_back_jvm_compile_and_regressions() {
             &["open-first", "open-next-7"],
             BackOutcome::Pop,
         ),
-    ];
+    ]
+}
+
+#[cfg(all(exact_native, exact_dialogs, exact_back_fence))]
+#[test]
+fn engine_back_transitions_run_without_the_android_toolchain() {
+    let cases = engine_cases();
+    assert_eq!(cases.len(), 10);
+    let detail = cases
+        .iter()
+        .find(|case| case.name == "push-detail")
+        .unwrap();
+    let mut rows = decode_entr_from_delta(detail.deltas.last().unwrap());
+    let visit = Some(detail.expected_outgoing_visit);
+    let top = rows.iter().position(|row| row.is_back_top).unwrap();
+    assert!(published_top_matches(&rows, visit));
+    assert!(!published_top_matches(&rows, None));
+    rows[top].is_back_top = false;
+    assert!(!published_top_matches(&rows, visit));
+    rows[top].is_back_top = true;
+    rows[top].selected = false;
+    assert!(!published_top_matches(&rows, visit));
+}
+
+#[test]
+#[ignore = "compiles stub, dialog-only, routed-without-dialogs, and full Android hybrid Kotlin graphs against Android SDK and executes PredictiveBackTest with real-engine P11 wire parity on JVM"]
+fn android_predictive_back_jvm_compile_and_regressions() {
+    assert!(
+        cfg!(all(exact_native, exact_dialogs, exact_back_fence)),
+        "run with RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' so CoreEngine back-guard and fence enforcement are compiled"
+    );
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let jdk = tools::Jdk::resolve();
+    let android_jar = tools::android_jar(36, true);
+    let (kotlinc, kotlin_stdlib) = tools::kotlin(&jdk);
+    let stage = TempDir::new("exact-pb-jvm");
+
+    let parity_cases = engine_cases();
 
     let script = r#"
 set -euo pipefail
