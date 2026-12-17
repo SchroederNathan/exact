@@ -32,6 +32,21 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         ("flat", &flat, "      ", "top(nav)"),
         ("view", &cold, "            ", "e"),
     ] {
+        let suspended = replace_fixture(
+            &change_before_blur(first),
+            "    nav = push(nav, \"/redirect\")\n",
+            "",
+        );
+        let suspended = replace_fixture(
+            &suspended,
+            "    saved = value",
+            r#"    saved = value
+    divisor = value == "fresh" ? 1 : 0
+    nav = push(nav, "/redirect")"#,
+        );
+        let suspended =
+            replace_fixture(&suspended, "blurred = blurred + 1", "blurred = 1 / divisor");
+        publish(&format!("blur-change-{layout}-release"), &suspended, false);
         let focus = replace_fixture(
             first,
             "focus=receive autofocus",

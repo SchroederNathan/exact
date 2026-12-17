@@ -319,13 +319,14 @@ pub(super) fn split(
             }
             out.push_str("if(!p)return v;");
             if blur {
-                out.push_str("if(routeBlur.field){routeBlur.pending={regionPending:routeBlur.pending?Promise.all([routeBlur.pending.regionPending,p]):p,again:routeBlur.steps};return v;}");
+                out.push_str("if(routeBlur.field){routeBlur.pending={regionPending:p,again:routeBlur.steps};return v;}");
             }
             out.push_str("const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;");
             out.push_str(if blur {
                 // A failed import discards the captured actions. A different field
                 // focused during the wait still belongs to the browser's arrival.
                 "const again=turn.error.again;
+delete turn.error.again;
 function resume(blur){
   if(t!==regionVisit||u!==location.href)return;
   routeBlur.retry=blur;
@@ -368,6 +369,12 @@ p.then(()=>resume(again),e=>{if(tr&&again)resume([]);console.error(e)});"
         out = crate::bindings::hooks(
             &out,
             &[
+                // Native blur still fires after a suspended change rolled back.
+                // Capture its admitted action before it can read the old slots.
+                (
+                    "return routeReceive(arguments);",
+                    "return routeReceive(arguments);if(routeBlur.pending){routeBlur.steps.push(()=>turn(...arguments));return 'Deferred';}",
+                ),
                 ("))routeFocus();", "||routeBlur.retry))routeFocus();"),
                 (
                     "try{a?.blur()}finally{routeBlur.field=null}",

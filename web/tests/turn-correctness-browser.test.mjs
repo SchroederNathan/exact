@@ -419,11 +419,11 @@ function watchEdit(kind){
  field.focus();
  field.select();
 }
-async function sendEdit(name,kind,mutate){
+async function sendEdit(name,kind,mutate,text='fresh'){
  return page(name,async(evaluate,send)=>{
   await evaluate(`(${watchEdit})(${JSON.stringify(kind)})`);
-  await send('Input.insertText',{text:'fresh'});
-  expect(await evaluate("[get('modal-blur').value,get('saved').textContent]")).toEqual(['fresh','initial']);
+  await send('Input.insertText',{text});
+  expect(await evaluate("[get('modal-blur').value,get('saved').textContent]")).toEqual([text,'initial']);
   if(kind==='back')await evaluate("navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e})");
   else await evaluate("click('push')");
   if(kind==='cold')await fixtureReady({evaluate},name,"__exactLoaded.has('redirected')");
@@ -455,6 +455,16 @@ test('a cold redirect replays the edit captured before blur',async()=>{
  expect(read).toEqual([nativeEdit,'/redirect','/redirect','fresh','fresh',true,
   [['pushState','/redirect','fresh',false]],[['/redirect','fresh']],[]]);
 });
+for(const name of ['blur-change-flat-release','blur-change-view-release']){
+ test(name+' evaluates blur only after the suspended change has supplied its value',async()=>{
+  const settled=(text,posts)=>[nativeEdit,'/redirect','/redirect',text,text,true,
+   [['pushState','/redirect',text,false]],posts,[]];
+  expect(await sendEdit(name,'cold')).toEqual(settled('fresh',[['/redirect','fresh']]));
+  expect(await sendEdit(name,'cold',undefined,'refuse')).toEqual(settled('refuse',[]));
+  const lost=await sendEdit(name,'cold',s=>once(s,'if(routeBlur.pending){routeBlur.steps.push','if(false){routeBlur.steps.push'));
+  expect(lost).toEqual(settled('fresh',[]));
+ });
+}
 
 function coldPush(outcome){
  const writes=[],posts=[];
@@ -476,6 +486,17 @@ function coldPush(outcome){
  window.afterLoad=read;
  return before;
 }
+test('the retry owns the captured field actions as soon as the import starts',async()=>{
+ const name='blur-cold-edit-release';
+ const retained=mutate=>page(name,async e=>{
+  const pending=await e("get('modal-blur').focus();click('push');Object.hasOwn(window.suspension,'again')");
+  await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')");
+  return [pending,await e("Object.hasOwn(window.suspension,'again')")];
+ },s=>once(mutate(s),'const again=turn.error.again;', 'window.suspension=turn.error;const again=turn.error.again;'),
+ "!!navigation.currentEntry?.getState()?.router","window.fetch=()=>new Promise(()=>{})");
+ expect(await retained(s=>s)).toEqual([false,false]);
+ expect(await retained(s=>once(s,'delete turn.error.again;',''))).toEqual([true,true]);
+});
 async function coldBlur(name,outcome,mutate){
  return page(name,async evaluate=>{
   expect(await evaluate("!__exactLoaded.has('redirected')")).toBe(true);
