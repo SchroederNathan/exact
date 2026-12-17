@@ -32,7 +32,7 @@ class ImageStore(
 ) {
     fun drainReadyUrls(@Suppress("UNUSED_PARAMETER") out: MutableList<String>) {}
     fun onTrimMemory(@Suppress("UNUSED_PARAMETER") level: Int) {}
-    fun syncSceneNodes(@Suppress("UNUSED_PARAMETER") liveSpecs: List<ImageDemandSpec>) {}
+    fun syncSceneNodes(@Suppress("UNUSED_PARAMETER") liveSpecs: List<ImageDemandSpec>, scene: SceneState? = null) {}
     fun getOrFetch(
         @Suppress("UNUSED_PARAMETER") url: String,
         @Suppress("UNUSED_PARAMETER") reqWidthPx: Int,

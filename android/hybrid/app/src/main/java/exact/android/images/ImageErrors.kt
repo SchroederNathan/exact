@@ -1,18 +1,26 @@
 package exact.android.images
 
+import exact.android.KIND_IMAGE
+import exact.android.SceneState
 import java.util.TreeSet
 
 internal const val HAS_IMAGE_ERRORS = true
 
 /** Workers report the last outcome per key. Only the UI thread touches mounts or posts events. */
 internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) {
-    private class Mount(var spec: ImageDemandSpec)
+    private class Mount(var spec: ImageDemandSpec) {
+        var demanded = true
+        var refusedAt: Long? = null
+    }
 
     private var failedByKey = HashMap<ImageCacheKey, Boolean>()
     private var live = emptyList<ImageDemandSpec>()
+    private var scene: SceneState? = null
+    private var generation: Int? = null
+    private var recovering = false
     private val seen = HashMap<Int, Mount>()
     private val pending = TreeSet<Int>()
-    private var sending = false
+    private var sending: Mount? = null
 
     @Synchronized
     fun failed(keys: Collection<ImageCacheKey>) {
@@ -28,7 +36,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
 
     fun drain() {
         // Settlement puts a refused target back in pending before we apply any recovery.
-        if (sending) return
+        if (sending != null) return
         val batch = synchronized(this) {
             if (failedByKey.isEmpty()) return
             failedByKey.also { failedByKey = HashMap() }
@@ -49,38 +57,93 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
 
     fun clear() {
         synchronized(this) { failedByKey.clear() }
-        sync(emptyList())
+        seen.clear()
+        pending.clear()
+        live = emptyList()
+        scene = null
+        generation = null
+        sending = null
+        recovering = false
     }
 
-    fun sync(live: List<ImageDemandSpec>) {
+    /** A covered or hidden subtree loses its fetch demand but keeps its mounted images. */
+    fun sync(live: List<ImageDemandSpec>, scene: SceneState? = null): Boolean {
+        // A worker can finish just before the scene hides its target and before the UI batch runs.
+        if (this.live.isNotEmpty()) drain()
         this.live = live
-        if (seen.isEmpty()) return
-        val retired = HashSet(seen.keys)
+        // A torn delta clears the projection until its replacement snapshot arrives.
+        if (scene == null && this.scene?.revision == 0L) {
+            recovering = true
+            return false
+        }
+        if (this.scene !== scene || generation != scene?.generation) {
+            seen.clear()
+            pending.clear()
+        }
+        this.scene = scene
+        generation = scene?.generation
+        val restore = recovering
+        recovering = false
+        if (seen.isEmpty()) return false
+        val absent = HashSet(seen.keys)
         for (spec in live) {
             val mount = seen[spec.node] ?: continue
+            absent.remove(spec.node)
             val old = mount.spec
-            if (old.generation == spec.generation && old.mountedAt == spec.mountedAt && old.url == spec.url) {
+            if (old.generation != spec.generation || old.url != spec.url ||
+                (!restore && old.mountedAt != spec.mountedAt) ||
+                (spec.node in pending && old.key() != spec.key())
+            ) {
+                retire(spec.node)
+            } else {
                 mount.spec = spec
-                retired.remove(spec.node)
+                mount.demanded = true
             }
         }
-        for (id in retired) {
-            seen.remove(id)
-            pending.remove(id)
+        for (id in absent) {
+            val mount = seen.getValue(id)
+            val old = mount.spec
+            val node = scene?.nodes?.get(id)
+            if (node == null || node.kind != KIND_IMAGE || node.imageUrl != old.url ||
+                node.generation != old.generation || (!restore && node.mountedAt != old.mountedAt)
+            ) {
+                retire(id)
+            } else {
+                if (restore) mount.spec = old.copy(mountedAt = node.mountedAt)
+                mount.demanded = false
+            }
         }
+        return sending == null && pending.any { eligible(seen.getValue(it)) }
+    }
+
+    private fun retire(id: Int) {
+        seen.remove(id)
+        pending.remove(id)
+    }
+
+    private fun eligible(mount: Mount): Boolean {
+        val scene = scene ?: return mount.refusedAt == null
+        if (recovering || !mount.demanded || scene.revision == 0L || mount.refusedAt == scene.revision) return false
+        val node = scene.nodes[mount.spec.node] ?: return false
+        // Authored inertness is projected onto each node, including the modal boundary.
+        return !node.inert && !node.isDisabled && node.opacity > 0f
     }
 
     fun offer(spec: ImageDemandSpec): Boolean {
         if (spec.node in seen) return false
-        seen[spec.node] = Mount(spec)
+        val mount = Mount(spec)
+        seen[spec.node] = mount
         pending.add(spec.node)
-        return true
+        return eligible(mount)
     }
 
     private fun next(): Mount? {
-        while (pending.isNotEmpty()) {
-            val id = pending.pollFirst()
+        val ids = pending.iterator()
+        while (ids.hasNext()) {
+            val id = ids.next()
             val mount = seen.getValue(id)
+            if (!eligible(mount)) continue
+            ids.remove()
             val key = mount.spec.key()
             // Flight completion can race the cache probe. Never hold our lock while probing a flight.
             if (stillFailed(key) && synchronized(this) { failedByKey[key] != false }) return mount
@@ -89,14 +152,19 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         return null
     }
 
+    fun refused(revision: Long) {
+        sending?.refusedAt = revision
+    }
+
     /** An action can replace another image. Wait for its scene before taking the next target. */
     fun dispatch(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) {
-        if (sending) return
+        if (sending != null) return
         drain()
         val mount = next() ?: return
-        sending = true
-        post(mount.spec) { retry ->
-            sending = false
+        sending = mount
+        post(mount.spec) done@{ retry ->
+            if (sending !== mount) return@done
+            sending = null
             val id = mount.spec.node
             if (retry && seen[id] === mount) pending.add(id)
             dispatch(post)

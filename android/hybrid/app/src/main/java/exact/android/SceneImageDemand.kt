@@ -21,7 +21,7 @@ internal fun syncSceneImageDemands(
     isDialogOpen: (Int) -> Boolean = { false },
 ) {
     if (scene.imageNodesByUrl.isEmpty()) {
-        images.syncSceneNodes(emptyList())
+        images.syncSceneNodes(emptyList(), scene)
         return
     }
     val specs = ArrayList<ImageDemandSpec>(scene.imageNodesByUrl.size)
@@ -87,5 +87,5 @@ internal fun syncSceneImageDemands(
             )
         }
     }
-    images.syncSceneNodes(specs)
+    images.syncSceneNodes(specs, scene)
 }

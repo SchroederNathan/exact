@@ -16,6 +16,7 @@ import exact.android.HTTP_PRIORITY_NORMAL
 import exact.android.HttpCallHandle
 import exact.android.HttpTransport
 import exact.android.IMAGE_BODY_CEILING_BYTES
+import exact.android.SceneState
 import java.nio.ByteBuffer
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
@@ -151,7 +152,7 @@ class ImageStore(
     }
 
     private val flights = ConcurrentHashMap<String, Flight>()
-    private val errors = ImageErrors { key ->
+    internal val errors = ImageErrors { key ->
         cache.get(key) == null && flights[key.url]?.awaiting(key) != true
     }
     private val revalidations = ConcurrentHashMap<Long, HttpCallHandle>()
@@ -222,9 +223,9 @@ class ImageStore(
     }
 
     /** Trigger prefetch/fetches directly from committed scene delta nodes and cancel retired URLs. */
-    fun syncSceneNodes(liveSpecs: List<ImageDemandSpec>) {
+    fun syncSceneNodes(liveSpecs: List<ImageDemandSpec>, scene: SceneState? = null) {
         if (shutdown.get()) return
-        errors.sync(liveSpecs)
+        if (errors.sync(liveSpecs, scene)) notifyBatch()
         val liveUrls = HashSet<String>(liveSpecs.size)
         for (spec in liveSpecs) {
             if (spec.url.isEmpty() || spec.url.startsWith("exact-vec:")) continue

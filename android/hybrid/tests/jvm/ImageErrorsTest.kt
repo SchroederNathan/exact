@@ -18,6 +18,8 @@ object ImageErrorsTest {
         recoveryOutlivesBitmapEviction()
         recoveryDuringValidation()
         snapshotPreservesOnlyContinuousMounts()
+        blockedMountDoesNotDelayEligiblePeers()
+        hiddenMountRetainsDeliveryUntilReplacement()
         println("ImageErrorsTest passed")
     }
 
@@ -124,5 +126,91 @@ object ImageErrorsTest {
         check(apply(13, removed = true) == 13L)
         check(apply(14, generation = 4) == 14L)
         check(apply(1, generation = 4, document = 2) == 1L)
+    }
+
+    private fun SceneState.mount(spec: ImageDemandSpec): SceneNode {
+        val node = SceneNode(spec.node)
+        node.kind = KIND_IMAGE
+        node.imageUrl = spec.url
+        node.generation = spec.generation
+        node.mountedAt = spec.mountedAt
+        nodes[node.id] = node
+        return node
+    }
+
+    private fun blockedMountDoesNotDelayEligiblePeers() {
+        val scene = SceneState()
+        val header = scene.mount(avatar)
+        scene.mount(large)
+        val errors = ImageErrors { true }
+        val posts = Posts(errors)
+        val live = listOf(avatar, large)
+        errors.sync(live, scene)
+        errors.failed(live.map { it.key() })
+        posts.flush()
+        check(posts.nodes.isEmpty()) { "A scene without a revision accepted an event" }
+
+        scene.revision = 7
+        header.inert = true
+        check(errors.sync(live, scene))
+        posts.flush()
+        check(posts.nodes == listOf(2)) { "The inert header blocked its peer" }
+        posts.finish()
+        header.inert = false
+        header.flags = FLAG_DISABLED
+        scene.revision++
+        check(!errors.sync(live, scene))
+        posts.flush()
+        check(posts.settle == null)
+        header.flags = 0
+        scene.revision++
+        check(errors.sync(live, scene))
+        posts.flush()
+        errors.refused(scene.revision)
+        posts.finish(retry = true)
+        check(!errors.sync(live, scene))
+        posts.flush()
+        check(posts.settle == null) { "A refused event immediately retried at the same revision" }
+        scene.revision++
+        check(errors.sync(live, scene))
+        posts.flush()
+        posts.finish()
+        check(posts.nodes == listOf(2, 1, 1))
+        check(!errors.sync(live, scene) && !errors.offer(avatar))
+    }
+
+    private fun hiddenMountRetainsDeliveryUntilReplacement() {
+        val scene = SceneState()
+        scene.revision = 7
+        val node = scene.mount(avatar)
+        val errors = ImageErrors { true }
+        val posts = Posts(errors)
+        val live = listOf(avatar)
+        errors.sync(live, scene)
+        errors.failed(listOf(avatar.key()))
+        errors.sync(emptyList(), scene)
+        posts.flush()
+        check(posts.nodes.isEmpty()) { "A hidden target consumed its error" }
+        check(errors.sync(live, scene)) { "Hiding before the UI drain lost a failure" }
+        posts.flush()
+        posts.finish()
+        errors.sync(emptyList(), scene)
+        errors.sync(live, scene)
+        check(!errors.offer(avatar)) { "A temporary loss of demand forgot the delivered mount" }
+        node.imageUrl = "assets/replacement.png"
+        errors.sync(emptyList(), scene)
+        node.imageUrl = avatar.url
+        errors.sync(live, scene)
+        check(errors.offer(avatar)) { "A hidden URL replacement kept an old delivery" }
+        posts.flush()
+        scene.generation++
+        errors.sync(live, scene)
+        posts.finish(retry = true)
+        check(posts.settle == null && errors.offer(avatar)) { "A stale result entered another document" }
+        scene.nodes.clear()
+        errors.sync(emptyList(), scene)
+        scene.mount(avatar)
+        errors.sync(live, scene)
+        check(errors.offer(avatar)) { "A removed node retained its former delivery" }
     }
 }
