@@ -427,6 +427,12 @@ mod local {
         for phrase in [
             "A 東京駅 B 新宿駅 C 品川駅 ",
             "GPU 렌더링 CPU 테스트 16 ms ",
+            "नाम Name पता Address शहर City ईमेल Email ",
+            "নাম Name ঠিকানা Address শহর City ফোন Phone ",
+            "பெயர் Name முகவரி Address நகரம் City ",
+            "A ภูเก็ต B กรุงเทพ C เชียงใหม่ ",
+            "A ບ້ານ B ເມືອງ C ສະບາຍດີ ",
+            "A နေ B အချိန် C နာမည် D ရန်ကုန် ",
         ] {
             let units: Vec<_> = phrase.repeat(48).encode_utf16().collect();
             assert!(frequent(&units), "{phrase}");
@@ -436,6 +442,17 @@ mod local {
         for text in [
             "第1区 第2区 第3区 第4区 ".repeat(80),
             "한국어 입력 테스트 ".repeat(80),
+            "फ़ोन 1234 खाता नाम पता मोबाइल 555 100 ".repeat(80),
+            "ไทย 1 คน 2 เรา 3 ".repeat(80),
+            (0..128)
+                .map(|n| {
+                    format!(
+                        "Bus {}{} ",
+                        char::from_u32(0x915 + n / 16).unwrap(),
+                        char::from_u32(0x915 + n % 16).unwrap()
+                    )
+                })
+                .collect(),
             "Latin עברית كتب ".repeat(80),
             format!("A {}", "京".repeat(17)).repeat(80),
             (0..256)
@@ -443,6 +460,42 @@ mod local {
                 .collect(),
         ] {
             assert!(!frequent(&text.encode_utf16().collect::<Vec<_>>()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn seeded_repeated_labels_can_follow_other_scripts_or_tabs() -> Result<()> {
+        for phrase in [
+            "Αθήνα 東京 Ελλάδα 新宿 Αθήνα 品川 ",
+            "Москва 서울 центр 한국어 данные 주소 ",
+            "محطة 東京 مدينة 新宿 عاصمة 品川 ",
+            "नाम Адрес पता Город शहर Имя ",
+            "สถานี 東京 เมือง 新宿 จังหวัด 品川 ",
+            "東京역 서울駅 南京駅 경로道 北駅 ",
+            "東京\t新宿\t品川\t北区\t",
+        ] {
+            let mut text: Vec<_> = phrase.repeat(64).encode_utf16().collect();
+            assert!(
+                Table::for_text(&text, None).is_some_and(|t| t.reuse),
+                "{phrase}"
+            );
+            assert!(!frequent(&text[..511]));
+            compare_layout(&text)?;
+            text.splice(32..32, "X🦊".encode_utf16());
+            compare_layout(&text)?;
+        }
+        for draft in [
+            "東京 上海 大阪 南京 京都 北京 ".repeat(64),
+            "한국어 입력 테스트 서울 구로 ".repeat(64),
+            "東京🐱 広島🐼 札幌🐽 ".repeat(64),
+            "1. 東京 2. 新宿 3. 品川 4. 北区 ".repeat(64),
+            "东京 ✓ 新宿 ✗ 広島 ✓ ".repeat(64),
+            (0..256)
+                .map(|n| format!("Москва 北{} ", char::from_u32(0x4e00 + n).unwrap()))
+                .collect(),
+        ] {
+            assert!(!frequent(&draft.encode_utf16().collect::<Vec<_>>()));
         }
         Ok(())
     }
@@ -476,6 +529,12 @@ mod local {
             assert!(!frequent(&text));
             assert!(!dense_fallback(text.len(), text.iter().copied()));
         }
+        let labels: Vec<_> = "नाम Name पता Address शहर City ईमेल Email "
+            .repeat(40)
+            .encode_utf16()
+            .collect();
+        assert!(frequent(&labels));
+        assert!(!defer(&labels));
         assert!(!defer(&[48; 8191]));
         assert!(!defer(
             &"12.5% 3,456.78 "
@@ -519,6 +578,7 @@ mod local {
         assert!(Table::for_text(&text[..16_383], Some(&stop)).is_none());
         for s in [
             "עברית كتب ".repeat(2048),
+            "Μόνο עברית ".repeat(2048),
             "Notes on the platform ".repeat(1024),
             (0..2048).map(|n| format!("L{n:04} עברית كتب ")).collect(),
             (0..4096)

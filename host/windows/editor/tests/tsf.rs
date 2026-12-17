@@ -773,6 +773,47 @@ impl ITfEditSession_Impl for Session_Impl {
     }
 }
 
+#[path = "../src/tsf/line/device.rs"]
+mod device;
+
+#[test]
+fn seeded_failed_field_draw_retries_only_after_a_good_frame() {
+    let mut device = device::Device::default();
+    let first = device.acquire(|| Some(1));
+    let other_field = device.acquire(|| panic!("duplicate target"));
+    assert!(first.ptr_eq(&other_field));
+    assert!(device.finish(&first, true));
+    assert!(!device.finish(&first, false));
+    assert!(other_field.upgrade().is_none());
+    let replacement = device.acquire(|| Some(2));
+    assert_eq!(device.current(), Some(&2));
+    assert!(!device.finish(&replacement, false));
+    assert!(replacement.upgrade().is_none());
+    assert!(device.acquire(|| panic!("retry loop")).upgrade().is_none());
+
+    device.display_changed();
+    assert!(device.acquire(|| None).upgrade().is_none());
+    assert!(device.acquire(|| panic!("retry loop")).upgrade().is_none());
+    device.session_changed(true);
+    let retired = device.acquire(|| Some(3));
+    let drawing = retired.upgrade().unwrap();
+    device.session_changed(false);
+    device.display_changed();
+    assert!(device
+        .acquire(|| panic!("disconnected"))
+        .upgrade()
+        .is_none());
+    device.session_changed(true);
+    let live = device.acquire(|| Some(4));
+    assert!(!device.finish(&retired, true));
+    assert!(!device.finish(&retired, false));
+    assert!(device.finish(&live, true));
+    drop(drawing);
+    assert!(retired.upgrade().is_none());
+    device.display_changed();
+    assert!(live.upgrade().is_none());
+}
+
 #[path = "../src/tsf/line/caret.rs"]
 mod caret;
 
@@ -978,5 +1019,38 @@ fn seeded_live_ranges_follow_edits_at_both_edges() -> Result<()> {
         assert_eq!(notes.span_step(a, SpanUnit::Paragraph, true)?, b);
         assert_eq!(notes.span_step(b, SpanUnit::Paragraph, false)?, a);
     }
+    Ok(())
+}
+
+#[test]
+fn seeded_character_walk_stops_on_a_whole_grapheme() -> Result<()> {
+    let mut doc = field();
+    doc.replace(0..2, "a\u{301}👩🏽‍🚀\r\n🇯🇵🇺🇦किz").unwrap();
+    let notes = Store::multiline(HWND::default(), doc);
+    let stops = [0, 2, 9, 11, 15, 19, 21, 22];
+    for (i, &at) in stops.iter().enumerate() {
+        for count in [i32::MIN, -3, -1, 0, 1, 4, i32::MAX] {
+            for expand in [false, true] {
+                let last = stops.len() - 1 - usize::from(expand);
+                if i > last {
+                    continue;
+                }
+                let j = i.saturating_add_signed(count as isize).min(last);
+                assert_eq!(
+                    notes.span_characters(at, count, expand)?,
+                    (stops[j], j as i32 - i as i32)
+                );
+            }
+        }
+    }
+    assert_eq!(notes.span_characters(1, 2, false)?, (9, 2));
+    assert_eq!(notes.span_characters(10, -2, false)?, (2, -2));
+    assert!(notes.span_characters(3, 2, false).is_err());
+
+    let mut flags = field();
+    flags.replace(0..2, &"🇯🇵".repeat(2048)).unwrap();
+    let flags = Store::multiline(HWND::default(), flags);
+    assert_eq!(flags.span_characters(8192, -2, false)?, (8184, -2));
+    assert_eq!(flags.span_characters(8192, i32::MIN, false)?, (0, -2048));
     Ok(())
 }

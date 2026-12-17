@@ -12,6 +12,12 @@ import UIKit
     // document and the reader's position agree with it.
     fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
 
+    private func rememberStripReader(_ position: ViewportScrollInsets.Position) {
+      guard !position.left else { return }
+      let x = position.offset.x + position.leading.x
+      stripReader = (contentSize, x, position.right, x)
+    }
+
     fileprivate func stripPosition(
       _ sides: UIEdgeInsets, _ previous: inout ViewportScrollInsets.Position?
     ) {
@@ -20,9 +26,8 @@ import UIKit
         stripReader = nil
         return
       }
-      if stripInsets != .zero && sides == .zero, let position = previous, !position.left {
-        let x = position.offset.x + position.leading.x
-        stripReader = (contentSize, x, position.right, x)
+      if stripReader == nil, stripInsets != .zero && sides == .zero, let position = previous {
+        rememberStripReader(position)
       } else if var saved = stripReader {
         let inset = adjustedContentInset
         let limit = max(0, contentSize.width + inset.left + inset.right - bounds.width)
@@ -47,6 +52,15 @@ import UIKit
     }
 
     func stripFrame(_ rect: CGRect) -> CGRect {
+      let next = extendedFrame(rect)
+      // The frame can widen before the same pass withdraws the side bands.
+      if stripInsets != .zero && next.width > bounds.width {
+        rememberStripReader(.init(self))
+      }
+      return next
+    }
+
+    private func extendedFrame(_ rect: CGRect) -> CGRect {
       CGRect(
         x: rect.minX - stripInsets.left, y: rect.minY,
         width: rect.width + stripInsets.left + stripInsets.right, height: rect.height)
@@ -55,7 +69,7 @@ import UIKit
     fileprivate func extendStrip(_ sides: UIEdgeInsets) {
       let rect = frame.inset(by: stripInsets)
       stripInsets = sides
-      frame = stripFrame(rect)
+      frame = extendedFrame(rect)
     }
 
     override var accessibilityFrame: CGRect {
@@ -101,6 +115,10 @@ import UIKit
     }
   }
 
+  @inline(__always) private func scrollPolicyHook<T: UIView>(_: T, _: UInt32)
+    -> ViewportScrollInsets.Policy?
+  { nil }
+
   struct ViewportScrollInsets {
     var cover = false
     // UIKit can clamp the offset as soon as the document shrinks. Record
@@ -108,26 +126,50 @@ import UIKit
     struct Position {
       var offset: CGPoint
       let leading: CGPoint
-      let top, bottom: Bool
+      let height: CGFloat
+      let top: Bool
+      var bottom: Bool
       var left, right: Bool
       @MainActor init(_ scroll: UIScrollView) {
         offset = scroll.contentOffset
         let inset = scroll.adjustedContentInset
         leading = CGPoint(x: inset.left, y: inset.top)
+        height = scroll.contentSize.height
         top = offset.y <= -inset.top + 0.5
         bottom =
-          !top && offset.y >= scroll.contentSize.height + inset.bottom - scroll.bounds.height - 0.5
+          !top && offset.y >= height + inset.bottom - scroll.bounds.height - 0.5
         left = offset.x <= -inset.left + 0.5
         right =
           !left && offset.x >= scroll.contentSize.width + inset.right - scroll.bounds.width - 0.5
       }
     }
+    struct Policy: Equatable {
+      var mode: UIScrollView.ContentInsetAdjustmentBehavior?
+      var automaticIndicators = true
+      var content = UIEdgeInsets.zero
+      var vertical = UIEdgeInsets.zero
+      var horizontal = UIEdgeInsets.zero
+    }
+    static func add(_ a: UIEdgeInsets, _ b: UIEdgeInsets) -> UIEdgeInsets {
+      UIEdgeInsets(
+        top: a.top + b.top, left: a.left + b.left, bottom: a.bottom + b.bottom,
+        right: a.right + b.right)
+    }
     struct Contribution: Equatable {
+      var policy: Policy?
       var content = UIEdgeInsets.zero
       var indicators = UIEdgeInsets.zero
       var padding = UIEdgeInsets.zero
       var reorder = ReorderClearance(edges: .zero)
       var keyboard = false
+
+      // Keep the obstruction itself available to accessibility, even when
+      // the author positions the indicator tracks independently.
+      private func track(_ margin: UIEdgeInsets?) -> UIEdgeInsets {
+        guard let margin else { return indicators }
+        return policy?.automaticIndicators == true
+          ? ViewportScrollInsets.add(indicators, margin) : margin
+      }
 
       @MainActor func replace(_ old: Contribution, on scroll: UIScrollView) {
         func changed(_ value: UIEdgeInsets, _ next: UIEdgeInsets, _ before: UIEdgeInsets)
@@ -142,11 +184,17 @@ import UIKit
         if content != old.content {
           scroll.contentInset = changed(scroll.contentInset, content, old.content)
         }
-        if indicators != old.indicators {
+        let vertical = track(policy?.vertical)
+        let horizontal = track(policy?.horizontal)
+        let priorVertical = old.track(old.policy?.vertical)
+        let priorHorizontal = old.track(old.policy?.horizontal)
+        if vertical != priorVertical {
           scroll.verticalScrollIndicatorInsets = changed(
-            scroll.verticalScrollIndicatorInsets, indicators, old.indicators)
+            scroll.verticalScrollIndicatorInsets, vertical, priorVertical)
+        }
+        if horizontal != priorHorizontal {
           scroll.horizontalScrollIndicatorInsets = changed(
-            scroll.horizontalScrollIndicatorInsets, indicators, old.indicators)
+            scroll.horizontalScrollIndicatorInsets, horizontal, priorHorizontal)
         }
       }
     }
@@ -216,6 +264,10 @@ import UIKit
       guard !keepingDisplay, let scroll = view as? UIScrollView else { return }
       if let port = scroll as? ViewportScroll, port.stripInsets != .zero { port.extendStrip(.zero) }
       if let old { ViewportScrollInsets.Contribution().replace(old, on: scroll) }
+      if let policy = old?.policy {
+        if !policy.automaticIndicators { scroll.automaticallyAdjustsScrollIndicatorInsets = true }
+        if policy.mode != nil { scroll.contentInsetAdjustmentBehavior = .automatic }
+      }
       setHeaderCredit(scroll, 0)
     }
     func locateScrollInset(_ id: UInt32, under parent: UIView) {
@@ -314,22 +366,35 @@ import UIKit
           let route = registered
           let updatePolicy = policies.contains(id)
         #endif
-        // A reported band can transfer to UIKit in the same pass. Resolve
-        // the origin only once, after the final contribution is known.
-        var returning =
-          updatePolicy ? setScrollPolicy(scroll, id, route, positions[id]) : nil
-        if owner != nil && updatePolicy { scrollInsets.mounted[id] = nil }
-        defer {
-          if let returning {
-            restoreScrollOrigin(scroll, returning, rebase: true)
-          }
-        }
         let reported = scrollTermsHook(self, revision, id)
         if usesScrollTerms(self) && reported == nil { continue }
         let terms = reported ?? ExactScrollTerms()
         var overlap = terms.overlap
         let measured = usesScrollPadding(self) ? scrollPaddingHook(self, revision, id) : nil
         if usesScrollPadding(self) && measured == nil { continue }
+        let old = scrollInsets.applied[id] ?? .init()
+        let policy = scrollPolicyHook(self, id)
+        let modeChanged = policy?.mode != old.policy?.mode
+        if policy?.automaticIndicators != old.policy?.automaticIndicators {
+          let automatic = policy?.automaticIndicators ?? true
+          if scroll.automaticallyAdjustsScrollIndicatorInsets != automatic {
+            scroll.automaticallyAdjustsScrollIndicatorInsets = automatic
+          }
+        }
+        // A reported band can transfer to UIKit in the same pass. Resolve
+        // the origin only once, after the final contribution is known.
+        var returning =
+          updatePolicy || modeChanged
+          ? setScrollPolicy(scroll, id, route, positions[id], policy?.mode, modeChanged) : nil
+        if (policy?.content ?? .zero) != (old.policy?.content ?? .zero), returning == nil {
+          returning = positions[id] ?? .init(scroll)
+        }
+        if owner != nil && updatePolicy { scrollInsets.mounted[id] = nil }
+        defer {
+          if let returning {
+            restoreScrollOrigin(scroll, returning, rebase: true)
+          }
+        }
         if let paid = measured?.credit, let port = scroll as? ViewportScroll {
           let sides = stripSides(port, revision, paid)
           let changing = sides != port.stripInsets
@@ -366,7 +431,19 @@ import UIKit
           top: min(safe.top, before.top - own.top), left: min(safe.left, before.left - own.left),
           bottom: min(safe.bottom, before.bottom - own.bottom),
           right: min(safe.right, before.right - own.right))
-        var content = remainder(native.top, native.left, native.bottom, native.right)
+        // Sibling ports can retain the previous navigation bar's safe area.
+        // An explicit policy divides the owner's band between UIKit and this
+        // writer. Exclude any excess safe share, retaining refresh space.
+        var content: UIEdgeInsets
+        if policy != nil {
+          content = UIEdgeInsets(
+            top: CGFloat(overlap.top) - max(0, native.top),
+            left: CGFloat(overlap.left) - max(0, native.left),
+            bottom: CGFloat(bottom) - max(0, native.bottom),
+            right: CGFloat(overlap.right) - max(0, native.right))
+        } else {
+          content = remainder(native.top, native.left, native.bottom, native.right)
+        }
         var padding = UIEdgeInsets.zero
         var deducted = UIEdgeInsets.zero
         if let measured {
@@ -377,7 +454,7 @@ import UIKit
           // Document padding already moves the rows. Credit it only against
           // the matching safe area, leaving indicators and refresh space intact.
           func credit(_ value: Float, _ overlap: Float, _ native: CGFloat) -> CGFloat {
-            min(CGFloat(value), max(CGFloat(overlap), native))
+            min(CGFloat(value), policy == nil ? max(CGFloat(overlap), native) : CGFloat(overlap))
           }
           deducted = UIEdgeInsets(
             top: credit(paid.top, overlap.top, native.top),
@@ -399,19 +476,19 @@ import UIKit
             content.top = -max(0, native.top)
           }
         #endif
+        if let policy { content = ViewportScrollInsets.add(content, policy.content) }
         let indicators =
           scroll.automaticallyAdjustsScrollIndicatorInsets
           ? remainder(safe.top, safe.left, safe.bottom, safe.right)
           : remainder(0, 0, 0, 0)
         let next = ViewportScrollInsets.Contribution(
-          content: content, indicators: indicators, padding: padding,
+          policy: policy, content: content, indicators: indicators, padding: padding,
           reorder: ReorderClearance(edges: deducted), keyboard: bottom > overlap.bottom)
         // Padding can trade places with native clearance without changing
         // the applied contribution. The pin still needs the credited amount.
         defer { setHeaderCredit(scroll, deducted.top) }
-        let old = scrollInsets.applied[id] ?? .init()
         guard old != next else { continue }
-        let position =
+        var position =
           scrollInsets.beforeWindowChange.removeValue(forKey: id) ?? returning ?? positions[id]
           ?? .init(scroll)
         scrollInsets.applied[id] = next == .init() ? nil : next
@@ -424,6 +501,12 @@ import UIKit
           terms.keyboard.bottom > 0 && content.bottom > old.content.bottom
           ? takeSearchOrigin(self, id, scroll) ?? floatingY : nil
         var shift = CGPoint(x: padding.left - old.padding.left, y: padding.top - old.padding.top)
+        // Only a list placement request follows new rows. Clearance alone
+        // keeps the last row above the obstruction.
+        let paddingGrowth = shift.y + (padding.bottom - old.padding.bottom)
+        if position.bottom && scroll.contentSize.height > position.height + paddingGrowth {
+          position.bottom = false
+        }
         // UIKit may have moved the reader with a bar since the extent was sampled.
         // An owner's positive remainder can briefly replace the missing native
         // band during a move. Only a padding or bar credit changes which
@@ -435,8 +518,14 @@ import UIKit
           if shift.x == 0 && followsNative(old.content.left, content.left, padding.left) {
             shift.x = position.leading.x - before.left
           }
-          if shift.y == 0 && followsNative(old.content.top, content.top, padding.top) {
-            shift.y = position.leading.y - before.top
+          // When a list extends under a bar, UIKit can move its origin
+          // in the same pass that the document gains top padding.
+          let followTop =
+            shift.y == 0
+            ? followsNative(old.content.top, content.top, padding.top)
+            : scroll.contentInsetAdjustmentBehavior == .automatic
+          if followTop {
+            shift.y += position.leading.y - before.top
           }
         }
         restoreScrollOrigin(scroll, position, rebase: rebase, shift: shift, searchY: searchY)
@@ -491,17 +580,18 @@ import UIKit
     }
     private func setScrollPolicy(
       _ scroll: UIScrollView, _ id: UInt32, _ route: UInt32?,
-      _ saved: ViewportScrollInsets.Position?
+      _ saved: ViewportScrollInsets.Position?,
+      _ authored: UIScrollView.ContentInsetAdjustmentBehavior? = nil, _ changed: Bool = false
     ) -> ViewportScrollInsets.Position? {
       let cover = scrollInsets.cover
       let never = cover && !hasScrollInsetBar(route)
-      let policy: UIScrollView.ContentInsetAdjustmentBehavior = never ? .never : .automatic
+      let policy = authored ?? (never ? .never : .automatic)
       let mount = scrollInsets.mounted[id]
       let created = mount == true
       let moved = mount == false
       let write = created || scroll.contentInsetAdjustmentBehavior != policy
       // A route can change its leading clearance even with the same policy.
-      let rebase = moved || (write && !created && policy == .automatic)
+      let rebase = moved || (write && !created && (changed || policy == .automatic))
       let previous = rebase ? (saved ?? .init(scroll)) : nil
       guard write else { return previous }
       scroll.contentInsetAdjustmentBehavior = policy
@@ -509,6 +599,14 @@ import UIKit
         operationWork["scroll-inset-writes", default: 0] += 1
       #endif
       return previous
+    }
+    func restoreBarReader(_ scroll: UIScrollView, _ prior: ViewportScrollInsets.Position) {
+      guard prior.height == scroll.contentSize.height else { return }
+      let live = ViewportScrollInsets.Position(scroll)
+      let lost = prior.offset.y + prior.leading.y - live.offset.y - live.leading.y
+      if prior.bottom ? !live.bottom : lost > 0.5 {
+        restoreScrollOrigin(scroll, prior, rebase: true)
+      }
     }
     private func restoreScrollOrigin(
       _ scroll: UIScrollView, _ position: ViewportScrollInsets.Position,
@@ -596,7 +694,11 @@ extension SessionView {
       #if RESIDENT
         guard self.hostStarted, self.snapshot?.header.revision != 0 else { return }
       #endif
-      if let error = self.reportViewport(publish: true) { self.refuse(error) }
+      if let error = self.reportViewport(publish: true) {
+        self.refuse(error)
+      } else if sampleViewGeometry(self) {
+        self.take()
+      }
     }
   }
 
@@ -690,3 +792,5 @@ private func sendViewportSample<T: UIView>(
 ) -> ExactScrollClearance? { nil }
 
 @inline(__always) private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
+
+@inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
