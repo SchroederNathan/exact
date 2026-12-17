@@ -539,6 +539,7 @@ function trackBlurWrites(html) {
     function cacheRefuse(){`);
 }
 async function duringBlur(kind,from) {
+ const start=navigation.currentEntry.key;
  const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
  const field=get('draft-0');
  if(field){
@@ -549,6 +550,10 @@ async function duringBlur(kind,from) {
   click(from);
   await frame();
  }
+ const departure=navigation.currentEntry;
+ const input=get('modal-blur');
+ let blurs=0;
+ if(from)input.addEventListener('blur',()=>blurs++);
  const writes=[],requests=[];
  const fetch=window.fetch;
  window.fetch=function(url,options){
@@ -602,14 +607,23 @@ async function duringBlur(kind,from) {
   await frame();
   result.journey=[];
   if(navigation.canGoForward){
-   for(const direction of ['forward','back']){
+   const arrived=navigation.currentEntry;
+   if(arrived.key!==start||arrived.key===departure.key)throw Error('Back did not retain the arrived entry');
+   for(const [direction,entry] of [['forward',departure],['back',arrived]]){
     await navigation[direction]().finished;
     await frame();
-    result.journey.push(route());
+    if(navigation.currentEntry.id!==entry.id)throw Error(direction+' changed the history entry');
+    if(direction==='forward'&&document.activeElement!==input)throw Error('Forward lost field focus');
+    result.journey.push({route:route(),blurs,accepted:get('blurred').textContent,
+     writes:writes.length,requests:requests.length,modals});
    }
   }
  }
  return result;
+}
+// Forward refocuses the departing field. Leaving that visit again can deliver a new blur.
+function stopAt(route,blurs,accepted,writes=1){
+ return {route,blurs,accepted:String(accepted),writes,requests:accepted,modals:accepted};
 }
 function runBlur(name,kind,mutate=s=>s,from){
  return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)},${JSON.stringify(from)})`),
@@ -738,7 +752,7 @@ for(const name of ['blur-shell','blur-shell-release']){
   const result=await back();
   const home=['/','/','/'],detail=['/detail','/detail','/detail'];
   expect(result).toEqual({route:home,writes:[['replaceState','/other','/other',0]],
-   requests:[],modals:0,errors:[],open:false,blurred:'0',draft:'preserved',journey:[detail,home]});
+   requests:[],modals:0,errors:[],open:false,blurred:'0',draft:'preserved',journey:[stopAt(detail,1,0),stopAt(home,2,0,2)]});
   const lost=await back(s=>once(s,"==='CommitRefused'&&arrival.redirected","==='CommitRefused'&&false"));
   expect(lost.route).toEqual(['/','/detail','/']);
  });
@@ -758,7 +772,7 @@ for(const name of ['blur','blur-release','blur-instance','blur-instance-release'
   expect(await run('redirect')).toEqual({...visit,writes:[redirect]});
   const back=mutate=>runBlur(name,'redirect',mutate,'push');
   expect(await back()).toEqual({...visit,writes:[['replaceState','/other','/other',0]],
-   journey:[['/detail','/detail','/detail'],visit.route]});
+   journey:[stopAt(refused.route,1,1),stopAt(visit.route,2,2)]});
   const pushed=await back(s=>once(s,"history[push?'pushState':'replaceState']","history.pushState"));
   expect(pushed).toEqual({...visit,writes:[redirect],journey:[]});
   expect(await run('rollback')).toEqual(rollback);
@@ -767,20 +781,20 @@ for(const name of ['blur','blur-release','blur-instance','blur-instance-release'
  });
  test(name+' replaces the arrived address even when blur reselects the departing tab',async()=>{
   const back=mutate=>runBlur(name,'redirect',mutate,'other');
-  const expected={...visit,writes:[['replaceState','/other','/other',0]],journey:[visit.route,visit.route]};
+  const expected={...visit,writes:[['replaceState','/other','/other',0]],journey:[stopAt(visit.route,1,1),stopAt(visit.route,1,1)]};
   expect(await back()).toEqual(expected);
   const stale=await back(s=>once(s,"||traversing===true||traversing==='link')&&(published",")&&(published"));
   const wrong=['/','/other','/'];
-  expect(stale).toEqual({...expected,route:wrong,writes:[],requests:[['POST','/',0]],journey:[visit.route,wrong]});
+  expect(stale).toEqual({...expected,route:wrong,writes:[],requests:[['POST','/',0]],journey:[stopAt(visit.route,1,1,0),stopAt(wrong,2,2,0)]});
  });
  test(name+' settles the arrived entry when history refuses a blur redirect during Back',async()=>{
   const back=mutate=>runBlur(name,'rollback',mutate,'push');
   const expected={...refused,open:false,route:rollback.route,writes:[['replaceState','/other','/other',0]],
-   journey:[refused.route,rollback.route]};
+   journey:[stopAt(refused.route,1,0),stopAt(rollback.route,2,0,2)]};
   expect(await back()).toEqual(expected);
   const stale=await back(s=>once(s,"==='CommitRefused'&&arrival.redirected","==='CommitRefused'&&false"));
   const wrong=['/','/detail','/'];
-  expect(stale).toEqual({...expected,route:wrong,draft:flat?'preserved':null,journey:[refused.route,wrong]});
+  expect(stale).toEqual({...expected,route:wrong,draft:flat?'preserved':null,journey:[stopAt(refused.route,1,0),stopAt(wrong,2,0,2)]});
  });
  test(name+' detects discarded owners and premature effects',async()=>{
   const lost=await run('refuse',s=>once(s,s.includes('$c.routeSeen')?'else $c.routeSeen=seen;':'else routeSeen=seen;',''));
