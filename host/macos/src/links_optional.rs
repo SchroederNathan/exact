@@ -100,6 +100,23 @@ pub(crate) fn emit_optional_host_links(
         swift.push_str(&format!(
             "func openingViewportCover(_ session: UnsafeMutableRawPointer) -> Bool {{ {opening} }}\n"
         ));
+        if selected.window_content_insets || selected.screen_insets {
+            let prefix = if selected.worker_engine {
+                "exact_worker_"
+            } else {
+                selected.captured.map_or("exact_session_", |c| c.prefix())
+            };
+            header.push_str(&format!(
+                "int32_t {prefix}resize_with_window_insets(void *, float, float, float, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, bool, ExactSafeAreaInsets);\n"
+            ));
+            swift.push_str(&format!(
+                "private let reportWindowInsets = {prefix}resize_with_window_insets\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\n",
+                selected.window_content_insets, selected.screen_insets
+            ));
+            swift.push_str(include_str!("../swift/WindowInsets.swift"));
+        } else {
+            swift.push_str(include_str!("../swift/ViewInsets.swift"));
+        }
         swift.push_str(include_str!("../swift/Viewport.swift"));
     } else {
         swift.push_str(
@@ -567,7 +584,7 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
 @inline(__always) func deferAppScrollOrder(_ parent: NSView, _ desired: [NSView]) -> Bool { false }
 @inline(__always) func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {}
 @inline(__always) func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize,
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
   place: () -> Void = {}
 ) { place() }
 @inline(__always) func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool { false }

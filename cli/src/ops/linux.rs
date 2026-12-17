@@ -1,4 +1,5 @@
 //! Linux builds stamp a host or link the app's providers (LLP 1231.000).
+mod drawing;
 mod live;
 mod providers;
 mod updates;
@@ -65,6 +66,9 @@ pub(super) fn collection(
     account: bool,
     dev: bool,
 ) -> Result<(api::App, exact_plan::Plan), String> {
+    if drawing::setting(root)?.is_some() {
+        return Err("Linux drawings need an ordinary Contract app.".into());
+    }
     if updates::setting(root)?.is_some() {
         return Err("Linux updates do not support collections.".into());
     }
@@ -111,6 +115,13 @@ fn ordinary(
 ) -> Result<(api::App, Option<exact_plan::Plan>), String> {
     use exact_static_web::rust_snapshot;
     let package = rust_snapshot::package(root).map_err(|e| e.detail)?;
+    if let Some(drawing) = drawing::setting(root)? {
+        let name = package
+            .as_deref()
+            .ok_or("A Linux drawing needs rust.module.package.")?;
+        let app = drawing.prepare(root, plan, name, release)?;
+        return Ok((app, None));
+    }
     if api::services::sends(plan) {
         if let Some(name) = &package {
             live::selection(root, name)?;
@@ -207,10 +218,12 @@ fn stamp(
     app: &api::App,
     plan: &exact_plan::Plan,
     release: Option<(&str, &str)>,
-    updates: Option<&updates::Package>,
+    updates: Option<&mut updates::Package>,
 ) -> Result<Product, String> {
-    let linked = app.provider(plan) == api::Provider::Providers;
-    let host = if updates.is_some() {
+    let drawing = app.provider(plan) == api::Provider::DrawingActivities;
+    let linked = drawing || app.provider(plan) == api::Provider::Providers;
+    let signed = updates.is_some();
+    let host = if signed && !drawing {
         Some(probe_runner(
             api::Provider::Live.runner(),
             &api::delivery::package::protocol(),
@@ -218,13 +231,24 @@ fn stamp(
     } else {
         (!linked).then(|| probe(app.provider(plan))).transpose()?
     };
-    let worker = live::build(root, app)?;
+    let worker = if drawing {
+        None
+    } else {
+        live::build(root, app)?
+    };
     let dir = (|| -> std::io::Result<_> {
         fs::create_dir_all(output)?;
         let dir = tempfile::Builder::new().prefix("app-").tempdir_in(output)?;
         let Some(host) = host else {
-            providers::link(root, app, plan, release.is_some(), dir.path())
-                .map_err(std::io::Error::other)?;
+            if drawing {
+                let signed = updates
+                    .zip(release)
+                    .map(|(updates, (version, _))| (updates, version));
+                drawing::link(root, app, plan, release.is_some(), dir.path(), signed)
+            } else {
+                providers::link(root, app, plan, release.is_some(), dir.path())
+            }
+            .map_err(std::io::Error::other)?;
             return Ok(dir);
         };
         fs::copy(&host, dir.path().join("app"))?;
@@ -261,7 +285,8 @@ fn stamp(
         Ok(dir)
     })()
     .map_err(|e| format!("{}: {e}", output.display()))?;
-    if updates.is_some()
+    if drawing
+        || signed
         || app.world.is_some()
         || app.regions.is_some()
         || matches!(
@@ -315,6 +340,12 @@ fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) ->
     let world = app.world;
     if app.provider(plan) == api::Provider::Account {
         packages.extend(["libsecret-1-0", "desktop-file-utils", "libglib2.0-bin"]);
+    }
+    if let Some((_, page)) = api::live::drawing(app) {
+        packages.extend(["libvulkan1", "libgl1"]);
+        if page {
+            packages.extend(["libwebkitgtk-6.0-4", "bubblewrap", "xdg-dbus-proxy"]);
+        }
     }
     if world.is_some() {
         packages.push("libvulkan1");
@@ -433,7 +464,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         return Err("use --release --version with a dotted numeric Debian version".into());
     }
     let build_number = r.string("build-number");
-    let (app, plan, updates) = compile(
+    let (app, plan, mut updates) = compile(
         &r.cwd,
         false,
         release.then_some(api::delivery::Release {
@@ -461,16 +492,29 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         "target": "linux",
         "release": release,
         "profile": "direct",
-        "build_mode": if provider==api::Provider::Providers {"local-cargo"} else {"local-stamp"},
+        "build_mode": if matches!(provider, api::Provider::Providers|api::Provider::DrawingActivities) {"local-cargo"} else {"local-stamp"},
         "signed": false,
         "permits_native_code_ota": false,
         "privacy_manifest": null,
         "symbol_archive": null,
         "host": {"runner": provider.runner(), "protocol": provider.protocol(), "debian_depends": depends}
     });
+    if let Some((roles, page)) = api::live::drawing(&app) {
+        result["host"]["drawing"] = json!({
+            "drawers": roles.drawers,
+            "projector": roles.projector,
+            "artwork": roles.artwork,
+            "bundled_page": page,
+            "registration": if r.flag("plan") { "declared" } else { "verified" },
+        });
+    }
     if let Some(package) = &updates {
-        result["host"]["runner"] = json!(api::Provider::Live.runner());
-        result["host"]["protocol"] = json!(api::delivery::package::protocol());
+        if provider != api::Provider::DrawingActivities {
+            result["host"]["runner"] = json!(api::Provider::Live.runner());
+            result["host"]["protocol"] = json!(api::delivery::package::protocol());
+        } else if package.content().is_some() {
+            result["build_mode"] = json!("content");
+        }
         result["host"]["updates"] = package.report();
     }
     if let Some(identity) = installed {
@@ -513,14 +557,46 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         .string("out")
         .map(|v| r.cwd.join(v))
         .unwrap_or_else(|| r.cwd.join("target/exact-linux/build"));
+    if provider == api::Provider::DrawingActivities {
+        if let Some((package, bytes)) = updates
+            .as_ref()
+            .and_then(|u| u.content().map(|bytes| (u, bytes)))
+        {
+            let write = || -> std::io::Result<_> {
+                fs::create_dir_all(&dir)?;
+                let folder = tempfile::Builder::new()
+                    .prefix("content-")
+                    .tempdir_in(&dir)?;
+                fs::write(folder.path().join("app.exact"), bytes)?;
+                if package.live() {
+                    fs::write(
+                        folder.path().join("evolution.json"),
+                        api::delivery::package::EVOLUTION,
+                    )?;
+                }
+                Ok(folder.keep())
+            };
+            let bundle = write().map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = bundle.join("app.exact");
+            result["bundle"] = json!(bundle);
+            result["product_path"] = json!(path);
+            return Ok(Outcome::new(
+                result,
+                format!("Sign {} for the installed Linux target.", path.display()),
+            ));
+        }
+    }
     let product = stamp(
         &r.cwd,
         &dir,
         &app,
         &plan,
         release.then_some((version, depends.as_str())),
-        updates.as_ref(),
+        updates.as_mut(),
     )?;
+    if let Some(package) = &updates {
+        result["host"]["updates"] = package.report();
+    }
     let executable = product.executable();
     let mut text = format!("Run {}", executable.display());
     if let Some(profile) = app.regions {
@@ -563,14 +639,14 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
     }
     let root = &r.cwd;
     let build = || {
-        let (app, plan, updates) = compile(root, true, None)?;
+        let (app, plan, mut updates) = compile(root, true, None)?;
         stamp(
             root,
             &root.join("target/exact-linux/dev"),
             &app,
             &plan,
             None,
-            updates.as_ref(),
+            updates.as_mut(),
         )
     };
     let mut inputs = InputWatch::new(root);
@@ -611,7 +687,8 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
         // These providers can present before the old process releases its leases.
         let candidate = if matches!(
             next.provider,
-            api::Provider::World(_)
+            api::Provider::DrawingActivities
+                | api::Provider::World(_)
                 | api::Provider::Regions
                 | api::Provider::Script
                 | api::Provider::Facts
@@ -674,8 +751,11 @@ fn launch(app: &Product, root: &Path) -> Result<Child, String> {
     let (sender, receiver) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let mut line = String::new();
-        let _ = BufReader::new(stdout).read_line(&mut line);
+        let mut reader = BufReader::new(stdout);
+        let _ = reader.read_line(&mut line);
         let _ = sender.send(line);
+        // An in-process reload can report another first frame.
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
     });
     if receiver
         .recv_timeout(Duration::from_secs(
