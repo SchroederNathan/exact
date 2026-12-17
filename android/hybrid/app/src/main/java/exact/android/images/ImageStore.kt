@@ -105,8 +105,11 @@ class ImageStore(
         }
 
         /** Claim the next pending demand not yet in [processed], or mark the flight completed when drained. */
-        fun nextUnprocessedOrComplete(processed: Set<ImageCacheKey>): ImageCacheKey? = synchronized(this) {
-            if (cancelled) {
+        inline fun nextUnprocessedOrComplete(
+            processed: Set<ImageCacheKey>,
+            onComplete: () -> Unit = {},
+        ): ImageCacheKey? = synchronized(this) {
+            if (cancelled || completed) {
                 completed = true
                 return null
             }
@@ -114,6 +117,7 @@ class ImageStore(
                 if (!processed.contains(k)) return k
             }
             completed = true
+            onComplete()
             null
         }
 
@@ -230,8 +234,7 @@ class ImageStore(
         val it = flights.entries.iterator()
         while (it.hasNext()) {
             val (url, flight) = it.next()
-            if (!liveUrls.contains(url)) {
-                it.remove()
+            if (!liveUrls.contains(url) && flights.remove(url, flight)) {
                 flight.cancel()?.cancel()
             }
         }
@@ -502,7 +505,14 @@ class ImageStore(
         var missed: ArrayList<ImageCacheKey>? = null
         var anyDecoded = false
         while (true) {
-            val key = flight.nextUnprocessedOrComplete(processed) ?: break
+            val key = flight.nextUnprocessedOrComplete(processed) {
+                // Publish before a replacement can attach or start its own flight for this URL.
+                if (shutdown.get() || flights[flight.url] !== flight) return
+                if (anyDecoded) {
+                    failedHttp.remove(flight.url)
+                    errors.decoded(processed, missed)
+                }
+            } ?: break
             processed.add(key)
             if (flight.cancelled || shutdown.get()) return
             if (cache.get(key) != null) {
@@ -510,10 +520,12 @@ class ImageStore(
                 continue
             }
             val bmp = decodeBitmap(bytes, assetPath, key.bucketW, key.bucketH, key.fit)
-            if (flight.cancelled || shutdown.get()) return
             if (bmp != null) {
                 bmp.prepareToDraw()
-                cache.put(key, bmp)
+                synchronized(flight) {
+                    if (flight.cancelled || shutdown.get() || flights[flight.url] !== flight) return
+                    cache.put(key, bmp)
+                }
                 anyDecoded = true
             } else {
                 if (missed == null) missed = ArrayList()
@@ -522,15 +534,12 @@ class ImageStore(
         }
         if (flight.cancelled || shutdown.get()) return
         if (anyDecoded) {
-            failedHttp.remove(flight.url)
             if (deliveredInSession.size < 1024) {
                 deliveredInSession.add(flight.url)
             }
             if (bytes != null && storeHeaders != null && storeUrl != null) {
                 diskCache.storeAsync(storeUrl, storeHeaders, bytes)
             }
-            // A larger decode can fail even when the same bytes produced a thumbnail.
-            if (missed != null) errors.failed(missed)
             pendingUrls.add(flight.url)
             notifyBatch()
         } else if (processed.isNotEmpty()) {
@@ -542,7 +551,7 @@ class ImageStore(
     private fun fail(flight: Flight, httpStatus: Int?) {
         val url = flight.url
         synchronized(flight) {
-            if (flight.cancelled || shutdown.get() || !flights.remove(url, flight)) return
+            if (flight.cancelled || shutdown.get() || flights[url] !== flight) return
             flight.cancel()
             if (httpStatus == null) {
                 if (failedAssets.size < 1024) failedAssets.add(url)
@@ -550,6 +559,7 @@ class ImageStore(
                 recordHttpFailure(url, httpStatus, SystemClock.uptimeMillis())
             }
             errors.failed(flight.demands.keys)
+            flights.remove(url, flight)
         }
         notifyBatch()
     }

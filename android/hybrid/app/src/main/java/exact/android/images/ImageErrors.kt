@@ -1,36 +1,52 @@
 package exact.android.images
 
 import java.util.TreeSet
-import java.util.concurrent.ConcurrentLinkedQueue
 
-/** Workers report failed cache keys. The UI thread owns the live mounts and event delivery. */
+/** Workers report the last outcome per key. Only the UI thread touches mounts or posts events. */
 internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) {
     private class Mount(var spec: ImageDemandSpec)
 
-    private val failedKeys = ConcurrentLinkedQueue<ImageCacheKey>()
+    private var failedByKey = HashMap<ImageCacheKey, Boolean>()
     private var live = emptyList<ImageDemandSpec>()
     private val seen = HashMap<Int, Mount>()
     private val pending = TreeSet<Int>()
     private var sending = false
 
+    @Synchronized
     fun failed(keys: Collection<ImageCacheKey>) {
-        failedKeys.addAll(keys)
+        for (key in keys) failedByKey[key] = true
+    }
+
+    /** A decoded thumbnail and a failed larger size can belong to one flight. */
+    @Synchronized
+    fun decoded(keys: Set<ImageCacheKey>, missed: List<ImageCacheKey>?) {
+        for (key in keys) failedByKey[key] = false
+        if (missed != null) failed(missed)
     }
 
     fun drain() {
-        if (failedKeys.isEmpty()) return
-        val failed = HashSet<ImageCacheKey>()
-        while (true) {
-            val key = failedKeys.poll() ?: break
-            failed.add(key)
+        // Settlement puts a refused target back in pending before we apply any recovery.
+        if (sending) return
+        val batch = synchronized(this) {
+            if (failedByKey.isEmpty()) return
+            failedByKey.also { failedByKey = HashMap() }
         }
+        val ids = pending.iterator()
+        while (ids.hasNext()) {
+            val id = ids.next()
+            if (batch[seen.getValue(id).spec.key()] == false) {
+                ids.remove()
+                seen.remove(id)
+            }
+        }
+        if (true !in batch.values) return
         for (spec in live) {
-            if (spec.key() in failed) offer(spec)
+            if (batch[spec.key()] == true) offer(spec)
         }
     }
 
     fun clear() {
-        failedKeys.clear()
+        synchronized(this) { failedByKey.clear() }
         sync(emptyList())
     }
 
@@ -63,7 +79,9 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         while (pending.isNotEmpty()) {
             val id = pending.pollFirst()
             val mount = seen.getValue(id)
-            if (stillFailed(mount.spec.key())) return mount
+            val key = mount.spec.key()
+            // Flight completion can race the cache probe. Never hold our lock while probing a flight.
+            if (stillFailed(key) && synchronized(this) { failedByKey[key] != false }) return mount
             seen.remove(id)
         }
         return null
@@ -72,6 +90,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     /** An action can replace another image. Wait for its scene before taking the next target. */
     fun dispatch(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) {
         if (sending) return
+        drain()
         val mount = next() ?: return
         sending = true
         post(mount.spec) { retry ->
