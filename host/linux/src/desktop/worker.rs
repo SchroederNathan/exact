@@ -988,14 +988,14 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 let new_page = previous
                     .as_ref()
                     .is_none_or(|old| old.0 != scope.0 || old.1 != scope.1);
-                visits.change(new_page, scope.2.is_some());
-                previous = Some(scope);
                 #[cfg(feature = "transfers")]
-                if transfers.active() {
-                    host.transfer(&mut transfers, drag::Event::Close)?;
+                if transfers.leaves(scope.0, scope.2.is_some()) {
+                    host.transfer(&mut transfers, drag::Event::Revoke)?;
                     changed = true;
                     continue;
                 }
+                visits.change(new_page, scope.2.is_some());
+                previous = Some(scope);
             }
             let active = visits.active;
             // A turn can move passive leaves without publishing a new scene.
@@ -1005,6 +1005,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             if MOTION && receipt.deliveries != host.deliveries() {
                 changed = true;
                 hold = None;
+            }
+            #[cfg(feature = "transfers")]
+            if can_stage && !changed && ground.is_none() && !host.stale() {
+                changed = transfers.lifts_changed(surface.engine);
             }
             if can_stage
                 && (ground.is_some() || host.stale() || changed || positions != last_positions)
@@ -1089,6 +1093,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     #[cfg(feature = "world-trial")]
                     &mut receipt,
                 )?;
+                #[cfg(feature = "transfers")]
+                transfers.remember_lifts(&controls);
                 if MOTION {
                     receipt.deliveries = host.deliveries();
                 }
@@ -1384,20 +1390,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                         && layers::Command::read(&surface, t.node).as_ref() == Some(binding) => {}
                 Action::Back(v) if active == *v => {}
                 Action::Press(t) if matches!(shown(*t), Some(Kind::Button | Kind::Pressable)) => {
-                    if surface
-                        .view
-                        .companion
-                        .nodes
-                        .get(&t.node)
-                        .is_some_and(|m| m.popover.is_some())
-                    {
+                    let meta = surface.view.companion.nodes.get(&t.node);
+                    if meta.is_some_and(|m| m.popover.is_some()) {
                         continue;
                     }
-                    let link = surface
-                        .view
-                        .companion
-                        .nodes
-                        .get(&t.node)
+                    let link = meta
                         .filter(|meta| !meta.has_press)
                         .and_then(|meta| meta.href.as_deref())
                         .filter(|url| api::web_link(url));
