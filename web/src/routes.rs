@@ -1254,8 +1254,6 @@ pub(crate) fn session(
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let source = select_template(&source, "commit-blur", blurs);
     let source = select_template(&source, "tx-split", plan.facts.tx_split);
-    // Blur can restore the departing tab after the browser has changed the address.
-    let source = select_template(&source, "arrival-url", has_continuation || blurs);
     let source = select_template(&source, "cold-continuation", continuation);
     let source = select_template(&source, "continuation", has_continuation);
     let source = select_template(&source, "startup", startup);

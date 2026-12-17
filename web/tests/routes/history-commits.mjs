@@ -332,7 +332,7 @@ function blurOnPush(id, url, blur) {
     await page.evaluate(`matrix.calls=[]; matrix.node(${JSON.stringify(id)}).focus(); matrix.node('push').click()`);
     await frame(page);
     assertFrame('blur settles before history', await read(page), {url,view:url,blur});
-    assert.deepEqual(await page.evaluate('matrix.blurs'), ['/detail'], 'blur starts after publication');
+    assert.deepEqual(await page.evaluate('matrix.blurs'), ['/detail'], 'blur sees the patched detail view before the history write');
     assert.deepEqual(await page.evaluate('matrix.calls'), [['pushState',url,url,0]], 'blur supplies one final history operation');
   };
 }

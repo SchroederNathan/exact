@@ -214,6 +214,52 @@ test('a focused field submits on blur through the deferred navigation module',as
   .toEqual([[],null,['routeFocus is not defined']]);
 });
 
+async function storefrontLinks(){
+ const read=()=>[location.pathname,navigation.currentEntry.getState()?.router?.stack.at(-1)[2],
+  ['home','order','about'].find(id=>get(id+'-page'))];
+ const start=navigation.entries().length;
+ click('nav-order');
+ await navigation.transition.finished;
+ if(pageErrors.length)return [read(),pageErrors];
+ const journey=[read()];
+ await navigation.back().finished;
+ journey.push(read());
+ await navigation.forward().finished;
+ journey.push(read());
+ const request=window.fetch, held=Promise.withResolvers(), fetched=Promise.withResolvers();
+ window.fetch=async(...args)=>{
+  fetched.resolve();
+  await held.promise;
+  return request(...args);
+ };
+ click('nav-about');
+ const done=navigation.transition.finished;
+ await fetched.promise;
+ const field=get('vip-input');
+ field.value='edit@example.com';
+ field.dispatchEvent(new Event('input',{bubbles:true}));
+ const pending=read();
+ held.resolve();
+ await done.catch(e=>pageErrors.push(e.name));
+ return [journey,pending,read(),field.value,navigation.entries().length-start,pageErrors];
+}
+test('deferred links preserve Back and Forward and the pending address during input',async()=>{
+ // A fallback download can intercept the same URL again and hide the first failure.
+ const run=mutate=>page('blur-store',evaluate=>evaluate(`(${storefrontLinks})()`),s=>once(mutate(s),
+  'location.assign(event.destination.url);','pageErrors.push(error.message);'),
+  "!!document.querySelector('[data-testid=vip-input]')");
+ const order=['/order','/order','order'];
+ const result=await run(s=>s);
+ expect(result).toEqual([[order,['/','/','home'],order],['/about',null,'order'],
+  ['/about','/about','about'],'edit@example.com',2,[]]);
+ const missing=await run(s=>once(s,'function turn(body){',
+  "function turn(body){if(traversing==='link')return routeReceive(arguments);"));
+ expect(missing[1]).toEqual(['routeReceive is not defined']);
+ const eager=await run(s=>once(s,'function turn(body){',
+  "function turn(body){if(traversing==='link')routeBlur.arrival={redirected:true};"));
+ expect(eager).toEqual([result[0],order,order,'edit@example.com',2,['AbortError']]);
+});
+
 function staticBlur(evaluate){
  return evaluate(`(()=>{
    get('name').focus();
@@ -742,7 +788,7 @@ for(const name of ['blur-link','blur-link-release']){
    mutate,"!!navigation.currentEntry?.getState()?.router");
   expect(await run(false)).toEqual(['/','/','/','1',['/'],['/'],true,[]]);
   expect(await run(true)).toEqual(['/detail','/detail','/detail','0',['/'],[],false,[]]);
-  const stale=await run(false,s=>once(s,"||traversing==='link')&&(published",")&&(published"));
+  const stale=await run(false,s=>once(s,"||routeBlur.arrival?.redirected",""));
   expect(stale).toEqual(['/detail','/',null,'1',[],['/detail'],true,[]]);
  });
 }
@@ -783,7 +829,7 @@ for(const name of ['blur','blur-release','blur-instance','blur-instance-release'
   const back=mutate=>runBlur(name,'redirect',mutate,'other');
   const expected={...visit,writes:[['replaceState','/other','/other',0]],journey:[stopAt(visit.route,1,1),stopAt(visit.route,1,1)]};
   expect(await back()).toEqual(expected);
-  const stale=await back(s=>once(s,"||traversing===true||traversing==='link')&&(published",")&&(published"));
+  const stale=await back(s=>once(s,"||routeBlur.arrival?.redirected",""));
   const wrong=['/','/other','/'];
   expect(stale).toEqual({...expected,route:wrong,writes:[],requests:[['POST','/',0]],journey:[stopAt(visit.route,1,1,0),stopAt(wrong,2,2,0)]});
  });

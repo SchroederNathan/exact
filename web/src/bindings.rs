@@ -985,9 +985,9 @@ pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<S
         (false, true) => "if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}routeBlur.enter=false;",
         (false, false) => "",
     }.to_owned();
-    // A link or traversal has already moved the browser, including when an authored
-    // navigation handler owns the turn. Retry a refused redirect from the arrival.
-    if route_blur {
+    // A split transaction admits only link navigation. Its blur handlers cannot
+    // redirect, so the cold document has no arrival to retry (region_tx::eligible).
+    if route_blur && !plan.facts.tx_split {
         entry.push_str("if(!routeBlur.arrival&&(traversing===true||traversing==='link'))return routeReceive(arguments);");
     }
     if instances && plan.facts.cold_region.is_none() && (journal || plan.facts.binding_graph.get())

@@ -16,7 +16,7 @@ function routeCommit(){publishing++;try{if(publishing>1)return;
   }else /*}else{*//*}native-pop*/{/*continuation{*/
     if(traversing==='install')traversing='stamp';
     /*}else{*//*}continuation*/stamp(
-    (changed/*native-pop{*/||pending&&prev!==top/*}else{*//*}native-pop*//*arrival-url{*/||traversing===true/*commit-blur{*/||traversing==='link'/*}else{*//*}commit-blur*//*}else{*//*}arrival-url*/)&&(published&&!traversing||routeAddress()!==url)&&url,
+    (changed/*native-pop{*/||pending&&prev!==top/*}else{*//*}native-pop*//*continuation{*/||traversing===true/*}else{*//*}continuation*//*commit-blur{*/||routeBlur.arrival?.redirected/*}else{*//*}commit-blur*/)&&(published&&!traversing||routeAddress()!==url)&&url,
     published&&!traversing&&/*shell-travel{*/(routeOpened.has(now)||/*}else{*//*}shell-travel*//*tabs{*/(tabChanged||/*}else{*//*}tabs*//*stack-prefix{*/(now.length>old.length&&old.every((e,i)=>e[0]===now[i][0])/*split-push{*/||routeSplitPush/*}else{*//*}split-push*/)/*}else{*/(old.length<now.length/*split-push{*/||routeSplitPush/*}else{*//*}split-push*/)/*}stack-prefix*//*tabs{*/)/*}else{*//*}tabs*//*shell-travel{*/)/*}else{*//*}shell-travel*/);/*split-push{*/routeSplitPush=false;/*}else{*//*}split-push*//*native-pop{*/pending=null;/*}else{*//*}native-pop*/}
 /*continuation{*/if(traversing==='stamp'){
   traversing='install';
