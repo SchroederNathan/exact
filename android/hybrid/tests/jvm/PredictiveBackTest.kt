@@ -3,7 +3,7 @@ package exact.android
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.charset.StandardCharsets
+import java.nio.charset.CharacterCodingException
 import kotlin.math.abs
 
 private fun requireTrue(condition: Boolean, message: () -> String) {
@@ -32,6 +32,7 @@ object PredictiveBackTest {
     @JvmStatic
     fun main(args: Array<String>) {
         require(args.size == 1) { "Expected one engine parity file" }
+        testRealEngineWireParity(File(args[0]))
         testCurvesClampingAndScrim()
         testResolveStackTargetAndExactNativeHierarchy()
         testStackFrameGeometry()
@@ -40,7 +41,6 @@ object PredictiveBackTest {
         testSheetControllerLifecycleAndStaleSwipeFence()
         testOriginSurfaceClipAndDescendantHelpers()
         testMultiOutletFoldableFencingAndCommitExit()
-        testRealEngineWireParity(File(args[0]))
         println("PredictiveBackTest: all 9 suites passed")
     }
 
@@ -1316,36 +1316,47 @@ object PredictiveBackTest {
         }
     }
 
+    private fun ByteBuffer.readCount(label: String, width: Int = 1): Int {
+        val count = if (remaining() >= Int.SIZE_BYTES) int else -1
+        requireTrue(count in 0..remaining() / width) { "invalid engine $label" }
+        return count
+    }
+
+    private fun ByteBuffer.readBytes(label: String): ByteArray =
+        ByteArray(readCount(label)).also { get(it) }
+
     private fun testRealEngineWireParity(fixtureFile: File) {
-        val raw = fixtureFile.readBytes()
-        val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.wrap(fixtureFile.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
         val caseCount = buf.int
         requireEquals(10, caseCount, "real-engine parity cases")
         val verified = mutableSetOf<String>()
-        val transitions = mutableSetOf<ByteBuffer>()
+        val transitions = mutableSetOf<List<ByteBuffer>>()
         var seededCaught = false
-        for (c in 0 until caseCount) {
-            val nameLen = buf.int
-            val nameBytes = ByteArray(nameLen)
-            buf.get(nameBytes)
-            val name = String(nameBytes, StandardCharsets.UTF_8)
-            val start = buf.position()
-            val deltaCount = buf.int
-            val scene = SceneState()
-            for (d in 0 until deltaCount) {
-                val dLen = buf.int
-                val delta = ByteArray(dLen)
-                buf.get(delta)
-                scene.applyDelta(delta)
+        repeat(caseCount) {
+            val name = try {
+                buf.readBytes("name length").decodeToString(throwOnInvalidSequence = true)
+            } catch (e: CharacterCodingException) {
+                throw AssertionError("invalid engine case name", e)
             }
-            val transition = ByteBuffer.wrap(raw, start, buf.position() - start)
+            requireTrue(name.isNotBlank()) { "empty engine case name" }
+            val scene = SceneState()
+            val transition = List(buf.readCount("delta count", Int.SIZE_BYTES)) { index ->
+                val delta = buf.readBytes("delta length")
+                val previous = scene.generation
+                scene.applyDelta(delta)
+                requireTrue(index == 0 || scene.generation == previous) {
+                    "engine generation changed during $name"
+                }
+                // The generation after the revision identifies the session that captured this delta.
+                ByteBuffer.wrap(delta).putInt(Long.SIZE_BYTES, 0)
+            }
             requireTrue(transitions.add(transition)) { "repeated engine transition for $name" }
             val expectedVisit = buf.long
             val expectedOutNode = buf.int
             val guard = buf.get().toInt()
             requireTrue(guard in 0..1) { "invalid engine guard byte for $name" }
             val expectedGuarded = guard == 1
-            val incCount = buf.int
+            val incCount = buf.readCount("incoming count", Int.SIZE_BYTES)
             val expectedIncoming = IntArray(incCount) { buf.int }.sortedArray()
 
             assertEngineWireParity(name, scene, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)

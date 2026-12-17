@@ -145,7 +145,7 @@ fn capture_parity(
     }
 }
 
-fn write_parity_fixture(path: &Path, cases: &[ParityCase]) {
+fn parity_fixture(cases: &[ParityCase]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&(cases.len() as u32).to_le_bytes());
     for c in cases {
@@ -165,7 +165,71 @@ fn write_parity_fixture(path: &Path, cases: &[ParityCase]) {
             out.extend_from_slice(&id.to_le_bytes());
         }
     }
-    fs::write(path, out).expect("write parity fixture");
+    out
+}
+
+fn push_detail(name: &str) -> ParityCase {
+    capture_parity(
+        name,
+        PARITY_GUARDED_AND_MODAL_APP,
+        (390.0, 844.0),
+        &["open-detail"],
+        BackOutcome::Pop,
+    )
+}
+
+fn write_parity_inputs(dir: &Path, cases: &[ParityCase]) {
+    let write =
+        |file: &str, bytes: &[u8]| fs::write(dir.join(file), bytes).expect("write parity fixture");
+    let valid = parity_fixture(cases);
+    write("engine-parity.bin", &valid);
+    write("nine-cases.bin", &parity_fixture(&cases[..9]));
+    let seed = |file: &str, change: fn(&mut [ParityCase])| {
+        let mut altered = cases.to_vec();
+        change(&mut altered);
+        write(file, &parity_fixture(&altered));
+    };
+    seed("duplicate-name.bin", |cases| {
+        cases[9].name = cases[0].name.clone()
+    });
+    seed("duplicate-transition.bin", |cases| {
+        cases[9] = ParityCase {
+            name: cases[9].name.clone(),
+            ..cases[0].clone()
+        };
+    });
+    seed("fresh-duplicate.bin", |cases| {
+        cases[9] = push_detail(&cases[9].name);
+        assert!(
+            cases[9].deltas != cases[0].deltas,
+            "expected a fresh engine generation"
+        );
+    });
+    seed("mixed-generation.bin", |cases| {
+        cases[0].deltas[1] = push_detail("push-detail").deltas.remove(1);
+    });
+    seed("invalid-guard.bin", |cases| cases[2].guard_byte = 2);
+    seed("empty-name.bin", |cases| cases[0].name.clear());
+
+    let mut malformed = valid.clone();
+    let name = 2 * size_of::<u32>();
+    malformed[name] = 0xff;
+    write("malformed-name.bin", &malformed);
+
+    let delta_count = name + cases[0].name.len();
+    let incoming = &cases.last().unwrap().expected_incoming_node_ids;
+    let incoming_count = valid.len() - (incoming.len() + 1) * size_of::<u32>();
+    let too_many = (valid.len() as u32 + 1).to_le_bytes();
+    for (file, offset) in [
+        ("name-length.bin", size_of::<u32>()),
+        ("delta-count.bin", delta_count),
+        ("delta-length.bin", delta_count + size_of::<u32>()),
+        ("incoming-count.bin", incoming_count),
+    ] {
+        let mut bytes = valid.clone();
+        bytes[offset..offset + too_many.len()].copy_from_slice(&too_many);
+        write(file, &bytes);
+    }
 }
 
 struct TempDir(PathBuf);
@@ -223,13 +287,7 @@ fn android_predictive_back_jvm_compile_and_regressions() {
     // against live exact-core-engine deltas and actual Event::Back outcomes.
     let p = (390.0, 844.0);
     let parity_cases = vec![
-        capture_parity(
-            "push-detail",
-            PARITY_GUARDED_AND_MODAL_APP,
-            p,
-            &["open-detail"],
-            BackOutcome::Pop,
-        ),
+        push_detail("push-detail"),
         capture_parity(
             "push-3-deep",
             GUARDED_LOWER_STACK_APP,
@@ -294,24 +352,7 @@ fn android_predictive_back_jvm_compile_and_regressions() {
             BackOutcome::Pop,
         ),
     ];
-    let parity_file = stage.path().join("engine-parity.bin");
-    write_parity_fixture(&parity_file, &parity_cases);
-    write_parity_fixture(&stage.path().join("nine-cases.bin"), &parity_cases[..9]);
-    let seed = |file: &str, change: fn(&mut [ParityCase])| {
-        let mut cases = parity_cases.clone();
-        change(&mut cases);
-        write_parity_fixture(&stage.path().join(file), &cases);
-    };
-    seed("duplicate-name.bin", |cases| {
-        cases[9].name = cases[0].name.clone()
-    });
-    seed("duplicate-transition.bin", |cases| {
-        cases[9] = ParityCase {
-            name: cases[9].name.clone(),
-            ..cases[0].clone()
-        };
-    });
-    seed("invalid-guard.bin", |cases| cases[2].guard_byte = 2);
+    write_parity_inputs(stage.path(), &parity_cases);
 
     let script = r#"
 set -euo pipefail
@@ -450,6 +491,14 @@ expect_parity_refusal "IllegalArgumentException: Expected one engine parity file
 expect_parity_refusal "AssertionError: real-engine parity cases: expected <10>, got <9>" "$stage/nine-cases.bin"
 expect_parity_refusal "AssertionError: distinct real-engine parity cases: expected <10>, got <9>" "$stage/duplicate-name.bin"
 expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/duplicate-transition.bin"
+expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/fresh-duplicate.bin"
+expect_parity_refusal "AssertionError: engine generation changed during push-detail" "$stage/mixed-generation.bin"
+expect_parity_refusal "AssertionError: invalid engine case name" "$stage/malformed-name.bin"
+expect_parity_refusal "AssertionError: empty engine case name" "$stage/empty-name.bin"
+expect_parity_refusal "AssertionError: invalid engine name length" "$stage/name-length.bin"
+expect_parity_refusal "AssertionError: invalid engine delta count" "$stage/delta-count.bin"
+expect_parity_refusal "AssertionError: invalid engine delta length" "$stage/delta-length.bin"
+expect_parity_refusal "AssertionError: invalid engine incoming count" "$stage/incoming-count.bin"
 expect_parity_refusal "AssertionError: invalid engine guard byte for guarded-top" "$stage/invalid-guard.bin"
 cat "$parity_file" "$parity_file" >"$stage/trailing.bin"
 expect_parity_refusal "AssertionError: trailing bytes after the engine parity cases" "$stage/trailing.bin"
@@ -461,7 +510,7 @@ java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
         .args(["-c", script, "pb-jvm"])
         .arg(&root)
         .arg(stage.path())
-        .arg(&parity_file)
+        .arg(stage.path().join("engine-parity.bin"))
         .arg(android_jar)
         .arg(kotlinc.unwrap_or_default())
         .arg(kotlin_stdlib.unwrap_or_default())
