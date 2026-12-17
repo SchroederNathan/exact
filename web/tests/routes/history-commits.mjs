@@ -1232,7 +1232,9 @@ export function historyCommitTests({test, tab, afterAll}) {
     }
   }
 
+  const keys = new Set();
   function record(name, mode, options, key) {
+    keys.add(key);
     test('history commits '+key,async () => {
       let failure;
       try { await run(name,mode,options); } catch (error) { failure=error; }
@@ -1243,12 +1245,8 @@ export function historyCommitTests({test, tab, afterAll}) {
     },deadline);
   }
   coldEntryTests(test, run, deadline);
-  const keys = new Set();
-  visitPrivacyTests(test, run, (name,mode,options,key)=>{ keys.add(key); record(name,mode,options,key); }, attachProbe, deadline);
-  mountedCases(test,run,(name,mode,options,key)=>{
-    keys.add(key);
-    record(name,mode,options,key);
-  },deadline);
+  visitPrivacyTests(test, run, record, attachProbe, deadline);
+  mountedCases(test, run, record, deadline);
   for (const mode of ['dev','release']) {
     requestLifecycleTests(test,run,mode,{wait},deadline);
     awaitedPopTests(test,run,mode,{click,toolbar,wait},deadline);
@@ -1259,19 +1257,15 @@ export function historyCommitTests({test, tab, afterAll}) {
     for (const [name, options] of specs) {
       if (options?.releaseOnly && mode!=='release') continue;
       const key = `${name}/${mode}`;
-      keys.add(key);
       record(name, mode, options, key);
       if (compatible.has(name)) {
-        const compatibleKey = `${name}/${mode}/compatible`;
-        keys.add(compatibleKey);
-        record(name, mode, {...options,strip:true},compatibleKey);
+        record(name, mode, {...options,strip:true}, key+'/compatible');
       }
     }
   }
   for (const mode of ['dev','release']) for (const panes of [1,2]) {
     for (const [target,late] of [['window','rows'],['element','rows'],['element','pane']]) {
       const key = `late reload/${mode}/${panes}/${target}/${late}`;
-      keys.add(key);
       record('reload-restore',mode,{variant:{panes,target,late}},key);
     }
   }
@@ -1282,15 +1276,7 @@ export function historyCommitTests({test, tab, afterAll}) {
   for (const variant of restoreVariants()) {
     const {mode,split,panes,target,late,freeze,move} = variant;
     const key = `repeat/${mode}/${split ? 'split' : 'single'}/${panes}/${target}/${late}/${move ? 'move' : freeze ? 'freeze' : 'live'}`;
-    keys.add(key);
-    test('history commits '+key, async()=>{
-      let failure;
-      try {
-        await run('repeat-restore',mode,{variant});
-      } catch (error) { failure=error; }
-      console.info('HISTORY_MATRIX',JSON.stringify({key,status:failure?'fail':'pass', assertion:failure?.message.split('\n',1)[0]}));
-      assertOutcome(key,failure,awaited[key]);
-    },deadline);
+    record('repeat-restore',mode,{variant},key);
   }
   for (const variant of restoreVariants()) {
     const {mode,split,panes,target,late,freeze,move} = variant;
