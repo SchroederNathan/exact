@@ -30,6 +30,7 @@ pub(crate) struct Selection {
     close_dialog: bool,
     defer_dialog: bool,
     field_dialog: bool,
+    field_window: bool,
     pub(crate) focus: bool,
     select_text: bool,
     reveal: bool,
@@ -215,7 +216,12 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 }
             }
         }
-        seen.field_dialog = seen.dialog && plan.router.is_some() && field_opens_dialog(plan);
+        if plan.router.is_some() && (seen.dialog || seen.open_window) {
+            for command in field_commands(plan) {
+                seen.field_dialog |= seen.dialog && command == "showModal";
+                seen.field_window |= command == "openWindow";
+            }
+        }
         let sync_handler_codes =
             handler_roots(plan, |e| matches!(e, EventKind::Press | EventKind::Submit));
         seen.activation_gated_handler = reached(plan, sync_handler_codes).any(|name| {
@@ -301,16 +307,18 @@ fn body_shows_dialog(plan: &Plan, body: Code) -> bool {
         .any(|i| dialog_command(plan, &i))
 }
 
-fn field_opens_dialog(plan: &Plan) -> bool {
+fn field_commands<'a>(plan: &'a Plan) -> impl Iterator<Item = &'a str> {
     let fields = plan
         .handlers
         .iter()
         .filter(|h| matches!(h.event, EventKind::Blur | EventKind::Change))
         .map(|h| h.action)
         .collect();
-    plan.action_targets(fields)
+    let bodies = plan
+        .action_targets(fields)
         .into_iter()
-        .any(|id| body_shows_dialog(plan, plan.action(id).body))
+        .map(|id| plan.action(id).body);
+    reached(plan, bodies.collect())
 }
 
 fn can_remove_dialog(plan: &Plan, body: Code, dialog: usize) -> bool {
@@ -533,6 +541,10 @@ impl Selection {
         self.field_dialog && plan.facts.route_blur.get()
     }
 
+    pub(crate) fn departing_window(&self, plan: &Plan) -> bool {
+        self.field_window && plan.facts.route_blur.get()
+    }
+
     fn ordered(&self) -> bool {
         self.focus
             || self.blur
@@ -741,7 +753,7 @@ pub(crate) fn wire(
     if selection.blur {
         script.push_str(include_str!("blur-target.js"));
     }
-    if command_queue {
+    if command_queue || selection.departing_window(plan) {
         // The route splitter wraps a stable turn declaration to retry a missing view.
         if data_module {
             runtime = module_turn(&runtime)?;

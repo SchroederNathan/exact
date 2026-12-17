@@ -443,9 +443,10 @@ function watchEdit(kind){
  field.focus();
  field.select();
 }
-async function sendEdit(name,kind,mutate,text='fresh'){
+async function sendEdit(name,kind,mutate,text='fresh',track){
  return page(name,async(evaluate,send)=>{
   await evaluate(`(${watchEdit})(${JSON.stringify(kind)})`);
+  if(track)await evaluate(`(${track})()`);
   await send('Input.insertText',{text});
   expect(await evaluate("[get('modal-blur').value,get('saved').textContent]")).toEqual([text,'initial']);
   if(kind==='back')await evaluate("navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e})");
@@ -474,6 +475,31 @@ for(const name of ['blur-edit','blur-edit-release','blur-plain-edit','blur-plain
   expect(mixed).toEqual(final('later'));
  });
 }
+function trackWindows(){
+ const effects=[],read=editState;
+ window.open=url=>{
+  effects.push(['open',url,location.pathname]);
+  return {closed:false,location:new URL(url,location.href),focus(){effects.push(['focus',location.pathname])}};
+ };
+ window.editState=()=>[read(),effects];
+}
+for(const [name,kind,path] of [['blur-window','push','/other'],['blur-window-release','cold','/redirect']]){
+ test(name+' opens a reusable window once under the accepted address',async()=>{
+  const send=(how,mutate,text='/detail')=>sendEdit(name,how,mutate,text,trackWindows);
+  const settled=(value,posts)=>[nativeEdit,path,path,value,value,false,[['pushState',path,value,false]],posts,[]];
+  const opened=address=>[['open','/detail',address],['focus',address]];
+  const accepted=settled('/detail',[[path,'/detail']]);
+  expect(await send(kind)).toEqual([accepted,opened(path)]);
+  if(kind==='push'){
+   const refused=[nativeEdit,'/','/','initial','initial',false,[['pushState',path,'/detail',false]],[],[]];
+   expect(await send('refuse')).toEqual([refused,[]]);
+   expect(await send(kind,undefined,'invalid')).toEqual([settled('initial',[[path,'initial']]),[]]);
+  }
+  const early=await send(kind,s=>once(s,'if(routeBlur.field)browserCommands.push([deliverWindow])','if(false)browserCommands.push([deliverWindow])'));
+  expect(early).toEqual([accepted,kind==='cold'?[...opened('/'),['focus','/']]:opened('/')]);
+ });
+}
+
 test('a cold redirect replays the edit captured before blur',async()=>{
  const read=await sendEdit('blur-cold-edit-release','cold');
  expect(read).toEqual([nativeEdit,'/redirect','/redirect','fresh','fresh',true,

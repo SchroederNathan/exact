@@ -27,7 +27,16 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         &format!("            if e.name == \"redirected\":\n{items}\n            text e.name"),
     );
     publish("blur-coldview-release", &cold, false);
-    publish("blur-cold-edit-release", &change_before_blur(&cold), false);
+    let edit = change_before_blur(&cold);
+    publish("blur-cold-edit-release", &edit, false);
+    let window = replace_fixture(
+        &edit,
+        r#"showModal("notice")"#,
+        "openWindow(value, reuse=true)",
+    );
+    publish("blur-window-release", &window, false);
+    let warm = replace_fixture(&window, r#"nav = push(nav, "/redirect")"#, redirect.trim());
+    publish("blur-window", &warm, true);
     publish_link_focus(&cold);
     for (layout, first, indent, condition) in [
         ("flat", &flat, "      ", "top(nav)"),
