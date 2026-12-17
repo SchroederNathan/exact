@@ -34,7 +34,7 @@ fn seeded_button_owns_its_swatch_and_leaves_the_canvas_clear() {
     .unwrap();
     let mut host: Host = Host::boot(plan, "/", (), (), (200, 64)).unwrap();
     host.frame().unwrap();
-    let (base, controls, _) = project(
+    let (base, controls, _) = project::<false>(
         &mut Vec::new(),
         &host.surface(),
         None,
@@ -101,7 +101,7 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
             photos: HashMap::from([(map, raster::Photo::canvas(bitmap))]),
             ..Default::default()
         };
-        let (_, controls, _) = project(
+        let (_, controls, _) = project::<false>(
             &mut Vec::new(),
             &host.surface(),
             None,
@@ -576,8 +576,13 @@ fn counter() -> (Host<(), impl Http>, Target) {
     #[cfg(not(feature = "reader-trial"))]
     let provider = ();
     let host = Host::boot(plan, "/", (), provider, (240, 96)).unwrap();
-    let node = host.find("go").unwrap();
-    let target = Target {
+    let go = target(&host, "go");
+    (host, go)
+}
+
+fn target(host: &Host<(), impl Http>, id: &str) -> Target {
+    let node = host.find(id).unwrap();
+    Target {
         visit: 1,
         node,
         generation: host
@@ -588,17 +593,78 @@ fn counter() -> (Host<(), impl Http>, Target) {
             .unwrap()
             .node
             .generation,
+    }
+}
+
+#[cfg(all(feature = "local", feature = "commands"))]
+#[test]
+fn seeded_data_commands_save_before_close_with_a_paint_pending() {
+    use crate::local::Local;
+    use exact_engine_api::Reply;
+    let notes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+    let folder = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(notes.join("app.contract")).unwrap();
+    let file = folder.path().join("app.contract");
+    std::fs::copy(notes.join("app.forma"), folder.path().join("app.forma")).unwrap();
+    std::fs::write(
+        &file,
+        source.replace("press=save", r#"press=save -exact-menu="file""#),
+    )
+    .unwrap();
+    let plan = contract::compile_path(&file).unwrap();
+    let app = api::describe(&notes, &plan, false).unwrap();
+    let options = Options::single(&app, &plan, LaunchUrl::default(), false);
+    let binding = app.binding.unwrap();
+    let db = folder.path().join("data");
+    let local = Local::open(&db, binding.clone()).unwrap();
+    let host = Host::boot_product(
+        plan,
+        "/notes/1",
+        (),
+        local,
+        (540, 480),
+        api::desktop_links(),
+    )
+    .unwrap();
+    let field = target(&host, "title");
+    let save = target(&host, "save");
+    replies_with::<false>(
+        host,
+        [
+            Action::Presented(1),
+            Action::Edit(field, 1, "Packing".into()),
+            // The edit staged another frame. Close can cancel its paint forever.
+            Action::Command(save, None),
+            Action::End,
+        ],
+        options,
+    );
+    let url = format!("{}/1", binding.url);
+    let mut reopened = Local::open(&db, binding).unwrap();
+    let Reply::Response { body, .. } = reopened.fetch("GET", &url, &[]) else {
+        panic!("missing note")
     };
-    (host, target)
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["title"],
+        "Packing"
+    );
 }
 
 fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>) -> Vec<Frame> {
+    replies_with::<false>(host, actions, Options::default())
+}
+
+fn replies_with<const MOTION: bool>(
+    host: Host<(), impl Http>,
+    actions: impl IntoIterator<Item = Action>,
+    options: Options,
+) -> Vec<Frame> {
     let (input, events) = mpsc::channel();
     let (frames, mut sent) = unbounded();
     for action in actions {
         input.send(action).unwrap();
     }
-    drive::<false>(
+    drive::<MOTION>(
         host,
         Interactions::default(),
         HashMap::new(),
@@ -606,10 +672,11 @@ fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>)
         16.,
         Instant::now(),
         Channels {
+            drain_on_close: options.drain_on_close,
             system: Default::default(),
             entry: Default::default(),
             #[cfg(feature = "commands")]
-            commands: false,
+            commands: options.commands.is_some(),
             #[cfg(feature = "commands")]
             port: None,
             input,
@@ -733,7 +800,7 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
         marker.id = Some("probe".into());
         surface.view.companion = &companion;
         let mut fills = Vec::new();
-        let (staged, controls, _) = project(
+        let (staged, controls, _) = project::<false>(
             &mut fills,
             &surface,
             None,
@@ -911,7 +978,7 @@ fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
     host.frame().unwrap();
     let list = host.find("list").unwrap();
     let project_list = |host: &Host| {
-        let (_, controls, _) = project(
+        let (_, controls, _) = project::<false>(
             &mut Vec::new(),
             &host.surface(),
             None,
@@ -1149,7 +1216,7 @@ fn seeded_local_accent_resolves_in_the_readers_scheme_and_auto_stops_inheritance
     let mut host: Host =
         Host::boot_product(plan, "/", (), (), (300, 200), api::desktop_links()).unwrap();
     host.frame().unwrap();
-    let (_, controls, _) = project(
+    let (_, controls, _) = project::<false>(
         &mut Vec::new(),
         &host.surface(),
         None,
@@ -1277,4 +1344,121 @@ fn seeded_local_caret_repaints_the_retained_editor_and_resets() {
         assert_eq!(pixels(), initial);
         window.close();
     }
+}
+
+#[test]
+fn seeded_interactive_motion_rejects_the_row_replaced_before_paint() {
+    use crate::HttpAnswer;
+    use exact_engine_api::{Reply, Work};
+    use exact_motion::gesture::GestureCommitKind::SwipeLeft;
+
+    #[derive(Default, Clone)]
+    struct Service(Rc<RefCell<Vec<HttpAnswer>>>);
+    impl Http for Service {
+        fn submit(&mut self, _: &Work<exact_core_engine::Capability>, reply: HttpAnswer) {
+            self.0.borrow_mut().push(reply);
+        }
+    }
+    let plan = contract::compile(
+        r#"source load() -> number:
+  url "https://example.org/selection"
+source archive(id: number) -> number:
+  url "https://example.org/archive"
+  method "POST"
+  body json
+component Inbox:
+  resource selected = load() as shape number
+  mutation saved as shape number
+  action remove:
+    send saved = archive(selected)
+  view:
+    column testId="row" gesture="swipe(left, knee=56, commit=110, resistance=0.2)" swipeleft=remove:
+      text `Row ${selected}`
+"#,
+    )
+    .unwrap();
+    for (frame, expected) in [(2, 1), (1, 0)] {
+        let service = Service::default();
+        let host = Host::boot(plan.clone(), "/", (), service.clone(), (320, 96)).unwrap();
+        let row = target(&host, "row");
+        service.0.borrow_mut().pop().unwrap().give(Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: b"42".to_vec(),
+        });
+        let mut actions = vec![Action::Wake];
+        if frame == 2 {
+            actions.extend([Action::Presented(1), Action::Presented(2)]);
+        }
+        actions.push(Action::Gesture(row, frame, SwipeLeft));
+        if frame == 1 {
+            actions.extend([Action::Presented(1), Action::Presented(2)]);
+        }
+        actions.push(Action::End);
+        replies_with::<true>(host, actions, Options::default());
+        assert_eq!(
+            service.0.borrow().len(),
+            expected,
+            "release on frame {frame}"
+        );
+    }
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_interactive_motion_preserves_a_range_until_release() {
+    use exact_core_engine::forms::ControlEdit::Adjust;
+    let plan = contract::compile(
+        r#"component Editor:
+  state size = 25
+  state changes = 0
+  action resize(next: number):
+    size = next
+    changes = changes + 1
+  view:
+    column:
+      input type="range" min=5 max=50 step=5 value=size change=resize aria-label="Size" testId="slider"
+      text `Size ${size}, edits ${changes}`
+"#,
+    )
+    .unwrap();
+    let policy = commands::Policy::read(&plan);
+    let host: Host = Host::boot(plan, "/", (), (), (320, 100)).unwrap();
+    let slider = target(&host, "slider");
+    let frames = replies_with::<true>(
+        host,
+        [
+            Action::Presented(1),
+            Action::Control(
+                slider,
+                Adjust {
+                    value: 10.,
+                    commit: false,
+                },
+            ),
+            Action::Presented(2),
+            Action::Control(
+                slider,
+                Adjust {
+                    value: 10.,
+                    commit: true,
+                },
+            ),
+            Action::Presented(3),
+            Action::End,
+        ],
+        Options {
+            commands: Some(policy),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        frames.len(),
+        2,
+        "a change-only slider must not snap back during drag"
+    );
+    assert!(frames[1]
+        .controls
+        .iter()
+        .any(|c| c.title == "Size 10, edits 1"));
 }

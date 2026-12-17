@@ -371,6 +371,74 @@ pub(super) unsafe fn check_text_size(window: &Window) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "gpu-fields")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with hardware Direct2D"]
+fn seeded_display_change_recovers_the_field_device() -> Result<()> {
+    run(include_str!("../../letter.contract"), Trial::Recovery)
+}
+
+#[cfg(feature = "gpu-fields")]
+pub(super) unsafe fn check_recovery(window: &Window) -> Result<()> {
+    assert!(window.session_events, "missing session subscription");
+    let fields = &window.children().fields;
+    let (subject, message) = (&fields[0], &fields[1]);
+    window.activate(1);
+    let store = message.store();
+    let start = store.value()?;
+    store.select_span(0..0)?;
+    store.insert("Hi ")?;
+    store.select_span(0..3)?;
+    let pixels = || -> Result<_> {
+        UpdateWindow(message.hwnd).ok()?;
+        let mut area = RECT::default();
+        GetClientRect(message.hwnd, &mut area)?;
+        readback::pixels_across(message.hwnd, area, area.right)
+    };
+    UpdateWindow(subject.hwnd).ok()?;
+    let selected = pixels()?;
+    assert!(selected.contains(&GetSysColor(COLOR_HIGHLIGHT)));
+    let bounds = store.selection_bounds()?;
+    assert!(window.device.active());
+    SendMessageW(
+        window.hwnd,
+        WM_WTSSESSION_CHANGE,
+        Some(WPARAM(WTS_SESSION_LOCK as usize)),
+        None,
+    );
+    assert!(window.device.active());
+    for (event, connected) in [
+        (0, true),
+        (WTS_CONSOLE_DISCONNECT, false),
+        (0, false),
+        (WTS_REMOTE_CONNECT, true),
+        (WTS_REMOTE_DISCONNECT, false),
+        (WTS_CONSOLE_CONNECT, true),
+    ] {
+        let msg = if event == 0 {
+            WM_DISPLAYCHANGE
+        } else {
+            WM_WTSSESSION_CHANGE
+        };
+        SendMessageW(window.hwnd, msg, Some(WPARAM(event as usize)), None);
+        assert!(!window.device.active(), "retained target after {event}");
+        assert!(store.selection_bounds().is_err(), "stale geometry");
+        let after = pixels()?;
+        assert_eq!(window.device.active(), connected);
+        if connected {
+            assert!(after == selected);
+        }
+        assert!(after.contains(&GetSysColor(COLOR_HIGHLIGHT)));
+        assert_eq!(store.selection_bounds()?, bounds);
+        assert_eq!(store.selection(), 0..3);
+        assert_eq!(GetFocus(), message.hwnd);
+        assert_eq!(store.value()?, format!("Hi {start}"));
+    }
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, start);
+    Ok(())
+}
+
 pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
     let mut stale = Viewport::read(window.hwnd)?;
     stale.contrast = if stale.contrast.is_some() {
@@ -698,6 +766,65 @@ pub(super) unsafe fn check(
         [(expected + 2..expected + 3, String::new())]
     );
     assert_eq!(note.store().value()?, format!("{long}WX"));
+
+    // Leave room for both the pre-edit layout and the last paragraph.
+    // Ctrl+End should restore the edited caret before another paint.
+    note.store().invalidate_layout();
+    let draft = "Latin עברית كتب ".repeat(512);
+    let first = format!("A{draft}\n{}", "row\n".repeat(40));
+    let text = format!("{first}B{draft}\n{draft}Z");
+    let end = text.encode_utf16().count();
+    paste(form, &text)?;
+    let before = settle(hwnd)?;
+    note.handle(window, WM_CHAR, WPARAM(b'W' as usize), LPARAM(1))?;
+    assert_eq!(drain(form, None), [(end..end, "W".into())]);
+    let edited = settle(hwnd)?;
+    // Reverse the jump before submission, then before the reply is painted.
+    for (submit, shift) in [(false, false), (true, true)] {
+        press_key(window, note, VK_HOME, true, shift, 1)?;
+        if submit {
+            paint(hwnd)?;
+        }
+        assert!(note.store().preparing());
+        assert_eq!(note.store().selection(), 0..if shift { end + 1 } else { 0 });
+        press_key(window, note, VK_END, true, shift, 1)?;
+        assert!(
+            !note.store().preparing(),
+            "return waited, submitted={submit}"
+        );
+        assert_eq!(caret(hwnd)?, edited);
+        assert_eq!(
+            note.store().painted_selection().unwrap().0,
+            end + 1..end + 1
+        );
+        assert!(drain(form, None).is_empty());
+    }
+    // A jump to a different cold paragraph must request its own paint.
+    press(VK_HOME, true, 1)?;
+    paint(hwnd)?;
+    ValidateRect(Some(hwnd), None).ok()?;
+    press(VK_DOWN, true, 41)?;
+    assert!(
+        GetUpdateRect(hwnd, None, false).as_bool(),
+        "missing redirect"
+    );
+    let middle = first.encode_utf16().count();
+    assert_eq!(note.store().selection(), middle..middle);
+    settle(hwnd)?;
+    assert_eq!(note.store().painted_selection().unwrap().0, middle..middle);
+    press(VK_END, true, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, edited);
+    press(VK_HOME, true, 1)?;
+    settle(hwnd)?;
+    press(VK_END, true, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, edited);
+    assert!(drain(form, None).is_empty());
+    press(VK_Z, true, 1)?;
+    assert_eq!(caret(hwnd)?, before);
+    assert_eq!(drain(form, None), [(end..end + 1, String::new())]);
+    assert_eq!(note.store().value()?, text);
 
     let mut late = Vec::new();
     for tail in [" ", "🦊", "👩‍🚒", "e\u{301}", "🇬🇧"] {

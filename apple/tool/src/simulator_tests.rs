@@ -1,9 +1,20 @@
 use super::*;
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
+#[test]
+fn a_failed_probe_keeps_its_status_and_separate_streams() {
+    let mut probe = Command::new("/bin/sh");
+    probe.args(["-c", "printf ready; printf refused >&2; exit 7"]);
+    let output = simctl_until(probe, "spawn probe", Duration::from_secs(5)).unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"ready");
+    assert_eq!(output.stderr, b"refused");
+}
+
+#[cfg(unix)]
 #[test]
 fn a_stopped_simctl_wait_is_killed_and_reaped_at_the_deadline() {
-    let mut child = std::process::Command::new("/bin/sh")
+    let mut child = Command::new("/bin/sh")
         .args([
             "-c",
             "kill -STOP $$; exec /usr/bin/xcrun simctl list devices -j",
