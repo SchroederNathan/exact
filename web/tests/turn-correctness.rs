@@ -253,6 +253,32 @@ component App:
     );
     covered_publications("blur-viewport", &viewport);
     let redirect = "    nav = select(nav, \"other\")\n";
+    let cold = replace_fixture(
+        source,
+        "    detail \"/detail\"",
+        "    detail \"/detail\"\n    redirected \"/redirect\"",
+    );
+    let cold = replace_fixture(&cold, redirect, "    nav = push(nav, \"/redirect\")\n");
+    // Give the redirect a view large enough for its own route module.
+    let items = |indent: &str, count| {
+        (0..count)
+            .map(|i| format!(r#"{indent}text `Item {i} ${{blurred}}` testId="item-{i}""#))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (flat, _) = cold.split_once("      for t in nav.tabs").unwrap();
+    let flat = format!(
+        "{flat}      if top(nav).name == \"redirected\":\n{}\n",
+        items("        ", 32)
+    );
+    publish("blur-coldflat-release", &flat, false);
+    let items = items("              ", 9);
+    let cold = replace_fixture(
+        &cold,
+        "            text e.name",
+        &format!("            if e.name == \"redirected\":\n{items}\n            text e.name"),
+    );
+    publish("blur-coldview-release", &cold, false);
     let effects = "    send reply = storeDraft(\"redirect\")\n    showModal(\"notice\")\n";
     assert_eq!(source.matches(redirect).count(), 1);
     assert_eq!(source.matches(effects).count(), 1);

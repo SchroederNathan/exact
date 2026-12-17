@@ -276,6 +276,19 @@ pub(super) fn split(
     if stubs.is_empty() {
         return Ok(library.to_owned());
     }
+    // Focus has already left the field when an unloaded redirect resumes.
+    // Only the enclosing turn can retry both actions or discard them together.
+    let blur = declares.contains_key("routeBlur");
+    let (pending, resume) = if blur {
+        (
+            "if(routeBlur.field){routeBlur.pending={regionPending:p,again:()=>turn(...a)};return v;}
+             const again=turn.error.again;
+             function retry(){routeBlur.retry=again;try{return turn(...a)}finally{routeBlur.retry=null}}",
+            "retry()",
+        )
+    } else {
+        ("", "turn(...a)")
+    };
     let fields: Vec<String> = context
         .iter()
         .map(|(name, written)| {
@@ -305,8 +318,18 @@ pub(super) fn split(
         if i + 1 == a.statements.len() {
             out.push_str(concat!(
                 "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
-                "if(routeTop()!==o)regionVisit++;if(!p)return v;const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
-                "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}routeRestore();})()):turn(...a)),e=>console.error(e));return 'Deferred'}",
+                "if(routeTop()!==o)regionVisit++;if(!p)return v;",
+            ));
+            out.push_str(pending);
+            out.push_str(concat!(
+                "const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
+                "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{",
+            ));
+            out.push_str(resume);
+            out.push_str(";}finally{traversing=false;}routeRestore();})()):");
+            out.push_str(resume);
+            out.push_str(concat!(
+                "),e=>console.error(e));return 'Deferred'}",
                 "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
                 "const regionArms=new Map();",
                 "function regionArm(name){let f=regionArms.get(name);if(!f){const m=regionLoaded.get(name);",
@@ -332,6 +355,28 @@ pub(super) fn split(
         }
     }
     out.push('}');
+    if blur {
+        let replay = if declares.contains_key("cacheBlur") {
+            "cacheBlur({target:a},routeBlur.retry)"
+        } else {
+            "routeBlur.enter=true;try{routeBlur.retry()}finally{routeBlur.enter=false}"
+        };
+        out = crate::bindings::hooks(
+            &out,
+            &[
+                ("))routeFocus();", "||routeBlur.retry))routeFocus();"),
+                (
+                    "try{a?.blur()}finally{routeBlur.field=null}",
+                    &format!(
+                        "try{{
+  if(routeBlur.retry){{{replay}}}else a?.blur();
+  if(routeBlur.pending)throw routeBlur.pending;
+}}finally{{routeBlur.field=routeBlur.pending=null}}"
+                    ),
+                ),
+            ],
+        )?;
+    }
     parses(&out)?;
     Ok(out)
 }

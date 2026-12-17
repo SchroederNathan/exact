@@ -305,6 +305,46 @@ for(const name of ['blur-scheme','blur-scheme-release']){
  });
 }
 
+function coldPush(outcome){
+ const writes=[],posts=[];
+ const read=()=>[location.pathname,get('route').textContent,
+  navigation.currentEntry.getState().router.stack.at(-1)[2],get('blurred').textContent,
+  get('notice').open,[...writes],[...posts],get('item-8')?.textContent??null,pageErrors];
+ window.fetch=()=>{posts.push(location.pathname);return new Promise(()=>{})};
+ const push=history.pushState;
+ history.pushState=function(...args){
+  writes.push(args[2]);
+  if(outcome==='refuse'&&writes.length===1)throw new DOMException('refused','SecurityError');
+  return push.apply(this,args);
+ };
+ get('modal-blur').focus();
+ click('push');
+ const before=read();
+ // Both actions happen in the same task, before the module promise can settle.
+ if(outcome==='supersede')click('other');
+ window.afterLoad=read;
+ return before;
+}
+async function coldBlur(name,outcome,mutate){
+ return page(name,async evaluate=>{
+  expect(await evaluate("!__exactLoaded.has('redirected')")).toBe(true);
+  const before=await evaluate(`(${coldPush})(${JSON.stringify(outcome)})`);
+  await fixtureReady({evaluate},name,"__exactLoaded.has('redirected')");
+  return [before,await evaluate('afterLoad()')];
+ },mutate,"!!navigation.currentEntry?.getState()?.router");
+}
+for(const name of ['blur-coldview-release','blur-coldflat-release']){
+ test(name+' waits for a cold redirect before publishing the push and blur together',async()=>{
+  const home=['/','/','/','0',false,[],[],null,[]];
+  const redirected=['/redirect','/redirect','/redirect','1',true,['/redirect'],['/redirect'],'Item 8 1',[]];
+  expect(await coldBlur(name,'accept')).toEqual([home,redirected]);
+  expect(await coldBlur(name,'refuse')).toEqual([home,['/','/','/','0',false,['/redirect'],[],null,[]]]);
+  expect(await coldBlur(name,'supersede')).toEqual([home,['/other','/other','/other','0',false,['/other'],[],null,[]]]);
+  const escaped=await coldBlur(name,'refuse',s=>once(s,'if(routeBlur.field){routeBlur.pending=','if(false){routeBlur.pending='));
+  expect(escaped[1][5]).toEqual(['/detail','/redirect']);
+ });
+}
+
 function modeOnBlur(refuse){
  const state=()=>[document.body.dataset.exactMode,getComputedStyle(get('reader')).rowGap];
  const push=history.pushState;
