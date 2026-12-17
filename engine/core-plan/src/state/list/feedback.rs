@@ -435,14 +435,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         // Counting it as quiet space delays the refill during acceleration.
         let mut guard = height * 0.65;
         if cfg!(exact_host_appkit) {
-            let ahead = if list.offset == 0. {
-                list.lead_mult[1]
-            } else if list.offset + height == index.total_height() {
-                list.lead_mult[0]
-            } else {
-                1.
-            };
-            guard += height * (ahead - 1.).clamp(0., APPKIT_OPENING_RESERVE);
+            if let Some(side) = list.opening_side(&index, height) {
+                let extra = list.lead_mult[side] - 1.;
+                guard += height * extra.clamp(0., APPKIT_OPENING_RESERVE);
+            }
         }
         let mut lo = if first == 0 {
             f64::NEG_INFINITY
@@ -638,10 +634,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 // replies. Borrow an eighth of the clipped buffer at an opening
                 // edge only when it can hold at least one estimated row.
                 if old.port.is_none() && next.options.estimate <= height * APPKIT_OPENING_RESERVE {
-                    if next.offset == 0. {
-                        next.lead_mult[1] += APPKIT_OPENING_RESERVE;
-                    } else if next.offset + height == index.total_height() {
-                        next.lead_mult[0] += APPKIT_OPENING_RESERVE;
+                    if let Some(side) = next.opening_side(&index, height) {
+                        next.lead_mult[side] += APPKIT_OPENING_RESERVE;
                     }
                 } else if old.port == next.port
                     && step.abs() >= 1.
@@ -849,7 +843,13 @@ impl List {
         // Try a jump threshold on each side when both extensions can fit a row.
         let side = height * JUMP_THRESHOLD;
         if side - compact[1] >= self.options.estimate {
-            let mut wider = window(shifted([side; 2]))?;
+            // At either edge, use spare slots for the same return as on first layout.
+            let reach = if head == 0. || tail == 0. {
+                height * (1. + APPKIT_OPENING_RESERVE) / 2.
+            } else {
+                side
+            };
+            let mut wider = window(shifted([reach; 2]))?;
             let slots = self.mounted_row_indices().count();
             let needed = wider.segments.iter().map(|r| r.len()).sum::<usize>();
             if needed <= slots {
@@ -894,6 +894,14 @@ impl List {
             Child::Row(i) => Some(i),
             Child::Space(..) => None,
         })
+    }
+
+    // Row coordinates can run into either padding band at a resting clip edge.
+    fn opening_side(&self, index: &SizeIndex, height: f64) -> Option<usize> {
+        if self.offset <= 0. {
+            return Some(1);
+        }
+        (self.offset + height >= index.total_height()).then_some(0)
     }
 
     fn appkit_scroll_lead(&mut self, index: &SizeIndex, old: &List, step: f64, reports: bool) {
@@ -954,7 +962,10 @@ impl List {
             // through a turn and grow gradually. Three movements can follow
             // a report at three quarters of final speed before a reply.
             let target = (4. * distance).clamp(2., 3.2);
-            let reserve = (previous + distance.min(0.25)).min(target);
+            // Two more steps can arrive before the first refill catches up.
+            let reserve = (previous + distance.min(0.25))
+                .max(2. * distance.min(1.))
+                .min(target);
             lead[ahead] = lead[ahead].max(previous - distance).max(reserve);
             let behind = loaded(back) / h;
             // A report already in flight can land after a reversal. Keep
@@ -962,8 +973,11 @@ impl List {
             if !fast {
                 lead[ahead] = lead[ahead].min(4.2 - behind.min(2. * distance));
             }
-            let limit = (4.2 - lead[ahead].min(remaining)).clamp(1., 3.2);
-            lead[back] = behind.clamp(1., limit);
+            // Spend clipped space on mounted rows. An edit can move the
+            // anchor before another report, so also bound the saved pair.
+            let limit = 4.2 - lead[ahead].min(remaining);
+            lead[back] = behind.max(1.).min(limit);
+            lead[ahead] = lead[ahead].min(4.2 - lead[back]);
             return;
         }
         // Spend the clipped part of the buffer on rows already mounted

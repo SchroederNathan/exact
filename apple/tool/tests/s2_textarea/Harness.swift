@@ -66,6 +66,11 @@ func postFieldText(
   return true
 }
 
+@MainActor
+func searchKeyboardDefaults(
+  _ field: UITextField, _ keyboard: inout UIKeyboardType,
+  _ correction: inout UITextAutocorrectionType
+) {}
 func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }
 final class Snapshot {
   var raw: Snapshot { self }
@@ -239,6 +244,8 @@ struct TextAreaProbeMain {
         "recycled editor kept scene traits")
     }
 
+    checkTextMaterial(host)
+
     let single = UITextField(frame: CGRect(x: 16, y: 20, width: 300, height: 40))
     single.tag = 1
     host.views[1] = single
@@ -348,6 +355,8 @@ struct TextAreaProbeMain {
     check(
       host.focus.count == 2 && host.focus.last?.1 == .blur,
       "subscribed field must deliver blur once")
+
+    checkEditSettlement(host, single, area)
 
     host.textViewDidBeginEditing(area)
     check(
@@ -493,6 +502,8 @@ struct TextAreaProbeMain {
       s.inertIds.remove(3)
     }
 
+    checkSecureTraits(host, s, single)
+
     host.resetRecycledInput(3, changeArea)
     check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
     check(
@@ -502,6 +513,103 @@ struct TextAreaProbeMain {
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
+  }
+
+  private static func checkTextMaterial(_ host: SessionView) {
+    // Native editor content must keep scrolling under a stationary material.
+    let note = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
+    host.addSubview(note)
+    note.font = .systemFont(ofSize: 17)
+    note.textContainerInset = UIEdgeInsets(top: 24, left: 21, bottom: 24, right: 21)
+    note.textContainer.lineFragmentPadding = 0
+    note.text = String(repeating: "Line\n", count: 12)
+    note.layoutIfNeeded()
+    let nativeChildren = note.subviews
+    let material = installMaterial(note)
+    note.layoutIfNeeded()
+    check(nativeChildren.allSatisfy { $0.superview === note }, "material captured editor content")
+    let first = note.caretRect(for: note.beginningOfDocument)
+    let start = note.convert(first, to: host)
+    note.contentOffset.y = 42
+    note.layoutIfNeeded()
+    check(note.convert(first, to: host).minY == start.minY - 42, "the editor must scroll")
+    func coversEditor() -> Bool {
+      material.frame.size == note.bounds.size && material.frame.minX == note.bounds.minX
+        && abs(material.frame.minY - note.bounds.minY) < 0.001
+    }
+    check(coversEditor(), "the material scrolled with the editor")
+    note.frame.size.width = 260
+    host.layoutIfNeeded()
+    note.layoutIfNeeded()
+    check(coversEditor(), "the material missed a resize: \(material.frame) for \(note.bounds)")
+    // A rotation can move a background sideways without changing the text view's origin.
+    material.frame.origin.x = note.textContainerInset.left
+    note.setNeedsLayout()
+    note.layoutIfNeeded()
+    check(coversEditor(), "material kept the text inset after rotation")
+    note.removeFromSuperview()
+  }
+
+  private static func checkEditSettlement(
+    _ host: SessionView, _ single: UITextField, _ area: SceneTextArea
+  ) {
+    // Editing can outrun a reply. Leave a queued or newer value alone and roll back only
+    // a rejected edit whose bytes are still in the editor.
+    for input: TextInputView in [single, area] {
+      let id = UInt32(input.tag)
+      let baseline = input.textInputText
+      let delivered = "e\u{301}"
+      let live = "é"
+      input.textInputText = delivered
+      let posts = host.posts.count
+      if let field = input as? UITextField {
+        host.edit(field)
+      } else {
+        host.textViewDidChange(area)
+      }
+      check(
+        host.posts.count == posts + 1 && host.posts.last?.0.node == id
+          && host.posts.last?.1.utf8.elementsEqual(delivered.utf8) == true,
+        "one edit must post the original bytes once for editor \(id), live \(Array(input.textInputText.utf8)), outputs \(host.posts)"
+      )
+      host.settleFields([id])
+      check(input.textInputText.utf8.elementsEqual(delivered.utf8), "a queued edit was rolled back")
+      input.textInputText = live
+      host.settleFields([])
+      check(
+        input.textInputText.utf8.elementsEqual(live.utf8),
+        "a newer spelling was overwritten in editor \(id)")
+      host.dirtyFields[id] = live
+      host.settleFields([])
+      check(input.textInputText == baseline, "a rejected edit survived settlement")
+    }
+  }
+
+  private static func checkSecureTraits(
+    _ host: SessionView, _ s: Snapshot, _ single: UITextField
+  ) {
+    let singleID = UInt32(single.tag)
+    let ordinary = s.hints[singleID]!
+    s.hints[singleID]!.capitalization = 0
+    s.hints[singleID]!.correction_off = 1
+    s.hints[singleID]!.secure = 1
+    _ = host.applyTextInputHints(singleID, single)
+    check(single.isSecureTextEntry, "the secure hint did not reach the field")
+    check(single.becomeFirstResponder(), "secure field did not focus")
+    check(
+      !host.applyTextInputHints(singleID, single) && single.isSecureTextEntry,
+      "reapplying identical secure input traits must not reload the keyboard")
+    check(
+      single.autocapitalizationType == .none && single.autocorrectionType == .no
+        && single.spellCheckingType == .no, "a refresh restored suggestions on a secure field")
+    s.hints[singleID]!.returnkey = 0
+    check(
+      host.applyTextInputHints(singleID, single) && single.returnKeyType == .default,
+      "a different Return key must refresh the secure field")
+    s.hints[singleID] = ordinary
+    check(
+      host.applyTextInputHints(singleID, single) && !single.isSecureTextEntry
+        && single.autocapitalizationType == .sentences, "ordinary text traits did not return")
   }
 
   private static func settleComposition(_ host: SessionView, _ id: UInt32) {

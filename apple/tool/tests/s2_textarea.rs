@@ -38,21 +38,26 @@ fn seeded_sources(
     fs::create_dir(&copies).unwrap();
     let mut inputs = sources.to_vec();
     let mut cases = BTreeMap::new();
+    let mut condition = |name: &'static str, expected: &str| {
+        assert!(cases.insert(name, expected.to_owned()).is_none());
+        format!("(CommandLine.arguments.last == \"{name}\")")
+    };
+    let mut change = |file: &str, anchor: &str, replacement: &str, active: String| {
+        let path = inputs.iter_mut().find(|path| path.ends_with(file)).unwrap();
+        let text = fs::read_to_string(&*path).unwrap();
+        assert_eq!(
+            text.matches(anchor).count(),
+            1,
+            "ambiguous or missing {anchor}"
+        );
+        assert!(replacement.contains("$active"));
+        let changed = text.replace(anchor, &replacement.replace("$active", &active));
+        *path = copies.join(file);
+        fs::write(&*path, changed).unwrap();
+    };
     let mut seed =
         |name: &'static str, file: &str, anchor: &str, replacement: &str, expected: &str| {
-            let path = inputs.iter_mut().find(|path| path.ends_with(file)).unwrap();
-            let text = fs::read_to_string(&*path).unwrap();
-            assert_eq!(
-                text.matches(anchor).count(),
-                1,
-                "ambiguous or missing {anchor}"
-            );
-            assert!(replacement.contains("$active"));
-            let condition = format!("(CommandLine.arguments.last == \"{name}\")");
-            let changed = text.replace(anchor, &replacement.replace("$active", &condition));
-            *path = copies.join(file);
-            fs::write(&*path, changed).unwrap();
-            assert!(cases.insert(name, expected.to_owned()).is_none());
+            change(file, anchor, replacement, condition(name, expected));
         };
     for (file, alignment, hints, editor) in [
         ("Links.swift", "alignment", "hints", "textarea"),
@@ -110,114 +115,6 @@ fn seeded_sources(
             failure,
         );
     }
-    let marked_area = "let replacesDraft = !fieldCompletion(input, .assignment)";
-    let marked_field = "let replacesDraft = !fieldCompletion(field, .assignment)";
-    seed(
-        "overwrite",
-        "Field.swift",
-        &format!("{marked_area}\n    if input.markedTextRange != nil {{"),
-        &format!("{marked_area}\n    if !$active && input.markedTextRange != nil {{"),
-        "scene assignment overwrote the textarea mark",
-    );
-    seed(
-        "field-overwrite",
-        "Field.swift",
-        &format!("{marked_field}\n        if field.markedTextRange != nil {{"),
-        &format!("{marked_field}\n        if !$active && field.markedTextRange != nil {{"),
-        "scene assignment overwrote the single-line mark",
-    );
-    seed(
-        WITNESS,
-        "Field.swift",
-        marked_area,
-        &format!(
-            "{marked_area}
-            if $active && input.markedTextRange != nil {{
-              (input as? UITextView)?.selectedRange.length = 0
-            }}"
-        ),
-        "A😀אבגZ after echo expected UTF-16 selection {4, 1}, got {4, 0}",
-    );
-    seed(
-        "field-selection",
-        "Field.swift",
-        marked_field,
-        &format!(
-            "{marked_field}
-            if $active, field.markedTextRange != nil, let start = field.selectedTextRange?.start {{
-              field.selectedTextRange = field.textRange(from: start, to: start)
-            }}"
-        ),
-        "single-line selection changed after echo",
-    );
-    for (name, signature, expected) in [
-        (
-            "rewrite",
-            "func writeTextInput(_ id: UInt32, _ input: TextInputView, _ live: String, _ value: String) {",
-            "rewrote the mixed textarea value on commit",
-        ),
-        (
-            "field-rewrite",
-            "private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) {",
-            "rewrote the mixed single-line value on commit",
-        ),
-    ] {
-        seed(
-            name,
-            "Field.swift",
-            &format!("{signature}\n    guard live != value else {{ return }}"),
-            &format!("{signature}\n    guard $active || live != value else {{ return }}"),
-            expected,
-        );
-    }
-    for (name, notify, expected) in [
-        (
-            "duplicate",
-            "textInputDidChangeSelection(input)",
-            "commit repeated the mixed textarea edit",
-        ),
-        (
-            "field-duplicate",
-            "textFieldDidChangeSelection(field)",
-            "commit repeated the mixed single-line edit",
-        ),
-    ] {
-        let end = format!("if !marked {{ {notify} }}\n      if repeated");
-        seed(
-            name,
-            "Field.swift",
-            &format!("{end} {{ return }}"),
-            &format!("{end} && !$active {{ return }}"),
-            expected,
-        );
-    }
-    let area_commit = "if delivered?.utf8.elementsEqual(live.utf8) != false { writeTextInput(id, input, live, value) }";
-    let field_commit = "guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }\n    writeField(id, field, live, value)";
-    seed(
-        "caret",
-        "Field.swift",
-        area_commit,
-        &format!(
-            "{area_commit}
-            if $active && live == value {{
-              (input as? UITextView)?.selectedRange = NSRange(location: 0, length: 0)
-            }}"
-        ),
-        "textarea commit expected caret {4, 0}, got {0, 0}",
-    );
-    seed(
-        "field-caret",
-        "Field.swift",
-        field_commit,
-        &format!(
-            "{field_commit}
-            if $active && live == value {{
-              let start = field.beginningOfDocument
-              field.selectedTextRange = field.textRange(from: start, to: start)
-            }}"
-        ),
-        "single-line commit expected caret {4, 0}, got {0, 0}",
-    );
     seed(
         "traits",
         "TextArea.swift",
@@ -246,7 +143,138 @@ fn seeded_sources(
         "if line != next, !$active || next == nil {",
         "the next style pass missed the new line height",
     );
+    seed(
+        "captured",
+        "Material.swift",
+        "hostView.insertSubview(ev, at: 0)",
+        "let children = hostView.subviews
+         hostView.insertSubview(ev, at: 0)
+         if $active { for child in children { ev.contentView.addSubview(child) } }",
+        "material captured editor content",
+    );
+    seed(
+        "drifting",
+        "Material.swift",
+        "effect.frame = editor.bounds",
+        "if !$active { effect.frame = editor.bounds }",
+        "the material scrolled with the editor",
+    );
+    // A shared guard can fail for just one editor. Select its concrete UIKit type
+    // so a textarea failure cannot stand in for exercising the single-line writer.
+    let mut editor = |view: &str,
+                      anchor: &str,
+                      replacement: &str,
+                      area: (&'static str, &str),
+                      field: (&'static str, &str)| {
+        let multiline = condition(area.0, area.1);
+        let single = condition(field.0, field.1);
+        let active = format!(
+            "(({multiline} && {view} is UITextView) || ({single} && {view} is UITextField))"
+        );
+        change("Field.swift", anchor, replacement, active);
+    };
+    editor(
+        "input",
+        "if input.markedTextRange != nil {",
+        "if !$active && input.markedTextRange != nil {",
+        ("overwrite", "scene assignment overwrote the textarea mark"),
+        (
+            "field-overwrite",
+            "scene assignment overwrote the single-line mark",
+        ),
+    );
+    let assignment = "let replacesDraft = !fieldCompletion(input, .assignment)";
+    editor(
+        "input",
+        assignment,
+        &format!(
+            "{assignment}
+            if $active, input.markedTextRange != nil, let start = input.selectedTextRange?.start {{
+              input.selectedTextRange = input.textRange(from: start, to: start)
+            }}"
+        ),
+        (
+            WITNESS,
+            "A😀אבגZ after echo expected UTF-16 selection {4, 1}, got {4, 0}",
+        ),
+        (
+            "field-selection",
+            "single-line selection changed after echo",
+        ),
+    );
+    editor(
+        "input",
+        "guard live != value else { return }",
+        "guard $active || live != value else { return }",
+        ("rewrite", "rewrote the mixed textarea value on commit"),
+        (
+            "field-rewrite",
+            "rewrote the mixed single-line value on commit",
+        ),
+    );
+    editor(
+        "input",
+        "if repeated { return }",
+        "if repeated && !$active { return }",
+        ("duplicate", "commit repeated the mixed textarea edit"),
+        (
+            "field-duplicate",
+            "commit repeated the mixed single-line edit",
+        ),
+    );
+    // Canonically equivalent strings can carry different bytes from a newer edit.
+    editor(
+        "field",
+        "guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }",
+        "guard $active ? (delivered == nil || delivered == live) : (delivered?.utf8.elementsEqual(live.utf8) != false) else { return }",
+        ("spelling", "a newer spelling was overwritten in editor 2"),
+        ("field-spelling", "a newer spelling was overwritten in editor 1"),
+    );
+    let commit = "writeTextInput(id, field, live, value)";
+    editor(
+        "field",
+        commit,
+        &format!(
+            "{commit}
+            if $active && live == value {{
+              let start = field.beginningOfDocument
+              field.selectedTextRange = field.textRange(from: start, to: start)
+            }}"
+        ),
+        ("caret", "textarea commit expected caret {4, 0}, got {0, 0}"),
+        (
+            "field-caret",
+            "single-line commit expected caret {4, 0}, got {0, 0}",
+        ),
+    );
     (inputs, cases)
+}
+
+fn material_source(dir: &Path) -> PathBuf {
+    let glass = include_str!("../../glass/GlassHost.swift");
+    let section = |from: &str, to: &str| {
+        assert_eq!(glass.matches(from).count(), 1);
+        assert_eq!(glass.matches(to).count(), 1);
+        &glass[glass.find(from).unwrap()..glass.find(to).unwrap()]
+    };
+    let effect = section("private final class GlassEffectView", "/// Opt-in UIKit");
+    let install = section(
+        "let ev = GlassEffectView(effect: nil)",
+        "entry = Entry(effectView: ev",
+    );
+    let material = dir.join("Material.swift");
+    let source = format!(
+        r#"import UIKit
+{effect}
+@MainActor func installMaterial(_ hostView: UIView) -> UIVisualEffectView {{
+    let isGroup = false
+    let id: UInt32 = 8
+    {install}
+    return ev
+}}"#
+    );
+    fs::write(&material, source).unwrap();
+    material
 }
 
 #[test]
@@ -334,6 +362,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     .to_vec();
     sources.push(dir.join("Scene.swift"));
     sources.push(links);
+    sources.push(material_source(dir));
     let unobserved = compile("unobserved", false, &sources);
     sources.push(swift.join("FieldEvents.swift"));
     let canvas = compile("canvas", true, &sources);

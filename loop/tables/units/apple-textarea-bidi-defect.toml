@@ -7,7 +7,7 @@ gate = false
 daily = true
 platform = "macos"
 package = "exact-apple-tool"
-paths = ["apple/swift", "apple/tool", "scene"]
+paths = ["apple/swift", "apple/glass/GlassHost.swift", "apple/tool", "scene"]
 requires = ["xcrun --find simctl", "xcrun --find swiftc"]
 
 reason = "Check both UIKit editors with mixed-direction marked text and native field hints. Reject a textarea that collapses the selection when the scene echoes the edit."
