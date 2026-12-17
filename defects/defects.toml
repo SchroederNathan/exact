@@ -159,8 +159,7 @@ class = "dropped-back-or-dismissal-focus"
 platform = "ios-simulator"
 unit = "apple-sheet-dismissal-focus-defect"
 seed = "skips-native-sheet-focus"
-expect = ""
-awaited = "Add a seeded focus loss on Back or dismissal caught by the restored element check on ios-simulator."
+expect = "sheet dismissal omitted the focus request for Open details"
 
 [[defect]]
 id = "dropped-back-or-dismissal-focus-iphone"
