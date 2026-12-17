@@ -183,7 +183,16 @@ fn nested_focus_commit_fixture_publishes() {
 
 #[test]
 fn covered_blur_fixture_publishes() {
-    covered_publications("blur", include_str!("fixtures/turn-blur.contract"));
+    let source = include_str!("fixtures/turn-blur.contract");
+    covered_publications("blur", source);
+    let redirect = "    nav = select(nav, \"other\")\n";
+    let effects = "    send reply = storeDraft(\"redirect\")\n    showModal(\"notice\")\n";
+    assert_eq!(source.matches(redirect).count(), 1);
+    assert_eq!(source.matches(effects).count(), 1);
+    let pop = source
+        .replace(redirect, "    nav = back(nav)\n")
+        .replace(effects, "");
+    covered_publications("blur-pop", &pop);
 }
 
 #[test]

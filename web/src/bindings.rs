@@ -1329,6 +1329,16 @@ fn scope_header(plan: &Plan, locals: bool) -> Result<String, String> {
         String::new()
     };
     let retire = crate::active::events::replace_once(retire, "/*scope.entry.retired*/", &forget)?;
+    // Visiting each prepared scope includes keys created and dropped in the same turn.
+    let retire = if plan.facts.covered_regions.get() && crate::routes::commit_blurs(plan) {
+        crate::active::events::replace_once(
+            &retire,
+            "walk(old,next);",
+            "for(const scope of cacheUndo?.via||[]){walk(old,scope);old=scope}walk(old,next);",
+        )?
+    } else {
+        retire
+    };
     Ok(format!("{}{retire}", include_str!("binding-scopes.js")))
 }
 pub(crate) fn scope_wire(

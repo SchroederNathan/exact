@@ -194,6 +194,39 @@ test('a blur listener preserves requests before and after deferred navigation lo
   .toEqual([[],null,['routeFocus is not defined']]);
 });
 
+function countUnowned(source){
+ const owner=source.includes('$c.acceptedScope')?'$c.':'';
+ return once(source,'function cacheRefuse(){',`
+  window.unowned=()=>[${owner}bindingCache,${owner}regionCache].map((cache,i)=>
+   [...cache.keys()].filter(key=>!cacheRefs.has((i?'r|':'b|')+key)).length);
+  function cacheRefuse(){`);
+}
+async function popOnBlur(evaluate){
+ return evaluate(`(()=>{
+  const rows=[];
+  for(let i=1;i<=64;i++){
+   get('modal-blur').focus();
+   click('push');
+   if(i===8||i===64)rows.push([i,location.pathname,get('route').textContent,get('blurred').textContent,unowned()]);
+  }
+  return [rows,pageErrors];
+ })()`);
+}
+for(const name of ['blur-pop','blur-pop-release']){
+ const run=mutate=>page(name,popOnBlur,source=>countUnowned(mutate(source)),"!!navigation.currentEntry?.getState()?.router");
+ test(name+' retires entries owned only by the interrupted visit',async()=>{
+  const rows=n=>[n,'/','/',String(n),[0,0]];
+  expect(await run(s=>s)).toEqual([[rows(8),rows(64)],[]]);
+  const [leaked,errors]=await run(s=>once(s,'(routeBlur.undo.via??=[]).push(seen);',''));
+  expect(errors).toEqual([]);
+  expect(leaked.map(([n])=>n)).toEqual([8,64]);
+  for(const [n,path,route,count,sizes] of leaked){
+   expect([path,route,count]).toEqual(['/','/',String(n)]);
+   expect(sizes.every(size=>size>=n)).toBe(true);
+  }
+ });
+}
+
 // A failed commit can replace records without changing the size of either cache.
 function trackBlurWrites(html) {
  const owner=html.includes('$c.acceptedScope')?'$c.':'';

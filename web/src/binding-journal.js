@@ -13,7 +13,10 @@ function cacheBlur(e,run){
   /*}else{*//*}scopes*/routeBlur.undo=cacheUndo;
   cacheUndo=null;
   try{run(e)}finally{
-    if(cacheUndo){for(const op of cacheUndo)routeBlur.undo.push(op)}
+    if(cacheUndo){
+      /*scopes{*/(routeBlur.undo.via??=[]).push(seen);
+      /*}else{*//*}scopes*/for(const op of cacheUndo)routeBlur.undo.push(op)
+    }
     /*scopes{*/else routeSeen=seen;
     /*}else{*//*}scopes*/cacheUndo=routeBlur.undo;
     routeBlur.undo=null;
