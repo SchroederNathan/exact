@@ -46,29 +46,21 @@ where
             Event::Shown { input, .. } => self.refused_at_posting(input),
             #[cfg(exact_native)]
             Event::Native {
-                kind: exact_scene::NativeEvent::Key,
+                kind,
                 value,
-                ..
-            } if value.len() > MAX_NATIVE_KEY_BYTES => Some(Verdict::AppRefused),
-            #[cfg(exact_native)]
-            Event::Native { kind, .. } if !self.native_receiver_installed(*kind) => {
-                Some(Verdict::WrongSession)
-            }
-            #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::ReorderDrop,
-                value,
-                ..
-            } if exact_scene::parse_reorder_drop_payload(value).is_none() => {
-                Some(Verdict::AppRefused)
-            }
-            #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::Refresh,
                 request,
-                value,
                 ..
-            } => self.validate_refresh_input(None, *request, value),
+            } => {
+                if *kind == exact_scene::NativeEvent::ReorderDrop
+                    && exact_scene::parse_reorder_drop_payload(value).is_none()
+                {
+                    return Some(Verdict::AppRefused);
+                }
+                self.validate_native_payload(*kind, None, *request, value)
+                    .or_else(|| {
+                        (!self.native_receiver_installed(*kind)).then_some(Verdict::WrongSession)
+                    })
+            }
             #[cfg(exact_native)]
             Event::Submit { .. } => Some(Verdict::AppRefused),
             _ => None,
@@ -935,7 +927,6 @@ where
         }
         let (did_reset, opened_windows) =
             Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        let surface_messages = Self::collect_surface_messages(session);
         self.view.status.changed(false);
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
@@ -946,7 +937,6 @@ where
         ))]
         self.attach_write_sources(&mut writes[start_write..], &write_pcs);
         self.apply_window_commit(did_route_change, did_reset, opened_windows);
-        self.window.surface_messages.extend(surface_messages);
         Verdict::Accepted
     }
 
@@ -1110,7 +1100,6 @@ where
         }
         let (did_reset, opened_windows) =
             Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        let surface_messages = Self::collect_surface_messages(session);
         self.view.status.changed(false);
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
@@ -1121,7 +1110,6 @@ where
         ))]
         self.attach_write_sources(&mut writes[start_write..], &write_pcs);
         self.apply_window_commit(did_route_change, did_reset, opened_windows);
-        self.window.surface_messages.extend(surface_messages);
         Verdict::Accepted
     }
 
@@ -1280,22 +1268,24 @@ where
         (did_reset, opened_windows)
     }
 
-    pub(super) fn collect_surface_messages(
-        session: &mut exact_core_plan::Session<DATA, SELECT>,
-    ) -> Vec<crate::SurfaceMessage> {
-        let mut out = Vec::new();
+    fn collect_surface_messages(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.commands().is_empty() {
+            return;
+        }
         for args in session.drain_named_commands("postMessage") {
             if let (Some(text), Some(target)) = (
                 args.first().and_then(Value::as_str),
                 args.get(1).and_then(Value::as_str),
             ) {
-                out.push(crate::SurfaceMessage {
+                self.window.surface_messages.push(crate::SurfaceMessage {
                     target: target.to_owned(),
                     text: text.to_owned(),
                 });
             }
         }
-        out
     }
 
     pub(super) fn apply_window_commit(
@@ -1304,6 +1294,7 @@ where
         did_reset: bool,
         opened_windows: Vec<(String, Option<String>, bool)>,
     ) {
+        self.collect_surface_messages();
         if did_route_change {
             self.sync_window_target();
         }

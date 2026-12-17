@@ -445,22 +445,24 @@ where
     }
 
     #[cfg(exact_native)]
-    pub(super) fn validate_refresh_input(
+    pub(super) fn validate_native_payload(
         &self,
+        kind: exact_scene::NativeEvent,
         target: Option<Target>,
         request: u64,
         value: &str,
     ) -> Option<Verdict> {
+        use exact_scene::NativeEvent as E;
+        if kind != E::Refresh {
+            return (kind == E::Key && value.len() > MAX_NATIVE_KEY_BYTES)
+                .then_some(Verdict::AppRefused);
+        }
         if request != 0 || !value.is_empty() {
             return Some(Verdict::AppRefused);
         }
-        if let Some(target) = target {
-            let held = self.view.scene.snapshot().header.revision;
-            if target.revision == 0 || (held != 0 && target.revision > held) {
-                return Some(Verdict::Dropped);
-            }
-        }
-        None
+        let revision = target?.revision;
+        let held = self.view.scene.snapshot().header.revision;
+        (revision == 0 || (held != 0 && revision > held)).then_some(Verdict::Dropped)
     }
 
     #[cfg(exact_native)]
@@ -471,7 +473,12 @@ where
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        if let Some(verdict) = self.validate_refresh_input(Some(target), request, value) {
+        if let Some(verdict) = self.validate_native_payload(
+            exact_scene::NativeEvent::Refresh,
+            Some(target),
+            request,
+            value,
+        ) {
             return verdict;
         }
         let Some(id) = self.live_native_slot(target, true) else {
@@ -536,6 +543,18 @@ where
         }
     }
 
+    fn check_captured_session(&self, identity: &ShownIdentity) -> Result<(), Verdict> {
+        self.receiver.epoch.check_construction(
+            self.view.scene.session(),
+            &identity.construction,
+            |_| true,
+        )?;
+        self.receiver
+            .captured
+            .then_some(())
+            .ok_or(Verdict::StaleGeneration)
+    }
+
     /// Dispatch an input already checked against a companion scene publisher.
     pub fn dispatch_published_shown(
         &mut self,
@@ -544,15 +563,8 @@ where
         event: Event,
         accepts: impl FnOnce(&Self, exact_scene::Target) -> bool,
     ) -> Verdict {
-        if let Err(v) = self.receiver.epoch.check_construction(
-            self.view.scene.session(),
-            &identity.construction,
-            |_| true,
-        ) {
-            return v;
-        }
-        if !self.receiver.captured {
-            return Verdict::StaleGeneration;
+        if let Err(verdict) = self.check_captured_session(&identity) {
+            return verdict;
         }
         if !self.queue.is_empty() {
             return Verdict::OutOfOrder;
@@ -570,21 +582,16 @@ where
                 request,
                 value,
             } => {
-                if !self.native_receiver_installed(*kind)
-                    || (*kind == exact_scene::NativeEvent::Key
-                        && value.len() > MAX_NATIVE_KEY_BYTES)
-                {
+                if !self.native_receiver_installed(*kind) {
                     return Verdict::AppRefused;
                 }
-                if *kind == exact_scene::NativeEvent::Refresh {
-                    if let Some(verdict) =
-                        self.validate_refresh_input(Some(target), *request, value)
-                    {
-                        return verdict;
-                    }
-                    if *native_target != target {
-                        return Verdict::Dropped;
-                    }
+                if let Some(verdict) =
+                    self.validate_native_payload(*kind, Some(target), *request, value)
+                {
+                    return verdict;
+                }
+                if *kind == exact_scene::NativeEvent::Refresh && *native_target != target {
+                    return Verdict::Dropped;
                 }
             }
             _ => {}
@@ -607,15 +614,8 @@ where
         input: ShownInput,
         arrival: Option<Arrival>,
     ) -> Verdict {
-        if let Err(v) = self.receiver.epoch.check_construction(
-            self.view.scene.session(),
-            &identity.construction,
-            |_| true,
-        ) {
-            return v;
-        }
-        if !self.receiver.captured {
-            return Verdict::StaleGeneration;
+        if let Err(verdict) = self.check_captured_session(&identity) {
+            return verdict;
         }
         let (input, secure) = input.into_parts();
         let event = match input {
@@ -623,19 +623,14 @@ where
             Event::Submit { .. } if !self.view.sites.submit => return Verdict::AppRefused,
             #[cfg(exact_native)]
             Event::Native {
-                kind: exact_scene::NativeEvent::Key,
-                ref value,
-                ..
-            } if value.len() > MAX_NATIVE_KEY_BYTES => {
-                return Verdict::AppRefused;
-            }
-            #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::Refresh,
+                kind,
                 request,
                 ref value,
                 ..
-            } if self.validate_refresh_input(None, request, value).is_some() => {
+            } if self
+                .validate_native_payload(kind, None, request, value)
+                .is_some() =>
+            {
                 return Verdict::AppRefused;
             }
             Event::Observed { record, .. } => {
