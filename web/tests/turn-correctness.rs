@@ -238,9 +238,22 @@ fn route_blur_fixtures_publish() {
 #[test]
 fn deferred_navigation_blur_fixture_publishes() {
     let source = include_str!("fixtures/storefront/app.contract");
-    let submit = "              submit=submitVip";
-    assert_eq!(source.matches(submit).count(), 1);
-    let source = source.replace(submit, &format!("{submit}\n              blur=submitVip"));
+    // Keep the field mounted while the deferred router commits the new page.
+    let start = source.find(r#"            input type="email""#).unwrap();
+    let end = source.find("            button press=submitVip").unwrap();
+    let field = &source[start..end];
+    let shared = replace_fixture(field, "submit=submitVip", "submit=submitVip blur=submitVip");
+    let shared = shared
+        .lines()
+        .map(|line| line.strip_prefix("      ").unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let home = r#"      if current.name == "home":"#;
+    let source = replace_fixture(
+        &replace_fixture(source, field, ""),
+        home,
+        &format!("{shared}\n{home}"),
+    );
     publish("blur-store", &source, false);
 }
 

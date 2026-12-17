@@ -159,37 +159,43 @@ async function signup(evaluate){
  await evaluate(`{
   const send=window.fetch;
   window.posts=[];
+  let blurred=false;
   window.fetch=async function(url,options){
    if(url!=='https://storefront.example/api/vip')return send.call(this,url,options);
-   posts.push([options.method,location.pathname]);
+   posts.push([options.method,location.pathname,blurred]);
    return Response.json({ok:true,message:'Joined '+posts.length});
   };
-  window.join=()=>{
+  window.join=(depart=false)=>{
    const field=get('vip-input');
    field.value='guest@storefront.example';
    field.dispatchEvent(new Event('input',{bubbles:true}));
-   click('vip-submit');
+   if(!depart)return click('vip-submit');
+   field.focus();
+   field.addEventListener('blur',()=>{blurred=true},{once:true});
+   click('nav-order');
   };
   join();
  }`);
  await ready("pageErrors.length||get('vip-status')?.textContent==='Joined 1'");
  if(!await evaluate('pageErrors.length')){
-  await evaluate("click('nav-order')");
-  await ready("location.pathname==='/order'&&!!get('menu-card')");
+  await evaluate("join(true)");
+  await ready("location.pathname==='/order'&&!!get('menu-card')&&posts.length===2");
   await evaluate("click('nav-home')");
-  await ready("location.pathname==='/'&&!!get('vip-input')");
+  await ready("location.pathname==='/'&&get('vip-status')?.textContent==='Joined 2'");
   await evaluate('join()');
-  await ready("pageErrors.length||get('vip-status')?.textContent==='Joined 2'");
+  await ready("pageErrors.length||get('vip-status')?.textContent==='Joined 3'");
  }
  return evaluate('[posts,get("vip-status")?.textContent??null,[...new Set(pageErrors)]]');
 }
-test('a blur listener preserves requests before and after deferred navigation loads',async()=>{
+test('a focused field submits on blur through the deferred navigation module',async()=>{
  const run=mutate=>page('blur-store',signup,source=>{
   expect(source).toContain('const loadNav=');
   expect(source).not.toContain('function routeFocus(');
   return once(mutate(source),'turn.error=error;', 'turn.error=error;pageErrors.push(error.message);');
  },"!!document.querySelector('[data-testid=vip-input]')");
- expect(await run(s=>s)).toEqual([[['POST','/'],['POST','/']],'Joined 2',[]]);
+ const submissions=afterBlur=>[[['POST','/',false],['POST','/order',afterBlur],['POST','/',true]],'Joined 3',[]];
+ expect(await run(s=>s)).toEqual(submissions(true));
+ expect(await run(s=>once(s,'if(routeBlur.field)return;',''))).toEqual(submissions(false));
  expect(await run(s=>once(s,'if(routeBlur.field)return;','if(routeFocus.field)return;')))
   .toEqual([[],null,['routeFocus is not defined']]);
 });
