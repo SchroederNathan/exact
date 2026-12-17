@@ -1,6 +1,6 @@
 check = "cargo test -p exact-apple-tool --test dialog_access -- --ignored --nocapture --exact sheet_dismissal_returns_focus_to_invoker"
 exclusive = ["simulator"]
-hourly_seconds = 297.0
+hourly_seconds = 245.0
 prebuilt = ["cache:apple-simulator"]
 
 gate = false
