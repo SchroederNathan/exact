@@ -106,6 +106,16 @@ grapheme before [recording history](../host/windows/editor/tests/history.rs)
 or [drawing the private field](../host/windows/password/tests/password.rs).
 Leave selection to the text service during a write lock or composition.
 
+A text service can set the final selection after replacing text or
+ending composition. At the end of its write lock, save the range and
+active end for Redo on the last edit committed in that lock. A service
+can commit text it composed in an earlier lock without rewriting it.
+[Keep earlier undo steps intact](../host/windows/editor/tests/tsf.rs).
+A later move or rejected composition leaves Redo intact.
+[Replace 京 with 東京](../host/windows/tests/multiline/reflow/composition.rs)
+in a wrapped note. Select both characters backwards and move away.
+Undo and redo the replacement. Shift+Right should leave 京 selected.
+
 A text service can replace just the base of an accented letter and
 leave the caret between the base and the accent. Keep that position
 until the next host edit. With no active composition, insert after
@@ -351,6 +361,17 @@ bitmap by the viewport. Include both colors in the bitmap reuse check
 and repaint on [system color changes](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-syscolorchange).
 Check that [selecting a color emoji](../host/windows/tests/multiline.rs)
 preserves its ink, line breaks and surrounding text.
+
+A [DirectWrite drawing effect](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-setdrawingeffect)
+can give a span its own brush. Keep the brush and authored color
+with the layout. Use the system highlight text color on the selection
+layer and the contrast theme's text color on the ordinary layer while
+the theme is active. Otherwise restore the authored color. Leave fully
+transparent spans transparent. Preserve italics and glyph positions.
+[Select across overlapping spans](../host/windows/tests/multiline.rs)
+whose colors match the highlight and contrast backgrounds. Switch
+contrast on, collapse the selection and switch it off. Check the
+pixels after each change and require zero new paragraph layouts.
 
 While the field has focus, a change of selection alone can reuse the
 ordinary and highlighted pixels. Require the same positioned layouts,
@@ -1372,6 +1393,22 @@ input after moving left from the end and selecting カ with Shift+Left.
 Keep the preceding word fixed and the field start clipped. One undo restores
 the selection and pixels. Redo restores か.
 
+Follow the [composition range](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-getrange)
+when a service [moves its start](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-shiftstart).
+Typing at either edge extends the mark. Adjacent replacements stay
+outside it. Move endpoints beyond a splice by its change in length.
+An endpoint inside the replaced text keeps its UTF-16 position up
+to the new end. Preserve that position across edits. If it splits
+a surrogate pair, expose only whole scalars inside the mark.
+[Check the offsets](../host/windows/editor/tests/document.rs) when an
+emoji covers an endpoint and when the next edit uncovers it.
+
+[Convert 京 to 東京](../host/windows/tests/multiline/reflow/composition.rs)
+in a wrapped note and narrow the mark to 京. Edit both neighbors,
+then replace text across the mark. Compare the range with Windows
+and hit the glyph. Ending the composition removes only its underline.
+One Undo restores the original note.
+
 After F7, focus a private input before Enter. End the mark, apply the private
 input guard and keep further typing out of the original field. On return
 with a one-unit limit, read the glyph through TSF and undo it as one group.
@@ -1633,7 +1670,9 @@ dismissal against the picker window itself.
     for the final marked text on Enter and an empty string after
     canceling new input or rejecting a commit. A reconversion that
     restores existing text reports that text on dismissal and adds no
-    Undo step. Exclude text outside the composition.
+    Undo step. Compare only the [marked parts of each splice](../host/windows/editor/tests/tsf.rs)
+    before and after the edit. Report a deletion as an empty change.
+    Send no composition event for a change outside the mark.
   - Keep [range endpoints](../host/windows/editor/src/tsf/span.rs) in
     UTF-16 units. Each splice updates live endpoints, including on undo.
     The document grows at either end. An insertion at the edge of other
@@ -1919,6 +1958,27 @@ dismissal against the picker window itself.
 - **Incremental text buffer and complexity law:**
   - The editor uses a line-indexed rope with dirty-range invalidation. Work per edit scales with inserted text, invalidated shaping context, and propagated reflow/reparse until line breaks stabilize (`LLP 1172.004` E6)—not full-document rebuilds on unrelated lines.
   - Isolated single-line edits in a 1 MiB / 16,384-line decorated file serve as a concrete benchmark case alongside long-paragraph, bidi, newline, and Markdown propagation cases.
+- **Markdown source editing.** The private `markdown` feature accepts
+  `markup="markdown"` on an editable textarea. Keep syntax visible and
+  pass the whole local source range to the [shared parser](../markdown/src/lib.rs).
+  Text services, clipboard operations, Undo and UI Automation use the
+  same UTF-16 positions. Draw markers, headings, emphasis, strikethrough,
+  code and links with DirectWrite on the software target. Links stay inert.
+  Collapsing syntax and replacing markers with controls need separate
+  geometry and accessibility checks.
+  - The [index](../host/windows/editor/src/markdown.rs) records a restart
+    after each empty line outside fenced code. On a splice, start at the
+    preceding restart. Extend through later groups until a restart agrees
+    with the old suffix or the document ends. A fence can affect every
+    following paragraph. A single unbroken group can still take time
+    proportional to the file on the window thread.
+  - [Compare local emphasis](../host/windows/editor/tests/markdown.rs)
+    with a full parse at every character boundary of a mixed sample.
+    In 16,384 lines, join and split two paragraphs and check the exact
+    context of each parse. On a [private desktop](../host/windows/form/tests/desktop/reflow.rs),
+    open a fence above an unchanged word. Verify its pixels change and
+    Undo and Redo recover each rendering. Read the full source through
+    UI Automation at each step.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.
@@ -2092,11 +2152,20 @@ Read the first baseline and round the measured extent up to whole layout pixels.
 Use [ink bounds](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_overhang_metrics)
 with two pixels for rasterization. On the first software draw allocate a
 256 KiB color bitmap and a 256 KiB readback buffer for the window. Use
-512 × 128 tiles to keep more of a line in the same draw. Align the columns
+1,024 × 64 tiles to draw a short centered line in an 800-pixel window
+in one pass. Align the columns
 to the window so moving a clip leaves the glyph origin unchanged.
 Apply opacity to the premultiplied color and coverage together, inside the
 inherited clip and before the next sibling. Refuse a failed measurement or draw
 before publishing the frame or its targets.
+
+Keep up to 32 recent DirectWrite layouts per window for labels of at most
+256 UTF-8 bytes each. A scroll can reuse a label when the source text,
+style, logical width and height, button role and alignment all match.
+Set alignment only on creation because a displayed frame can still hold
+that layout. Recompute ink bounds, scale, placement, clip and color for
+each draw. Compare repeated titles against a fresh paint after changing
+the text, size, alignment, width or color.
 
 [Check](../host/windows/tests/labels.rs) the globe, Hebrew label and Arabic
 title, a click after wrapping at 150% scale, a rounded clip, half opacity
