@@ -3,6 +3,8 @@ package exact.android
 import android.content.Context
 import android.view.MotionEvent
 import android.view.View
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 internal object NativeHandoffTest {
     private class Fixture(val context: Context) {
@@ -94,7 +96,46 @@ internal object NativeHandoffTest {
             scene.roots = intArrayOf(1)
             check(drag(afterDown = { child.parentId = 3 }) == retained)
         }
+        wholeSnapshotDuringContact()
         stationaryReleaseAfterRelocation()
+    }
+
+    private fun wholeSnapshotDuringContact() {
+        val scene = SceneState().apply {
+            trackNativeViews = true
+            nativeViewIds = HashSet()
+        }
+        val route = NativeHandoff(scene, ExactCanvasView(Context()), 3)
+        fun publish(revision: Long, whole: Boolean, renewed: Int = 0, removed: Int = 0) {
+            val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putLong(revision).putInt(1).put(if (whole) 1 else 0)
+            buf.putInt(1).putInt(1)
+            for (id in listOf(removed, renewed)) {
+                buf.putInt(if (id == 0) 0 else 1)
+                if (id != 0) buf.putInt(id)
+            }
+            buf.putInt(if (whole) 3 else 1)
+            for (id in 1..(if (whole) 3 else 1)) {
+                val kind = if (id == 3) KIND_NATIVE_VIEW else KIND_BOX
+                buf.putInt(id).put(MASK_GEOM.toByte())
+                buf.putInt(1).put(kind.toByte()).put(0).putInt(0).putInt(id - 1)
+                buf.putFloat(0f).putFloat(0f).putFloat(60f).putFloat(60f).put(0)
+            }
+            repeat(4) { buf.putInt(0) }
+            scene.applyDelta(buf.array().copyOf(buf.position()))
+        }
+        publish(1, true)
+        publish(2, false)
+        route.begin()
+        check(route.current())
+        publish(2, true)
+        check(route.current()) { "A theme snapshot replaced the native handoff path" }
+        publish(3, true, renewed = 2)
+        check(!route.current())
+        route.begin()
+        check(route.current())
+        publish(4, true, removed = 3)
+        check(!route.current())
     }
 
     private fun stationaryReleaseAfterRelocation() {

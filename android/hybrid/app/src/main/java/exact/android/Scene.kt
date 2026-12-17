@@ -477,24 +477,10 @@ class SceneState {
         axTopologyChanged = !trackAx || whole || removedCount != 0 || !oldRoots.contentEquals(roots)
 
         var savedScrolls: HashMap<Int, SavedScroll>? = null
-        var savedMounts: HashMap<Int, Pair<Int, Long>>? = null
+        val savedMounts = if (whole && generation == previousGeneration) {
+            survivingMounts(removedIds, renewedIds)
+        } else null
         if (whole) {
-            // A theme update rebuilds the node pool without replacing live image and pan targets.
-            if (generation == previousGeneration &&
-                (HAS_IMAGE_ERRORS && imageNodesByUrl.isNotEmpty() || LAYOUT_PANS && motionIds.isNotEmpty())
-            ) {
-                savedMounts = HashMap()
-                if (HAS_IMAGE_ERRORS) for (ids in imageNodesByUrl.values) for (id in ids) {
-                    val image = nodes[id] ?: continue
-                    if (image.kind == KIND_IMAGE) savedMounts[id] = image.generation to image.mountedAt
-                }
-                if (LAYOUT_PANS) for (id in motionIds) {
-                    val node = nodes[id] ?: continue
-                    if ((node.motion?.policy ?: 0) and 4 != 0) savedMounts[id] = node.generation to node.mountedAt
-                }
-                for (id in removedIds) savedMounts.remove(id)
-                for (id in renewedIds) savedMounts.remove(id)
-            }
             if (scrollableIds.isNotEmpty()) {
                 val renewedSet = if (renewedIds.isNotEmpty()) renewedIds.toHashSet() else null
                 for (sid in scrollableIds) {
@@ -638,7 +624,7 @@ class SceneState {
                 if (node.generation != nextGeneration && id in gestureNodeIds) gesturesChanged = true
                 node.generation = nextGeneration
                 node.kind = buf.get().toInt() and 0xFF
-                if ((HAS_IMAGE_ERRORS || LAYOUT_PANS) && savedMounts != null) {
+                if (savedMounts != null) {
                     val prior = savedMounts[id]
                     if (prior?.first == nextGeneration) node.mountedAt = prior.second
                 }
