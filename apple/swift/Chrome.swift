@@ -224,8 +224,7 @@ private final class ChromeBarCache {
     return true
   }
 
-  func prune(_ session: SessionView, in scene: Snapshot) {
-    let liveControllers = Set(session.controllers.values.map(ObjectIdentifier.init))
+  func prune(liveControllers: Set<ObjectIdentifier>, in scene: Snapshot) {
     func live(_ controller: UIViewController?) -> Bool {
       controller.map { liveControllers.contains(ObjectIdentifier($0)) } == true
     }
@@ -638,7 +637,8 @@ extension SessionView {
       if view.isHidden != hidden { view.isHidden = hidden }
     }
     if changed || nodesRemoved || !itemRoutes.isEmpty {
-      ChromeBarCache.attached(to: self)?.prune(self, in: s)
+      ChromeBarCache.attached(to: self)?.prune(
+        liveControllers: Set(controllers.values.map(ObjectIdentifier.init)), in: s)
     }
     if !changed && !touched.isEmpty { refreshChromeTitles(touched) }
   }
