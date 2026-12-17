@@ -1428,8 +1428,8 @@ fn route_frame(view: String, id: usize) -> Result<String, String> {
     checked_route_hooks(view, &[(&anchor, &replacement)])
 }
 
-/// A live session checks these fields with `events::focused_blur`. A deferred
-/// navigation module reads the authored plan before document hooks are selected.
+/// Whether any field needs the `events::focused_blur` check. Deferred navigation
+/// reads this from the authored plan before the document selects its hooks.
 pub(crate) fn has_blur_handler(plan: &Plan) -> bool {
     plan.handlers
         .iter()

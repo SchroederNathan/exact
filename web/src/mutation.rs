@@ -320,8 +320,8 @@ pub(crate) fn script(
         }
         js.push_str(&session);
     }
-    // The document and deferred navigation share the departing field, turn admission
-    // and undo records. The arrival, retry actions and timer keys belong to this turn.
+    // A deferred module must share the document's field, admission and undo records.
+    // The outer navigation owns the arrival, pending actions, retry and timer keys.
     if route_blur {
         js.push_str("const routeBlur={};");
     }
