@@ -292,9 +292,13 @@ fn a_covered_route_accepts_only_its_active_pan_cleanup() {
 #[cfg(all(exact_native, exact_android_canvas))]
 #[test]
 fn pan_lift_resolves_an_interruption_from_the_last_move_before_ui_ack() {
-    for (listener, expected) in [("pancancel=restore", "Offset -1"), ("", "Offset 0")] {
-        let mut app = App::open(&format!(
-            r#"component App:
+    for guard in [
+        "disabled=(x > 40)",
+        r#"pointer-events=(x > 40 ? "none" : "auto")"#,
+    ] {
+        for (listener, expected) in [("pancancel=restore", "Offset -1"), ("", "Offset 0")] {
+            let mut app = App::open(&format!(
+                r#"component App:
   state x = 0
   action drag(dx: number, dy: number):
     x = x + dx
@@ -303,26 +307,27 @@ fn pan_lift_resolves_an_interruption_from_the_last_move_before_ui_ack() {
   action restore:
     x = -1
   view:
-    button appearance="none" pan=drag panrelease=settle {listener} disabled=(x > 40) width=300 height=200 testId="drawer":
+    button appearance="none" pan=drag panrelease=settle {listener} {guard} width=300 height=200 testId="drawer":
       text `Offset ${{x}}` testId="offset"
 "#
-        ));
-        let (node, generation) = app.target(app.node("drawer"));
-        let rev = app.scene.revision;
-        assert!(app
-            .session
-            .native_event(rev, node, generation, 29, "45,0".into(), 1));
-        let delta = app.session.take_delta().unwrap().to_vec();
-        assert!(!app
-            .session
-            .native_event(rev, node, generation + 1, 16, "50,0".into(), 2));
-        assert!(app
-            .session
-            .native_event(rev, node, generation, 16, "50,0".into(), 3));
-        app.scene.apply(&delta);
-        assert!(app.session.acknowledge_in_flight());
-        app.publish();
-        assert_eq!(app.text("offset"), expected);
+            ));
+            let (node, generation) = app.target(app.node("drawer"));
+            let rev = app.scene.revision;
+            assert!(app
+                .session
+                .native_event(rev, node, generation, 29, "45,0".into(), 1));
+            let delta = app.session.take_delta().unwrap().to_vec();
+            assert!(!app
+                .session
+                .native_event(rev, node, generation + 1, 16, "50,0".into(), 2));
+            assert!(app
+                .session
+                .native_event(rev, node, generation, 16, "50,0".into(), 3));
+            app.scene.apply(&delta);
+            assert!(app.session.acknowledge_in_flight());
+            app.publish();
+            assert_eq!(app.text("offset"), expected);
+        }
     }
 }
 

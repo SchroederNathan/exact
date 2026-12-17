@@ -722,11 +722,21 @@ where
                     return Verdict::AppRefused;
                 };
                 let slot = self.live_native_slot(*target, true);
+                let session = self.session.as_ref().expect("displayed document");
+                #[cfg(exact_canvas_pans)]
+                let slot = slot.filter(|&id| {
+                    use exact_scene::NativeEvent::{Pan, PanCancel, PanRelease};
+                    !matches!(*kind, Pan | PanCancel | PanRelease)
+                        || session
+                            .reader()
+                            .extended(id)
+                            .and_then(|ext| ext.interactive)
+                            != Some(false)
+                });
                 #[cfg(exact_canvas_pans)]
                 if let Some(id) = self.finishing_pan(*target, *kind) {
                     use exact_plan::EventKind::{Pancancel, Panrelease};
                     self.receiver.pan = None;
-                    let session = self.session.as_ref().expect("mounted pan");
                     let (event, values) =
                         if slot.is_some() && self.navigable(*target, *kind).is_some() {
                             (event_kind, args)
@@ -744,7 +754,6 @@ where
                 let Some(id) = slot else {
                     return Verdict::Dropped;
                 };
-                let session = self.session.as_ref().expect("displayed document");
                 if session.handler(id, event_kind).is_none()
                     || (*kind == exact_scene::NativeEvent::HeightRelease
                         && !gesture_commit::height_release_allowed(session, id))
