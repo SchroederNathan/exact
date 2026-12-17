@@ -91,7 +91,7 @@ impl LineHeights {
         }
     }
     pub fn needs_theme(p: &Plan) -> bool {
-        p.theme.iter().any(|row| row.kind == 1)
+        p.theme.iter().any(|row| matches!(row.kind, 1 | 2))
     }
 }
 
@@ -381,10 +381,8 @@ fn strip_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
 
 /// A direct binding can name a scalar that row mounting resolves through the theme.
 pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<Declaration> {
-    match value.as_str() {
-        Some(s) => line_height_word(crate::theme::fixed_scalar(p, s.trim()).unwrap_or(s)),
-        None => open_line_height(value),
-    }
+    let resolved = crate::theme::line_height(p, value);
+    open_line_height(resolved.as_ref().unwrap_or(value))
 }
 
 /// Read live px and rem lengths, numeric factors, normal and inherited clears.

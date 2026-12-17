@@ -193,6 +193,22 @@ component App:
         "width=`${size}px`",
     ),
     (
+        "number-leading",
+        r#"component App:
+  state h = "26px"
+  action change:
+    h = h == "26px" ? "normal" : (h == "normal" ? " sample.factor " : "26px")
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Direct" testId="direct" line-height=h
+      if h != "hidden":
+        text "Mounted" testId="mounted" line-height=h
+"#,
+        "line-height=h",
+        "line-height=h",
+    ),
+    (
         "linked-leading",
         r#"fn leading(n: number) -> string = `calc(${n}rem + 4px)`
 component App:
@@ -718,6 +734,10 @@ pub fn compile(
     use std::fs;
     let forma = match (name, variant) {
         ("theme", "with") => Some("forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n"),
+        ("number-leading", "with") => Some(
+            "forma sample\n\ntheme\n  normal: number = 1.5\n  sample.factor: number = 1.25\n",
+        ),
+        ("number-leading", _) => Some("forma sample\n\ntheme\n  normal = #123456 scheme=fixed\n"),
         ("linked-leading" | "token-leading" | "prefix-leading", _) => Some(
             "forma sample\n\ntheme\n  sample.heading: length = 26px\n  sample.smallHeight: length = 1.5rem\n  sample.largeHeight: length = 2rem\n",
         ),

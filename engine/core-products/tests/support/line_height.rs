@@ -593,3 +593,41 @@ fn check_theme_length(mut engine: impl Engine, changed: f32) {
         }
     }
 }
+
+#[test]
+fn line_height_number_tokens_preserve_their_type_on_live_rows() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/number-leading.with.rs"));
+    const PLAIN: Links = include!(concat!(env!("OUT_DIR"), "/number-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/number-leading.plan"
+    )))
+    .unwrap();
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let nodes = ["direct", "mounted"].map(|id| find(&mut engine, id));
+        for height in [30., 25., 26.] {
+            let node = find(&mut engine, "go");
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            drain_scene(&mut engine, &mut scene);
+            for node in nodes {
+                assert_eq!(scene.item(node).unwrap().node.height, height);
+            }
+        }
+    }
+    check(CoreEngine::new(&plan, 7, host()).unwrap());
+    check(
+        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
+            &plan,
+            7,
+            host(),
+            LINKS,
+        )
+        .unwrap(),
+    );
+    assert_eq!(PLAIN.selection(), LINKS.selection());
+    refuses_incomplete::<{ PLAIN.selection() }>(&plan, PLAIN);
+}

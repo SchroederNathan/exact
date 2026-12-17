@@ -87,12 +87,25 @@ pub fn fixed_literal<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
     }
 }
 
+// A number token supplies a factor, while a string such as "1.5" is invalid CSS here.
+pub(crate) fn line_height(p: &Plan, value: &Value) -> Option<Value> {
+    let key = value.as_str()?.trim();
+    let row = p.theme.iter().find(|row| p.str(row.name) == key)?;
+    let raw = fixed_style(p, row)?;
+    match row.kind {
+        1 => Some(Value::str(raw)),
+        2 => Some(Value::Number(exact_num::parse_f64(raw).ok()?)),
+        _ => None,
+    }
+}
+
 /// A text colour, font family, scalar or shadow naming a fixed theme entry, as the entry's value.
 pub fn themed(p: &Plan, field: Field, v: Value) -> Value {
     match field {
         // Admission fixes this mode to a literal keyword, even when the
         // document also has a colour named "content".
         Field::Style(StylePropId::FIELD_SIZING, _) => v,
+        Field::Style(StylePropId::LINE_HEIGHT, _) => line_height(p, &v).unwrap_or(v),
         Field::Style(StylePropId::COLOR, _) => match v.as_str().and_then(|name| colour(p, name)) {
             Some(value) => Value::str(value),
             None => v,
@@ -139,15 +152,17 @@ pub fn any_token<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
 
 /// Resolve any style field whose value names a theme entry (for contextual/development hosts).
 pub fn themed_full(p: &Plan, field: Field, v: Value) -> Value {
-    if matches!(field, Field::Style(StylePropId::FIELD_SIZING, _)) {
-        return v;
-    }
-    if matches!(field, Field::Style(..) | Field::HostStyle(..)) {
-        if let Some(resolved) = v.as_str().and_then(|name| any_token(p, name)) {
-            return Value::str(resolved);
+    match field {
+        Field::Style(StylePropId::FIELD_SIZING | StylePropId::LINE_HEIGHT, _) => {
+            themed(p, field, v)
         }
+        Field::Style(..) | Field::HostStyle(..) => v
+            .as_str()
+            .and_then(|name| any_token(p, name))
+            .map(Value::str)
+            .unwrap_or(v),
+        _ => v,
     }
-    v
 }
 
 /// Resolve every rendered row's style fields against any theme entry.
