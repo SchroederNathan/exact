@@ -197,11 +197,12 @@ component App:
         r#"component App:
   state h = "26px"
   action change:
-    h = h == "26px" ? "calc(sample.live + space.md)" : "26px"
+    h = h == "26px" ? " calc(sample.live + space.md) " : h == " calc(sample.live + space.md) " ? "space.md" : "26px"
   view:
     column font-size=20:
       button "Go" testId="go" press=change
       text "Static" testId="fixed" line-height="calc(sample.live + space.md)"
+      text "Spaced" testId="spaced" line-height=" space.md "
       text "Direct" testId="direct" line-height=h
       if h != "hidden":
         text "Mounted" testId="mounted" line-height=h

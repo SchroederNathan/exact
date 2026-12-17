@@ -133,11 +133,18 @@ struct Values {
     strings: BTreeMap<(StylePropId, bool), BTreeMap<String, StyleValue>>,
     clears: BTreeMap<(StylePropId, bool), BTreeSet<String>>,
 }
+// Metric declarations and the generated line-height guard share the same key.
+fn word(p: StylePropId, s: &str) -> &str {
+    match p {
+        StylePropId::LINE_HEIGHT => s.trim_ascii(),
+        _ => s,
+    }
+}
 impl Baked for Values {
     fn get(&self, p: StylePropId, written: bool, value: Literal<'_>) -> Option<StyleValue> {
         match value {
             Literal::Number(n) => self.numbers.get(&(p, written, n.to_bits())),
-            Literal::Str(s) => self.strings.get(&(p, written))?.get(s),
+            Literal::Str(s) => self.strings.get(&(p, written))?.get(word(p, s)),
             _ => None,
         }
         .copied()
@@ -148,7 +155,7 @@ impl Baked for Values {
             Literal::Str(s) => self
                 .clears
                 .get(&(p, written))
-                .is_some_and(|set| set.contains(s)),
+                .is_some_and(|set| set.contains(word(p, s))),
             _ => false,
         }
     }
@@ -211,11 +218,8 @@ fn selected_in(
     declaration: &Declaration,
     names: Names,
 ) -> Option<StyleValue> {
-    if scalar(p, v, names).is_some() {
-        return None;
-    }
     match declaration {
-        Declaration::Set(value) => Some(*value),
+        Declaration::Set(value) if scalar(p, v, names).is_none() => Some(*value),
         _ => None,
     }
 }
@@ -247,21 +251,17 @@ impl Values {
         value: &Value,
         typed: Option<StyleValue>,
     ) -> Option<()> {
-        match (typed, value) {
-            (Some(v), Value::Number(n)) => {
-                self.numbers.insert((key.0, key.1, n.to_bits()), v);
+        if let (Some(v), Value::Number(n)) = (typed, value) {
+            self.numbers.insert((key.0, key.1, n.to_bits()), v);
+        } else if let Some(s) = value.as_str() {
+            let text = word(key.0, s).into();
+            if let Some(v) = typed {
+                self.strings.entry(key).or_default().insert(text, v);
+            } else {
+                self.clears.entry(key).or_default().insert(text);
             }
-            (Some(v), s) => {
-                self.strings
-                    .entry(key)
-                    .or_default()
-                    .insert(s.as_str()?.into(), v);
-            }
-            (None, s) => {
-                if let Some(word) = s.as_str() {
-                    self.clears.entry(key).or_default().insert(word.into());
-                }
-            }
+        } else if typed.is_some() {
+            return None;
         }
         Some(())
     }

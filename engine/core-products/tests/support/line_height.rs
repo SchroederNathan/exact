@@ -751,16 +751,19 @@ fn linked_line_height_reads_the_current_column_and_theme() {
         let fixed = find(&mut engine, "fixed");
         let height = scene.item(fixed).unwrap().node.height;
         assert_eq!(height, 48.);
+        let spaced = find(&mut engine, "spaced");
+        let spacing = scene.item(spaced).unwrap().node.height;
+        assert_eq!(spacing, 16.);
         let node = find(&mut engine, "go");
-        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-        assert_eq!(engine.run(), Verdict::Accepted);
-        drain_scene(&mut engine, &mut scene);
-        for id in ["direct", "mounted"] {
-            assert_eq!(
-                scene.item(find(&mut engine, id)).unwrap().node.height,
-                height,
-                "{id}"
-            );
+        let direct = find(&mut engine, "direct");
+        let mounted = find(&mut engine, "mounted");
+        for expected in [height, spacing, 26.] {
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            drain_scene(&mut engine, &mut scene);
+            for id in [direct, mounted] {
+                assert_eq!(scene.item(id).unwrap().node.height, expected);
+            }
         }
     }
     verify(CoreEngine::new(&plan, 7, host()).unwrap());

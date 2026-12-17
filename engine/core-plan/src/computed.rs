@@ -161,7 +161,7 @@ impl StyleUnit {
         if guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_some() {
             return self.bind?(p, b, self.parse);
         }
-        let fallback = if let Some(value) = crate::fixed_template(p, b) {
+        let open_height = if let Some(value) = crate::fixed_template(p, b) {
             match (self.parse)(p, b, &value)? {
                 Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {
                     None
@@ -181,7 +181,7 @@ impl StyleUnit {
         Some(Box::new(DynamicStyle {
             binding: *b,
             parse: self.parse,
-            fallback,
+            open_height,
             tracked: None,
         }))
     }
@@ -330,7 +330,7 @@ fn dynamic_style(
         Box::new(DynamicStyle {
             binding: *b,
             parse,
-            fallback: None,
+            open_height: None,
             tracked,
         }) as Binding
     })
@@ -710,7 +710,7 @@ fn choice_scalar(d: &Declaration, height: bool) -> Result<u32, CoreFault> {
 struct DynamicStyle {
     binding: BindingsRow,
     parse: StyleLink,
-    fallback: Option<StyleLink>,
+    open_height: Option<StyleLink>,
     tracked: Option<(u16, bool)>,
 }
 
@@ -731,7 +731,7 @@ impl BoundStyle for DynamicStyle {
         } else {
             (self.parse)(plan, &self.binding, value)
                 .or_else(|| {
-                    let read = self.fallback?;
+                    let read = self.open_height?;
                     read(plan, &self.binding, value).or_else(|| {
                         let word = literal::Literal::Str(value.as_str()?);
                         turn.baked_style(P::LINE_HEIGHT, self.binding.written, word)
