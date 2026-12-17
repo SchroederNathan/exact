@@ -1,5 +1,6 @@
 check = "cargo test -p exact-apple-tool --test native_bar_identifiers -- --ignored --nocapture --test-threads=1"
 exclusive = ["simulator"]
+hourly_seconds = 97.0
 
 gate = false
 daily = true
