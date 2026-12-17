@@ -29,6 +29,7 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.IdentityHashMap
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal fun loadAppExactModule(context: ExactModuleContext): ExactModule {
@@ -843,7 +844,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
     var touchClipRect: Rect? = null
     internal var syncedWidthPx: Int = 0
     internal var syncedHeightPx: Int = 0
-    var ancestorScrollAxes: (() -> Int)? = null
+    var ancestorHandoff: ((Float, Float) -> Int)? = null
     var forwardTouchToCanvas: ((MotionEvent) -> Boolean)? = null
     var onAccessibilityReconcile: (() -> Unit)? = null
     private var clipQuadPx: FloatArray? = null
@@ -1361,17 +1362,18 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             return false
         }
         if (!touchInProgress) return false
-        if (action == MotionEvent.ACTION_MOVE && !childDisallowedIntercept) {
-            val axes = ancestorScrollAxes?.invoke() ?: 0
+        if (action == MotionEvent.ACTION_POINTER_DOWN) downTimeMs = -1
+        if (action == MotionEvent.ACTION_MOVE && !childDisallowedIntercept && downTimeMs >= 0) {
+            val dx = ev.rawX - downRawX
+            val dy = ev.rawY - downRawY
+            if (maxOf(abs(dx), abs(dy)) <= touchSlopPx) return dispatchToMountedChild(ev, "touch")
+            val axes = ancestorHandoff?.invoke(dx, dy) ?: 0
             val forward = forwardTouchToCanvas
-            if (forward != null && shouldHandoffToAncestorScroll(
-                    axes = axes,
-                    dxPx = ev.rawX - downRawX,
-                    dyPx = ev.rawY - downRawY,
-                    touchSlopPx = touchSlopPx,
-                    childDisallowedIntercept = false,
-                )
-            ) {
+            val pan = LAYOUT_PANS && axes == HANDOFF_PAN
+            if (forward != null && (pan || shouldHandoffToAncestorScroll(axes, dx, dy, touchSlopPx, false))) {
+                // A native drag can claim the deciding MOVE by disallowing interception.
+                val handled = pan && dispatchToMountedChild(ev, "touch")
+                if (pan && (childDisallowedIntercept || !touchInProgress)) return handled
                 val down = MotionEvent.obtain(downTimeMs, downTimeMs, MotionEvent.ACTION_DOWN, downRawX, downRawY, 0)
                 val accepted = try {
                     forward(down)
@@ -1383,6 +1385,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
                     cancelActiveTouch()
                     return forward(ev)
                 }
+                if (pan) return handled
             }
         }
         if (action == MotionEvent.ACTION_UP) {

@@ -409,7 +409,7 @@ internal object NativeViewHostLifecycleTest {
         val ctx = Context()
         val container = ExactNativeContainer(ctx).apply {
             setSizeForTest(200, 200)
-            ancestorScrollAxes = { SCROLL_MASK_Y }
+            ancestorHandoff = { _, _ -> SCROLL_MASK_Y }
         }
         val child = RecordingChildView(ctx)
         container.addView(child)
@@ -465,6 +465,15 @@ internal object NativeViewHostLifecycleTest {
         val u2 = MotionEvent.obtain(50L, 70L, MotionEvent.ACTION_UP, 50f, 100f, 0)
         requireEquals(true, container.dispatchTouchEvent(u2), "handed-off ACTION_UP routes to canvas")
         requireEquals("canvas:1", order2.last(), "ACTION_UP delivered to canvas")
+
+        order2.clear()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) {
+            val y = if (action == MotionEvent.ACTION_MOVE) 100f else 50f
+            val event = MotionEvent.obtain(80L, 90L, action, 50f, y, 0)
+            container.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        requireEquals(listOf("child:0", "child:5", "child:2", "child:1"), order2, "a second pointer leaves the contact with the child")
     }
 
     private fun testDisabledDynamicDescendantAndBypassProviderAccessibility() {

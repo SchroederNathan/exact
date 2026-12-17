@@ -5,6 +5,7 @@ import android.view.VelocityTracker
 
 // Each call is guarded by LAYOUT_PANS. The lean canvas keeps no per-hit or per-controller state.
 internal const val LAYOUT_PANS = false
+internal fun hasLayoutPan(scene: SceneState, nodeId: Int, root: Int, dx: Float, dy: Float) = false
 internal typealias CanvasHitState = Any
 internal typealias CanvasGestureState = Any
 

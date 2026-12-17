@@ -69,6 +69,18 @@ internal fun CanvasHitResult.choosePan(scene: SceneState, root: Int, dx: Float, 
     }
 }
 
+internal fun hasLayoutPan(scene: SceneState, nodeId: Int, root: Int, dx: Float, dy: Float): Boolean {
+    val hit = CanvasHitResult()
+    var id = nodeId
+    for (depth in 0 until MAX_SCENE_DEPTH) {
+        val node = scene.nodes[id] ?: return false
+        hit.include(node)
+        if (id == root || node.parentId == 0 || node.isDialogRoot) break
+        id = node.parentId
+    }
+    return hit.choosePan(scene, root, dx, dy) != null
+}
+
 // NativeEvent tags from scene/tables/scene.json.
 private const val PAN = 29
 private const val PAN_RELEASE = 16

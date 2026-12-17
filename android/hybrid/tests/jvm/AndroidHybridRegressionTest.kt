@@ -595,6 +595,13 @@ object AndroidHybridRegressionTest {
         fun hit() = hitTestScene(scene, 0, { null }, 40f, 40f)
         fun target(x: Float, y: Float) = hit().choosePan(scene, 0, x, y)
 
+        val control = node(4, chart.id).apply { kind = KIND_NATIVE_VIEW }
+        check(hasLayoutPan(scene, control.id, 0, 30f, 2f))
+        check(!hasLayoutPan(scene, control.id, 0, 2f, -30f))
+        check(!hasLayoutPan(scene, control.id, control.id, 30f, 2f))
+        chart.children = SceneNode.EMPTY_INTS
+        scene.nodes.remove(control.id)
+
         val horizontal = checkNotNull(target(30f, 2f))
         check(horizontal.id == chart.id && hit().choose(scene, 30f, 2f).nodeId == 0)
         check(target(2f, -30f) == null && hit().choose(scene, 2f, 30f).nodeId == list.id)

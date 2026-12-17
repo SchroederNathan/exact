@@ -690,7 +690,11 @@ internal class ExactNativeViewHost private constructor(
             clipChildren = true
             clipToPadding = false
             bgColor = node.bgColor
-            ancestorScrollAxes = { scrollableAncestorAxes(scene, id, canvasView.renderRootOverride) }
+            ancestorHandoff = { dx, dy ->
+                val root = canvasView.renderRootOverride
+                if (LAYOUT_PANS && hasLayoutPan(scene, id, root, dx, dy)) HANDOFF_PAN
+                else scrollableAncestorAxes(scene, id, root)
+            }
             forwardTouchToCanvas = ::forwardTouchInCanvasCoords
         }
         val binding = NativeBinding(nodeId = id, container = container, generation = node.generation).apply {

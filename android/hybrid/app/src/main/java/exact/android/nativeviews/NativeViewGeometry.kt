@@ -114,6 +114,7 @@ internal class NativeViewProjection(
 
 internal const val SCROLL_MASK_X: Int = 1
 internal const val SCROLL_MASK_Y: Int = 2
+internal const val HANDOFF_PAN = 4
 
 internal fun pointInClipQuad(x: Float, y: Float, quad: FloatArray): Boolean {
     val n = quad.size / 2
