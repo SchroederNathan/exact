@@ -267,8 +267,22 @@ fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
     assert!(!links.contains("calls::to_string"));
     let choice = contract::compile(include_str!("fixtures/choice.contract")).unwrap();
     let choice = Plan::decode(&choice.encode()).unwrap();
-    for plan in [page("display=\"flex\""), choice] {
+    let derived = contract::compile(
+        r#"component App:
+  state items: string[2] = ["shop", "news"]
+  derive last = items.at(-1)
+  view:
+    view display=(last == none ? "none" : "flex")
+"#,
+    )
+    .unwrap();
+    for (plan, indexed) in [
+        (page("display=\"flex\""), false),
+        (choice, false),
+        (derived, true),
+    ] {
         let links = exact_core_link::emit(&plan).unwrap();
+        assert_eq!(links.contains("calls::at"), indexed);
         assert_eq!(mask(&links) & block, 0, "{links}");
         for name in &selected {
             assert!(!links.contains(name), "{name}: {links}");
