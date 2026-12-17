@@ -237,8 +237,7 @@ async function runOnce(engine, row, mutate) {
     }
     return failures;
   } finally {
-    origin.close();
-    await page.context().close();
+    await page.context().close().finally(origin.close);
   }
 }
 
@@ -300,7 +299,7 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
         expect([arrival, (await snapshot()).slice(0,5)]).toEqual([
           [third,third,model,model,'b',true,0,1,'backward'],[third,third,model,model,'b']]);
 
-      } finally { origin.close(); await page.context().close(); }
+      } finally { await page.context().close().finally(origin.close); }
     }, 10000);
   }
 }
@@ -335,7 +334,7 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
       await go('away');
       frames.push([await get('draft').inputValue(),await get('edited').textContent()]);
       expect(frames).toEqual([['k','k'],['m','m'],['m','m']]);
-    } finally { origin.close(); await page.context().close(); }
+    } finally { await page.context().close().finally(origin.close); }
   });
 }
 
@@ -361,7 +360,7 @@ for (const engine of ['chromium','firefox']) for (const seeded of [false,true]) 
       expect(edit.hits()).toBe(1);
       expect(await frame()).toEqual(source);
     } else expect(await frame()).toEqual(['x',true,'a',...source.slice(3)]);
-  } finally { origin.close(); await page.context().close(); }
+  } finally { await page.context().close().finally(origin.close); }
 });
 
 for (const engine of ['chromium','firefox']) for (const mode of ['development','release']) {
@@ -391,7 +390,7 @@ for (const engine of ['chromium','firefox']) for (const mode of ['development','
       if(seeded)expect(calls).not.toBe(ordered);else expect(calls).toBe(ordered);
       if(!seeded)expect(await page.getByTestId('accepted-bound').textContent()).toBe('x');
       expect(edit.hits()).toBe(Number(seeded));
-    } finally { origin.close(); await page.context().close(); }
+    } finally { await page.context().close().finally(origin.close); }
   });
 }
 
@@ -440,7 +439,7 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
       await page.waitForLoadState();
       expect([adoption.hits(),edit.hits()]).toEqual([1,Number(seeded)]);
       expect(await page.evaluate(()=>boundAtAdoption)).toBe(seeded?undefined:'a');
-    } finally { origin.close(); await page.context().close(); }
+    } finally { await page.context().close().finally(origin.close); }
     }
   });
 }
@@ -460,7 +459,7 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
         .toEqual(['abc','abc',true,0,2,'backward']);
       expect(await page.getByTestId('presses').textContent()).toBe('1');
       expect(await page.getByTestId('accepted-bound').textContent()).toBe('abc');
-    } finally { origin.close(); await page.context().close(); }
+    } finally { await page.context().close().finally(origin.close); }
   });
 }
 
@@ -497,7 +496,7 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
       await button.click();
       expect(await count.textContent()).toBe(seeded ? '1' : '3');
       expect(edit.hits()).toBe(Number(seeded));
-    } finally { origin.close(); await page.context().close(); }
+    } finally { await page.context().close().finally(origin.close); }
   });
 }
 
@@ -599,7 +598,7 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
         if (!back.cached && attempt<2) continue;
         expect(back).toEqual({cached:true,frame:['xy','xy',true,0,1],settled:['xy','xy']});
         break;
-      } finally { origin.close(); await page.context().close(); }
+      } finally { await page.context().close().finally(origin.close); }
     }
   },15000);
 }
@@ -635,6 +634,6 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
       expect(await tuple()).toBe(seeded ? 'density=compact' : 'density=roomy');
       expect(await page.evaluate(() => [window.delivered,window.nativeActivations])).toEqual([seeded ? 0 : 2,2]);
       expect(edit.hits()).toBe(Number(seeded));
-    } finally { origin.close(); await page.context().close(); }
+    } finally { await page.context().close().finally(origin.close); }
   });
 }

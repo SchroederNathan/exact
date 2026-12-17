@@ -7,6 +7,7 @@ const documents = ['request','split'];
 const published = new Map();
 function documentCases(shape, doc, register) {
   const name = doc+'-'+shapeName(shape);
+  // An unnamed group keeps full test names stable for exact filters.
   describe(() => {
     beforeAll(() => {
       if (!published.has(name)) published.set(name, publications({[name]:contract(shape,doc)}));
@@ -142,7 +143,9 @@ async function readRow(engine, dir, shape, act, refused, mutate=s=>s, inspectHol
     if(inspectHold){seen.hold=await page.getByTestId('field').evaluate(n=>!!n._hold);want.hold=false;}
     const differences=Object.fromEntries(Object.keys(want).filter(k=>JSON.stringify(want[k])!==JSON.stringify(seen[k])).map(k=>[k,[seen[k],want[k]]]));
     return differences;
-  } finally { origin.close(); await page.context().close(); await browser.close(); }
+  } finally {
+    await page.context().close().finally(origin.close).finally(() => browser.close());
+  }
 }
 
 test.skip('Firefox driver cannot start and confirm a native composition across script delivery', () => {});
