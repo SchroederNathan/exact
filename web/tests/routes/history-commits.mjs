@@ -327,15 +327,14 @@ async function forwardScalar(page, mode, size = 2) {
 const rowsAre = (size, count) => Array.from({length:size}, (_, index) => `${index}:${count}`);
 const rows = page => page.evaluate(`[...document.querySelectorAll('[data-testid=retained]')].map(node=>node.textContent)`);
 
-function blurOnPush(id, url, blur) {
-  return async ({page}) => {
-    await page.evaluate(`matrix.calls=[]; matrix.node(${JSON.stringify(id)}).focus(); matrix.node('push').click()`);
-    await frame(page);
-    assertFrame('blur settles before history', await read(page), {url,view:url,blur});
-    assert.deepEqual(await page.evaluate('matrix.blurs'), ['/detail'], 'blur sees the patched detail view before the history write');
-    assert.deepEqual(await page.evaluate('matrix.calls'), [['pushState',url,url,0]], 'blur supplies one final history operation');
-  };
-}
+const blurOnPush = (id, url, blur) => async ({page}) => {
+  await page.evaluate(`matrix.calls=[]; matrix.node(${JSON.stringify(id)}).focus(); matrix.node('push').click()`);
+  await frame(page);
+  const [state,blurs,calls] = await page.evaluate('[matrix.read(),matrix.blurs,matrix.calls]');
+  assertFrame('blur settles before history',state,{url,view:url,blur});
+  assert.deepEqual(blurs,['/detail'],'blur sees the patched detail view before the history write');
+  assert.deepEqual(calls,[['pushState',url,url,0]],'blur supplies one final history operation');
+};
 
 const checks = {
   async 'scroll-marker'({page}) {
