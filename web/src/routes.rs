@@ -1403,9 +1403,6 @@ pub(crate) fn commit_body(routed: bool) -> &'static str {
         "patch(r,prepared);"
     }
 }
-pub(crate) fn visit_runtime(_: &[usize], _: usize, _: bool, _: &str) -> String {
-    String::new()
-}
 pub(crate) fn session_template() -> Result<String, String> {
     let hooks = [
         ("/*route.path*/", include_str!("route-path.js").trim()),
