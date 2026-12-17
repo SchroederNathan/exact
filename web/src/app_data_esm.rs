@@ -1293,7 +1293,9 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
             runtime = replace(
                 &runtime,
                 "function putBack(saved){",
-                "function putBack(saved){$appPending=saved.jobs;",
+                // Loaded exports can return promises during preparation. Observe
+                // their rejections even when rollback discards the delivery.
+                "function putBack(saved){Promise.allSettled($appPending.map(job=>job[4]));$appPending=saved.jobs;",
             )?;
         } else if runtime.contains("putBack(saved);") {
             runtime = runtime.replace("putBack(saved);", "$appPending=[];putBack(saved);");

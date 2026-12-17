@@ -556,6 +556,37 @@ for(const name of ['blur-module','blur-module-release']){
  });
 }
 
+async function warmRead(evaluate){
+ await evaluate("click('push')");
+ await fixtureReady({evaluate},'warm module',"get('answer').textContent==='answer received'");
+ return evaluate(`(async()=>{
+  await navigation.back().finished;
+  const rejected=[],end=Promise.withResolvers();
+  // Chromium reports unhandled promises from a turn in order.
+  const marker=Error('end of turn');
+  addEventListener('unhandledrejection',event=>{
+   event.preventDefault();
+   if(event.reason===marker)end.resolve();else rejected.push(event.reason.message);
+  });
+  history.pushState=()=>{throw new DOMException('refused','SecurityError')};
+  get('change-blur').focus();
+  click('push');
+  Promise.reject(marker);
+  await end.promise;
+  return [location.pathname,get('answer').textContent,window.attempts,rejected,pageErrors];
+ })()`);
+}
+for(const name of ['blur-module','blur-module-release']){
+ test(name+' observes a rejected warm read discarded by a refused push',async()=>{
+  const run=mutate=>page(name,warmRead,s=>once(mutate(s),'const out=fn(...args);',
+    "attempts.push(args[0]);const out=Promise.reject(Error('discarded read'));"),
+   "!!navigation.currentEntry?.getState()?.router","window.attempts=[];");
+  expect(await run(s=>s)).toEqual(['/','answer received',['latest'],[],[]]);
+  const escaped=await run(s=>once(s,'Promise.allSettled($appPending.map(job=>job[4]));',''));
+  expect(escaped).toEqual(['/','answer received',['latest'],['discarded read'],[]]);
+ });
+}
+
 async function persistedBlur(evaluate,send){
  const saved=await evaluate(`(()=>{
   const writes=[];
