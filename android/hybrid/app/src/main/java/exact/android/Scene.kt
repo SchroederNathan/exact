@@ -471,17 +471,23 @@ class SceneState {
         axTopologyChanged = !trackAx || whole || removedCount != 0 || !oldRoots.contentEquals(roots)
 
         var savedScrolls: HashMap<Int, SavedScroll>? = null
-        var imageMounts: HashMap<Int, Pair<Int, Long>>? = null
+        var savedMounts: HashMap<Int, Pair<Int, Long>>? = null
         if (whole) {
-            // A whole snapshot rebuilds the node pool even for images that stayed mounted.
-            if (HAS_IMAGE_ERRORS && generation == previousGeneration && imageNodesByUrl.isNotEmpty()) {
-                imageMounts = HashMap()
-                for (ids in imageNodesByUrl.values) for (id in ids) {
+            // A theme update rebuilds the node pool without replacing live image and pan targets.
+            if (generation == previousGeneration &&
+                (HAS_IMAGE_ERRORS && imageNodesByUrl.isNotEmpty() || LAYOUT_PANS && motionIds.isNotEmpty())
+            ) {
+                savedMounts = HashMap()
+                if (HAS_IMAGE_ERRORS) for (ids in imageNodesByUrl.values) for (id in ids) {
                     val image = nodes[id] ?: continue
-                    if (image.kind == KIND_IMAGE) imageMounts[id] = image.generation to image.mountedAt
+                    if (image.kind == KIND_IMAGE) savedMounts[id] = image.generation to image.mountedAt
                 }
-                for (id in removedIds) imageMounts.remove(id)
-                for (id in renewedIds) imageMounts.remove(id)
+                if (LAYOUT_PANS) for (id in motionIds) {
+                    val node = nodes[id] ?: continue
+                    if ((node.motion?.policy ?: 0) and 4 != 0) savedMounts[id] = node.generation to node.mountedAt
+                }
+                for (id in removedIds) savedMounts.remove(id)
+                for (id in renewedIds) savedMounts.remove(id)
             }
             if (scrollableIds.isNotEmpty()) {
                 val renewedSet = if (renewedIds.isNotEmpty()) renewedIds.toHashSet() else null
@@ -531,7 +537,7 @@ class SceneState {
         for (id in renewedIds) {
             val node = nodes[id]
             if (node != null) {
-                if (HAS_IMAGE_ERRORS && node.kind == KIND_IMAGE) node.mountedAt = revision
+                node.mountedAt = revision
                 if (node.isScrollable) {
                     if (node.scrollX != 0f || node.scrollY != 0f) {
                         if (trackAx) axTopologyChanged = true
@@ -626,8 +632,8 @@ class SceneState {
                 if (node.generation != nextGeneration && id in gestureNodeIds) gesturesChanged = true
                 node.generation = nextGeneration
                 node.kind = buf.get().toInt() and 0xFF
-                if (HAS_IMAGE_ERRORS && imageMounts != null && node.kind == KIND_IMAGE) {
-                    val prior = imageMounts[id]
+                if ((HAS_IMAGE_ERRORS || LAYOUT_PANS) && savedMounts != null) {
+                    val prior = savedMounts[id]
                     if (prior?.first == nextGeneration) node.mountedAt = prior.second
                 }
                 node.role = buf.get().toInt() and 0xFF

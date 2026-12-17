@@ -222,3 +222,64 @@ fn android_pointer_occlusion_blocks_covered_targets_and_refuses_seeds() {
     assert_eq!(routed.text("home-count"), "Home: 0");
     eprintln!("seed refused: android-pointer-occlusion-bypass :: {diagnostic}");
 }
+
+#[cfg(all(exact_native, exact_android_canvas))]
+#[test]
+fn a_covered_route_accepts_only_its_active_pan_cleanup() {
+    for (kind, value, listener) in [(37, "", "pancancel=restore"), (16, "0,0", "")] {
+        for nested in [false, true] {
+            let target = if nested {
+                "    column:\n      column"
+            } else {
+                "    column"
+            };
+            let indent = if nested { "        " } else { "      " };
+            let home = format!(
+                r#"component Home:
+  state x = 0
+  action drag(dx: number, dy: number):
+    x = x + dx
+  action settle(vx: number, vy: number):
+    x = vx
+  action restore:
+    x = 0
+  view:
+{target} pan=drag panrelease=settle {listener} width=300 height=200 testId="drawer":
+{indent}text `Offset ${{x}}` testId="offset"
+
+"#
+            );
+            let (start, rest) = ROUTED_OCCLUSION_APP.split_once("component Home:").unwrap();
+            let (_, end) = rest.split_once("component Detail:").unwrap();
+            let mut app = App::open(&format!("{start}{home}component Detail:{end}"));
+            let (node, generation) = app.target(app.node("drawer"));
+            let send = |app: &mut App, kind, value: &str, at| {
+                let ok = app.session.native_event(
+                    app.scene.revision,
+                    node,
+                    generation,
+                    kind,
+                    value.into(),
+                    at,
+                );
+                app.publish();
+                ok
+            };
+            assert!(send(&mut app, 29, "45,0", 1));
+            assert_eq!(app.text("offset"), "Offset 45");
+            assert!(app.session.open_url_at("/detail", 2));
+            app.publish();
+            assert!(app.scene.occluded(node));
+            assert!(!send(&mut app, 29, "10,0", 3));
+            assert!(!send(&mut app, 16, "20,0", 4));
+            assert!(
+                send(&mut app, kind, value, 5),
+                "kind {kind}, nested {nested}"
+            );
+            assert!(!send(&mut app, kind, value, 6));
+            assert!(app.session.back(7));
+            app.publish();
+            assert_eq!(app.text("offset"), "Offset 0");
+        }
+    }
+}

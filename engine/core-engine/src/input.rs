@@ -193,6 +193,47 @@ where
         while self.run() != Verdict::Idle {}
     }
 
+    #[cfg(exact_native)]
+    fn mounted_target(&self, target: Target) -> Option<exact_core::SlotId> {
+        self.displayed(target, |scene, t| {
+            t.revision != 0
+                && t.revision <= scene.header.revision
+                && scene
+                    .item(t.node)
+                    .is_some_and(|i| i.node.generation == t.generation)
+        })
+    }
+
+    /// Only the contact that moved this mount may finish under a cover.
+    #[cfg(all(exact_native, exact_canvas_pans))]
+    pub(super) fn pan_cleanup(
+        &self,
+        target: Target,
+        kind: exact_scene::NativeEvent,
+        value: &str,
+    ) -> Option<exact_core::SlotId> {
+        use exact_scene::NativeEvent as E;
+        let (start, slot) = self.receiver.pan?;
+        if (start.node, start.generation) != (target.node, target.generation)
+            || target.revision < start.revision
+        {
+            return None;
+        }
+        let session = self.session.as_ref()?;
+        let cancel = session
+            .handler(slot, exact_plan::EventKind::Pancancel)
+            .is_some();
+        let expected = if cancel {
+            (E::PanCancel, "")
+        } else {
+            (E::PanRelease, "0,0")
+        };
+        if (kind, value) != expected {
+            return None;
+        }
+        self.mounted_target(target).filter(|id| *id == slot)
+    }
+
     /// A navigation's target: as a shown input's, but a link need not take input.
     #[cfg(exact_native)]
     pub(super) fn navigable(
@@ -203,21 +244,14 @@ where
         use exact_scene::NativeEvent as E;
         // Finishing an existing drag needs the original mount, even under a modal.
         if matches!(kind, E::DragEnd | E::LocalLeave) {
-            let id = self.displayed(target, |scene, t| {
-                t.revision != 0
-                    && t.revision <= scene.header.revision
-                    && scene
-                        .item(t.node)
-                        .is_some_and(|i| i.node.generation == t.generation)
-            })?;
-            self.session.as_ref()?.handler(
-                id,
-                if kind == E::DragEnd {
-                    exact_plan::EventKind::Dragend
-                } else {
-                    exact_plan::EventKind::Dragleave
-                },
-            )?;
+            let id = self.mounted_target(target)?;
+            use exact_plan::EventKind::{Dragend, Dragleave};
+            let event = if kind == E::DragEnd {
+                Dragend
+            } else {
+                Dragleave
+            };
+            self.session.as_ref()?.handler(id, event)?;
             return Some(id);
         }
         self.displayed(target, |scene, t| {
@@ -715,7 +749,10 @@ where
                 else {
                     return Verdict::AppRefused;
                 };
-                let Some(id) = self.live_native_slot(*target, true) else {
+                let slot = self.live_native_slot(*target, true);
+                #[cfg(exact_canvas_pans)]
+                let slot = slot.or_else(|| self.pan_cleanup(*target, *kind, value));
+                let Some(id) = slot else {
                     return Verdict::Dropped;
                 };
                 let session = self.session.as_ref().expect("displayed document");
@@ -725,7 +762,19 @@ where
                 {
                     return Verdict::Dropped;
                 }
-                self.deliver_action_args(id, event_kind, &args, writes)
+                let result = self.deliver_action_args(id, event_kind, &args, writes);
+                #[cfg(exact_canvas_pans)]
+                {
+                    use exact_scene::NativeEvent as E;
+                    if *kind == E::Pan && result == Verdict::Accepted {
+                        self.receiver.pan = Some((*target, id));
+                    } else if matches!(kind, E::PanCancel | E::PanRelease)
+                        && self.receiver.pan.is_some_and(|(_, active)| active == id)
+                    {
+                        self.receiver.pan = None;
+                    }
+                }
+                result
             }
             #[cfg(exact_native)]
             Event::Native {

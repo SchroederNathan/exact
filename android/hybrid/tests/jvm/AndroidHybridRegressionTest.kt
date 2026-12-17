@@ -645,6 +645,33 @@ object AndroidHybridRegressionTest {
         check(events == listOf(Triple(3, pan, "20.0,0.0"), Triple(3, cancel, "")))
         sheet.flags = 0
 
+        for (block in 0..4) {
+            events.clear()
+            val active = begin(horizontal)
+            active.move(50f, 20f)
+            when (block) {
+                0 -> chart.flags = FLAG_COVERED
+                1 -> chart.flags = FLAG_DISABLED
+                2 -> chart.inert = true
+                3 -> chart.textFlags = 32
+                4 -> chart.motion = motion(30)
+            }
+            active.refresh()
+            active.release(55f, 20f, 80f, 0f)
+            check(events == listOf(Triple(3, pan, "20.0,0.0"), Triple(3, cancel, "")))
+            chart.flags = 0
+            chart.inert = false
+            chart.textFlags = 0
+            chart.motion = motion(31)
+        }
+
+        events.clear()
+        val replaced = begin(horizontal)
+        chart.mountedAt++
+        replaced.release(40f, 20f, 0f, 0f)
+        check(events.isEmpty())
+        chart.mountedAt--
+
         events.clear()
         val stale = begin(horizontal)
         chart.generation++

@@ -6,12 +6,25 @@ import kotlin.math.abs
 
 internal const val LAYOUT_PANS = true
 
-internal class PanTarget(val id: Int, val generation: Int, val policy: Int, val scrollCount: Int) {
-    fun live(scene: SceneState, root: Int, captured: Boolean = false): Boolean {
+internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int) {
+    val id = node.id
+    private val generation = node.generation
+    private val mountedAt = node.mountedAt
+
+    fun mounted(scene: SceneState, root: Int): Boolean {
         val node = scene.nodes[id] ?: return false
-        return node.motion?.policy == policy && !node.isDisabled && !node.isPointerNone &&
-            isCanvasTargetLiveInScene(scene, id, generation, root, captured)
+        val listeners = (node.motion?.policy ?: 0) and 28
+        return node.mountedAt == mountedAt && listeners == (policy and 28) &&
+            isCanvasTargetLiveInScene(scene, id, generation, root, captured = true)
     }
+
+    fun enabled(scene: SceneState): Boolean {
+        val node = scene.nodes[id] ?: return false
+        return node.motion?.policy == policy && !node.isDisabled && !node.isPointerNone
+    }
+
+    fun live(scene: SceneState, root: Int) =
+        enabled(scene) && scene.nodes[id]?.mountedAt == mountedAt && isCanvasTargetLiveInScene(scene, id, generation, root)
 }
 
 internal abstract class CanvasHitState {
@@ -23,7 +36,7 @@ internal abstract class CanvasHitState {
         val policy = node.motion?.policy ?: 0
         if (policy and 4 != 0 && !node.isDisabled && !node.isPointerNone) {
             val targets = pans ?: ArrayList<PanTarget>(1).also { pans = it }
-            targets.add(PanTarget(node.id, node.generation, policy, scrollCount))
+            targets.add(PanTarget(node, policy, scrollCount))
         }
     }
 
@@ -71,13 +84,14 @@ internal class LayoutPan(
     private var lastY: Float,
     private val send: (Int, Int, String) -> Unit,
 ) {
+    private val document = scene.generation
     private var ended = false
 
     fun refresh(currentRoot: Int = root) {
         if (ended) return
-        if (currentRoot != root || !target.live(scene, root, captured = true)) {
+        if (currentRoot != root || document != scene.generation || !target.mounted(scene, root)) {
             ended = true
-        } else if (scene.isHiddenByCoverOrInert(target.id, root)) {
+        } else if (!target.enabled(scene) || scene.isHiddenByCoverOrInert(target.id, root)) {
             finish(true, 0f, 0f)
         }
     }

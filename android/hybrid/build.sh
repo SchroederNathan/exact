@@ -391,6 +391,9 @@ if [ "$has_colour_roles" = "1" ]; then
 else
     rustflags="--cfg exact_no_scene_colours $rustflags"
 fi
+if [ "$has_pan" = "1" ]; then
+    rustflags="--cfg exact_canvas_pans $rustflags"
+fi
 if [ "$has_layout_motion" = "1" ]; then
     rustflags="--cfg exact_layout_motion $rustflags"
 fi

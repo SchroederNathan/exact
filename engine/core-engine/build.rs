@@ -4,6 +4,12 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
     println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
     let no_std = env::var_os("CARGO_CFG_EXACT_CORE_NO_STD").is_some();
+    println!("cargo:rustc-check-cfg=cfg(exact_canvas_pans)");
+    if env::var_os("CARGO_CFG_EXACT_ANDROID_CANVAS").is_some()
+        && env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+    {
+        println!("cargo:rustc-cfg=exact_canvas_pans");
+    }
     let explicit = env::var_os("CARGO_CFG_EXACT_BACK_FENCE").is_some()
         || env::var_os("CARGO_CFG_EXACT_DIALOGS").is_some();
     if !no_std && explicit {

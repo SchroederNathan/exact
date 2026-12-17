@@ -22,6 +22,8 @@ pub enum ExternalHrefOutcome {
 pub(super) struct Receiver {
     pub(super) epoch: reply_authority::ReplyEpoch,
     pub captured: bool,
+    #[cfg(all(exact_native, exact_canvas_pans))]
+    pub pan: Option<(Target, exact_core::SlotId)>,
     #[cfg(exact_native)]
     pub refused: Vec<u64>,
     #[cfg(all(test, debug_assertions, exact_native))]
@@ -36,6 +38,8 @@ impl Receiver {
         Self {
             epoch,
             captured: false,
+            #[cfg(all(exact_native, exact_canvas_pans))]
+            pan: None,
             #[cfg(exact_native)]
             refused: Vec::new(),
             #[cfg(all(test, debug_assertions, exact_native))]
@@ -679,68 +683,28 @@ where
             }
             #[cfg(exact_native)]
             Event::Native { target, kind, .. } if captured => {
-                if kind == exact_scene::NativeEvent::IntrinsicSize {
-                    return (revision == target.revision && generation == target.generation)
-                        .then_some(*input)
-                        .ok_or(Verdict::Dropped);
+                use exact_scene::NativeEvent as E;
+                match kind {
+                    E::Key if !self.view.key_receiver_installed => return Err(Verdict::AppRefused),
+                    E::HoverEnter | E::HoverLeave if !self.view.sites.hover => {
+                        return Err(Verdict::AppRefused)
+                    }
+                    _ => (),
                 }
-                if kind == exact_scene::NativeEvent::Key && !self.view.key_receiver_installed {
-                    return Err(Verdict::AppRefused);
-                }
-                if matches!(
-                    kind,
-                    exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave
-                ) && !self.view.sites.hover
-                {
-                    return Err(Verdict::AppRefused);
-                }
-                let allowed = matches!(
-                    kind,
-                    exact_scene::NativeEvent::Navigate
-                        | exact_scene::NativeEvent::Activate
-                        | exact_scene::NativeEvent::Close
-                        | exact_scene::NativeEvent::RequestClose
-                        | exact_scene::NativeEvent::Focus
-                        | exact_scene::NativeEvent::Blur
-                        | exact_scene::NativeEvent::Key
-                        | exact_scene::NativeEvent::HoverEnter
-                        | exact_scene::NativeEvent::HoverLeave
-                        | exact_scene::NativeEvent::SwipeRight
-                        | exact_scene::NativeEvent::SwipeLeft
-                        | exact_scene::NativeEvent::PointerDown
-                        | exact_scene::NativeEvent::PointerMove
-                        | exact_scene::NativeEvent::PointerUp
-                        | exact_scene::NativeEvent::DetentRelease
-                        | exact_scene::NativeEvent::HeightRelease
-                        | exact_scene::NativeEvent::TransformRelease
-                        | exact_scene::NativeEvent::TransformGeometry
-                        | exact_scene::NativeEvent::DoubleTap
-                        | exact_scene::NativeEvent::LongPress
-                        | exact_scene::NativeEvent::Pan
-                        | exact_scene::NativeEvent::PanCancel
-                        | exact_scene::NativeEvent::PanRelease
-                        | exact_scene::NativeEvent::ReorderDrop
-                        | exact_scene::NativeEvent::Contextmenu
-                        | exact_scene::NativeEvent::DragStart
-                        | exact_scene::NativeEvent::DragEnd
-                        | exact_scene::NativeEvent::LocalDrop
-                        | exact_scene::NativeEvent::LocalDropPreviewed
-                        | exact_scene::NativeEvent::LocalEnter
-                        | exact_scene::NativeEvent::LocalOver
-                        | exact_scene::NativeEvent::LocalLeave
-                        | exact_scene::NativeEvent::ControlInput
-                        | exact_scene::NativeEvent::ControlChange
-                        | exact_scene::NativeEvent::Load
-                        | exact_scene::NativeEvent::ImageError
-                        | exact_scene::NativeEvent::Message
-                        | exact_scene::NativeEvent::Submit
-                        | exact_scene::NativeEvent::Refresh
-                ) || field_event(kind);
-                if revision != target.revision || generation != target.generation || !allowed {
+                if revision != target.revision || generation != target.generation {
                     return Err(Verdict::Dropped);
                 }
-                if self.navigable(target, kind).is_some() {
+                if kind == E::IntrinsicSize || self.navigable(target, kind).is_some() {
                     return Ok(*input);
+                }
+                #[cfg(exact_canvas_pans)]
+                if let Event::Native {
+                    request: 0, value, ..
+                } = &*input
+                {
+                    if self.pan_cleanup(target, kind, value).is_some() {
+                        return Ok(*input);
+                    }
                 }
                 // A worker may have disabled a previewed target since release.
                 // Admit only its cleanup, even if it becomes enabled again.
@@ -862,15 +826,4 @@ where
         }
         self.deliver_action(id, EventKind::Submit, None, writes)
     }
-}
-
-#[cfg(exact_native)]
-fn field_event(_kind: exact_scene::NativeEvent) -> bool {
-    #[cfg(exact_canvas_field_events)]
-    return matches!(
-        _kind,
-        exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur
-    );
-    #[cfg(not(exact_canvas_field_events))]
-    false
 }
