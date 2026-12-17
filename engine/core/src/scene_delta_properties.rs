@@ -435,7 +435,7 @@ impl Field {
                 };
                 let names = turn.session.layout.names();
                 match literal::value_in(property, value, names)
-                    .or_else(|| turn.baked?.get(property, written, value))
+                    .or_else(|| turn.baked_style(property, written, value))
                 {
                     Some(typed) => {
                         if let Some(ordinal) = edge {

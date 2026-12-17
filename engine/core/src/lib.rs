@@ -678,6 +678,15 @@ impl Turn<'_> {
         self.style_run = scoped.style_run;
         result
     }
+    /// The plan's typed declaration, including the current host's metric column.
+    pub fn baked_style(
+        &self,
+        property: style_ir::StylePropId,
+        written: bool,
+        value: style_ir::literal::Literal<'_>,
+    ) -> Option<style_ir::StyleValue> {
+        self.baked?.get(property, written, value)
+    }
     pub fn table_work(&self) -> &table_work::TableWork {
         &self.session.table
     }

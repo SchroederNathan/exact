@@ -730,7 +730,14 @@ impl BoundStyle for DynamicStyle {
             Declaration::Clear
         } else {
             (self.parse)(plan, &self.binding, value)
-                .or_else(|| (self.fallback?)(plan, &self.binding, value))
+                .or_else(|| {
+                    let read = self.fallback?;
+                    read(plan, &self.binding, value).or_else(|| {
+                        let word = literal::Literal::Str(value.as_str()?);
+                        turn.baked_style(P::LINE_HEIGHT, self.binding.written, word)
+                            .map(Declaration::Set)
+                    })
+                })
                 .ok_or(CoreFault::InvalidPlan)?
         };
         if let Some((id, height)) = self.tracked {

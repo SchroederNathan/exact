@@ -734,3 +734,56 @@ fn mounted_line_height_keeps_the_number_from_a_closed_choice_or_helper() {
     };
     refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
 }
+
+#[test]
+fn linked_line_height_reads_the_current_column_and_theme() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/metric-leading.with.rs"));
+    const OLD: Links = include!(concat!(env!("OUT_DIR"), "/metric-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/metric-leading.plan"
+    )))
+    .unwrap();
+    fn verify(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let fixed = find(&mut engine, "fixed");
+        let height = scene.item(fixed).unwrap().node.height;
+        assert_eq!(height, 48.);
+        let node = find(&mut engine, "go");
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        drain_scene(&mut engine, &mut scene);
+        for id in ["direct", "mounted"] {
+            assert_eq!(
+                scene.item(find(&mut engine, id)).unwrap().node.height,
+                height,
+                "{id}"
+            );
+        }
+    }
+    verify(CoreEngine::new(&plan, 7, host()).unwrap());
+    verify(
+        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
+            &plan,
+            7,
+            host(),
+            LINKS.in_column(StyleColumn::Ios),
+        )
+        .unwrap(),
+    );
+    const STALE: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            metric: OLD.styles.unwrap().metric,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    let missing = STALE
+        .in_column(StyleColumn::Ios)
+        .admit_linked::<false, { LINKS.selection() }>(&plan)
+        .unwrap()
+        .missing;
+    assert!(!missing.is_empty(), "{missing:?}");
+}

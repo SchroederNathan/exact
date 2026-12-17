@@ -1007,20 +1007,20 @@ fn plan_theme_table(plan: &Plan) -> exact_kernel_style::style::theme::Table {
 }
 
 // A calculation can keep its spelling when one of its theme inputs changes.
-pub(super) fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<String> {
-    let mut guard = String::new();
-    let (_, names) = parse_with_roles_and_themes(p, b, v, true)?;
-    // A later theme may give a keyword such as normal a numeric meaning.
+fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<String> {
+    use exact_kernel_style::style::theme;
+    // Record the names before the host column substitutes its own base lengths.
+    let (_, mut names) = theme::recorded(|| set(p, b, v, true));
     let word = v.as_str()?.trim();
     if names.is_empty() && word.bytes().all(|c| c.is_ascii_alphabetic()) && !word.is_empty() {
-        guard.push_str(&format!(
-            " && exact_core_plan::theme_fixed_scalar(p, {word:?}).is_none()"
-        ));
+        names.push(word.into());
     }
+    let mut guard = String::new();
     for name in names {
-        let scalar = exact_core_plan::theme_fixed_scalar(p, &name)?;
+        // A later theme may give a keyword or a base length a new meaning.
+        let scalar = exact_core_plan::theme_fixed_scalar(p, &name);
         guard.push_str(&format!(
-            " && exact_core_plan::theme_fixed_scalar(p, {name:?}) == Some({scalar:?})"
+            " && exact_core_plan::theme_fixed_scalar(p, {name:?}) == {scalar:?}"
         ));
     }
     Some(guard)
@@ -1030,9 +1030,11 @@ pub(super) fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<Stri
 // authored values so the literal keeps its own declaration.
 pub(super) fn guards(
     p: &Plan,
-    id: exact_kernel_style::StyleId,
+    b: &BindingsRow,
     v: &Value,
+    reads_plan: &mut bool,
 ) -> Option<impl Iterator<Item = (bool, String)>> {
+    let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
     let mut alias = None;
     let guard = match v {
         Value::Option(None) => "matches!(v, exact_plan::Value::Option(None))".into(),
@@ -1042,7 +1044,9 @@ pub(super) fn guards(
         ),
         s if id == exact_kernel_style::StyleId::LineHeight => {
             let word = s.as_str()?.trim_ascii();
-            format!("v.as_str().map(str::trim_ascii) == Some({word:?})")
+            let inputs = height_inputs(p, b, v)?;
+            *reads_plan |= !inputs.is_empty();
+            format!("v.as_str().map(str::trim_ascii) == Some({word:?}){inputs}")
         }
         s => {
             let raw = s.as_str()?;

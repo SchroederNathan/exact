@@ -881,6 +881,7 @@ fn style_entries(
     };
     let mut arms = BTreeSet::new();
     let mut theme_inputs = false;
+    let mut metric_inputs = false;
     let mut open_values = BTreeSet::new();
     let mut templates = BTreeSet::new();
     let mut insets = false;
@@ -1134,7 +1135,7 @@ fn style_entries(
                     paints |= paint && matches!(decl, Declaration::Paint(_));
                     let expr = render_decl(decl)?;
                     let not = if b.written { "" } else { "!" };
-                    for (alias, guard) in style::guards(p, id, v)? {
+                    for (alias, guard) in style::guards(p, &b, v, &mut metric_inputs)? {
                         metrics.insert((
                             alias,
                             format!(
@@ -1153,17 +1154,11 @@ fn style_entries(
         }
         let mut arm = |v: &Value, d: Declaration| -> Option<()> {
             let expr = render_decl(d)?;
-            let inputs = if id == StyleId::LineHeight && v.is_str() {
-                style::height_inputs(p, &b, v)?
-            } else {
-                String::new()
-            };
-            theme_inputs |= !inputs.is_empty();
-            for (alias, guard) in style::guards(p, id, v)? {
+            for (alias, guard) in style::guards(p, &b, v, &mut theme_inputs)? {
                 arms.insert((
                     alias,
                     format!(
-                        "{} if b.written == {} && {guard}{inputs} => Some({expr}),",
+                        "{} if b.written == {} && {guard} => Some({expr}),",
                         b.id, b.written
                     ),
                 ));
@@ -1388,7 +1383,12 @@ fn style_entries(
     if metrics.is_empty() {
         out.push_str(", metric: None");
     } else {
-        out.push_str(", metric: Some(|_, b, v, column| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleColumn::*, StyleValue::*, Direction as Dir}; match (b.id, column) {\n");
+        out.push_str(if metric_inputs {
+            ", metric: Some(|p"
+        } else {
+            ", metric: Some(|_"
+        });
+        out.push_str(", b, v, column| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleColumn::*, StyleValue::*, Direction as Dir}; match (b.id, column) {\n");
         for (_, arm) in metrics {
             writeln!(out, "        {arm}").unwrap();
         }

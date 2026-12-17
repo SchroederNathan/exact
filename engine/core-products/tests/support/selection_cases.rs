@@ -193,6 +193,23 @@ component App:
         "width=`${size}px`",
     ),
     (
+        "metric-leading",
+        r#"component App:
+  state h = "26px"
+  action change:
+    h = h == "26px" ? "calc(sample.live + space.md)" : "26px"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Static" testId="fixed" line-height="calc(sample.live + space.md)"
+      text "Direct" testId="direct" line-height=h
+      if h != "hidden":
+        text "Mounted" testId="mounted" line-height=h
+"#,
+        "line-height=h",
+        "line-height=h",
+    ),
+    (
         "theme-calculation-leading",
         r#"fn leading(n: number) -> string = `calc(sample.live + ${n}px)`
 component App:
@@ -770,6 +787,8 @@ pub fn compile(
     use std::fs;
     let forma = match (name, variant) {
         ("theme", "with") => Some("forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n"),
+        ("metric-leading", "with") => Some("forma sample\n\ntheme\n  sample.live: length = 32px\n"),
+        ("metric-leading", _) => Some("forma sample\n\ntheme\n  sample.live: length = 31px\n"),
         ("theme-calculation-leading", "with") => Some("forma sample\n\ntheme\n  sample.live: length = 1.5rem\n"),
         ("theme-calculation-leading", _) => Some("forma sample\n\ntheme\n  sample.live: length = 31px\n"),
         ("number-leading" | "number-choices", "with") => Some(
