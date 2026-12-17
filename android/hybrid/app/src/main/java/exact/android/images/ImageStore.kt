@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.LruCache
 import exact.android.FIT_NONE
+import exact.android.HTTP_FAIL_CATEGORY_CANCELLED
 import exact.android.HTTP_PRIORITY_HIGH
 import exact.android.HTTP_PRIORITY_LOW
 import exact.android.HTTP_PRIORITY_NORMAL
@@ -16,6 +17,7 @@ import exact.android.HttpCallHandle
 import exact.android.HttpTransport
 import exact.android.IMAGE_BODY_CEILING_BYTES
 import java.nio.ByteBuffer
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.PriorityBlockingQueue
@@ -39,7 +41,21 @@ data class ImageDemandSpec(
     val heightPx: Int,
     val fit: Int,
     val priority: Int,
+    val node: Int,
+    val generation: Int,
+    val mountedAt: Long,
 )
+
+internal fun ImageDemandSpec.key() = cacheKey(url, widthPx, heightPx, fit)
+
+private fun cacheKey(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int): ImageCacheKey {
+    if (fit == FIT_NONE) {
+        return ImageCacheKey(url, 0, 0, fit)
+    }
+    val bw = (((reqWidthPx.coerceIn(32, 2048) + 31) / 32) * 32)
+    val bh = (((reqHeightPx.coerceIn(32, 2048) + 31) / 32) * 32)
+    return ImageCacheKey(url, bw, bh, fit)
+}
 
 /**
  * Prioritized, decoupled Android image pipeline with size-bucketed RAM LRU, `onTrimMemory`
@@ -64,6 +80,7 @@ class ImageStore(
     private val failedAssets = ConcurrentHashMap.newKeySet<String>()
     private val failedHttp = ConcurrentHashMap<String, HttpFailureBackoff>()
     private val pendingUrls = ConcurrentLinkedQueue<String>()
+    private val errors = ImageErrors()
     private val notifyScheduled = AtomicBoolean(false)
     private val seqGen = AtomicLong(0L)
     private val shutdown = AtomicBoolean(false)
@@ -171,13 +188,20 @@ class ImageStore(
         "image/webp,image/png,image/jpeg,*/*;q=0.8"
     }
 
+    private fun notifyBatch() {
+        if (!shutdown.get() && notifyScheduled.compareAndSet(false, true)) onBatchReady()
+    }
+
     fun drainReadyUrls(out: MutableList<String>) {
         notifyScheduled.set(false)
         while (true) {
             val url = pendingUrls.poll() ?: break
             out.add(url)
         }
+        errors.drain { key -> cache.get(key) == null && !flights.containsKey(key.url) }
     }
+
+    internal fun dispatchErrors(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) = errors.dispatch(post)
 
     fun onTrimMemory(level: Int) {
         when {
@@ -190,11 +214,12 @@ class ImageStore(
     /** Trigger prefetch/fetches directly from committed scene delta nodes and cancel retired URLs. */
     fun syncSceneNodes(liveSpecs: List<ImageDemandSpec>) {
         if (shutdown.get()) return
+        errors.sync(liveSpecs)
         val liveUrls = HashSet<String>(liveSpecs.size)
         for (spec in liveSpecs) {
             if (spec.url.isEmpty() || spec.url.startsWith("exact-vec:")) continue
             liveUrls.add(spec.url)
-            requestIfNeeded(spec.url, spec.widthPx, spec.heightPx, spec.fit, spec.priority)
+            requestIfNeeded(spec.key(), spec.priority, spec)
         }
         val it = flights.entries.iterator()
         while (it.hasNext()) {
@@ -211,22 +236,25 @@ class ImageStore(
         val key = cacheKey(url, reqWidthPx, reqHeightPx, fit)
         cache.get(key)?.let { return it }
         if (!shutdown.get()) {
-            requestIfNeeded(url, reqWidthPx, reqHeightPx, fit, HTTP_PRIORITY_HIGH)
+            requestIfNeeded(key, HTTP_PRIORITY_HIGH)
         }
         return null
     }
 
-    private fun requestIfNeeded(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int, priority: Int) {
-        if (shutdown.get()) return
+    private fun requestIfNeeded(key: ImageCacheKey, priority: Int, target: ImageDemandSpec? = null) {
+        if (shutdown.get() || cache.get(key) != null) return
+        val url = key.url
         val isHttp = url.startsWith("http://") || url.startsWith("https://")
         val assetPath = if (isHttp) null else bundledAssetPath(url)
-        if (!isHttp && assetPath == null) return
-        val key = cacheKey(url, reqWidthPx, reqHeightPx, fit)
-        if (cache.get(key) != null) return
-        if (assetPath != null && failedAssets.contains(url)) return
-        if (assetPath == null) {
+        val failed = if (isHttp) {
             val backoff = failedHttp[url]
-            if (backoff != null && isHttpRetrySuppressed(backoff, SystemClock.uptimeMillis())) return
+            backoff != null && isHttpRetrySuppressed(backoff, SystemClock.uptimeMillis())
+        } else {
+            assetPath == null || failedAssets.contains(url)
+        }
+        if (failed) {
+            if (target != null && errors.offer(target)) notifyBatch()
+            return
         }
 
         val flight = Flight(url)
@@ -333,18 +361,17 @@ class ImageStore(
             revalidating.meta.etag?.let { headers.add("If-None-Match" to it) }
             revalidating.meta.lastModified?.let { headers.add("If-Modified-Since" to it) }
         }
-        val targetUrl = address(flight.url)
         val handle = try {
             transport.execute(
                 id = 0L,
                 method = "GET",
-                url = targetUrl,
+                url = address(flight.url),
                 headers = headers,
                 body = ByteArray(0),
                 maxBytes = IMAGE_BODY_CEILING_BYTES,
                 priority = priority,
             ) { reply ->
-                if (flight.cancelled || shutdown.get()) {
+                if (flight.cancelled || shutdown.get() || reply.failureCategory == HTTP_FAIL_CATEGORY_CANCELLED) {
                     flight.cancel()
                     flights.remove(flight.url, flight)
                     return@execute
@@ -369,9 +396,7 @@ class ImageStore(
                 }
                 val bytes = reply.body
                 if (!reply.ok || bytes == null || bytes.isEmpty() || reply.status !in 200..299) {
-                    recordHttpFailure(flight.url, reply.status, SystemClock.uptimeMillis())
-                    flight.cancel()
-                    flights.remove(flight.url, flight)
+                    fail(flight, reply.status)
                     return@execute
                 }
                 if (!enqueueDecode(priority) {
@@ -389,9 +414,13 @@ class ImageStore(
                     flights.remove(flight.url, flight)
                 }
             }
-        } catch (_: Throwable) {
-            flight.cancel()
-            flights.remove(flight.url, flight)
+        } catch (error: Exception) {
+            if (error is CancellationException) {
+                flight.cancel()
+                flights.remove(flight.url, flight)
+            } else {
+                fail(flight, 0)
+            }
             return
         }
         if (!flight.installHandle(handle)) {
@@ -474,6 +503,7 @@ class ImageStore(
                 continue
             }
             val bmp = decodeBitmap(bytes, assetPath, key.bucketW, key.bucketH, key.fit)
+            if (flight.cancelled || shutdown.get()) return
             if (bmp != null) {
                 bmp.prepareToDraw()
                 cache.put(key, bmp)
@@ -490,14 +520,26 @@ class ImageStore(
                 diskCache.storeAsync(storeUrl, storeHeaders, bytes)
             }
             pendingUrls.add(flight.url)
-            if (notifyScheduled.compareAndSet(false, true)) {
-                onBatchReady()
-            }
-        } else if (processed.isNotEmpty() && assetPath != null && failedAssets.size < 1024) {
-            failedAssets.add(flight.url)
-        } else if (processed.isNotEmpty() && assetPath == null) {
-            recordHttpFailure(flight.url, 422, SystemClock.uptimeMillis())
+            notifyBatch()
+        } else if (processed.isNotEmpty()) {
+            fail(flight, if (assetPath != null) null else 422)
         }
+    }
+
+    /** Only the current flight may publish a failure or suppress a later retry. */
+    private fun fail(flight: Flight, httpStatus: Int?) {
+        val url = flight.url
+        synchronized(flight) {
+            if (flight.cancelled || shutdown.get() || !flights.remove(url, flight)) return
+            flight.completed = true
+            if (httpStatus == null) {
+                if (failedAssets.size < 1024) failedAssets.add(url)
+            } else {
+                recordHttpFailure(url, httpStatus, SystemClock.uptimeMillis())
+            }
+            errors.failed(flight.demands.keys)
+        }
+        notifyBatch()
     }
 
     private fun decodeBitmap(
@@ -561,15 +603,6 @@ class ImageStore(
         }
     }
 
-    private fun cacheKey(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int): ImageCacheKey {
-        if (fit == FIT_NONE) {
-            return ImageCacheKey(url, 0, 0, fit)
-        }
-        val bw = (((reqWidthPx.coerceIn(32, 2048) + 31) / 32) * 32)
-        val bh = (((reqHeightPx.coerceIn(32, 2048) + 31) / 32) * 32)
-        return ImageCacheKey(url, bw, bh, fit)
-    }
-
     private fun bundledAssetPath(url: String): String? {
         var path = url
         while (path.startsWith("./")) {
@@ -609,6 +642,8 @@ class ImageStore(
             }
         }
         diskCache.shutdown()
+        pendingUrls.clear()
+        errors.clear()
         cache.evictAll()
         failedAssets.clear()
         failedHttp.clear()

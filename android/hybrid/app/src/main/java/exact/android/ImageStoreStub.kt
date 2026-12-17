@@ -11,6 +11,9 @@ data class ImageDemandSpec(
     val heightPx: Int,
     val fit: Int,
     val priority: Int,
+    val node: Int,
+    val generation: Int,
+    val mountedAt: Long,
 )
 
 /**
