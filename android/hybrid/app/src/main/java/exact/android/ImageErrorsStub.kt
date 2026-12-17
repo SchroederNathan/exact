@@ -28,7 +28,7 @@ internal class ImageErrors(stillFailed: (ImageCacheKey) -> Boolean) {
     fun drain() {}
     fun clear() {}
     fun failed(keys: Collection<ImageCacheKey>) {}
-    fun decoded(keys: Set<ImageCacheKey>, missed: List<ImageCacheKey>?) {}
+    fun decoded(keys: Set<ImageCacheKey>, missed: Collection<ImageCacheKey>?) {}
     fun sync(live: List<ImageDemandSpec>, scene: SceneState?) = false
     fun offer(spec: ImageDemandSpec) = false
 }

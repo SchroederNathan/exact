@@ -67,8 +67,7 @@ class ImageStore(
     }
     private val diskCache = ImageDiskCache(context.cacheDir)
     private val deliveredInSession = ConcurrentHashMap.newKeySet<String>()
-    private val failedAssets = ConcurrentHashMap.newKeySet<String>()
-    private val failedHttp = ConcurrentHashMap<String, HttpFailureBackoff>()
+    private val failures = FailureHistory()
     private val pendingUrls = ConcurrentLinkedQueue<String>()
     private val notifyScheduled = AtomicBoolean(false)
     private val seqGen = AtomicLong(0L)
@@ -250,21 +249,15 @@ class ImageStore(
         var candidate: Flight
         while (true) {
             if (shutdown.get() || cache.get(key) != null) return
+            if ((!isHttp && assetPath == null) || failures.suppressed(key, SystemClock.uptimeMillis())) {
+                if (HAS_IMAGE_ERRORS && target != null && errors.offer(target)) notifyBatch()
+                return
+            }
             val existing = flights[url]
             if (existing != null) {
                 if (existing.addDemand(key, priority)) return
                 flights.remove(url, existing)
                 continue
-            }
-            val failed = if (isHttp) {
-                val backoff = failedHttp[url]
-                backoff != null && isHttpRetrySuppressed(backoff, SystemClock.uptimeMillis())
-            } else {
-                assetPath == null || failedAssets.contains(url)
-            }
-            if (failed) {
-                if (HAS_IMAGE_ERRORS && target != null && errors.offer(target)) notifyBatch()
-                return
             }
             candidate = Flight(url)
             candidate.addDemand(key, priority)
@@ -417,12 +410,13 @@ class ImageStore(
                     flights.remove(flight.url, flight)
                 }
             }
-        } catch (error: Exception) {
-            if (error is CancellationException) {
+        } catch (error: Throwable) {
+            if (error is Exception && error !is CancellationException) {
+                fail(flight, 0)
+            } else {
                 flight.cancel()
                 flights.remove(flight.url, flight)
-            } else {
-                fail(flight, 0)
+                if (error !is CancellationException) throw error
             }
             return
         }
@@ -496,18 +490,14 @@ class ImageStore(
         storeUrl: String?,
     ) {
         val processed = HashSet<ImageCacheKey>(4)
-        var missed: ArrayList<ImageCacheKey>? = null
+        var missed: HashSet<ImageCacheKey>? = null
         var anyDecoded = false
         while (true) {
             val key = flight.nextUnprocessedOrComplete(processed) {
                 // Publish before a replacement can attach or start its own flight for this URL.
                 if (shutdown.get() || flights[flight.url] !== flight) return
-                if (anyDecoded) {
-                    failedHttp.remove(flight.url)
-                    if (HAS_IMAGE_ERRORS) errors.decoded(processed, missed)
-                } else if (processed.isNotEmpty()) {
-                    publishFailure(flight, if (assetPath != null) null else 422)
-                }
+                failures.decoded(flight.url, processed, missed, assetPath != null, SystemClock.uptimeMillis())
+                if (HAS_IMAGE_ERRORS) errors.decoded(processed, missed)
             } ?: break
             processed.add(key)
             if (flight.cancelled || shutdown.get()) return
@@ -523,8 +513,8 @@ class ImageStore(
                     cache.put(key, bmp)
                 }
                 anyDecoded = true
-            } else if (HAS_IMAGE_ERRORS) {
-                if (missed == null) missed = ArrayList()
+            } else {
+                if (missed == null) missed = HashSet()
                 missed.add(key)
             }
         }
@@ -542,26 +532,16 @@ class ImageStore(
     }
 
     /** Only the current flight may publish a failure or suppress a later retry. */
-    private fun fail(flight: Flight, httpStatus: Int?) {
+    private fun fail(flight: Flight, httpStatus: Int) {
         val url = flight.url
         synchronized(flight) {
             if (flight.cancelled || shutdown.get() || flights[url] !== flight) return
             flight.cancel()
-            publishFailure(flight, httpStatus)
+            failures.transport(url, httpStatus, SystemClock.uptimeMillis())
+            if (HAS_IMAGE_ERRORS) errors.failed(flight.demands.keys)
             flights.remove(url, flight)
         }
         if (HAS_IMAGE_ERRORS) notifyBatch()
-    }
-
-    /** Called under the flight lock before a new size can replace this request. */
-    private fun publishFailure(flight: Flight, httpStatus: Int?) {
-        val url = flight.url
-        if (httpStatus == null) {
-            if (failedAssets.size < 1024) failedAssets.add(url)
-        } else {
-            recordHttpFailure(url, httpStatus, SystemClock.uptimeMillis())
-        }
-        if (HAS_IMAGE_ERRORS) errors.failed(flight.demands.keys)
     }
 
     private fun decodeBitmap(
@@ -639,9 +619,42 @@ class ImageStore(
         return "app_assets/$stripped"
     }
 
-    private fun recordHttpFailure(url: String, status: Int, nowMs: Long) {
-        if (failedHttp.size >= 1024 && !failedHttp.containsKey(url)) return
-        failedHttp.compute(url) { _, prev -> nextHttpFailureBackoff(prev, status, nowMs) }
+    /** A transport error applies to the URL. A decoder can fail for just one size or fit. */
+    internal class FailureHistory {
+        private val sources = HashMap<String, HttpFailureBackoff>()
+        private val bitmaps = HashMap<ImageCacheKey, HttpFailureBackoff>()
+
+        @Synchronized
+        fun suppressed(key: ImageCacheKey, now: Long): Boolean =
+            sources[key.url]?.let { isHttpRetrySuppressed(it, now) } == true ||
+                bitmaps[key]?.let { isHttpRetrySuppressed(it, now) } == true
+
+        @Synchronized
+        fun transport(url: String, status: Int, now: Long) {
+            if (sources.size < 1024 || url in sources) {
+                sources[url] = nextHttpFailureBackoff(sources[url], status, now)
+            }
+        }
+
+        @Synchronized
+        fun decoded(url: String, keys: Set<ImageCacheKey>, missed: Set<ImageCacheKey>?, asset: Boolean, now: Long) {
+            sources.remove(url)
+            if (bitmaps.isEmpty() && missed == null) return
+            for (key in keys) {
+                if (missed == null || key !in missed) {
+                    bitmaps.remove(key)
+                } else if (bitmaps.size < 1024 || key in bitmaps) {
+                    bitmaps[key] = if (asset) HttpFailureBackoff(1, Long.MAX_VALUE, true)
+                    else nextHttpFailureBackoff(bitmaps[key], 422, now)
+                }
+            }
+        }
+
+        @Synchronized
+        fun clear() {
+            sources.clear()
+            bitmaps.clear()
+        }
     }
 
     fun shutdown() {
@@ -667,8 +680,7 @@ class ImageStore(
         pendingUrls.clear()
         if (HAS_IMAGE_ERRORS) errors.clear()
         cache.evictAll()
-        failedAssets.clear()
-        failedHttp.clear()
+        failures.clear()
         deliveredInSession.clear()
     }
 

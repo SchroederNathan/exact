@@ -1,7 +1,9 @@
 package exact.android
 
+import exact.android.images.ImageCacheKey
 import exact.android.images.ImageDemandSpec
 import exact.android.images.ImageErrors
+import exact.android.images.ImageStore
 import exact.android.images.key
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -15,6 +17,8 @@ object ImageErrorsTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        testImageErrorDelivery()
+        onlyTransportFailuresSuppressTheWholeSource()
         recoveryOutlivesBitmapEviction()
         resizeDuringSettlement()
         recoveryDuringValidation()
@@ -28,12 +32,13 @@ object ImageErrorsTest {
     }
 
     private class Posts(val errors: ImageErrors) {
-        val nodes = ArrayList<Int>()
+        val sent = ArrayList<Pair<Int, Int>>()
+        val nodes get() = sent.map { it.first }
         var settle: ((Boolean) -> Unit)? = null
 
         fun flush() = errors.dispatch { spec, done ->
             check(settle == null) { "Posted two errors before settlement" }
-            nodes.add(spec.node)
+            sent.add(spec.node to spec.generation)
             settle = done
         }
 
@@ -42,6 +47,87 @@ object ImageErrorsTest {
             settle = null
             done(retry)
         }
+    }
+
+    private fun testImageErrorDelivery() {
+        val url = "https://cdn.example/photo.png"
+        val key = ImageCacheKey(url, 64, 64, 0)
+        var failed = true
+        val errors = ImageErrors { failed }
+        val first = ImageDemandSpec(url, 40, 40, 0, HTTP_PRIORITY_HIGH, 1, 3, 7)
+        val second = first.copy(node = 2)
+        val large = first.copy(node = 3, widthPx = 256, heightPx = 256)
+        val posts = Posts(errors)
+
+        errors.sync(listOf(second, first, large))
+        errors.failed(listOf(key, key))
+        posts.flush()
+        posts.flush()
+        check(posts.sent == listOf(1 to 3)) { "defer other image errors until scene settlement" }
+        posts.finish()
+        check(posts.sent == listOf(1 to 3, 2 to 3)) { "fan out only to the failed size" }
+        posts.finish()
+        val resized = first.copy(widthPx = 90, priority = HTTP_PRIORITY_NORMAL)
+        errors.sync(listOf(resized, second))
+        check(!errors.offer(resized)) { "Repaint repeated a cached error" }
+
+        val renewed = first.copy(generation = 4)
+        val remounted = second.copy(mountedAt = 10)
+        errors.sync(listOf(renewed, remounted))
+        check(errors.offer(renewed) && errors.offer(remounted)) { "fresh mounts need cached errors" }
+        posts.flush()
+        errors.sync(listOf(renewed.copy(url = "assets/replacement.png")))
+        posts.finish(retry = true)
+        check(posts.settle == null) { "superseded and removed targets must both retire" }
+
+        errors.sync(listOf(first, second))
+        errors.failed(listOf(key))
+        posts.flush()
+        failed = false
+        posts.finish()
+        check(posts.settle == null) { "a successful retry retired the queued failure" }
+
+        errors.sync(emptyList())
+        posts.sent.clear()
+        failed = true
+        errors.sync(listOf(first))
+        errors.failed(listOf(key))
+        posts.flush()
+        posts.finish(retry = true)
+        posts.finish()
+        check(posts.sent == listOf(1 to 3, 1 to 3)) { "retry a parked result once" }
+        errors.failed(listOf(key))
+        errors.clear()
+        posts.flush()
+        check(posts.settle == null) { "shutdown discards pending results" }
+    }
+
+    private fun onlyTransportFailuresSuppressTheWholeSource() {
+        val source = avatar.copy(url = "https://cdn.example/avatar.png")
+        val small = source.key()
+        val big = large.copy(url = source.url).key()
+        val fit = source.copy(fit = FIT_NONE).key()
+        val history = ImageStore.FailureHistory()
+        history.decoded(source.url, setOf(big), setOf(big), asset = false, now = 0)
+        check(history.suppressed(big, 4999))
+        check(!history.suppressed(small, 0) && !history.suppressed(fit, 0))
+        history.decoded(source.url, setOf(small), null, asset = false, now = 1)
+        check(history.suppressed(big, 1) && !history.suppressed(big, 5000))
+        history.decoded(source.url, setOf(big, small), setOf(big), asset = false, now = 5000)
+        check(history.suppressed(big, 14999) && !history.suppressed(small, 5000))
+        check(!history.suppressed(big, 15000))
+        history.transport(source.url, 503, 15000)
+        check(history.suppressed(big, 19999) && history.suppressed(small, 19999))
+        check(!history.suppressed(fit, 20000))
+        history.decoded(source.url, setOf(big), null, asset = false, now = 20000)
+        history.decoded(source.url, setOf(big), setOf(big), asset = false, now = 20001)
+        check(!history.suppressed(big, 25001)) { "Recovery resets the retry delay" }
+        history.transport(source.url, 404, 25001)
+        check(history.suppressed(fit, 999999))
+        history.decoded(avatar.url, setOf(avatar.key()), setOf(avatar.key()), asset = true, now = 0)
+        check(history.suppressed(avatar.key(), 999999) && !history.suppressed(large.key(), 0))
+        history.clear()
+        check(!history.suppressed(avatar.key(), 0) && !history.suppressed(fit, 0))
     }
 
     private fun recoveryOutlivesBitmapEviction() {

@@ -57,7 +57,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
 
     /** A decoded thumbnail and a failed larger size can belong to one flight. */
     @Synchronized
-    fun decoded(keys: Set<ImageCacheKey>, missed: List<ImageCacheKey>?) {
+    fun decoded(keys: Set<ImageCacheKey>, missed: Collection<ImageCacheKey>?) {
         for (key in keys) failedByKey[key] = false
         if (missed != null) failed(missed)
     }
