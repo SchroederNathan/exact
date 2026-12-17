@@ -1272,11 +1272,11 @@ export function historyCommitTests({test, tab, afterAll}) {
     }
     requestLifecycleTests(check,mutation);
     awaitedPopTests(test,run,mode,{click,toolbar,wait,check,mutation},deadline);
-    record('held-release-chunk', mode, {fixture:'split'}, `held-release-chunk/${mode}/plain`);
     test(`history commits authored scroll marker/${mode}`,()=>run('scroll-marker',mode,{fixture:'scroll-recovery'}),deadline);
     for (const name of recoveryNames) {
       test(`history commits scroll recovery/${mode}/${name}`,()=>run(name,mode),deadline);
     }
+    record('held-release-chunk', mode, {fixture:'split'}, `held-release-chunk/${mode}/plain`);
     for (const [name, options] of specs) {
       if (options?.releaseOnly && mode!=='release') continue;
       const key = `${name}/${mode}`;
