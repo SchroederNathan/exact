@@ -7,6 +7,7 @@ fn publish_history_commit_matrix() {
     let temporary = tempfile::tempdir().unwrap();
     let app = temporary.path().join("app");
     fs::create_dir(&app).unwrap();
+    let contract_path = app.join("app.contract");
     let manifest = include_str!("history-app.json");
     fs::write(app.join("app.json"), manifest).unwrap();
     let ready = include_str!("history-commits.contract");
@@ -405,7 +406,7 @@ component Stack:
                 inputs.extend((part.len() as u64).to_le_bytes());
                 inputs.extend(part.as_bytes());
             }
-            let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+            let plan = contract::compile_path(&contract_path).unwrap();
             inputs.extend(plan.encode());
             inputs.push(u8::from(development));
             let digest = contract::plan_digest(&inputs);
@@ -538,7 +539,7 @@ component Stack:
             .iter()
             .map(|(name, source)| (name.as_str(), source.as_str())),
     ) {
-        fs::write(app.join("app.contract"), source).unwrap();
+        fs::write(&contract_path, source).unwrap();
         for development in [true, false] {
             let expected =
                 (!name.starts_with("entry-")).then_some(name.starts_with("split") && !development);
@@ -551,25 +552,19 @@ component Stack:
     let (head, rest) = restore.split_once(start).unwrap();
     let (pane, tail) = rest.split_once(end).unwrap();
     let second = pane.replace("testId=\"scroll\"", "testId=\"scroll-2\"");
-    let mut accepted = 0;
-    for (panes, body) in [
+    let layouts = [
         String::new(),
         format!("{start}{pane}"),
         format!("{start}{pane}{second}"),
-    ]
-    .iter()
-    .enumerate()
-    {
+    ];
+    let mut accepted = 0;
+    for (panes, body) in layouts.iter().enumerate() {
         for size in [24, 192] {
             let source =
                 format!("{head}{body}{end}{tail}").replace(small, &format!("range({size})"));
             let whole = source.replace(" render=request", " render=build");
             for (development, split) in [(true, false), (false, false), (false, true)] {
-                fs::write(
-                    app.join("app.contract"),
-                    if split { &source } else { &whole },
-                )
-                .unwrap();
+                fs::write(&contract_path, if split { &source } else { &whole }).unwrap();
                 let name = format!("restore-{}-{panes}-{size}", u8::from(split));
                 publish(&name, development, Some(split));
                 accepted += 1;
@@ -592,15 +587,9 @@ component Stack:
             "      if top(nav).name == \"home\":",
             "      button press=toggleFirst testId=\"first\":\n        text \"First pane\"\n      link href=\"#anchor\" testId=\"fragment\":\n        text \"Fragment\"\n      text \"Anchor\" id=\"anchor\"\n      text \"if(!published||traversing||publishing)return;const focus= /*restore-scroll*/\" testId=\"scroll-marker\"\n      if top(nav).name == \"home\":",
         )
-        .replace(
-            "        if panes:\n",
-            &format!(
-                "        if panes:\n{}        if first:\n",
-                pane
-            ),
-        )
+        .replace(start, &format!("{start}{pane}        if first:\n"))
         .replace("height=2400 min-height=2400 testId=", "height=2400 min-height=2400 width=1200 testId=");
-    fs::write(app.join("app.contract"), recovery).unwrap();
+    fs::write(&contract_path, recovery).unwrap();
     for (mode, development) in [("dev", true), ("release", false)] {
         let publication = out.join(mode).join("scroll-recovery");
         super::publish(&app, &publication, development);
