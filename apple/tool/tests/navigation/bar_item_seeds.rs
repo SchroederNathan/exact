@@ -1,6 +1,11 @@
 //! Single changes that the bar item walk must detect.
 pub(super) const SEEDS: &[(&str, &str, &str)] = &[
         (
+            "if reveal { nav.setNavigationBarHidden(false, animated: true) }",
+            "if reveal { nav.setNavigationBarHidden(false, animated: false) }",
+            "push missed the animated bar reveal",
+        ),
+        (
             "orderParents.contains(ObjectIdentifier(parent))\n        {",
             "true\n        {",
             "navigation raised the document above native scroll chrome",

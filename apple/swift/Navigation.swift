@@ -320,14 +320,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   private func pushAnimated(
     _ destination: UIViewController, _ entry: ExactSceneEntry?, on nav: UINavigationController
   ) {
-    #if NAV_CHROME
-      // A sheet can keep the smaller subtitle font UIKit chose when the push began.
-      if let entry, let snapshot {
-        projectChromeTitle(destination, entry.node, in: snapshot, on: nav.navigationBar)
-      }
-    #endif
     withAnimationsEnabled {
-      nav.pushViewController(destination, animated: true)
+      #if NAV_CHROME
+        pushWithChrome(destination, entry, on: nav)
+      #else
+        nav.pushViewController(destination, animated: true)
+      #endif
       // UIKit starts the push during layout. Restoring suppression first cuts to the destination.
       nav.view.layoutIfNeeded()
     }

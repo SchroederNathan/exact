@@ -22,6 +22,17 @@ func projectNativeNavigationItem(_ session: SessionView, _ controller: UIViewCon
   session.projectedButton = item.leftBarButtonItem?.title
 }
 
+private final class PushNavigation: UINavigationController {
+  var calls: [String] = []
+  override func pushViewController(_ page: UIViewController, animated: Bool) {
+    calls.append("push \(page.title ?? "") \(animated)")
+  }
+  override func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
+    calls.append("hidden \(hidden) \(animated)")
+    super.setNavigationBarHidden(hidden, animated: animated)
+  }
+}
+
 extension ChromeBarItemsMain {
   static func checkRouteChanges(_ session: SessionView, _ snap: Snapshot, _ item: UINavigationItem)
   {
@@ -259,9 +270,35 @@ extension ChromeBarItemsMain {
     check(session.pressed.map(\.0) == [32, 22], "swapping routes evicted a live action")
   }
 
+  private static func checkPush(_ session: SessionView, _ snap: Snapshot) {
+    let nav = PushNavigation()
+    let stack = session.navigation[1]
+    let entry = session.entriesByOutlet[1]!.last!
+    let bar = snap.chromes[entry.node]?.bar
+    defer {
+      session.navigation[1] = stack
+      if let bar { snap.chromes[entry.node]?.bar = bar }
+    }
+    func push() -> [String] {
+      nav.calls.removeAll()
+      session.pushWithChrome(UIViewController(), entry, on: nav)
+      return nav.calls
+    }
+    nav.setNavigationBarHidden(true, animated: false)
+    let pushed = ["push Detail true"]
+    check(push() == pushed, "sheet push changed its bar")
+    session.navigation[1] = nav
+    snap.chromes[entry.node]?.bar = 2
+    check(push() == pushed, "hidden destination revealed a bar")
+    snap.chromes[entry.node]?.bar = 0
+    check(push() == pushed + ["hidden false true"], "push missed the animated bar reveal")
+    check(push() == pushed, "nested push revealed an already visible bar")
+  }
+
   static func checkTitles(_ session: SessionView, _ bar: UINavigationBar, _ item: UINavigationItem)
   {
     guard let snap = session.snapshot else { fatalError() }
+    checkPush(session, snap)
     let original = bar.standardAppearance.titleTextAttributes[.font] as? UIFont
     let edge = UINavigationBarAppearance()
     edge.backgroundEffect = UIBlurEffect(style: .systemMaterial)

@@ -523,6 +523,20 @@ extension SessionView {
       bar.rightBarButtonItems, with: sig.trailing.reversed().map { makeBarItem($0) })
   }
 
+  func pushWithChrome(
+    _ destination: UIViewController, _ entry: ExactSceneEntry?, on nav: UINavigationController
+  ) {
+    var reveal = false
+    if let entry, let snapshot {
+      // UIKit reads the title and subtitle before attaching the controller.
+      let row = projectChromeTitle(destination, entry.node, in: snapshot, on: nav.navigationBar)
+      reveal = navigation[entry.outlet] === nav && nav.isNavigationBarHidden && row?.bar != 2
+    }
+    nav.pushViewController(destination, animated: true)
+    // A late reveal draws the incoming title over the departing page's own header.
+    if reveal { nav.setNavigationBarHidden(false, animated: true) }
+  }
+
   @discardableResult
   func projectChromeTitle(
     _ c: UIViewController, _ node: UInt32, in scene: Snapshot, on bar: UINavigationBar
@@ -605,7 +619,9 @@ extension SessionView {
       projectNativeNavigationItem(self, c)
     }
     if pending { return }
-    if !hidden { nav.setNavigationBarHidden(false, animated: false) }
+    if !hidden && nav.isNavigationBarHidden {
+      nav.setNavigationBarHidden(false, animated: false)
+    }
     nav.view.layoutIfNeeded()
     restoreBarEdge(nav)
   }
