@@ -6,7 +6,7 @@ use exact_apple_tool::{
     strings, Result,
 };
 
-const NO_DISMISSAL: &str = "sheet dismissal omitted the focus request for Open details";
+const SKIPPED_RETURN: &str = "the fixture recorded a skipped close focus call for Open details";
 
 fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static str> {
     let mut phases = events.iter().filter(|row| {
@@ -34,7 +34,7 @@ fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static s
         return Err("expected exactly one focus request for the sheet invoker");
     }
     if close.as_slice() == ["close-skipped", "Open details", "dismissed"] {
-        return Err(NO_DISMISSAL);
+        return Err(SKIPPED_RETURN);
     }
     if close.as_slice() != ["close", "Open details", "dismissed"] {
         return Err("expected a focus request for Open details after UIKit dismissed the sheet");
@@ -56,7 +56,10 @@ fn only_one_return_to_the_invoker_completes_a_sheet_visit() {
     let early = vec!["close".into(), "Open details".into(), "presented".into()];
     let visit = |end: Vec<String>| vec![launch.clone(), show.clone(), end];
     assert_eq!(dismissal_focus(&visit(close.clone())), Ok(()));
-    assert_eq!(dismissal_focus(&visit(skipped.clone())), Err(NO_DISMISSAL));
+    assert_eq!(
+        dismissal_focus(&visit(skipped.clone())),
+        Err(SKIPPED_RETURN)
+    );
     for trace in [
         vec![],
         vec![launch.clone()],
@@ -79,7 +82,7 @@ fn only_one_return_to_the_invoker_completes_a_sheet_visit() {
         vec![launch, show, close.clone(), close],
     ] {
         let error = dismissal_focus(&trace).unwrap_err();
-        assert_ne!(error, NO_DISMISSAL, "{trace:?}");
+        assert_ne!(error, SKIPPED_RETURN, "{trace:?}");
     }
 }
 
@@ -179,6 +182,7 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
         &contract,
     )?;
     let project = fixture.join("Observe.xcodeproj");
+    // Other simulator rows can build their test bundles at the same time.
     let common = strings(&[
         "-project",
         project.to_str().unwrap(),
@@ -345,9 +349,9 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
             }
             let seeded = read("no-focus");
             refusal = dismissal_focus(&seeded).err();
-            if refusal != Some(NO_DISMISSAL) {
+            if refusal != Some(SKIPPED_RETURN) {
                 failures.push(format!(
-                    "expected only the dismissal focus request to be missing: {seeded:?}"
+                    "expected the fixture to record only the skipped close focus call: {seeded:?}"
                 ));
             }
         }
