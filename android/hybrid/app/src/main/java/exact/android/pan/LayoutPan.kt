@@ -74,7 +74,7 @@ private const val PAN = 29
 private const val PAN_RELEASE = 16
 private const val PAN_CANCEL = 37
 
-// A layout pan moves its own hit box. Keep the contact in canvas pixels until each delivery.
+// Use the canvas origin at touch-down even when a resizing sheet moves its window.
 internal class LayoutPan(
     private val target: PanTarget,
     private val scene: SceneState,
@@ -129,6 +129,28 @@ internal class LayoutPan(
 }
 
 abstract class CanvasGestureState internal constructor() {
+    private var left = 0f
+    private var top = 0f
+    internal fun rememberPanOrigin(event: MotionEvent) {
+        left = event.rawX - event.x
+        top = event.rawY - event.y
+    }
+    internal fun panX(event: MotionEvent) = event.rawX - left
+    internal fun panY(event: MotionEvent) = event.rawY - top
+
+    internal fun addPanSample(tracker: VelocityTracker, event: MotionEvent) {
+        val x = panX(event)
+        val y = panY(event)
+        if (x == event.x && y == event.y) return tracker.addMovement(event)
+        val moved = MotionEvent.obtain(event)
+        try {
+            moved.setLocation(x, y)
+            tracker.addMovement(moved)
+        } finally {
+            moved.recycle()
+        }
+    }
+
     internal var layoutPan: LayoutPan? = null
     internal val hasActivePan get() = layoutPan != null
 }
@@ -137,11 +159,11 @@ internal inline fun GestureController.beginLayoutPan(
     hit: CanvasHitResult?, event: MotionEvent, downX: Float, downY: Float, cancelPending: () -> Unit,
 ): Boolean {
     if (hit == null || !hit.hasPan || event.pointerCount != 1) return false
-    val target = hit.choosePan(scene, canvasRoot, event.x - downX, event.y - downY) ?: return false
+    val target = hit.choosePan(scene, canvasRoot, panX(event) - downX, panY(event) - downY) ?: return false
     cancelPending()
     val pan = LayoutPan(target, scene, canvasRoot, density, downX, downY, onCommit)
     layoutPan = pan
-    pan.move(event.x, event.y)
+    pan.move(panX(event), panY(event))
     return true
 }
 
@@ -159,11 +181,11 @@ internal fun GestureController.cancelLayoutPan(hit: CanvasHitResult? = null) {
 internal fun GestureController.continueLayoutPan(event: MotionEvent, velocity: VelocityTracker?): Boolean {
     val pan = layoutPan ?: return false
     when (event.actionMasked) {
-        MotionEvent.ACTION_MOVE -> pan.move(event.x, event.y)
+        MotionEvent.ACTION_MOVE -> pan.move(panX(event), panY(event))
         MotionEvent.ACTION_UP -> {
             layoutPan = null
             velocity?.computeCurrentVelocity(1000)
-            pan.release(event.x, event.y, velocity?.xVelocity ?: 0f, velocity?.yVelocity ?: 0f)
+            pan.release(panX(event), panY(event), velocity?.xVelocity ?: 0f, velocity?.yVelocity ?: 0f)
         }
         // Keep consuming the contact until its last pointer lifts.
         MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> pan.cancel()

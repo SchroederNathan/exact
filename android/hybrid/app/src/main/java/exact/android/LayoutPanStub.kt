@@ -12,6 +12,10 @@ internal fun CanvasHitState.includePan(node: SceneNode, scrollCount: Int) {}
 internal val CanvasHitResult.hasPan get() = false
 internal fun CanvasHitResult.discardPans() {}
 internal val GestureController.hasActivePan get() = false
+internal fun GestureController.rememberPanOrigin(event: MotionEvent) {}
+internal fun GestureController.panX(event: MotionEvent) = event.x
+internal fun GestureController.panY(event: MotionEvent) = event.y
+internal fun GestureController.addPanSample(tracker: VelocityTracker, event: MotionEvent) {}
 internal fun GestureController.refreshLayoutPans(hit: CanvasHitResult?) {}
 internal fun GestureController.cancelLayoutPan(hit: CanvasHitResult? = null) {}
 internal fun GestureController.beginLayoutPan(

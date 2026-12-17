@@ -1112,7 +1112,10 @@ class ExactCanvasView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        if (LAYOUT_PANS && action == MotionEvent.ACTION_DOWN) gestures.cancelLayoutPan()
+        if (LAYOUT_PANS && action == MotionEvent.ACTION_DOWN) {
+            gestures.cancelLayoutPan()
+            gestures.rememberPanOrigin(event)
+        }
         if (ExactPredictiveBack.ENABLED) {
             if (swallowingTouchForPredictiveBack) {
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -1135,8 +1138,9 @@ class ExactCanvasView(
                 }
             }
         }
-        if (velocityTracker == null) velocityTracker = VelocityTracker.obtain()
-        velocityTracker?.addMovement(event)
+        val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+        val pan = LAYOUT_PANS && (gestures.hasActivePan || downHit?.hasPan == true)
+        if (LAYOUT_PANS && pan) gestures.addPanSample(tracker, event) else tracker.addMovement(event)
 
         if (action != MotionEvent.ACTION_DOWN && gestures.hasGestures()) {
             val claimed = (LAYOUT_PANS && gestures.continueLayoutPan(event, velocityTracker)) ||
@@ -1226,8 +1230,8 @@ class ExactCanvasView(
             MotionEvent.ACTION_MOVE -> {
                 val dxPx = event.x - lastX
                 val dyPx = event.y - lastY
-                val totalDx = abs(event.x - downX)
-                val totalDy = abs(event.y - downY)
+                val totalDx = abs((if (LAYOUT_PANS && pan) gestures.panX(event) else event.x) - downX)
+                val totalDy = abs((if (LAYOUT_PANS && pan) gestures.panY(event) else event.y) - downY)
                 if (!dragging && exceededTouchSlop(totalDx, totalDy, touchSlop.toFloat())) {
                     val lock = downHit?.choose(scene, totalDx, totalDy) ?: ScrollAxisLock(0, SCROLL_AXIS_NONE)
                     if (gestures.claimDrag(downHit, event, downX, downY, lock.nodeId != 0)) {
