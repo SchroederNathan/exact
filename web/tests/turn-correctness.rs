@@ -189,7 +189,21 @@ fn route_blur_fixtures_publish() {
     let effects = "    send reply = storeDraft(\"redirect\")\n    showModal(\"notice\")\n";
     assert_eq!(source.matches(redirect).count(), 1);
     assert_eq!(source.matches(effects).count(), 1);
-    covered_publications("blur-dialog", &source.replace(redirect, ""));
+    let dialog = replace_fixture(
+        &source.replace(redirect, ""),
+        "  action receive:",
+        "  action showOther:\n    showModal(\"second\")\n  action receive:",
+    );
+    let dialog = replace_fixture(
+        &dialog,
+        r#"      dialog id="notice""#,
+        r#"      button press=showOther testId="second-open":
+        text "Open second"
+      dialog id="second" testId="second":
+        input focus=receive autofocus=true aria-label="Ordinary" testId="second-field"
+      dialog id="notice""#,
+    );
+    covered_publications("blur-dialog", &dialog);
     let (plain, _) = source
         .split_once("      for t in nav.tabs key=t.name:")
         .unwrap();

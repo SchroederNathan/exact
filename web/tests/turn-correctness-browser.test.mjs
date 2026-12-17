@@ -371,7 +371,27 @@ for(const name of ['blur-plain','blur-plain-release']){
   expect(mixed).toEqual({...visit,route:['/detail','/other','/other'],writes:[push],requests:[['POST','/detail',1]]});
  });
 }
+async function ordinaryDialog(evaluate){
+ await evaluate(`{
+  const show=HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal=function(){
+   show.call(this);
+   window.landing=duringOpen();
+   throw Error('opening failed');
+  };
+  click('second-open');
+ }`);
+ return evaluate("[get('second').open,get('focused').textContent,landing,pageErrors]");
+}
 for(const name of ['blur-dialog','blur-dialog-release']){
+ test(name+' rolls back a button dialog when opening it throws',async()=>{
+  const run=mutate=>page(name,ordinaryDialog,source=>once(mutate(source),'function land(){',
+   'window.duringOpen=land;function land(){'),"!!navigation.currentEntry?.getState()?.router");
+  expect(await run(s=>s)).toEqual([false,'0','Queued',[]]);
+  expect(await run(s=>once(s,'try{closeDialogs(_d);}','try{}'))).toEqual([true,'0','Queued',[]]);
+  const early=await run(s=>once(s,"if(dialogBusy){queueMicrotask(land);return 'Queued';}",""));
+  expect(early).toEqual([false,'0','Accepted',[]]);
+ });
  test(name+' holds a dialog-only blur until the enclosing push succeeds',async()=>{
   const push=['pushState','/detail','/detail',0];
   const visit={route:['/detail','/detail','/detail'],writes:[push],blurred:'1',

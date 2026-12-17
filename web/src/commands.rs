@@ -140,20 +140,18 @@ pub(crate) fn reaches_command(plan: &Plan, name: &str) -> bool {
 pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
     plan.facts.commands.get_or_init(|| {
         let mut seen = Selection {
-            // Navigation can invoke the departing field’s blur inside the same turn.
-            // Its dialog must wait for history even if the blur leaves the router alone.
-            defer_dialog: plan.view_handlers().any(|h| {
-                h.event == exact_plan::EventKind::Close
-                    || plan.router.is_some()
-                        && h.event == exact_plan::EventKind::Blur
-                        && reached(plan, vec![plan.action(h.action).body])
-                            .any(|op| op == "showModal")
-            }) || plan.router.is_some_and(|router| {
-                command_roots(plan).into_iter().any(|body| {
-                    reached(plan, vec![body]).any(|op| op == "showModal")
-                        && crate::active::access(plan, body, Opcode::StoreSlot).contains(&router.0)
-                })
-            }),
+            // Defer when a handler can navigate and open a dialog in the same turn.
+            // A separate navigation button must not disable dialog rollback.
+            defer_dialog: plan
+                .view_handlers()
+                .any(|h| h.event == exact_plan::EventKind::Close)
+                || plan.router.is_some_and(|router| {
+                    command_roots(plan).into_iter().any(|body| {
+                        reached(plan, vec![body]).any(|op| op == "showModal")
+                            && crate::active::access(plan, body, Opcode::StoreSlot)
+                                .contains(&router.0)
+                    })
+                }),
             ..Default::default()
         };
         seen.context = plan.view_bindings().any(|b| {
@@ -565,7 +563,15 @@ pub(crate) fn turn_template(plan: &Plan, template: &str, popovers: bool) -> Resu
     // Hold those actions until the turn accepts, and discard them on rollback.
     let hooks = match (selection.dialog, transactional(plan)) {
         (true, false) => ["", "", "prepareBrowserDialogs();", "", "", "", ""].map(String::from),
-        (true, true) => TRANSACTION.map(|parts| stack(parts, popovers)),
+        (true, true) => {
+            let mut hooks = TRANSACTION.map(|parts| stack(parts, popovers));
+            if crate::routes::commit_blurs(plan) {
+                // A departing field shares the outer turn's queue. An ordinary button
+                // keeps the dialog transaction that closes a partially opened dialog.
+                hooks[2].insert_str(0, "if(routeBlur.field){for(const id of dialogCommands)browserCommands.push([openBrowserDialog,id]);prepareBrowserDialogs()}else ");
+            }
+            hooks
+        }
         (false, _) => Default::default(),
     };
     let mut template = template.to_owned();
@@ -652,8 +658,10 @@ pub(crate) fn wire(
         return Err("browser Command showModal needs the live dialog transaction".into());
     }
     let mut script = String::new();
+    let ordered =
+        scoped || selection.ordered() || selection.dialog && crate::routes::commit_blurs(plan);
     if selection.dialog {
-        if scoped || selection.ordered() {
+        if ordered {
             let dialog = crate::routes::select_template(
                 include_str!("focus-dialog.js"),
                 "close-dialog",
@@ -674,7 +682,8 @@ pub(crate) fn wire(
             {
                 script.push_str("const dialogCommands={push(id){browserCommands.push([openBrowserDialog,id]);}};");
             }
-        } else {
+        }
+        if transactional(plan) {
             script.push_str(&stack(&HELPER, popovers));
         }
     }
@@ -740,7 +749,7 @@ pub(crate) fn wire(
     if selection.blur {
         script.push_str(include_str!("blur-target.js"));
     }
-    if scoped || selection.ordered() {
+    if ordered {
         // The route splitter wraps a stable turn declaration to retry a missing view.
         if data_module {
             runtime = module_turn(&runtime)?;
