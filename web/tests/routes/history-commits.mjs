@@ -336,6 +336,18 @@ const blurOnPush = (id, url, blur) => async ({page}) => {
   assert.deepEqual(calls,[['pushState',url,url,0]],'blur supplies one final history operation');
 };
 
+async function resumeFrozen(page,origin,token) {
+  await page.navigate(origin+'/__outside');
+  await toolbar(page, -1);
+  await wait(page, `matrix.token===${JSON.stringify(token)}&&matrix.returns.includes(true)`);
+  const returned = await page.evaluate('({token:matrix.token, hidden:matrix.departures, shown:matrix.returns})');
+  if (returned.token !== token || returned.shown.at(-1) !== true) {
+    const status = await page.call('Page.getNavigationHistory');
+    throw Error(`Chromium did not return a frozen document: ${JSON.stringify({returned, index:status.currentIndex})}`);
+  }
+  assert.deepEqual(returned.hidden, [true], 'the original document really froze');
+}
+
 const checks = {
   async 'scroll-marker'({page}) {
     const marker = await page.evaluate(`fetch(location.href).then(r=>r.text()).then(html=>
@@ -665,15 +677,7 @@ const checks = {
     await frame(page);
     const before = await read(page);
     const token = await page.evaluate('matrix.token');
-    await page.navigate(origin+'/__outside');
-    await toolbar(page, -1);
-    await wait(page, 'matrix.returns.includes(true)');
-    const returned = await page.evaluate('({token:matrix.token, hidden:matrix.departures, shown:matrix.returns})');
-    if (returned.token !== token || returned.shown.at(-1) !== true) {
-      const status = await page.call('Page.getNavigationHistory');
-      throw Error(`Chromium did not return a frozen document: ${JSON.stringify({returned, index:status.currentIndex})}`);
-    }
-    assert.deepEqual(returned.hidden, [true], 'the original document really froze');
+    await resumeFrozen(page,origin,token);
     assertFrame('persisted return leaves frozen focus and offsets intact', await read(page),
       {active:before.active, window:before.window, scrollX:before.scrollX, scroll:before.scroll});
   },
@@ -936,16 +940,21 @@ function clampContent(late) {
     '[data-testid=pane-extent]{height:450px!important;min-height:450px!important}';
 }
 
-async function reloadRestore(open, {panes,target,late}) {
+function restorationOffsets(panes,target) {
   const ids = ['scroll','scroll-2'].slice(0,panes);
   const goal = target === 'window' ? [900,...ids.map(()=>0)] : [0,...ids.map((_,i)=>500+175*i)];
   const position = page=>page.evaluate(`[scrollY,...${JSON.stringify(ids)}.map(id=>matrix.node(id)?.scrollTop??null)]`);
+  const place = page=>page.evaluate(`(() => {
+    const [windowY,...paneY]=${JSON.stringify(goal)};
+    scrollTo(0,windowY);
+    ${JSON.stringify(ids)}.forEach((id,i)=>matrix.node(id).scrollTop=paneY[i]);
+  })()`);
+  return {ids,goal,position,place};
+}
+async function reloadRestore(open, {panes,target,late}) {
+  const {ids,goal,position,place} = restorationOffsets(panes,target);
   return open(async (page, _origin, server) => {
-    await page.evaluate(`(() => {
-      const [windowY,...paneY]=${JSON.stringify(goal)};
-      scrollTo(0,windowY);
-      ${JSON.stringify(ids)}.forEach((id,i)=>matrix.node(id).scrollTop=paneY[i]);
-    })()`);
+    await place(page);
     await frame(page);
     assert.deepEqual(await position(page),goal,'reload starts from the sampled position');
     server.clamp=clampContent(late);
@@ -971,8 +980,7 @@ async function reloadRestore(open, {panes,target,late}) {
 async function repeatRestore(open, {mode, split, panes, target, late, freeze, move, size=24, seed,
   countRetry=false}) {
   const fixture = `restore-${+split}-${panes}-${size}`;
-  const ids = panes === 2 ? ['scroll', 'scroll-2'] : panes === 1 ? ['scroll'] : [];
-  const position = page => page.evaluate(`[scrollY,...${JSON.stringify(ids)}.map(id=>matrix.node(id)?.scrollTop??null)]`);
+  const {ids,goal,position,place} = restorationOffsets(panes,target);
   const extents = page => page.evaluate(`[document.querySelectorAll('[data-testid=extent-row]').length,
     ...${JSON.stringify(ids)}.map(id=>matrix.node(id)?.scrollHeight??null)]`);
   const writes = page => page.evaluate('({window:matrix.windowWrites,elements:matrix.elementWrites})');
@@ -984,9 +992,7 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
     await page.evaluate("navigation.navigate('/other',{history:'push'}).finished.then(()=>{})");
     assert.equal(await wait(page, "matrix.text('route')==='/other'"), true, 'first live destination publishes');
     await frame(page);
-    const goal = target === 'window' ? [900,...ids.map(()=>0)] : [0,...ids.map((_, i)=>500+i*175)];
-    const positions = goal.slice(1);
-    await page.evaluate(`scrollTo(0,${goal[0]}); ${JSON.stringify(ids)}.forEach((id,i)=>matrix.node(id).scrollTop=${JSON.stringify(positions)}[i]);`);
+    await place(page);
     await frame(page);
     assert.deepEqual(await position(page),goal,'the sampled entry reaches the intended offset');
     await page.evaluate("navigation.navigate('/detail',{history:'push'}).finished.then(()=>{})");
@@ -1042,9 +1048,7 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
     let frozen;
     if (freeze) {
       const before = await position(page), beforeWrites = await writes(page);
-      await page.navigate(origin+'/__outside');
-      await toolbar(page,-1);
-      assert.equal(await wait(page,`matrix.token===${JSON.stringify(token)}&&matrix.returns.includes(true)`),true,'the same document resumes from cache');
+      await resumeFrozen(page,origin,token);
       frozen = {before, beforeWrites, returned:await position(page), returnWrites:await writes(page)};
       if (late !== 'ready') await page.evaluate('matrix.supply()');
     }
@@ -1283,14 +1287,12 @@ export function historyCommitTests({test, tab, afterAll}) {
   });
   for (const variant of restoreVariants()) {
     const {mode,split,panes,target,late,freeze,move} = variant;
-    const key = `repeat/${mode}/${split ? 'split' : 'single'}/${panes}/${target}/${late}/${move ? 'move' : freeze ? 'freeze' : 'live'}`;
+    const layout = `${mode}/${split ? 'split' : 'single'}/${panes}/${target}`;
+    const key = `repeat/${layout}/${late}/${move ? 'move' : freeze ? 'freeze' : 'live'}`;
     record('repeat-restore',mode,{variant},key);
-  }
-  for (const variant of restoreVariants()) {
-    const {mode,split,panes,target,late,freeze,move} = variant;
     if (freeze || move || late !== (panes ? 'rows' : 'ready')) continue;
     for (const size of [24,192]) {
-      test(`history commits retry law/${mode}/${split ? 'split' : 'single'}/${panes}/${target}/${size}`,
+      test(`history commits retry law/${layout}/${size}`,
         ()=>run('repeat-restore',mode,{variant:{...variant,size,countRetry:true}}),deadline);
     }
   }
@@ -1321,14 +1323,8 @@ export function historyCommitTests({test, tab, afterAll}) {
     assert.throws(()=>restoredWindow(seeded),error=>error.code==='ERR_ASSERTION'&&error.actual===0&&error.expected===900);
   },deadline);
   async function windowWork(mode, size, scrollers, seed) {
-    const root = await publications();
     const fixture = scrollers ? (size===24?'ready':'many') : (size===24?'window':'window-many');
-    const server = serve(join(root,mode,fixture));
-    const page = await tab({cache:true,viewport:true});
-    try {
-      await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${initialize})(${JSON.stringify({countWindow:true,seed,mode})},${countResetRows})`});
-      await page.navigate(server.origin+'/');
-      await frame(page);
+    return run(async ({page,origin})=>{
       assert.equal((await rows(page)).length,size,'the window work fixture mounts its retained rows');
       const count = () => page.evaluate('matrix.windowWrites');
       const restoration = await page.evaluate('history.scrollRestoration');
@@ -1352,21 +1348,13 @@ export function historyCommitTests({test, tab, afterAll}) {
       await measure('forward',()=>toolbar(page,1),'/detail',a);
       await measure('reload',()=>page.reload(),'/detail',a,true);
       const token = await page.evaluate('matrix.token');
-      await measure('persisted-return',async()=>{
-        await page.navigate(server.origin+'/__outside');
-        await toolbar(page,-1);
-        assert.equal(await wait(page,`matrix.token===${JSON.stringify(token)}&&matrix.returns.includes(true)`),true,
-          'window work returns to the frozen document');
-      },'/detail',a);
+      await measure('persisted-return',()=>resumeFrozen(page,origin,token),'/detail',a);
       const manual = Number(restoration==='manual');
       const bounds = {push:1,'back-already-positioned':0,forward:manual,reload:manual,'persisted-return':0};
       for (const [kind, result] of Object.entries(results)) {
         assert.ok(result.writes<=bounds[kind],`${kind} bounds window writes`);
       }
-    } finally {
-      await page.close();
-      server.stop();
-    }
+    },mode,{fixture,cache:true,countWindow:true,seed});
   }
   for (const mode of ['dev','release']) {
     for (const size of [24,192]) for (const scrollers of [true,false]) {
