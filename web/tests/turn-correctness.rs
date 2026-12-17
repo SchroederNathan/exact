@@ -182,7 +182,7 @@ fn nested_focus_commit_fixture_publishes() {
 }
 
 #[test]
-fn covered_blur_fixture_publishes() {
+fn route_blur_fixtures_publish() {
     let source = include_str!("fixtures/turn-blur.contract");
     covered_publications("blur", source);
     let redirect = "    nav = select(nav, \"other\")\n";
@@ -198,6 +198,22 @@ fn covered_blur_fixture_publishes() {
         .replace(redirect, "    nav = back(nav)\n")
         .replace(effects, "");
     covered_publications("blur-pop", &pop);
+    let persisted = replace_fixture(
+        source,
+        "  state blurred = 0",
+        "  state pushed = 0 persist\n  state blurred = 0 persist",
+    );
+    let persisted = replace_fixture(
+        &persisted,
+        "    nav = push(nav,",
+        "    pushed = pushed + 1\n    nav = push(nav,",
+    );
+    let persisted = replace_fixture(
+        &persisted,
+        "      text top(nav).url",
+        "      text `${pushed}` testId=\"pushed\"\n      text top(nav).url",
+    );
+    covered_publications("blur-persist", &persisted);
 }
 
 #[test]

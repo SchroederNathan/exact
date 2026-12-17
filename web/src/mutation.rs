@@ -725,7 +725,7 @@ pub(crate) fn script(
     } else {
         runtime
     };
-    let runtime = crate::web_persist::wire_commit(!persisted_slots.is_empty(), runtime);
+    let runtime = crate::web_persist::wire_commit(plan, !persisted_slots.is_empty(), runtime);
     let mut runtime = crate::app_data::esm::wire(plan, runtime, delivery)?;
     if delivery && routed && !no_requests && crate::routes::commit_blurs(plan) {
         runtime = events::replace_once(

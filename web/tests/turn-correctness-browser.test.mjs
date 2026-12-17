@@ -194,6 +194,45 @@ test('a blur listener preserves requests before and after deferred navigation lo
   .toEqual([[],null,['routeFocus is not defined']]);
 });
 
+async function persistedBlur(evaluate,send){
+ const saved=await evaluate(`(()=>{
+  const writes=[];
+  const set=Storage.prototype.setItem;
+  Storage.prototype.setItem=function(key,value){
+   if(key.startsWith('exact:persist:'))writes.push([key.split(':').at(-1),value]);
+   return set.call(this,key,value);
+  };
+  history.pushState=()=>{throw new DOMException('refused','SecurityError')};
+  get('modal-blur').focus();
+  click('push');
+  return [location.pathname,writes,pageErrors];
+ })()`);
+ await send('Page.reload');
+ await fixtureReady({evaluate},'restored draft',`!window.get&&!!document.querySelector('[data-testid=push]')?.onclick`);
+ const reloaded=await evaluate(`(()=>{
+  const field=id=>document.querySelector('[data-testid='+id+']');
+  const counts=[field('pushed').textContent,field('blurred').textContent];
+  window.fetch=()=>new Promise(()=>{});
+  field('modal-blur').focus();
+  field('push').click();
+  const stored={};
+  for(const key of Object.keys(localStorage))if(key.startsWith('exact:persist:')){
+   stored[key.split(':').at(-1)]=localStorage.getItem(key);
+   localStorage.removeItem(key);
+  }
+  return [counts,location.pathname,stored,pageErrors];
+ })()`);
+ return [saved,...reloaded];
+}
+for(const name of ['blur-persist','blur-persist-release']){
+ test(name+' saves neither edit when the browser refuses a redirect',async()=>{
+  const run=mutate=>page(name,persistedBlur,mutate,"!!document.querySelector('[data-testid=push]')?.onclick");
+  expect(await run(s=>s)).toEqual([['/',[],[]],['0','0'],'/other',{pushed:'1',blurred:'1'},[]]);
+  const early=await run(s=>once(s,'if(!routeBlur.field)persistSave();','persistSave();'));
+  expect(early).toEqual([['/',[['pushed','1'],['blurred','1']],[]],['1','1'],'/other',{pushed:'2',blurred:'2'},[]]);
+ });
+}
+
 function countUnowned(source){
  const owner=source.includes('$c.acceptedScope')?'$c.':'';
  return once(source,'function cacheRefuse(){',`
