@@ -211,18 +211,18 @@ class GestureController(
     fun isReorderAutoScrolling(): Boolean = autoScrollListId != 0
 
     // Motion has first refusal. Never race its dp threshold with the canvas pixel threshold.
-    fun reserveNamedPan(dx: Float, dy: Float, scrolling: Boolean): Boolean {
-        val kind = registrations[activeTargetNodeId]?.kind ?: return false
-        if (kind == 0) return false
-        if (kind == PHOTO_HANDLE || dy >= dx) return true
-        if (scrolling) cancelPointers(0f, 0f, nowSeconds())
-        return false
-    }
-
-    internal val ownsTouch get() = gestureRecognized || reorderArmed || handoffMode != HandoffMode.NONE
-
-    internal fun cancelPendingMotion(event: MotionEvent) {
-        if (activeHitChain.isNotEmpty()) cancelPointers(event.x, event.y, nowSeconds())
+    internal fun claimDrag(
+        hit: CanvasHitResult?, event: MotionEvent, downX: Float, downY: Float, scrolling: Boolean,
+    ): Boolean {
+        val kind = registrations[activeTargetNodeId]?.kind
+        if (kind != null && kind != 0) {
+            if (kind == PHOTO_HANDLE || abs(event.y - downY) >= abs(event.x - downX)) return true
+            if (scrolling) cancelPointers(0f, 0f, nowSeconds())
+        }
+        if (!LAYOUT_PANS || gestureRecognized || reorderArmed || handoffMode != HandoffMode.NONE) return false
+        return beginLayoutPan(hit, event, downX, downY) {
+            if (activeHitChain.isNotEmpty()) cancelPointers(event.x, event.y, nowSeconds())
+        }
     }
 
     private fun cancelPointers(x: Float, y: Float, now: Double) {

@@ -119,11 +119,12 @@ abstract class CanvasGestureState internal constructor() {
     internal val hasActivePan get() = layoutPan != null
 }
 
-internal fun GestureController.beginLayoutPan(hit: CanvasHitResult?, event: MotionEvent, downX: Float, downY: Float): Boolean {
+internal inline fun GestureController.beginLayoutPan(
+    hit: CanvasHitResult?, event: MotionEvent, downX: Float, downY: Float, cancelPending: () -> Unit,
+): Boolean {
     if (hit == null || !hit.hasPan || event.pointerCount != 1) return false
-    if (ownsTouch) return false
     val target = hit.choosePan(scene, canvasRoot, event.x - downX, event.y - downY) ?: return false
-    cancelPendingMotion(event)
+    cancelPending()
     val pan = LayoutPan(target, scene, canvasRoot, density, downX, downY, onCommit)
     layoutPan = pan
     pan.move(event.x, event.y)

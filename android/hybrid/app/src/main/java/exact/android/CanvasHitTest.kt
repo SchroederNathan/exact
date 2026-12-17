@@ -70,7 +70,7 @@ internal data class CanvasHitResult(
 
     fun choose(scene: SceneState, dx: Float, dy: Float): ExactCanvasView.ScrollAxisLock {
         val axis = if (dx > dy) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
-        val valid = candidates.filter { it.scroller(scene, axis) != null }
+        val valid = candidates.filterIndexed { i, _ -> scrollerAt(i, scene, axis) != null }
         if (valid.isEmpty()) return ExactCanvasView.ScrollAxisLock(0, ExactCanvasView.SCROLL_AXIS_NONE)
         val ids = IntArray(valid.size) { valid[it].id }
         return ExactCanvasView.pickScrollAxisLock(scene, ids, ids[0], dx, dy)
