@@ -128,17 +128,45 @@ fn android_delivery_matches_the_native_event_table() {
 
 fn remove_unused_stubs(classes: &Path) {
     let dir = classes.join("exact/android");
-    for file in [
-        "ExactNativeViewHostStubKt.class",
-        "LayoutPanStubKt.class",
-        "images/ImageStoreStubKt.class",
-        "images/ImageErrorsStubKt.class",
-        "images/ImageErrors.class",
+    let deleted: Vec<_> = include_str!("../build.sh")
+        .split('"')
+        .filter_map(|arg| arg.strip_prefix("$stage/classes/exact/android/"))
+        .filter(|file| file.ends_with("StubKt.class") || *file == "images/ImageErrors.class")
+        .filter(|file| dir.join(file).is_file())
+        .collect();
+    assert!(deleted.iter().any(|name| name.starts_with("images/")));
+    for file in &deleted {
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+
+    // Class loading is lazy. Check calls in the bitmap decoder and the off-screen paths too.
+    let code = run_checked(
+        Command::new("javap")
+            .args(["-p", "-c", "-classpath"])
+            .arg(classes)
+            .args([
+                "exact.android.ExactActivity",
+                "exact.android.ExactCanvasView",
+                "exact.android.GestureController",
+                "exact.android.SceneImageDemandKt",
+                "exact.android.images.ImageStore",
+            ]),
+        "javap on the listener-free host",
+    );
+    for file in deleted {
+        let class = file.strip_suffix(".class").unwrap();
+        assert!(
+            !code.contains(&format!("exact/android/{class}.")),
+            "call to removed {class}"
+        );
+    }
+    for helper in [
+        "getOwnsTouch",
+        "cancelPendingMotion",
+        "dispatchImageErrors",
+        "choosePan",
     ] {
-        let path = dir.join(file);
-        if path.exists() {
-            fs::remove_file(path).unwrap();
-        }
+        assert!(!code.contains(helper), "listener-free host kept {helper}");
     }
 }
 
@@ -307,10 +335,6 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         "kotlinc core stub variant",
     );
 
-    // Compile behavioral plain-app tests against `stub_classes` (`EXACT_NATIVE_VIEWS_ENABLED = false`),
-    // then delete the inline-only stub facade class (mirroring `build.sh`) BEFORE executing on `java`
-    // to prove zero runtime references to `ExactNativeViewHostStubKt` (no `NoClassDefFoundError` on D8)
-    // alongside plain-app occlusion/hit-test/video parity.
     let plain_test_src = stage.0.join("PlainStubParityTest.kt");
     fs::write(
         &plain_test_src,
@@ -465,7 +489,6 @@ object PlainStubParityTest {
         "unexpected PlainStubParityTest output: {plain_stdout}"
     );
 
-    // A bitmap consumer without an error listener must also link after the error stubs are gone.
     let mut stub_video_kt: Vec<PathBuf> = stub_kt
         .iter()
         .filter(|p| {
