@@ -105,6 +105,7 @@ pub(super) struct Native {
     dataset: Option<String>,
     kind: Kind,
     role: Role,
+    pressed_state: bool,
     applying: Rc<Cell<bool>>,
     pending: Rc<Cell<u64>>,
     tint: Option<gtk4::CssProvider>,
@@ -379,6 +380,7 @@ impl Native {
         c: &Control,
         tx: Sender<Action>,
         serial: Rc<Cell<u64>>,
+        button_focus: &std::cell::OnceCell<gtk4::CssProvider>,
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
         let applying = Rc::new(Cell::new(false));
@@ -417,6 +419,9 @@ impl Native {
                 drawing.set_accessible_role(Ar::Presentation);
                 drawing.set_can_target(false);
                 layer.set_child(Some(&drawing));
+                #[cfg(exact_canvas_draw)]
+                let children = canvas::container();
+                #[cfg(not(exact_canvas_draw))]
                 let children = Fixed::new();
                 layer.add_overlay(&children);
                 layer.set_overflow(gtk4::Overflow::Hidden);
@@ -497,7 +502,26 @@ impl Native {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }
             _ => {
-                let button = Button::builder().has_frame(c.kind == Kind::Button).build();
+                let builder = Button::builder().has_frame(c.kind == Kind::Button);
+                // The app draws the face. Avoid matching native hover rules on
+                // each pointer crossing, but keep the keyboard focus indicator.
+                let button = if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
+                    let button = builder.css_name("exact-pressable").build();
+                    let style = button_focus.get_or_init(|| {
+                        let style = gtk4::CssProvider::new();
+                        style.load_from_string(
+                            "*:focus-visible { outline: 2px solid alpha(@theme_selected_bg_color, 0.5); outline-offset: -2px; }",
+                        );
+                        style
+                    });
+                    #[allow(deprecated)]
+                    button
+                        .style_context()
+                        .add_provider(style, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+                    button
+                } else {
+                    builder.build()
+                };
                 if c.group {
                     let child = Fixed::new();
                     child.set_can_target(false);
@@ -562,6 +586,7 @@ impl Native {
             kind: c.kind,
             menu: c.menu.clone(),
             role: c.role,
+            pressed_state: false,
             applying,
             pending,
             tint: None,
@@ -674,7 +699,13 @@ impl Native {
             Role::Tab => w.update_state(&[State::Selected(Some(selected))]),
             Role::Radio | Role::Menuitemradio => w.update_state(&[State::Checked(tri)]),
             _ if c.meta.toggle || c.state & state::PRESSED != 0 => {
-                w.update_state(&[State::Pressed(tri)])
+                self.pressed_state = true;
+                w.update_state(&[State::Pressed(tri)]);
+            }
+            _ if self.pressed_state => {
+                // An unpressed toggle still has a state. An ordinary button has none.
+                w.reset_state(gtk4::AccessibleState::Pressed);
+                self.pressed_state = false;
             }
             _ => {}
         }

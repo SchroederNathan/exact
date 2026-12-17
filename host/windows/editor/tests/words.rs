@@ -1,6 +1,6 @@
 #![cfg(windows)]
 use exact_windows_editor::{
-    tsf::{Motion, Store},
+    tsf::{Motion, SpanUnit, Store},
     Document, Field,
 };
 use windows::Win32::{
@@ -318,12 +318,72 @@ fn seeded_word_stops_track_same_length_edits_and_undo() -> Result<()> {
 }
 
 #[test]
+fn seeded_word_search_agrees_with_the_whole_line() -> Result<()> {
+    let sample = "A don't red_3.14 🦊🦊 👩‍🚒 e\u{301}cole! עברית كتب ภาษาไทย ";
+    let width = sample.encode_utf16().count();
+    let short = at(&sample.repeat(3), 0);
+    let long = at(&sample.repeat(256), 0);
+    let shift = width * 127;
+    for p in document(&sample.repeat(3))
+        .grapheme_starts()
+        .filter(|at| (width..2 * width).contains(at))
+    {
+        for forward in [false, true] {
+            assert_eq!(
+                long.span_step(p + shift, SpanUnit::Word, forward)?,
+                short.span_step(p, SpanUnit::Word, forward)? + shift
+            );
+        }
+    }
+
+    let text = format!("oak {} ash", "!".repeat(8192));
+    let store = at(&text, 6000);
+    store.navigate(Motion::WordLeft, false)?;
+    assert_eq!(store.selection(), 4..4);
+    store.navigate(Motion::WordRight, true)?;
+    assert_eq!(store.selected_text()?, "!".repeat(8192) + " ");
+    Ok(())
+}
+
+#[test]
+fn seeded_word_moves_cross_a_partial_line_of_stops() -> Result<()> {
+    let text = "🦊\r\n".to_owned() + &"red a x ".repeat(32768) + "\r\nend";
+    let offset = |word: usize| 4 + word / 3 * 8 + [0, 4, 6][word % 3];
+    let middle = 3 * 16384;
+    let store = at(&text, offset(middle));
+    store.navigate(Motion::WordRight, false)?;
+    store.advance(Motion::WordRight, true, 4096)?;
+    assert_eq!(store.selection(), offset(middle + 1)..offset(middle + 4097));
+
+    let store = at(&text, offset(middle));
+    store.navigate(Motion::WordRight, false)?;
+    store.navigate(Motion::WordLeft, false)?;
+    for (key, n, stop) in [
+        (Motion::WordLeft, (middle - 2) as u16, 2),
+        (Motion::WordRight, u16::MAX, 65537),
+    ] {
+        store.advance(key, false, n)?;
+        assert_eq!(store.selection(), offset(stop)..offset(stop));
+    }
+    store.delete_words(true, 32769)?;
+    assert_eq!(
+        store.take_edits()[0].replaced,
+        offset(65537)..offset(98304) + 5
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "measure word movement on Windows with optimizations"]
 fn repeated_word_movement_cost() -> Result<()> {
     use std::time::Instant;
     let _ole = Ole::enter()?;
     let mut repeated = false;
-    for (sample, copies) in [("Latin עברית كتب ", 4096), ("本日は東京です ", 512)] {
+    for (sample, copies) in [
+        ("Latin עברית كتب ", 4096),
+        ("本日は東京です ", 512),
+        ("red a x ", 32768),
+    ] {
         let text = sample.repeat(copies) + "oak ash";
         let end = text.encode_utf16().count();
         let mut first = Vec::new();
