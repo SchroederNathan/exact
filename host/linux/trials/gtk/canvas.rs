@@ -1292,6 +1292,13 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
     fn settle(&mut self) -> Result<(), String> {
         self.pump()
     }
+    fn appearance(&mut self, dark: bool, accent: Option<u32>) -> Result<(), String> {
+        if self.engine.set_platform_appearance(dark, accent)? {
+            self.pump()?;
+        }
+        Ok(())
+    }
+
     fn picture(&mut self, _: f64) -> Result<Option<crate::Frame>, String> {
         // Take the scene after any waiting input. A later turn can invalidate
         // document grants before the worker collects the frame's controls.

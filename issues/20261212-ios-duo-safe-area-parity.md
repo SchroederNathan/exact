@@ -139,6 +139,30 @@ readings, presenter and keyboard variables, fixed overlays and the
 native scroll writer. Keep each screen open until the relevant host
 has executed its assertions.
 
+### Status bar and sheet clearance (C3)
+
+Run `cargo test -p exact-apple-tool --test navigation_phase system_bars_follow -- --ignored`.
+The adapted route uses all four local insets. Compare its controls with
+the controller's safe area layout guide after hiding the bars, restoring
+them, pushing, presenting, dismissing and returning. While the sheet is
+up, compare each page with its own guide. LLP 1105 describes the sampling
+and the check for a delayed move.
+
+In the iOS 26.5 simulator the top edge moved 20 → 0 → 20 points on the SE
+and stayed at 62 on the 17 Pro. On the iOS 27.1 Duo it stayed at zero
+with the cover upright or the inner display wide. The guide and top button
+agreed at every sampled commit during these toggles.
+
+To check the Duo separately, leave the large sheet up. Start open, bend to
+130°, reopen, turn to portrait on the inner display, bend and reopen, turn
+back, close and reopen. The sheet's safe width changed from 653 to 459⅓
+points at the first bend and to 374 when closed. The presenter's safe
+width was 867 when wide and 382 when closed. In portrait the two safe
+widths were 653 and 669. Every sampled edge differed by less than 0.01
+point. These comparisons use settled positions between posture changes.
+They cover the adapted route, leaving the full lab's native chain readouts
+and physical device checks open.
+
 ## S3 acceptance case
 
 The `caltrain_cover_and_sheet_clear_once` test takes the deck padding

@@ -1274,11 +1274,25 @@ pub(crate) fn reads_window_safe_area(text: &str) -> bool {
         .any(|body| body.trim_start().starts_with("safe-area-inset-"))
 }
 
+// A local region adds one leading dash to the document name.
+fn reads_layout_region(text: &str) -> bool {
+    exact_kernel_style::style::env::Region::ALL
+        .iter()
+        .any(|region| text.contains(region.prefix()))
+}
+
+/// Select the two optional document measurements independently.
+pub fn appkit_window_insets(plan: &exact_plan::Plan) -> (bool, bool) {
+    use exact_kernel_style::style::env::{SCREEN_PREFIX, WINDOW_PREFIX};
+    let reads = |prefix: &str| style_reads(plan, |_, _, text| text.contains(prefix));
+    (reads(WINDOW_PREFIX), reads(SCREEN_PREFIX))
+}
+
 /// A window can receive additional insets even with its normal title bar.
 pub fn appkit_viewport(plan: &exact_plan::Plan) -> bool {
     viewport(plan)
         || style_reads(plan, |_, _, text| {
-            reads_local_safe_area(text) || reads_window_safe_area(text)
+            reads_local_safe_area(text) || reads_window_safe_area(text) || reads_layout_region(text)
         })
 }
 
@@ -1333,11 +1347,7 @@ pub fn fold_env(plan: &exact_plan::Plan) -> bool {
     style_reads(plan, |_, _, text| {
         text.contains("viewport-segment-")
             || text.contains("env(-exact-")
-            || text.contains("-exact-safe-area-corners-inset-")
-            || text.contains("-exact-layout-margins-inset-")
-            || text.contains("-exact-layout-margins-corners-inset-")
-            || text.contains("-exact-readable-content-inset-")
-            || text.contains("-exact-readable-content-corners-inset-")
+            || reads_layout_region(text)
     })
 }
 

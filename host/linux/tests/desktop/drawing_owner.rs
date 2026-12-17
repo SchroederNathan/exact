@@ -30,6 +30,8 @@ fn drawing(label: &str, logo: &[u8]) -> (String, Vec<u8>) {
 component App:
   resource info = exactDelivery() as shape Release
   resource train = twice(55) as shape number
+  action dark:
+    setScheme("dark")
   action apply:
     deliveryActivate()"#,
         )
@@ -37,6 +39,7 @@ component App:
             "      text \"Train 101 to San Francisco\"",
             r#"      image "assets/logo.png" width=96 aria-label="Train"
       text "Period" id="label"
+      button "Dark" press=dark
       canvas surface=chart(train) width=160 height=90
       if info.staged:
         button "Update" press=apply"#,

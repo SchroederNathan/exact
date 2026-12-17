@@ -25,10 +25,10 @@ impl CapturedInputs {
         clock: bool,
         scroll: bool,
         companion: bool,
-        dialogs: bool,
+        host_shown: bool,
     ) -> Option<Self> {
         use exact_plan::EventKind;
-        let shown = dialogs
+        let shown = host_shown
             || super::sharing::uses_share(plan)
             || crate::selection::alerts(plan)
             || crate::selection::hrefs(plan)

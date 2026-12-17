@@ -854,7 +854,9 @@ fn seeded_activity_drawing_requires_every_service_before_launch() {
     let with_page = compile(&page);
     assert!(prepare(&with_page, &roster).is_err());
     bundled(&with_page).unwrap();
+    bundled(&compile(&page.replace("reload()", r#"setScheme("dark")"#))).unwrap();
     for change in [
+        r#"setScheme("dark", "light")"#,
         "deliveryActivate()",
         "reload(\"preview\")",
         "send reply = unsupported(1)",
