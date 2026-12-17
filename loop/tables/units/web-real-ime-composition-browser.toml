@@ -8,7 +8,6 @@ builds = "Build the exact CLI publisher before running the Chromium IME composit
 exclusive = ["build-directory", "browser", "bun-install"]
 
 gate = false
-# defects-web-chrome runs this unit each hour.
 daily = true
 platform = "linux"
 
@@ -28,4 +27,4 @@ paths = [
 
 requires = ["command -v bun"]
 
-reason = "Drive real Chromium CDP IME composition across release and development static-web publications (single-line input, multiline textarea, clamped repair, mid-string insertion, cancellation, and pre-hydration composition) and refuse marked-text overwrite, dropped commit, double commit, and early-hydration clobber seeds."
+reason = "Drive Chromium composition through DevTools in both publications. Check conversion, cancellation and field repair. Reject overwritten text, duplicate delivery and a missing composition end."

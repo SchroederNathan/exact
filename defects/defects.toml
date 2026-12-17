@@ -237,7 +237,8 @@ class = "real-ime-composition"
 platform = "web-chrome"
 unit = "web-real-ime-composition-browser"
 seed = "chrome-ime-composition"
-expect = "marked text overwritten during active IME composition"
+expect = ""
+awaited = "Exercise composition from an installed input method in a scheduled Chrome seed."
 
 [[defect]]
 id = "real-ime-composition-web-safari"
