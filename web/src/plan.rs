@@ -3,7 +3,7 @@
 
 use exact_core_engine::{project_static_snapshot_indexed, DevStyleSnapshot, PlanIndex};
 use exact_core_route::Routes;
-use exact_plan::{HandlersId, HandlersRow, TimersRow};
+use exact_plan::{ActionsId, HandlersId, HandlersRow, TimersRow};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -612,6 +612,30 @@ impl<'p> Plan<'p> {
     pub(crate) fn view_bindings(&self) -> impl Iterator<Item = exact_plan::BindingsRow> + '_ {
         self.view_nodes()
             .flat_map(move |(_, node)| node.bindings.iter().map(move |id| self.binding(id)))
+    }
+
+    // An action prop has an empty body. Its callers supply the actions that run,
+    // possibly through another component's prop at the same use site.
+    pub(crate) fn action_targets(&self, mut pending: Vec<ActionsId>) -> Vec<ActionsId> {
+        let mut seen = BTreeSet::new();
+        let mut targets = Vec::new();
+        while let Some(action) = pending.pop() {
+            if !seen.insert(action.0) {
+                continue;
+            }
+            if let Some((def, slot)) = self.component_action_prop(action) {
+                pending.extend(
+                    self.component_use_frames
+                        .iter()
+                        .filter(|f| self.component_use(f.use_id).def == def)
+                        .filter_map(|f| f.action_args.iter().nth(slot as usize))
+                        .map(|id| self.component_use_action(id).target),
+                );
+            } else {
+                targets.push(action);
+            }
+        }
+        targets
     }
 
     pub(crate) fn view_handlers(

@@ -301,33 +301,16 @@ fn body_shows_dialog(plan: &Plan, body: Code) -> bool {
         .any(|i| dialog_command(plan, &i))
 }
 
-// A framed field can forward its edit or blur through several callers. Follow only
-// the matching action prop at each use, visiting shared targets once.
 fn field_opens_dialog(plan: &Plan) -> bool {
-    let mut pending: Vec<_> = plan
+    let fields = plan
         .handlers
         .iter()
         .filter(|h| matches!(h.event, EventKind::Blur | EventKind::Change))
         .map(|h| h.action)
         .collect();
-    let mut seen = std::collections::BTreeSet::new();
-    while let Some(action) = pending.pop() {
-        if !seen.insert(action.0) {
-            continue;
-        }
-        if let Some((def, slot)) = plan.component_action_prop(action) {
-            pending.extend(
-                plan.component_use_frames
-                    .iter()
-                    .filter(|f| plan.component_use(f.use_id).def == def)
-                    .filter_map(|f| f.action_args.iter().nth(slot as usize))
-                    .map(|id| plan.component_use_action(id).target),
-            );
-        } else if body_shows_dialog(plan, plan.action(action).body) {
-            return true;
-        }
-    }
-    false
+    plan.action_targets(fields)
+        .into_iter()
+        .any(|id| body_shows_dialog(plan, plan.action(id).body))
 }
 
 fn can_remove_dialog(plan: &Plan, body: Code, dialog: usize) -> bool {

@@ -203,6 +203,18 @@ fn nested_focus_commit_fixture_publishes() {
     publish("focus", include_str!("fixtures/turn-focus.contract"), true);
 }
 
+const FORWARDED_FIELD: &str = r#"
+component Wrapper(onExit: action(), keyName: string):
+  view:
+    column:
+      Trigger(onExit=onExit, keyName=keyName)
+
+component Trigger(onExit: action(), keyName: string):
+  view:
+    column:
+      input blur=onExit aria-label="Redirect" testId=keyName
+"#;
+
 fn change_before_blur(source: &str) -> String {
     let edit = replace_fixture(source, "    showModal(\"notice\")\n", "");
     let edit = replace_fixture(
@@ -319,17 +331,7 @@ component App:
         r#"      input blur=redirect aria-label="Redirect" testId="modal-blur""#,
         r#"      Wrapper(onExit=redirect, keyName="modal-blur")
       Wrapper(onExit=receive, keyName="quiet-blur")"#,
-    ) + r#"
-component Wrapper(onExit: action(), keyName: string):
-  view:
-    column:
-      Trigger(onExit=onExit, keyName=keyName)
-
-component Trigger(onExit: action(), keyName: string):
-  view:
-    column:
-      input blur=onExit aria-label="Redirect" testId=keyName
-"#;
+    ) + FORWARDED_FIELD;
     covered_publications("blur-forwarded", &forwarded);
     let (plain, _) = source
         .split_once("      for t in nav.tabs key=t.name:")
@@ -456,6 +458,34 @@ component Trigger(onExit: action(), keyName: string):
         "      text `${pushed}` testId=\"pushed\"\n      text top(nav).url",
     );
     covered_publications("blur-persist", &persisted);
+}
+
+#[test]
+fn split_routes_follow_field_action_arguments() {
+    let storefront = include_str!("fixtures/storefront/app.contract");
+    let fields = replace_fixture(
+        storefront,
+        r#"    column navigationKey="main" navigate=goTo:"#,
+        r#"    column navigationKey="main" navigate=goTo:
+      text top(nav).url testId="route"
+      Wrapper(onExit=leave, keyName="first")
+      Wrapper(onExit=leave, keyName="second")"#,
+    ) + FORWARDED_FIELD;
+    for (case, action, split) in [
+        ("control", "zero = 1", true),
+        ("redir", r#"nav = go(nav, "/")"#, false),
+        ("nested", r#"nav = go(nav, "/catering")"#, false),
+    ] {
+        let source = replace_fixture(
+            &fields,
+            "  view:\n    column navigationKey=\"main\"",
+            &format!("  state zero = 0\n  action leave:\n    {action}\n  view:\n    column navigationKey=\"main\""),
+        );
+        publish_with(&format!("blur-tx-{case}"), &source, false, |out| {
+            let home = std::fs::read_to_string(out.join("index.html")).unwrap();
+            assert_eq!(home.contains("verifiedRegion"), split, "{case}");
+        });
+    }
 }
 
 #[test]

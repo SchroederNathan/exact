@@ -35,7 +35,7 @@ pub(crate) fn own_selection(
 
 /// Whether a route-frame marker sits under a route-name guard or an unbaked arm, so that
 /// some route's template can lack it.
-pub(super) fn guarded_frames(plan: &Plan) -> bool {
+pub(crate) fn guarded_frames(plan: &Plan) -> bool {
     let guards = name_guards(plan);
     plan.nodes.iter().any(|node| {
         if !crate::routes::entry_frame(plan, &node) {
@@ -287,14 +287,17 @@ pub(super) fn uses_router_value(plan: &Plan, ops: &[exact_plan::bytecode::Instru
     })
 }
 
-pub(super) fn router_operation(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
+fn router_operation(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
+    changes_router(plan, op) || op.op == Opcode::Call && op.args[0] == Stdlib::Stack as u64
+}
+
+pub(crate) fn changes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
     writes_router(plan, op)
         || op.op == Opcode::Call
             && matches!(
                 Stdlib::from_wire(op.args[0] as u8),
                 Some(
-                    Stdlib::Stack
-                        | Stdlib::Push
+                    Stdlib::Push
                         | Stdlib::Replace
                         | Stdlib::Go
                         | Stdlib::Open

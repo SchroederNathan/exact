@@ -224,6 +224,30 @@ test('a focused field submits on blur through the deferred navigation module',as
   .toEqual([[],null,['routeFocus is not defined']]);
 });
 
+for(const [variant,path,visible] of [['control','/order','menu-card'],['redir','/','home-page'],['nested','/catering','catering-page']]){
+ test('a forwarded field action keeps the storefront and intercepted link in sync on '+variant,async()=>{
+  const name='blur-tx-'+variant;
+  const result=await page(name,async evaluate=>{
+   await evaluate(`{
+    const input=get('vip-input');
+    input.value='visitor@example.com';
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+   }`);
+   const ready=signal=>fixtureReady({evaluate},name,signal);
+   await ready("!!navigation.currentEntry?.getState()?.router");
+   await evaluate(`{
+    window.blurs=0;
+    get('first').addEventListener('blur',()=>blurs++);
+    get('first').focus();
+    click('nav-order');
+   }`);
+   await ready("blurs&&!navigation.transition");
+   return evaluate(`[location.pathname,get('route').textContent,navigation.currentEntry.getState()?.router?.stack.at(-1)[2],
+    !!get('${visible}')?.getClientRects().length,blurs,pageErrors]`);
+  },undefined,"!!document.querySelector('[data-testid=vip-input]')");
+  expect(result).toEqual([path,path,path,true,1,[]]);
+ });
+}
 async function storefrontLinks(){
  const read=()=>[location.pathname,navigation.currentEntry.getState()?.router?.stack.at(-1)[2],
   ['home','order','about'].find(id=>get(id+'-page'))];

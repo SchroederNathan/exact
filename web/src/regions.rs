@@ -27,7 +27,8 @@ mod name_guards;
 pub(crate) use eligibility::REPEATED_MANIFEST;
 use eligibility::*;
 pub(crate) use eligibility::{
-    admit_stack_entry, can_defer, data_eligible, eligible, own_selection, share_url, stack_views,
+    admit_stack_entry, can_defer, changes_router, data_eligible, eligible, guarded_frames,
+    own_selection, share_url, stack_views,
 };
 use loader::*;
 use name_guards::*;
@@ -713,10 +714,6 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
         }
     }
     codes
-}
-
-pub(crate) fn guarded_frames_pub(plan: &Plan) -> bool {
-    guarded_frames(plan)
 }
 
 pub(crate) fn has_multi_route_guards(plan: &Plan) -> bool {
