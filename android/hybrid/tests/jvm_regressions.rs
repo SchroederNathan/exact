@@ -297,6 +297,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/app/src/main/java/exact/android/ExactProtocolStub.kt"));
     full_kt.push(root.join("modules/packages/clipboard/android/ClipboardText.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageErrorsTest.kt"));
@@ -354,6 +355,7 @@ object PlainStubParityTest {
         check(exact.android.images.ImageStore::class.java.superclass == Any::class.java)
         check(exact.android.images.ImageDemandSpec::class.java.declaredFields.map { it.name }.toSet() ==
             setOf("url", "widthPx", "heightPx", "fit", "priority"))
+        check(!ROOT_SETTINGS)
         check(!EXACT_NATIVE_VIEWS_ENABLED) { "stub build must compile with EXACT_NATIVE_VIEWS_ENABLED=false" }
         val s = SceneState()
         val p = SceneNode(1).apply {
@@ -477,6 +479,16 @@ object PlainStubParityTest {
         "kotlinc PlainStubParityTest against stub_classes",
     );
     remove_unused_stubs(&stub_classes);
+    let android = stub_classes.join("exact/android");
+    assert!(!android.join("SettingsStubKt.class").exists());
+    assert!(!android.join("SettingsNative.class").exists());
+    for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
+        let app = fs::read(classes.join("exact/android/ExactApplication.class")).unwrap();
+        for name in ["SettingsKt", "createApp", "getSharedPreferences"] {
+            let present = app.windows(name.len()).any(|part| part == name.as_bytes());
+            assert_eq!(present, selected, "{name} in {classes:?}");
+        }
+    }
     let plain_run_cp = format!(
         "{}:{}:{}:{}:{}",
         stub_android_classes.display(),
