@@ -16,6 +16,7 @@ object ImageErrorsTest {
     @JvmStatic
     fun main(args: Array<String>) {
         recoveryOutlivesBitmapEviction()
+        resizeDuringSettlement()
         recoveryDuringValidation()
         recheckBeforeOwnerPost()
         snapshotPreservesOnlyContinuousMounts()
@@ -70,6 +71,36 @@ object ImageErrorsTest {
         errors.decoded(keys, null)
         errors.drain()
         check(!errors.offer(large)) { "Recovery forgot an already delivered mount" }
+    }
+
+    private fun resizeDuringSettlement() {
+        val resized = large.copy(node = avatar.node)
+        for (accepted in listOf(false, true)) {
+            for (failed in listOf(false, true)) {
+                val errors = ImageErrors { true }
+                val posts = Posts(errors)
+                errors.sync(listOf(avatar))
+                errors.failed(listOf(avatar.key()))
+                posts.flush()
+                errors.decoded(setOf(resized.key()), null)
+                errors.sync(listOf(resized))
+                check(!errors.canPost(avatar))
+                if (failed) {
+                    errors.failed(listOf(resized.key()))
+                    errors.drain()
+                }
+                posts.finish(retry = !accepted)
+                val needed = failed && !accepted
+                check((posts.settle != null) == needed) { "Resize carried the wrong bitmap failure" }
+                if (needed) {
+                    check(errors.canPost(resized))
+                    posts.finish()
+                }
+                errors.failed(listOf(resized.key()))
+                posts.flush()
+                check((posts.settle != null) == (!accepted && !failed))
+            }
+        }
     }
 
     private fun recoveryDuringValidation() {

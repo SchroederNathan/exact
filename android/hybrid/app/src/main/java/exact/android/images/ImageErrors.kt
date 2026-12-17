@@ -45,6 +45,8 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     private val seen = HashMap<Int, Mount>()
     private val pending = TreeSet<Int>()
     private var sending: Mount? = null
+    // The mount can resize while its callback settles. Only a failed size may retry.
+    private var retryKey: ImageCacheKey? = null
     private var queuedAt = 0L
     @Volatile private var queued: ImageDemandSpec? = null
 
@@ -65,8 +67,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
             if (failedByKey.isEmpty()) return
             val outcomes = failedByKey
             failedByKey = HashMap()
-            // Drain peers before they can hide. Keep a recovery for the owner until it settles.
-            val active = sending?.spec?.key()
+            val active = retryKey
             if (active != null && outcomes[active] == false) failedByKey[active] = false
             outcomes
         }
@@ -93,6 +94,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         scene = null
         generation = null
         sending = null
+        retryKey = null
         recovering = false
     }
 
@@ -128,6 +130,10 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
             ) {
                 retire(spec.node)
             } else {
+                if (mount === sending && old.key() != spec.key()) {
+                    retryKey = null
+                    queued = null
+                }
                 mount.spec = spec
                 mount.demanded = true
             }
@@ -168,7 +174,10 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     }
 
     fun offer(spec: ImageDemandSpec): Boolean {
-        if (spec.node in seen) return false
+        seen[spec.node]?.let {
+            if (it === sending && retryKey == null && it.spec.key() == spec.key()) retryKey = spec.key()
+            return false
+        }
         val mount = Mount(spec)
         seen[spec.node] = mount
         pending.add(spec.node)
@@ -195,7 +204,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     }
 
     fun refused(revision: Long) {
-        sending?.refusedAt = revision
+        if (queued != null) sending?.refusedAt = revision
     }
 
     /** An action can replace another image. Wait for its scene before taking the next target. */
@@ -204,6 +213,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         drain()
         val mount = next() ?: return
         sending = mount
+        retryKey = mount.spec.key()
         queuedAt = scene?.revision ?: 0L
         queued = mount.spec
         post(mount.spec) done@{ retry ->
@@ -211,7 +221,10 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
             queued = null
             sending = null
             val id = mount.spec.node
-            if (retry && seen[id] === mount) pending.add(id)
+            if (retry && seen[id] === mount) {
+                if (retryKey != null) pending.add(id) else seen.remove(id)
+            }
+            retryKey = null
             dispatch(post)
         }
     }
