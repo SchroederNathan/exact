@@ -290,7 +290,7 @@ fn stamp(
         || app.world.is_some()
         || app.regions.is_some()
         || matches!(
-            app.provider(plan),
+            app.provider(plan).base(),
             api::Provider::Account
                 | api::Provider::Providers
                 | api::Provider::Script
@@ -527,7 +527,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         });
     }
     if provider.has_activities() {
-        result["activities"] = api::activity::report();
+        result["activities"] = api::activity::report(&app);
     }
     let account = result["account"]["requires"].as_str().map(str::to_owned);
     let trial = "Linux game trial. Full HD missed frame and input budgets. Physical displays and a second GPU remain unqualified.";
@@ -543,7 +543,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             if let Some(message) = account.as_deref() {
                 message
             } else if provider.has_activities() {
-                api::activity::LIFETIME
+                api::activity::summary(&app)
             } else if let Some(profile) = app.regions {
                 profile.summary()
             } else if app.world.is_some() {
@@ -606,7 +606,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         text.push_str(&format!("\n{message}"));
     }
     if product.provider.has_activities() {
-        text.push_str(&format!("\n{}", api::activity::LIFETIME));
+        text.push_str(&format!("\n{}", api::activity::summary(&app)));
     }
     if matches!(product.provider, api::Provider::World(_)) {
         text.push_str(&format!("\n{trial}"));
@@ -679,14 +679,15 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
                 continue;
             }
         };
-        if current.provider == api::Provider::Documents || next.provider == api::Provider::Documents
+        if current.provider.base() == api::Provider::Documents
+            || next.provider.base() == api::Provider::Documents
         {
             eprintln!("Document windows remain open to preserve drafts. Close them and run exact dev linux to load this build.");
             continue;
         }
         // These providers can present before the old process releases its leases.
         let candidate = if matches!(
-            next.provider,
+            next.provider.base(),
             api::Provider::DrawingActivities
                 | api::Provider::World(_)
                 | api::Provider::Regions
@@ -735,7 +736,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
 
 fn launch(app: &Product, root: &Path) -> Result<Child, String> {
     let mut command = Command::new(app.executable());
-    if app.provider == api::Provider::Documents {
+    if app.provider.base() == api::Provider::Documents {
         command.current_dir(root);
     }
     if app.provider == api::Provider::Regions {

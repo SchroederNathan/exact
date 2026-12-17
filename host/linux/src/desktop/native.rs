@@ -7,12 +7,20 @@ use gtk4::{
 };
 use std::fmt::Write;
 
-// An empty GTK cycle can finish between native activation and the reply.
+pub(super) fn wheel_step(
+    shift: i32,
+    mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
+) -> bool {
+    // A shifted document still needs its rows from the worker.
+    shift == 0 && events.any(|(unit, stop)| unit == gdk::ScrollUnit::Wheel && !stop)
+}
+
+// An input arriving just after paint can miss the next refresh.
 // Advance only the pending clock source. GTK still runs layout and paint.
-pub(super) fn draw_activation(window: &Window) {
+pub(super) fn draw_input(widget: &Widget) {
     use glib::translate::{from_glib_none, ToGlibPtr};
     let context = glib::MainContext::default();
-    let Some(clock) = window.frame_clock().filter(|_| context.is_owner()) else {
+    let Some(clock) = widget.frame_clock().filter(|_| context.is_owner()) else {
         return;
     };
     // SAFETY: GTK owns the clock and its sources on this thread. Keep the
@@ -217,6 +225,7 @@ pub(super) struct Native {
     content: Option<Fixed>,
     pub scroll: Option<scroll::Scroll>,
     background: Background,
+    drawing: raster::Drawing,
     pub pose: Option<Rc<Cell<photo::Pose>>>,
     pub menu: Option<Box<layers::Command>>,
     handle: Option<Box<height::Mount>>,
@@ -725,6 +734,7 @@ impl Native {
             #[cfg(feature = "showcase")]
             region: None,
             background: Background::default(),
+            drawing: raster::Drawing::default(),
             parent: c.parent,
             pose: None,
             dataset: c
@@ -748,7 +758,7 @@ impl Native {
     pub fn apply(&mut self, c: &Control, ack: u64) {
         let w = &self.widget;
         if let (Some(mount), Some(handle)) = (&self.handle, &c.handle) {
-            mount.displayed.set(handle.height);
+            mount.displayed.set((handle.height, handle.deliveries));
         }
         if c.meta.height_owner {
             w.set_overflow(gtk4::Overflow::Hidden);
@@ -913,8 +923,12 @@ impl Native {
         {
             captioned_symbol(w.downcast_ref::<Button>().unwrap(), c);
         } else if let Some(photo) = &c.photo {
-            photo.apply(w, c.palette.dark);
+            // A button can replace its child. Only a direct drawing area keeps its callback.
+            if !w.is::<DrawingArea>() || self.drawing.changed(photo) {
+                photo.apply(w, c.palette.dark);
+            }
         } else if let Some(graphic) = &c.graphic {
+            self.drawing = raster::Drawing::default();
             graphic.apply(w, c.palette.dark);
         } else if let Some(field) = w.downcast_ref::<Entry>() {
             field.set_editable(field_state(field, c));

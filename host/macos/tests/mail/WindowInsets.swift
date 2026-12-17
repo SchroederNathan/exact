@@ -14,11 +14,18 @@ extension ExactMacAppDelegate {
       while true {
         let top = max(
           0, content.convert(content.bounds, to: nil).maxY - window.contentLayoutRect.maxY)
-        let screen = window.screen?.safeAreaInsets.top ?? 1
+        let displayTop = window.screen?.safeAreaInsets.top
+        let screen = displayTop ?? 1
         let safe = host.safeAreaInsets.top
+        let readout = find("readout").flatMap { host.snapshot?.text($0) } ?? ""
+        let native = find("native").flatMap { host.snapshot?.text($0) } ?? ""
+        let expectedReadout = "\(Int(top.rounded())),\(Int(screen.rounded()))"
+        let nativeExpected = [top, displayTop ?? -1, safe].map { String(Int($0.rounded())) }.joined(
+          separator: ",")
         if window.styleMask.contains(.fullSizeContentView) == cover,
           cover ? top > 0 : top == 0,
           height("content") == Float(top), height("screen") == Float(screen),
+          native == nativeExpected, readout == expectedReadout,
           height("view") == Float(safe), find("toggle") != nil
         {
           guard let badge = find("badge").flatMap({ host.views[$0] }),
@@ -36,7 +43,7 @@ extension ExactMacAppDelegate {
         }
         if Date() > deadline {
           fatalError(
-            "cover \(cover), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
+            "cover \(cover), native \(native), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
           )
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -46,6 +53,31 @@ extension ExactMacAppDelegate {
       guard let id = find("toggle"), host.performAccessiblePress(id) else { fatalError("toggle") }
     }
     verify(false)
+    guard let port = find("port").flatMap({ host.views[$0] as? SceneScrollView }),
+      let adjust = find("adjust")
+    else { fatalError("missing scroll settings") }
+    func measured() -> String { find("adjusted").flatMap { host.snapshot?.text($0) } ?? "" }
+    func native() -> String {
+      let edges = port.contentView.contentInsets
+      return [edges.top, edges.right, edges.bottom, edges.left].map { String(Int($0)) }.joined(
+        separator: ",")
+    }
+    for (index, active) in [false, true, false].enumerated() {
+      if index != 0 { precondition(host.performAccessiblePress(adjust)) }
+      let inset = active ? NSEdgeInsets(top: 12, left: 6, bottom: 14, right: 4) : NSEdgeInsets()
+      let track = active ? NSEdgeInsets(top: 6, left: 2, bottom: 3, right: 7) : NSEdgeInsets()
+      let deadline = Date().addingTimeInterval(5)
+      while !NSEdgeInsetsEqual(port.contentView.contentInsets, inset)
+        || !NSEdgeInsetsEqual(port.scrollerInsets, track) || measured() != native()
+      {
+        if Date() > deadline {
+          fatalError(
+            "scroll settings \(active), clip \(port.contentView.contentInsets), scrollers \(port.scrollerInsets), measured \(measured())"
+          )
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+      }
+    }
     toggle()
     verify(true)
     let original = host.additionalSafeAreaInsets

@@ -4,12 +4,12 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Seek},
     path::PathBuf,
-    process::{Child, Output, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{
         mpsc::{self, Receiver},
         Mutex,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 /// The app's entry events, its refusal line, and the system's request to confirm an open.
@@ -73,11 +73,8 @@ impl Drop for Events {
 
 /// The simulator commands used by a lease must end even when CoreSimulator stalls.
 pub fn simctl(args: &[&str]) -> Result<String> {
-    let seconds = if args.first() == Some(&"bootstatus") {
-        90
-    } else {
-        30
-    };
+    let booting = args.starts_with(&["bootstatus"]);
+    let seconds = if booting { 90 } else { 30 };
     simctl_with_limit(args, Duration::from_secs(seconds))
 }
 
@@ -90,24 +87,13 @@ fn simctl_with_limit(args: &[&str], limit: Duration) -> Result<String> {
 pub fn simctl_output(args: &[&str], limit: Duration) -> Result<Output> {
     let mut command = tool_command("xcrun");
     command.arg("simctl").args(args).current_dir(root());
-    let stage = args.join(" ");
-    let stamp = SystemTime::UNIX_EPOCH
-        .elapsed()
-        .map_err(|e| e.to_string())?
-        .as_nanos();
-    let capture = |stream| -> Result<fs::File> {
-        let thread = std::thread::current().id();
-        let path = std::env::temp_dir().join(format!(
-            "exact-simctl-{}-{thread:?}-{stamp}-{stream}",
-            std::process::id()
-        ));
-        let file =
-            fs::File::create_new(&path).map_err(|e| format!("capture simctl {stage}: {e}"))?;
-        fs::remove_file(path).map_err(|e| format!("unlink simctl {stage} capture: {e}"))?;
-        Ok(file)
-    };
-    let mut stdout = capture("stdout")?;
-    let mut stderr = capture("stderr")?;
+    simctl_until(command, &args.join(" "), limit)
+}
+
+fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<Output> {
+    let capture = || tempfile::tempfile().map_err(|e| format!("capture simctl {stage}: {e}"));
+    let mut stdout = capture()?;
+    let mut stderr = capture()?;
     let mut child = command
         .stdout(stdout.try_clone().map_err(|e| e.to_string())?)
         .stderr(stderr.try_clone().map_err(|e| e.to_string())?)
@@ -115,7 +101,7 @@ pub fn simctl_output(args: &[&str], limit: Duration) -> Result<Output> {
         .map_err(|e| {
             Failure::environment(format!("cannot start simctl {stage}: {e}; check Xcode"))
         })?;
-    let status = wait_for_simctl(&mut child, &stage, limit)?;
+    let status = wait_for_simctl(&mut child, stage, limit)?;
     let read = |file: &mut fs::File| {
         let mut bytes = Vec::new();
         file.rewind()
@@ -130,11 +116,7 @@ pub fn simctl_output(args: &[&str], limit: Duration) -> Result<Output> {
     })
 }
 
-fn wait_for_simctl(
-    child: &mut Child,
-    stage: &str,
-    limit: Duration,
-) -> Result<std::process::ExitStatus> {
+fn wait_for_simctl(child: &mut Child, stage: &str, limit: Duration) -> Result<ExitStatus> {
     let until = Instant::now() + limit;
     loop {
         match child.try_wait() {
@@ -491,6 +473,14 @@ impl Simulator {
     pub fn delete(&mut self) -> Result<()> {
         self.stop_all();
         self.discard()
+    }
+
+    /// A probe can fail by design. Keep its exit status and both streams.
+    pub fn run_probe(&self, binary: &std::path::Path) -> Result<Output> {
+        let mut command = tool_command("xcrun");
+        command.args(["simctl", "spawn", &self.id]).arg(binary);
+        let stage = format!("spawn {} {}", self.id, binary.display());
+        simctl_until(command, &stage, Duration::from_secs(30))
     }
 
     pub fn install(&self, product: &Product) -> Result<()> {
