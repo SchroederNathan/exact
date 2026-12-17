@@ -105,6 +105,7 @@ func exact_snapshot_side_text(
 }
 
 final class Snapshot {
+  var entries: [ExactSceneEntry] = []
   var subtitles: [UInt32: String] = [:]
   func text(_ id: UInt32) -> String { subtitles[id] ?? "" }
   let store = FakeSideStore()
@@ -213,6 +214,8 @@ struct ChromeBarItemsMain {
       ExactSceneEntry(visit: 2, node: 20, outlet: 1, column: 0),
     ]
 
+    snap.entries = session.entriesByOutlet[1]!
+
     // Detail route (node 20) has header (node 21) -> [leading 22, trailing 23 ("Restore"), trailing 24 (gear)]
     let headerView = UIView()
     session.views[21] = headerView
@@ -263,8 +266,10 @@ struct ChromeBarItemsMain {
     session.controllers[3] = sheet
     session.modals.navigation[9] = UINavigationController(rootViewController: sheet)
     session.modal = ExactSceneEntry(visit: 3, node: 30, outlet: 1, column: 0)
+    snap.entries.append(session.modal!)
     session.applyModalChrome()
     check(session.projectedModal === sheet, "module missed a modal route")
+    snap.entries.removeLast()
     session.modal = nil
     session.modals.navigation[9] = nil
     session.controllers[3] = nil

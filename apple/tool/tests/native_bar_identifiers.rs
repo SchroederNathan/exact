@@ -332,6 +332,7 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
 }
 
 final class Snapshot {
+  var entries: [ExactSceneEntry] = []
   func text(_ id: UInt32) -> String { "" }
   let store = TextStore()
   var raw: UnsafeMutableRawPointer { Unmanaged.passUnretained(store).toOpaque() }
@@ -478,6 +479,8 @@ enum Main {
       ExactSceneEntry(visit: 100, node: 10, outlet: 1, column: 0),
       ExactSceneEntry(visit: 200, node: 20, outlet: 1, column: 0),
     ]
+
+    snap.entries = session.groups[1]!
 
     // Authored back button (node 30) and native tab bar (node 40, tabs 41 & 42).
     let backBtn = UIButton(type: .system)
@@ -654,6 +657,20 @@ enum Main {
     snap.chromes[20]?.bar = 0
     session.applyNavigationChrome(changed: true, coverage: [])
     check(session.chromeOwnsBackTestIdentifier(30), "restored bar must own the identifier")
+    session.groups[1]![1].node = 50
+    snap.entries = session.groups[1]! + [ExactSceneEntry(visit: 300, node: 20, outlet: 1, column: 0)]
+    session.controllers[300] = UIViewController()
+    session.applyNavigationChrome(changed: true, coverage: [])
+    snap.nodes[30]?.flags = SceneFlag.disabled
+    session.applyNavigationChrome(changed: false, coverage: [], gates: [30])
+    check(!session.chromeOwnsBackTestIdentifier(30), "inactive Back retained the retagged controller")
+    check(detailVC.navigationItem.leftBarButtonItem == nil, "inactive Back replaced the new route")
+
+    snap.nodes[30]?.flags = 0
+    session.groups[1]![1].node = 20
+    snap.entries = session.groups[1]!
+    session.applyNavigationChrome(changed: true, coverage: [])
+    check(session.chromeOwnsBackTestIdentifier(30), "returning visit lost its Back binding")
     snap.nodes[30] = nil
     session.applyNavigationChrome(changed: false, coverage: [], nodesRemoved: true)
     check(!session.chromeOwnsBackTestIdentifier(30), "removed controls must release their Back binding")

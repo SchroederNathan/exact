@@ -224,19 +224,25 @@ private final class ChromeBarCache {
     return true
   }
 
-  func prune(liveControllers: Set<ObjectIdentifier>, in scene: Snapshot) {
-    func live(_ controller: UIViewController?) -> Bool {
-      controller.map { liveControllers.contains(ObjectIdentifier($0)) } == true
+  func prune(liveControllers: [UInt64: UIViewController], in scene: Snapshot) {
+    var routes: [ObjectIdentifier: UInt32] = [:]
+    for entry in scene.entries {
+      if let c = liveControllers[entry.visit] { routes[ObjectIdentifier(c)] = entry.node }
     }
-    entries = entries.filter { live($0.value.controller) }
+    entries = entries.filter { key, e in e.controller != nil && routes[key] == e.signature.route }
     itemsByNode = itemsByNode.filter { id, item in
       guard scene.node(id) != nil, let owner = (item as? ProjectedBarButton)?.owner,
         let row: ExactSceneChromeItem = scene.row(id, .chromeitem)
       else { return false }
       return entries[ObjectIdentifier(owner)]?.signature.route == row.route
     }
-    titles = titles.filter { live($0.value.controller) }
-    backByNode = backByNode.filter { scene.node($0.key) != nil && live($0.value.controller) }
+    titles = titles.filter { $0.value.controller != nil && routes[$0.key] != nil }
+    backByNode = backByNode.filter { id, back in
+      guard let c = back.controller, routes[ObjectIdentifier(c)] == back.routeNode,
+        let row: ExactSceneChrome = scene.row(back.routeNode, .chrome)
+      else { return false }
+      return row.back == id && scene.node(id) != nil
+    }
   }
 
   static func attached(to view: SessionView) -> ChromeBarCache? {
@@ -354,9 +360,8 @@ extension SessionView {
   func updateChromeBarItemTestIdentifier(_ id: UInt32, _ identifier: String?) {
     guard let cache = ChromeBarCache.attached(to: self) else { return }
     let next = (identifier?.isEmpty == false) ? identifier : nil
-    if let item = cache.itemsByNode[id], item.accessibilityIdentifier != next {
-      item.accessibilityIdentifier = next
-    }
+    let item = cache.itemsByNode[id]
+    if item?.accessibilityIdentifier != next { item?.accessibilityIdentifier = next }
     if let binding = cache.backByNode[id], let controller = binding.controller, let s = snapshot {
       applyChromeBarItems(
         controller, routeNode: binding.routeNode, chrome: chrome(binding.routeNode), in: s)
@@ -366,23 +371,21 @@ extension SessionView {
     _ controller: UIViewController, routeNode: UInt32, chrome: ExactSceneChrome?, in s: Snapshot
   ) {
     let cache = ChromeBarCache.ensure(on: self)
-    let backKey: ChromeBackKey?
     #if TEST_IDENTIFIERS || BACK_GUARDS
+      var backKey: ChromeBackKey?
       if let backNode = chrome?.back, cache.backByNode[backNode]?.controller === controller,
         let node = s.node(backNode)
       {
         let identifier = testIdentifier(backNode).flatMap { $0.isEmpty ? nil : $0 }
         let disabled = node.flags & SceneFlag.disabled != 0
-        backKey =
-          disabled || identifier != nil
-          ? ChromeBackKey(id: backNode, testId: identifier, disabled: disabled) : nil
-      } else {
-        backKey = nil
+        if disabled || identifier != nil {
+          backKey = ChromeBackKey(id: backNode, testId: identifier, disabled: disabled)
+        }
       }
     #else
-      backKey = nil
+      let backKey: ChromeBackKey? = nil
     #endif
-    let hasHeader = chrome != nil && chrome?.bar != 2 && chrome?.header != 0
+    let hasHeader = chrome.map { $0.bar != 2 && $0.header != 0 } ?? false
     guard hasHeader || backKey != nil else {
       cache.updateSignature(nil, for: controller)
       let bar = controller.navigationItem
@@ -573,11 +576,9 @@ extension SessionView {
       #endif
       refreshChromeBadges(self, touched, ancestors)
     }
-    if !changed, !gates.isEmpty, let cache = ChromeBarCache.attached(to: self),
-      !cache.backByNode.isEmpty
-    {
+    if !changed, !gates.isEmpty, let back = ChromeBarCache.attached(to: self)?.backByNode {
       for node in gates {
-        guard let binding = cache.backByNode[node], !itemRoutes.contains(binding.routeNode),
+        guard let binding = back[node], !itemRoutes.contains(binding.routeNode),
           let controller = binding.controller
         else { continue }
         applyChromeBarItems(
@@ -637,8 +638,7 @@ extension SessionView {
       if view.isHidden != hidden { view.isHidden = hidden }
     }
     if changed || nodesRemoved || !itemRoutes.isEmpty {
-      ChromeBarCache.attached(to: self)?.prune(
-        liveControllers: Set(controllers.values.map(ObjectIdentifier.init)), in: s)
+      ChromeBarCache.attached(to: self)?.prune(liveControllers: controllers, in: s)
     }
     if !changed && !touched.isEmpty { refreshChromeTitles(touched) }
   }

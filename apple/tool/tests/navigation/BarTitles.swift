@@ -77,6 +77,7 @@ extension ChromeBarItemsMain {
     let headerItems = snap.kids[21]!
     func retag(_ route: UInt32) {
       session.entriesByOutlet[1]![1].node = route
+      snap.entries[1].node = route
       snap.chromes[route] = snap.chromes[20]
       snap.chromes[route]?.node = route
       for id in headerItems { snap.chromeItems[id]?.route = route }
@@ -168,11 +169,14 @@ extension ChromeBarItemsMain {
     let nav = UINavigationController()
     session.navigation[1] = nav
     session.controllers = [1: a, 2: b, 3: UIViewController()]
-    func show(_ entries: [(UInt64, UInt32)]) {
-      session.entriesByOutlet[1] = entries.map {
-        ExactSceneEntry(visit: $0.0, node: $0.1, outlet: 1, column: 0)
-      }
-      nav.setViewControllers(entries.map { session.controllers[$0.0]! }, animated: false)
+    func show(_ visits: [UInt64], swapped: Bool = false) {
+      scene.entries = [
+        ExactSceneEntry(visit: 1, node: swapped ? 30 : 20, outlet: 1, column: 0),
+        ExactSceneEntry(visit: 2, node: swapped ? 20 : 30, outlet: 1, column: 0),
+        ExactSceneEntry(visit: 3, node: 40, outlet: 1, column: 0),
+      ]
+      session.entriesByOutlet[1] = visits.map { scene.entries[Int($0) - 1] }
+      nav.setViewControllers(visits.map { session.controllers[$0]! }, animated: false)
       session.applyNavigationChrome(changed: true, coverage: [])
       session.pressed.removeAll()
     }
@@ -192,14 +196,14 @@ extension ChromeBarItemsMain {
     }
 
     button(22, on: 20, title: "Edit")
-    show([(1, 20)])
+    show([1])
     let first = a.navigationItem.leftBarButtonItem
     button(22, on: 30, title: "Done")
-    show([(2, 30)])
+    show([2])
     tap(b)
     check(session.pressed.map(\.0) == [22], "second tab lost its action")
     button(22, on: 20, title: "Edit")
-    show([(1, 20)])
+    show([1])
     tap(a)
     check(session.pressed.map(\.0) == [22], "reactivated tab lost its action")
     first?.primaryAction?.performWithSender(nil, target: nil)
@@ -207,26 +211,33 @@ extension ChromeBarItemsMain {
 
     let retained = a.navigationItem.leftBarButtonItem!
     button(22, on: 30, title: "Done")
-    show([(3, 40)])
+    show([3])
     button(22, on: 20, title: "Edit")
-    show([(1, 20)])
+    show([1])
     tap(a)
     retained.primaryAction?.performWithSender(nil, target: nil)
     check(session.pressed.map(\.0) == [22], "inactive move revived the old action")
 
+    let beforeSwap = a.navigationItem.leftBarButtonItem!
+    show([3], swapped: true)
+    show([1])
+    tap(a)
+    beforeSwap.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.map(\.0) == [22], "inactive visit swap revived the old action")
+
     let removed = a.navigationItem.leftBarButtonItem!
-    show([(3, 40)])
+    show([3])
     scene.chromeItems[22] = nil
     session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
     button(22, on: 20, title: "Edit")
-    show([(1, 20)])
+    show([1])
     tap(a)
     removed.primaryAction?.performWithSender(nil, target: nil)
     check(session.pressed.map(\.0) == [22], "inactive removal revived the old action")
 
     button(32, on: 30, title: "Save")
-    show([(1, 20), (2, 30)])
-    show([(1, 30), (2, 20)])
+    show([1, 2])
+    show([1, 2], swapped: true)
     tap(a)
     tap(b)
     check(session.pressed.map(\.0) == [32, 22], "swapping routes evicted a live action")

@@ -1131,6 +1131,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "reactivated tab lost its action",
         ),
         (
+            "routes[key] == e.signature.route",
+            "routes[key] != nil",
+            "inactive visit swap revived the old action",
+        ),
+        (
             "entries[ObjectIdentifier(owner)]?.signature.route == row.route",
             "row.route != 0 && entries[ObjectIdentifier(owner)] != nil",
             "inactive move revived the old action",
