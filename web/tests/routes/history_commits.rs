@@ -79,6 +79,7 @@ fn publish_history_commit_matrix() {
             &format!("            if panes || e.name == \"other\":\n              {scroller} testId=\"scroll\":\n                text \"Element content\" height=2000 width=1200 min-height=2000"),
         );
     let split = include_str!("history-commits-split.contract");
+    let held = split.replace("input input=edit", "input input=edit blur=edit(draft)");
     let split_sensitive = split.replace("input input=edit", "input type=\"password\" input=edit");
     let split_marker = split.replace("state draft = \"\"", "state draft = \"const view=\"");
     let extent = "text \"Other content\" height=";
@@ -452,6 +453,7 @@ component Stack:
         ("mounted-ready", &mounted),
         ("mounted-many", &mounted_many),
         ("split", split),
+        ("split-held", &held),
         ("split-sensitive", &split_sensitive),
         ("split-scroll", &cold),
         ("split-marker", &split_marker),

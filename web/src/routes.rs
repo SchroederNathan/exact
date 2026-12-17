@@ -314,31 +314,33 @@ fn navigation_helpers(
     js.push_str("  event.intercept({focusReset:'manual',");
     js.push_str(mode);
     if deferred {
-        js.push_str("async handler(){traversing='link';try{");
-        if literal_regions {
-            js.push_str(concat!(
-                "const factory=await regionLoad(name,event.signal);",
-                "event.signal.throwIfAborted();",
-                "regionPrepareView(name,factory,destination)();",
-                "}catch(error){regionFallback(event,error);",
-            ));
-        } else if prepare {
-            js.push_str(concat!(
-                "await regionLoad(routeURL(destination).row.name);",
-                "const draft=await regionPrepare(destination,owner,event.signal);",
-                "event.signal.throwIfAborted();",
-                "turn(draft.apply);",
-                "}catch(error){regionFallback(event,error);",
-            ));
+        // A field edit can finish while the module loads. Only the link's
+        // own turn can claim the arrival and release it before dialog focus.
+        let link = "traversing='link';";
+        let (start, ready) = if plan.facts.blur_redirects() {
+            ("", link)
         } else {
-            js.push_str(concat!(
-                "await regionLoad(routeURL(destination).row.name);",
-                "event.signal.throwIfAborted();",
-                "routeInput(destination,owner);",
-                "}catch(error){regionFallback(event,error);",
-            ));
-        }
-        js.push_str("}finally{traversing=false;}");
+            (link, "")
+        };
+        js.push_str("async handler(){");
+        js.push_str(start);
+        js.push_str("try{");
+        let apply = if literal_regions {
+            js.push_str("const factory=await regionLoad(name,event.signal);");
+            "regionPrepareView(name,factory,destination)();"
+        } else {
+            js.push_str("await regionLoad(routeURL(destination).row.name);");
+            if prepare {
+                js.push_str("const draft=await regionPrepare(destination,owner,event.signal);");
+                "turn(draft.apply);"
+            } else {
+                "routeInput(destination,owner);"
+            }
+        };
+        js.push_str("event.signal.throwIfAborted();");
+        js.push_str(ready);
+        js.push_str(apply);
+        js.push_str("}catch(error){regionFallback(event,error);}finally{traversing=false;}");
         js.push_str(reset);
         js.push_str("}});\n");
     } else if plan.facts.tx_split {

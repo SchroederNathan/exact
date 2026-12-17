@@ -702,6 +702,13 @@ const checks = {
         await wait(page, `matrix.text('route')===${cold ? "'Detail'" : "'Other'"}`);
         await frame(page);
         readings.push({cold, edited, ...(await read(page))});
+        const entries = await page.evaluate("navigation.entries().map(e=>new URL(e.url).pathname)");
+        await toolbar(page,-1);
+        const {url,view} = await read(page);
+        assert.deepEqual([entries,url,view], cold
+          ? [['/','/detail'],'/','List']
+          : [['/','/detail','/other'],'/detail','Detail'],
+          'Back skips no visit after an edit during a held link');
       });
     }
     assert.deepEqual(readings.map(({cold,edited,url,view,edit})=>[cold,edited,url,view,edit]), [
@@ -1104,7 +1111,7 @@ const specs = [
   ['window-reload'],
   ['cold-window-restoration', {fixture:'split-scroll', releaseOnly:true}],
   ['frozen-return', {cache:true}],
-  ['held-release-chunk', {fixture:'split'}],
+  ['held-release-chunk', {fixture:'split-held'}],
   ['blur-navigates'],
   ['supersession'],
   ['scalar-forward', {fixture:'scalar-pop', path:'/items/a'}],
@@ -1250,6 +1257,7 @@ export function historyCommitTests({test, tab, afterAll}) {
   for (const mode of ['dev','release']) {
     requestLifecycleTests(test,run,mode,{wait},deadline);
     awaitedPopTests(test,run,mode,{click,toolbar,wait},deadline);
+    record('held-release-chunk', mode, {fixture:'split'}, `held-release-chunk/${mode}/plain`);
     test(`history commits authored scroll marker/${mode}`,()=>run('scroll-marker',mode,{fixture:'scroll-recovery'}),deadline);
     for (const name of recoveryNames) {
       test(`history commits scroll recovery/${mode}/${name}`,()=>run(name,mode),deadline);
@@ -1374,6 +1382,8 @@ export function historyCommitTests({test, tab, afterAll}) {
     ['blur-navigates','delayed-blur','blur supplies one final history operation',['dev','release'],
       [['pushState','/detail','/detail',0],['pushState','/other','/other',0]]],
     ['held-release-chunk','drop-held-input','real input and each held chunk both accept',['dev','release']],
+    ['held-release-chunk','forget-link','Back skips no visit after an edit during a held link',['release'],
+      [['/','/detail','/other','/other'],'/other','Other']],
     ['window-reload','manual-window','declared element scroller leaves document reload to Chromium',['dev','release']],
     ['supersession','history-scan','push and tab change enumerate no history',['dev','release']],
     ['supersession','eager-retirement','held Back retires no visit',['dev']],
