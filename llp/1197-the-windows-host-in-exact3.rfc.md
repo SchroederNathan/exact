@@ -395,6 +395,27 @@ Recompute placement, selection and screen hits from the live document.
 keystrokes in one undo group, repeated undo and redo, an oversized edit,
 moving a scrolled window and changing width, scale and fonts.
 
+During a typing group use the second slot for the last painted keystroke
+when it fits beside the start of the group. Keep an earlier undo group
+in preference to a keystroke. Backspace can then recover the preceding
+layout if it restores the full text.
+
+[Type WXY and press Backspace](../host/windows/tests/multiline/reflow/jumps.rs)
+at offset two in a mixed Latin, Hebrew and Arabic paragraph. Paint each
+letter. Match selection, caret, text service hit and every field pixel
+with WX. At 65,535 initial units require zero new layouts. At 65,536
+require a fresh layout. At 65,533 replay both edits in both directions
+without reshaping. In a separate run insert P before the typing group
+and undo twice. Both original views must survive.
+
+On Windows 11 x64 at 96 DPI, run four pairs of optimized builds in a
+406 × 110 field with 65,535 initial units. Reverse the middle two pairs.
+Discard two cycles per process and take the median of ten, then the
+median across runs. Backspace through GDI flush fell from 90.2 to 1.9 ms.
+Private commit just before Backspace rose from 14.1 to 17.3 MiB. After
+Backspace both used 13.9 MiB. Typing a new letter still took about 89 ms.
+These timings exclude physical input and display refresh.
+
 [Undo twice and redo twice](../host/windows/tests/multiline/reflow/jumps.rs)
 in 65,534 UTF-16 units of Latin, Hebrew and Arabic. Starting at offset
 two, insert W then 🦊 in separate groups. The two edited views fill the
@@ -1358,6 +1379,20 @@ dismissal against the picker window itself.
     Keep `TS_E_NOLAYOUT` for text services. [Hold a range](../host/windows/tests/multiline/reflow/dense.rs)
     on the last emoji through a pending insertion, undo and redo.
     Check its bounds before the edit and against fresh layout after paint.
+  - Keep the full field for wrapping and navigation. Clip the
+    [text service bounds](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-gettextext),
+    automation rectangles and system caret to the visible part of the
+    field. Retire the caret when the child moves. [Scroll half a row](../host/windows/form/tests/desktop/reflow.rs)
+    above the form and check that its text stays readable through
+    automation. Scroll the entire field away and require zero screen
+    bounds, no caret, no rectangles and one empty visible range.
+  - Answer [IsOffscreen](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-automation-element-propids)
+    from the [field window](../host/windows/editor/src/tsf/line.rs).
+    A field remains onscreen while any part of it intersects the
+    client, even if only its border shows. Apply the same rule to
+    password fields without reading their contents. [Check both providers](../host/windows/form/tests/desktop/reflow.rs)
+    before and after scrolling. Minimize the form and require offscreen
+    fields, no text rectangles and an empty visible range.
   - Expose the composition and target through [TextEdit](https://learn.microsoft.com/en-us/windows/win32/winauto/textedit-control-pattern).
     Send changed text before target notifications. [Check externally](../host/windows/form/tests/desktop/conversion.rs)
     for the final marked text on Enter and an empty string after
@@ -1468,6 +1503,18 @@ dismissal against the picker window itself.
     [Check](../host/windows/form/tests/desktop/delivery.rs) both bounds and order
     through a partial drain. Hold a frame across 384 edits, resize, focus
     transfer and two close requests. Expect one close after all edits.
+  - Treat [WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close)
+    as a request. It can arrive inside a text service notification or
+    [while peeking](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew)
+    at the next character. Stop taking input for this window. Back in
+    the pump, finish the focused field's pending movement and edits
+    before sending one close to the engine. Keep draining frame replies.
+    [Wait for the worker thread and window messages](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex)
+    so exit works even if a full queue refuses a final message.
+    [Close a wrapped draft](../host/windows/form/tests/desktop/reflow.rs)
+    after Home and an emoji, before the next paint. Request close again
+    from the text service during replay. Require the complete emoji
+    before close and exclude the character retrieved after the request.
   - On the [CPU presenter](../host/windows/form/src/desktop/paint.rs),
     read the window's client size and DPI after drawing offscreen and
     before copying the pixels. Skip the copy on a mismatch. Retire the
@@ -1495,8 +1542,19 @@ dismissal against the picker window itself.
     can dispatch messages. Check focus, the field binding, live revision
     and selection again before applying a command. Cancel on any change.
     [Dismiss an active menu](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-endmenu)
-    on close so the window pump observes the engine's final message.
+    on close so the window pump can finish pending edits.
     W3 still qualifies the Forma menu and touch handles.
+  - In an editable ordinary field with a constant `spellcheck=true`,
+    offer corrections for one selected word of up to 64 UTF-16 units.
+    Ask the [Windows spell checker](https://learn.microsoft.com/en-us/windows/win32/api/spellcheck/nn-spellcheck-ispellcheckerfactory)
+    for the [active keyboard language](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeyboardlayout)
+    only when the menu opens. Keep up to five distinct
+    [suggestions](https://learn.microsoft.com/en-us/windows/win32/api/spellcheck/nf-spellcheck-ispellchecker-suggest)
+    that change the word and fit the field. Keep the ordinary menu
+    available if the dictionary is missing. Check the edit target again
+    after the lookup and after the choice. Replace the selection in
+    [one undo step](../host/windows/form/tests/desktop/reflow.rs).
+    Continuous spelling marks remain open for W3.
   - Offer **Reconvert** only for a nonempty ordinary selection. Ask the
     [system text service](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nn-ctffunc-itffnreconversion)
     for a [convertible range](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nf-ctffunc-itffnreconversion-queryrange).
@@ -2208,14 +2266,61 @@ physical pixels for the focus borders and fit one 22 DIP row. Stop
 enlarging the text if the next size would clip that row. Keep at least
 the original font size. This fallback leaves the 200% gate open.
 
-For full sizing, pass the preference to shared layout. Let labels wrap,
-grow rows and their backgrounds together, and stack controls in reading
-order when captions no longer fit. Measure from the authored field
-minimum and font metrics so typing cannot resize the page. Install
-the scale with the new placements. Scroll the page and native children
-together, reveal the focused control and leave motion within a field
-to the editor. At 420 by 446 DIPs, traverse the form by keyboard through
-100%, 200%, 225% and back, including a stalled frame.
+Scale the root font in shared layout independently of display DPI.
+Use `rem` for field minima. In the [reservation](../host/windows/form/contact.contract),
+give each paired column a minimum of eight `rem` so the longer label fits.
+Wrap the columns in reading order when they no longer fit side by side.
+Check the [layout](../host/windows/form/tests/plans.rs) at 145% with 403
+DIPs left after the scrollbar appears. Keep the draft out of the
+calculation. Let layout move the backgrounds, labels and native
+controls by the same offset.
+
+Allow one vertical scroll area covering the client. Reject overlapping
+controls and controls that scrolling cannot fully reveal. Give the
+[Windows scrollbar](https://learn.microsoft.com/en-us/windows/desktop/api/Winuser/nf-winuser-getscrollinfo)
+the content and page heights in DIPs. Use the full tracking position
+while dragging. Reveal the focused control on a focus change, edit
+or caret movement. Measure from the displayed offset even if a scroll
+is waiting for its frame. Leave motion within a multiline field to the
+editor. For [ScrollIntoView](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-scrollintoview),
+align the field and its text range to the requested edge within the
+available scroll distance. Preserve focus, selection and draft.
+
+Check the scale and scroll position with the client size and DPI before
+copying pixels and again before placing children. A scrollbar can change
+the client width. Reflow at the new width before installing controls.
+[Traverse the reservation](../host/windows/form/tests/desktop/reflow.rs)
+at 420 by 446 DIPs through 100%, 200%, 225% and back, including a
+stalled frame. Give the field labels room to grow in `rem`. Reserve
+nine `rem` for the guest prompt and let **Review** move to the next line.
+Give the title and notice a minimum height and prevent the column
+from shrinking either paragraph. With `white-space="pre-wrap"`,
+use the [D3 measurement](../host/windows/src/labels.rs) and the same
+DirectWrite format on the presenter. Keep the line width in DIPs
+when snapping the origin to a physical pixel. [Check](../host/windows/form/tests/desktop/labels.rs)
+the measured heights and ink on every line with 225% text at 125%
+display scaling. Keep live summaries on one line so typing cannot
+move the active control. When the form spans more than two screens,
+Page Up and Page Down move by one client height within the scroll range.
+
+Apply the same sizing to the other five [form previews](../host/windows/form/).
+At 100% keep all fields on one page at 420 by 446 DIPs. At 200% and
+225% check the initial label widths with DirectWrite. Include both
+states of Packing and repeat at 225% with only 403 DIPs available.
+In Profile, move the code field below the name before the longer
+label runs out of room. Keep the password mount through reflow.
+In Letter, start the subject preview at 1.375 `rem` so the example
+fits at 225%. Keep both editors in place through an 80-character
+subject edit. [Restore the original size](../host/windows/form/tests/plans.rs)
+and require the same control identities and rectangles.
+
+Use the [system message font](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfofordpi)
+for native buttons. For larger text, target a nine-point caption scaled
+by the preference and DPI. Keep the system size as a minimum so a font
+the system already enlarged does not scale twice. [Measure the caption](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gettextextentpoint32w)
+in the candidate font and reduce the increase until it fits with four
+DIPs on each side. Check both dimensions again when the box changes.
+The plan must provide room for at least the system font.
 
 [Change size with a selection](../host/windows/form/tests/desktop/reflow.rs)
 and undo the edit. [Compare each painter](../host/windows/form/tests/desktop/device.rs)
