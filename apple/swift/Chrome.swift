@@ -202,7 +202,6 @@ private final class ChromeBarCache {
       || bar.rightBarButtonItems?.contains(item) == true ? (controller, item) : nil
   }
 
-  @discardableResult
   func updateSignature(_ next: ChromeBarSignature?, for controller: UIViewController) -> Bool {
     let key = ObjectIdentifier(controller)
     if let old = entries[key] {
@@ -388,7 +387,7 @@ extension SessionView {
     #endif
     let hasHeader = chrome.map { $0.bar != 2 && $0.header != 0 } ?? false
     guard hasHeader || backKey != nil else {
-      cache.updateSignature(nil, for: controller)
+      _ = cache.updateSignature(nil, for: controller)
       let bar = controller.navigationItem
       if bar.hidesBackButton
         || bar.leftBarButtonItems?.contains(where: { $0 is ProjectedBarButton }) == true
@@ -591,8 +590,9 @@ extension SessionView {
     }
     for (outlet, group) in changed ? entryGroups() : [:] {
       for (col, colGroup) in Dictionary(grouping: group, by: \.column) {
-        let nav = col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)
-        guard let nav else { continue }
+        guard let nav = (col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)) else {
+          continue
+        }
         let hidden = syncChromeBackBindings(for: colGroup)
         nav.navigationBar.prefersLargeTitles = colGroup.contains { chrome($0.node)?.large == 1 }
         for entry in colGroup {
