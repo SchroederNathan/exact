@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Seek},
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Output, Stdio},
     sync::{
         mpsc::{self, Receiver},
         Mutex,
@@ -82,12 +82,14 @@ pub fn simctl(args: &[&str]) -> Result<String> {
 }
 
 fn simctl_with_limit(args: &[&str], limit: Duration) -> Result<String> {
-    let mut command = tool_command("xcrun");
-    command.arg("simctl").args(args).current_dir(root());
-    simctl_until(command, &args.join(" "), limit)
+    crate::checked_output("simctl", args, simctl_output(args, limit)?)
 }
 
-fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<String> {
+/// A seeded probe must distinguish its own exit code from a crash or a simulator failure.
+pub fn simctl_output(args: &[&str], limit: Duration) -> Result<Output> {
+    let mut command = tool_command("xcrun");
+    command.arg("simctl").args(args).current_dir(root());
+    let stage = args.join(" ");
     let stamp = SystemTime::UNIX_EPOCH
         .elapsed()
         .map_err(|e| e.to_string())?
@@ -98,12 +100,8 @@ fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<St
             "exact-simctl-{}-{thread:?}-{stamp}-{stream}",
             std::process::id()
         ));
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| format!("capture simctl {stage}: {e}"))?;
+        let file =
+            fs::File::create_new(&path).map_err(|e| format!("capture simctl {stage}: {e}"))?;
         fs::remove_file(path).map_err(|e| format!("unlink simctl {stage} capture: {e}"))?;
         Ok(file)
     };
@@ -116,7 +114,7 @@ fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<St
         .map_err(|e| {
             Failure::environment(format!("cannot start simctl {stage}: {e}; check Xcode"))
         })?;
-    let status = wait_for_simctl(&mut child, stage, limit)?;
+    let status = wait_for_simctl(&mut child, &stage, limit)?;
     let read = |file: &mut fs::File| {
         let mut bytes = Vec::new();
         file.rewind()
@@ -124,15 +122,11 @@ fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<St
             .map_err(|e| format!("read simctl {stage}: {e}"))?;
         Ok::<_, String>(bytes)
     };
-    let stdout = read(&mut stdout)?;
-    if !status.success() {
-        return Err(Failure::Internal(format!(
-            "simctl {stage} refused ({status}):\n{}\n{}",
-            String::from_utf8_lossy(&stdout),
-            String::from_utf8_lossy(&read(&mut stderr)?)
-        )));
-    }
-    Ok(String::from_utf8_lossy(&stdout).trim().into())
+    Ok(Output {
+        status,
+        stdout: read(&mut stdout)?,
+        stderr: read(&mut stderr)?,
+    })
 }
 
 fn wait_for_simctl(
@@ -324,36 +318,43 @@ mod pin_tests {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
+#[cfg(test)]
+#[path = "simulator_tests.rs"]
+mod tests;
 
-    #[test]
-    fn a_stopped_simctl_wait_is_killed_and_reaped_at_the_deadline() {
-        let mut child = Command::new("/bin/sh")
-            .args([
-                "-c",
-                "kill -STOP $$; exec /usr/bin/xcrun simctl list devices -j",
-            ])
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        let limit = Duration::from_millis(100);
-        let before = Instant::now();
-        let error = wait_for_simctl(&mut child, "bootstatus seeded-device -b", limit).unwrap_err();
-        assert!(before.elapsed() < Duration::from_secs(5));
-        assert!(
-            error
-                .to_string()
-                .contains("bootstatus seeded-device -b exceeded its 100ms deadline"),
-            "{error}"
-        );
-        assert!(child.try_wait().unwrap().is_some());
-        assert!(exact_session_host::lease::process_identity(pid)
-            .unwrap()
-            .is_none());
+fn wait_for_springboard(
+    id: &str,
+    mut remaining: impl FnMut() -> Duration,
+    mut probe: impl FnMut(Duration) -> Result<String>,
+) -> Result<()> {
+    let interval = Duration::from_secs(2);
+    let mut last = String::from("boot used the entire startup budget");
+    loop {
+        let left = remaining();
+        if left.is_zero() {
+            break;
+        }
+        last = match probe(left.min(Duration::from_secs(30))) {
+            Ok(output) => {
+                let state = output
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| line.starts_with("state = "));
+                match state {
+                    Some("state = running") => return Ok(()),
+                    other => other.unwrap_or("launchctl reported no state").to_owned(),
+                }
+            }
+            Err(error) => error.to_string(),
+        };
+        if remaining() <= interval {
+            break;
+        }
+        std::thread::sleep(interval);
     }
+    Err(Failure::environment(format!(
+        "SpringBoard did not start on {id} ({last}); inspect CoreSimulator"
+    )))
 }
 
 /// Delete a device this caller owns, including one whose boot failed.
@@ -405,31 +406,21 @@ impl Simulator {
             return Ok(simulator);
         }
         simulator.create_device()?;
-        simctl(&["boot", &simulator.id])?;
+        // CoreSimulator can spend much of a cold start inside boot itself.
         let deadline = Instant::now() + Duration::from_secs(300);
-        loop {
-            let state = simctl(&[
-                "spawn",
-                &simulator.id,
-                "launchctl",
-                "print",
-                "system/com.apple.SpringBoard",
-            ]);
-            if state
-                .as_ref()
-                .is_ok_and(|output| output.lines().any(|line| line.trim() == "state = running"))
-            {
-                return Ok(simulator);
-            }
-            if Instant::now() >= deadline {
-                return Err(Failure::environment(format!(
-                    "SpringBoard did not start on {}; inspect CoreSimulator: {:?}",
-                    simulator.id,
-                    state.err()
-                )));
-            }
-            std::thread::sleep(Duration::from_secs(2));
-        }
+        let remaining = || deadline.saturating_duration_since(Instant::now());
+        simctl_with_limit(&["boot", &simulator.id], remaining())?;
+        let probe = [
+            "spawn",
+            &simulator.id,
+            "launchctl",
+            "print",
+            "system/com.apple.SpringBoard",
+        ];
+        wait_for_springboard(&simulator.id, remaining, |limit| {
+            simctl_with_limit(&probe, limit)
+        })?;
+        Ok(simulator)
     }
 
     fn unbooted(session: &str, allow_borrowed: bool) -> Result<Self> {
