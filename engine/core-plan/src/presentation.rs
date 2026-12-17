@@ -1,6 +1,8 @@
 //! Apple timings are resolved once per plan and gated per mounted row. Rotation, scale,
 //! opacity and dimensions come from the mounted row, including in keyed lists.
 pub use crate::paint::rotates;
+
+pub mod literals;
 use crate::sites::{enclosing, literal_prop};
 use crate::AdmissionHost;
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
