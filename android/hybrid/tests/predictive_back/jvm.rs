@@ -256,10 +256,14 @@ fn write_parity_inputs(dir: &Path, cases: &[ParityCase]) {
 }
 
 fn cached_jar(cache: &Path, module: &str) -> Option<PathBuf> {
+    cached_jars(cache, module).pop().map(|(_, path)| path)
+}
+
+fn cached_jars(cache: &Path, module: &str) -> Vec<(String, PathBuf)> {
     let dir = cache.join(module);
     let versions = match dir.read_dir() {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(e) => panic!("cannot read {}: {e}", dir.display()),
     };
     let (_, artifact) = module.rsplit_once('/').unwrap();
@@ -282,33 +286,65 @@ fn cached_jar(cache: &Path, module: &str) -> Option<PathBuf> {
         // Match the primary artifact exactly. A cache may hold only sources or metadata.
         let file = format!("{artifact}-{version}.jar");
         for hash in entry.path().read_dir().unwrap() {
-            let jar = hash.unwrap().path().join(&file);
-            if jar.is_file() {
-                jars.push((key.clone(), version == release, jar));
+            let hash = hash.unwrap();
+            if !hash.file_type().unwrap().is_dir() {
+                continue;
+            }
+            let jar = hash.path().join(&file);
+            match jar.metadata() {
+                Ok(m) if m.is_file() => {
+                    jars.push((key.clone(), version == release, version.to_string(), jar))
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => panic!("cannot inspect {}: {e}", jar.display()),
             }
         }
     }
-    jars.into_iter().max().map(|(_, _, path)| path)
+    jars.sort_unstable();
+    jars.into_iter()
+        .map(|(_, _, version, path)| (version, path))
+        .collect()
+}
+
+fn cached_kotlin(cache: &Path, library: Option<PathBuf>) -> Option<(PathBuf, PathBuf)> {
+    let mut compilers = cached_jars(cache, "org.jetbrains.kotlin/kotlin-compiler-embeddable");
+    if let Some(library) = library {
+        return compilers.pop().map(|(_, compiler)| (compiler, library));
+    }
+    // Another project can leave a newer library whose metadata the compiler cannot read.
+    let mut libraries = cached_jars(cache, "org.jetbrains.kotlin/kotlin-stdlib")
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    compilers.into_iter().rev().find_map(|(version, compiler)| {
+        libraries
+            .remove(&version)
+            .map(|library| (compiler, library))
+    })
 }
 
 fn back_kotlin() -> (PathBuf, Vec<OsString>) {
     let (compiler, library) = tools::kotlin();
-    let cached = |module: &str| {
-        let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-        let cache = PathBuf::from(home).join(".gradle/caches/modules-2/files-2.1");
-        cached_jar(&cache, module)
-    };
-    let library = library
-        .or_else(|| cached("org.jetbrains.kotlin/kotlin-stdlib"))
-        .unwrap_or_else(|| {
-            tools::unavailable("Kotlin standard library missing from the host and Gradle cache")
-        });
+    let cache = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join(".gradle/caches/modules-2/files-2.1"));
+    let cached = |module: &str| cached_jar(cache.as_deref()?, module);
     if let Some(compiler) = compiler {
+        let library = library
+            .or_else(|| cached("org.jetbrains.kotlin/kotlin-stdlib"))
+            .unwrap_or_else(|| {
+                tools::unavailable("Kotlin standard library missing from the host and Gradle cache")
+            });
         return (library, vec![compiler.into_os_string()]);
     }
-    let compiler = cached("org.jetbrains.kotlin/kotlin-compiler-embeddable").unwrap_or_else(|| {
-        tools::unavailable("Kotlin compiler missing from the host and Gradle cache")
-    });
+    let (compiler, library) = cache
+        .as_deref()
+        .and_then(|cache| cached_kotlin(cache, library))
+        .unwrap_or_else(|| {
+            tools::unavailable(
+                "no Kotlin compiler and matching standard library in the Gradle cache",
+            )
+        });
     let mut jars = vec![compiler, library.clone()];
     jars.extend(
         [
@@ -431,6 +467,55 @@ fn gradle_fallback_selects_the_newest_primary_jar() {
     jar("2.4.9", "");
     let expected = jar("2.4.10", "");
     assert_eq!(cached_jar(cache.path(), module), Some(expected));
+}
+
+#[test]
+fn gradle_kotlin_uses_the_newest_complete_release() {
+    let dir = TempDir::new("exact-kotlin-releases");
+    let cache = dir.path();
+    let jar = |module: &str, version: &str| {
+        let hash = cache
+            .join("org.jetbrains.kotlin")
+            .join(module)
+            .join(version)
+            .join("hash");
+        fs::create_dir_all(&hash).unwrap();
+        let file = hash.join(format!("{module}-{version}.jar"));
+        fs::write(&file, []).unwrap();
+        file
+    };
+    let compiler = |version| jar("kotlin-compiler-embeddable", version);
+    let library = |version| jar("kotlin-stdlib", version);
+    let newest = compiler("2.5.0");
+    library("2.6.0");
+    assert_eq!(cached_kotlin(cache, None), None);
+    let expected = (compiler("2.4.10"), library("2.4.10"));
+    compiler("2.4.9");
+    library("2.4.9");
+    assert_eq!(cached_kotlin(cache, None), Some(expected));
+    let explicit = cache.join("selected.jar");
+    fs::write(&explicit, []).unwrap();
+    assert_eq!(
+        cached_kotlin(cache, Some(explicit.clone())),
+        Some((newest, explicit))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_gradle_jar_is_a_probe_error() {
+    let cache = TempDir::new("exact-kotlin-unreadable");
+    let module = "org.jetbrains.kotlin/kotlin-stdlib";
+    let hash = cache.path().join(module).join("2.4.0/hash");
+    fs::create_dir_all(&hash).unwrap();
+    let jar = hash.join("kotlin-stdlib-2.4.0.jar");
+    std::os::unix::fs::symlink(&jar, &jar).unwrap();
+    let error = std::panic::catch_unwind(|| cached_jar(cache.path(), module))
+        .expect_err("an unreadable cache entry must fail");
+    assert!(error
+        .downcast_ref::<String>()
+        .unwrap()
+        .starts_with("cannot inspect "));
 }
 
 #[test]
