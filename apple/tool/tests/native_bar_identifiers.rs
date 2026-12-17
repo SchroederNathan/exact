@@ -666,11 +666,19 @@ enum Main {
     check(!session.chromeOwnsBackTestIdentifier(30), "inactive Back retained the retagged controller")
     check(detailVC.navigationItem.leftBarButtonItem == nil, "inactive Back replaced the new route")
 
+    let retagged = session.groups[1]!
+    session.groups[1] = [snap.entries.last!]
+    session.navigation[1] = UINavigationController(rootViewController: session.controllers[300]!)
+    session.applyNavigationChrome(changed: true, coverage: [])
+    check(backBtn.accessibilityIdentifier == "authored-back", "root lost its former Back identifier")
+    session.navigation[1] = nav
+    session.groups[1] = retagged
     snap.nodes[30]?.flags = 0
     session.groups[1]![1].node = 20
     snap.entries = session.groups[1]!
     session.applyNavigationChrome(changed: true, coverage: [])
     check(session.chromeOwnsBackTestIdentifier(30), "returning visit lost its Back binding")
+    check(backBtn.accessibilityIdentifier == nil, "returning Back duplicated the body identifier")
     snap.nodes[30] = nil
     session.applyNavigationChrome(changed: false, coverage: [], nodesRemoved: true)
     check(!session.chromeOwnsBackTestIdentifier(30), "removed controls must release their Back binding")
@@ -783,6 +791,16 @@ fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
             "backButton.isEnabled = !back.disabled",
             "backButton.isEnabled = true",
             "a disabled Back control",
+        ),
+        (
+            "route == back.routeNode",
+            "route != nil",
+            "inactive Back retained the retagged controller",
+        ),
+        (
+            "if !keep { ui.projectBackTestIdentifier(id, native: false) }",
+            "",
+            "root lost its former Back identifier",
         ),
     ] {
         assert_eq!(chrome_src.matches(anchor).count(), 1);

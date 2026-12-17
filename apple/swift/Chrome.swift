@@ -224,7 +224,7 @@ private final class ChromeBarCache {
     return true
   }
 
-  func prune(liveControllers: [UInt64: UIViewController], in scene: Snapshot) {
+  func prune(liveControllers: [UInt64: UIViewController], in scene: Snapshot, on ui: SessionView) {
     var routes: [ObjectIdentifier: UInt32] = [:]
     for entry in scene.entries {
       if let c = liveControllers[entry.visit] { routes[ObjectIdentifier(c)] = entry.node }
@@ -238,10 +238,11 @@ private final class ChromeBarCache {
     }
     titles = titles.filter { $0.value.controller != nil && routes[$0.key] != nil }
     backByNode = backByNode.filter { id, back in
-      guard let c = back.controller, routes[ObjectIdentifier(c)] == back.routeNode,
-        let row: ExactSceneChrome = scene.row(back.routeNode, .chrome)
-      else { return false }
-      return row.back == id && scene.node(id) != nil
+      guard scene.node(id) != nil else { return false }
+      let route = back.controller.flatMap { routes[ObjectIdentifier($0)] }
+      let keep = route == back.routeNode && ui.chrome(back.routeNode)?.back == id
+      if !keep { ui.projectBackTestIdentifier(id, native: false) }
+      return keep
     }
   }
 
@@ -590,9 +591,8 @@ extension SessionView {
     }
     for (outlet, group) in changed ? entryGroups() : [:] {
       for (col, colGroup) in Dictionary(grouping: group, by: \.column) {
-        guard let nav = (col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)) else {
-          continue
-        }
+        let nav = col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)
+        guard let nav else { continue }
         let hidden = syncChromeBackBindings(for: colGroup)
         nav.navigationBar.prefersLargeTitles = colGroup.contains { chrome($0.node)?.large == 1 }
         for entry in colGroup {
@@ -638,7 +638,7 @@ extension SessionView {
       if view.isHidden != hidden { view.isHidden = hidden }
     }
     if changed || nodesRemoved || !itemRoutes.isEmpty {
-      ChromeBarCache.attached(to: self)?.prune(liveControllers: controllers, in: s)
+      ChromeBarCache.attached(to: self)?.prune(liveControllers: controllers, in: s, on: self)
     }
     if !changed && !touched.isEmpty { refreshChromeTitles(touched) }
   }
