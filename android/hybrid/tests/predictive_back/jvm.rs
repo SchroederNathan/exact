@@ -122,7 +122,7 @@ fn capture_parity(
         .collect();
     let mut wire_incoming_ids: Vec<u32> = before_entries
         .iter()
-        .filter(|e| e.is_back_incoming && e.node_id != 0)
+        .filter(|e| e.is_back_incoming)
         .map(|e| e.node_id)
         .collect();
     wire_incoming_ids.sort_unstable();
@@ -140,11 +140,19 @@ fn capture_parity(
     let mut expected_incoming = Vec::new();
     if !incoming_ids.is_empty() {
         let after = decode_entr_from_delta(delta.as_deref().expect("Back must publish a delta"));
-        for id in incoming_ids {
+        for &id in &incoming_ids {
             let row = after
                 .iter()
                 .find(|row| row.node_id == id)
                 .unwrap_or_else(|| panic!("{name}: revealed node {id} has no surviving entry"));
+            if incoming_ids.len() == 1 {
+                // A root is visible again but cannot start another pop.
+                assert_eq!(
+                    after_top,
+                    (row.order != 0).then_some(row.visit),
+                    "{name}: revealed visit and live Back fence disagree"
+                );
+            }
             expected_incoming.push((id, row.visit));
         }
     }
@@ -282,6 +290,24 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
     let mut reordered = repeated.clone();
     change_entries(reordered.last_mut().unwrap(), |rows| rows.reverse());
     reject(&parity_fixture(&reordered), duplicate);
+    let mut relaid = repeated.clone();
+    change_entries(relaid.last_mut().unwrap(), |rows| {
+        rows[0].column += 1;
+        rows[0].order += 1;
+        rows[0].presentation = 1;
+    });
+    reject(&parity_fixture(&relaid), duplicate);
+    let mut marked = repeated.clone();
+    change_entries(marked.last_mut().unwrap(), |rows| {
+        rows.iter_mut()
+            .find(|row| row.is_back_top)
+            .unwrap()
+            .is_back_incoming = true;
+    });
+    reject(
+        &parity_fixture(&marked),
+        "incorrect engine incoming markers during wide-split-col1-push",
+    );
     seed(
         "duplicate engine visit during wide-split-col1-push",
         |cases| {

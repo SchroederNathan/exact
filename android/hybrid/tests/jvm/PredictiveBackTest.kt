@@ -1333,7 +1333,8 @@ object PredictiveBackTest {
         val caseCount = buf.int
         requireEquals(10, caseCount, "real-engine parity cases")
         val verified = mutableSetOf<String>()
-        data class BackFrame(val entries: Map<Long, SceneEntry>, val guardDisabled: Boolean?)
+        data class Page(val controls: Set<Pair<String, Boolean>>)
+        data class BackFrame(val outgoing: Page, val incoming: Set<Page>, val guarded: Boolean)
         val transitions = mutableSetOf<BackFrame>()
         var seededCaught = false
         repeat(caseCount) {
@@ -1356,12 +1357,9 @@ object PredictiveBackTest {
                     "engine revision did not advance during $name"
                 }
             }
-            // Layout, serialization order and earlier frames do not change the route at Back.
-            val routing = scene.entries.associate { it.visit to it.copy(colX = 0f, colW = 0f) }
-            requireTrue(routing.size == scene.entries.size) { "duplicate engine visit during $name" }
-            // The guarded and disabled variants in PARITY_GUARDED_AND_MODAL_APP share one entry.
-            val handler = scene.nodes.values.singleOrNull { it.testId == "guarded-back" }
-            requireTrue(transitions.add(BackFrame(routing, handler?.isDisabled))) { "repeated engine transition for $name" }
+            requireTrue(scene.entries.map { it.visit }.toSet().size == scene.entries.size) {
+                "duplicate engine visit during $name"
+            }
             val expectedVisit = buf.long
             val expectedOutNode = buf.int
             val guard = buf.get().toInt()
@@ -1373,6 +1371,24 @@ object PredictiveBackTest {
             val successor = revealed.singleOrNull()?.second ?: ExactPredictiveBack.UNSET_VISIT
             val expected = BackExpectation(name, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming, successor)
             expected.check(scene)
+            val marked = scene.entries.filter { it.isBackIncoming }
+            requireTrue(marked.map { it.nodeId to it.visit }.sortedBy { it.first } == revealed.sortedBy { it.first }) {
+                "incorrect engine incoming markers during $name"
+            }
+            // These fixture pages put their test IDs on direct children. Node IDs can repeat
+            // across sessions, and the same guard can be enabled or disabled.
+            fun page(entry: SceneEntry): Page {
+                val controls = mutableSetOf<Pair<String, Boolean>>()
+                for (id in scene.nodes.getValue(entry.nodeId).children) {
+                    val child = scene.nodes.getValue(id)
+                    if (child.testId.isNotEmpty()) controls.add(child.testId to child.isDisabled)
+                }
+                requireTrue(controls.isNotEmpty()) { "unnamed engine page during $name" }
+                return Page(controls)
+            }
+            val top = scene.entries.single { it.isBackTop }
+            val frame = BackFrame(page(top), marked.map(::page).toSet(), top.backGuarded)
+            requireTrue(transitions.add(frame)) { "repeated engine transition for $name" }
 
             if (!seededCaught && scene.entries.size >= 2 && !expectedGuarded && expectedIncoming.isNotEmpty()) {
                 fun refuse(reason: String, check: () -> Unit) {
