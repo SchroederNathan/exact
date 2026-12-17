@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readdirSync, readFileSync} from 'node:fs';
+import {mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {seedPublication, withoutDevelopmentHost} from './declared-split-bytes.mjs';
 
@@ -85,7 +86,7 @@ export function countResetRows(matrix, seed, development) {
 function stackDigest(site, mode, inputs, {seed, provenance = text => text} = {}) {
   const digest = createHash('sha256');
   for (const path of readdirSync(site,{recursive:true}).sort()) {
-    if (path.endsWith('.html') || path.endsWith('.js') || path.endsWith('.json')) {
+    if (statSync(join(site,path)).isFile()) {
       let bytes = readFileSync(join(site,path));
       if (path.endsWith('.html') && path !== '404.html') {
         if (seed && path === 'index.html') bytes = seedPublication(bytes.toString(),seed);
@@ -103,7 +104,7 @@ function stackDigest(site, mode, inputs, {seed, provenance = text => text} = {})
 }
 
 export function assertStackPublication(site, mode) {
-  // Only the input fingerprint follows the compiler. Pin every other provenance byte.
+  // Check the plan-dependent fingerprint separately and pin every other provenance byte.
   const inputs = mode === 'dev' ? readFileSync(site+'.sha256','utf8') : null;
   if (mode === 'dev') assert.match(inputs,/^[a-f0-9]{64}$/);
   const expected = {
@@ -114,6 +115,14 @@ export function assertStackPublication(site, mode) {
   const check = seed => assert.equal(stackDigest(site,mode,inputs,{seed}),expected[mode],message);
   check();
   assert.throws(()=>check('route'),error=>error.code==='ERR_ASSERTION' && error.message.startsWith(message));
+  const extra = mkdtempSync(join(tmpdir(),'exact-stack-'));
+  try {
+    const empty = stackDigest(extra,mode,inputs);
+    writeFileSync(join(extra,'style.css'),'body {}');
+    assert.notEqual(stackDigest(extra,mode,inputs),empty,'the pin includes additional assets');
+  } finally {
+    rmSync(extra,{recursive:true,force:true});
+  }
   if (mode === 'dev') {
     check('host');
     const changed = (inputs[0] === '0' ? '1' : '0') + inputs.slice(1);
