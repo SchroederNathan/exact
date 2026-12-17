@@ -17,7 +17,7 @@ use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
 #[cfg(feature = "gpu-fields")]
 pub use line::FieldDevice;
-pub use line::{Decoration, Line};
+pub use line::{field_offscreen, Contrast, Decoration, Line};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -118,6 +118,7 @@ mod object {
         pub(super) implicit_direction: Cell<Option<u64>>,
         pub(super) multiline: bool,
         pub(super) wrap_dips: Cell<Option<i32>>,
+        pub(super) text_scale: Cell<f32>,
         pub(super) column: Cell<Option<f32>>,
         pub(super) trailing: Cell<bool>,
         pub(super) reveal: Cell<Reveal>,
@@ -204,6 +205,7 @@ impl Store {
             multiline,
             read_only,
             wrap_dips: Cell::default(),
+            text_scale: Cell::new(1.),
             column: Cell::default(),
             trailing: Cell::default(),
             reveal: Cell::default(),
@@ -305,6 +307,24 @@ impl Store {
         self.document.borrow_mut().set_limit(units);
     }
 
+    pub fn text_scale(&self) -> f32 {
+        self.text_scale.get()
+    }
+
+    /// Install the Windows text preference with the field's new bounds.
+    pub fn set_text_scale(&self, factor: f32) -> Result<()> {
+        require((1.0..=2.25).contains(&factor))?;
+        if self.text_scale.get() != factor {
+            unsafe {
+                windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok()?
+            };
+            self.text_scale.set(factor);
+            self.column.take();
+            self.invalidate_layout();
+        }
+        Ok(())
+    }
+
     /// Keep the authored content width separate from the device pixel clip.
     pub fn set_wrap_width(&self, dips: i32) -> Result<()> {
         require(self.multiline && dips > 0)?;
@@ -385,7 +405,12 @@ impl Store {
             doc.units()
         };
         self.enable_history();
-        self.host_edit(0..units, text, Kind::Atomic)
+        self.service_write(|| self.host_edit(0..units, text, Kind::Atomic))
+    }
+
+    pub fn replacement_fits(&self, text: &str) -> bool {
+        let doc = self.document.borrow();
+        doc.fits(doc.selection().len(), text.encode_utf16().count())
     }
 
     pub fn selected_text(&self) -> Result<String> {
@@ -415,7 +440,7 @@ impl Store {
         self.service_paints.set(true);
     }
 
-    /// A service can redirect input while receiving a host notification.
+    /// TSF and UI Automation can redirect input during a host notification.
     /// Host edits alone leave this counter unchanged.
     pub fn service_epoch(&self) -> u64 {
         self.service_epoch.get()
@@ -429,7 +454,7 @@ impl Store {
         }
     }
 
-    fn grant(&self, sink: &Subscription, flags: u32) -> HRESULT {
+    fn service_write(&self, apply: impl FnOnce() -> Result<()>) -> Result<()> {
         let state = || {
             let doc = self.document.borrow();
             (
@@ -441,20 +466,31 @@ impl Store {
                 self.trailing.get(),
             )
         };
-        let before = (flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0).then(state);
-        self.lock.set(flags & !TS_LF_SYNC);
-        let result = unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
-        self.lock.set(0);
-        if self.rejecting.replace(false) {
-            if let Err(e) = self.finish_composition() {
-                return e.code();
-            }
-        }
-        if before.is_some_and(|previous| previous != state()) {
+        let before = state();
+        let result = apply();
+        if before != state() {
             self.service_epoch
                 .set(self.service_epoch.get().wrapping_add(1));
             self.service_paint();
         }
+        result
+    }
+
+    fn grant(&self, sink: &Subscription, flags: u32) -> HRESULT {
+        let grant = || {
+            self.lock.set(flags & !TS_LF_SYNC);
+            let result = unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
+            self.lock.set(0);
+            if self.rejecting.replace(false) {
+                self.finish_composition()?;
+            }
+            result
+        };
+        let result = if flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0 {
+            self.service_write(grant)
+        } else {
+            grant()
+        };
         result.err().map_or(S_OK, |e| e.code())
     }
 
@@ -953,7 +989,7 @@ impl ITextStoreACP_Impl for Store_Impl {
         if !self.visible() {
             return Ok(RECT::default());
         }
-        self.with_layout(|l| Ok(l.bounds))
+        self.with_layout(|l| Ok(l.visible))
     }
     fn GetTextExt(
         &self,
