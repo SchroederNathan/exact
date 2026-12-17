@@ -1099,6 +1099,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | SemanticTag
                         | ViewportFit
                         | RetainFocus
+                        | FocusGuide
                         | NavigationScroll
                         | NavigationBar
                         | NavigationKey

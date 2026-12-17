@@ -408,6 +408,34 @@ pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
 
+pub(super) fn restack<'a>(
+    siblings: HashMap<Fixed, Vec<Widget>>,
+    retired: impl IntoIterator<Item = &'a Widget>,
+    root: &gtk4::Overlay,
+    editors: &Editors,
+) {
+    for gone in retired {
+        editors.fields.borrow_mut().remove(gone);
+        if gone.parent().as_ref() == Some(root.upcast_ref()) {
+            root.remove_overlay(gone);
+            continue;
+        }
+        if let Some(parent) = gone.parent().and_then(|w| w.downcast::<Fixed>().ok()) {
+            parent.remove(gone);
+        }
+    }
+    // A departing sibling can make every following child look out of order.
+    for (container, children) in siblings {
+        let mut previous = None;
+        for child in &children {
+            if child.prev_sibling().as_ref() != previous {
+                child.insert_after(&container, previous);
+            }
+            previous = Some(child);
+        }
+    }
+}
+
 // A compositor can replace its keyboard without changing the focused
 // editor. Only changes to the window's logical focus end an edit.
 #[derive(Default)]
