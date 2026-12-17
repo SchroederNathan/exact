@@ -1033,6 +1033,10 @@ pub(super) fn guards(
             "matches!(v, exact_plan::Value::Number(n) if n.to_bits() == {})",
             n.to_bits()
         ),
+        s if id == exact_kernel_style::StyleId::LineHeight => {
+            let word = s.as_str()?.trim_ascii();
+            format!("v.as_str().map(str::trim_ascii) == Some({word:?})")
+        }
         s => {
             let raw = s.as_str()?;
             // Display consumes the keyword itself. A token's colour is never a display value.
