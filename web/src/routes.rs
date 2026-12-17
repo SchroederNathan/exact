@@ -970,11 +970,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         js.push_str(&href_helper(plan)?);
     }
     if crate::route_window::enabled(plan) {
-        js.push_str(&crate::route_window::runtime(
-            plan,
-            census.app_id.as_deref(),
-            census.webpage_origin.as_deref(),
-        ));
+        js.push_str(&crate::route_window::runtime(plan, census, false));
     }
     js.push_str("const view=()=>");
     js.push_str(&view);

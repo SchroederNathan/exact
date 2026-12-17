@@ -896,11 +896,7 @@ pub(crate) fn script(
             crate::media::after_patch(!row_hooks.after_patch.is_empty(), false, true);
     }
     if routed {
-        let win_runtime = crate::route_window::runtime(
-            plan,
-            census.app_id.as_deref(),
-            census.webpage_origin.as_deref(),
-        );
+        let win_runtime = crate::route_window::runtime(plan, census, data_module);
         if !win_runtime.is_empty() {
             if census.split_regions {
                 head.push_str(&win_runtime);

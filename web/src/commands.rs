@@ -541,8 +541,8 @@ impl Selection {
         self.field_dialog && plan.facts.route_blur.get()
     }
 
-    pub(crate) fn departing_window(&self, plan: &Plan) -> bool {
-        self.field_window && plan.facts.route_blur.get()
+    pub(crate) fn queues_window(&self, plan: &Plan, data_module: bool) -> bool {
+        self.field_window && plan.facts.route_blur.get() || self.open_window && data_module
     }
 
     fn ordered(&self) -> bool {
@@ -753,7 +753,7 @@ pub(crate) fn wire(
     if selection.blur {
         script.push_str(include_str!("blur-target.js"));
     }
-    if command_queue || selection.departing_window(plan) {
+    if command_queue || selection.queues_window(plan, data_module) {
         // The route splitter wraps a stable turn declaration to retry a missing view.
         if data_module {
             runtime = module_turn(&runtime)?;

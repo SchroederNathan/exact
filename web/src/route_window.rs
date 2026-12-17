@@ -50,7 +50,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 }
 
 /// Emits the `routeOpenWindow(raw, reuseOpt)` helper and sparse policy/identity tables.
-pub(crate) fn runtime(plan: &Plan, app_id: Option<&str>, webpage_origin: Option<&str>) -> String {
+pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census, data_module: bool) -> String {
     if !enabled(plan) {
         return String::new();
     }
@@ -73,8 +73,10 @@ pub(crate) fn runtime(plan: &Plan, app_id: Option<&str>, webpage_origin: Option<
             }
         }
     }
-    let app_key = app_id_hash(plan, app_id);
-    let origin = webpage_origin
+    let app_key = app_id_hash(plan, census.app_id.as_deref());
+    let origin = census
+        .webpage_origin
+        .as_deref()
         .map(|s| s.trim_end_matches('/'))
         .filter(|s| !s.is_empty())
         .unwrap_or("");
@@ -94,10 +96,10 @@ pub(crate) fn runtime(plan: &Plan, app_id: Option<&str>, webpage_origin: Option<
     } else {
         ""
     };
-    // Resolve the target in the field turn. Opening or reusing the window
-    // must wait for its history write, even if a route module suspends it.
-    let (deliver, end) = if crate::commands::selected(plan).departing_window(plan) {
-        ("if(routeBlur.field)browserCommands.push([deliverWindow]);else deliverWindow();function deliverWindow(){", "}")
+    // Loading a route view can replay the entire action. Validate each attempt
+    // but open the window only on acceptance. Links can run outside a turn.
+    let (deliver, end) = if crate::commands::selected(plan).queues_window(plan, data_module) {
+        ("if(browserCommands)browserCommands.push([deliverWindow]);else deliverWindow();function deliverWindow(){", "}")
     } else {
         ("", "")
     };

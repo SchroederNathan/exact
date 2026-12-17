@@ -27,13 +27,13 @@ export function blurRedirectTests(page,once){
  async function sendEdit(name,kind,mutate,text='fresh',track){
   return page(name,async(evaluate,send)=>{
    await evaluate(`(${watchEdit})(${JSON.stringify(kind)})`);
-   if(track)await evaluate(`(${track})()`);
+   if(track)await evaluate(`window.effects=(${track})()`);
    await send('Input.insertText',{text});
    expect(await evaluate("[get('modal-blur').value,get('saved').textContent]")).toEqual([text,'initial']);
    if(kind==='back')await evaluate("navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e})");
    else await evaluate("click('push')");
    if(kind==='cold')await fixtureReady({evaluate},name,"__exactLoaded.has('redirected')");
-   return evaluate('editState()');
+   return evaluate(track?'[editState(),effects]':'editState()');
   },mutate,"!!navigation.currentEntry?.getState()?.router");
  }
  const nativeEdit=[['input',true],['change',true],['blur',true]];
@@ -57,12 +57,12 @@ export function blurRedirectTests(page,once){
   });
  }
  function trackWindows(){
-  const effects=[],read=editState;
+  const effects=[];
   window.open=url=>{
    effects.push(['open',url,location.pathname]);
    return {closed:false,location:new URL(url,location.href),focus(){effects.push(['focus',location.pathname])}};
   };
-  window.editState=()=>[read(),effects];
+  return effects;
  }
  for(const [name,kind,path] of [['blur-window','push','/other'],['blur-window-release','cold','/redirect']]){
   test(name+' opens a reusable window once under the accepted address',async()=>{
@@ -76,7 +76,7 @@ export function blurRedirectTests(page,once){
     expect(await send('refuse')).toEqual([refused,[]]);
     expect(await send(kind,undefined,'invalid')).toEqual([settled('initial',[[path,'initial']]),[]]);
    }
-   const early=await send(kind,s=>once(s,'if(routeBlur.field)browserCommands.push([deliverWindow])','if(false)browserCommands.push([deliverWindow])'));
+   const early=await send(kind,s=>once(s,'if(browserCommands)browserCommands.push([deliverWindow])','if(false)browserCommands.push([deliverWindow])'));
    expect(early).toEqual([accepted,kind==='cold'?[...opened('/'),['focus','/']]:opened('/')]);
   });
  }
@@ -289,21 +289,42 @@ export function blurRedirectTests(page,once){
   expect(await run()).toEqual(restored('inside'));
   expect(await run(s=>once(s,'if(paths)captures.set(key,paths);',''))).toEqual(restored(null));
  });
- function twoRoutes(name,check,mutate=s=>s){
-  return page(name,async e=>{
+ function heldRoutes(name,check,mutate=s=>s,init){
+  return page(name,async(e,send)=>{
    await e(`window.holds={redirected:Promise.withResolvers(),second:Promise.withResolvers()};
     (${watchNavigation})()`);
    return check(e,async route=>{
     await e(`holds.${route}.resolve()`);
     await fixtureReady({evaluate:e},name,`__exactLoaded.has('${route}')`);
-   });
+   },send);
   },s=>once(mutate(s),'load=import(regionPaths[name])',
    "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
-  "!!navigation.currentEntry?.getState()?.router");
+  "!!navigation.currentEntry?.getState()?.router",init);
  }
+ test('a keyup window command waits for the redirect and runs only once',async()=>{
+  const init=`window.effects=(${trackWindows})();
+   window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
+  const run=(refuse,mutate)=>heldRoutes('blur-key-window-release',async(e,release,send)=>{
+   await e("get('modal-blur').focus()");
+   if(refuse)await e("history.pushState=()=>{throw new DOMException('refused','SecurityError')}");
+   for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'a',code:'KeyA'});
+   const pending=await e('[waiting,location.pathname,effects]');
+   await release('redirected');
+   return [pending,await e('[location.pathname,get("route").textContent,effects,readState()[4],pageErrors]')];
+  },mutate,init);
+  const pending=['redirected','/',[]];
+  const opened=path=>[['open','/detail',path],['focus',path],['message','focus',path]];
+  const accepted=effects=>['/redirect','/redirect',effects,[['/redirect','redirect']],[]];
+  expect(await run(false)).toEqual([pending,accepted(opened('/redirect'))]);
+  expect(await run(true)).toEqual([pending,['/','/',[],[],[]]]);
+  const early=await run(false,s=>once(s,'if(browserCommands)browserCommands.push([deliverWindow])',
+   'if(false)browserCommands.push([deliverWindow])'));
+  expect(early).toEqual([['redirected','/',opened('/')],
+   accepted([...opened('/'),['focus','/'],['message','nav','/']])]);
+ });
  for(const name of ['blur-two-flat-release','blur-two-view-release']){
   test(name+' keeps both field edits when each redirect loads a different module',async()=>{
-   const run=mutate=>twoRoutes(name,async(e,release)=>{
+   const run=mutate=>heldRoutes(name,async(e,release)=>{
     await e("get('modal-blur').focus();click('push');get('refuse-blur').focus()");
     const first=await e('readState()');
     await release('redirected');
@@ -321,7 +342,7 @@ export function blurRedirectTests(page,once){
    expect(lost).toEqual([...waiting,settled('10','again')]);
   });
   test(name+' does not focus the saved field while Back waits for a module',async()=>{
-   const run=mutate=>twoRoutes(name,async(e,release)=>{
+   const run=mutate=>heldRoutes(name,async(e,release)=>{
     await e("get('modal-blur').focus();click('push')");
     await release('redirected');
     await e("get('refuse-blur').focus();navigation.back().finished");
@@ -336,7 +357,7 @@ export function blurRedirectTests(page,once){
     [first,['/redirect','again'],first],[...both,'modal-blur'],[]]]);
   });
   test(name+' defers focus restoration through a second module load on Back',async()=>{
-   const run=mutate=>twoRoutes(name,async(e,release)=>{
+   const run=mutate=>heldRoutes(name,async(e,release)=>{
     await e(`navigation.updateCurrentEntry({state:{...navigation.currentEntry.getState(),tag:'keep'}});
      get('push').focus();click('push');get('modal-blur').focus();navigation.back().finished`);
     await e("get('refuse-blur').focus()");
@@ -356,7 +377,7 @@ export function blurRedirectTests(page,once){
    expect(await run(s=>once(s,'...arrival,',''))).toEqual([null,settled,[null,null,true]]);
   });
   test(name+' keeps Forward when another field redirects after an import fails on Back',async()=>{
-   const run=mutate=>twoRoutes(name,async(e,release)=>{
+   const run=mutate=>heldRoutes(name,async(e,release)=>{
     await e("get('push').focus();click('push');get('modal-blur').focus();navigation.back().finished");
     await e(`new Promise(done=>{
      get('refuse-blur').focus();

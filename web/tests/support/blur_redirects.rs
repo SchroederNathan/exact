@@ -37,6 +37,21 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     publish("blur-window-release", &window, false);
     let warm = replace_fixture(&window, r#"nav = push(nav, "/redirect")"#, redirect.trim());
     publish("blur-window", &warm, true);
+    let key = replace_fixture(&cold, "    showModal(\"notice\")\n", "");
+    let key = replace_fixture(
+        &key,
+        "  action pushDetail:",
+        r#"  action viaKey(key: string):
+    openWindow("/detail", reuse=true)
+    nav = push(nav, "/detail")
+  action pushDetail:"#,
+    );
+    let key = replace_fixture(
+        &key,
+        "input blur=redirect",
+        "input keyup=viaKey blur=redirect",
+    );
+    publish("blur-key-window-release", &key, false);
     publish_link_focus(&cold);
     for (layout, first, indent, condition) in [
         ("flat", &flat, "      ", "top(nav)"),
