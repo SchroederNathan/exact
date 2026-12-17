@@ -401,7 +401,6 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     let source = select_template(&source, "split-scroll-reader", split && !kinds.is_empty());
     let source = select_template(&source, "split-placement", carry);
     let source = select_template(&source, "split-top", split);
-    let source = select_template(&source, "tx-split", plan.facts.tx_split);
     let indexed = retained || shared_paths(plan, kinds);
     Ok(select_template(&source, "scroll-index", indexed))
 }

@@ -361,7 +361,7 @@ async function duringBlur(kind,from) {
 }
 function runBlur(name,kind,mutate=s=>s,from){
  return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)},${JSON.stringify(from)})`),
-  html=>mutate(kind==='rollback'&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
+  html=>mutate(kind==='rollback'&&!from&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
 }
 for(const name of ['blur-viewport','blur-viewport-release']){
  test(name+' restores the retained list when history refuses the redirect',async()=>{
@@ -450,6 +450,15 @@ for(const name of ['blur','blur-release','blur-instance','blur-instance-release'
   const stale=await back(s=>once(s,'||traversing===true)&&(published',')&&(published'));
   const wrong=['/','/other','/'];
   expect(stale).toEqual({...expected,route:wrong,writes:[],requests:[['POST','/',0]],journey:[visit.route,wrong]});
+ });
+ test(name+' settles the arrived entry when history refuses a blur redirect during Back',async()=>{
+  const back=mutate=>runBlur(name,'rollback',mutate,'push');
+  const expected={...refused,open:false,route:rollback.route,writes:[['replaceState','/other','/other',0]],
+   journey:[refused.route,rollback.route]};
+  expect(await back()).toEqual(expected);
+  const stale=await back(s=>once(s,"==='CommitRefused'&&arrival.redirected","==='CommitRefused'&&false"));
+  const wrong=['/','/detail','/'];
+  expect(stale).toEqual({...expected,route:wrong,draft:flat?'preserved':null,journey:[refused.route,wrong]});
  });
  test(name+' detects discarded owners and premature effects',async()=>{
   const lost=await run('refuse',s=>once(s,s.includes('$c.routeSeen')?'else $c.routeSeen=seen;':'else routeSeen=seen;',''));

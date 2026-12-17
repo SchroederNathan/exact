@@ -1165,7 +1165,8 @@ pub(crate) fn session(
             || props::has_prop(plan, id, PropId::Popover)
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
-    let blur = if commit_blurs(plan) {
+    let blurs = commit_blurs(plan);
+    let blur = if blurs {
         crate::active::events::focused_blur(plan)
     } else {
         String::new()
@@ -1251,13 +1252,10 @@ pub(crate) fn session(
     }
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
-    let source = select_template(&source, "commit-blur", commit_blurs(plan));
+    let source = select_template(&source, "commit-blur", blurs);
+    let source = select_template(&source, "tx-split", plan.facts.tx_split);
     // Blur can restore the departing tab after the browser has changed the address.
-    let source = select_template(
-        &source,
-        "arrival-url",
-        has_continuation || commit_blurs(plan),
-    );
+    let source = select_template(&source, "arrival-url", has_continuation || blurs);
     let source = select_template(&source, "cold-continuation", continuation);
     let source = select_template(&source, "continuation", has_continuation);
     let source = select_template(&source, "startup", startup);
