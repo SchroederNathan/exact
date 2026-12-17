@@ -2,217 +2,164 @@
 
 //! Native bar identifiers and search editors (LLP 1172.007 E7, LLP 1172.015 E9).
 
-use exact_apple_tool::build::{self, Options};
+use exact_apple_tool::{
+    build::{self, Options},
+    run_swift_in, sdk_tool,
+    simulator::{simctl_output, Simulator},
+    strings,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::Duration;
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
         .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
 }
 
-struct SimulatorLease {
-    udid: String,
-    booted_by_us: bool,
-}
-
-impl Drop for SimulatorLease {
-    fn drop(&mut self) {
-        if self.booted_by_us {
-            let _ = Command::new("xcrun")
-                .args(["simctl", "shutdown", &self.udid])
-                .output();
-        }
-    }
-}
-
-fn acquire_simulator() -> Option<SimulatorLease> {
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let devices = json.get("devices")?.as_object()?;
-    let mut runtimes: Vec<(&String, &serde_json::Value)> = devices
-        .iter()
-        .filter(|(rt, _)| rt.contains("iOS"))
-        .collect();
-    runtimes.sort_by(|a, b| b.0.cmp(a.0));
-    let mut fallback_iphone: Option<String> = None;
-    for (_, list) in runtimes {
-        let Some(arr) = list.as_array() else {
-            continue;
-        };
-        for dev in arr {
-            if !dev
-                .get("isAvailable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(udid) = dev.get("udid").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let state = dev.get("state").and_then(|v| v.as_str()).unwrap_or("");
-            let name = dev.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let device_type = dev
-                .get("deviceTypeIdentifier")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if state == "Booted" {
-                return Some(SimulatorLease {
-                    udid: udid.to_owned(),
-                    booted_by_us: false,
-                });
-            }
-            if fallback_iphone.is_none()
-                && (name.contains("iPhone") || device_type.contains("iPhone"))
-            {
-                fallback_iphone = Some(udid.to_owned());
-            }
-        }
-    }
-    let udid = fallback_iphone?;
-    let boot = Command::new("xcrun")
-        .args(["simctl", "boot", &udid])
-        .output()
-        .ok()?;
-    if !boot.status.success()
-        && !String::from_utf8_lossy(&boot.stderr)
-            .contains("Unable to boot device in current state: Booted")
-    {
-        return None;
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut ready = false;
-    while std::time::Instant::now() < deadline {
-        if Command::new("xcrun")
-            .args(["simctl", "getenv", &udid, "HOME"])
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            ready = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    if !ready {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "shutdown", &udid])
-            .output();
-        return None;
-    }
-    Some(SimulatorLease {
-        udid,
-        booted_by_us: true,
-    })
-}
-
-fn sim_sdk_and_target() -> (String, String) {
-    let sdk = Command::new("xcrun")
-        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
-        .output()
-        .expect("xcrun iphonesimulator sdk");
-    assert!(sdk.status.success(), "missing iphonesimulator SDK");
-    let sdk_path = String::from_utf8(sdk.stdout).unwrap().trim().to_owned();
+fn exercise(
+    name: &str,
+    sources: &[&Path],
+    defines: &[&str],
+    success: &str,
+    mutations: &[(&str, &str, &str, &str)],
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let sdk = sdk_tool(
+        "xcrun",
+        &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
+    )
+    .unwrap();
     let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
         "x86_64"
     };
-    (sdk_path, format!("{arch}-apple-ios17.0-simulator"))
-}
-
-fn compile_swift(sources: &[&Path], defines: &[&str], out: &Path) {
-    let (sdk, target) = sim_sdk_and_target();
-    let mut cmd = Command::new("xcrun");
-    cmd.args([
-        "--sdk",
-        "iphonesimulator",
-        "swiftc",
-        "-parse-as-library",
-        "-swift-version",
-        "5",
-        "-sdk",
-        &sdk,
-        "-target",
-        &target,
-        "-framework",
-        "UIKit",
-        "-framework",
-        "Foundation",
-    ]);
-    for def in defines {
-        cmd.args(["-D", def]);
+    let compile = |files: &[&Path], output: &str| {
+        let binary = dir.join(output);
+        let mut args = strings(&[
+            "swiftc",
+            "-parse-as-library",
+            "-whole-module-optimization",
+            "-swift-version",
+            "5",
+            "-sdk",
+            &sdk,
+            "-target",
+            &format!("{arch}-apple-ios17.0-simulator"),
+            "-framework",
+            "UIKit",
+            "-framework",
+            "Foundation",
+        ]);
+        for flag in defines {
+            args.extend(strings(&["-D", flag]));
+        }
+        args.extend(files.iter().map(|file| file.to_str().unwrap().to_owned()));
+        args.extend(strings(&["-o", binary.to_str().unwrap()]));
+        run_swift_in(dir, &args, dir).unwrap();
+        binary
+    };
+    let clean = compile(sources, name);
+    // One binary serves all mutations. Its clean run checks that the guards are inert.
+    let seeded = (!mutations.is_empty()).then(|| {
+        let mut inputs = sources
+            .iter()
+            .map(|path| path.to_path_buf())
+            .collect::<Vec<_>>();
+        for (index, &(file, anchor, replacement, _)) in mutations.iter().enumerate() {
+            let input = inputs.iter_mut().find(|path| path.ends_with(file)).unwrap();
+            let text = fs::read_to_string(&*input).unwrap();
+            assert_eq!(text.matches(anchor).count(), 1, "{file}: {anchor}");
+            assert!(replacement.contains("$active"));
+            let test = format!("(CommandLine.arguments.last == \"{index}\")");
+            let changed = text.replace(anchor, &replacement.replace("$active", &test));
+            *input = dir.join(file);
+            fs::write(&*input, changed).unwrap();
+        }
+        let files = inputs.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+        compile(&files, "seeded")
+    });
+    let mut device =
+        Simulator::named_for_automation(&format!("{name}-{}", std::process::id())).unwrap();
+    let run = |path: &Path, case: &str, seconds| {
+        simctl_output(
+            &["spawn", &device.id, path.to_str().unwrap(), case],
+            Duration::from_secs(seconds),
+        )
+        .unwrap()
+    };
+    let check = |path: &Path, seconds| {
+        let output = run(path, "clean", seconds);
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .any(|line| line == success),
+            "{name}: {output:?}"
+        );
+    };
+    // The first UIKit process may wait for services that start after SpringBoard.
+    check(&clean, 120);
+    if let Some(binary) = seeded {
+        check(&binary, 30);
+        for (index, &(_, _, _, failure)) in mutations.iter().enumerate() {
+            let output = run(&binary, &index.to_string(), 30);
+            assert_eq!(output.status.code(), Some(2), "{name} {index}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let observed = stderr.lines().find_map(|line| line.strip_prefix("FAIL: "));
+            assert_eq!(observed, Some(failure), "{name} {index}: {output:?}");
+            eprintln!("{name} refused: {failure}");
+        }
     }
-    for src in sources {
-        cmd.arg(src);
-    }
-    cmd.args(["-o", out.to_str().unwrap()]);
-    let output = cmd.output().expect("swiftc");
-    assert!(
-        output.status.success(),
-        "swiftc failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-fn run_on_sim(sim: &SimulatorLease, bin: &Path) -> std::process::Output {
-    Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn")
+    device.delete().unwrap();
 }
 
 #[test]
+#[ignore = "runs the search editor on a reserved iOS simulator"]
 fn search_font_survives_editor_changes_and_style_removal() {
     let root = repo_root();
     let probe = root.join("apple/tool/tests/navigation/SearchFontProbe.swift");
     let source = root.join("apple/swift/SearchFont.swift");
-    let text = fs::read_to_string(&source).unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let bin = tmp.path().join("search_font");
-    compile_swift(&[&source, &probe], &[], &bin);
-    let Some(sim) = acquire_simulator() else {
-        eprintln!("no simulator runtime, verified compilation only");
-        return;
-    };
-    let run = run_on_sim(&sim, &bin);
-    assert!(
-        run.status.success()
-            && String::from_utf8_lossy(&run.stdout).contains("Search fonts passed"),
-        "{run:?}"
+    let mutations = [
+        ("return true\n}", "return !$active\n}", "native default"),
+        (
+            "guard let editor = field as? UISearchTextField else { return false }",
+            "guard let editor = field as? UISearchTextField else { return $active }",
+            "ordinary field",
+        ),
+        ("$0.weight != 0", "($active ? $0.alignment : $0.weight) != 0", "alignment alone"),
+        ("$0.family != 0", "(!$active && $0.family != 0)", "authored face"),
+        ("if previous == nil {", "if $active || previous == nil {", "restore first"),
+        ("editor.font = previous.font", "editor.font = $active ? nil : previous.font", "restore first"),
+        (
+            "editor.adjustsFontForContentSizeCategory = false",
+            "if !$active { editor.adjustsFontForContentSizeCategory = false }",
+            "restore current size",
+        ),
+        (
+            "editor.adjustsFontForContentSizeCategory = previous.scales",
+            "editor.adjustsFontForContentSizeCategory = $active || previous.scales",
+            "restore replacement",
+        ),
+        (
+            "objc_setAssociatedObject(editor, SearchFont.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)",
+            "if !$active { objc_setAssociatedObject(editor, SearchFont.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }",
+            "live change",
+        ),
+    ];
+    exercise(
+        "search_font",
+        &[&source, &probe],
+        &[],
+        "Search fonts passed",
+        &mutations.map(|(anchor, replacement, failure)| {
+            ("SearchFont.swift", anchor, replacement, failure)
+        }),
     );
-
-    let seed = tmp.path().join("SearchFontSeed.swift");
-    for (old, new, failure) in [
-        ("return true\n}", "return false\n}", "native default"),
-        ("guard let editor = field as? UISearchTextField else { return false }", "guard let editor = field as? UISearchTextField else { return true }", "ordinary field"),
-        ("$0.weight != 0", "$0.alignment != 0", "alignment alone"),
-        ("$0.family != 0", "false", "authored face"),
-        ("if previous == nil {", "if true {", "restore first"),
-        ("editor.font = previous.font", "editor.font = nil", "restore first"),
-        ("editor.adjustsFontForContentSizeCategory = false", "", "restore current size"),
-        ("editor.adjustsFontForContentSizeCategory = previous.scales", "editor.adjustsFontForContentSizeCategory = true", "restore replacement"),
-        ("objc_setAssociatedObject(editor, SearchFont.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)", "_ = previous", "live change"),
-    ] {
-        let changed = text.replacen(old, new, 1);
-        assert_ne!(changed, text, "missing mutation for {failure}");
-        fs::write(&seed, changed).unwrap();
-        compile_swift(&[&seed, &probe], &[], &bin);
-        let run = run_on_sim(&sim, &bin);
-        assert!(!run.status.success() && String::from_utf8_lossy(&run.stdout).contains(failure), "{failure}: {run:?}");
-    }
 }
 
 const HARNESS_SWIFT: &str = r#"
@@ -426,7 +373,7 @@ func check(_ cond: Bool, _ msg: String) {
 enum Main {
   @MainActor
   static func main() {
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let window = UIWindow(frame: UIScreen.main.bounds)
     let rootVC = UIViewController()
     let session = SessionView(frame: window.bounds)
     session.ownerVC = rootVC
@@ -493,12 +440,11 @@ enum Main {
     snap.store.texts[(UInt64(SceneTable.tabbaritem.rawValue) << 32) | 41] = "8:Home tab4:book0:"
     snap.store.texts[(UInt64(SceneTable.tabbaritem.rawValue) << 32) | 42] = "9:Other tab6:layers0:"
 
-    // 1. Apply Chrome + TabBar BEFORE syncTestIdentifiers (matching real ApplierApply -> ApplierTake order).
+    // The applier mounts both bars before it receives the identifier table.
     session.applyNavigationChrome(changed: true, coverage: [])
     session.syncTabBarHost()
     nav.view.layoutIfNeeded()
 
-    // 2. Deliver initial test identifiers as syncTestIdentifiers does.
     session.testIdentifiers.names[30] = (slot: 1, value: "authored-back")
     session.updateTestIdentifier(30)
     session.testIdentifiers.names[41] = (slot: 2, value: "home-tab")
@@ -534,7 +480,6 @@ enum Main {
       "body back button must not duplicate authored-back while native Back owns it; got \(String(describing: backBtn.accessibilityIdentifier))"
     )
 
-    // Verify TabBarHost exposed home-tab on UITab / UITabBarItem.
     let initialTbc = rootVC.children.compactMap { $0 as? UITabBarController }.first
     check(initialTbc != nil, "UITabBarController must be attached")
     // UIKit may put Back and tabs in a shared strip outside the selected page.
@@ -565,7 +510,6 @@ enum Main {
       "UITabBarItem[0] must bind home-tab; got \(String(describing: initialTabBar!.items?[0].accessibilityIdentifier))"
     )
 
-    // 3. Live rename on retained back control and retained tab control.
     session.testIdentifiers.names[30] = (slot: 1, value: "renamed-back")
     session.updateTestIdentifier(30)
     session.testIdentifiers.names[41] = (slot: 2, value: "renamed-home-tab")
@@ -596,7 +540,6 @@ enum Main {
       )
     }
 
-    // 4. Live removal on retained back control and retained tab control.
     session.testIdentifiers.names[30] = nil
     session.updateTestIdentifier(30)
     session.testIdentifiers.names[41] = nil
@@ -636,7 +579,6 @@ enum Main {
       )
     }
 
-    // Untagged tab item still dispatches press on authored tab node 41.
     if #available(iOS 18.0, *) {
       _ = TabBarHost.attached(to: session)!.tabBarController(
         clearedTbc!, shouldSelectTab: clearedTbc!.tabs[0])
@@ -667,7 +609,6 @@ enum Main {
             "a visible tab change must respect the system motion preference")
     }
 
-    // 5. Hiding navigation bar restores authored identifier onto body button.
     session.testIdentifiers.names[30] = (slot: 1, value: "authored-back")
     session.updateTestIdentifier(30)
     check(backBtn.accessibilityIdentifier == nil, "owned Back still suppresses duplicate body id")
@@ -696,178 +637,66 @@ enum Main {
 "#;
 
 #[test]
+#[ignore = "runs native Back and tab identifiers on a reserved iOS simulator"]
 fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
     let root = repo_root();
-    let chrome_src = fs::read_to_string(root.join("apple/swift/Chrome.swift")).unwrap();
-    let ids_src = fs::read_to_string(root.join("apple/swift/TestIdentifiers.swift")).unwrap();
-    let tabs_src = fs::read_to_string(root.join("apple/tabs/TabBarHost.swift")).unwrap();
-
     let tmp = tempfile::tempdir().unwrap();
-    let chrome_path = tmp.path().join("Chrome.swift");
-    let ids_path = tmp.path().join("TestIdentifiers.swift");
-    let tabs_path = tmp.path().join("TabBarHost.swift");
-    let harness_path = tmp.path().join("Harness.swift");
-    fs::write(&chrome_path, &chrome_src).unwrap();
-    fs::write(&ids_path, &ids_src).unwrap();
-    fs::write(&tabs_path, &tabs_src).unwrap();
-    fs::write(&harness_path, HARNESS_SWIFT).unwrap();
-
-    let defines = ["NAVIGATION", "NAV_CHROME", "TEST_IDENTIFIERS"];
-    let bin = tmp.path().join("native_bar_ids_sim");
-    compile_swift(
-        &[&chrome_path, &ids_path, &tabs_path, &harness_path],
-        &defines,
-        &bin,
-    );
-
-    // W1 seed 1: drop back identifier assignment in Chrome.swift -> MUST fail.
-    let seed_back_path = tmp.path().join("Chrome_seed.swift");
-    let seed_back_bin = tmp.path().join("native_bar_ids_seed_back");
-    let back_anchor = "backButton.accessibilityIdentifier = back.testId";
-    assert!(chrome_src.contains(back_anchor));
-    fs::write(
-        &seed_back_path,
-        chrome_src.replacen(back_anchor, "_ = back.testId", 1),
-    )
-    .unwrap();
-    compile_swift(
-        &[&seed_back_path, &ids_path, &tabs_path, &harness_path],
-        &defines,
-        &seed_back_bin,
-    );
-
-    // W1 seed 2: drop UITab.accessibilityIdentifier in TabBarHost.swift -> MUST fail.
-    let seed_tab_path = tmp.path().join("TabBarHost_seed.swift");
-    let seed_tab_bin = tmp.path().join("native_bar_ids_seed_tab");
-    let tab_anchor = "tab.accessibilityIdentifier = spec.identifier";
-    assert!(tabs_src.contains(tab_anchor));
-    fs::write(
-        &seed_tab_path,
-        tabs_src.replacen(tab_anchor, "_ = spec.identifier", 1),
-    )
-    .unwrap();
-    compile_swift(
-        &[&chrome_path, &ids_path, &seed_tab_path, &harness_path],
-        &defines,
-        &seed_tab_bin,
-    );
-
-    // W1 seed 3: drop live UITabBarController rebuild in TabBarHost.updateTestIdentifier -> MUST fail.
-    let seed_rebuild_path = tmp.path().join("TabBarHost_seed_rebuild.swift");
-    let seed_rebuild_bin = tmp.path().join("native_bar_ids_seed_rebuild");
-    let rebuild_anchor = "      if let session = sessionView {\n        rebuildTabController(on: session)\n        return\n      }";
-    assert!(tabs_src.contains(rebuild_anchor));
-    fs::write(
-        &seed_rebuild_path,
-        tabs_src.replacen(rebuild_anchor, "      let _ = sessionView", 1),
-    )
-    .unwrap();
-    compile_swift(
-        &[&chrome_path, &ids_path, &seed_rebuild_path, &harness_path],
-        &defines,
-        &seed_rebuild_bin,
-    );
-
-    let Some(sim) = acquire_simulator() else {
-        eprintln!("no iOS Simulator runtime available; verified compilation only");
-        return;
-    };
-
-    let res = run_on_sim(&sim, &bin);
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    let stderr = String::from_utf8_lossy(&res.stderr);
-    assert!(
-        res.status.success() && stdout.contains("NATIVE_BAR_IDENTIFIERS_SIM_PASSED"),
-        "native bar identifiers probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        res.status
-    );
-
-    let strip_anchor = "    return chrome\n";
-    assert_eq!(tabs_src.matches(strip_anchor).count(), 1);
-    let strip_path = tmp.path().join("TabStripMutation.swift");
-    let strip_bin = tmp.path().join("mutated_strip");
-    fs::write(
-        &strip_path,
-        tabs_src.replace(strip_anchor, "    return [tbc.tabBar]\n"),
-    )
-    .unwrap();
-    compile_swift(
-        &[&chrome_path, &ids_path, &strip_path, &harness_path],
-        &defines,
-        &strip_bin,
-    );
-    let result = run_on_sim(&sim, &strip_bin);
-    assert!(
-        !result.status.success()
-            && String::from_utf8_lossy(&result.stderr).contains("separate strip exactly once")
-    );
-
-    for (anchor, replacement, failure) in [
-        (
-            "if changed || nodesRemoved,",
-            "if true,",
-            "a flag change must use the retained Back binding",
-        ),
-        (
-            "if backAction != nil { backAction = nil }",
-            "",
-            "a second UIKit Back action",
-        ),
-        (
-            "backButton.isEnabled = !back.disabled",
-            "backButton.isEnabled = true",
-            "a disabled Back control",
-        ),
-    ] {
-        assert_eq!(chrome_src.matches(anchor).count(), 1);
-        let path = tmp.path().join("BackMutation.swift");
-        let exe = tmp.path().join("mutated_back");
-        fs::write(&path, chrome_src.replacen(anchor, replacement, 1)).unwrap();
-        compile_swift(
-            &[&path, &ids_path, &tabs_path, &harness_path],
-            &defines,
-            &exe,
-        );
-        let result = run_on_sim(&sim, &exe);
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            !result.status.success() && stderr.contains(failure),
-            "{anchor}: {stderr}"
-        );
-    }
-
-    let r1 = run_on_sim(&sim, &seed_back_bin);
-    assert!(
-        !r1.status.success(),
-        "W1 seed 1 (dropped Back binding) must fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&r1.stderr).contains("native Back item must bind authored-back"),
-        "unexpected W1 back seed stderr: {}",
-        String::from_utf8_lossy(&r1.stderr)
-    );
-
-    let r2 = run_on_sim(&sim, &seed_tab_bin);
-    assert!(
-        !r2.status.success(),
-        "W1 seed 2 (dropped UITab identifier) must fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&r2.stderr).contains("UITab[0] must bind home-tab"),
-        "unexpected W1 tab seed stderr: {}",
-        String::from_utf8_lossy(&r2.stderr)
-    );
-
-    let r3 = run_on_sim(&sim, &seed_rebuild_bin);
-    assert!(
-        !r3.status.success(),
-        "W1 seed 3 (dropped live TabBarController rebuild) must fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&r3.stderr)
-            .contains("live tab testId update on iOS 18+ must rebuild UITabBarController"),
-        "unexpected W1 rebuild seed stderr: {}",
-        String::from_utf8_lossy(&r3.stderr)
+    let harness = tmp.path().join("Harness.swift");
+    fs::write(&harness, HARNESS_SWIFT).unwrap();
+    exercise(
+        "native_bar_ids",
+        &[
+            &root.join("apple/swift/Chrome.swift"),
+            &root.join("apple/swift/TestIdentifiers.swift"),
+            &root.join("apple/tabs/TabBarHost.swift"),
+            &harness,
+        ],
+        &["NAVIGATION", "NAV_CHROME", "TEST_IDENTIFIERS"],
+        "NATIVE_BAR_IDENTIFIERS_SIM_PASSED",
+        &[
+            (
+                "Chrome.swift",
+                "backButton.accessibilityIdentifier = back.testId",
+                "if !$active { backButton.accessibilityIdentifier = back.testId }",
+                "native Back item must bind authored-back; got nil",
+            ),
+            (
+                "TabBarHost.swift",
+                "tab.accessibilityIdentifier = spec.identifier\n          vc.tabBarItem.accessibilityIdentifier",
+                "if !$active { tab.accessibilityIdentifier = spec.identifier }\n          vc.tabBarItem.accessibilityIdentifier",
+                "UITab[0] must bind home-tab; got nil",
+            ),
+            (
+                "TabBarHost.swift",
+                "if let session = sessionView {\n        rebuildTabController(on: session)",
+                "if !$active, let session = sessionView {\n        rebuildTabController(on: session)",
+                "live tab testId update on iOS 18+ must rebuild UITabBarController before mounting",
+            ),
+            (
+                "TabBarHost.swift",
+                "    return chrome\n",
+                "    return $active ? [tbc.tabBar] : chrome\n",
+                "publish the tab controller's separate strip exactly once",
+            ),
+            (
+                "Chrome.swift",
+                "if changed || nodesRemoved,",
+                "if $active || changed || nodesRemoved,",
+                "a flag change must use the retained Back binding",
+            ),
+            (
+                "Chrome.swift",
+                "if backAction != nil { backAction = nil }",
+                "if !$active && backAction != nil { backAction = nil }",
+                "a second UIKit Back action must not synthesize a duplicate",
+            ),
+            (
+                "Chrome.swift",
+                "backButton.isEnabled = !back.disabled",
+                "backButton.isEnabled = $active || !back.disabled",
+                "a disabled Back control must disable the bar item",
+            ),
+        ],
     );
 }
 
@@ -889,6 +718,7 @@ fn test_identifiers_fixture_compiles_for_ios_in_development_and_release() {
 }
 
 #[test]
+#[ignore = "runs live submenu changes on a reserved iOS simulator"]
 fn link_menu_tracks_the_opening_and_live_submenu() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = dir.path().join("LinkFixture.swift");
@@ -1037,29 +867,22 @@ final class SessionView: UIView {
     scene.checked = false
     second.sendActions(for: .primaryActionTriggered)
     precondition(host.presses == [5])
+    print("Link menu passed")
   }
 }
 "#,
     )
     .unwrap();
     let swift = repo_root().join("apple/swift");
-    let bin = dir.path().join("link_menu");
-    compile_swift(
+    exercise(
+        "link_menu",
         &[
             &swift.join("BarMenu.swift"),
             &swift.join("LinkMenu.swift"),
             &fixture,
         ],
         &[],
-        &bin,
-    );
-    let Some(sim) = acquire_simulator() else {
-        return;
-    };
-    let result = run_on_sim(&sim, &bin);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+        "Link menu passed",
+        &[],
     );
 }
