@@ -126,12 +126,14 @@ function writeRecord(fields){
   if(entry[5]!==location.hash.slice(1))nav=routeMove('go',nav,entry[2]+location.hash);
 }
 /*}else{*//*}stack-hash*/function stamp(url,push){
-  /*continuation{*/const arrival=traversing===true&&url?current():null;/*}else{*//*}continuation*/
+  /*keep-arrival{*/const arrival=traversing===true&&url?current():null;/*}else{*//*}keep-arrival*//*commit-blur{*//*private-rows{*/
+  const key=arrival&&historyEntry().key,paths=arrival&&captures.get(key);/*}else{*//*}private-rows*//*}else{*//*}commit-blur*/
   if(url){/*embed{*/routeEmbedStamp(url,push);/*}else{*/history[push?'pushState':'replaceState'](null,'',/*stack-hash{*/url+(routeTop()[5]?'#'+routeTop()[5]:'')/*}else{*//*startup{*//*continuation{*/url+(!published||traversing===true?location.hash:'')/*}else{*/published?url:url+location.hash/*}continuation*//*}else{*//*continuation{*/url+(traversing===true?location.hash:'')/*}else{*/published?url:url+location.hash/*}continuation*//*}startup*//*}stack-hash*/);/*}embed*/record=null;}
-  else if(routeTop()[2]!==routeAddress())return;
+  else if(routeTop()[2]!==routeAddress())return;/*commit-blur{*//*private-rows{*/
+  if(paths)captures.set(key,paths);/*}else{*//*}private-rows*//*}else{*//*}commit-blur*/
   /*stamp-skip{*/if(!url&&published&&current().router===nav/*owner-kept{*/&&!keptVersion/*}else{*//*}owner-kept*/)return;
   /*}else{*//*}stamp-skip*//*owner-kept{*/const router=nav,version=keptVersion,kept=keptCopy();/*}else{*//*}owner-kept*/
-  writeRecord({/*continuation{*/...arrival,/*}else{*//*}continuation*/scope:routeScope,router:nav/*owner-kept{*/,kept/*}else{*//*}owner-kept*/});
+  writeRecord({/*keep-arrival{*/...arrival,/*}else{*//*}keep-arrival*/scope:routeScope,router:nav/*owner-kept{*/,kept/*}else{*//*}owner-kept*/});
   /*owner-kept{*/if(keptVersion===version){
     keptVersion=0;
     if(nav===router)for(const id in keptRows){

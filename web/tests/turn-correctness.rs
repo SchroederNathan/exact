@@ -241,6 +241,17 @@ component App:
     );
     let source = include_str!("fixtures/turn-blur.contract");
     covered_publications("blur", source);
+    let private = replace_fixture(source, "    showModal(\"notice\")\n", "");
+    let private = replace_fixture(
+        &private,
+        "      text top(nav).url",
+        r#"      input type="password" aria-label="Password"
+      for key in ["private-key"] key=key:
+        button press=pushDetail testId="inside":
+          text "Detail"
+      text top(nav).url"#,
+    );
+    publish("blur-private-release", &private, false);
     let leaf = replace_fixture(
         source,
         "  state blurred = 0",

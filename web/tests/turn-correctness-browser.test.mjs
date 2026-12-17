@@ -586,6 +586,18 @@ function holdTwoRoutes(){
  window.readState=()=>[location.pathname,get('route').textContent,get('blurred').textContent,writes,posts,blurs,pageErrors];
  for(const id of ['modal-blur','refuse-blur'])get(id).addEventListener('blur',()=>blurs.push(id));
 }
+test('a redirected Back restores private focus without putting the row key in history',async()=>{
+ const run=mutate=>page('blur-private-release',async e=>{
+  await e(`window.fetch=()=>new Promise(()=>{});
+   get('inside').focus();click('inside');get('modal-blur').focus();navigation.back().committed`);
+  return e(`[location.pathname,get('route').textContent,document.activeElement?.dataset.testid??null,
+   navigation.currentEntry.getState().focus,navigation.canGoForward,
+   JSON.stringify(navigation.entries().map(entry=>entry.getState())).includes('private-key'),pageErrors]`);
+ },mutate,"!!navigation.currentEntry?.getState()?.router");
+ const restored=id=>['/other','/other',id,[],true,false,[]];
+ expect(await run()).toEqual(restored('inside'));
+ expect(await run(s=>once(s,'if(paths)captures.set(key,paths);',''))).toEqual(restored(null));
+});
 function twoRoutes(name,check,mutate=s=>s){
  return page(name,async e=>{
   await e(`(${holdTwoRoutes})()`);
@@ -633,18 +645,23 @@ for(const name of ['blur-two-flat-release','blur-two-view-release']){
  });
  test(name+' defers focus restoration through a second module load on Back',async()=>{
   const run=mutate=>twoRoutes(name,async(e,release)=>{
-   await e("get('push').focus();click('push');get('modal-blur').focus();navigation.back().finished");
+   await e(`navigation.updateCurrentEntry({state:{...navigation.currentEntry.getState(),tag:'keep'}});
+    get('push').focus();click('push');get('modal-blur').focus();navigation.back().finished`);
    await e("get('refuse-blur').focus()");
    await release('redirected');
    const focused=await e("document.activeElement?.dataset.testid??null");
    await release('second');
-   return [focused,await e('readState()')];
+   const restored=await e(`[document.activeElement?.dataset.testid??null,
+    navigation.currentEntry.getState().tag??null,navigation.canGoForward]`);
+   return [focused,await e('readState()'),restored];
   },mutate);
   const settled=['/second','/second','11',['/detail','/second'],
    [['/second','redirect'],['/second','again']],['modal-blur','refuse-blur'],[]];
-  expect(await run()).toEqual([null,settled]);
+  const restored=['push','keep',true];
+  expect(await run()).toEqual([null,settled,restored]);
   const early=await run(s=>once(s,"if(turn(...a)==='Deferred')return","turn(...a)"));
-  expect(early).toEqual(['push',settled]);
+  expect(early).toEqual(['push',settled,restored]);
+  expect(await run(s=>once(s,'...arrival,',''))).toEqual([null,settled,[null,null,true]]);
  });
  test(name+' keeps Forward when another field redirects after an import fails on Back',async()=>{
   const run=mutate=>twoRoutes(name,async(e,release)=>{
