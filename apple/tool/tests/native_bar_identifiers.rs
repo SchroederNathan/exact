@@ -158,6 +158,20 @@ fn exercise(probe: Probe) {
         std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_none(),
         "unset EXACT_TEST_BOOTED_SIMULATOR so the native bar probe owns its simulator"
     );
+    let session = format!("{}-{}", probe.name, std::process::id());
+    let mut device = Simulator::named_for_automation(&session).unwrap();
+    let result = std::panic::catch_unwind(|| check_probe(&device, probe));
+    let cleanup = device.delete();
+    if let Err(panic) = result {
+        if let Err(error) = cleanup {
+            eprintln!("cleanup failed for {}: {error}", device.id);
+        }
+        std::panic::resume_unwind(panic);
+    }
+    cleanup.unwrap();
+}
+
+fn check_probe(device: &Simulator, probe: Probe) {
     let Probe {
         name,
         binaries,
@@ -166,8 +180,6 @@ fn exercise(probe: Probe) {
     } = probe;
     let clean = binaries.path().join(name);
     let seeded = binaries.path().join("seeded");
-    let mut device =
-        Simulator::named_for_automation(&format!("{name}-{}", std::process::id())).unwrap();
     let run = |path: &Path, case: &str, seconds| {
         simctl_output(
             &["spawn", &device.id, path.to_str().unwrap(), case],
@@ -188,7 +200,7 @@ fn exercise(probe: Probe) {
     check(run(&clean, "clean", 120), success);
     check(run(&seeded, "clean", 30), success);
     if name == "native_bar_ids" {
-        check(hosted_bar(&device, &clean), "NATIVE_BAR_WINDOW_PASSED");
+        check(hosted_bar(device, &clean), "NATIVE_BAR_WINDOW_PASSED");
     }
     for (index, failure) in failures.into_iter().enumerate() {
         let output = run(&seeded, &index.to_string(), 30);
@@ -198,7 +210,70 @@ fn exercise(probe: Probe) {
         assert_eq!(observed, Some(failure), "{name} {index}: {output:?}");
         eprintln!("{name} refused: {failure}");
     }
-    device.delete().unwrap();
+}
+
+#[test]
+fn failed_startup_and_assertions_keep_the_cleanup_error_and_retry_deletion() {
+    use std::os::unix::fs::PermissionsExt;
+    const CASE: &str = "EXACT_BAR_CLEANUP_CASE";
+    if std::env::var_os(CASE).is_some() {
+        assert!(std::env::var_os("EXACT_APPLE_TOOLS").is_some());
+        return exercise(Probe {
+            name: "cleanup",
+            binaries: tempfile::tempdir().unwrap(),
+            success: "clean",
+            failures: Vec::new(),
+        });
+    }
+    // Isolate the tool override in the child whose failing test we observe.
+    for failure in ["boot", "assertion"] {
+        let dir = tempfile::tempdir().unwrap();
+        let xcrun = dir.path().join("xcrun");
+        fs::write(
+            &xcrun,
+            r#"#!/bin/sh
+set -eu
+case "$2" in
+  list) cat "$INVENTORY" ;;
+  create) echo owned-bar ;;
+  boot) if [ "$EXACT_BAR_CLEANUP_CASE" = boot ]; then echo failed-boot >&2; exit 1; fi ;;
+  spawn) if [ "$4" = launchctl ]; then echo 'state = running'; else echo failed-assertion; fi ;;
+  shutdown) ;;
+  delete)
+    echo "$3" >> "$EXACT_APPLE_TOOLS/deleted"
+    if [ ! -f "$EXACT_APPLE_TOOLS/retry" ]; then
+      touch "$EXACT_APPLE_TOOLS/retry"
+      echo first-delete-failed >&2
+      exit 1
+    fi ;;
+  *) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&xcrun, fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "failed_startup_and_assertions_keep_the_cleanup_error_and_retry_deletion",
+                "--nocapture",
+            ])
+            .env_remove("EXACT_TEST_BOOTED_SIMULATOR")
+            .env("EXACT_APPLE_TOOLS", dir.path())
+            .env(
+                "INVENTORY",
+                repo_root().join("apple/tool/tests/fixtures/simctl-inventory.json"),
+            )
+            .env(CASE, failure)
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(errors.contains(&format!("failed-{failure}")), "{errors}");
+        assert!(errors.contains("first-delete-failed"), "{errors}");
+        let deleted = fs::read_to_string(dir.path().join("deleted")).unwrap();
+        assert_eq!(deleted, "owned-bar\nowned-bar\n", "{errors}");
+    }
 }
 
 #[test]
