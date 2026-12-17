@@ -19,6 +19,23 @@ fn compile_ios_plan(source: &str) -> (tempfile::TempDir, exact_plan::Plan) {
 }
 
 #[test]
+fn pan_target_guidance_names_the_competing_drag_owners() {
+    let (key, hint) = format_refusal_guidance("handlers.pan-target");
+    assert_eq!(key.as_deref(), Some("handlers.pan-target"));
+    let hint = hint.unwrap();
+    for term in [
+        "pan=",
+        "wrapper",
+        "gesture",
+        "reorderFor",
+        "heightDragFor",
+        "transformDragFor",
+    ] {
+        assert!(hint.contains(term), "{hint}");
+    }
+}
+
+#[test]
 fn uikit_optional_gesture_keeps_the_translation_presenter() {
     let (app, plan) = compile_ios_plan(
         r#"component App:
