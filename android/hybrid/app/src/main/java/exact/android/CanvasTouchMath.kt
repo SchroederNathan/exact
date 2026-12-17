@@ -3,6 +3,7 @@ package exact.android
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.widget.EdgeEffect
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal typealias NativeViewPreLayerPunch = (
@@ -43,6 +44,8 @@ internal fun isCanvasTargetLiveInScene(
     return false
 }
 
+internal fun horizontalDrag(dx: Float, dy: Float) = abs(dx) > abs(dy)
+
 internal fun pickCanvasScrollAxisLock(
     scene: SceneState,
     scrollChain: IntArray,
@@ -50,7 +53,7 @@ internal fun pickCanvasScrollAxisLock(
     totalDxPx: Float,
     totalDyPx: Float,
 ): ExactCanvasView.ScrollAxisLock {
-    val preferHorizontal = totalDxPx > totalDyPx
+    val preferHorizontal = horizontalDrag(totalDxPx, totalDyPx)
     if (preferHorizontal) {
         for (id in scrollChain) {
             val n = scene.nodes[id] ?: continue

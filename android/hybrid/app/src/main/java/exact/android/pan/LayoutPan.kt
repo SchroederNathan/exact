@@ -2,7 +2,6 @@ package exact.android
 
 import android.view.MotionEvent
 import android.view.VelocityTracker
-import kotlin.math.abs
 
 internal const val LAYOUT_PANS = true
 
@@ -29,16 +28,7 @@ internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int)
 
 internal abstract class CanvasHitState {
     internal var pans: ArrayList<PanTarget>? = null
-        private set
     val hasPan get() = !pans.isNullOrEmpty()
-
-    fun includePan(node: SceneNode, scrollCount: Int) {
-        val policy = node.motion?.policy ?: 0
-        if (policy and 4 != 0 && !node.isDisabled && !node.isPointerNone) {
-            val targets = pans ?: ArrayList<PanTarget>(1).also { pans = it }
-            targets.add(PanTarget(node, policy, scrollCount))
-        }
-    }
 
     fun discardPans() { pans = null }
 
@@ -47,22 +37,29 @@ internal abstract class CanvasHitState {
     }
 }
 
+internal fun includePan(hit: CanvasHitState, node: SceneNode, scrollCount: Int) {
+    val policy = node.motion?.policy ?: 0
+    if (policy and 4 != 0 && !node.isDisabled && !node.isPointerNone) {
+        val targets = hit.pans ?: ArrayList<PanTarget>(1).also { hit.pans = it }
+        targets.add(PanTarget(node, policy, scrollCount))
+    }
+}
+
 internal fun CanvasHitResult.choosePan(scene: SceneState, root: Int, dx: Float, dy: Float): PanTarget? {
     if (!dx.isFinite() || !dy.isFinite() || (dx == 0f && dy == 0f)) return null
-    val x = abs(dx)
-    val y = abs(dy)
-    val axis = if (x >= y) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
+    val horizontal = horizontalDrag(dx, dy)
+    val axis = if (horizontal) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
     return pans?.firstOrNull { target ->
         if (!target.live(scene, root)) return@firstOrNull false
         val touch = target.policy and 3
         if (touch == 1) return@firstOrNull true
-        if ((touch == 2 && y <= x) || (touch == 3 && x <= y)) return@firstOrNull false
+        if ((touch == 2 && horizontal) || (touch == 3 && !horizontal)) return@firstOrNull false
         // A policy on a pane cannot steal an axis already owned by a nested scroll view.
         (0 until target.scrollCount).none { index ->
             val node = scrollerAt(index, scene, axis) ?: return@none false
             when {
                 touch != 0 && node.id == target.id -> false
-                x >= y -> node.canScrollX
+                horizontal -> node.canScrollX
                 else -> node.canScrollY && (touch != 0 || dy < 0f || node.scrollY > 0.5f)
             }
         }
@@ -86,7 +83,6 @@ private const val PAN = 29
 private const val PAN_RELEASE = 16
 private const val PAN_CANCEL = 37
 
-// Use the canvas origin at touch-down even when a resizing sheet moves its window.
 internal class LayoutPan(
     private val target: PanTarget,
     private val scene: SceneState,
@@ -144,6 +140,8 @@ internal class LayoutPan(
 abstract class CanvasGestureState internal constructor() {
     private var left = 0f
     private var top = 0f
+
+    // Use the canvas origin at touch-down even when a resizing sheet moves its window.
     internal fun rememberPanOrigin(event: MotionEvent) {
         left = event.rawX - event.x
         top = event.rawY - event.y

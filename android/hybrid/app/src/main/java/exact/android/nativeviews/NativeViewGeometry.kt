@@ -461,11 +461,11 @@ internal fun shouldHandoffToAncestorScroll(
     childDisallowedIntercept: Boolean,
 ): Boolean {
     if (axes == 0 || childDisallowedIntercept) return false
-    val adx = abs(dxPx)
-    val ady = abs(dyPx)
-    val vert = (axes and SCROLL_MASK_Y) != 0 && ady > touchSlopPx && ady >= adx
-    val horiz = (axes and SCROLL_MASK_X) != 0 && adx > touchSlopPx && adx >= ady
-    return vert || horiz
+    return if (horizontalDrag(dxPx, dyPx)) {
+        axes and SCROLL_MASK_X != 0 && abs(dxPx) > touchSlopPx
+    } else {
+        axes and SCROLL_MASK_Y != 0 && abs(dyPx) > touchSlopPx
+    }
 }
 
 /** Return whether [id] is a live `KIND_NATIVE_VIEW` inside [rootOverride]'s subtree. */

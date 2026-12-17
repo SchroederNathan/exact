@@ -9,7 +9,7 @@ internal fun hasLayoutPan(scene: SceneState, nodeId: Int, root: Int, dx: Float, 
 internal typealias CanvasHitState = Any
 internal typealias CanvasGestureState = Any
 
-internal fun CanvasHitState.includePan(node: SceneNode, scrollCount: Int) {}
+internal fun includePan(hit: CanvasHitState, node: SceneNode, scrollCount: Int) {}
 internal val CanvasHitResult.hasPan get() = false
 internal fun CanvasHitResult.discardPans() {}
 internal val GestureController.hasActivePan get() = false

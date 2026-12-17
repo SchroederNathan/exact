@@ -795,6 +795,17 @@ object AndroidHybridRegressionTest {
         }
         check(target(30f, 2f) == null && hit().choose(scene, 30f, 2f).nodeId == shelf.id)
         check(target(2f, 30f) == null && hit().choose(scene, 2f, 30f).nodeId == list.id)
+        sheet.motion = motion(12)
+        list.motion = null
+        for (dx in listOf(-20f, 20f)) {
+            check(hit().choose(scene, dx, -20f).nodeId == list.id)
+            check(target(dx, -20f) == null) { "The vertical list owns a diagonal tie" }
+        }
+        list.contentHeight = list.height
+        check(target(20f, -20f)?.id == sheet.id) { "A horizontal shelf cannot claim a vertical tie" }
+        sheet.motion = motion(31)
+        list.motion = motion(3)
+        list.contentHeight = 400f
         shelf.contentWidth = shelf.width
         check(target(30f, 2f)?.id == sheet.id)
     }

@@ -53,7 +53,7 @@ internal data class CanvasHitResult(
         }
         if (node.hasGesture || node.isReorderHandle) gestures.add(node.id)
         includeScroll(node)
-        if (LAYOUT_PANS) includePan(node, candidates.size)
+        if (LAYOUT_PANS) includePan(this, node, candidates.size)
     }
 
     private fun includeScroll(node: SceneNode) {
@@ -69,7 +69,7 @@ internal data class CanvasHitResult(
         candidates.any { it.id == id && scene.nodes[id]?.generation == it.generation }
 
     fun choose(scene: SceneState, dx: Float, dy: Float): ExactCanvasView.ScrollAxisLock {
-        val axis = if (dx > dy) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
+        val axis = if (horizontalDrag(dx, dy)) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
         val valid = candidates.filterIndexed { i, _ -> scrollerAt(i, scene, axis) != null }
         if (valid.isEmpty()) return ExactCanvasView.ScrollAxisLock(0, ExactCanvasView.SCROLL_AXIS_NONE)
         val ids = IntArray(valid.size) { valid[it].id }
