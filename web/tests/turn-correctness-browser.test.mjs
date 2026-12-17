@@ -286,15 +286,15 @@ function trackBlurWrites(html) {
     };
     function cacheRefuse(){`);
 }
-async function duringBlur(kind) {
+async function duringBlur(kind,from) {
  const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
  const field=get('draft-0');
  if(field){
   field.value='preserved';
   field.dispatchEvent(new InputEvent('input',{bubbles:true,data:field.value}));
  }
- if(kind==='traverse'){
-  click('push');
+ if(from){
+  click(from);
   await frame();
  }
  const writes=[],requests=[];
@@ -325,7 +325,7 @@ async function duringBlur(kind) {
   });
  }else get(kind==='refuse'?'refuse-blur':'modal-blur').focus();
  if(kind==='rollback')window.beforePush?.();
- if(kind==='traverse'){
+ if(from){
   try{await navigation.back().finished}
   catch(error){if(error.name!=='AbortError')throw error}
  }else click('push');
@@ -345,7 +345,7 @@ async function duringBlur(kind) {
   const input=get('draft-0');
   result.draft=input&&!input.closest('[inert]')?input.value:null;
  }
- if(kind==='traverse'){
+ if(from){
   get('notice').close();
   await frame();
   result.journey=[];
@@ -359,8 +359,8 @@ async function duringBlur(kind) {
  }
  return result;
 }
-function runBlur(name,kind,mutate=s=>s){
- return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)})`),
+function runBlur(name,kind,mutate=s=>s,from){
+ return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)},${JSON.stringify(from)})`),
   html=>mutate(kind==='rollback'&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
 }
 for(const name of ['blur-viewport','blur-viewport-release']){
@@ -434,13 +434,22 @@ for(const name of ['blur','blur-release','blur-instance','blur-instance-release'
  });
  test(name+' releases the request and modal after a successful history call',async()=>{
   expect(await run('redirect')).toEqual({...visit,writes:[redirect]});
-  expect(await run('traverse')).toEqual({...visit,writes:[['replaceState','/other','/other',0]],
+  const back=mutate=>runBlur(name,'redirect',mutate,'push');
+  expect(await back()).toEqual({...visit,writes:[['replaceState','/other','/other',0]],
    journey:[['/detail','/detail','/detail'],visit.route]});
-  const pushed=await run('traverse',s=>once(s,"history[push?'pushState':'replaceState']","history.pushState"));
+  const pushed=await back(s=>once(s,"history[push?'pushState':'replaceState']","history.pushState"));
   expect(pushed).toEqual({...visit,writes:[redirect],journey:[]});
   expect(await run('rollback')).toEqual(rollback);
   const stale=await run('rollback',s=>once(s,'if(saved?.rows&&prepared!==saved.rows)','if(false)'));
   expect(stale).toEqual({...rollback,route:['/','/other','/'],blurred:'1',draft:flat?'preserved':null});
+ });
+ test(name+' replaces the arrived address even when blur reselects the departing tab',async()=>{
+  const back=mutate=>runBlur(name,'redirect',mutate,'other');
+  const expected={...visit,writes:[['replaceState','/other','/other',0]],journey:[visit.route,visit.route]};
+  expect(await back()).toEqual(expected);
+  const stale=await back(s=>once(s,'||traversing===true)&&(published',')&&(published'));
+  const wrong=['/','/other','/'];
+  expect(stale).toEqual({...expected,route:wrong,writes:[],requests:[['POST','/',0]],journey:[visit.route,wrong]});
  });
  test(name+' detects discarded owners and premature effects',async()=>{
   const lost=await run('refuse',s=>once(s,s.includes('$c.routeSeen')?'else $c.routeSeen=seen;':'else routeSeen=seen;',''));
