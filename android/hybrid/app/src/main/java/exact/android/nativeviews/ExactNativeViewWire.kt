@@ -844,7 +844,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
     var touchClipRect: Rect? = null
     internal var syncedWidthPx: Int = 0
     internal var syncedHeightPx: Int = 0
-    var ancestorHandoff: ((Float, Float) -> Int)? = null
+    var handoff: NativeHandoff? = null
     var forwardTouchToCanvas: ((MotionEvent) -> Boolean)? = null
     var onAccessibilityReconcile: (() -> Unit)? = null
     private var clipQuadPx: FloatArray? = null
@@ -1346,6 +1346,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             downRawX = ev.rawX
             downRawY = ev.rawY
             downTimeMs = ev.downTime
+            handoff?.begin()
             val handled = dispatchToMountedChild(ev, "touch", requireVisible = true)
             if (handled) {
                 touchInProgress = true
@@ -1353,7 +1354,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             }
             touchInProgress = false
             val forward = forwardTouchToCanvas
-            if (forward != null) {
+            if (forward != null && handoff?.current() != false) {
                 handedOffToCanvas = true
                 val accepted = forward(ev)
                 if (!accepted) handedOffToCanvas = false
@@ -1367,13 +1368,13 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             val dx = ev.rawX - downRawX
             val dy = ev.rawY - downRawY
             if (maxOf(abs(dx), abs(dy)) <= touchSlopPx) return dispatchToMountedChild(ev, "touch")
-            val axes = ancestorHandoff?.invoke(dx, dy) ?: 0
+            val axes = handoff?.axes(dx, dy) ?: 0
             val forward = forwardTouchToCanvas
             val pan = LAYOUT_PANS && axes == HANDOFF_PAN
             if (forward != null && (pan || shouldHandoffToAncestorScroll(axes, dx, dy, touchSlopPx, false))) {
                 // A native drag can claim the deciding MOVE by disallowing interception.
                 val handled = pan && dispatchToMountedChild(ev, "touch")
-                if (pan && (childDisallowedIntercept || !touchInProgress)) return handled
+                if (pan && (childDisallowedIntercept || !touchInProgress || handoff?.axes(dx, dy) != axes)) return handled
                 val down = MotionEvent.obtain(downTimeMs, downTimeMs, MotionEvent.ACTION_DOWN, downRawX, downRawY, 0)
                 val accepted = try {
                     forward(down)

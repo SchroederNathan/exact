@@ -664,12 +664,12 @@ internal class ExactNativeViewHost private constructor(
         }
     }
 
-    private fun forwardTouchInCanvasCoords(ev: MotionEvent): Boolean {
+    private fun forwardTouchInCanvasCoords(origin: Int, ev: MotionEvent): Boolean {
         canvasView.getLocationOnScreen(canvasScreenLoc)
         val mapped = MotionEvent.obtain(ev)
         return try {
             mapped.setLocation(ev.rawX - canvasScreenLoc[0], ev.rawY - canvasScreenLoc[1])
-            canvasView.dispatchNativeViewHandoffTouch(mapped)
+            canvasView.dispatchNativeViewHandoffTouch(origin, mapped)
         } finally {
             mapped.recycle()
         }
@@ -690,12 +690,8 @@ internal class ExactNativeViewHost private constructor(
             clipChildren = true
             clipToPadding = false
             bgColor = node.bgColor
-            ancestorHandoff = { dx, dy ->
-                val root = canvasView.renderRootOverride
-                if (LAYOUT_PANS && hasLayoutPan(scene, id, root, dx, dy)) HANDOFF_PAN
-                else scrollableAncestorAxes(scene, id, root)
-            }
-            forwardTouchToCanvas = ::forwardTouchInCanvasCoords
+            handoff = NativeHandoff(scene, canvasView, id)
+            forwardTouchToCanvas = { event -> forwardTouchInCanvasCoords(id, event) }
         }
         val binding = NativeBinding(nodeId = id, container = container, generation = node.generation).apply {
             this.isHidden = startHidden

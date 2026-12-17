@@ -1,0 +1,125 @@
+package exact.android
+
+import android.content.Context
+import android.view.MotionEvent
+import android.view.View
+
+internal object NativeHandoffTest {
+    private class Fixture(val context: Context) {
+        val scene = SceneState().apply { roots = intArrayOf(1) }
+        val canvas = ExactCanvasView(context)
+        val pane = SceneNode(1).apply {
+            generation = 1
+            width = 200f
+            height = 200f
+            contentHeight = 600f
+            flags = FLAG_SCROLLS
+            children = intArrayOf(2)
+            motion = CanvasMotion(0, 0, 15, 0f, 0f, 1f, null)
+            scene.nodes[id] = this
+        }
+        val child = SceneNode(2).apply {
+            kind = KIND_NATIVE_VIEW
+            generation = 1
+            parentId = pane.id
+            width = 60f
+            height = 60f
+            scene.nodes[id] = this
+        }
+        val route = NativeHandoff(scene, canvas, child.id)
+
+        fun drag(
+            dx: Float = 45f,
+            dy: Float = 0f,
+            afterDown: () -> Unit = {},
+            onMove: (ExactNativeContainer) -> Unit = {},
+        ): List<String> {
+            val calls = ArrayList<String>()
+            val container = ExactNativeContainer(context)
+            container.handoff = route
+            container.setSizeForTest(60, 60)
+            container.addView(object : View(context) {
+                override fun onTouchEvent(ev: MotionEvent): Boolean {
+                    calls.add("child:" + ev.actionMasked)
+                    if (ev.actionMasked == MotionEvent.ACTION_MOVE) onMove(container)
+                    return true
+                }
+            })
+            container.forwardTouchToCanvas = {
+                calls.add("canvas:" + it.actionMasked)
+                true
+            }
+            fun send(action: Int, x: Float, y: Float) {
+                val event = MotionEvent.obtain(1L, 10L, action, x, y, 0)
+                check(container.dispatchTouchEvent(event))
+                event.recycle()
+            }
+            send(MotionEvent.ACTION_DOWN, 10f, 10f)
+            afterDown()
+            send(MotionEvent.ACTION_MOVE, 10f + dx, 10f + dy)
+            send(MotionEvent.ACTION_UP, 10f + dx, 10f + dy)
+            return calls
+        }
+    }
+
+    fun vertical(context: Context): NativeHandoff = Fixture(context).route
+
+    fun runAll() {
+        val retained = listOf("child:0", "child:2", "child:1")
+        val transferred = listOf("child:0", "child:2", "canvas:0", "child:3", "canvas:2", "canvas:1")
+        check(Fixture(Context()).drag() == transferred)
+        check(Fixture(Context()).drag(0f, -45f) == listOf("child:0", "canvas:0", "child:3", "canvas:2", "canvas:1"))
+        check(Fixture(Context()).drag(3f) == retained)
+        check(Fixture(Context()).drag { it.requestDisallowInterceptTouchEvent(true) } == retained)
+        with(Fixture(Context())) {
+            check(drag(afterDown = { pane.generation++ }) == retained)
+            check(drag(afterDown = { child.mountedAt++ }) == retained)
+            check(drag(afterDown = { scene.generation++ }) == retained)
+            check(drag(afterDown = { canvas.renderRootOverride = pane.id }) == retained)
+            check(drag { pane.mountedAt++ } == retained)
+            check(drag(0f, 45f, afterDown = { pane.mountedAt++ }) == retained)
+            val listener = pane.motion
+            pane.motion = null
+            check(drag(afterDown = { pane.motion = listener }) == retained)
+            pane.flags = FLAG_SCROLLS or FLAG_DISABLED
+            check(drag(afterDown = { pane.flags = FLAG_SCROLLS }) == retained)
+            pane.textFlags = 32
+            check(drag(afterDown = { pane.textFlags = 0 }) == retained)
+            pane.inert = true
+            check(drag(afterDown = { pane.inert = false }) == retained)
+            check(drag(afterDown = { scene.revision++ }) == transferred)
+        }
+        with(Fixture(Context())) {
+            check(drag(afterDown = { scene.roots = intArrayOf(3) }) == retained)
+            scene.roots = intArrayOf(1)
+            check(drag(afterDown = { child.parentId = 3 }) == retained)
+        }
+        stationaryReleaseAfterRelocation()
+    }
+
+    private fun stationaryReleaseAfterRelocation() {
+        val f = Fixture(Context())
+        val controller = GestureController()
+        val sent = ArrayList<Pair<Int, String>>()
+        controller.scene = f.scene
+        controller.onCommit = { id, kind, payload ->
+            check(id == f.pane.id)
+            sent.add(kind to payload)
+        }
+        val hit = CanvasHitResult().apply { include(f.child); include(f.pane) }
+        val down = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 110f, 220f, 0)
+        val move = MotionEvent.obtain(0L, 30L, MotionEvent.ACTION_MOVE, 150f, 220f, 0)
+        val up = MotionEvent.obtain(0L, 50L, MotionEvent.ACTION_UP, 150f, 220f, 0)
+        down.setLocation(10f, 20f)
+        move.setLocation(50f, 20f)
+        up.setLocation(70f, 35f)
+        controller.rememberPanOrigin(down)
+        check(controller.beginLayoutPan(hit, move, down.x, down.y) {})
+        check(controller.continueLayoutPan(up, null))
+        check(sent == listOf(29 to "40.0,0.0", 16 to "0.0,0.0")) { sent }
+        check(!controller.hasActivePan)
+        down.recycle()
+        move.recycle()
+        up.recycle()
+    }
+}

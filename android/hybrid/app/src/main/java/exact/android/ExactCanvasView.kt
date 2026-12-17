@@ -84,15 +84,19 @@ class ExactCanvasView(
     internal var hasVisibleNativeViewAt: ((Float, Float) -> Boolean)? = null
     private inline val nativeViewsEnabled: Boolean
         get() = EXACT_NATIVE_VIEWS_ENABLED && (nativeViewAncestorCheck != null || scene.trackNativeViews)
-    private var handlingNativeHandoff: Boolean = false
+    private var nativeHandoffHit: CanvasHitResult? = null
 
-    internal fun dispatchNativeViewHandoffTouch(event: MotionEvent): Boolean {
-        val prev = handlingNativeHandoff
-        handlingNativeHandoff = true
+    internal fun dispatchNativeViewHandoffTouch(origin: Int, event: MotionEvent): Boolean {
+        if (event.actionMasked != MotionEvent.ACTION_DOWN) return onTouchEvent(event)
+        // A moving pane can put an unrelated control at the original screen position.
+        val hit = hitTest(event.x / density, event.y / density)
+        if (hit.nativeViewId != origin) return false
+        val previous = nativeHandoffHit
+        nativeHandoffHit = hit
         return try {
             onTouchEvent(event)
         } finally {
-            handlingNativeHandoff = prev
+            nativeHandoffHit = previous
         }
     }
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -1141,8 +1145,8 @@ class ExactCanvasView(
                 activeScrollAxis = SCROLL_AXIS_NONE
                 val hitX = event.x / density
                 val hitY = event.y / density
-                val hits = hitTest(hitX, hitY)
-                if (nativeViewsEnabled && !handlingNativeHandoff && hits.nativeViewId != 0) {
+                val hits = nativeHandoffHit ?: hitTest(hitX, hitY)
+                if (nativeViewsEnabled && nativeHandoffHit == null && hits.nativeViewId != 0) {
                     downTargetId = 0
                     downTargetGen = 0
                     activeScrollId = 0

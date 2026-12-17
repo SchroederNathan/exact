@@ -42,6 +42,7 @@ public final class MotionEvent {
 
     public void recycle() { recycled = true; }
     public int getAction() { return action; }
+    public int getPointerCount() { return 1; }
     public int getActionMasked() { return action & 0xff; }
     public float getX() { return x; }
     public float getY() { return y; }

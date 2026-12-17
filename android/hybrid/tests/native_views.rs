@@ -1077,7 +1077,11 @@ class Tier2Host {
     fun render(canvas: android.graphics.Canvas, node: SceneNode, l: Float, t: Float, r: Float, b: Float) {}
     fun invalidate(id: Int) {}
 }
-class GestureController {
+class GestureController : CanvasGestureState() {
+    var scene = SceneState()
+    var canvasRoot = 0
+    var density = 1f
+    var onCommit: (Int, Int, String) -> Unit = { _, _, _ -> }
     class TransformState {
         var tx: Float = 0f
         var ty: Float = 0f
@@ -1123,7 +1127,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
     fun acquireHardwareLayer() { hardwareLayerAcquireCount++ }
     fun releaseHardwareLayer() { if (hardwareLayerAcquireCount > 0) hardwareLayerAcquireCount-- }
     fun exposedAccessibilityIds(): Set<Int> = exposedIdsForTest
-    fun dispatchNativeViewHandoffTouch(event: android.view.MotionEvent): Boolean = false
+    fun dispatchNativeViewHandoffTouch(origin: Int, event: android.view.MotionEvent): Boolean = false
     internal fun handleNativeGenericMotion(event: android.view.MotionEvent): Boolean = false
     companion object {
         const val PUNCH_SKIP_HIDDEN = -2
@@ -1159,7 +1163,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/SceneMetadata.kt"))
             .arg(root.join("app/src/main/java/exact/android/SceneOcclusion.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasTouchMath.kt"))
-            .arg(root.join("app/src/main/java/exact/android/LayoutPanStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/pan/LayoutPan.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasHitTest.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasMotion.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactTransformsStub.kt"))
@@ -1238,6 +1242,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("tests/jvm/NativeViewHostTest.kt"))
             .arg(root.join("tests/jvm/NativeViewOcclusionAndLifecycleTest.kt"))
             .arg(root.join("tests/jvm/NativeViewHostLifecycleTest.kt"))
+            .arg(root.join("tests/jvm/NativeHandoffTest.kt"))
             .arg(root.join("tests/jvm/NativeViewHardeningTest.kt"))
             .output()
             .expect("invoke kotlinc for JVM tests");

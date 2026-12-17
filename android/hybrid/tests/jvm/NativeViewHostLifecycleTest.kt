@@ -198,6 +198,7 @@ internal object NativeViewHostLifecycleTest {
         testContainerDispatchDrawEarlierSiblingBackdropCutoutsAndBorders()
         testTransparentNativeOverEarlierUnderlaysAndTranslucentSiblingGroups()
         testContainerTouchHandoffClipAndBlocking()
+        NativeHandoffTest.runAll()
         testDisabledDynamicDescendantAndBypassProviderAccessibility()
         testOrdinaryDisabledHideCleanupInertAndFastExitAccessibility()
         testCanvasAccessibilityVisibleIndexAndHoverOverflowAndLiftedReorder()
@@ -409,7 +410,7 @@ internal object NativeViewHostLifecycleTest {
         val ctx = Context()
         val container = ExactNativeContainer(ctx).apply {
             setSizeForTest(200, 200)
-            ancestorHandoff = { _, _ -> SCROLL_MASK_Y }
+            handoff = NativeHandoffTest.vertical(ctx)
         }
         val child = RecordingChildView(ctx)
         container.addView(child)
