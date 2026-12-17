@@ -981,11 +981,13 @@ pub(crate) fn cache_turn(
     instances: bool,
     routed: bool,
 ) -> Result<String, String> {
-    let journal = plan.facts.cache_journal.get();
-    // A staged dialog takes reentry before the cache or scope can change.
+    let covered = plan.facts.covered_regions.get();
     let scope = instances
         && plan.facts.cold_region.is_none()
-        && (journal || plan.facts.binding_graph.get());
+        && (covered || plan.facts.binding_graph.get());
+    // A nested blur can replace the owners of mounted components even on a flat route.
+    let journal = covered || scope && routed && crate::routes::commit_blurs(plan);
+    plan.facts.cache_journal.set(journal);
     hooks(
         source,
         &[

@@ -434,11 +434,6 @@ pub(crate) fn script(
         && crate::resource::range_rows::root_cache(plan);
     let instances = instances && !root_only;
     let scoped = crate::bindings::scoped(plan) && !root_only;
-    // A nested blur can replace the owners of mounted components even on a flat route.
-    let blur = routed && crate::routes::commit_blurs(plan);
-    plan.facts.cache_journal.set(
-        plan.facts.covered_regions.get() || blur && instances && plan.facts.binding_graph.get(),
-    );
     let mut head = std::mem::take(&mut js);
     let transport = crate::routes::requests::Transport {
         startup,
