@@ -227,7 +227,7 @@ pub(super) struct SwiftHooks {
     pub captured_clock: bool,
     pub canvas: bool,
     pub worlds: bool,
-    pub world_surface: Option<String>,
+    pub world_selector: String,
     pub contact_surfaces: Vec<String>,
     pub sdui: bool,
     pub canvas_field_events: bool,
@@ -390,6 +390,8 @@ impl SwiftHooks {
             && (self.owner.scroll_completion || self.development || self.resident)
         {
             "CompletionScroll"
+        } else if self.row_recycle && self.owner.scroll_changes {
+            "ReportingScroll"
         } else {
             base
         };

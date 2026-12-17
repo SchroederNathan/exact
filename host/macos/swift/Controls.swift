@@ -312,8 +312,8 @@ class SceneBoxView: SceneIdentifiedView {
 
   /// Write-diffed accessibility update to avoid redundant AppKit AX notifications (`LLP 1252` D3).
   func syncAccessibility(
-    role: NSAccessibility.Role, label: String, identifier: String, enabled: Bool,
-    hidden: Bool = false
+    role: NSAccessibility.Role, subrole: NSAccessibility.Subrole? = nil, label: String,
+    identifier: String, enabled: Bool, hidden: Bool = false
   ) {
     let writeRole = !hasAccessibilityState || axRole != role
     let writeLabel = !hasAccessibilityState || !axLabel.utf8.elementsEqual(label.utf8)
@@ -324,6 +324,7 @@ class SceneBoxView: SceneIdentifiedView {
     axEnabled = enabled
     axHidden = hidden
     if writeRole { setAccessibilityRole(role) }
+    if accessibilitySubrole() != subrole { setAccessibilitySubrole(subrole) }
     if writeLabel { setAccessibilityLabel(label.isEmpty ? nil : label) }
     syncMacIdentifier(identifier)
     if writeEnabled { setAccessibilityEnabled(enabled) }
@@ -484,7 +485,8 @@ class SceneControlView: MacChoiceBox {
   }
 
   func applyNativeButton(
-    title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool
+    title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool,
+    fonts: inout MacUpdateFonts
   ) -> MacButtonFace {
     let selected = drawBezel && choiceSelected
     let bordered = drawBezel && !selected
@@ -515,8 +517,17 @@ class SceneControlView: MacChoiceBox {
     } else {
       cell.title = title
     }
-    if cell.image == nil { view.fitBezel() }
     cell.isHighlighted = pressed
+    if bordered, cell.image == nil {
+      if ink == nil && !pressed {
+        cell.bezelStyle = fonts.bezel(title, font) {
+          view.fitBezel()
+          return cell.bezelStyle
+        }
+      } else {
+        view.fitBezel()
+      }
+    }
     view.needsDisplay = true
     return view
   }
