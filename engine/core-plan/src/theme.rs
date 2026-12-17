@@ -102,7 +102,8 @@ pub fn themed(p: &Plan, field: Field, v: Value) -> Value {
         // Admission fixes this mode to a literal keyword, even when the
         // document also has a colour named "content".
         Field::Style(StylePropId::FIELD_SIZING, _) => v,
-        Field::Style(StylePropId::LINE_HEIGHT, _) => line_height(p, &v).unwrap_or(v),
+        // The height reader matches the authored spelling and resolves the token's type.
+        Field::Style(StylePropId::LINE_HEIGHT, _) => v,
         Field::Style(StylePropId::COLOR, _) => match v.as_str().and_then(|name| colour(p, name)) {
             Some(value) => Value::str(value),
             None => v,

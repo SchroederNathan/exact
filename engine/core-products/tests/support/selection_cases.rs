@@ -212,6 +212,23 @@ component App:
         "line-height=leading(4)",
     ),
     (
+        "number-choices",
+        r#"fn named(s: string) -> string = `sample.${s}`
+component App:
+  state tall = true
+  action change:
+    tall = !tall
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      if true:
+        text "Choice" testId="choice" line-height=(tall ? "normal" : "20px")
+        text "Fixed" testId="fixed" line-height=named("factor")
+"#,
+        "named(\"factor\")",
+        "\"sample.factor\"",
+    ),
+    (
         "number-leading",
         r#"component App:
   state h = "26px"
@@ -755,7 +772,7 @@ pub fn compile(
         ("theme", "with") => Some("forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n"),
         ("theme-calculation-leading", "with") => Some("forma sample\n\ntheme\n  sample.live: length = 1.5rem\n"),
         ("theme-calculation-leading", _) => Some("forma sample\n\ntheme\n  sample.live: length = 31px\n"),
-        ("number-leading", "with") => Some(
+        ("number-leading", "with") | ("number-choices", _) => Some(
             "forma sample\n\ntheme\n  normal: number = 1.5\n  sample.factor: number = 1.25\n",
         ),
         ("number-leading", _) => Some("forma sample\n\ntheme\n  normal = #123456 scheme=fixed\n"),

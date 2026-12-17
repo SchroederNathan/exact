@@ -686,3 +686,42 @@ fn a_line_height_calculation_requires_the_theme_it_read() {
     };
     refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
 }
+
+#[test]
+fn mounted_line_height_keeps_the_number_from_a_closed_choice_or_helper() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/number-choices.with.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/number-choices.plan"
+    )))
+    .unwrap();
+    fn verify(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        for (step, expected) in [30., 20., 30.].into_iter().enumerate() {
+            if step > 0 {
+                let node = find(&mut engine, "go");
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+            }
+            drain_scene(&mut engine, &mut scene);
+            for (id, height) in [("choice", expected), ("fixed", 25.)] {
+                assert_eq!(
+                    scene.item(find(&mut engine, id)).unwrap().node.height,
+                    height,
+                    "{id}"
+                );
+            }
+        }
+    }
+    verify(CoreEngine::new(&plan, 7, host()).unwrap());
+    verify(
+        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
+            &plan,
+            7,
+            host(),
+            LINKS,
+        )
+        .unwrap(),
+    );
+}
