@@ -110,6 +110,49 @@ fn prepare(
     }
 }
 
+// A spawned process reports its exit status for the mutations, but only a
+// foreground scene drives UIKit's animated transition to completion.
+fn hosted_bar(device: &Simulator, program: &Path) -> std::process::Output {
+    let identifier = "org.exact.native-bars";
+    let bundle = program.with_extension("app");
+    fs::create_dir(&bundle).unwrap();
+    let executable = bundle.join("Bars");
+    fs::copy(program, &executable).unwrap();
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Bars</string>
+<key>CFBundleIdentifier</key><string>{identifier}</string>
+<key>CFBundleName</key><string>Bars</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>MinimumOSVersion</key><string>17.0</string>
+<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+<key>UILaunchScreen</key><dict/>
+<key>UIApplicationSceneManifest</key><dict>
+<key>UIApplicationSupportsMultipleScenes</key><false/>
+</dict></dict></plist>"#
+    );
+    fs::write(bundle.join("Info.plist"), plist).unwrap();
+    exact_apple_tool::run(
+        "/usr/bin/codesign",
+        &strings(&["--force", "--sign", "-", bundle.to_str().unwrap()]),
+    )
+    .unwrap();
+    let install = simctl_output(
+        &["install", &device.id, bundle.to_str().unwrap()],
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    assert!(install.status.success(), "{install:?}");
+    simctl_output(
+        &["launch", "--console", &device.id, identifier, "hosted"],
+        Duration::from_secs(60),
+    )
+    .unwrap()
+}
+
 fn exercise(probe: Probe) {
     assert!(
         std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_none(),
@@ -132,19 +175,21 @@ fn exercise(probe: Probe) {
         )
         .unwrap()
     };
-    let check = |path: &Path, seconds| {
-        let output = run(path, "clean", seconds);
+    let check = |output: std::process::Output, expected: &str| {
         assert!(
             output.status.success()
                 && String::from_utf8_lossy(&output.stdout)
                     .lines()
-                    .any(|line| line == success),
+                    .any(|line| line == expected),
             "{name}: {output:?}"
         );
     };
     // The first UIKit process may wait for services that start after SpringBoard.
-    check(&clean, 120);
-    check(&seeded, 30);
+    check(run(&clean, "clean", 120), success);
+    check(run(&seeded, "clean", 30), success);
+    if name == "native_bar_ids" {
+        check(hosted_bar(&device, &clean), "NATIVE_BAR_WINDOW_PASSED");
+    }
     for (index, failure) in failures.into_iter().enumerate() {
         let output = run(&seeded, &index.to_string(), 30);
         assert_eq!(output.status.code(), Some(2), "{name} {index}: {output:?}");
@@ -414,11 +459,37 @@ func check(_ cond: Bool, _ msg: String) {
   }
 }
 
+final class BarApp: UIResponder, UIApplicationDelegate {
+  func application(
+    _ app: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions
+  ) -> UISceneConfiguration {
+    let configuration = UISceneConfiguration(name: "Bars", sessionRole: session.role)
+    configuration.delegateClass = BarScene.self
+    return configuration
+  }
+}
+
+final class BarScene: UIResponder, UIWindowSceneDelegate {
+  var window: UIWindow?
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    guard window == nil, let scene = scene as? UIWindowScene else { return }
+    let window = UIWindow(windowScene: scene)
+    self.window = window
+    Task { @MainActor in await Main.run(in: window, hosted: true) }
+  }
+}
+
 @main
+@MainActor
 enum Main {
-  @MainActor
   static func main() async {
-    let window = UIWindow(frame: UIScreen.main.bounds)
+    if CommandLine.arguments.last == "hosted" {
+      exit(UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(BarApp.self)))
+    }
+    await run(in: UIWindow(frame: UIScreen.main.bounds), hosted: false)
+  }
+
+  static func run(in window: UIWindow, hosted: Bool) async {
     let rootVC = UIViewController()
     let session = SessionView(frame: window.bounds)
     session.ownerVC = rootVC
@@ -660,10 +731,21 @@ enum Main {
       snap.tabBarItems[42]?.flags = 1
       session.syncTabBarHost()
       selection.invalidate()
-      check(controller.selectedIndex == 1 && nav.view.window === window,
-            "the committed tab must immediately host the navigation stack")
+      let selected = controller.tabs[1]
+      check(controller.selectedTab === selected && controller.selectedIndex == 1
+            && nav.parent === selected.viewController && nav.view.superview === nav.parent?.view,
+            "the committed tab must immediately own the navigation stack")
       check(animated == !UIAccessibility.isReduceMotionEnabled,
             "a visible tab change must respect the system motion preference")
+      if hosted {
+        if let transition = controller.transitionCoordinator {
+          await withCheckedContinuation { done in
+            _ = transition.animate(alongsideTransition: nil) { _ in done.resume() }
+          }
+        }
+        check(nav.view.window === window && nav.view.isDescendant(of: controller.view),
+              "the navigation stack must be visible when the tab transition finishes")
+      }
     }
 
     session.testIdentifiers.names[30] = (slot: 1, value: "authored-back")
@@ -687,7 +769,7 @@ enum Main {
     session.applyNavigationChrome(changed: false, coverage: [], nodesRemoved: true)
     check(!session.chromeOwnsBackTestIdentifier(30), "removed controls must release their Back binding")
 
-    print("NATIVE_BAR_IDENTIFIERS_SIM_PASSED")
+    print(hosted ? "NATIVE_BAR_WINDOW_PASSED" : "NATIVE_BAR_IDENTIFIERS_SIM_PASSED")
     exit(0)
   }
 }
@@ -744,6 +826,18 @@ fn bar_identifiers() -> Probe {
                 anchor: "if let session = sessionView {\n        rebuildTabController(on: session)",
                 replacement: "if !$active, let session = sessionView {\n        rebuildTabController(on: session)",
                 failure: "live tab testId update on iOS 18+ must rebuild UITabBarController before mounting",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "      adoptOne(nav)",
+                replacement: "      if !$active || container === slotControllers[0] { adoptOne(nav) }",
+                failure: "the committed tab must immediately own the navigation stack",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "      !UIAccessibility.isReduceMotionEnabled\n    {",
+                replacement: "      UIAccessibility.isReduceMotionEnabled == $active\n    {",
+                failure: "a visible tab change must respect the system motion preference",
             },
             Mutation {
                 file: "TabBarHost.swift",
