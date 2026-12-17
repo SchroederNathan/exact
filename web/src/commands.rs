@@ -579,56 +579,56 @@ pub(crate) fn share_dialog_copies(plan: &Plan, authored: Option<&Plan>) -> Resul
 
 pub(crate) fn turn_template(plan: &Plan, template: &str, popovers: bool) -> Result<String, String> {
     let selection = selected(plan);
-    // Focus can dispatch actions synchronously while opening or restoring a dialog.
-    // Hold those actions until the turn accepts, and discard them on rollback.
-    let hooks = match (selection.dialog, transactional(plan)) {
-        (true, false) => ["", "", "prepareBrowserDialogs();", "", "", "", ""].map(String::from),
-        (true, true) => {
-            let mut hooks = TRANSACTION.map(|parts| stack(parts, popovers));
-            if selection.departing_dialog(plan) {
-                // A departing field shares the outer turn's queue. An ordinary button
-                // keeps the dialog transaction that closes a partially opened dialog.
-                hooks[2].insert_str(0, "if(routeBlur.field){for(const id of dialogCommands)browserCommands.push([openBrowserDialog,id]);prepareBrowserDialogs()}else ");
-            }
-            hooks
-        }
-        (false, _) => Default::default(),
-    };
+    let transaction = transactional(plan);
     let mut template = template.to_owned();
-    for (marker, code) in TURN_MARKERS.into_iter().zip(hooks) {
+    for (marker, parts) in TRANSACTION {
+        let mut code = if transaction {
+            stack(parts, popovers)
+        } else {
+            String::new()
+        };
+        if marker == PREPARE_DIALOGS && selection.dialog {
+            if !transaction {
+                code.push_str("prepareBrowserDialogs();");
+            } else if selection.departing_dialog(plan) {
+                // Only a departing field shares the outer queue. A button dialog
+                // can still be closed if its own turn fails.
+                code.insert_str(0, "if(routeBlur.field){for(const id of dialogCommands)browserCommands.push([openBrowserDialog,id]);prepareBrowserDialogs()}else ");
+            }
+        }
         template = crate::active::events::replace_once(&template, marker, &code)?;
     }
     Ok(template)
 }
 
-/// The dialog transaction's turn hooks, one per marker in `TURN_MARKERS`. A part marked `true`
-/// carries the popover stack's list.
-const TRANSACTION: [&[(bool, &str)]; 7] = [
-    &[(false, "if(dialogBusy){dialogBusy.push(body);return;}")],
-    &[
+const PREPARE_DIALOGS: &str = "/*turn.commands*/";
+/// A part marked `true` carries the popover stack's list.
+const TRANSACTION: [(&str, &[(bool, &str)]); 7] = [
+    ("/*turn.command-entry*/", &[(false, "if(dialogBusy){dialogBusy.push(body);return;}")]),
+    ("/*turn.command-begin*/", &[
         (false, "const _dc=dialogCommands,_d=[]"),
         (true, ",_po=[]"),
         (false, ";dialogCommands=[];let _df;"),
-    ],
-    &[
+    ]),
+    (PREPARE_DIALOGS, &[
         (false, "if(dialogCommands.length){const _dp=prepared;_df=document.activeElement;dialogBusy=[];try{prepareDialogs(_d"),
         (true, ",_po"),
         (false, ");}finally{prepared=_dp;}}"),
-    ],
-    &[(false, "if(_d.length)try{reconcileDialogs(_d);}catch{}")],
-    &[
+    ]),
+    ("/*turn.effects*/", &[(false, "if(_d.length)try{reconcileDialogs(_d);}catch{}")]),
+    ("/*turn.commit*/", &[
         (false, "_d.length=0;"),
         (true, "_po.length=0;"),
         (false, "_df=null;dialogCommands=_dc;const due=dialogBusy;dialogBusy=0;if(due)for(const body of due)queueMicrotask(()=>turn(body));"),
-    ],
-    &[(false, "try{if(_d.length){dialogBusy=[];try{closeDialogs(_d);}catch{}}")],
-    &[
+    ]),
+    ("/*turn.rollback*/", &[(false, "try{if(_d.length){dialogBusy=[];try{closeDialogs(_d);}catch{}}")]),
+    ("/*turn.abort*/", &[
         (false, "}finally{if(_d.length){try{restoreDialogs(_df"),
         (true, ",_po"),
         (false, ");}catch{}_d.length=0;"),
         (true, "_po.length=0;"),
         (false, "}_df=null;dialogBusy=0;dialogCommands=_dc;}"),
-    ],
+    ]),
 ];
 
 /// The parts of the dialog transaction a page ships: the popover stack's only with `popovers`.
@@ -648,16 +648,6 @@ pub(crate) fn popovers(authored: &Plan, fragment: bool) -> bool {
         || (0..authored.nodes.len())
             .any(|site| props::has_prop(authored, site, exact_kernel_style::PropId::Popover))
 }
-
-const TURN_MARKERS: [&str; 7] = [
-    "/*turn.command-entry*/",
-    "/*turn.command-begin*/",
-    "/*turn.commands*/",
-    "/*turn.effects*/",
-    "/*turn.commit*/",
-    "/*turn.rollback*/",
-    "/*turn.abort*/",
-];
 
 /// Whether the page's dialogs take the turn's transaction rather than the ordered command queue.
 pub(crate) fn transactional(plan: &Plan) -> bool {
@@ -952,7 +942,7 @@ mod tests {
             close_pos < put_back_pos && put_back_pos < restore_pos && restore_pos < busy_clear_pos,
             "closeDialogs must run before DOM rollback and restoreDialogs after DOM rollback before clearing dialogBusy"
         );
-        for from in TURN_MARKERS {
+        for (from, _) in TRANSACTION {
             for changed in [
                 runtime.replace(from, ""),
                 runtime.replace(from, &from.repeat(2)),
