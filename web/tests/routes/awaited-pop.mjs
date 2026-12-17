@@ -76,8 +76,8 @@ async function popHistoryWork(page, size, mode) {
   })()`);
   console.info('HISTORY_POP_WORK',JSON.stringify({mode,size,...work}));
   const {ms,reads,...effects} = work;
-  assert.equal(reads,1,'the final authored Back receipt decodes its destination once');
   assert.equal(effects.requested,1,'a burst submits one initial traversal');
+  assert.equal(reads,1,'the final authored Back receipt decodes its destination once');
   assert.deepEqual(effects,{intermediate:{writes:0,row:`0:${size}`},settled:['/','/','/'],
     row:`0:${size}`,requested:1,traversals:Math.min(2,size),writes:1,receipts:Math.min(2,size),historyWrites:0,errors:[]},'queued receipts publish once across the awaited window');
 }
