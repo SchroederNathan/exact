@@ -38,6 +38,7 @@ fn publish_with(
         )
         .unwrap();
         if name.starts_with("member-request-")
+            || name == "blur-release"
             || (name.starts_with("member-selector-") && out.join("regions").is_dir())
         {
             std::fs::rename(&out, Path::new(&dest).join(name)).unwrap();

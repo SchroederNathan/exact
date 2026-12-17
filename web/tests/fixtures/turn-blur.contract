@@ -3,7 +3,13 @@ routes nav:
     detail "/detail"
   tab other "/other"
   notfound
+type SaveReply = { ok: bool }
+source storeDraft(value: string) -> SaveReply:
+  url "https://draft.example/save"
+  method "POST"
+  body json
 component App:
+  mutation reply as shape SaveReply
   state divisor = 0
   state blurred = 0
   state focused = 0
@@ -18,6 +24,7 @@ component App:
   action redirect:
     blurred = blurred + 1
     nav = select(nav, "other")
+    send reply = storeDraft("redirect")
     showModal("notice")
   action receive:
     focused = focused + 1

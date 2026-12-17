@@ -4,8 +4,10 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
+import {routeScripts} from './support/route-scripts.mjs';
 describe('turn correctness',()=>{
-let browser,server,temp,html;
+let browser,server,temp,html,site;
+const scripts=routeScripts();
 const published=process.env.EXACT_TURN_CASES;
 function once(s,a,b){if(s.split(a).length!==2)throw Error('seed needs one anchor: '+a);return s.replace(a,b)}
 beforeAll(async()=>{
@@ -14,12 +16,18 @@ beforeAll(async()=>{
   const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn-correctness'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_CASES:temp},stdout:'inherit',stderr:'inherit'});
   expect(await child.exited).toBe(0);
  }
- server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+ server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
+  const {pathname}=new URL(request.url);
+  if(site&&pathname.startsWith('/regions/'))return scripts.region(site,pathname);
+  return new Response(html,{headers:{'content-type':'text/html'}});
+ }});
  browser=await cdpBrowser();
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp&&!published)rmSync(temp,{recursive:true,force:true})});
 async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`){
- html=mutate(readFileSync(resolve(temp,name+'.html'),'utf8'));
+ const source=readFileSync(resolve(temp,name+'.html'),'utf8');
+ site=name==='blur-release'?resolve(temp,name):null;
+ html=site?scripts.edit(site,source,mutate):mutate(source);
  const {targetId,sessionId}=await browser.page(),send=(m,p={})=>browser.cdp.send(m,p,sessionId);
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
  try{await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:"globalThis.pageErrors=[];addEventListener('error',e=>pageErrors.push(e.message));"});await send('Page.navigate',{url:server.url.href});await fixtureReady({evaluate},name,ready);await evaluate(`globalThis.get=id=>document.querySelector('[data-testid="'+id+'"]');globalThis.click=id=>get(id).click();`);return await check(evaluate,send);}finally{await browser.cdp.send('Target.closeTarget',{targetId})}
@@ -139,12 +147,13 @@ test('non-reentrant publication is refused by the same native blur check',async(
 
 // A failed commit can replace records without changing the size of either cache.
 function trackBlurWrites(html) {
+ const owner=html.includes('$c.acceptedScope')?'$c.':'';
  return once(html,'function cacheRefuse(){',`
     window.beforePush=()=>{
-      const scope=acceptedScope;
-      const saved=[bindingCache,regionCache].map(cache=>[cache,new Map(cache)]);
+      const scope=${owner}acceptedScope;
+      const saved=[${owner}bindingCache,${owner}regionCache].map(cache=>[cache,new Map(cache)]);
       window.restored=()=>[
-        scope===acceptedScope,
+        scope===${owner}acceptedScope,
         ...saved.map(([cache,old])=>cache.size===old.size&&[...old].every(([key,value])=>cache.get(key)===value))
       ];
     };
@@ -159,7 +168,13 @@ async function duringBlur(kind) {
   click('push');
   await frame();
  }
- const writes=[];
+ const writes=[],requests=[];
+ const fetch=window.fetch;
+ window.fetch=function(url,options){
+  if(url!=='https://draft.example/save')return fetch.call(this,url,options);
+  requests.push([options.method,location.pathname,writes.length]);
+  return new Promise(()=>{});
+ };
  let modals=0;
  const show=HTMLDialogElement.prototype.showModal;
  HTMLDialogElement.prototype.showModal=function(){modals++;return show.call(this)};
@@ -185,7 +200,7 @@ async function duringBlur(kind) {
   catch(error){if(error.name!=='AbortError')throw error}
  }else click('push');
  await frame();
- const result={writes:writes.slice(),modals,errors:pageErrors};
+ const result={writes:writes.slice(),requests,modals,errors:pageErrors};
  if(kind==='rollback'){
   result.restored=restored();
   result.path=location.pathname;
@@ -206,27 +221,29 @@ async function duringBlur(kind) {
 for(const name of ['blur','blur-release']){
  const run=(kind,mutate=s=>s)=>page(name,
   evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)})`),
-  html=>mutate(kind==='rollback'?trackBlurWrites(html):html), "document.readyState==='complete'");
+  html=>mutate(kind==='rollback'?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
  const push=['pushState','/detail','/detail',0], redirect=['pushState','/other','/other',0];
- const visit={route:['/other','/other','/other'],blurred:'1',modals:1,errors:[]};
- const refused={route:['/detail','/detail','/detail'],writes:[push],blurred:'0',modals:0,draft:'preserved',errors:[]};
+ const visit={route:['/other','/other','/other'],blurred:'1',requests:[['POST','/other',1]],modals:1,errors:[]};
+ const refused={route:['/detail','/detail','/detail'],writes:[push],blurred:'0',requests:[],modals:0,draft:'preserved',errors:[]};
  const rollback={...refused,route:['/','/','/'],path:'/',writes:[redirect],restored:[true,true,true]};
  test(name+' keeps the owner of a refused blur and defers unrelated input',async()=>{
   expect(await run('refuse')).toEqual(refused);
-  expect(await run('reentry')).toEqual({...visit,writes:[push,redirect]});
+  expect(await run('reentry')).toEqual({...visit,writes:[push,redirect],requests:[['POST','/other',2]]});
  });
- test(name+' releases one redirect effect after a successful history call',async()=>{
+ test(name+' releases the request and modal after a successful history call',async()=>{
   expect(await run('redirect')).toEqual({...visit,writes:[redirect]});
   expect(await run('traverse')).toEqual({...visit,writes:[['replaceState','/other','/other',0]]});
   expect(await run('rollback')).toEqual(rollback);
  });
  test(name+' detects discarded owners and premature effects',async()=>{
-  const lost=await run('refuse',s=>once(s,'else routeSeen=seen;',''));
+  const lost=await run('refuse',s=>once(s,s.includes('$c.routeSeen')?'else $c.routeSeen=seen;':'else routeSeen=seen;',''));
   expect(lost).toEqual({...refused,draft:''});
   const early=await run('redirect',s=>once(s,'if(previous&&routeFocus.field)previous.push(...commands);else ',''));
   expect(early).toEqual({...visit,writes:[['pushState','/other','/other',1]]});
+  const leaking=await run('rollback',s=>once(s,'function release(){if(routeFocus.field)return;','function release(){'));
+  expect(leaking).toEqual({...rollback,requests:[['POST','/',0]]});
   const unrelated=await run('reentry',s=>once(s,'routeFocus.field!==e.target','!publishing'));
-  expect(unrelated).toEqual({...visit,writes:[push],route:['/detail','/other','/other']});
+  expect(unrelated).toEqual({...visit,writes:[push],route:['/detail','/other','/other'],requests:[['POST','/detail',1]]});
  });
  test(name+' detects lost outer and inner undo records and early retirement',async()=>{
   for(const mutation of ['cacheUndo=routeFocus.undo;','for(const op of cacheUndo)routeFocus.undo.push(op)']){
