@@ -4,21 +4,9 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
 import exact.android.HttpTransport
-import exact.android.OwnerGate
 import exact.android.SceneState
 
-internal const val HAS_IMAGE_ERRORS = false
-
-data class ImageDemandSpec(
-    val url: String,
-    val widthPx: Int,
-    val heightPx: Int,
-    val fit: Int,
-    val priority: Int,
-    val node: Int,
-    val generation: Int,
-    val mountedAt: Long,
-)
+internal typealias ImageCacheKey = Any
 
 /**
  * Zero-cost no-op `ImageStore` stub compiled into Android APKs that declare no images (`P9`, `LLP 1240.003` D4).
@@ -41,12 +29,3 @@ class ImageStore(
     ): Bitmap? = null
     fun shutdown() {}
 }
-
-@Suppress("UNUSED_PARAMETER")
-internal inline fun ImageStore.dispatchImageErrors(
-    scene: SceneState,
-    owner: OwnerGate,
-    handle: () -> Long,
-    nowMs: () -> Long,
-    settle: (() -> Unit) -> Unit,
-) {}

@@ -36,17 +36,6 @@ data class ImageCacheKey(
     val fit: Int,
 )
 
-data class ImageDemandSpec(
-    val url: String,
-    val widthPx: Int,
-    val heightPx: Int,
-    val fit: Int,
-    val priority: Int,
-    val node: Int,
-    val generation: Int,
-    val mountedAt: Long,
-)
-
 internal fun ImageDemandSpec.key() = cacheKey(url, widthPx, heightPx, fit)
 
 private fun cacheKey(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int): ImageCacheKey {
@@ -69,7 +58,7 @@ class ImageStore(
     private val transport: HttpTransport,
     private val address: (String) -> String,
     private val onBatchReady: () -> Unit,
-) {
+) : ImageErrorState() {
     private val maxRamBytes = (Runtime.getRuntime().maxMemory() / 8L)
         .coerceIn(12L * 1024L * 1024L, 32L * 1024L * 1024L)
         .toInt()
@@ -152,10 +141,15 @@ class ImageStore(
     }
 
     private val flights = ConcurrentHashMap<String, Flight>()
-    internal val errors = ImageErrors { key ->
-        cache.get(key) == null && flights[key.url]?.awaiting(key) != true
-    }
     private val revalidations = ConcurrentHashMap<Long, HttpCallHandle>()
+
+    init {
+        if (HAS_IMAGE_ERRORS) {
+            errors = ImageErrors { key ->
+                cache.get(key) == null && flights[key.url]?.awaiting(key) != true
+            }
+        }
+    }
 
     private class DecodeTask(
         val priority: Int,
@@ -209,10 +203,8 @@ class ImageStore(
             val url = pendingUrls.poll() ?: break
             out.add(url)
         }
-        errors.drain()
+        if (HAS_IMAGE_ERRORS) errors.drain()
     }
-
-    internal fun dispatchErrors(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) = errors.dispatch(post)
 
     fun onTrimMemory(level: Int) {
         when {
@@ -225,7 +217,7 @@ class ImageStore(
     /** Trigger prefetch/fetches directly from committed scene delta nodes and cancel retired URLs. */
     fun syncSceneNodes(liveSpecs: List<ImageDemandSpec>, scene: SceneState? = null) {
         if (shutdown.get()) return
-        if (errors.sync(liveSpecs, scene)) notifyBatch()
+        if (HAS_IMAGE_ERRORS && errors.sync(liveSpecs, scene)) notifyBatch()
         val liveUrls = HashSet<String>(liveSpecs.size)
         for (spec in liveSpecs) {
             if (spec.url.isEmpty() || spec.url.startsWith("exact-vec:")) continue
@@ -263,7 +255,7 @@ class ImageStore(
             assetPath == null || failedAssets.contains(url)
         }
         if (failed) {
-            if (target != null && errors.offer(target)) notifyBatch()
+            if (HAS_IMAGE_ERRORS && target != null && errors.offer(target)) notifyBatch()
             return
         }
 
@@ -511,7 +503,7 @@ class ImageStore(
                 if (shutdown.get() || flights[flight.url] !== flight) return
                 if (anyDecoded) {
                     failedHttp.remove(flight.url)
-                    errors.decoded(processed, missed)
+                    if (HAS_IMAGE_ERRORS) errors.decoded(processed, missed)
                 }
             } ?: break
             processed.add(key)
@@ -528,7 +520,7 @@ class ImageStore(
                     cache.put(key, bmp)
                 }
                 anyDecoded = true
-            } else {
+            } else if (HAS_IMAGE_ERRORS) {
                 if (missed == null) missed = ArrayList()
                 missed.add(key)
             }
@@ -559,10 +551,10 @@ class ImageStore(
             } else {
                 recordHttpFailure(url, httpStatus, SystemClock.uptimeMillis())
             }
-            errors.failed(flight.demands.keys)
+            if (HAS_IMAGE_ERRORS) errors.failed(flight.demands.keys)
             flights.remove(url, flight)
         }
-        notifyBatch()
+        if (HAS_IMAGE_ERRORS) notifyBatch()
     }
 
     private fun decodeBitmap(
@@ -666,7 +658,7 @@ class ImageStore(
         }
         diskCache.shutdown()
         pendingUrls.clear()
-        errors.clear()
+        if (HAS_IMAGE_ERRORS) errors.clear()
         cache.evictAll()
         failedAssets.clear()
         failedHttp.clear()

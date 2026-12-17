@@ -1,10 +1,32 @@
 package exact.android.images
 
 import exact.android.KIND_IMAGE
+import exact.android.SceneNode
 import exact.android.SceneState
 import java.util.TreeSet
 
 internal const val HAS_IMAGE_ERRORS = true
+
+data class ImageDemandSpec(
+    val url: String,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fit: Int,
+    val priority: Int,
+    val node: Int,
+    val generation: Int,
+    val mountedAt: Long,
+)
+
+internal fun imageDemandSpec(
+    url: String, widthPx: Int, heightPx: Int, fit: Int, priority: Int, node: SceneNode,
+) = ImageDemandSpec(url, widthPx, heightPx, fit, priority, node.id, node.generation, node.mountedAt)
+
+open class ImageErrorState {
+    internal lateinit var errors: ImageErrors
+}
+
+internal fun ImageStore.dispatchErrors(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) = errors.dispatch(post)
 
 /** Workers report the last outcome per key. Only the UI thread touches mounts or posts events. */
 internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) {
