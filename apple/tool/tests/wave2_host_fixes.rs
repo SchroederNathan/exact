@@ -1011,17 +1011,14 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
     let control_path = repo_root().join("apple/swift/Control.swift");
     let identifiers = repo_root().join("apple/swift/NoTestIdentifiers.swift");
-    compile_swift(
-        &[
-            &chrome_path,
-            &badge_path,
-            &control_path,
-            &identifiers,
-            &harness_path,
-        ],
-        &["TEXT_STYLES", "BUTTON"],
-        &bin,
-    );
+    let compile = |first: &Path, second: &Path, out: &Path| {
+        compile_swift(
+            &[first, second, &control_path, &identifiers, &harness_path],
+            &["TEXT_STYLES", "BUTTON"],
+            out,
+        );
+    };
+    compile(&chrome_path, &badge_path, &bin);
 
     let seeded_chrome = chrome_src.replacen(
         "applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)",
@@ -1032,17 +1029,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let seed = tmp.path().join("ChromeSeed.swift");
     let mutant = tmp.path().join("chrome_bar_items_seed");
     fs::write(&seed, &seeded_chrome).unwrap();
-    compile_swift(
-        &[
-            &seed,
-            &badge_path,
-            &control_path,
-            &identifiers,
-            &harness_path,
-        ],
-        &["TEXT_STYLES", "BUTTON"],
-        &mutant,
-    );
+    compile(&seed, &badge_path, &mutant);
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
@@ -1254,11 +1241,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         };
         assert_eq!(source.matches(from).count(), 1, "{from}");
         fs::write(&seed, source.replace(from, to)).unwrap();
-        compile_swift(
-            &[&seed, other, &control_path, &identifiers, &harness_path],
-            &["TEXT_STYLES", "BUTTON"],
-            &mutant,
-        );
+        compile(&seed, other, &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -1315,14 +1298,34 @@ extension SessionView {{
     );
     for (from, to, failure) in [
         (
-            "page = secondary?.topViewController",
-            "page = nil",
-            "results kept the proposed sidebar width",
+            "return [pane] + pages.dropFirst(index + 1)",
+            "return [pane] + pages",
+            "Back lost its native search destination",
         ),
         (
-            "[.flexibleWidth, .flexibleHeight]",
-            "[]",
-            "results missed a native column resize",
+            "if base == 0 { return [pane] + pages }",
+            "if base == 0 { return pages }",
+            "an empty detail became a Back step",
+        ),
+        (
+            "nav.viewControllers.first as? ResultPane\n}",
+            "nav.topViewController as? ResultPane\n}",
+            "a push lost the large-title root",
+        ),
+        (
+            "return pane.route",
+            "return nil",
+            "results lost their search route",
+        ),
+        (
+            "navigationItem.largeTitleDisplayMode = .always",
+            "navigationItem.largeTitleDisplayMode = .never",
+            "missing native results title",
+        ),
+        (
+            "nav.setNavigationBarHidden(priorBar.hidden, animated: false)",
+            "nav.setNavigationBarHidden(false, animated: false)",
+            "dismissal changed the covered page",
         ),
         (
             "nav.navigationBar.window != nil && ",
@@ -1363,7 +1366,13 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("spring_link");
-    compile_swift(&[&source, &hit, &offer, &lift, &probe], &[], &bin);
+    let path = root.join("apple/swift/LocalDrop.swift");
+    let drop = root.join("apple/swift/DropLinks.swift");
+    compile_swift(
+        &[&source, &hit, &offer, &lift, &path, &drop, &probe],
+        &["REPORTS"],
+        &bin,
+    );
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime, verified compilation only");
         return;
@@ -1419,5 +1428,57 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
+    let root = repo_root();
+    let source = root.join("apple/swift/ArrangementBar.swift");
+    let probe = root.join("apple/tool/tests/navigation/ArrangementChecks.swift");
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("arrangement");
+    compile_swift(&[&source, &probe], &[], &bin);
+    let Some(sim) = acquire_simulator() else {
+        eprintln!("no simulator runtime; verified compilation only");
+        return;
+    };
+    let result = run_on_sim(&sim, &bin);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{result:?}");
+    if stdout.contains("Requires iOS 27.1") {
+        eprintln!("arrangement controllers require iOS 27.1");
+        return;
+    }
+    assert!(stdout.contains("Arrangement settings passed"), "{result:?}");
+    let text = fs::read_to_string(source).unwrap();
+    let seed = tmp.path().join("ArrangementBar.swift");
+    for (from, to, failure) in [
+        (
+            "prefersLargeTitles = true",
+            "prefersLargeTitles = false",
+            "large title",
+        ),
+        (
+            "minimizationBehavior = .onScrollDown",
+            "minimizationBehavior = .never",
+            "minimization",
+        ),
+        (
+            "safeAreaAdjustment = .disabled",
+            "safeAreaAdjustment = .automatic",
+            "safe area",
+        ),
+        ("scroll = secondary", "scroll = primary", "secondary scroll"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        fs::write(&seed, text.replace(from, to)).unwrap();
+        let mutant = tmp.path().join("mutant");
+        compile_swift(&[&seed, &probe], &[], &mutant);
+        let result = run_on_sim(&sim, &mutant);
+        assert!(
+            !result.status.success() && String::from_utf8_lossy(&result.stderr).contains(failure),
+            "{from}: {result:?}"
+        );
     }
 }

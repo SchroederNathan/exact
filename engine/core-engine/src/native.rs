@@ -1019,7 +1019,7 @@ impl Dialogs {
                 let (part, destructive) = authored
                     .zip(links.and_then(|l| l.dialog_part))
                     .map_or(Ok((None, false)), |((props, _), read)| read(props))?;
-                if item.node.kind == Kind::Button as u32 {
+                if item.node.kind == Kind::Button as u32 || menus.openers.contains_key(&child) {
                     let closes = if root.popover {
                         authored.and_then(|(props, _)| popover_close_of(props)) == Some(node)
                     } else {
@@ -1137,7 +1137,13 @@ pub(super) fn field(
             node,
             capitalization: field_capitalization(if special { "none" } else { "sentences" })?,
             keyboard: keyboard_id,
-            returnkey: field_returnkey(if ty == "search" { "search" } else { "done" })?,
+            returnkey: field_returnkey(if is_textarea {
+                "enter"
+            } else if ty == "search" {
+                "search"
+            } else {
+                "done"
+            })?,
             content: field_content(content)?,
             correction_off: special.into(),
             secure: u32::from(ty == "password"),

@@ -94,15 +94,15 @@ pub(super) fn ordinary(
     root: &Path,
     plan: &exact_plan::Plan,
     dev: bool,
-    release: bool,
+    release: Option<api::delivery::Release<'_>>,
 ) -> Result<(api::App, Option<exact_plan::Plan>), String> {
     use exact_static_web::rust_snapshot;
     let package = rust_snapshot::package(root).map_err(|e| e.detail)?;
-    if api::activity::requested(plan) {
+    if api::services::sends(plan) {
         if let Some(name) = &package {
             live::selection(root, name)?;
         }
-        let app = api::activity::compile_for(root, plan, dev, package.as_deref())?;
+        let app = api::activity::product(root, plan, dev, package.as_deref(), release)?;
         return Ok((app, None));
     }
     if exact_core_plan::clipboard_writer_required(plan)
@@ -123,7 +123,10 @@ pub(super) fn ordinary(
     if let Some(package) = package {
         if root.join("logic").exists() {
             live::selection(root, &package)?;
-            return Ok((api::live::describe(root, plan, dev, &package)?, None));
+            return Ok((
+                api::live::product(root, plan, dev, &package, release)?,
+                None,
+            ));
         }
         let folded = rust_snapshot::apply(root, &package, plan).map_err(|e| {
             if e.id == "web.rust-bake-carrier" {
@@ -137,10 +140,13 @@ pub(super) fn ordinary(
                 e.detail
             )
         })?;
-        return Ok((api::describe(root, &folded, dev)?, Some(folded)));
+        return Ok((
+            api::delivery::product(root, &folded, dev, release)?,
+            Some(folded),
+        ));
     }
     if !root.join("app.ts").is_file() {
-        return Ok((api::describe(root, plan, dev)?, None));
+        return Ok((api::delivery::product(root, plan, dev, release)?, None));
     }
     let store = api::documents::read(root, plan)?;
     let native = store.as_ref().map_or(&[][..], |s| s.sources.as_slice());
@@ -149,11 +155,16 @@ pub(super) fn ordinary(
         return Err("Linux app.ts needs declared app sources".into());
     }
     let declarations = contract::typescript_exporting(plan, None, native)?;
-    let bytes = exact_js_ts_build::calls::compile(root, &declarations, &sources, release)?;
+    let bytes =
+        exact_js_ts_build::calls::compile(root, &declarations, &sources, release.is_some())?;
     Ok((api::script::prepared(root, plan, dev, bytes, store)?, None))
 }
 
-fn compile(root: &Path, dev: bool, release: bool) -> Result<(api::App, exact_plan::Plan), String> {
+fn compile(
+    root: &Path,
+    dev: bool,
+    release: Option<api::delivery::Release<'_>>,
+) -> Result<(api::App, exact_plan::Plan), String> {
     platform()?;
     let compiled = contract::CompileSession::new()
         .compile_path_ported_for_target(&root.join("app.contract"), "linux")
@@ -225,6 +236,8 @@ fn stamp(
                 | api::Provider::Providers
                 | api::Provider::Script
                 | api::Provider::Documents
+                | api::Provider::Facts
+                | api::Provider::TimedFacts
                 | api::Provider::Queries
                 | api::Provider::Activities
                 | api::Provider::ActivityQueries
@@ -366,28 +379,38 @@ pub(super) fn build(request: &Request) -> Outcome {
 fn build_inner(r: &Request) -> Result<Outcome, String> {
     let release = r.flag("release");
     if r.string("profile").unwrap_or("direct") != "direct"
-        || r.args
-            .iter()
-            .any(|(&k, v)| v.is_some() && !matches!(k, "profile" | "out" | "version"))
+        || r.args.iter().any(|(&k, v)| {
+            v.is_some() && !matches!(k, "profile" | "out" | "version" | "build-number")
+        })
         || ["allow-unpinned-host-pack", "export-host-pack", "dmg"]
             .iter()
             .any(|key| r.flag(key))
     {
         return Err(
-            "Linux accepts direct builds with --out, --plan, --release, --unsigned and --version"
+            "Linux accepts direct builds with --out, --plan, --release, --unsigned, --version and --build-number"
                 .into(),
         );
     }
     let version = r.string("version").unwrap_or(env!("CARGO_PKG_VERSION"));
-    if (!release && r.string("version").is_some())
-        || version.len() > 64
-        || version
-            .split('.')
-            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
-    {
+    if (!release && r.string("version").is_some()) || !api::delivery::numeric(version) {
         return Err("use --release --version with a dotted numeric Debian version".into());
     }
-    let (app, plan) = compile(&r.cwd, false, release)?;
+    let build_number = r.string("build-number");
+    let (app, plan) = compile(
+        &r.cwd,
+        false,
+        release.then_some(api::delivery::Release {
+            version,
+            build_number,
+        }),
+    )?;
+    let installed = api::delivery::installed(&app);
+    if build_number.is_some() && (!release || installed.and_then(|id| id.build_number()).is_none())
+    {
+        return Err(
+            "use --release --build-number with an app that reads exactDelivery.buildNumber".into(),
+        );
+    }
     if release && !r.cwd.join("app.json").is_file() {
         return Err("set a unique app id in app.json before making a Debian package".into());
     }
@@ -405,6 +428,9 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         "symbol_archive": null,
         "host": {"runner": provider.runner(), "protocol": provider.protocol(), "debian_depends": depends}
     });
+    if let Some(identity) = installed {
+        result["host"]["delivery"] = json!(identity);
+    }
     if provider == api::Provider::Account {
         result["account"] = json!({
             "callback": api::account::get(&app)?.auth.callback_uri,
@@ -491,7 +517,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
     }
     let root = &r.cwd;
     let build = || {
-        let (app, plan) = compile(root, true, false)?;
+        let (app, plan) = compile(root, true, None)?;
         stamp(
             root,
             &root.join("target/exact-linux/dev"),
@@ -541,6 +567,8 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
             api::Provider::World(_)
                 | api::Provider::Regions
                 | api::Provider::Script
+                | api::Provider::Facts
+                | api::Provider::TimedFacts
                 | api::Provider::Queries
                 | api::Provider::Activities
                 | api::Provider::ActivityQueries

@@ -18,7 +18,7 @@ mod runs;
 
 fn background(line: RopeSlice<'_>) -> bool {
     let units = line.len_utf16_cu();
-    units >= 8192 || super::fallback::defer_layout(units, line.chunks().flat_map(str::encode_utf16))
+    units >= 4096 || super::fallback::defer_layout(units, line.chunks().flat_map(str::encode_utf16))
 }
 
 fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
@@ -74,6 +74,10 @@ pub(super) struct Paragraph {
 }
 
 impl Paragraph {
+    fn origin(&self) -> (usize, f32, f32) {
+        (self.start, self.x, self.y)
+    }
+
     fn end(&self) -> usize {
         self.start + self.text.len()
     }
@@ -170,8 +174,7 @@ pub(super) struct Layout {
 
 struct Builder<'a> {
     source: Rope,
-    old: Option<&'a Layout>,
-    saved: Option<&'a Layout>,
+    cache: [Option<&'a Layout>; 3],
     renderer: &'a Line,
     format: IDWriteTextFormat,
     width: f32,
@@ -186,7 +189,7 @@ impl Builder<'_> {
         number: usize,
         accepts: impl Fn(&Paragraph, bool) -> bool,
     ) -> Option<&Paragraph> {
-        self.old.into_iter().chain(self.saved).find_map(|l| {
+        self.cache.into_iter().flatten().find_map(|l| {
             // A splice leaves the prefix at its old index and the suffix
             // at its old distance from the end, even across hard breaks.
             let find = |index: usize| {
@@ -396,7 +399,8 @@ impl Layout {
             .history
             .borrow()
             .as_ref()
-            .and_then(|h| h.saved.clone());
+            .map_or([None, None], |h| h.saved.clone());
+        let [recent, older] = saved.each_ref().map(|l| l.as_deref().filter(compatible));
         let pinned = old
             .filter(|l| {
                 store.multiline
@@ -413,8 +417,7 @@ impl Layout {
         };
         let mut builder = Builder {
             source,
-            old,
-            saved: saved.as_deref().filter(compatible),
+            cache: [old, recent, older],
             renderer,
             format,
             width: wrap_width.unwrap_or(width),
@@ -606,7 +609,7 @@ impl Layout {
             }
             doc.adjacent(row.start, false).map_err(super::position)?
         };
-        if inward(&doc, at, start).is_none() || !store.implicit(&doc) {
+        if inward(&doc, at, start, true).is_none() || !store.implicit(&doc) {
             return Err(TS_E_NOLAYOUT.into());
         }
         Ok(Hit {
@@ -636,7 +639,18 @@ impl Layout {
             } else {
                 (self.bounds.right - self.bounds.left) as f32
             };
-            return next.hit(edge, next_y, GXFPF_NEAREST | GXFPF_ROUND_NEAREST);
+            let hit = next.hit(edge, next_y, GXFPF_NEAREST | GXFPF_ROUND_NEAREST)?;
+            // A row can end inside a grapheme. Finish crossing it in the
+            // direction of the arrow, even on a trailing hit going left.
+            let boundary = store.document.borrow().grapheme_edge(hit.at, right);
+            return Ok(if boundary == hit.at {
+                hit
+            } else {
+                Hit {
+                    at: boundary,
+                    trailing: right,
+                }
+            });
         }
         let forward = right == (m.bidiLevel % 2 == 0);
         let start = row.start + m.textPosition as usize;
@@ -886,29 +900,55 @@ impl Layout {
         }
         let retained = next.paragraphs[0].number..=next.paragraphs.back().unwrap().number;
         let unchanged = moving && same_size(self, next);
-        self.paragraphs.len() <= 64
+        self.fits_with(None)
             && self.paragraphs.iter().any(|p| {
                 (!unchanged || !retained.contains(&p.number)) && matches!(p.text, Text::Deferred(_))
             })
-            && self.paragraphs.iter().map(|p| p.text.len()).sum::<usize>()
-                <= super::prepare::SAVED_UNITS
     }
 
-    // Both the old and new images must be a single wrapped paragraph
-    // on the same surface. The last line may have scrolled into view.
-    pub fn edited_pair<'a>(&'a self, old: &'a Self) -> Option<(&'a Paragraph, &'a Paragraph)> {
+    pub fn fits_with(&self, other: Option<&Self>) -> bool {
+        let count = self.paragraphs.len() + other.map_or(0, |l| l.paragraphs.len());
+        let units = |l: &Self| l.paragraphs.iter().map(|p| p.text.len()).sum::<usize>();
+        count <= 64 && units(self) + other.map_or(0, units) <= super::prepare::SAVED_UNITS
+    }
+
+    // The bitmap can scroll only when one tall paragraph owns the view.
+    // Otherwise exactly one layout can change and every origin must stay put.
+    pub fn edited_pair<'a>(
+        &'a self,
+        old: &'a Self,
+        colored: bool,
+    ) -> Option<(&'a Paragraph, &'a Paragraph)> {
         if self.revision == old.revision
             || self.bounds != old.bounds
             || self.dpi != old.dpi
             || self.wrap_width.is_none()
             || self.wrap_width != old.wrap_width
-            || self.paragraphs.len() != 1
-            || old.paragraphs.len() != 1
+            || self.target != old.target
+            || self.paragraphs.len() != old.paragraphs.len()
         {
             return None;
         }
+        if self.paragraphs.len() > 1 {
+            let mut pair = None;
+            for (a, b) in old.paragraphs.iter().zip(&self.paragraphs) {
+                if a.x != b.x || a.y != b.y {
+                    return None;
+                }
+                if a.layout != b.layout {
+                    if pair.is_some() || a.y <= 0. {
+                        return None;
+                    }
+                    pair = Some((a, b));
+                }
+            }
+            return pair;
+        }
+        if !colored {
+            return None;
+        }
         let (a, b) = (&old.paragraphs[0], &self.paragraphs[0]);
-        (a.x == b.x && a.height.min(b.height) > 2. * (self.bounds.bottom - self.bounds.top) as f32)
+        (a.x == b.x && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32)
             .then_some((a, b))
     }
 
@@ -923,7 +963,7 @@ impl Layout {
                 .paragraphs
                 .iter()
                 .zip(&old.paragraphs)
-                .all(|(a, b)| a.layout == b.layout && (a.start, a.x, a.y) == (b.start, b.x, b.y))
+                .all(|(a, b)| a.layout == b.layout && a.origin() == b.origin())
     }
 
     pub fn changed(&self, old: &Self) -> bool {
@@ -931,21 +971,13 @@ impl Layout {
             || self.bounds != old.bounds
             || self.dpi != old.dpi
             || self.wrap_width != old.wrap_width
-            || (
-                self.paragraphs[0].start,
-                self.paragraphs[0].x,
-                self.paragraphs[0].y,
-            ) != (
-                old.paragraphs[0].start,
-                old.paragraphs[0].x,
-                old.paragraphs[0].y,
-            )
+            || self.paragraphs[0].origin() != old.paragraphs[0].origin()
     }
 }
 
-// An inward step from a paragraph edge cannot cross a soft wrap.
+// At a hard edge the inward grapheme is known before the rows are.
 // The position between CR and LF is inside a single break.
-fn inward(doc: &crate::Document, at: usize, forward: bool) -> Option<usize> {
+fn inward(doc: &crate::Document, at: usize, forward: bool, crossing: bool) -> Option<usize> {
     let text = &doc.text;
     let i = text.utf16_cu_to_char(at);
     let previous = || i.checked_sub(1).map(|p| text.char(p));
@@ -963,19 +995,28 @@ fn inward(doc: &crate::Document, at: usize, forward: bool) -> Option<usize> {
         return None;
     }
     let next = doc.adjacent(at, forward).ok()?;
+    let units = next.abs_diff(at);
     let mut outward = text.chars_at(i);
     if !forward {
         outward.reverse();
     }
-    let units = next.abs_diff(at);
-    (units != 0 && !super::edge::rtl(outward, units, true)?).then_some(next)
+    if units != 0 && super::edge::rtl(outward, units, true) == Some(false) {
+        return Some(next);
+    }
+    // Crossing from a neighboring row also needs a hit at the viewport
+    // edge. A wide glyph or trailing space can be clipped.
+    if crossing || !(1..=64).contains(&units) {
+        return None;
+    }
+    let j = text.utf16_cu_to_char(next);
+    super::edge::outer_grapheme(text.slice(i.min(j)..i.max(j)).chars()).then_some(next)
 }
 
 impl Store {
     fn early_arrow(&self, at: usize, right: bool) -> Option<Hit> {
         let doc = self.document.borrow();
         if self.multiline {
-            let next = inward(&doc, at, right)?;
+            let next = inward(&doc, at, right, false)?;
             return self.implicit(&doc).then_some(Hit {
                 at: next,
                 trailing: right,

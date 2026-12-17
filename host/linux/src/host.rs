@@ -184,7 +184,7 @@ pub struct Host<
     const SELECT: u32 = { u32::MAX },
 > {
     pub(crate) engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
-    #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
+    #[cfg(all(target_os = "linux", feature = "desktop", feature = "wall-clock"))]
     pub(crate) wall: Option<Box<crate::desktop::wall::Clock>>,
     #[cfg(all(target_os = "linux", feature = "activities"))]
     pub(crate) activities: Option<Box<crate::desktop::activity::Service>>,
@@ -358,7 +358,7 @@ where
         engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
         Ok(Self {
             engine,
-            #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
+            #[cfg(all(target_os = "linux", feature = "desktop", feature = "wall-clock"))]
             wall: None,
             #[cfg(all(target_os = "linux", feature = "activities"))]
             activities: None,
@@ -696,12 +696,14 @@ where
             value => std::slice::from_ref(value),
         };
         #[cfg(all(target_os = "linux", feature = "activities"))]
-        if exact_linux_api::activity::is_send(&call.source) {
-            return match &mut self.activities {
-                Some(service) => service.call(&call.source, args, answer),
-                None => answer.give(Err("local activities require a presenter".into())),
-            };
-        }
+        let Some(answer) = crate::desktop::activity::dispatch(
+            self.activities.as_deref_mut(),
+            &call.source,
+            args,
+            answer,
+        ) else {
+            return;
+        };
         #[cfg(feature = "providers")]
         if let Some(cmd) = self.calls.view_command(&call.source, args) {
             if self.view_commands.len() >= 32 {
