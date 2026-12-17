@@ -15,6 +15,12 @@ fn main() {
     if !no_std && explicit {
         println!("cargo:rustc-cfg=exact_back_fence_active");
     }
+    println!("cargo:rustc-check-cfg=cfg(exact_dispatch_receipt)");
+    let images = env::var_os("CARGO_CFG_EXACT_ANDROID_CANVAS").is_some()
+        && env::var_os("CARGO_CFG_EXACT_CANVAS_IMAGES").is_some();
+    if !no_std && (explicit || images) {
+        println!("cargo:rustc-cfg=exact_dispatch_receipt");
+    }
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(output.join("sides_visit.rs"), sides_visit()).unwrap();
 }

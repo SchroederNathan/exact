@@ -41,7 +41,28 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    pub(super) fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {
+    pub(super) fn refuse_posted(&self, event: &Event) -> Option<Verdict> {
+        #[cfg(not(exact_core_no_std))]
+        if self.receiver.captured {
+            match event {
+                Event::Shown { .. } => return Some(Verdict::WrongSession),
+                #[cfg(exact_native)]
+                Event::Native { .. } => return Some(Verdict::WrongSession),
+                _ => {}
+            }
+        }
+        #[cfg(exact_native)]
+        if self.view.sites.submit && matches!(event, Event::Submit { .. }) {
+            return Some(Verdict::WrongSession);
+        }
+        #[cfg(not(exact_core_no_std))]
+        if self.refuses_raw_clock(event) {
+            return Some(Verdict::AppRefused);
+        }
+        self.refused_at_posting(event)
+    }
+
+    fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {
         match event {
             Event::Shown { input, .. } => self.refused_at_posting(input),
             #[cfg(exact_native)]
@@ -588,26 +609,9 @@ where
             #[cfg(exact_native)]
             Event::Native {
                 target,
-                kind: exact_scene::NativeEvent::Contextmenu,
-                ..
-            } => {
-                let Some(id) = self.live_native_slot(*target, true) else {
-                    return Verdict::Dropped;
-                };
-                let session = self.session.as_ref().expect("displayed document");
-                if session
-                    .handler(id, exact_plan::EventKind::Contextmenu)
-                    .is_none()
-                {
-                    return Verdict::Accepted;
-                }
-                self.deliver_action(id, exact_plan::EventKind::Contextmenu, None, writes)
-            }
-            #[cfg(exact_native)]
-            Event::Native {
-                target,
                 kind:
-                    kind @ (exact_scene::NativeEvent::Load
+                    kind @ (exact_scene::NativeEvent::Contextmenu
+                    | exact_scene::NativeEvent::Load
                     | exact_scene::NativeEvent::ImageError
                     | exact_scene::NativeEvent::Message
                     | exact_scene::NativeEvent::Submit),
@@ -618,6 +622,7 @@ where
                     return Verdict::Dropped;
                 };
                 let event_kind = match *kind {
+                    exact_scene::NativeEvent::Contextmenu => exact_plan::EventKind::Contextmenu,
                     exact_scene::NativeEvent::Load => exact_plan::EventKind::Load,
                     exact_scene::NativeEvent::ImageError => exact_plan::EventKind::Error,
                     exact_scene::NativeEvent::Message => exact_plan::EventKind::Message,
@@ -628,15 +633,24 @@ where
                 // supplies its own Submit. Only images can signal an image error.
                 let session = self.session.as_ref().expect("displayed document");
                 let site = self.view.sites.site(session.core(), id);
-                if *kind == exact_scene::NativeEvent::ImageError
-                    && !site.is_some_and(|(_, n)| {
-                        n.node_type == exact_core_plan::vocab::NodeType::Image as u8
-                    })
-                {
-                    return Verdict::Dropped;
-                }
                 let node = site.map(|(kind, _)| kind);
-                if node == Some(Kind::Field)
+                if *kind == exact_scene::NativeEvent::ImageError {
+                    if !site.is_some_and(|(_, n)| {
+                        n.node_type == exact_core_plan::vocab::NodeType::Image as u8
+                    }) {
+                        return Verdict::Dropped;
+                    }
+                    // Due work may have replaced the bitmap since the owner checked it.
+                    // After publication Android rechecks the source, size, fit and mount.
+                    #[cfg(all(exact_android_canvas, exact_canvas_images))]
+                    if self.view.status.has_scene(session.core())
+                        || self.view.status.in_flight()
+                        || self.view.status.acknowledged_revision() != target.revision
+                    {
+                        return Verdict::Dropped;
+                    }
+                }
+                if (node == Some(Kind::Field) && *kind != exact_scene::NativeEvent::Contextmenu)
                     || (*kind == exact_scene::NativeEvent::Submit && node != Some(Kind::NativeView))
                 {
                     return Verdict::Dropped;

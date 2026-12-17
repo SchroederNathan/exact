@@ -211,6 +211,14 @@ pub struct Session {
     pub(crate) seed_skip_encoder_reset_on_refuse: bool,
 }
 
+#[cfg(exact_native)]
+enum ShownAction {
+    Press,
+    Submit,
+    Ordinary,
+    ImageError,
+}
+
 impl Session {
     #[inline]
     fn engine(&self) -> &ActiveEngine {
@@ -220,11 +228,6 @@ impl Session {
     #[inline]
     pub(crate) fn engine_mut(&mut self) -> &mut ActiveEngine {
         &mut self.engine
-    }
-
-    #[inline]
-    fn run_engine(&mut self) -> Verdict {
-        self.engine.run()
     }
 
     /// Run queued engine work until `Idle`, returning the last non-idle verdict (`LLP 1246.000` D3).
@@ -548,16 +551,11 @@ impl Session {
         let event = Event::Press { node };
         #[cfg(exact_native)]
         {
-            self.run_displayed(revision, generation, event.into(), now_ms, true)
+            self.run_displayed(revision, generation, event, now_ms, ShownAction::Press)
         }
         #[cfg(not(exact_native))]
         {
-            if self.engine_mut().post(event) != Verdict::Queued {
-                return false;
-            }
-            let v = self.run_engine();
-            self.pump_loader(now_ms);
-            matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
+            self.run_unfenced(event, now_ms)
         }
     }
 
@@ -566,9 +564,9 @@ impl Session {
         &mut self,
         revision: u64,
         generation: u32,
-        input: exact_engine_api::ShownInput,
+        input: impl Into<exact_engine_api::ShownInput>,
         now_ms: u64,
-        _activates: bool,
+        action: ShownAction,
     ) -> bool {
         if exact_engine_api::ShownInputs::post_shown(
             &mut self.engine,
@@ -580,16 +578,19 @@ impl Session {
         {
             return false;
         }
+        if matches!(action, ShownAction::ImageError) {
+            return self.finish_callback(now_ms);
+        }
         let v = self.drain_engine();
         #[cfg(exact_local_calls)]
-        if _activates {
+        if matches!(action, ShownAction::Press | ShownAction::Submit) {
             self.pump_after_activation(v, now_ms);
         } else {
             self.pump_loader(now_ms);
         }
         #[cfg(not(exact_local_calls))]
         self.pump_loader(now_ms);
-        matches!(v, Verdict::Accepted | Verdict::Idle)
+        v == Verdict::Accepted || (v == Verdict::Idle && !matches!(action, ShownAction::Submit))
     }
 
     /// Post and run a text edit against a displayed input node.
@@ -630,7 +631,7 @@ impl Session {
         #[cfg(exact_native)]
         {
             let input = exact_engine_api::ShownInput::text(node, value, secure_at_capture);
-            self.run_displayed(revision, generation, input, now_ms, false)
+            self.run_displayed(revision, generation, input, now_ms, ShownAction::Ordinary)
         }
         #[cfg(not(exact_native))]
         {
@@ -653,23 +654,8 @@ impl Session {
             if !self.snapshot.accepts_target(&target) || !self.snapshot.field_accepts_submit(node) {
                 return false;
             }
-            let identity = self.shown_identity;
-            if exact_engine_api::ShownInputs::post_shown(
-                &mut self.engine,
-                identity,
-                revision,
-                generation,
-                exact_engine_api::ShownInput::from(Event::Submit { target }),
-            ) != Verdict::Queued
-            {
-                return false;
-            }
-            let v = self.drain_engine();
-            #[cfg(exact_local_calls)]
-            self.pump_after_activation(v, now_ms);
-            #[cfg(not(exact_local_calls))]
-            self.pump_loader(now_ms);
-            v == Verdict::Accepted
+            let input = Event::Submit { target };
+            self.run_displayed(revision, generation, input, now_ms, ShownAction::Submit)
         }
         #[cfg(not(exact_native))]
         {
@@ -707,7 +693,11 @@ impl Session {
                 request: 0,
                 value,
             };
-            self.run_displayed(revision, generation, ev.into(), now_ms, false)
+            let action = match kind {
+                exact_scene::NativeEvent::ImageError => ShownAction::ImageError,
+                _ => ShownAction::Ordinary,
+            };
+            self.run_displayed(revision, generation, ev, now_ms, action)
         }
         #[cfg(not(exact_native))]
         {
@@ -723,10 +713,14 @@ impl Session {
             motion: ScrollMotion::Offset(offset),
             position: None,
         };
+        self.run_unfenced(event, now_ms)
+    }
+
+    fn run_unfenced(&mut self, event: Event, now_ms: u64) -> bool {
         if self.engine_mut().post(event) != Verdict::Queued {
             return false;
         }
-        let v = self.run_engine();
+        let v = self.engine.run();
         self.pump_loader(now_ms);
         matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
     }
@@ -738,16 +732,23 @@ impl Session {
         if !self.no_open_dialogs() || self.engine_mut().post_back_fenced(None) != Verdict::Queued {
             return false;
         }
-        let v = self.drain_engine();
-        #[cfg(any(exact_back_fence, exact_dialogs))]
-        let accepted = {
-            let _ = v;
-            self.engine().last_dispatch_verdict() == Verdict::Accepted
+        self.finish_callback(now_ms)
+    }
+
+    // Keep the event's own receipt across a refusal in earlier timer work.
+    fn finish_callback(&mut self, now_ms: u64) -> bool {
+        let verdict = self.drain_engine();
+        #[cfg(any(
+            exact_back_fence,
+            exact_dialogs,
+            all(exact_android_canvas, exact_canvas_images)
+        ))]
+        let verdict = match verdict {
+            Verdict::Idle => Verdict::Idle,
+            _ => self.engine().last_dispatch_verdict(),
         };
-        #[cfg(not(any(exact_back_fence, exact_dialogs)))]
-        let accepted = v == Verdict::Accepted;
         self.pump_loader(now_ms);
-        accepted
+        verdict == Verdict::Accepted
     }
 
     /// Outgoing visit for the current stack pop or opted-in tab switch.
@@ -775,16 +776,7 @@ impl Session {
         {
             return false;
         }
-        let v = self.drain_engine();
-        #[cfg(any(exact_back_fence, exact_dialogs))]
-        let accepted = {
-            let _ = v;
-            self.engine().last_dispatch_verdict() == Verdict::Accepted
-        };
-        #[cfg(not(any(exact_back_fence, exact_dialogs)))]
-        let accepted = v == Verdict::Accepted;
-        self.pump_loader(now_ms);
-        accepted
+        self.finish_callback(now_ms)
     }
 
     /// Update viewport dimensions and safe-area insets.

@@ -22,6 +22,8 @@ pub enum ExternalHrefOutcome {
 pub(super) struct Receiver {
     pub(super) epoch: reply_authority::ReplyEpoch,
     pub captured: bool,
+    #[cfg(exact_dispatch_receipt)]
+    pub dispatched: Verdict,
     #[cfg(all(exact_native, exact_canvas_pans))]
     pub pan: Option<(Target, exact_core::SlotId)>,
     #[cfg(exact_native)]
@@ -38,6 +40,8 @@ impl Receiver {
         Self {
             epoch,
             captured: false,
+            #[cfg(exact_dispatch_receipt)]
+            dispatched: Verdict::Idle,
             #[cfg(all(exact_native, exact_canvas_pans))]
             pan: None,
             #[cfg(exact_native)]

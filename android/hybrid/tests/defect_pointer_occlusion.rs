@@ -365,3 +365,75 @@ fn pan_lift_without_release_handler_retires_covered_cleanup() {
     app.publish();
     assert_eq!(app.text("home-count"), "Home: 1");
 }
+
+#[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]
+fn timed_image(action: &str) -> App {
+    let mut app = App::open(&format!(
+        r#"component App:
+  state url = "https://example.com/a.png"
+  state count = 0
+  state keyNum = 1
+  action change:
+    {action}
+  action failed(message: string):
+    count = count + 1
+  task expire mount:
+    after(100, change)
+  task keyed when keyNum != 1 key=keyNum:
+    every(100, change)
+  view:
+    column:
+      image url width=40 height=40 error=failed testId="image"
+      text url testId="url"
+      text `Errors: ${{count}}` testId="count"
+"#
+    ));
+    app.session.set_test_clock_ms(0.);
+    let d = app.session.next_deadline().expect("expiry armed");
+    app.session.set_test_clock_ms(d.at_ms);
+    app
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]
+#[test]
+fn image_error_waits_for_a_replacement_committed_by_a_due_timer() {
+    let mut app = timed_image(r#"url = "https://example.com/b.png""#);
+    let (node, generation) = app.target(app.node("image"));
+    let rev = app.scene.revision;
+    assert!(!app
+        .session
+        .native_event(rev, node, generation, 38, String::new(), 100));
+    app.publish();
+    assert_eq!(app.text("url"), "https://example.com/b.png");
+    assert_eq!(app.target(app.node("image")), (node, generation));
+    assert_eq!(app.text("count"), "Errors: 0");
+    assert!(app
+        .session
+        .native_event(app.scene.revision, node, generation, 38, String::new(), 101));
+    app.publish();
+    assert_eq!(app.text("count"), "Errors: 1");
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]
+#[test]
+fn image_error_reports_its_own_acceptance_after_a_refused_timer() {
+    let mut app = timed_image("keyNum = 1 / 0");
+    let (node, generation) = app.target(app.node("image"));
+    let rev = app.scene.revision;
+    let accepted = app
+        .session
+        .native_event(rev, node, generation, 38, String::new(), 100);
+    while let Some(delta) = app.session.take_and_acknowledge_delta() {
+        app.scene.apply(&delta);
+    }
+    assert_eq!(app.text("count"), "Errors: 1");
+    assert!(accepted);
+    assert!(!app.session.native_event(
+        app.scene.revision,
+        node,
+        generation + 1,
+        38,
+        String::new(),
+        101
+    ));
+}

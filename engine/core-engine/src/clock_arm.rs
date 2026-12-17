@@ -534,23 +534,6 @@ where
         Verdict::Queued
     }
 
-    pub(super) fn refuse_posted(&self, event: &Event) -> Option<Verdict> {
-        let is_shown = matches!(event, Event::Shown { .. });
-        #[cfg(exact_native)]
-        let is_shown = is_shown || matches!(event, Event::Native { .. });
-        if self.receiver.captured && is_shown {
-            return Some(Verdict::WrongSession);
-        }
-        #[cfg(exact_native)]
-        if self.view.sites.submit && matches!(event, Event::Submit { .. }) {
-            return Some(Verdict::WrongSession);
-        }
-        if self.refuses_raw_clock(event) {
-            return Some(Verdict::AppRefused);
-        }
-        self.refused_at_posting(event)
-    }
-
     /// Settle live due work prior to a queued timed input, caching its sampled live time and
     /// setting the session's change key for the duration of the turn.
     pub(super) fn settle_timed_arrival(

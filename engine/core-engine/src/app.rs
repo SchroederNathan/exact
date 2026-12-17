@@ -631,9 +631,10 @@ where
         // `apply_local_fence_reset` mints disjoint VisitIds and fresh mounted node ids.
         self.queue.clear();
         #[cfg(exact_back_fence_active)]
+        self.back_fences.1.clear();
+        #[cfg(exact_dispatch_receipt)]
         {
-            self.back_fences.1.clear();
-            self.back_fences.2 = exact_engine_api::Verdict::Idle;
+            self.receiver.dispatched = exact_engine_api::Verdict::Idle;
         }
         if let Some(reply_epoch) = self.reply_epoch.as_mut() {
             reply_epoch.rotate();
