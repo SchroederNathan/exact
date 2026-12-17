@@ -244,6 +244,18 @@ fn route_blur_fixtures_publish() {
         "      text `${ticks}` testId=\"ticks\"\n      text top(nav).url",
     );
     covered_publications("blur-timer", &timed);
+    let scheme = replace_fixture(source, effects, "    setScheme(\"dark\")\n");
+    let scheme = replace_fixture(
+        &scheme,
+        "  action pushDetail:\n",
+        "  action pushDetail:\n    setScheme(\"light\")\n",
+    );
+    let scheme = replace_fixture(
+        &scheme,
+        "      input blur=redirect",
+        "      input blur=receive aria-label=\"Keep\" testId=\"keep-blur\"\n      input blur=redirect",
+    );
+    covered_publications("blur-scheme", &scheme);
     let persisted = replace_fixture(
         source,
         "  state blurred = 0",

@@ -858,7 +858,14 @@ pub(crate) fn scheme_turn(
             "/*scheme.begin*/",
             "const previousScheme=schemeNext;schemeNext=undefined;",
         ),
-        ("/*scheme.release*/", "releaseScheme(previousScheme);"),
+        (
+            "/*scheme.release*/",
+            if !cold && crate::routes::commit_blurs(plan) {
+                "if(routeBlur.field)schemeNext??=previousScheme;else releaseScheme(previousScheme);"
+            } else {
+                "releaseScheme(previousScheme);"
+            },
+        ),
         ("/*scheme.abort*/", "schemeNext=previousScheme;"),
     ] {
         template = crate::active::events::replace_once(

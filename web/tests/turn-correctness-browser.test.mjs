@@ -243,6 +243,41 @@ for(const name of ['blur-timer','blur-timer-release']){
  });
 }
 
+function schemeBlur(field,refuse){
+ const style=document.documentElement.style;
+ const cookie=()=>document.cookie.split('; ').find(value=>value.startsWith('exact-scheme-'));
+ const scheme=()=>[style.colorScheme,cookie()?.split('=')[1]??''];
+ const push=history.pushState;
+ let atPush;
+ history.pushState=function(...args){
+  atPush=scheme();
+  if(refuse)throw new DOMException('history write rejected','SecurityError');
+  return push.apply(this,args);
+ };
+ get(field).focus();
+ click('push');
+ const result=[location.pathname,atPush,scheme(),pageErrors];
+ if(cookie())document.cookie=cookie()+'; Path=/; Max-Age=0';
+ return result;
+}
+for(const name of ['blur-scheme','blur-scheme-release']){
+ test(name+' keeps the last accepted scheme choice until the history write succeeds',async()=>{
+  const run=(field,refuse,mutate=s=>s)=>page(name,
+   evaluate=>evaluate(`(${schemeBlur})(${JSON.stringify(field)},${refuse})`),
+   mutate,"!!navigation.currentEntry?.getState()?.router");
+  const initial=['',''],dark=['dark','dark'],light=['light','light'];
+  expect(await run('modal-blur',true)).toEqual(['/',initial,initial,[]]);
+  expect(await run('modal-blur',false)).toEqual(['/other',initial,dark,[]]);
+  for(const field of ['keep-blur','refuse-blur']){
+   expect(await run(field,false)).toEqual(['/detail',initial,light,[]]);
+  }
+  const early=await run('modal-blur',true,s=>once(s,'if(routeBlur.field)schemeNext??=previousScheme;else ',''));
+  expect(early).toEqual(['/',dark,dark,[]]);
+  const lost=await run('keep-blur',false,s=>once(s,'schemeNext??=previousScheme;','{}'));
+  expect(lost).toEqual(['/detail',initial,initial,[]]);
+ });
+}
+
 async function persistedBlur(evaluate,send){
  const saved=await evaluate(`(()=>{
   const writes=[];
