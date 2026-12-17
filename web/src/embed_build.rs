@@ -213,6 +213,7 @@ pub(crate) fn bundle_module(
     plan: &Plan,
     page: &Page,
     root_css: &str,
+    cover_css: &str,
     embed: &EmbedBuild,
     app_id: Option<&str>,
 ) -> String {
@@ -257,7 +258,8 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
         "return '/';"
     };
 
-    let needs_inject = sanitized_body.contains("__injectStyle(");
+    let has_cover = !cover_css.is_empty();
+    let needs_inject = has_cover || sanitized_body.contains("__injectStyle(");
     let container_decl = if needs_inject {
         "let container,styleHost;"
     } else {
@@ -273,10 +275,20 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
     } else {
         "const styleHost="
     };
-    let inject_style_decl = if needs_inject {
-        "\n  const __injectStyle=css=>{if(!styleHost)return;if(shadow){const st=document.createElement('style');st.textContent=css;styleHost.prepend(st);}else if(!styleHost.querySelector?.('style[data-exact-cover=\"'+__APP_HASH+'\"]')){const st=document.createElement('style');st.setAttribute('data-exact-cover',__APP_HASH);st.textContent='@scope ([data-exact-app=\"'+__APP_HASH+'\"]) to ([data-exact-app]){'+css+'}';styleHost.prepend(st);}};"
+    let cover_call = if has_cover {
+        format!(
+            "__injectStyle({});",
+            serde_json::to_string(cover_css).unwrap_or_else(|_| "\"\"".into())
+        )
     } else {
-        ""
+        String::new()
+    };
+    let inject_style_decl = if needs_inject {
+        format!(
+            "\n  const __injectStyle=css=>{{if(!styleHost)return;if(shadow){{const st=document.createElement('style');st.textContent=css;styleHost.prepend(st);}}else if(!styleHost.querySelector?.('style[data-exact-cover=\"'+__APP_HASH+'\"]')){{const st=document.createElement('style');st.setAttribute('data-exact-cover',__APP_HASH);st.textContent='@scope ([data-exact-app=\"'+__APP_HASH+'\"]) to ([data-exact-app]){{'+css+'}}';styleHost.prepend(st);}}}};\n  {cover_call}"
+        )
+    } else {
+        String::new()
     };
     let mut out = format!(
         "// Exact3 embedded Web module (LLP 1212.002 D4)\n\

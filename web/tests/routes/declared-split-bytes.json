@@ -8,33 +8,33 @@
     "development": {
       "delta": {
         "document": {
-          "bytes": 5435
+          "bytes": 5273
         },
         "script": {
-          "bytes": 4537
+          "bytes": 4381
         },
         "style": {
-          "bytes": 853
+          "bytes": 847
         }
       },
-      "reason": "The two builds use the same development route and development host. The fixed split adds list placement, subtree covering with anonymous-layer clip-path for hidden split panes, cancellation of subtree interactivity/pointer-events and parent tabpanel pointer-events transitions on inert flips, and the distinction between a shown pane and the top visit; the unsplit covering rule uses anonymous-layer zero-specificity visibility, transition-behavior:normal!important, and clip-path:polygon(0 0)!important."
+      "reason": "The two builds use the same development route and development host. The fixed split adds list placement, anonymous-layer zero-specificity visibility, clip-path and inert interactivity covering for hidden split panes, lazy-bounded subtree interactivity/pointer-events transition cancellation on inert flips, and the distinction between a shown pane and the top visit; the unsplit covering rule uses anonymous-layer zero-specificity visibility, transition-behavior:normal!important, and clip-path:polygon(0 0)!important."
     },
     "release": {
       "delta": {
         "document": {
-          "bytes": 4984,
-          "brotli": 1120
+          "bytes": 4822,
+          "brotli": 1101
         },
         "script": {
-          "bytes": 4086,
-          "brotli": 891
+          "bytes": 3930,
+          "brotli": 887
         },
         "style": {
-          "bytes": 675,
-          "brotli": 166
+          "bytes": 669,
+          "brotli": 175
         }
       },
-      "reason": "The two builds use the same release route, with each part compressed independently. The fixed split adds list placement, subtree covering with anonymous-layer clip-path for hidden split panes, cancellation of subtree interactivity/pointer-events and parent tabpanel pointer-events transitions on inert flips, and the distinction between a shown pane and the top visit; the unsplit covering rule uses anonymous-layer zero-specificity visibility, transition-behavior:normal!important, and clip-path:polygon(0 0)!important."
+      "reason": "The two builds use the same release route, with each part compressed independently. The fixed split adds list placement, anonymous-layer zero-specificity visibility, clip-path and inert interactivity covering for hidden split panes, lazy-bounded subtree interactivity/pointer-events transition cancellation on inert flips, and the distinction between a shown pane and the top visit; the unsplit covering rule uses anonymous-layer zero-specificity visibility, transition-behavior:normal!important, and clip-path:polygon(0 0)!important."
     }
   }
 }

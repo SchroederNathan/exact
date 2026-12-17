@@ -300,32 +300,108 @@ export function coveringDescendantEdgeTests({
 
       const tabbedJs = buildEmbed('tabbed', visibleDescendantTabpanelSource);
       const tbodyJs = buildEmbed('tbody', stylesheetCollapsedTbodySource);
+      const declSplitEmbedJs = buildEmbed('decl-split', `routes nav
+  home "/" split Home width=240 minWidth=900
+    detail "/detail" Detail
+  notfound NotFound
+
+component App
+  action goDetail
+    nav = push(nav, "/detail")
+  provide
+    goDetail = goDetail
+  view
+    main navigationKey=\`\${top(nav).id}\` width=640 height=480 position="relative"
+      outlet
+
+component Home
+  inject
+    goDetail: action
+  view
+    button "Go" press=goDetail testId="go-detail"
+    column width=180 height=120 background-color="#ff00ff" visibility="visible" testId="beacon"
+
+component Detail
+  view
+    column width=640 height=480 testId="visit-detail"
+      text "Detail"
+
+component NotFound
+  view
+    text "Not found"
+`);
+      const fixedSplitEmbedJs = buildEmbed('fixed-split', `routes nav:
+  home "/"
+  detail "/detail"
+
+component App:
+  action goDetail:
+    nav = push(nav, "/detail")
+  view:
+    main navigationKey=\`\${top(nav).id}\` width=640 height=480 position="relative":
+      for entry in stack(nav) key=entry.id:
+        if entry.name == "home":
+          column navigationKey=\`\${entry.id}\` navigationSplit=240 position="absolute" inset=0 testId="visit-home":
+            button "Go" press=goDetail testId="go-detail"
+            column width=180 height=120 background-color="#ff00ff" visibility="visible" testId="beacon"
+        else:
+          column navigationKey=\`\${entry.id}\` position="absolute" inset=0 testId="visit-detail":
+            text "Detail"
+`);
+      const modalDetentSplitEmbedJs = buildEmbed('modal-split', `routes nav:
+  home "/"
+  detail "/detail"
+  modal "/modal"
+
+component App:
+  action goDetail:
+    nav = push(nav, "/detail")
+  action goModal:
+    nav = push(nav, "/modal")
+  view:
+    main navigationKey=\`\${top(nav).id}\` width=640 height=480 position="relative":
+      for entry in stack(nav) key=entry.id:
+        if entry.name == "modal":
+          column navigationKey=\`\${entry.id}\` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 testId="visit-modal":
+            text "Modal"
+        elif entry.name == "home":
+          column navigationKey=\`\${entry.id}\` navigationSplit=240 position="absolute" inset=0 testId="visit-home":
+            button "Detail" press=goDetail testId="go-detail"
+        else:
+          column navigationKey=\`\${entry.id}\` position="absolute" inset=0 testId="visit-detail":
+            button "Modal" press=goModal testId="go-modal"
+            column width=200 height=150 background-color="#ff00ff" visibility="visible" testId="beacon"
+`);
       const leakedTabJs = tabbedJs.replace(
         'styleHost.prepend(st)',
         'r.prepend(st)',
       );
       assert.notEqual(leakedTabJs, tabbedJs, 'expected styleHost.prepend(st) in routed embed module');
 
+      const embedModules = {
+        '/tabbed.js': tabbedJs,
+        '/tabbed-leaked.js': leakedTabJs,
+        '/tbody.js': tbodyJs,
+        '/decl-split.js': declSplitEmbedJs,
+        '/fixed-split.js': fixedSplitEmbedJs,
+        '/modal-split.js': modalDetentSplitEmbedJs,
+      };
       server = Bun.serve({
         hostname: '127.0.0.1',
         port: 0,
         fetch(request) {
           const url = new URL(request.url);
-          if (url.pathname === '/tabbed.js') {
-            return new Response(tabbedJs, { headers: { 'content-type': 'text/javascript; charset=utf-8' } });
-          }
-          if (url.pathname === '/tabbed-leaked.js') {
-            return new Response(leakedTabJs, { headers: { 'content-type': 'text/javascript; charset=utf-8' } });
-          }
-          if (url.pathname === '/tbody.js') {
-            return new Response(tbodyJs, { headers: { 'content-type': 'text/javascript; charset=utf-8' } });
+          if (embedModules[url.pathname]) {
+            return new Response(embedModules[url.pathname], {
+              headers: { 'content-type': 'text/javascript; charset=utf-8' },
+            });
           }
           const mod = url.searchParams.get('mod') || 'tabbed';
           const shadow = url.searchParams.get('shadow') !== 'false';
           const dual = url.searchParams.get('dual') === 'true';
           const hostCss = mod === 'tbody'
             ? '@layer app{tbody:has(+ tbody){visibility:collapse}[data-route-pane]{clip-path:inset(0)!important}}'
-            : '@layer app{tbody:has(+ tbody){visibility:collapse}[data-route-pane]{clip-path:inset(0)!important;transition:all 30s linear allow-discrete!important}}';
+            : '@layer app{tbody:has(+ tbody){visibility:collapse}[data-route-pane],[data-route-top]{clip-path:inset(0)!important;transition:all 30s linear allow-discrete!important}}';
           const html = `<!doctype html><html><head><style>${hostCss}</style></head><body><div id="host"></div>${dual ? '<div id="host2"></div>' : ''}<script type="module">import {mount} from '/${mod}.js';self.__m1 = mount(document.getElementById('host'), {shadow: ${shadow}});${dual ? `self.__m2 = mount(document.getElementById('host2'), {shadow: ${shadow}});` : ''}</script></body></html>`;
           return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
         },
@@ -360,7 +436,7 @@ export function coveringDescendantEdgeTests({
             homeClip: getComputedStyle(home).clipPath,
             panelHomePE: getComputedStyle(panelHome).pointerEvents,
             hitInsideOther: btn.contains(hit),
-            dedupCount: ${shadow ? "root.querySelectorAll('style').length >= 2 ? 1 : 0" : "document.head.querySelectorAll('style[data-exact-cover]').length"},
+            dedupCount: ${shadow ? "(root.firstElementChild?.tagName === 'STYLE' && root.firstElementChild.textContent.startsWith('@layer{') ? [...root.querySelectorAll('style')].filter(s => s.textContent.includes('[data-route-pane=\"\"][inert]')).length : 0)" : "document.head.querySelectorAll('style[data-exact-cover]').length"},
             x, y,
           };
         })()`);
@@ -397,6 +473,43 @@ export function coveringDescendantEdgeTests({
       })()`);
       assert.equal(tbodyState.vis, 'collapse', 'light-DOM embed preserves host @layer visibility:collapse');
       assert.equal(tbodyState.height, 0, 'light-DOM embed keeps collapsed tbody at 0px height');
+
+      // Light-DOM split embeds (declarative and fixed) prepend covering @layer ahead of host @layer !important.
+      await page.call('Emulation.setDeviceMetricsOverride', {
+        width: 640, height: 480, deviceScaleFactor: 1, mobile: false,
+      });
+      for (const [mod, paneSel, markerAttr] of [
+        ['decl-split', '[data-route-col="0"]', 'data-route-col'],
+        ['fixed-split', '[data-testid="visit-home"]', 'data-route-list'],
+      ]) {
+        await page.navigate(`${server.url.origin}/?mod=${mod}&shadow=false`);
+        await fixtureReady(page, `${mod} embed mounted`, "Boolean(document.getElementById('host').querySelector('[data-testid=\"go-detail\"]'))");
+        await page.evaluate("document.getElementById('host').querySelector('[data-testid=\"go-detail\"]').click()");
+        await fixtureReady(page, `${mod} embed pushed`, "Boolean(document.getElementById('host').querySelector('[data-testid=\"visit-detail\"]'))");
+        await page.evaluate(settle);
+        const splitShot = await page.call('Page.captureScreenshot', { format: 'png' });
+        const splitState = await page.evaluate(`(() => {
+          const pane = document.getElementById('host').querySelector('${paneSel}');
+          return { clip: getComputedStyle(pane).clipPath, hasMarker: pane.hasAttribute('${markerAttr}') };
+        })()`);
+        assert.deepEqual(
+          { ...splitState, magenta: countMagentaPixels(splitShot.data) },
+          { clip: 'polygon(0px 0px)', hasMarker: true, magenta: 0 },
+          `light-DOM ${mod} embed must prepend covering @layer ahead of host @layer !important`,
+        );
+      }
+
+      // Split embed with navigationDetent omits route-sheet.css, so modal-adjacent pane stays clipped.
+      await viewport(page);
+      await page.navigate(`${server.url.origin}/?mod=modal-split&shadow=true`);
+      await fixtureReady(page, 'modal-split embed mounted', "Boolean(document.getElementById('host').shadowRoot?.querySelector('[data-testid=\"go-detail\"]'))");
+      await page.evaluate("document.getElementById('host').shadowRoot.querySelector('[data-testid=\"go-detail\"]').click()");
+      await fixtureReady(page, 'modal-split detail', "Boolean(document.getElementById('host').shadowRoot?.querySelector('[data-testid=\"go-modal\"]'))");
+      await page.evaluate("document.getElementById('host').shadowRoot.querySelector('[data-testid=\"go-modal\"]').click()");
+      await fixtureReady(page, 'modal-split modal', "Boolean(document.getElementById('host').shadowRoot?.querySelector('[data-testid=\"visit-modal\"]'))");
+      await page.evaluate(settle);
+      const modalSplitShot = await page.call('Page.captureScreenshot', { format: 'png' });
+      assert.equal(countMagentaPixels(modalSplitShot.data), 0, 'embed split with navigationDetent must clip covered detail beneath modal');
     } finally {
       await page.close();
       server?.stop(true);
@@ -524,6 +637,142 @@ component App:
                   text \`\${otherHits}\` testId="other-hits"
 `;
 
+      const authoredInertTabSource = `routes nav:
+  tab home "/"
+  tab other "/other"
+
+component App:
+  state locked = false
+  state otherHits = 0
+  action lockHome:
+    locked = true
+  action pick(name: string):
+    nav = select(nav, name)
+  action bumpOther:
+    otherHits = otherHits + 1
+  view:
+    main navigationKey=\`\${top(nav).id}\` position="relative" width=640 height=480 background-color="#ffffff":
+      row role="tablist":
+        button "Lock" press=lockHome testId="lock-home"
+        button "Home" role="tab" aria-controls="panel-home" aria-selected=(nav.tab == "home") press=pick("home") testId="tab-home"
+        button "Other" role="tab" aria-controls="panel-other" aria-selected=(nav.tab == "other") press=pick("other") testId="tab-other"
+      for t in nav.tabs key=t.name:
+        column role="tabpanel" id=\`panel-\${t.name}\` position="absolute" top=40 left=0 width=640 height=360 z-index=(t.name == "home" ? 2 : 1) testId=\`panel-\${t.name}\`:
+          column display="none":
+            text "Hidden"
+          for entry in t.stack key=entry.id:
+            column navigationKey=\`\${entry.id}\` inert=(entry.name == "home" && locked) position="absolute" inset=0 testId=\`visit-\${entry.name}\`:
+              if entry.name == "home":
+                column width=180 height=120 background-color="#ff00ff" visibility="visible" testId="beacon"
+              if entry.name == "other":
+                button press=bumpOther width=220 height=72 testId="other-action":
+                  text \`\${otherHits}\` testId="other-hits"
+`;
+
+      const boundSplitNonSheetModalSource = `routes nav:
+  home "/"
+  detail "/detail"
+  modal "/modal"
+
+component App:
+  state splitW = "240"
+  action goDetail:
+    nav = push(nav, "/detail")
+  action goModal:
+    nav = push(nav, "/modal")
+  view:
+    main navigationKey=\`\${top(nav).id}\` width=1024 height=480 position="relative":
+      for entry in stack(nav) key=entry.id:
+        if entry.name == "modal":
+          column navigationKey=\`\${entry.id}\` navigationPresentation="modal" position="absolute" inset=0 testId="visit-modal":
+            text "Modal"
+        else:
+          column navigationKey=\`\${entry.id}\` navigationSplit=(entry.name == "home" ? splitW : "none") position="absolute" inset=0 testId=\`visit-\${entry.name}\`:
+            if entry.name == "home":
+              button "Detail" press=goDetail testId="go-detail"
+            else:
+              button "Modal" press=goModal testId="go-modal"
+              column width=200 height=150 background-color="#ff00ff" visibility="visible" testId="beacon"
+`;
+
+      const fixedSplitCollapseSource = `routes nav:
+  home "/"
+  detail "/detail"
+
+component App:
+  action goDetail:
+    nav = push(nav, "/detail")
+  view:
+    main navigationKey=\`\${top(nav).id}\` width=640 height=480 position="relative":
+      for entry in stack(nav) key=entry.id:
+        if entry.name == "home":
+          column navigationKey=\`\${entry.id}\` navigationSplit=240 position="absolute" inset=0 testId="visit-home":
+            button "Go" press=goDetail testId="go-detail"
+            table testId="t":
+              tbody testId="collapsed-body":
+                tr:
+                  td height=120:
+                    text "Collapsed"
+              tbody:
+                tr:
+                  td:
+                    column width=120 height=80 background-color="#ff00ff" visibility="visible" testId="beacon"
+        else:
+          column navigationKey=\`\${entry.id}\` position="absolute" inset=0 testId="visit-detail":
+            text "Detail"
+`;
+
+      const threeColFoldSource = `routes nav
+  home "/" split Home width=200 minWidth=700 render=build
+    mid "/mid" split Mid width=240 minWidth=900 render=build
+      leaf "/leaf" Leaf render=build
+  notfound NotFound render=build
+
+component App
+  view
+    main navigationKey=\`\${top(nav).id}\` width=1024 height=480 position="relative"
+      outlet
+
+component Home
+  view
+    text "Home"
+
+component Mid
+  view
+    text "Mid"
+
+component Leaf
+  view
+    text "Leaf"
+
+component NotFound
+  view
+    text "Not found"
+`;
+
+      const coldThreeColDir = join(dir, 'three-col-dist');
+      const coldThreeColApp = join(dir, 'three-col-app');
+      mkdirSync(coldThreeColApp, { recursive: true });
+      writeFileSync(join(coldThreeColApp, 'app.contract'), threeColFoldSource);
+      writeFileSync(join(coldThreeColApp, 'app.json'), JSON.stringify(baseAppJson));
+      const builtThreeCol = Bun.spawnSync(
+        [exactBin, '--static-web', 'build', coldThreeColApp, '--out', coldThreeColDir],
+        { cwd: REPO_ROOT },
+      );
+      assert.equal(builtThreeCol.exitCode, 0, builtThreeCol.stdout.toString() + builtThreeCol.stderr.toString());
+      const coldLeafHtml = readFileSync(join(coldThreeColDir, 'leaf/index.html'), 'utf8');
+      const coldMidHtml = readFileSync(join(coldThreeColDir, 'mid/index.html'), 'utf8');
+      assert.equal(
+        coldLeafHtml.includes('data-route-col="0" data-route-split-fold-hide=""'),
+        true,
+        'cold 3-column declarative split must emit data-route-split-fold-hide="" on column 0 before hydration',
+      );
+      assert.equal(
+        coldMidHtml.includes('data-route-split-fold-hide=""'),
+        false,
+        'cold 2-column declarative split must not fold-hide column 0',
+      );
+
       const pages = {
         '/data-inert': addHeadStyle(
           buildStatic('data-inert', dataInertSource, { data: ['count'] }),
@@ -536,6 +785,15 @@ component App:
         '/tabpanel-discrete': addHeadStyle(
           buildStatic('tabpanel-discrete', tabpanelBidirSource),
           '*{transition:all 30s linear allow-discrete}',
+        ),
+        '/authored-inert-tab': addHeadStyle(
+          buildStatic('authored-inert-tab', authoredInertTabSource),
+          '*{transition:all 30s linear allow-discrete}',
+        ),
+        '/bound-split-modal': buildStatic('bound-split-modal', boundSplitNonSheetModalSource),
+        '/fixed-split-collapse': addHeadStyle(
+          buildStatic('fixed-split-collapse', fixedSplitCollapseSource),
+          '@layer app{[data-testid="collapsed-body"]{visibility:collapse}}',
         ),
       };
       let activeHtml = '';
@@ -608,6 +866,56 @@ component App:
       const homePt = await clickCenter(page, node('home-action'));
       assert.deepEqual({ inter: homePt.inter, inside: homePt.inside }, { inter: 'auto', inside: true });
       await fixtureReady(page, 'tabpanel-discrete home click', `${node('home-hits')}.textContent==='1'`);
+
+      // 4. Outgoing authored-inert tab cancels parent tabpanel pointer-events and interactivity transitions,
+      // and transitions cold active data-route-pane="0" to covered data-route-pane="".
+      activeHtml = pages['/authored-inert-tab'];
+      await page.navigate(`${server.url.origin}/`);
+      await fixtureReady(page, 'authored-inert-tab ready', `Boolean(${node('lock-home')})`);
+      assert.equal(await page.evaluate(`${node('visit-home')}.getAttribute('data-route-pane')`), '0');
+      await page.evaluate(`${node('lock-home')}.click()`);
+      await fixtureReady(page, 'authored-inert-tab locked', `${node('visit-home')}.hasAttribute('inert')`);
+      await page.evaluate(`${node('tab-other')}.click()`);
+      await fixtureReady(page, 'authored-inert-tab /other', `${node('visit-home')}.getAttribute('data-route-pane')===''`);
+      await page.evaluate(settle);
+      const authoredTabShot = await page.call('Page.captureScreenshot', { format: 'png' });
+      const authoredTabPt = await clickCenter(page, node('other-action'));
+      assert.deepEqual(
+        { inter: authoredTabPt.inter, inside: authoredTabPt.inside, magenta: countMagentaPixels(authoredTabShot.data) },
+        { inter: 'auto', inside: true, magenta: 0 },
+        'authored-inert outgoing tab must cancel parent tabpanel transitions and clip covered pane',
+      );
+      await fixtureReady(page, 'authored-inert-tab click', `${node('other-hits')}.textContent==='1'`);
+
+      // 5. Bound split with non-detent modal clips covered detail beneath modal.
+      activeHtml = pages['/bound-split-modal'];
+      await page.navigate(`${server.url.origin}/`);
+      await fixtureReady(page, 'bound-split-modal ready', `Boolean(${node('go-detail')})`);
+      await page.evaluate(`${node('go-detail')}.click()`);
+      await fixtureReady(page, 'bound-split-modal /detail', `Boolean(${node('go-modal')})`);
+      await page.evaluate(`${node('go-modal')}.click()`);
+      await fixtureReady(page, 'bound-split-modal /modal', `Boolean(${node('visit-modal')})`);
+      await page.evaluate(settle);
+      const boundModalShot = await page.call('Page.captureScreenshot', { format: 'png' });
+      assert.equal(countMagentaPixels(boundModalShot.data), 0, 'bound split without sheet detents must clip detail beneath modal');
+
+      // 6. Narrow fixed split preserves layered visibility:collapse tbody height while clipping visible descendants.
+      activeHtml = pages['/fixed-split-collapse'];
+      await page.navigate(`${server.url.origin}/`);
+      await fixtureReady(page, 'fixed-split-collapse ready', `Boolean(${node('go-detail')})`);
+      await page.evaluate(`${node('go-detail')}.click()`);
+      await fixtureReady(page, 'fixed-split-collapse /detail', `Boolean(${node('visit-detail')})`);
+      await page.evaluate(settle);
+      const collapseShot = await page.call('Page.captureScreenshot', { format: 'png' });
+      const collapseState = await page.evaluate(`(() => {
+        const tb = ${node('collapsed-body')};
+        return { vis: getComputedStyle(tb).visibility, height: tb.getBoundingClientRect().height };
+      })()`);
+      assert.deepEqual(
+        { vis: collapseState.vis, height: collapseState.height, magenta: countMagentaPixels(collapseShot.data) },
+        { vis: 'collapse', height: 0, magenta: 0 },
+        'narrow fixed split must preserve layered table visibility:collapse while suppressing visible descendants',
+      );
     } finally {
       await page.close();
       server?.stop(true);

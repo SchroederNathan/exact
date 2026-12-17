@@ -202,7 +202,11 @@ export function declaredSplitTests({ test, afterAll }) {
       node.focus();
       const box = node.getBoundingClientRect();
       const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-      return [getComputedStyle(node).visibility, document.activeElement === node, node.contains(hit)];
+      // A covered pane clips its whole subtree, so authored visibility alone does not paint.
+      let clipped = false;
+      for (let at = node; at && !clipped; at = at.parentElement) clipped = getComputedStyle(at).clipPath === 'polygon(0px 0px)';
+      const paint = getComputedStyle(node).visibility === 'visible' && !clipped ? 'visible' : 'hidden';
+      return [paint, document.activeElement === node, node.contains(hit)];
     });
     await page.goto(new URL('/first?cold', url).href);
     const cold = await readLink();

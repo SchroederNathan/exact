@@ -257,6 +257,21 @@ fn is_ancestor_route(plan: &Plan, anc: usize, mut cur: usize) -> bool {
     false
 }
 
+/// Split leading anonymous `@layer{...}` covering rules from unlayered split layout CSS.
+pub(crate) fn split_cover_and_layout(style: &str) -> (&str, &str) {
+    let Some(rest) = style.strip_prefix("@layer{") else {
+        return ("", style);
+    };
+    let mut depth = 1usize;
+    for (i, b) in rest.bytes().enumerate() {
+        depth = depth + usize::from(b == b'{') - usize::from(b == b'}');
+        if depth == 0 {
+            return style.split_at("@layer{".len() + i + 1);
+        }
+    }
+    ("", style)
+}
+
 pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
     if !selected(plan) {
         return String::new();
@@ -276,24 +291,20 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
                 widths.push(s.width);
             }
         }
-        let sheet = !sheet_style(plan).is_empty();
-        let sheet_exclude = if sheet {
-            ",:has(+[data-route-top=true][navigationpresentation=modal])"
-        } else {
-            ""
-        };
-        let sheet_not = if sheet {
-            ":not(:has(+[data-route-top=true][navigationpresentation=modal]))"
-        } else {
-            ""
-        };
+        let sheet = !embed && !sheet_style(plan).is_empty();
+        let sheet_ex = sheet
+            .then_some(",:has(+[data-route-top=true][navigationpresentation=modal])")
+            .unwrap_or("");
+        let sheet_not = sheet
+            .then_some(":not(:has(+[data-route-top=true][navigationpresentation=modal]))")
+            .unwrap_or("");
         let mut style = format!(
             "@layer{{[data-route-top]{{transition-behavior:normal!important}}\
-[data-route-top=false]:not([data-route-list]{sheet_exclude}){{clip-path:polygon(0 0)!important}}"
+[data-route-top=false]:not([data-route-list]{sheet_ex}){{clip-path:polygon(0 0)!important;interactivity:inert!important}}"
         );
         for min_w in by_min.keys() {
             let rule = format!(
-                "@container exact-split (width<{min_w}px){{[data-route-list][data-route-min=\"{min_w}\"][data-route-top=false]{sheet_not}{{clip-path:polygon(0 0)!important}}}}"
+                "@container exact-split (width<{min_w}px){{[data-route-list][data-route-min=\"{min_w}\"][data-route-top=false]{sheet_not}{{clip-path:polygon(0 0)!important;interactivity:inert!important}}}}"
             );
             if embed {
                 style.push_str(&rule);
@@ -305,7 +316,7 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         }
         if !embed {
             style.push_str(
-                "@media (horizontal-viewport-segments:2){[data-route-col=\"0\"][data-route-split-fold-hide]{clip-path:polygon(0 0)!important}}",
+                "@media (horizontal-viewport-segments:2){[data-route-col=\"0\"][data-route-split-fold-hide]{clip-path:polygon(0 0)!important;interactivity:inert!important}}",
             );
         }
         style.push_str(
@@ -395,21 +406,17 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         }
         return style;
     }
-    // An explicitly visible child can paint through a hidden ancestor.
+    // An explicitly visible child can paint and take focus inside a hidden ancestor.
     let covered = "[data-route-list][data-route-top=false]";
-    let non_list_exclude = if bound(plan) {
-        "[data-route-width],[data-route-list],:has(+[data-route-top=true][navigationpresentation=modal])"
-    } else if !sheet_style(plan).is_empty() {
-        "[data-route-list],:has(+[data-route-top=true][navigationpresentation=modal])"
-    } else {
-        "[data-route-list]"
-    };
+    let width_ex = bound(plan).then_some("[data-route-width],").unwrap_or("");
+    let modal_ex = (!embed && !sheet_style(plan).is_empty())
+        .then_some(",:has(+[data-route-top=true][navigationpresentation=modal])")
+        .unwrap_or("");
     let mut style = format!(
         "@layer{{[data-route-top]{{transition-behavior:normal!important}}\
-[data-route-top=false]:not({non_list_exclude}){{clip-path:polygon(0 0)!important}}\
-@media (width<{SPLIT_MINIMUM_PX}px){{{covered}{{clip-path:polygon(0 0)!important}}}}}}\
-[data-route-top=false]{{visibility:hidden}}\
-@media (width<{SPLIT_MINIMUM_PX}px){{{covered},{covered} *{{visibility:hidden!important}}}}"
+[data-route-top=false]:not({width_ex}[data-route-list]{modal_ex}){{clip-path:polygon(0 0)!important;interactivity:inert!important}}\
+@media (width<{SPLIT_MINIMUM_PX}px){{:where({covered}){{visibility:hidden}}{covered}{{clip-path:polygon(0 0)!important;interactivity:inert!important}}}}}}\
+[data-route-top=false]{{visibility:hidden}}"
     );
     let mut widths: Vec<_> = (0..plan.nodes.len())
         .filter_map(|site| width(plan, site))
@@ -485,12 +492,13 @@ fn visit_route_name(value: &Value) -> Option<&str> {
 }
 
 /// Cold SSR column assignment for declarative `plan.route_splits` (`LLP 1212.002` D2).
-/// Returns `(Some((width, min_width)) if this visit is a split list column, col_index)`.
+/// Returns `(Some((width, min_width)) if this visit is a split list column, col_index, fold_hide)`.
 pub(crate) fn cold_decl_split_info(
     plan: &Plan,
     runner: &DevStyleSnapshot,
     key: &str,
-) -> Option<(Option<(u32, u32)>, usize)> {
+    embed: bool,
+) -> Option<(Option<(u32, u32)>, usize, bool)> {
     if plan.route_splits.is_empty() {
         return None;
     }
@@ -535,10 +543,32 @@ pub(crate) fn cold_decl_split_info(
                 .and_then(split_for)
                 .filter(|_| is_top || c < max_col)
                 .map(|s| (s.width, s.min_width));
-            return Some((spec, c));
+            let fold_hide = !embed && !is_top && spec.is_some() && c == 0 && max_col >= 2;
+            return Some((spec, c, fold_hide));
         }
     }
     None
+}
+
+pub(crate) fn append_cold_split_attrs(
+    covered: bool,
+    decl_info: Option<(Option<(u32, u32)>, usize, bool)>,
+    list: Option<f64>,
+    attrs: &mut String,
+) {
+    use std::fmt::Write;
+    let _ = write!(attrs, " data-route-top=\"{}\"", !covered);
+    if let Some((spec, col, fold_hide)) = decl_info {
+        if let Some((w, min_w)) = spec {
+            let _ = write!(attrs, " data-route-list=\"{w}\" data-route-min=\"{min_w}\"");
+        }
+        let _ = write!(attrs, " data-route-col=\"{col}\"");
+        if fold_hide {
+            attrs.push_str(" data-route-split-fold-hide=\"\"");
+        }
+    } else if let Some(width) = list {
+        let _ = write!(attrs, " data-route-list=\"{width}\"");
+    }
 }
 
 pub(crate) fn cold_root(plan: &Plan, runner: &DevStyleSnapshot) -> Option<String> {
@@ -655,6 +685,7 @@ pub(crate) fn runtime_for(
         ("split-modal", has_modal),
         ("split-scopes", crate::bindings::scoped(plan)),
         ("split-inert", authored_inert),
+        ("split-tabpanel", crate::output::plan_has_tabpanel(plan)),
         ("split-embed", embed),
         ("split-control", controls),
         (

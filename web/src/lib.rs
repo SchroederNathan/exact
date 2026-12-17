@@ -1215,10 +1215,12 @@ fn prepare_inner(
             let selector = options.fragment.as_ref().map_or(":root", |_| ":scope");
             local_insets(&mut layout_css, selector, insets);
         }
-        let route_css = if page.covered && page.split_style.is_empty() && census.embed.is_none() {
-            output::covering_css(output::plan_has_tabpanel(&plan))
+        let (embed_cover_css, route_css) = if census.embed.is_some() {
+            routes::split::split_cover_and_layout(&page.split_style)
+        } else if page.covered && page.split_style.is_empty() {
+            ("", output::covering_css(output::plan_has_tabpanel(&plan)))
         } else {
-            &page.split_style
+            ("", page.split_style.as_str())
         };
         let mut root_css = format!("{root_css}{layout_css}{route_css}{fonts}");
         if let Some(scheme) = scheme {
@@ -1242,7 +1244,14 @@ fn prepare_inner(
             page.html.insert_str(0, &viewport);
         }
         let html = if let Some(embed) = &census.embed {
-            embed_build::bundle_module(&plan, &page, &root_css, embed, census.app_id.as_deref())
+            embed_build::bundle_module(
+                &plan,
+                &page,
+                &root_css,
+                embed_cover_css,
+                embed,
+                census.app_id.as_deref(),
+            )
         } else if let Some(root) = &options.fragment {
             embed_build::fragment_document(root, scheme, &mode_css, &layout_css, &page.html)
         } else {

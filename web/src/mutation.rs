@@ -804,16 +804,7 @@ pub(crate) fn script(
         (true, true) => "if(row.pins||row.mode)pinChildren(node,row);",
         (true, false) => "if(row.pins)pinChildren(node,row);",
     };
-    let inert = if crate::routes::joined(plan) {
-        let snap = "for(const a of node.parentElement?.getAttribute?.('role')==='tabpanel'?node.parentElement.getAnimations?.()||[]:[])if(a.transitionProperty==='pointer-events')a.cancel();for(let c=1,k=0,n=node.querySelectorAll?.('*').length||0;c&&k<=n;k++){c=0;for(const a of node.getAnimations?.({subtree:true})||[])if(a.transitionProperty==='interactivity'||a.transitionProperty==='pointer-events'){a.cancel();c++;}}";
-        if controls.change {
-            format!("if(row.inert!==undefined){{const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert){{node.inert=inert;{snap}if(node.inert)controlInside(node,controlEnd);}}}}")
-        } else {
-            format!("if(row.inert!==undefined){{const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert){{node.inert=inert;{snap}}}}}")
-        }
-    } else {
-        String::new()
-    };
+    let inert = crate::output::inert_patch_js(plan, controls.change);
     // Retained hover targets keep their listener table when the full session takes over.
     let multi = if cold && !plan_hover {
         census.events_multiple
