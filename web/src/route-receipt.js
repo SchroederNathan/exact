@@ -92,7 +92,7 @@ else if(changed)routeBlur.restore=null;
         try{routeInput(routeAddress()+location.hash,owner);}
         finally{delete owner.dataset.routeTraverse;}
       }else /*}else{*//*}shell-travel*//*commit-blur{*/if(/*}else{*//*}commit-blur*/turn(()=>{
-      /*auth-fence{*/const curRec=current();fenced=typeof curRec.authGen!=='string'||curRec.authGen!==routeAuthGen;if(fenced){nav=routeMove('open',typeof routeShape==='function'?routeShape({tabs:[],tab:'',next:nav.next}):{stack:[],next:nav.next},routeAddress());return;}/*}else{*//*}auth-fence*//*continuation{*/const raw=routeAddress(),arrival=current().router,d=arrival?.stack?.at(-1)?.[2]===raw?undefined:routeURL(raw,true);
+      /*auth-fence{*/const curRec=current();fenced=typeof curRec.authGen!=='string'||curRec.authGen!==routeAuthGen;if(fenced){/*commit-blur{*/routeBlur.restore=null;/*}else{*//*}commit-blur*/nav=routeMove('open',typeof routeShape==='function'?routeShape({tabs:[],tab:'',next:nav.next}):{stack:[],next:nav.next},routeAddress());return;}/*}else{*//*}auth-fence*//*continuation{*/const raw=routeAddress(),arrival=current().router,d=arrival?.stack?.at(-1)?.[2]===raw?undefined:routeURL(raw,true);
       nav=routeMove('go',nav,d?.url??raw,d,d?.redirected?undefined:arrival);
       /*}else{*/nav=routeMove('go',nav,routeAddress(),undefined,current().router);/*}continuation*//*stack-hash{*/routeReadHash();/*}else{*//*}stack-hash*/
     })/*commit-blur{*/==='Deferred')return/*}else{*//*}commit-blur*/;}finally{traversing=false;}

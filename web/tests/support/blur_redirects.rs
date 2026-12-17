@@ -28,6 +28,7 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     );
     publish("blur-coldview-release", &cold, false);
     publish("blur-cold-edit-release", &change_before_blur(&cold), false);
+    publish_link_focus(&cold);
     for (layout, first, indent, condition) in [
         ("flat", &flat, "      ", "top(nav)"),
         ("view", &cold, "            ", "e"),
@@ -87,4 +88,37 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         let two = replace_fixture(&two, &branch, &both);
         publish(&format!("blur-two-{layout}-release"), &two, false);
     }
+}
+
+fn publish_link_focus(source: &str) {
+    let link = replace_fixture(source, "    showModal(\"notice\")", "    focus(\"next\")");
+    let link = replace_fixture(
+        &link,
+        "      text top(nav).url",
+        r#"      link href="/detail" testId="link":
+        text "Open"
+      input id="next" testId="next" aria-label="Continue"
+      text top(nav).url"#,
+    );
+    let link = replace_fixture(
+        &link,
+        "            text e.name",
+        r#"            text e.name role="heading" testId=`head-${e.name}`"#,
+    );
+    let link = replace_fixture(
+        &link,
+        "    detail \"/detail\"",
+        "    detail \"/detail\":\n      when allowed else redirect login",
+    );
+    let link = replace_fixture(
+        &link,
+        "  notfound",
+        "  login \"/login\" ?next: string = \"\"\n  notfound",
+    );
+    let link = replace_fixture(
+        &link,
+        "  state divisor = 0",
+        "  state allowed = true\n  state divisor = 0",
+    );
+    publish("blur-link-focus-release", &link, false);
 }

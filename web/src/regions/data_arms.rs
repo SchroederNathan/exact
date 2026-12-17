@@ -332,7 +332,7 @@ function resume(blur){
   routeBlur.retry=blur;
   if(tr)traversing=tr;
   try{if(turn(...a)==='Deferred')return}finally{routeBlur.retry=null;if(tr)traversing=false}
-  if(tr&&historyEntry().key===routeBlur.restore)routeRestore();
+  if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();
 }
 p.then(()=>resume(again),e=>{if(tr&&again)resume([]);console.error(e)});"
             } else {

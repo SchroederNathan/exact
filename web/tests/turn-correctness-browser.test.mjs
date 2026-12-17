@@ -517,6 +517,28 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
  });
 }
 
+for(const kind of ['link','Back after session expiry']){
+ test(kind+' keeps the requested focus when a redirect resumes',async()=>{
+  const name='blur-link-focus-release';
+  const run=mutate=>page(name,async e=>{
+   await e(`(${watchNavigation})();window.targets=[];
+    document.addEventListener('focusin',e=>targets.push(e.target.dataset.testid));`);
+   if(kind==='link')await e("get('modal-blur').focus();click('link')");
+   else await e(`get('push').focus();click('push');get('modal-blur').focus();
+    addEventListener('popstate',()=>navigation.updateCurrentEntry({
+     state:{...navigation.currentEntry.getState(),authGen:'expired'}
+    }),{capture:true,once:true});
+    navigation.back().finished`);
+   await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')");
+   return e(`[location.pathname,get('route').textContent,document.activeElement.dataset.testid,
+    targets.slice(targets.indexOf('modal-blur')),pageErrors]`);
+  },mutate,"!!navigation.currentEntry?.getState()?.router");
+  const outcome=(...targets)=>['/redirect','/redirect',targets.at(-1),['modal-blur',...targets],[]];
+  expect(await run()).toEqual(outcome('next'));
+  const stale=await run(s=>once(s,'if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();','if(tr)routeRestore();'));
+  expect(stale).toEqual(outcome('next',kind==='link'?'head-redirected':'push'));
+ });
+}
 function autofocusAfterBack(name,fallback,mutate){
  const ready=fallback?"!!history.state?.router":"!!navigation.currentEntry?.getState()?.router";
  const init="window.savedApi=navigation;"+(fallback?"Object.defineProperty(window,'navigation',{value:undefined})":"");
@@ -562,7 +584,7 @@ for(const name of ['blur-focus-flat-release','blur-focus-view-release','blur-rep
    }else{
     const inherited=await run(s=>once(s,'routeBlur.arrival=null;traversing=false;',''));
     expect(inherited).toEqual([visit,'caption',['/detail','/detail'],0]);
-    const stale=await run(s=>once(s,'if(tr&&historyEntry().key===routeBlur.restore)routeRestore();','if(tr)routeRestore();'));
+    const stale=await run(s=>once(s,'if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();','if(tr)routeRestore();'));
     expect(stale).toEqual(outcome('caption'));
    }
   });
