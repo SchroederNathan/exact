@@ -120,7 +120,8 @@ fn publish_history_commit_matrix() {
         "  url \"https://routes.example/__visit-argument\"\n  method \"POST\"\n  body json",
         1,
     );
-    let keyed = include_str!("history-commits-expanded-password.contract").replace(
+    let expanded = include_str!("history-commits-expanded-password.contract");
+    let keyed = expanded.replace(
         "      scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\":\n        text \"Element content\" height=2000 width=1200",
         "      for key in [draft] key=key:\n        scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\":\n          button press=next testId=\"row-open\":\n            text \"Open\"\n          text \"Element content\" height=2000 width=1200",
     );
@@ -298,7 +299,7 @@ component Stack:
         .replace("      else:\n", "      elif top(nav).name == \"other\":\n        text \"Other\" testId=\"other\"\n      else:\n        button press=visitOther testId=\"visit-other\":\n          text \"Visit other\"\n");
     let refusing_router_validation =
         router_validation.replace("divisor / stack(nav).length", "1 / (2 - divisor)");
-    let mut format_cases = Vec::new();
+    let mut variants = Vec::new();
     for (kind, derive, shown) in [
         ("fixed", "divisor.toFixed(2)", "ratio"),
         ("range", "range(divisor)", "`${ratio.length}`"),
@@ -310,28 +311,25 @@ component Stack:
                 button,
                 &format!("        text {shown} testId=\"result\"\n{button}"),
             );
-        for size in [8, 64] {
+        let with_rows = |size| {
             let retained = "        text \"Retained\" testId=\"retained\"\n".repeat(size);
-            let source = source.replace(button, &format!("{retained}{button}"));
-            format_cases.push((format!("entry-format-{kind}-{size}"), source));
+            source.replace(button, &format!("{retained}{button}"))
+        };
+        for size in [8, 64] {
+            variants.push((format!("entry-format-{kind}-{size}"), with_rows(size)));
         }
-        if kind == "range" {
-            format_cases.push((
-                "entry-format-invalid-range".into(),
+        let (seed, changed) = if kind == "range" {
+            (
+                "invalid-range",
                 source.replace("divisor = 2", "divisor = -1"),
-            ));
+            )
         } else {
-            format_cases.push((
-                "entry-format-overwork-seed".into(),
-                source.replace("render=request", "render=build").replace(
-                    button,
-                    &format!(
-                        "{}{button}",
-                        "        text \"Retained\" testId=\"retained\"\n".repeat(64)
-                    ),
-                ),
-            ));
-        }
+            (
+                "overwork-seed",
+                with_rows(64).replace("render=request", "render=build"),
+            )
+        };
+        variants.push((format!("entry-format-{seed}"), changed));
     }
     let whole_validation = cold_validation.replace("render=request", "render=build");
     let cold_fragment = include_str!("cold-fragment.contract");
@@ -347,49 +345,28 @@ component Stack:
         r#"    destination = "/docs""#,
         "    let path = \"/docs\"\n    destination = label == \"Ready\" ? path : \"/docs\"",
     );
-    let cold_controls = [
-        ("split-visit-password", r#"type="password""#),
-        ("split-visit-off", r#"autocomplete="off""#),
-        ("split-visit-off-case", r#"autocomplete="oFF""#),
-        ("split-visit-off-padded", r#"autocomplete=" off ""#),
-        ("split-visit-off-mixed", r#"autocomplete=" OfF ""#),
-        (
-            "split-visit-off-token",
-            r#"autocomplete="section-login OFF name""#,
-        ),
-        ("split-visit-off-last", r#"autocomplete="name off""#),
-        (
-            "split-visit-username",
-            r#"autocomplete="username webauthn""#,
-        ),
-        (
-            "split-visit-code",
-            r#"autocomplete="section-login ONE-TIME-CODE""#,
-        ),
-        (
-            "split-visit-current",
-            r#"autocomplete="current-password webauthn""#,
-        ),
-        ("split-visit-new", r#"autocomplete="new-password""#),
-        (
-            "split-visit-card",
-            r#"autocomplete="section-checkout billing cc-number""#,
-        ),
-        (
-            "split-visit-currency",
-            r#"autocomplete="transaction-currency""#,
-        ),
-        ("split-visit-amount", r#"autocomplete="transaction-amount""#),
-        (
-            "split-visit-computed-type",
-            r#"type=(draft == "declared private" ? "text" : "password")"#,
-        ),
-        (
-            "split-visit-computed-autocomplete",
-            r#"autocomplete=(draft == "declared private" ? "name" : "off")"#,
-        ),
-    ]
-    .map(|(name, property)| (name, cold_visit.replace(r#"type="password""#, property)));
+    let field = |property: &str| cold_visit.replace(r#"type="password""#, property);
+    for (name, token) in [
+        ("off", "off"),
+        ("off-case", "oFF"),
+        ("off-padded", " off "),
+        ("off-mixed", " OfF "),
+        ("off-token", "section-login OFF name"),
+        ("off-last", "name off"),
+        ("username", "username webauthn"),
+        ("code", "section-login ONE-TIME-CODE"),
+        ("current", "current-password webauthn"),
+        ("new", "new-password"),
+        ("card", "section-checkout billing cc-number"),
+        ("currency", "transaction-currency"),
+        ("amount", "transaction-amount"),
+    ] {
+        let source = field(&format!(r#"autocomplete="{token}""#));
+        variants.push((format!("split-visit-{name}"), source));
+    }
+    let kind = field(r#"type=(draft == "declared private" ? "text" : "password")"#);
+    let fill = field(r#"autocomplete=(draft == "declared private" ? "name" : "off")"#);
+    let cold_timer = include_str!("cold-timer.contract");
     let timer_gates = include_str!("cold-timer-gates.contract");
     let timer_cycle = include_str!("cold-timer-cycle.contract");
     let mut extra_timers = (1..8)
@@ -457,6 +434,11 @@ component Stack:
             }
         }
     };
+    macro_rules! fixture {
+        ($name:literal) => {
+            ($name, include_str!(concat!($name, ".contract")))
+        };
+    }
     for (name, source) in [
         ("ready", ready),
         ("closed", &closed),
@@ -471,6 +453,9 @@ component Stack:
         ("split-scroll", &cold),
         ("split-marker", &split_marker),
         ("split-visit-derived", &cold_visit_graph),
+        ("split-visit-password", cold_visit),
+        ("split-visit-computed-type", &kind),
+        ("split-visit-computed-autocomplete", &fill),
         (
             "entry-visit-reload",
             include_str!("cold-visit-reload.contract"),
@@ -487,10 +472,10 @@ component Stack:
         ("entry-detail-back", detail_back),
         ("entry-detail-push", &detail_push),
         ("entry-router-validation-seed", &refusing_router_validation),
-        ("split-cold-timer", include_str!("cold-timer.contract")),
+        ("split-cold-timer", cold_timer),
         (
             "split-cold-timer-many",
-            &include_str!("cold-timer.contract").replace("range(8)", "range(64)"),
+            &cold_timer.replace("range(8)", "range(64)"),
         ),
         ("entry-timer-self", timer_gates),
         ("entry-timer-many", &many_timer_gates),
@@ -523,10 +508,7 @@ component Stack:
         ("scalar-password", password),
         ("scalar-password-ordinary", &ordinary_password),
         ("scalar-password-many", &password_many),
-        (
-            "visit-write-graph",
-            include_str!("visit-write-graph.contract"),
-        ),
+        fixture!("visit-write-graph"),
         ("visit-computed-type", &computed_type),
         ("visit-keyed-records", &keyed),
         ("private-paths-stack", paths),
@@ -540,36 +522,16 @@ component Stack:
         ("private-paths-windowed", &paths_windowed),
         ("private-paths-legacy", &paths_legacy),
         ("private-paths-fetched", &paths_fetched),
-        (
-            "private-windowed-row",
-            include_str!("private-windowed-row.contract"),
-        ),
-        (
-            "private-ordinary-row",
-            include_str!("private-ordinary-row.contract"),
-        ),
-        (
-            "private-scroll-key-row",
-            include_str!("private-scroll-key-row.contract"),
-        ),
-        (
-            "private-change-value-row",
-            include_str!("private-change-value-row.contract"),
-        ),
+        fixture!("private-windowed-row"),
+        fixture!("private-ordinary-row"),
+        fixture!("private-scroll-key-row"),
+        fixture!("private-change-value-row"),
         ("scalar-password-resource-body", &resource_body),
-        (
-            "expanded-password",
-            include_str!("history-commits-expanded-password.contract"),
-        ),
+        ("expanded-password", expanded),
     ]
     .into_iter()
     .chain(
-        cold_controls
-            .iter()
-            .map(|(name, source)| (*name, source.as_str())),
-    )
-    .chain(
-        format_cases
+        variants
             .iter()
             .map(|(name, source)| (name.as_str(), source.as_str())),
     ) {
