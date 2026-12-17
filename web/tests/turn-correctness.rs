@@ -185,6 +185,17 @@ fn nested_focus_commit_fixture_publishes() {
 fn route_blur_fixtures_publish() {
     let source = include_str!("fixtures/turn-blur.contract");
     covered_publications("blur", source);
+    let viewport = replace_fixture(
+        source,
+        "component App:",
+        "type Window = { width: number }\ncomponent App:\n  resource viewport = exactViewport() as shape Window",
+    );
+    let viewport = replace_fixture(
+        &viewport,
+        "      text top(nav).url",
+        "      text `${viewport.width}` testId=\"width\"\n      text top(nav).url",
+    );
+    covered_publications("blur-viewport", &viewport);
     let redirect = "    nav = select(nav, \"other\")\n";
     let effects = "    send reply = storeDraft(\"redirect\")\n    showModal(\"notice\")\n";
     assert_eq!(source.matches(redirect).count(), 1);

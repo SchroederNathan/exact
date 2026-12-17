@@ -363,6 +363,17 @@ function runBlur(name,kind,mutate=s=>s){
  return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)})`),
   html=>mutate(kind==='rollback'&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
 }
+for(const name of ['blur-viewport','blur-viewport-release']){
+ test(name+' restores the retained list when history refuses the redirect',async()=>{
+  const result=await runBlur(name,'rollback');
+  expect([result.route,result.draft,result.restored,result.errors]).toEqual([
+   ['/','/','/'],'preserved',[true,true,true],[],
+  ]);
+  const repainted=await runBlur(name,'rollback',s=>once(s,'putBack(saved);',
+   'putBack(saved);prepared=view();commitView();'));
+  expect(repainted).toEqual({...result,restored:[false,true,true]});
+ });
+}
 for(const name of ['blur-plain','blur-plain-release']){
  test(name+' queues unrelated actions even without a covered region',async()=>{
   const run=(kind,mutate)=>runBlur(name,kind,mutate);

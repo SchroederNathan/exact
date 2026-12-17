@@ -547,6 +547,10 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         runtime.push_str("true");
     }
     runtime.push_str(PLATFORM_LIFETIME_END);
+    // Rebuilding here would retire the mounted owners before the blur rollback restores its rows.
+    if crate::routes::activated(plan, plan.facts.development) && crate::routes::commit_blurs(plan) {
+        return Ok(runtime);
+    }
     let routed = plan.router.is_some()
         && !crate::control::admission::outside(plan)
         && (plan.facts.development || crate::routes::enabled(plan))

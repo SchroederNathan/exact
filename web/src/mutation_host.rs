@@ -452,13 +452,12 @@ pub(super) fn route_turn(
         &prepare
     };
     runtime = crate::active::events::replace_once(&runtime, prepare_hook, prepare)?;
-    // The browser can refuse history after the departing field has changed the view.
-    // Reuse the rows saved before either patch so rollback cannot start a new turn.
+    // History can refuse after patching. Reuse the saved rows without evaluating the view again.
     let snapshot = if crate::routes::commit_blurs(plan) {
         runtime = crate::active::events::replace_once(
             &runtime,
             "turn.error=error;",
-            "turn.error=error;if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);",
+            "if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);turn.error=error;",
         )?;
         "return {rows:prepared,navigation:nav,slots:read(),"
     } else {
