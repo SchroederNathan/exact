@@ -327,6 +327,16 @@ component App:
             "focus=pushDetail autofocus",
         );
         publish(&format!("blur-focus-{layout}-release"), &focus, false);
+        let replace = replace_fixture(&focus, "focus=pushDetail", "focus=replaceDetail");
+        let replace = replace_fixture(
+            &replace,
+            "  action receive:",
+            "  action replaceDetail:\n    nav = replace(nav, \"/detail\")\n  action receive:",
+        );
+        publish(&format!("blur-replace-{layout}-release"), &replace, false);
+        if layout == "view" {
+            publish("blur-replace", &replace, true);
+        }
         let two = replace_fixture(
             first,
             "    redirected \"/redirect\"",

@@ -168,6 +168,7 @@ function writeRecord(fields){
 /*startup{*/}/*}else{*//*}startup*/
 /*commit-blur{*/function routeReceive(args){
   const arrival=routeBlur.arrival={};
+  routeBlur.restore=historyEntry().key;
   try{
     const result=turn(...args);
     return result==='CommitRefused'&&arrival.redirected?turn(...args):result;

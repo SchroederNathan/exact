@@ -496,6 +496,24 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
  });
 }
 
+function autofocusAfterBack(name,fallback,mutate){
+ const ready=fallback?"!!history.state?.router":"!!navigation.currentEntry?.getState()?.router";
+ const init="window.savedApi=navigation;"+(fallback?"Object.defineProperty(window,'navigation',{value:undefined})":"");
+ return page(name,async e=>{
+  await e(`(${watchNavigation})();
+   get('dialog-field').addEventListener('focus',()=>{
+    const heading=document.createElement('h2');
+    heading.dataset.testid='caption';
+    heading.textContent='Caption';
+    get('notice').appendChild(heading);
+   },{once:true});
+   click('push');get('modal-blur').focus();
+   new Promise(resolve=>{addEventListener('popstate',()=>resolve(true),{once:true});history.back()})`);
+  if(name.endsWith('-release'))await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')");
+  return e(`[readState(),document.activeElement?.dataset.testid,
+   savedApi.entries().map(entry=>new URL(entry.url).pathname),savedApi.currentEntry.index]`);
+ },mutate,ready,init);
+}
 for(const layout of ['flat','view']){
  const name='blur-focus-'+layout+'-release';
  test(name+' opens the dialog once when its autofocus handler navigates',async()=>{
@@ -506,27 +524,28 @@ for(const layout of ['flat','view']){
   expect(duplicate).toEqual([redirect,redirect,redirect,'2',true,[redirect,redirect],[redirect,redirect],
    layout==='flat'?'Item 8 2':'Item 8 1',[]]);
  });
- test(name+' gives dialog autofocus its own navigation after Back redirects',async()=>{
-  const run=mutate=>twoRoutes(name,async(e,release)=>{
-   await e(`get('dialog-field').addEventListener('focus',()=>{
-    const heading=document.createElement('h2');
-    heading.dataset.testid='caption';
-    heading.textContent='Caption';
-    get('notice').appendChild(heading);
-   },{once:true});
-   click('push');get('modal-blur').focus();navigation.back().finished`);
-   await release('redirected');
-   return e(`[readState(),document.activeElement?.dataset.testid,
-    navigation.entries().map(entry=>new URL(entry.url).pathname),navigation.currentEntry.index]`);
-  },mutate);
-  const visit=['/detail','/detail','1',['/detail','/redirect','/detail'],
-   [['/redirect','redirect']],['modal-blur'],[]];
-  expect(await run()).toEqual([visit,'dialog-field',['/redirect','/detail'],1]);
-  const inherited=await run(s=>once(s,'if(routeBlur.arrival){routeBlur.arrival=null;traversing=false;}',''));
-  expect(inherited).toEqual([visit,'caption',['/detail','/detail'],0]);
-  const stale=await run(s=>once(s,'if(tr&&historyEntry().key===regionEntry)routeRestore();','if(tr)routeRestore();'));
-  expect(stale).toEqual([visit,'caption',['/redirect','/detail'],1]);
- });
+}
+for(const name of ['blur-focus-flat-release','blur-focus-view-release','blur-replace-flat-release',
+ 'blur-replace-view-release','blur-replace']){
+ const replace=name.startsWith('blur-replace');
+ for(const fallback of [false,true]){
+  test(name+' gives dialog autofocus its own navigation after Back redirects'+(fallback?' without the Navigation API':''),async()=>{
+   const run=mutate=>autofocusAfterBack(name,fallback,mutate);
+   const writes=fallback?['/detail',null,'/redirect',null,null,'/detail',null]:['/detail','/redirect','/detail'];
+   const visit=['/detail','/detail','1',writes,[['/redirect','redirect']],['modal-blur'],[]];
+   const outcome=id=>[visit,id,[replace?'/detail':'/redirect','/detail'],replace?0:1];
+   expect(await run()).toEqual(outcome('dialog-field'));
+   if(replace||fallback){
+    const stale=await run(s=>once(s,'else if(changed)routeBlur.restore=null;',''));
+    expect(stale).toEqual(outcome('caption'));
+   }else{
+    const inherited=await run(s=>once(s,'routeBlur.arrival=null;traversing=false;',''));
+    expect(inherited).toEqual([visit,'caption',['/detail','/detail'],0]);
+    const stale=await run(s=>once(s,'if(tr&&historyEntry().key===routeBlur.restore)routeRestore();','if(tr)routeRestore();'));
+    expect(stale).toEqual(outcome('caption'));
+   }
+  });
+ }
 }
 
 async function failedImport(kind){
@@ -574,9 +593,7 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
  });
 }
 
-function holdTwoRoutes(){
- const first=Promise.withResolvers(),second=Promise.withResolvers();
- window.holds={redirected:first,second};
+function watchNavigation(){
  const writes=[],posts=[],blurs=[];
  window.fetch=(_,options)=>{posts.push([location.pathname,JSON.parse(options.body).value]);return new Promise(()=>{})};
  for(const method of ['pushState','replaceState']){
@@ -600,7 +617,8 @@ test('a redirected Back restores private focus without putting the row key in hi
 });
 function twoRoutes(name,check,mutate=s=>s){
  return page(name,async e=>{
-  await e(`(${holdTwoRoutes})()`);
+  await e(`window.holds={redirected:Promise.withResolvers(),second:Promise.withResolvers()};
+   (${watchNavigation})()`);
   return check(e,async route=>{
    await e(`holds.${route}.resolve()`);
    await fixtureReady({evaluate:e},name,`__exactLoaded.has('${route}')`);
