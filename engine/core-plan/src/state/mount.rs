@@ -63,6 +63,7 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
         styles: None,
         state: MountedState::default(),
         mounted: Sites::default(),
+        pending_views: None,
     };
     let core = &mut session.core;
     if let Some(enable) = links.styles.and_then(|unit| unit.insets) {
@@ -206,6 +207,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         graph: Bindings::new(p.slots.len() + p.derives.len() + resource_slots + mutations * 2),
         order_members: !dependent_joins.is_empty(),
         schedule: DATA && SELECT & crate::SCHEDULED != 0 && links.data.is_some_and(|d| d.schedule),
+        geometry: geometry::Samples::new(p, links.data.and_then(|d| d.geometry))?,
         data: if !DATA || !crate::uses_data(p, used) {
             None
         } else {
@@ -980,7 +982,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         if let Some(columns) = links.selected_columns::<SELECT>() {
             (columns.store.lines)(turn, &mut journal);
         }
-        if !p.route_splits.is_empty() {
+        if p.router.is_some() && used.contains_key("prop.navigationPresentation") {
+            state.split_saved_styles.requests = Some(Default::default());
+        }
+        if !p.route_splits.is_empty() || state.split_saved_styles.requests.is_some() {
             splits::apply_column_styles(p, &mut state, router.as_ref(), turn, split_geom)?;
         }
         let live_times = if let Some(lt) = state.live_times.as_deref() {

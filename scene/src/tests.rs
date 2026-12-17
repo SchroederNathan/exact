@@ -211,6 +211,7 @@ fn appkit_inherits_native_controls_and_adds_desktop_controls() {
     assert!(!Kind::Checkbox.presented(Host::Uikit));
     for host in [Host::Uikit, Host::Appkit] {
         assert!(Role::Switch.presented(host));
+        assert!(Role::Checkbox.presented(host));
         assert_eq!(Kind::Switch.presented(host), Kind::Select.presented(host));
         assert_eq!(Kind::Range.presented(host), Kind::Select.presented(host));
         assert_eq!(Role::Slider.presented(host), Kind::Range.presented(host));
@@ -219,7 +220,6 @@ fn appkit_inherits_native_controls_and_adds_desktop_controls() {
     assert!(!Kind::Radio.presented(Host::Appkit));
     assert!(!Kind::WebView.presented(Host::Uikit));
     assert_eq!(Kind::WebView.presented(Host::Appkit), Kind::Video.presented(Host::Uikit));
-    assert!(Role::Checkbox.presented(Host::Appkit) && !Role::Checkbox.presented(Host::Uikit));
     assert!(Role::Dialog.presented(Host::Appkit) && !Role::Dialog.presented(Host::Uikit));
     assert!(Role::Listbox.presented(Host::Appkit));
     assert!(!Role::Listbox.presented(Host::Uikit));
@@ -704,7 +704,11 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert_eq!(pos("KeyboardHints"), 61);
     assert_eq!(pos("ScrollPlacement"), 62);
     assert_eq!(pos("BorderPattern"), 63);
-    assert_eq!(pos("ColourRoles"), 64);
+    assert_eq!(pos("SystemBars"), 64);
+    assert_eq!(pos("ScrollPolicy"), 65);
+    assert_eq!(pos("ViewMargins"), 66);
+    assert_eq!(pos("ControllerMargins"), 67);
+    assert_eq!(pos("ColourRoles"), 68);
     assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
 
     // The runtime catalogue includes the selected tables. The vectors header always
@@ -715,7 +719,7 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
         [(admission, cfg!(exact_vectors), cfg!(exact_tier2_text)), (vectors, true, false)]
     {
         let mut number = 42;
-        for row in &tables[42..=pos("BorderPattern")] {
+        for row in &tables[42..=pos("ControllerMargins")] {
             let name = row["name"].as_str().unwrap().to_ascii_lowercase();
             let prefix = format!("case `{name}` = ");
             if (name == "vectorpaint" && !paint) || (name == "glyphlines" && !glyphs) {

@@ -1,3 +1,4 @@
+use exact_text_tables::{script, Script};
 use std::{
     collections::HashMap,
     sync::{
@@ -38,7 +39,7 @@ struct Table {
 
 pub(super) const DENSE_PARAGRAPH: usize = 1024;
 
-fn bmp_picture(c: u16) -> bool {
+pub(super) fn bmp_picture(c: u16) -> bool {
     c >= 0xa9
         && char::from_u32(u32::from(c)).is_some_and(exact_text_tables::is_extended_pictographic)
 }
@@ -59,7 +60,7 @@ pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> boo
     let counted = text.inspect(|&c| {
         if ascii_letter(c) || matches!(c, 0x30..=0x39) {
             after_ascii = true;
-        } else if after_ascii && label_unit(c) {
+        } else if after_ascii && han_or_hangul(c) {
             switches += 1;
             after_ascii = false;
         }
@@ -93,7 +94,10 @@ fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
 
 impl Table {
     fn for_text(text: &[u16], stop: Option<&Arc<AtomicBool>>) -> Option<Arc<Self>> {
-        let reuse = frequent(text);
+        // On the worker, a repeated font request is also a chance to
+        // stop a stale measurement before shaping thousands of runs.
+        let reuse = frequent(text)
+            || (stop.is_some() && text.len() >= 16_384 && recurring_labels(text, Sample::Pairs));
         let dense = dense_fallback(text.len(), text.iter().copied());
         // Installing a fallback just to cancel slows down ordinary mixed text.
         (reuse || dense).then(|| {
@@ -397,8 +401,27 @@ impl IDWriteFontFallback1_Impl for Local_Impl {
     }
 }
 
-fn label_unit(c: u16) -> bool {
+fn han_or_hangul(c: u16) -> bool {
     han(c) || matches!(c, 0xac00..=0xd7a3)
+}
+
+fn label_unit(c: u16) -> bool {
+    han_or_hangul(c)
+        || matches!(c, 0x0900..=0x0eff | 0x1000..=0x109f | 0xff66..=0xffdc)
+        || (c >= 0x1200
+            && char::from_u32(u32::from(c)).is_some_and(|ch| {
+                matches!(
+                    script(ch),
+                    Script::Bopomofo
+                        | Script::Braille
+                        | Script::CanadianAboriginal
+                        | Script::Cherokee
+                        | Script::Ethiopic
+                        | Script::Han
+                        | Script::Vai
+                        | Script::Yi
+                )
+            }))
 }
 
 fn frequent(text: &[u16]) -> bool {
@@ -410,32 +433,74 @@ fn frequent(text: &[u16]) -> bool {
     let short = |c| matches!(c, 0x3040..=0x30ff | 0x1780..=0x17ff);
     let mut transitions = 0;
     let mut units = 0;
+    let mut ideographs = 0;
+    let mut supplementary = 0;
     for w in text.windows(2) {
         transitions += usize::from(short(w[0]) != short(w[1]));
         units += usize::from(label_unit(w[1]));
+        ideographs += usize::from(han(w[1]));
+        // Leading surrogates for planes 2 and 3. Check the actual
+        // character before counting a recurring Han label.
+        supplementary += usize::from(matches!(w[1], 0xd840..=0xd8bf));
     }
     let threshold = text.len() / 32;
-    transitions >= text.len() / 8 || (units > threshold && recurring_labels(text, threshold))
+    transitions >= text.len() / 8
+        || (units > threshold && recurring_labels(text, Sample::Labels))
+        || (supplementary >= threshold && recurring_labels(text, Sample::Supplementary))
+        // Han can alternate with another label script, even without spaces.
+        || (ideographs > threshold && units > ideographs && recurring_labels(text, Sample::Han))
+}
+
+enum Sample {
+    Labels,
+    Supplementary,
+    Han,
+    Pairs,
 }
 
 // Distinct names can alternate scripts just as often as repeated ones.
 // This sample only decides whether to try caching whole font requests.
-fn recurring_labels(text: &[u16], threshold: usize) -> bool {
-    let mut saved: [&[u16]; 16] = [&[]; 16];
+fn recurring_labels(text: &[u16], sample: Sample) -> bool {
+    let label: fn(u16) -> bool = match sample {
+        Sample::Labels => label_unit,
+        Sample::Supplementary => |c| matches!(c, 0xd800..=0xdfff),
+        Sample::Han => han,
+        Sample::Pairs => |c| matches!(c, 0x0590..=0x06ff),
+    };
+    let paired = matches!(sample, Sample::Pairs);
+    let separates = |c| {
+        if paired {
+            ascii_letter(c)
+        } else {
+            matches!(c, 0x09 | 0x200b | 0x2028 | 0x2029)
+                || char::from_u32(u32::from(c)).is_some_and(char::is_alphabetic)
+        }
+    };
+    let mut saved = [(&[][..], &[][..]); 16];
     let mut next = 0;
     let mut hits = 0;
-    let mut follows_latin = false;
-    for run in text.chunk_by(|a, b| label_unit(*a) == label_unit(*b)) {
-        if !label_unit(run[0]) {
-            follows_latin = run.iter().copied().any(ascii_letter);
-        } else if follows_latin && run.len() <= 16 {
-            if saved.contains(&run) {
+    let mut preceding = None;
+    for run in text.chunk_by(|a, b| label(*a) == label(*b)) {
+        if !label(run[0]) {
+            preceding = run.iter().copied().any(separates).then_some(run);
+        } else if let Some(prefix) = preceding {
+            if run.len() > 16 || (paired && prefix.len() > 16) {
+                continue;
+            }
+            if matches!(sample, Sample::Supplementary)
+                && !matches!(char::decode_utf16(run.iter().copied()).next(), Some(Ok(ch)) if script(ch)==Script::Han)
+            {
+                continue;
+            }
+            // Numbered Latin labels can make each adjacent request unique.
+            let key = (if paired { prefix } else { &[][..] }, run);
+            if saved.contains(&key) {
                 hits += 1;
-                if hits >= threshold {
+                if hits >= text.len() / 32 {
                     return true;
                 }
             } else {
-                saved[next] = run;
+                saved[next] = key;
                 next = (next + 1) % saved.len();
             }
         }

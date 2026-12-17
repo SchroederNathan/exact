@@ -971,7 +971,7 @@ final class MacEditorWait {
 "#,
         );
         let archive = &selected.archive_plan;
-        if archive.mac_store.is_some() && !archive.ibex_carrier && !archive.app_modules {
+        if archive.mac_store.is_some() && !archive.ibex_carrier {
             swift.push_str(
                 r#"  private var storeDeadline: DispatchTime?
   private var scheduled = false
@@ -987,7 +987,8 @@ final class MacEditorWait {
 
   @MainActor mutating func resume(_ host: SessionView) {
     guard let deadline = storeDeadline, isOpening, !host.retired else { return }
-    if macLocalTurnsSettled(host) || DispatchTime.now() >= deadline {
+    let idle = (host.callsStorage as? MacCalls).map { exact_mac_calls_idle($0.raw) } == true
+    if DispatchTime.now() >= deadline || (idle && macEditsSettled(host, includingModules: false)) {
       storeDeadline = nil
       return deliver(host)
     }
@@ -1002,8 +1003,7 @@ final class MacEditorWait {
     }
     // Store answers wake the window. An engine turn that changes no
     // views can finish silently after the last answer was delivered.
-    guard !retrying, let calls = host.callsStorage as? MacCalls, exact_mac_calls_idle(calls.raw)
-    else { return }
+    guard idle, !retrying else { return }
     retrying = true
     DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(8)) { [weak host] in
       guard let host else { return }
@@ -1140,13 +1140,9 @@ struct MacPointerInput {
 "#,
         );
     }
+    swift.push_str("extension ExactWindow {\n  override func sendEvent(_ event: NSEvent) {\n");
     if selected.opening_keys || selected.editor_keys || selected.pointer || selected.shortcuts {
-        swift.push_str(
-            r#"extension ExactWindow {
-  override func sendEvent(_ event: NSEvent) {
-    if let host = sessionView, let session = host.session {
-"#,
-        );
+        swift.push_str("    if let host = sessionView, let session = host.session {\n");
         if selected.opening_keys {
             swift.push_str("      if host.openingKeys.hold(event, host) { return }\n");
         }
@@ -1167,12 +1163,16 @@ struct MacPointerInput {
       if host.pointerInput.route(host, event) { return }
       if routeAppEditorKey(host, self, event) { return }
     }
+"#,
+        );
+    }
+    swift.push_str(
+        r#"    if let host = sessionView, handleContentTab(event, host, from: host) { return }
     super.sendEvent(event)
   }
 }
 "#,
-        );
-    }
+    );
     if selected.editor_keys {
         if selected.key_capture {
             swift.push_str(r#"@MainActor func macEditorHasKeyCapture(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> Bool {
@@ -1233,7 +1233,7 @@ struct MacPointerInput {
     if selected.worker_engine
         && (selected.host_commands || selected.dialogs || selected.ordered_keys)
     {
-        header.push_str("void exact_worker_take_window_updates(void *, void *, void (*)(void *, uint32_t, uint32_t, bool, uint64_t, uint32_t));\n");
+        header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, bool, uint64_t, uint32_t));\n");
         swift.push_str(include_str!("../swift/WorkerWindowUpdates.swift"));
         if !selected.dialogs {
             swift.push_str("@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n");
@@ -1307,6 +1307,14 @@ func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRaw
 }}
 "#
         ));
+    } else if selected.worker_engine && selected.host_commands {
+        swift.push_str(
+            r#"@inline(__always) func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
+@MainActor func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) {
+  _ = host.windowUpdates.drain(host, session, &ack)
+}
+"#,
+        );
     } else {
         swift.push_str(
             "@inline(__always) func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}\n\

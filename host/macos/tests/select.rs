@@ -128,6 +128,43 @@ component App:
 }
 
 #[test]
+fn sheet_drag_registration_requires_a_destination_and_a_sheet() {
+    let config = MacosAppConfig::defaults_for("Inbox");
+    let plain = include_str!("mail/fullscreen.contract").replace(" fullscreen", " modal");
+    let fields = include_str!("mail/navigation.contract");
+    let both = include_str!("mail/spring.contract");
+    let cards = both
+        .lines()
+        .filter(|line| {
+            !line.trim_start().starts_with("input ") && !line.trim_start().starts_with("textarea ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pushes = both.replace(" modal\n", "\n");
+    for (source, sheet, destination) in [
+        (plain.as_str(), true, false),
+        (fields, true, true),
+        (&cards, true, true),
+        (both, true, true),
+        (&pushes, false, true),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.field || selected.local_drops, destination);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains("final class AppRoutePane"), sheet);
+        assert_eq!(
+            links.contains("reportSheet"),
+            sheet && selected.native_chain
+        );
+        assert_eq!(
+            links.contains("host.registeredDraggedTypes"),
+            sheet && destination
+        );
+    }
+}
+
+#[test]
 fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
     let config = MacosAppConfig::defaults_for("Cover");
     for (style, expected) in [
@@ -137,6 +174,8 @@ fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
         (r#"rotate="0deg""#, false),
         (r#"rotate="2turn""#, false),
         (r#"rotate="0 0 -1 90deg""#, true),
+        (r#"rotate=(small ? "90deg" : "0deg")"#, true),
+        (r#"rotate=(small ? "0.5turn" : "none")"#, true),
         (r#"scale=0.5"#, true),
         (r#"translate="10% 5%""#, true),
         (
@@ -164,17 +203,38 @@ fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
             }
         }
     }
-    let out_of_plane =
-        contract::compile("component App:\n  view:\n    text \"Tilt\" rotate=\"x 45deg\"\n")
+    for rotate in [
+        r#""x 45deg""#,
+        r#"(small ? "1 0 0 45deg" : "0deg")"#,
+        "angle",
+    ] {
+        let source = format!(
+            "component App:\n  state small = true\n  state angle = \"45deg\"\n  view:\n    text \"Tilt\" rotate={rotate}\n"
+        );
+        let admission = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
+            .admit_appkit(&contract::compile(&source).unwrap())
             .unwrap();
-    let admission = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
-        .admit_appkit(&out_of_plane)
+        assert!(
+            admission.missing.contains_key("value.style.rotate"),
+            "{rotate}: {:?}",
+            admission.missing
+        );
+    }
+    // AppKit reads closed planar choices from the scene; the Android canvas keeps literals.
+    let chevron = contract::compile(
+        "component App:\n  state on = false\n  view:\n    view rotate=(on ? \"90deg\" : \"none\")\n",
+    )
+    .unwrap();
+    let android = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
+        .admit_on(
+            exact_core_plan::AdmissionHost::AndroidCanvas,
+            &chevron,
+            |_, _| {},
+        )
         .unwrap();
-    assert!(
-        admission.missing.contains_key("value.style.rotate_axis"),
-        "{:?}",
-        admission.missing
-    );
+    assert!(android.missing.contains_key("value.style.rotate"));
+    let product = exact_core_link::emit_appkit(&chevron, false, false, true, true).unwrap();
+    assert!(product.contains(".with_rotation::<true, false>()"));
 }
 
 #[test]

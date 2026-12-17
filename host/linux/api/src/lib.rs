@@ -1,12 +1,21 @@
 //! Installed Linux application format and admission (LLP 1231.000 D1–D2).
 #[cfg(feature = "account")]
 pub mod account;
+#[cfg(feature = "activities")]
+pub mod activity;
 mod artwork;
+#[cfg(feature = "facts")]
+pub mod delivery;
 #[cfg(feature = "script")]
 pub mod documents;
 mod images;
 mod metadata;
-pub use metadata::check_dataset;
+#[cfg(feature = "bundled-page")]
+pub mod page;
+#[cfg(feature = "wall-clock")]
+pub mod services;
+pub use metadata::{check_dataset, check_dataset_for};
+#[cfg(feature = "queries")]
 pub mod live;
 #[cfg(feature = "providers")]
 pub mod providers;
@@ -65,6 +74,15 @@ pub struct Row {
 pub enum Payload {
     #[cfg(feature = "providers")]
     Providers([u8; 32]),
+    #[cfg(feature = "activities")]
+    Activities(Vec<activity::Placement>),
+    #[cfg(feature = "activity-queries")]
+    ActivityQueries(Vec<activity::Placement>, live::Receipt),
+    #[cfg(feature = "facts")]
+    Facts(Option<delivery::Identity>),
+    #[cfg(feature = "signed-live")]
+    Live(delivery::Handoff),
+    #[cfg(feature = "queries")]
     Queries(live::Receipt),
     #[cfg(feature = "script")]
     Script(Vec<u8>),
@@ -79,6 +97,19 @@ pub enum Payload {
 pub enum Provider {
     #[cfg(feature = "providers")]
     Providers,
+    #[cfg(feature = "activities")]
+    Activities,
+    #[cfg(feature = "activity-queries")]
+    ActivityQueries,
+    #[cfg(feature = "drawing-activities")]
+    DrawingActivities,
+    #[cfg(feature = "wall-clock")]
+    TimedFacts,
+    #[cfg(feature = "facts")]
+    Facts,
+    #[cfg(feature = "signed-live")]
+    Live,
+    #[cfg(feature = "queries")]
     Queries,
     #[cfg(feature = "query-clock")]
     TimedQueries,
@@ -94,9 +125,13 @@ pub enum Provider {
     World(World),
     Origin,
     Motion,
+    MotionWindow(MotionWindow),
     Local,
     Reads,
     Sends,
+    LocalCommands,
+    ReadsCommands,
+    SendsCommands,
 }
 
 pub fn reads_page(plan: &Plan) -> bool {
@@ -112,6 +147,10 @@ fn viewport_only(plan: &Plan) -> bool {
 }
 
 fn interactions(plan: &Plan) -> (bool, bool) {
+    presenter_interactions(plan, false)
+}
+
+fn presenter_interactions(plan: &Plan, drawing: bool) -> (bool, bool) {
     use PropId::*;
     let mut motion = false;
     let mut commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
@@ -119,9 +158,8 @@ fn interactions(plan: &Plan) -> (bool, bool) {
         match PropId::from_wire(b.id) {
             Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
             Some(ReorderFor | ReorderGroup | HeightDragFor) => motion = true,
-            Some(MenuPlacement | MenuRemove | MenuKeys | AccessibilityKeyShortcuts | Title) => {
-                commands = true
-            }
+            Some(AccessibilityKeyShortcuts) => commands |= !drawing,
+            Some(MenuPlacement | MenuRemove | MenuKeys | Title) => commands = true,
             Some(Type) => {
                 if let Some(id) =
                     exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
@@ -145,109 +183,8 @@ fn interactions(plan: &Plan) -> (bool, bool) {
     (motion, commands)
 }
 
-impl App {
-    pub fn provider(&self, plan: &Plan) -> Provider {
-        if self.regions.is_some() {
-            return Provider::Regions;
-        }
-        if let Some(world) = self.world {
-            return Provider::World(world);
-        }
-        match &self.payload {
-            #[cfg(feature = "providers")]
-            Some(Payload::Providers(_)) => return Provider::Providers,
-            Some(Payload::Queries(_)) => return live::provider(plan),
-            #[cfg(feature = "script")]
-            Some(Payload::Script(_)) => return Provider::Script,
-            #[cfg(feature = "script")]
-            Some(Payload::Documents(..)) => return Provider::Documents,
-            Some(Payload::Device(_)) => return Provider::Origin,
-            #[cfg(feature = "account")]
-            Some(Payload::Account(_)) => return Provider::Account,
-            None => {}
-        }
-        let (motion, commands) = interactions(plan);
-        if motion {
-            Provider::Motion
-        } else if self.binding.is_some() {
-            Provider::Local
-        } else if !self.images.remote()
-            && plan.fetches.is_empty()
-            && plan
-                .sources
-                .iter()
-                .all(|s| matches!(plan.str(s.name), "exactPage" | "exactViewport"))
-        {
-            if commands {
-                Provider::Commands
-            } else {
-                Provider::Plain
-            }
-        } else if plan.fetches.iter().any(|f| plan.str(f.method) != "GET") {
-            Provider::Sends
-        } else {
-            Provider::Reads
-        }
-    }
-}
-
-impl Provider {
-    pub fn protocol(self) -> String {
-        let flavor = match self {
-            #[cfg(feature = "providers")]
-            Self::Providers => "rust-module-v2",
-            Self::Queries => "rust-queries-v1",
-            #[cfg(feature = "query-clock")]
-            Self::TimedQueries => "timed-rust-queries-v1",
-            Self::Regions => "private-regions-v1",
-            Self::World(world) => &world.protocol(),
-            Self::Origin => "origin-v1",
-            #[cfg(feature = "account")]
-            Self::Account => "account-v1",
-            #[cfg(feature = "script")]
-            Self::Script => "script-v4",
-            #[cfg(feature = "script")]
-            Self::Documents => "documents-v2",
-            Self::Motion => "motion-v3",
-            Self::Plain => "plain-v2",
-            Self::Commands => "commands-v5",
-            Self::Local => "local-v1",
-            Self::Reads => "reads-v1",
-            Self::Sends => "sends-v1",
-        };
-        format!(
-            "linux-x86_64/gtk4-v12/{}/{:016x}/{:016x}/{flavor}",
-            env!("CARGO_PKG_VERSION"),
-            exact_plan::FORMAT_DIGEST,
-            exact_schema::SCHEMA_DIGEST
-        )
-    }
-
-    pub fn runner(self) -> &'static str {
-        match self {
-            #[cfg(feature = "providers")]
-            Self::Providers => "exact-linux-provider",
-            Self::Queries => "exact-linux-queries",
-            #[cfg(feature = "query-clock")]
-            Self::TimedQueries => "exact-linux-timed-queries",
-            Self::Regions => "exact-linux-regions",
-            Self::World(world) => world.runner(),
-            Self::Origin => "exact-linux-origin",
-            #[cfg(feature = "account")]
-            Self::Account => "exact-linux-account",
-            #[cfg(feature = "script")]
-            Self::Script => "exact-linux-script",
-            #[cfg(feature = "script")]
-            Self::Documents => "exact-linux-documents",
-            Self::Motion => "exact-linux-motion",
-            Self::Plain => "exact-linux-desktop",
-            Self::Commands => "exact-linux-commands",
-            Self::Local => "exact-linux-local",
-            Self::Reads => "exact-linux-reads",
-            Self::Sends => "exact-linux-sends",
-        }
-    }
-}
+pub use presenter::MotionWindow;
+mod presenter;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -278,7 +215,7 @@ fn describe_inner(
     dev: bool,
     payload: Option<Payload>,
 ) -> Result<App, String> {
-    if exact_core_link::reader::selected(plan) {
+    if exact_core_link::reader::selected(plan) && !metadata::has_page(payload.as_ref()) {
         exact_core_link::reader::documents(plan, root, payload.is_some(), "Linux", false)?;
         return Err(
             "The Linux local HTML reader is unqualified. Use native content for this build.".into(),
@@ -352,7 +289,7 @@ fn describe_inner(
         payload,
         dev,
     };
-    if app.provider(plan) == Provider::Sends && declared.is_none() {
+    if app.provider(plan).submits() && declared.is_none() {
         return Err("set app.id for a Linux submission history".into());
     }
     if let Some(profile) = app.regions {
@@ -411,20 +348,47 @@ pub fn web_link(value: &str) -> bool {
     value.starts_with("https://") && read_url(base) && value.chars().all(|c| !c.is_control())
 }
 
+// Reserve host facts before matching operations. A URL cannot claim the
+// same slot and a second slot cannot masquerade as the same source.
+fn window_sources(
+    plan: &Plan,
+    provider: Provider,
+) -> Result<std::collections::BTreeSet<usize>, String> {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
+    for (id, source) in plan.sources.iter().enumerate() {
+        let name = plan.str(source.name);
+        if !names.insert(name) {
+            return Err("duplicate Linux data source".into());
+        }
+        if matches!(name, "exactPage" | "exactViewport") {
+            if !provider.data_commands() {
+                return Err("Linux window facts require a window presenter".into());
+            }
+            ids.insert(id);
+        }
+    }
+    Ok(ids)
+}
+
 fn network(app: &App, plan: &Plan) -> Result<(), String> {
-    if app.provider(plan) == Provider::Sends && plan.app_id != app.id {
+    if app.provider(plan).submits() && plan.app_id != app.id {
         return Err("use the declared app id for Linux submissions".into());
     }
-    let mut sources = std::collections::BTreeSet::new();
+    let mut sources = window_sources(plan, app.provider(plan))?;
     for call in plan.modules.iter() {
-        if call.source.0 as usize >= plan.sources.len() || !sources.insert(call.source.0) {
+        if call.source.0 as usize >= plan.sources.len() || !sources.insert(call.source.0 as usize) {
             return Err("each Linux module operation needs its own source".into());
         }
     }
     for read in plan.fetches.iter() {
         let method = plan.str(read.method);
         let body = plan.str(read.body);
-        let source = plan.sources[read.source.0 as usize].name;
+        let source = plan
+            .sources
+            .get(read.source.0 as usize)
+            .ok_or("missing Linux source")?
+            .name;
         if method != "GET" && plan.resources.iter().any(|r| r.source == source) {
             let query = match body {
                 "graphql" => {
@@ -453,7 +417,7 @@ fn network(app: &App, plan: &Plan) -> Result<(), String> {
             _ => false,
         };
         if !valid
-            || !sources.insert(read.source.0)
+            || !sources.insert(read.source.0 as usize)
             || plan.str(read.origin) == Plan::SERVING_ORIGIN
             || !read_url(plan.str(read.url))
         {
@@ -619,19 +583,32 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return Err("use a lowercase dotted app id and a single-line app name".into());
     }
     app.images.check(p)?;
-    let (motion, commands) = interactions(p);
-    if let Some(workspace) = &app.workspace {
-        workspace.validate(p)?;
+    let presenter = app.provider(p);
+    #[cfg(feature = "drawing-activities")]
+    let drawing = presenter.has_drawing();
+    #[cfg(not(feature = "drawing-activities"))]
+    let drawing = false;
+    let (motion, commands) = presenter_interactions(p, drawing);
+    if motion && (!MOTION || !matches!(presenter, Provider::Motion | Provider::MotionWindow(_))) {
+        return Err("wrong Linux host or launch mode".into());
+    }
+    if !DATA
+        && presenter.base() != Provider::Commands
+        && app.payload.is_none()
+        && (app.binding.is_some() || !viewport_only(p) || app.images.remote())
+    {
+        return Err("Linux application requires a data provider".into());
     }
     if commands || app.workspace.is_some() {
-        match app.provider(p) {
+        match presenter.base() {
             Provider::Commands => {}
+            provider if DATA && provider.data_commands() => {}
             #[cfg(feature = "script")]
             Provider::Script | Provider::Documents => {}
             _ => return Err("Linux commands require a command or TypeScript presenter".into()),
         }
-        if exact_core_link::plan_uses_open_window(p) && !p.route_guards.is_empty() {
-            return Err("Linux cannot share guarded routes across windows yet".into());
+        if let Some(workspace) = &app.workspace {
+            workspace.validate(p)?;
         }
     }
     if let Some(world) = app.world {
@@ -658,30 +635,21 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     #[cfg(not(feature = "providers"))]
     let linked = false;
     if app.payload.is_some()
-        && (app.id != p.app_id
-            || app.binding.is_some()
-            || (!linked && app.images.remote())
-            || motion)
+        && (app.id != p.app_id || app.binding.is_some() || (!linked && app.images.remote()))
     {
         return Err(
             "Linux bundled providers require the declared app identity and no other provider"
                 .into(),
         );
     }
-    if !MOTION && motion {
-        return Err("wrong Linux host or launch mode".into());
-    }
-    if (motion || !DATA)
-        && app.provider(p) != Provider::Commands
-        && app.payload.is_none()
-        && (app.binding.is_some() || !viewport_only(p) || app.images.remote())
-    {
-        return Err("Linux application requires a data provider".into());
-    }
     if app.images.remote() && app.binding.is_some() {
         return Err("a Linux local binding cannot open a network image".into());
     }
     let links = match &app.payload {
+        #[cfg(feature = "signed-live")]
+        Some(Payload::Live(_)) => delivery::live_links(),
+        #[cfg(all(feature = "signed-live", feature = "drawing-activities"))]
+        Some(Payload::ActivityQueries(_, r)) if r.live_drawing() => delivery::live_links(),
         #[cfg(feature = "account")]
         Some(Payload::Account(_)) => account::links(p),
         #[cfg(feature = "providers")]
@@ -699,18 +667,21 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return Err("Linux needs native implementations of the app-owned modules. Use an entry without those packages on this host.".into());
     }
     if !p.tools.is_empty()
-        || (app.world.is_none() && !p.surfaces.is_empty())
+        || (app.world.is_none() && !drawing && !p.surfaces.is_empty())
         || !p.sounds.is_empty()
         || !p.keyframes.is_empty()
         || !p.looks.is_empty()
     {
         return Err("Linux alpha supports static controls without tools, embedded surfaces, sounds or animations".into());
     }
+    #[cfg(feature = "wall-clock")]
+    let timed = services::check(app, p)?;
     let mut roots = 0;
     let sheets = sheet_transitions(p)?;
     let mut grips = std::collections::BTreeSet::new();
     let mut photo_scales = std::collections::BTreeSet::new();
-    let mut vector_bindings = std::collections::BTreeSet::new();
+    let page = metadata::has_page(app.payload.as_ref());
+    let mut checked_bindings = std::collections::BTreeSet::new();
     for (site, n) in p.nodes.iter().enumerate() {
         let kind = NodeType::from_wire(n.node_type).ok_or("unknown node kind")?;
         let mut control = None;
@@ -741,11 +712,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             let opener = kind == NodeType::Pressable
                 || (kind == NodeType::Control && literal(PropId::Type, "button"));
             #[cfg(feature = "account")]
-            let account = matches!(app.provider(p), Provider::Account);
+            let account = matches!(presenter, Provider::Account);
             #[cfg(not(feature = "account"))]
             let account = false;
             if account
-                || matches!(app.provider(p), Provider::Origin | Provider::Regions)
+                || matches!(presenter, Provider::Origin | Provider::Regions)
                 || (root
                     && (kind != NodeType::View
                         || !literal(PropId::Popover, "auto")
@@ -849,7 +820,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             }
             // The shared vector compiler checks the SVG vocabulary and
             // emits bounded geometry. No shape is a separate GTK widget.
-            vector_bindings.extend(n.bindings.iter().map(|id| id.0));
+            checked_bindings.extend(n.bindings.iter().map(|id| id.0));
+            continue;
+        }
+        if page && kind == NodeType::WebView {
+            checked_bindings.extend(metadata::page_bindings(p, n));
             continue;
         }
         if !matches!(
@@ -864,7 +839,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                 | NodeType::Image
                 | NodeType::Head
         ) && !(linked && kind == NodeType::NativeView)
-            && !(app.world.is_some() && kind == NodeType::Canvas)
+            && !((app.world.is_some() || drawing) && kind == NodeType::Canvas)
         {
             return Err(format!("Linux alpha does not support {}", kind.name()));
         }
@@ -875,7 +850,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let gesture_translations =
         MOTION && motion && !exact_core_link::plan_uses_standalone_translate(p);
     for (index, b) in p.bindings.iter().enumerate() {
-        if vector_bindings.contains(&(index as u32)) {
+        if checked_bindings.contains(&(index as u32)) {
             continue;
         }
         match b.kind {
@@ -938,6 +913,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | ObjectFit
                         | GlassTint
                         | TintColor
+                        | ColorScheme
+                        | AccentColor
+                        | CaretColor
                         | PositionType
                         | Top
                         | Right
@@ -1051,6 +1029,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                     }
                     continue;
                 }
+                #[cfg(feature = "wall-clock")]
+                if timed && matches!(prop, Datetime | TimeFormat) {
+                    continue;
+                }
                 if linked && matches!(prop, NativeViewModuleName | NativeViewProps) {
                     continue;
                 }
@@ -1084,6 +1066,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | SemanticTag
                         | ViewportFit
                         | RetainFocus
+                        | FocusGuide
                         | NavigationScroll
                         | NavigationBar
                         | NavigationKey
@@ -1175,6 +1158,30 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     if linked {
         return providers::validate(app, p);
     }
+    #[cfg(feature = "activities")]
+    if activity::present(app) {
+        if !DATA
+            || app.world.is_some()
+            || app.regions.is_some()
+            || app.workspace.is_some()
+            || !app.vectors.is_empty()
+        {
+            return Err("use only local controls in an activity app".into());
+        }
+        return Ok(());
+    }
+    #[cfg(feature = "signed-live")]
+    if let Some(Payload::Live(contract)) = &app.payload {
+        return contract.check(app, p, DATA);
+    }
+    #[cfg(feature = "facts")]
+    if let Some(Payload::Facts(installed)) = &app.payload {
+        if !DATA || !presenter.is_facts() {
+            return Err("wrong Linux facts presenter".into());
+        }
+        return delivery::standalone(p, installed.as_ref(), presenter != Provider::Facts);
+    }
+    #[cfg(feature = "queries")]
     if let Some(Payload::Queries(receipt)) = &app.payload {
         if !DATA {
             return Err("wrong Linux query presenter".into());
@@ -1194,7 +1201,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         _ => {}
     }
     match &app.binding {
-        None if app.provider(p) == Provider::Commands
+        None if presenter.base() == Provider::Commands
             || app.regions.is_some()
             || app.world.is_some()
             || app.payload.is_some()
@@ -1204,6 +1211,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         }
         None => network(app, p),
         Some(local) => {
+            let mut slots = window_sources(p, presenter)?;
             let url = local.url.as_str();
             let item = format!("{url}/{{id}}");
             let mut expected = vec![
@@ -1215,7 +1223,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             if local.version != 1
                 || !url.starts_with("https://")
                 || url.ends_with('/')
-                || p.sources.len() != 3
+                || p.sources.len() != slots.len() + 3
                 || local.rows.is_empty()
                 || local
                     .rows
@@ -1225,6 +1233,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                 return Err("local v1 requires a nonempty list with distinct positive ids and three sources".into());
             }
             for f in p.fetches.iter() {
+                if f.source.0 as usize >= p.sources.len() || !slots.insert(f.source.0 as usize) {
+                    return Err("unbound local source".into());
+                }
                 let op = (p.str(f.method), p.str(f.url), p.str(f.body));
                 let index = expected
                     .iter()
@@ -1269,29 +1280,60 @@ impl Binding {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Header {
+struct Header<A = App> {
     schema: Option<String>,
     protocol: String,
-    app: App,
+    app: A,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<(String, usize)>,
 }
 
 pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
-    let mut body = serde_json::to_vec(&Header {
-        protocol: app.provider(plan).protocol(),
-        schema: app
-            .regions
-            .map(|p| p.digest().to_string())
-            .or_else(|| app.binding.as_ref().map(Binding::fingerprint)),
-        app: app.clone(),
-    })
+    let mut body = vec![0; 32];
+    serde_json::to_writer(
+        &mut body,
+        &Header {
+            protocol: app.provider(plan).protocol(),
+            schema: app
+                .regions
+                .map(|p| p.digest().to_string())
+                .or_else(|| app.binding.as_ref().map(Binding::fingerprint)),
+            app,
+            files: app.images.index()?,
+        },
+    )
     .map_err(|e| e.to_string())?;
     body.push(b'\n');
+    for bytes in app.images.files.values() {
+        body.extend_from_slice(bytes);
+    }
     match &app.payload {
         #[cfg(feature = "providers")]
         Some(Payload::Providers(id)) => {
             body.extend_from_slice(id);
             body.extend_from_slice(&plan.encode());
         }
+        #[cfg(feature = "activities")]
+        Some(Payload::Activities(entry)) => activity::encode(&mut body, entry, plan)?,
+        #[cfg(feature = "activity-queries")]
+        Some(Payload::ActivityQueries(entry, r)) => {
+            r.write(&mut body)?;
+            activity::encode(&mut body, entry, plan)?;
+        }
+        #[cfg(feature = "signed-live")]
+        Some(Payload::Live(contract)) => {
+            contract.check(app, plan, true)?;
+            serde_json::to_writer(&mut body, contract).map_err(|e| e.to_string())?;
+            body.push(b'\n');
+            body.extend_from_slice(&plan.encode());
+        }
+        #[cfg(feature = "facts")]
+        Some(Payload::Facts(installed)) => {
+            serde_json::to_writer(&mut body, installed).map_err(|e| e.to_string())?;
+            body.push(b'\n');
+            body.extend_from_slice(&plan.encode());
+        }
+        #[cfg(feature = "queries")]
         Some(Payload::Queries(r)) => live::encode(&mut body, r, plan)?,
         Some(Payload::Device(bytes)) => body.extend_from_slice(bytes),
         #[cfg(feature = "account")]
@@ -1306,9 +1348,9 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         }
         None => body.extend_from_slice(&plan.encode()),
     }
-    let mut out = Sha256::digest(&body).to_vec();
-    out.extend(body);
-    Ok(out)
+    let digest = Sha256::digest(&body[32..]);
+    body[..32].copy_from_slice(&digest);
+    Ok(body)
 }
 
 pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
@@ -1339,8 +1381,10 @@ fn unpack(bytes: &[u8]) -> Result<(Header, &[u8]), String> {
         .iter()
         .position(|&b| b == b'\n')
         .ok_or("missing package header")?;
-    let header: Header = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
-    Ok((header, &body[split + 1..]))
+    let mut header: Header = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
+    let files = std::mem::take(&mut header.files);
+    let payload = header.app.images.install(files, &body[split + 1..])?;
+    Ok((header, payload))
 }
 
 fn validate_header<const MOTION: bool, const DATA: bool>(

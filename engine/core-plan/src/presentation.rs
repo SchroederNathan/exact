@@ -1,6 +1,8 @@
 //! Apple timings are resolved once per plan and gated per mounted row. Rotation, scale,
 //! opacity and dimensions come from the mounted row, including in keyed lists.
 pub use crate::paint::rotates;
+
+pub mod literals;
 use crate::sites::{enclosing, literal_prop};
 use crate::AdmissionHost;
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
@@ -23,6 +25,8 @@ pub struct Presentation {
     /// The declaration owns edge overrides. The mounted order decides adjacency.
     pub grouped_edges: u32,
     pub continuous: bool,
+    /// Fixed control hit extensions in top, right, bottom, left order.
+    pub slop: [f32; 4],
     /// A local selection boundary. Unspecified children inherit from their owner.
     pub selection: Option<bool>,
     /// Low two bits select auto, none, pan-x or pan-y. Bits 2 and 3
@@ -36,6 +40,8 @@ pub struct Presentation {
     pub layout: TransitionTiming,
     /// Bit 6 animates the native layer that paints the background.
     pub background: TransitionTiming,
+    /// Bit 7 animates the layer’s planar rotation.
+    pub rotate: TransitionTiming,
     /// A handle carries the distance to its ancestor, never a global id.
     pub depth: u32,
     pub photo: bool,
@@ -60,11 +66,7 @@ impl crate::paint::PaintUnit {
             &const {
                 RotationChecks {
                     binding: |p, b, host| {
-                        if host == AdmissionHost::AppKit {
-                            planar_rotation(p, b).is_some()
-                        } else {
-                            rotation_choices::<CHOICES>(p, b, false).is_some()
-                        }
+                        rotation_choices::<CHOICES>(p, b, host == AdmissionHost::AppKit).is_some()
                     },
                     node: |p, node, host| match host {
                         AdmissionHost::AppKit | AdmissionHost::AndroidCanvas => {
@@ -115,11 +117,20 @@ pub fn rotation_on_node<const CHOICES: bool>(p: &Plan, node: &NodesRow) -> bool 
     let Some(gesture) = gesture_owner::<false>(p, node) else {
         return false;
     };
+    let planar = gesture != Gesture::Absent
+        || node.bindings.iter().any(|id| {
+            let b = p.binding(id);
+            if b.kind != BindingKind::Style || b.id != StyleId::Transition as u16 {
+                return false;
+            }
+            let mut policy = Presentation::default();
+            policy.style(p, &b).is_some() && policy.transitions & 128 != 0
+        });
     let mut computed = false;
     paired_rotations(p, node, |index, angle| {
         computed |= CHOICES && crate::literal_value(p, angle).is_none();
         (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, angle)))
-            && (gesture == Gesture::Absent || rotation_choices::<CHOICES>(p, angle, true).is_some())
+            && (!planar || rotation_choices::<CHOICES>(p, angle, true).is_some())
     })
 }
 
@@ -136,6 +147,10 @@ pub fn resolves_policy(b: &BindingsRow) -> bool {
             Some(
                 StyleId::CornerShape
                     | StyleId::TouchAction
+                    | StyleId::HitSlopTop
+                    | StyleId::HitSlopRight
+                    | StyleId::HitSlopBottom
+                    | StyleId::HitSlopLeft
                     | StyleId::Transition
                     | StyleId::LayoutTransition
                     | StyleId::TransformOrigin
@@ -234,6 +249,11 @@ impl Presentation {
                 TransitionProperty::Property(Property::Opacity) => 1,
                 TransitionProperty::Property(Property::Translate) => 2,
                 TransitionProperty::Property(Property::Height) => 3,
+                TransitionProperty::Property(Property::Rotate) => {
+                    self.rotate = Self::timing(row)?;
+                    self.transitions |= 128;
+                    continue;
+                }
                 TransitionProperty::Property(Property::BackgroundColor) => {
                     self.background = Self::timing(row)?;
                     self.transitions |= 64;
@@ -250,6 +270,26 @@ impl Presentation {
 
     fn style(&mut self, plan: &Plan, b: &BindingsRow) -> Option<()> {
         let id = StyleId::from_bit(b.id.into())?;
+        if let Some(edge) = [
+            StyleId::HitSlopTop,
+            StyleId::HitSlopRight,
+            StyleId::HitSlopBottom,
+            StyleId::HitSlopLeft,
+        ]
+        .iter()
+        .position(|side| *side == id)
+        {
+            let value = crate::literal_value(plan, b)?;
+            let length = match value {
+                exact_plan::Value::Number(n) => n as f32,
+                _ => crate::computed::parse_pixel_length_open(value.as_str()?)?,
+            };
+            if !length.is_finite() {
+                return None;
+            }
+            self.slop[edge] = length.max(0.);
+            return Some(());
+        }
         if matches!(id, StyleId::Transition | StyleId::LayoutTransition)
             && crate::direct(plan.code(b.expr), Opcode::Str).is_none()
         {
@@ -583,7 +623,12 @@ pub fn resolve(plan: &Plan) -> Policies {
         if selection {
             row.selection = crate::style_selection::selection_boundary(plan, &node);
         }
-        if row.styled() || row.depth != 0 || row.selection.is_some() || row.grouped_edges != 0 {
+        if row.styled()
+            || row.slop != [0.; 4]
+            || row.depth != 0
+            || row.selection.is_some()
+            || row.grouped_edges != 0
+        {
             let entry = rows.entry(i as u32).or_default();
             row.target = entry.target;
             *entry = row;
@@ -685,6 +730,15 @@ fn gesture_owner<const PRESENCE: bool>(plan: &Plan, node: &NodesRow) -> Option<G
         });
     }
     gesture_dataset::<PRESENCE>(plan, node.arm, dataset.expr)
+}
+
+pub fn pane_layout(dataset: &str) -> Option<String> {
+    exact_core_eval::native_props::string_property(dataset, "pane-layout").filter(|mode| {
+        matches!(
+            mode.as_str(),
+            "split" | "horizontal" | "vertical" | "overlay"
+        )
+    })
 }
 
 pub fn gesture_spec(dataset: &str) -> Option<String> {
