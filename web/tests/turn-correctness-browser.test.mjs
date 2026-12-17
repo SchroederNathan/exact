@@ -7,8 +7,7 @@ import {fixtureReady} from './support/browser.mjs';
 import {seedChunk} from './route-loading/literal-browser.mjs';
 import {routeScripts} from './support/route-scripts.mjs';
 describe('turn correctness',()=>{
-let browser,server,temp,html,site,boot;
-const scripts=routeScripts();
+let temp;
 const published=process.env.EXACT_TURN_CASES;
 function once(s,a,b){if(s.split(a).length!==2)throw Error('seed needs one anchor: '+a);return s.replace(a,b)}
 beforeAll(async()=>{
@@ -17,22 +16,14 @@ beforeAll(async()=>{
   const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn-correctness'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_CASES:temp},stdout:'inherit',stderr:'inherit'});
   expect(await child.exited).toBe(0);
  }
- server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
-  const {pathname}=new URL(request.url);
-  if(pathname===boot?.path)return new Response(boot.body,{headers:{'content-type':'text/javascript'}});
-  if(site&&pathname.startsWith('/regions/'))return scripts.region(site,pathname);
-  if(site&&/^\/assets\/app\.[a-f0-9]+\.mjs$/.test(pathname)){
-   return new Response(readFileSync(resolve(site,pathname.slice(1))),{headers:{'content-type':'text/javascript'}});
-  }
-  return new Response(html,{headers:{'content-type':'text/html'}});
- }});
- browser=await cdpBrowser();
 },120000);
-afterAll(async()=>{await browser?.close();server?.stop(true);if(temp&&!published)rmSync(temp,{recursive:true,force:true})});
-async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`,init=''){
+afterAll(()=>{if(temp&&!published)rmSync(temp,{recursive:true,force:true})});
+
+function serveCase(name,mutate){
  const source=readFileSync(resolve(temp,name+'.html'),'utf8');
- site=name.startsWith('blur-')?resolve(temp,name):null;
- boot=null;
+ const scripts=routeScripts();
+ const site=name.startsWith('blur-')?resolve(temp,name):null;
+ let html,boot;
  if(name==='blur-shell-release'){
   const path=source.match(/<script src="(\/assets\/session\.[a-f0-9]+\.js)">/)[1];
   boot={path,body:mutate(readFileSync(resolve(site,path.slice(1)),'utf8'))};
@@ -44,16 +35,35 @@ async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`,
   boot=seedChunk(site,paths[0],mutate);
   html=boot.seal(source);
  }else html=site?scripts.edit(site,source,mutate):mutate(source);
- const {targetId,sessionId}=await browser.page(),send=(m,p={})=>browser.cdp.send(m,p,sessionId);
- const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
+ return Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
+  const {pathname}=new URL(request.url);
+  if(pathname===boot?.path)return new Response(boot.body,{headers:{'content-type':'text/javascript'}});
+  if(site&&pathname.startsWith('/regions/'))return scripts.region(site,pathname);
+  if(site&&/^\/assets\/app\.[a-f0-9]+\.mjs$/.test(pathname)){
+   return new Response(readFileSync(resolve(site,pathname.slice(1))),{headers:{'content-type':'text/javascript'}});
+  }
+  return new Response(html,{headers:{'content-type':'text/html'}});
+ }});
+}
+
+async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`,init=''){
+ const server=serveCase(name,mutate);
+ let browser;
  try{
+  browser=await cdpBrowser();
+  const {sessionId}=await browser.page();
+  const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
+  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
   await send('Page.enable');
   await send('Page.addScriptToEvaluateOnNewDocument',{source:"globalThis.pageErrors=[];addEventListener('error',e=>pageErrors.push(e.message));"+init});
   await send('Page.navigate',{url:server.url.href});
   await fixtureReady({evaluate},name,ready);
   await evaluate(`globalThis.get=id=>document.querySelector('[data-testid="'+id+'"]');globalThis.click=id=>get(id).click();`);
   return await check(evaluate,send);
- }finally{await browser.cdp.send('Target.closeTarget',{targetId})}
+ }finally{
+  server.stop(true);
+  await browser?.close();
+ }
 }
 
 async function controls(evaluate){
@@ -264,10 +274,7 @@ function staticBlur(evaluate){
  return evaluate(`(()=>{
    get('name').focus();
    get('name').blur();
-   const value=[get('count').textContent,document.documentElement.style.colorScheme,pageErrors];
-   const cookie=document.cookie.split('; ').find(value=>value.startsWith('exact-scheme-'));
-   if(cookie)document.cookie=cookie+'; Path=/; Max-Age=0';
-   return value;
+   return [get('count').textContent,document.documentElement.style.colorScheme,pageErrors];
   })()`);
 }
 test('static route documents handle blur without shipping the inactive router',async()=>{
@@ -337,9 +344,7 @@ function schemeBlur(field,refuse){
  };
  get(field).focus();
  click('push');
- const result=[location.pathname,atPush,scheme(),pageErrors];
- if(cookie())document.cookie=cookie()+'; Path=/; Max-Age=0';
- return result;
+ return [location.pathname,atPush,scheme(),pageErrors];
 }
 for(const name of ['blur-scheme','blur-scheme-release']){
  test(name+' keeps the last accepted scheme choice until the history write succeeds',async()=>{
@@ -818,7 +823,6 @@ async function persistedBlur(evaluate,send){
   const stored={};
   for(const key of Object.keys(localStorage))if(key.startsWith('exact:persist:')){
    stored[key.split(':').at(-1)]=localStorage.getItem(key);
-   localStorage.removeItem(key);
   }
   return [counts,location.pathname,stored,pageErrors];
  })()`);
