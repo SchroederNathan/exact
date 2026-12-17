@@ -24,6 +24,15 @@ fn publish_with(
         std::fs::write(temp.path().join("app.json"), manifest).unwrap();
     }
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
+    if name.starts_with("blur-mode") {
+        let design = include_str!("fixtures/mode-viewport/app.forma");
+        let design = if name.starts_with("blur-mode-axes") {
+            replace_fixture(design, "axes\n", "axes\n  tone = soft | strong\n")
+        } else {
+            design.to_owned()
+        };
+        std::fs::write(temp.path().join("app.forma"), design).unwrap();
+    }
     if name.starts_with("blur-module") {
         std::fs::write(
             temp.path().join("app.ts"),
@@ -322,6 +331,27 @@ component App:
         "      input blur=receive aria-label=\"Keep\" testId=\"keep-blur\"\n      input blur=redirect",
     );
     covered_publications("blur-scheme", &scheme);
+    let mode = replace_fixture(source, effects, "    setMode(\"density\", \"roomy\")\n");
+    let mode = replace_fixture(
+        &mode,
+        "      text top(nav).url",
+        r#"      column gap="space" testId="reader":
+        text "Spacing"
+      text top(nav).url"#,
+    );
+    covered_publications("blur-mode", &mode);
+    let axes = replace_fixture(
+        &mode,
+        "  action pushDetail:\n",
+        "  action pushDetail:\n    setMode(\"tone\", \"strong\")\n",
+    );
+    let axes = replace_fixture(
+        &axes,
+        "      text top(nav).url",
+        r#"      column -exact-mode=(blurred == 1 ? "density=compact" : "density=roomy") gap="space" testId="pin"
+      text top(nav).url"#,
+    );
+    covered_publications("blur-mode-axes", &axes);
     let module = replace_fixture(
         source,
         "  state blurred = 0",

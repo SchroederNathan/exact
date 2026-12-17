@@ -305,6 +305,69 @@ for(const name of ['blur-scheme','blur-scheme-release']){
  });
 }
 
+function modeOnBlur(refuse){
+ const state=()=>[document.body.dataset.exactMode,getComputedStyle(get('reader')).rowGap];
+ const push=history.pushState;
+ let atPush;
+ history.pushState=function(...args){
+  atPush=state();
+  if(refuse)throw new DOMException('refused','SecurityError');
+  return push.apply(this,args);
+ };
+ get('modal-blur').focus();
+ click('push');
+ const result=[location.pathname,atPush,state()];
+ // A later turn reads the live counter even if rollback repaired the rendered text.
+ if(refuse)click('list');
+ return [...result,get('blurred').textContent,pageErrors];
+}
+for(const name of ['blur-mode','blur-mode-release']){
+ test(name+' holds the window mode and slot edits until history accepts',async()=>{
+  const run=(refuse,mutate)=>page(name,evaluate=>evaluate(`(${modeOnBlur})(${refuse})`),
+   mutate,"!!navigation.currentEntry?.getState()?.router");
+  const compact=['density=compact','4px'], roomy=['density=roomy','8px'];
+  expect(await run(false)).toEqual(['/other',compact,roomy,'1',[]]);
+  expect(await run(true)).toEqual(['/',compact,compact,'0',[]]);
+  const early=await run(true,s=>once(s,'if(!routeBlur.field)publishMode(mode);','publishMode(mode);'));
+  expect(early).toEqual(['/',roomy,roomy,'0',[]]);
+  const saved=await run(true,s=>once(s,'if(routeBlur.field)joinMode(mode);else ',''));
+  expect(saved).toEqual(['/',compact,compact,'1',[]]);
+ });
+}
+
+function modeAxes(refuse){
+ const read=()=>[document.body.dataset.exactMode,get('pin').dataset.exactMode];
+ const revision=()=>document.body.sessionHost?.frame().at.applied??0;
+ const initial=revision(),push=history.pushState;
+ let atPush;
+ history.pushState=function(...args){
+  atPush=read();
+  if(refuse)throw new DOMException('refused','SecurityError');
+  return push.apply(this,args);
+ };
+ get('modal-blur').focus();
+ click('push');
+ const after=read(),applied=revision();
+ click(refuse?'list':'other');
+ return [atPush,after,applied-initial,revision()-applied,pageErrors];
+}
+for(const name of ['blur-mode-axes','blur-mode-axes-release']){
+ test(name+' joins independent axis assignments and records the final view once',async()=>{
+  const run=(refuse,mutate)=>page(name,evaluate=>evaluate(`(${modeAxes})(${refuse})`),
+   mutate,"!!navigation.currentEntry?.getState()?.router");
+  const before=['tone=soft density=compact','tone=soft density=roomy'];
+  const final=['tone=strong density=roomy','tone=strong density=compact'];
+  expect(await run(false)).toEqual([before,final,name.endsWith('-release')?0:1,0,[]]);
+  expect(await run(true)).toEqual([before,before,0,0,[]]);
+  const lost=await run(false,s=>once(s,'Object.assign(p.word??=[],mode.word)','p.word=mode.word'));
+  expect(lost[1]).toEqual(['tone=soft density=roomy','tone=soft density=compact']);
+  if(name==='blur-mode-axes'){
+   const stale=await run(false,s=>once(s,'mode.present??=present','mode.present=present'));
+   expect(stale[3]).toBe(1);
+  }
+ });
+}
+
 async function moduleBlur(name,field,refuse=false,mutate=s=>s){
  return page(name,async evaluate=>{
   const loads=await evaluate(`(()=>{

@@ -45,7 +45,13 @@ pub(super) fn host_runtime(
     };
     let result = if window { "rows" } else { "stamp" };
     let (commit, prepared, finish) = if window {
-        ("  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n", "rowsAtCommit", "};if(mode)mode.present=present;else present();\n")
+        // A redirect can install the final view's stamp inside hostCommit.
+        let finish = if crate::routes::commit_blurs(plan) {
+            "};if(mode)mode.present??=present;else present();\n"
+        } else {
+            "};if(mode)mode.present=present;else present();\n"
+        };
+        ("  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n", "rowsAtCommit", finish)
     } else {
         ("  hostCommit();\n", "prepared", "")
     };
