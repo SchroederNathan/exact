@@ -365,6 +365,19 @@ fn gradle_fallback_selects_the_newest_primary_jar() {
 }
 
 #[test]
+fn jvm_failures_omit_option_announcements() {
+    let output = b"Picked up JAVA_TOOL_OPTIONS: hidden\n\
+                   compiler warning\n\
+                   NOTE: Picked up JDK_JAVA_OPTIONS: hidden\n\
+                   Picked up _JAVA_OPTIONS: hidden\r\n\
+                   AssertionError: parity mismatch";
+    assert_eq!(
+        tools::diagnostic(output),
+        "compiler warning\nAssertionError: parity mismatch"
+    );
+}
+
+#[test]
 fn only_a_single_ignored_jvm_filter_can_report_unavailable() {
     let isolated = |args: &str| tools::isolated(args.split_whitespace().map(str::to_owned));
     assert!(isolated(
@@ -594,8 +607,8 @@ java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
         .args(compiler)
         .output()
         .expect("invoke bash for PredictiveBackTest");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = tools::diagnostic(&out.stdout);
+    let stderr = tools::diagnostic(&out.stderr);
     assert!(
         out.status.success(),
         "PredictiveBackTest compile/run failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"

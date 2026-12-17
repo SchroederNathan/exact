@@ -41,6 +41,23 @@ pub fn unavailable(reason: &str) -> ! {
     panic!("Android JVM probe unavailable: {reason}");
 }
 
+pub fn diagnostic(output: &[u8]) -> String {
+    let announcements = [
+        "Picked up JAVA_TOOL_OPTIONS:",
+        "Picked up _JAVA_OPTIONS:",
+        "Picked up JDK_JAVA_OPTIONS:",
+        "NOTE: Picked up JDK_JAVA_OPTIONS:",
+    ];
+    String::from_utf8_lossy(output)
+        .split_inclusive('\n')
+        .filter(|line| {
+            !announcements
+                .iter()
+                .any(|prefix| line.trim_start().starts_with(prefix))
+        })
+        .collect()
+}
+
 fn jdk_major(program: &str, output: &[u8]) -> Option<u32> {
     String::from_utf8_lossy(output).lines().find_map(|line| {
         let mut words = line.split_whitespace();

@@ -38,8 +38,8 @@ fn run_checked(cmd: &mut Command, label: &str) -> String {
     let out = cmd
         .output()
         .unwrap_or_else(|e| panic!("failed to spawn {label}: {e}"));
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let stdout = tools::diagnostic(&out.stdout);
+    let stderr = tools::diagnostic(&out.stderr);
     assert!(
         out.status.success(),
         "{label} failed ({}):\nstdout:\n{stdout}\nstderr:\n{stderr}",

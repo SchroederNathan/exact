@@ -1079,8 +1079,8 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
         assert!(
             status.status.success(),
             "kotlinc prod failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&status.stdout),
-            String::from_utf8_lossy(&status.stderr)
+            tools::diagnostic(&status.stdout),
+            tools::diagnostic(&status.stderr)
         );
 
         // 2. Compile JVM framework shims (Matrix + View/FrameLayout/Canvas/Accessibility stubs).
@@ -1110,8 +1110,8 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
         assert!(
             stub_out.status.success(),
             "javac JVM stubs failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&stub_out.stdout),
-            String::from_utf8_lossy(&stub_out.stderr)
+            tools::diagnostic(&stub_out.stdout),
+            tools::diagnostic(&stub_out.stderr)
         );
 
         // 3. Compile JVM test suites against stubs + compiled production classes + android.jar.
@@ -1134,8 +1134,8 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
         assert!(
             test_status.status.success(),
             "kotlinc tests failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&test_status.stdout),
-            String::from_utf8_lossy(&test_status.stderr)
+            tools::diagnostic(&test_status.stdout),
+            tools::diagnostic(&test_status.stderr)
         );
 
         let cp = format!(
@@ -1169,12 +1169,12 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
         };
         let refuse = |values: &[u32], reason: &str| {
             let out = invoke(values);
-            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stderr = tools::diagnostic(&out.stderr);
             assert!(
                 out.status.code() == Some(1) && stderr.contains(reason),
                 "NativeViewHostTest expected {reason}, got {}\nstdout: {}\nstderr: {stderr}",
                 out.status,
-                String::from_utf8_lossy(&out.stdout)
+                tools::diagnostic(&out.stdout)
             );
         };
         refuse(
@@ -1188,14 +1188,14 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             "AssertionError: wire ordinals match exact_scene::NativeEvent",
         );
         let run = invoke(&ordinals);
-        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stdout = tools::diagnostic(&run.stdout);
         assert!(
             run.status.success()
                 && stdout
                     .lines()
                     .any(|line| line == "NativeViewHostTest: all 10 suites passed"),
             "NativeViewHostTest did not finish all suites:\nstdout: {stdout}\nstderr: {}",
-            String::from_utf8_lossy(&run.stderr)
+            tools::diagnostic(&run.stderr)
         );
     }
 }
