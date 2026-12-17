@@ -1290,14 +1290,16 @@ fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
 
 /// A host needs a press cue if any reachable value can request feedback.
 pub fn active_press_cue(plan: &Plan, binding: &BindingsRow) -> bool {
-    selected_press_cue::<{ crate::GUARD_CALLS }>(plan, binding)
+    selected_press_cue::<{ crate::GUARD_CALLS }>(plan, binding, u32::MAX)
 }
 
-pub(crate) fn selected_press_cue<const SELECT: u32>(plan: &Plan, binding: &BindingsRow) -> bool {
-    press_cue(binding)
-        && domain::values::<SELECT>(plan, binding, true, true, |value| {
-            (value.as_str() == Some("none")).then_some(())
-        })
+pub(crate) fn selected_press_cue<const SELECT: u32>(p: &Plan, b: &BindingsRow, mask: u32) -> bool {
+    let silent = |v: exact_plan::Value| (v.as_str() == Some("none")).then_some(());
+    press_cue(b)
+        && match SELECT & mask & crate::GUARD_CALLS {
+            0 => domain::values::<0>(p, b, true, true, silent),
+            _ => domain::values::<SELECT>(p, b, true, true, silent),
+        }
         .is_none()
 }
 

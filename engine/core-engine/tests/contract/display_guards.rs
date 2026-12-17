@@ -205,6 +205,28 @@ fn display_outside_a_region_keeps_its_keyword_when_a_colour_shares_the_name() {
     }
 }
 
+fn without_guard_calls(plan: &exact_plan::Plan) -> Result<exact_core_engine::CoreEngine, String> {
+    exact_core_engine::CoreEngine::new_with_mask(
+        plan,
+        1,
+        host(VIEWPORT),
+        !exact_core_plan::GUARD_CALLS,
+    )
+}
+
+#[test]
+fn a_silent_press_cue_needs_only_the_calls_in_its_condition() {
+    let source = include_str!("../../../core-plan/tests/fixtures/silent-cue.contract");
+    let guarded = contract::compile(source).unwrap();
+    let plain = contract::compile(&source.replace("query.isEmpty()", r#"query == """#)).unwrap();
+    exact_core_engine::CoreEngine::new(&guarded, 1, host(VIEWPORT)).unwrap();
+    without_guard_calls(&plain).unwrap();
+    let error = without_guard_calls(&guarded)
+        .err()
+        .expect("the cue needs its guard");
+    assert!(error.contains("value.style.press_haptic"), "{error}");
+}
+
 #[test]
 fn display_length_guard_needs_the_dynamic_guard_link() {
     let source = r#"component App:
@@ -213,16 +235,8 @@ fn display_length_guard_needs_the_dynamic_guard_link() {
   view:
     view display=(query.length > 0 ? "flex" : "none")
 "#;
-    let masked = |plan: &exact_plan::Plan| {
-        exact_core_engine::CoreEngine::new_with_mask(
-            plan,
-            1,
-            host(VIEWPORT),
-            !exact_core_plan::GUARD_CALLS,
-        )
-    };
     let shown = contract::compile(&source.replace("query.length > 0", "shown")).unwrap();
-    masked(&shown).unwrap();
+    without_guard_calls(&shown).unwrap();
     let trimmed = source.replace("query.length > 0", "query.trim().isEmpty()");
     for guarded in [
         source,
@@ -243,7 +257,9 @@ component App:
     ] {
         let plan = contract::compile(guarded).unwrap();
         exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-        let error = masked(&plan).err().expect("the guard needs GUARD_CALLS");
+        let error = without_guard_calls(&plan)
+            .err()
+            .expect("the guard needs GUARD_CALLS");
         assert!(
             error.contains("style-binding.computed"),
             "{guarded}: {error}"

@@ -445,11 +445,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         check_press_target: bool,
     }
     let mut bindings = Vec::with_capacity(p.bindings.len());
-    let block_guard = if SELECT & BOUND_STYLE != 0 {
-        styles.and_then(|unit| unit.block)
-    } else {
-        None
-    };
+    let block_guard = styles
+        .filter(|_| SELECT & BOUND_STYLE != 0)
+        .and_then(|unit| unit.block);
     let mut has_block = false;
     let display_scope = styles.and_then(|unit| unit.display_scope);
     let mut scope = DisplayScope {
@@ -577,7 +575,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let mut block_choice = None;
         let mut check_press_target = false;
         if host != AdmissionHost::UIKit && key == "style.press_haptic" {
-            check_press_target = code::selected_press_cue::<SELECT>(p, &b);
+            check_press_target = code::selected_press_cue::<SELECT>(p, &b, links.property_mask);
         } else if let Some(rule) = rule {
             match scan.literal(p.code(b.expr)) {
                 Ok(value) => {

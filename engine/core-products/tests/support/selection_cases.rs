@@ -434,13 +434,7 @@ component Cards
     ),
     (
         "silent-cue",
-        r#"component App:
-  state query = ""
-  action toggle:
-    query = (query == "" ? "news" : "")
-  view:
-    button "Toggle" press=toggle testId="apply" -exact-press-haptic=(query.isEmpty() ? "none" : "none")
-"#,
+        include_str!("../../../core-plan/tests/fixtures/silent-cue.contract"),
         "query.isEmpty()",
         r#"query == """#,
     ),
