@@ -1225,7 +1225,16 @@ impl SwiftHooks {
             if self.dialog_access_fixture {
                 out.push_str("  func auditDialogDetached(_ host: SessionView) { auditDialogTree(\"detached\", host) }\n");
                 out.push_str("  func auditDialogInnerCover(_ content: SceneContent) { auditDialogTree(\"inner-cover\", content) }\n");
-                out.push_str("  func auditDialogFocus(_ phase: String, _ labels: [String]) { dialogAccessAudit(phase, labels) }\n");
+                out.push_str(
+                    r#"  func auditDialogFocus(_ phase: String, _ labels: [String]) {
+    var fields = labels
+    if phase.hasPrefix("close"), let presenter = hostController() {
+      fields.append(presenter.presentedViewController == nil ? "dismissed" : "presented")
+    }
+    dialogAccessAudit(phase, fields)
+  }
+"#,
+                );
             } else {
                 out.push_str(
                     "  @inline(__always) func auditDialogDetached(_ host: SessionView) {}\n",

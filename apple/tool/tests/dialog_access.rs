@@ -10,8 +10,12 @@ const NO_DISMISSAL: &str = "sheet dismissal omitted the focus request for Open d
 
 fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static str> {
     let mut phases = events.iter().filter(|row| {
-        row.first()
-            .is_some_and(|phase| matches!(phase.as_str(), "launch" | "show" | "close"))
+        row.first().is_some_and(|phase| {
+            matches!(
+                phase.as_str(),
+                "launch" | "show" | "close" | "close-skipped"
+            )
+        })
     });
     if !phases
         .next()
@@ -25,9 +29,15 @@ fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static s
     {
         return Err("opening the sheet must focus Sheet details first");
     }
-    let close = phases.next().ok_or(NO_DISMISSAL)?;
-    if close.as_slice() != ["close", "Open details"] || phases.next().is_some() {
-        return Err("expected one dismissal focus request targeting Open details");
+    let close = phases.next().ok_or("sheet dismissal did not complete")?;
+    if phases.next().is_some() {
+        return Err("expected exactly one return to the sheet invoker");
+    }
+    if close.as_slice() == ["close-skipped", "Open details", "dismissed"] {
+        return Err(NO_DISMISSAL);
+    }
+    if close.as_slice() != ["close", "Open details", "dismissed"] {
+        return Err("expected focus on Open details after UIKit dismissed the sheet");
     }
     Ok(())
 }
@@ -36,17 +46,26 @@ fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static s
 fn only_one_return_to_the_invoker_completes_a_sheet_visit() {
     let launch = vec!["launch".into()];
     let show = vec!["show".into(), "Sheet details".into()];
-    let close = vec!["close".into(), "Open details".into()];
-    let wrong = vec!["close".into(), "Sheet details".into()];
-    let visit = [launch.clone(), show.clone(), close.clone()];
-    assert_eq!(dismissal_focus(&visit), Ok(()));
-    assert_eq!(dismissal_focus(&visit[..2]), Err(NO_DISMISSAL));
+    let close = vec!["close".into(), "Open details".into(), "dismissed".into()];
+    let skipped = vec![
+        "close-skipped".into(),
+        "Open details".into(),
+        "dismissed".into(),
+    ];
+    let wrong = vec!["close".into(), "Sheet details".into(), "dismissed".into()];
+    let early = vec!["close".into(), "Open details".into(), "presented".into()];
+    let visit = |end: Vec<String>| vec![launch.clone(), show.clone(), end];
+    assert_eq!(dismissal_focus(&visit(close.clone())), Ok(()));
+    assert_eq!(dismissal_focus(&visit(skipped.clone())), Err(NO_DISMISSAL));
     for trace in [
         vec![],
         vec![launch.clone()],
         vec![show.clone(), close.clone()],
         vec![launch.clone(), close.clone(), show.clone()],
-        vec![launch.clone(), show.clone(), wrong],
+        vec![launch.clone(), show.clone()],
+        visit(wrong),
+        visit(early),
+        vec![launch.clone(), show.clone(), skipped, close.clone()],
         vec![launch, show, close.clone(), close],
     ] {
         let error = dismissal_focus(&trace).unwrap_err();
@@ -62,7 +81,11 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
         "unset EXACT_TEST_BOOTED_SIMULATOR so the sheet probe owns its simulator"
     );
     let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert_eq!(root(), checkout.canonicalize().unwrap());
+    assert_eq!(
+        root(),
+        checkout.canonicalize().unwrap(),
+        "unset EXACT_TOOLCHAIN_ROOT so the sheet products come from this checkout"
+    );
     build::prebuild(true)?;
     let fixture = root().join("apple/tool/tests/dialog_access");
     let mut products = vec![];
@@ -250,7 +273,9 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
             }
         }
     }
-    device.delete()?;
+    if let Err(error) = device.delete() {
+        failures.push(error.to_string());
+    }
     if !failures.is_empty() {
         return Err(failures.join("\n").into());
     }
