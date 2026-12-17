@@ -52,13 +52,25 @@ fn jdk_major(program: &str, output: &[u8]) -> Option<u32> {
             ("javac", "javac") => words.next()?,
             _ => return None,
         };
+        let version = version.trim_matches('"');
         version
-            .trim_matches('"')
+            .strip_prefix("1.")
+            .unwrap_or(version)
             .split(['.', '-', '+', '_'])
             .next()?
             .parse()
             .ok()
     })
+}
+
+// A launcher whose interpreter is missing also fails to spawn with NotFound.
+fn launcher_missing(program: &OsStr) -> bool {
+    let path = Path::new(program);
+    let absent = |path: &Path| matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    if path.components().count() > 1 {
+        return absent(path);
+    }
+    env::split_paths(&env::var_os("PATH").unwrap_or_default()).all(|dir| absent(&dir.join(path)))
 }
 
 pub struct Jdk(Option<PathBuf>);
@@ -90,7 +102,10 @@ impl Jdk {
             let path = Path::new(cmd.get_program()).display().to_string();
             let out = match cmd.arg("-version").output() {
                 Ok(out) => out,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        && launcher_missing(cmd.get_program()) =>
+                {
                     return Err(format!("{path} not found"));
                 }
                 Err(e) => panic!("cannot run {path} -version: {e}"),
