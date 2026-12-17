@@ -388,12 +388,7 @@ component Stack:
         let mode = if development { "dev" } else { "release" };
         let publication = out.join(mode).join(name);
         let built = exact_static_web::build_with_cold_entries(
-            &exact_static_web::Build {
-                app: app.clone(),
-                out: publication.clone(),
-                development,
-                fragment: None,
-            },
+            &super::publication(&app, &publication, development),
             exact_static_web::ColdEntries::CompareDeferred,
         );
         assert_eq!(built.exit_code, 0, "{publication:?}: {:?}", built.findings);
