@@ -177,6 +177,17 @@ pub(crate) type Media = (
     Vec<exact_core_engine::VectorNodeRow>,
 );
 
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub(crate) fn media_for(plan: &exact_plan::Plan) -> Option<Box<Media>> {
+    plan.nodes
+        .iter()
+        .any(|node| {
+            use exact_core_plan::vocab::NodeType;
+            node.node_type == NodeType::Image as u8 || node.node_type == NodeType::Svg as u8
+        })
+        .then(Box::default)
+}
+
 /// A session's engine with the product's selections (`exact_core_engine::CoreEngine`).
 pub struct Host<
     C: Calls = (),

@@ -1193,7 +1193,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             || app.world.is_some()
             || app.regions.is_some()
             || app.workspace.is_some()
-            || !app.images.empty()
             || !app.vectors.is_empty()
         {
             return Err("use only local controls in an activity app".into());

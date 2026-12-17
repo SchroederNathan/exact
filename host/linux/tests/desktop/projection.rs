@@ -123,6 +123,66 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
     }
 }
 
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+#[allow(deprecated)]
+fn seeded_pressable_owns_its_face_and_keyboard_focus() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let focus = std::cell::OnceCell::new();
+    for (kind, role, group, themed) in [
+        (Kind::Button, Role::Button, false, true),
+        (Kind::Pressable, Role::Link, false, true),
+        (Kind::Pressable, Role::Button, true, true),
+        (Kind::Pressable, Role::Button, false, false),
+        (Kind::Pressable, Role::Button, false, false),
+    ] {
+        c.kind = kind;
+        c.group = group;
+        c.role = role;
+        let mut control = Native::create(
+            c,
+            tx.clone(),
+            Rc::new(Cell::new(0)),
+            &focus,
+            #[cfg(feature = "providers")]
+            &views::Registry::default(),
+        )
+        .unwrap();
+        control.apply(c, 0);
+        let button = control.widget.downcast_ref::<Button>().unwrap();
+        assert_eq!(button.css_name().as_str() == "button", themed);
+        assert_eq!(button.has_frame(), kind == Kind::Button);
+        assert!(button.is_focusable() && button.can_target());
+        if !themed {
+            let ring = || {
+                let snapshot = gtk4::Snapshot::new();
+                snapshot.render_focus(&button.style_context(), 0., 0., 96., 32.);
+                snapshot.to_node().is_some()
+            };
+            assert!(!ring());
+            button.set_state_flags(
+                gtk4::StateFlags::FOCUSED | gtk4::StateFlags::FOCUS_VISIBLE,
+                false,
+            );
+            assert!(ring(), "missing keyboard focus indicator");
+            let provider = focus.get().expect("missing window focus style");
+            button.style_context().remove_provider(provider);
+            assert!(!ring(), "button has its own copy of the focus rule");
+        } else {
+            assert!(focus.get().is_none());
+        }
+        button.emit_clicked();
+        assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
+    }
+}
+
 fn retained_label_and_position() {
     let (host, target) = counter();
     let mut frames = replies(host, [Action::End]);
@@ -189,6 +249,7 @@ fn seeded_button_drops_its_pressed_state_when_toggle_ends() {
         c,
         tx,
         Rc::new(Cell::new(0)),
+        &Default::default(),
         #[cfg(feature = "providers")]
         &Default::default(),
     )

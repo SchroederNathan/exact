@@ -115,7 +115,6 @@ typedef struct {
 } ExactReorderRow;
 typedef void (*ExactReorderRowEmit)(void *, const ExactReorderRow *, const uint8_t *, size_t);
 void exact_snapshot_visit_reorders(const void *, void *, ExactReorderRowEmit);
-typedef void (*ExactVisitTitleEmit)(void *, uint64_t, const uint8_t *, size_t);
 
 typedef struct { float top, right, bottom, left; } ExactSafeAreaInsets;
 typedef struct { uint32_t node, generation; } ExactContentOwnerId;
@@ -200,6 +199,7 @@ bool exact_session_native(void *, const ExactSceneTarget *, uint32_t, uint64_t, 
 bool exact_session_native_decision(void *, ExactSceneNativeDecision *);
 #endif
 #ifdef SCENE_ADMISSION
+typedef void (*ExactVisitTitleEmit)(void *, uint64_t, const uint8_t *, size_t);
 void exact_snapshot_visit_titles(const void *, void *, ExactVisitTitleEmit);
 const uint8_t *exact_snapshot_title(const void *, size_t *);
 bool exact_snapshot_apply_measured(void *, const void *, size_t *);

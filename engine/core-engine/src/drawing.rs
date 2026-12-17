@@ -241,6 +241,27 @@ where
         self.flight.is_some_and(|flight| flight.scene.is_none())
     }
 
+    /// Terminal image sizes describe the acknowledged drawing revision.
+    /// A draw alone can advance it without changing the core scene.
+    pub fn terminal_image_sizes(&mut self, sizes: &[exact_image_api::ImageSize]) -> Verdict {
+        let Some(shown) = self.shown else {
+            return Verdict::Dropped;
+        };
+        if sizes.iter().any(|size| size.revision != shown.outer) {
+            return Verdict::Dropped;
+        }
+        let verdict = self.core.image_sizes_for_scene(
+            self.core.view.scene.session(),
+            shown.outer,
+            self.scene_generation(),
+            sizes,
+        );
+        if verdict == Verdict::Accepted {
+            self.committed_inputs();
+        }
+        verdict
+    }
+
     #[cfg(exact_canvas_images)]
     pub fn image_sizes(
         &mut self,

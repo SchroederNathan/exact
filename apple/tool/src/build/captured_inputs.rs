@@ -1228,7 +1228,7 @@ mod field_observation_selection {
                     );
                     if companion {
                         let (image_header, image_swift) =
-                            super::super::images::image_api().unwrap();
+                            super::super::images::image_api(false).unwrap();
                         header += &image_header;
                         swift += &image_swift;
                     }

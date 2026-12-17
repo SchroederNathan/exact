@@ -100,6 +100,7 @@ struct Session<P> {
     backings: Backings,
     scene: exact_scene::Snapshot,
     display: TerminalCompanion,
+    media: Option<Box<crate::host::Media>>,
     nav: Navigation,
     fields: FieldEvents,
     typed: HashMap<u32, String>,
@@ -257,7 +258,11 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             .transpose()?,
     };
     roster.truncate(drawers);
+    let root = file.parent().ok_or("missing query directory")?;
+    #[cfg(feature = "activity-trial")]
+    let root = sources.activities.unwrap_or(root);
     let ready = Ready {
+        images: api::Images::bundled(root, &plan)?,
         entry: LaunchUrl::default(),
         dev: false,
         name,
@@ -296,6 +301,7 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
 }
 
 struct Ready {
+    images: api::Images,
     entry: LaunchUrl,
     dev: bool,
     name: String,
@@ -550,6 +556,7 @@ fn installed_ready(
     #[cfg(not(feature = "page-activities"))]
     let pages = Pages::default();
     Ok(Ready {
+        images: local.images,
         entry,
         dev,
         commands: Some(commands::Policy::read(&local.plan)),
@@ -651,6 +658,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     hosts: Hosts<P>,
 ) -> Result<Exit, String> {
     let Ready {
+        images,
         entry,
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
         mut witness,
@@ -746,6 +754,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             platform: Box::new(font.measurer()),
             column: exact_core_plan::StyleColumn::Neutral,
         };
+        let media = crate::host::media_for(&plan);
         let routed = plan.router.is_some();
         let links = api::desktop_links();
         #[cfg(all(
@@ -835,6 +844,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             backings: HashMap::new(),
             scene: Default::default(),
             display: Default::default(),
+            media,
             nav: Default::default(),
             fields: FieldEvents::default(),
             typed: HashMap::new(),
@@ -859,7 +869,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
                         ..Default::default()
                     },
                     Default::default(),
-                    Default::default(),
+                    images,
                     font.row,
                     origin,
                     channels,
@@ -874,7 +884,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
                 ..Default::default()
             },
             Default::default(),
-            Default::default(),
+            images,
             font.row,
             origin,
             channels,
@@ -1073,6 +1083,9 @@ impl<P: Into<Motion> + 'static> Session<P> {
             return Ok(());
         };
         self.scene.apply(&frame.scene)?;
+        if let Some(media) = self.media.as_deref_mut() {
+            *media = self.engine.image_and_vector_rows()?;
+        }
         self.backings.retain(|&(node, generation), _| {
             self.scene
                 .item(node)
@@ -1138,7 +1151,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
                 size: self.size,
             },
             nav: &self.nav,
-            media: None,
+            media: self.media.as_deref(),
             engine: &self.engine,
             presented: self.shown.as_ref(),
         }
@@ -1250,7 +1263,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
     fn present(
         &mut self,
         painted: Painted,
-        _: &[exact_image_api::ImageSize],
+        sizes: &[exact_image_api::ImageSize],
     ) -> Result<(), String> {
         self.shown = Some(painted);
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
@@ -1264,6 +1277,16 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
                 return Err("canvas presentation refused".into());
             }
         }
+        if !sizes.is_empty() {
+            match self.engine.terminal_image_sizes(sizes) {
+                Verdict::Accepted | Verdict::Idle | Verdict::Dropped => {}
+                verdict => return Err(format!("could not measure images: {verdict:?}")),
+            }
+        }
+        self.settle()
+    }
+    fn image_results(&mut self, results: Vec<raster::Outcome>) -> Result<(), String> {
+        raster::deliver(&mut self.engine, results)?;
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {

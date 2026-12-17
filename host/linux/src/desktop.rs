@@ -174,6 +174,7 @@ struct WindowState {
     body: gtk4::ScrolledWindow,
     card: gtk4::Frame,
     card_background: native::Background,
+    button_focus: std::cell::OnceCell<gtk4::CssProvider>,
     popup: Fixed,
     return_to: Option<glib::WeakRef<Widget>>,
     back: Button,
@@ -431,6 +432,7 @@ impl WindowState {
                     &c,
                     self.input.clone(),
                     self.serial.clone(),
+                    &self.button_focus,
                     #[cfg(feature = "providers")]
                     &self.views,
                 )?;
@@ -1271,6 +1273,7 @@ async fn session(
         body: scroll,
         card,
         card_background: native::Background::default(),
+        button_focus: Default::default(),
         popup,
         return_to: None,
         back,
