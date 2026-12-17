@@ -176,9 +176,7 @@ fn binding_in<const SELECT: u32>(
                     let named = theme.and_then(|t| {
                         if id == StylePropId::FIELD_SIZING {
                             None
-                        } else if t.contextual {
-                            (t.colour)(plan, raw)
-                        } else if id == StylePropId::COLOR {
+                        } else if t.contextual || id == StylePropId::COLOR {
                             (t.colour)(plan, raw)
                         } else {
                             crate::theme::fixed_scalar(plan, raw).map(|(_, text)| text)
