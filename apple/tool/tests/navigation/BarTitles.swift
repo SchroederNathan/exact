@@ -162,7 +162,7 @@ extension ChromeBarItemsMain {
     let b = UIViewController()
     let nav = UINavigationController()
     session.navigation[1] = nav
-    session.controllers = [1: a, 2: b]
+    session.controllers = [1: a, 2: b, 3: UIViewController()]
     func show(_ entries: [(UInt64, UInt32)]) {
       session.entriesByOutlet[1] = entries.map {
         ExactSceneEntry(visit: $0.0, node: $0.1, outlet: 1, column: 0)
@@ -199,6 +199,25 @@ extension ChromeBarItemsMain {
     check(session.pressed.map(\.0) == [22], "reactivated tab lost its action")
     first?.primaryAction?.performWithSender(nil, target: nil)
     check(session.pressed.count == 1, "reactivation revived a displaced button")
+
+    let retained = a.navigationItem.leftBarButtonItem!
+    button(22, on: 30, title: "Done")
+    show([(3, 40)])
+    button(22, on: 20, title: "Edit")
+    show([(1, 20)])
+    tap(a)
+    retained.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.map(\.0) == [22], "inactive move revived the old action")
+
+    let removed = a.navigationItem.leftBarButtonItem!
+    show([(3, 40)])
+    scene.chromeItems[22] = nil
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    button(22, on: 20, title: "Edit")
+    show([(1, 20)])
+    tap(a)
+    removed.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.map(\.0) == [22], "inactive removal revived the old action")
 
     button(32, on: 30, title: "Save")
     show([(1, 20), (2, 30)])

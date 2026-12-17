@@ -1131,6 +1131,16 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "reactivated tab lost its action",
         ),
         (
+            "entries[ObjectIdentifier(owner)]?.signature.route == row.route",
+            "row.route != 0 && entries[ObjectIdentifier(owner)] != nil",
+            "inactive move revived the old action",
+        ),
+        (
+            "if changed || nodesRemoved || !itemRoutes.isEmpty {",
+            "if changed || nodesRemoved {",
+            "inactive removal revived the old action",
+        ),
+        (
             "prior.trailing where owns(item)",
             "prior.trailing where owns(item) || (next != nil && prior.route != next?.route)",
             "swapping routes evicted a live action",
@@ -1141,8 +1151,8 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "returning to a route revived a stale action",
         ),
         (
-            "route: routeNode, back: backKey",
-            "route: 0, back: backKey",
+            "prior == next,",
+            "prior.leading == next?.leading, prior.trailing == next?.trailing, prior.back == next?.back,",
             "retag lost the current button action",
         ),
         (

@@ -753,8 +753,8 @@ fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
 
     for (anchor, replacement, failure) in [
         (
-            "if changed || nodesRemoved,",
-            "if true,",
+            "if changed || nodesRemoved || !itemRoutes.isEmpty {",
+            "if true {",
             "a flag change must use the retained Back binding",
         ),
         (
