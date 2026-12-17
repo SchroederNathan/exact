@@ -87,18 +87,10 @@ pub(crate) fn wrap_init(persisted: &[(usize, u32)], reached_i: usize, init: Stri
     }
 }
 
-/// Insert `persistSave()` at the first accepted verdict. The later verdict
-/// belongs to a nested blur whose enclosing turn can still refuse the edit.
-pub(crate) fn wire_commit(has_persisted: bool, runtime: String) -> String {
-    if has_persisted {
-        runtime.replacen(
-            "verdict='Accepted';",
-            "verdict='Accepted';persistSave();",
-            1,
-        )
-    } else {
-        runtime
-    }
+/// A nested blur can accept before its enclosing history write fails.
+pub(crate) fn wire_commit(has_persisted: bool, template: &str) -> Result<String, String> {
+    let save = if has_persisted { "persistSave();" } else { "" };
+    crate::active::events::replace_once(template, "/*persist.commit*/", save)
 }
 
 /// Compact `localStorage` persistence runtime for persisted root slots (`0 B` when unused).

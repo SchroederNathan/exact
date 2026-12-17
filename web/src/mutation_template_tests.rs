@@ -324,6 +324,17 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
 }
 
 #[test]
+fn persisted_slots_need_one_commit_point() {
+    let runtime = include_str!("mutation.js");
+    let marker = "/*persist.commit*/";
+    for replacement in [String::new(), marker.repeat(2)] {
+        let changed = runtime.replace(marker, &replacement);
+        let refusal = crate::web_persist::wire_commit(true, &changed).unwrap_err();
+        assert!(refusal.contains(marker), "{refusal}");
+    }
+}
+
+#[test]
 fn seeded_window_turn_requires_the_draft_and_acceptance_points() {
     let compiled = contract::compile(
         "component App\n  state axis = \"density\"\n  action flip\n    setMode(axis, \"roomy\")\n  view\n    button \"Flip\" press=flip\n",

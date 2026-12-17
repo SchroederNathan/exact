@@ -494,6 +494,7 @@ pub(crate) fn script(
         let template = reply_recovery(&template, reply_source, reply_cause)?;
         let template = crate::resource::request_mount(&template, plan)?;
         let template = crate::commands::turn_template(plan, &template, popovers)?;
+        let template = crate::web_persist::wire_commit(!persisted_slots.is_empty(), &template)?;
         let template = checkpoint(
             &template,
             local,
@@ -724,7 +725,6 @@ pub(crate) fn script(
     } else {
         runtime
     };
-    let runtime = crate::web_persist::wire_commit(!persisted_slots.is_empty(), runtime);
     let runtime = crate::app_data::esm::wire(plan, runtime, delivery)?;
     let runtime = crate::web_keep::wire_runtime(plan, &kept_indices, routed, runtime, &mut head);
     if plan.facts.app_module.enabled() {
