@@ -465,14 +465,9 @@ class SceneState {
         gesturesChanged = whole
         var scrollableTopologyChanged = whole
         var parentsChanged = removedCount != 0
-        var nvLayoutTouched = false
-        var nvTopologyTouched = false
-        if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) {
-            if (whole || removedCount != 0 || !oldRoots.contentEquals(roots)) {
-                nvLayoutTouched = true
-                nvTopologyTouched = true
-            }
-        }
+        var nvTopologyTouched = EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews &&
+            (whole || removedCount != 0 || !oldRoots.contentEquals(roots))
+        var nvLayoutTouched = nvTopologyTouched
         val trackAx = trackAccessibilityChanges
         val touchedIds = if (trackAx) (_axTouchedIds ?: HashSet<Int>(16).also { _axTouchedIds = it }) else null
         val stateChanged = if (trackAx) (_axStateChanged ?: HashMap<Int, Int>(8).also { _axStateChanged = it }) else null
