@@ -1,5 +1,5 @@
 #[test]
-fn projects_listeners_and_delivers_to_the_shown_generation() {
+fn final_movement_and_release_share_the_shown_revision_until_acknowledgement() {
     use crate::{FixedMeasure, SafeAreaInsets, Session, Viewport};
     let plan = contract::compile(
         r#"component App:
@@ -53,7 +53,6 @@ fn projects_listeners_and_delivers_to_the_shown_generation() {
         "Pan 21 at 0",
     );
 
-    // ACTION_UP posts the final movement and velocity against the same displayed revision.
     let revision = session.snapshot().header.revision;
     assert!(session.native_event(revision, node, generation, 29, "-1.5,3".into(), 2));
     expect(session.take_delta().unwrap(), "Pan 16.5 at 0");
