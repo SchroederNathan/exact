@@ -14,6 +14,8 @@ final class SessionView: NSView {
   var testIds: [UInt32: String] = [:]
   var identifierCursor: OpaquePointer?
   var keyViewLoopDirty = true
+  weak var firstContentStop: NSView?
+  weak var lastContentStop: NSView?
   var fieldFocus: (node: UInt32, generation: UInt32, ending: Bool)?
   var hoveredNode: UInt32?
   var currentCursor: NSCursor = .arrow
@@ -36,6 +38,7 @@ final class SessionView: NSView {
   var glassBackdrops = MacGlassBackdrops()
   let routeRoots = AppRouteRoots()
   var routeOwners = AppRouteOwners()
+  let scrollGeometry = MacScrollGeometry()
   let routeSheets = AppRouteSheets()
   var windowUpdates = AppWindowUpdates()
   var openingKeys = AppOpeningKeys()
@@ -243,6 +246,14 @@ final class SessionView: NSView {
 
   var pointerRoot: NSView { routeSheets.front?.contentView ?? self }
 
+  func activePointerRoot(in window: NSWindow?) -> NSView? {
+    guard let window, !retired, !routeSheets.transitioning,
+      macInputWindow(self) === window
+    else { return nil }
+    let root = pointerRoot
+    return root.window === window ? root : nil
+  }
+
   func movePointerTracking(from previous: NSView) {
     let root = pointerRoot
     guard root !== previous else { return }
@@ -407,7 +418,10 @@ final class SessionView: NSView {
     pumpMacCalls(self)
     defer {
       if macCoreOffMain {
-        if !retired, self.session == session { routeOwners.retry(self) }
+        if !retired, self.session == session {
+          routeOwners.retry(self)
+          scrollGeometry.retry(self)
+        }
         pumpAppTransport(self)
         openingKeys.resume(self)
       }
@@ -449,15 +463,23 @@ final class SessionView: NSView {
         }
       }
       MacImageResults.begin(self)
-      try apply(revision)
-      let accepted = acknowledgeAppRevision(self, session, &ack)
-      MacImageResults.finish(self, accepted)
-      completeModuleCommands(self, accepted)
-      settleMacAccessory(self)
-      viewport.applied(self, session, revision)
-      routeSheets.settle(self)
-      pointerInput.revalidate(self)
-      acknowledgeAppHostCommands(self, session, &ack)
+      // Commit the selected row and its immediate scroll in the same frame.
+      do {
+        CATransaction.begin()
+        defer { CATransaction.commit() }
+        try apply(revision)
+        let accepted = acknowledgeAppRevision(self, session, &ack)
+        MacImageResults.finish(self, accepted)
+        completeModuleCommands(self, accepted)
+        settleMacAccessory(self)
+        viewport.applied(self, session, revision)
+        routeSheets.settle(self)
+        pointerInput.revalidate(self)
+        if accepted {
+          scrollGeometry.schedule(self)
+          acknowledgeAppHostCommands(self, session, &ack)
+        }
+      }
       drainClipboardWrites(self)
       drainAppWindowIntents(self)
       guard !retired else { return }
@@ -524,7 +546,7 @@ final class SessionView: NSView {
       refreshAllAppearances()
     case 10...15, 53:
       sharing.apply(self, kind, arg)
-    case 16...52, Float.leastNormalMagnitude.bitPattern...:
+    case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...:
       reveal.apply(self, arg, kind)
     case 2:
       focusMacNodeById(arg, notifyEngine: true)

@@ -287,6 +287,14 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent(
         let mut max_y = 0.0f32;
         for &id in ids {
             let Some(item) = scene.item(id) else { continue };
+            // UIKit mounts a commanded dialog in its own controller or storage, outside this scroll view.
+            #[cfg(exact_native)]
+            if scene
+                .row::<exact_scene::Dialog>(id)
+                .is_some_and(|(dialog, _)| dialog.commanded != 0)
+            {
+                continue;
+            }
             let x = ox + item.node.x;
             let y = oy + item.node.y;
             let w = item.node.width;
@@ -527,6 +535,12 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
             .row::<exact_scene::DropTarget>(node as u32)
             .map(|(_, s)| s.as_str()),
         #[cfg(exact_native)]
+        Some(exact_scene::Table::Entry) => (*raw.cast::<Held>())
+            .scene
+            .rows::<exact_scene::Entry>()
+            .get(&node)
+            .map(|(_, s)| s.as_str()),
+        #[cfg(exact_native)]
         Some(exact_scene::Table::Href) => (*raw.cast::<Held>())
             .scene
             .row::<exact_scene::Href>(node as u32)
@@ -668,6 +682,30 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
         };
         emit(ctx, &out, text.as_ptr(), text.len());
     }
+}
+
+/// # Safety
+/// The consumer and context stay live throughout delivery. The callback borrows
+/// each title for the call. A null pointer clears the visit's previous title.
+#[cfg(exact_scene_admission)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_visit_titles(
+    raw: *const c_void,
+    ctx: *mut c_void,
+    emit: unsafe extern "C" fn(*mut c_void, u64, *const u8, usize),
+) {
+    let held = &*raw.cast::<Held>();
+    held.scene.visit_titles(
+        || held.ensure_all(),
+        |visit, title| {
+            emit(
+                ctx,
+                visit,
+                title.map_or(ptr::null(), str::as_ptr),
+                title.map_or(0, str::len),
+            )
+        },
+    );
 }
 
 /// # Safety

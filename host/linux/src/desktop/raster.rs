@@ -32,6 +32,16 @@ pub(super) struct Outcome {
     pub loaded: bool,
 }
 
+pub(super) fn deliver(
+    engine: &mut exact_core_engine::CoreEngine,
+    results: Vec<Outcome>,
+) -> Result<(), String> {
+    for event in results {
+        engine.terminal_image_result(&event.row, event.generation, event.loaded)?;
+    }
+    Ok(())
+}
+
 pub(super) struct Cache {
     notified: HashMap<u32, Outcome>,
     inputs: api::Images,
@@ -59,6 +69,14 @@ impl Cache {
             serial: 0,
             pending: 0,
         }
+    }
+
+    #[cfg(feature = "commands")]
+    pub fn revoke(&mut self) {
+        // Keep serials and the in-flight count until old callbacks retire.
+        self.current.clear();
+        self.notified.clear();
+        self.displayed.clear();
     }
 
     pub fn outcomes(
@@ -242,29 +260,62 @@ impl Cache {
     }
 }
 
-impl AsRef<[u8]> for Pixels {
-    fn as_ref(&self) -> &[u8] {
-        &self.0.rgba
-    }
+fn cairo_pixel([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let scale = |channel: u8| {
+        let product = u16::from(channel) * u16::from(a);
+        ((product + 127) / 255) as u8
+    };
+    u32::from_be_bytes([a, scale(r), scale(g), scale(b)]).to_ne_bytes()
 }
-struct Pixels(Arc<api::Raster>);
+
+// The pattern holds pixels in image coordinates. Each draw sets its own transform.
+fn paint_pixels(
+    cr: &cairo::Context,
+    source: &std::cell::OnceCell<cairo::Pattern>,
+    p: &api::Raster,
+) -> Result<(), cairo::Error> {
+    if let Some(pattern) = source.get() {
+        cr.set_source(pattern)?;
+    } else {
+        let data = p
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(cairo_pixel)
+            .collect::<Vec<_>>()
+            .into_flattened();
+        let surface = cairo::ImageSurface::create_for_data(
+            data,
+            cairo::Format::ARgb32,
+            p.width as i32,
+            p.height as i32,
+            (4 * p.width) as i32,
+        )?;
+        cr.set_source_surface(&surface, 0., 0.)?;
+        let pattern = cr.source();
+        pattern.set_extend(cairo::Extend::Pad);
+        pattern.status()?;
+        let _ = source.set(pattern);
+    }
+    cr.paint()
+}
 
 impl Photo {
-    pub fn apply(&self, widget: &Widget) {
+    #[cfg(feature = "canvas-trial")]
+    pub(super) fn canvas(bitmap: Option<Arc<api::Raster>>) -> Self {
+        Self {
+            asset: bitmap.map(Asset::Pixels),
+            failed: false,
+            fit: 0,
+        }
+    }
+
+    pub fn apply(&self, widget: &Widget, dark: bool) {
         let area = super::drawing_area(widget);
         let asset = self.asset.clone();
-        let pixbuf = match &asset {
-            Some(Asset::Pixels(p)) => Some(gtk4::gdk_pixbuf::Pixbuf::from_bytes(
-                &glib::Bytes::from_owned(Pixels(p.clone())),
-                gtk4::gdk_pixbuf::Colorspace::Rgb,
-                true,
-                8,
-                p.width as i32,
-                p.height as i32,
-                (4 * p.width) as i32,
-            )),
-            _ => None,
-        };
+        let source = std::cell::OnceCell::new();
         let (fit, failed) = (self.fit, self.failed);
         area.set_draw_func(move |area, cr, w, h| {
             let Some(image) = &asset else {
@@ -284,15 +335,35 @@ impl Photo {
             cr.scale(width / iw, height / ih);
             cr.rectangle(0., 0., iw, ih);
             cr.clip();
-            if let Some(image) = &pixbuf {
-                cr.set_source_pixbuf(image, 0., 0.);
-                cr.source().set_extend(cairo::Extend::Pad);
-                let _ = cr.paint();
+            if let Asset::Pixels(p) = image {
+                let _ = paint_pixels(cr, &source, p);
             } else if let Asset::Illustration(_, graphic) = image {
-                let dark = area.settings().is_gtk_application_prefer_dark_theme();
                 let _ = graphic.draw(cr, iw, ih, dark, area.color());
             }
         });
         area.queue_draw();
     }
 }
+
+#[derive(Default)]
+pub(super) struct Drawing(Option<Box<(Arc<api::Raster>, u32)>>);
+
+impl Drawing {
+    pub(super) fn changed(&mut self, photo: &Photo) -> bool {
+        let Some(Asset::Pixels(image)) = &photo.asset else {
+            self.0 = None;
+            return true;
+        };
+        if let Some((shown, fit)) = self.0.as_deref() {
+            if Arc::ptr_eq(shown, image) && *fit == photo.fit {
+                return false;
+            }
+        }
+        self.0 = Some(Box::new((image.clone(), photo.fit)));
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/desktop/raster.rs"]
+mod tests;

@@ -530,8 +530,11 @@ fn a_sheet_binds_its_ancestor_and_preserves_each_transition() {
         (5, 300., 30., 1.)
     );
     assert!(height.duration > 0. && height.duration <= 10.);
-    let unsupported =
+    let rotation =
         contract::compile(&source.replace("height 250ms ease-out", "rotate 300ms")).unwrap();
+    assert!(style_refusals(&rotation).is_empty());
+    let unsupported =
+        contract::compile(&source.replace("height 250ms ease-out", "color 300ms")).unwrap();
     assert_eq!(style_refusals(&unsupported), vec![(0, "transition")]);
 }
 
@@ -1041,4 +1044,18 @@ fn uikit_text_box_trim_selects_typography_only_for_native_paragraphs() {
     assert!(style_refusals_for_tier(&mixed, true)
         .iter()
         .any(|(_, name)| *name == "text_box_trim"));
+}
+
+#[test]
+fn markdown_labels_select_paragraph_styles_without_font_declarations() {
+    let uses_styles = |markup: &str| {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    text \"one\\ntwo\" {markup}\n"
+        ))
+        .unwrap();
+        crate::selection::typography(&plan)
+    };
+    assert!(uses_styles(r#"markup="markdown""#));
+    assert!(!uses_styles(r#"markup="none""#));
+    assert!(!uses_styles(""));
 }

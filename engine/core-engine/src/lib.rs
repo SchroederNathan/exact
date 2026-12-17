@@ -106,7 +106,9 @@ mod draw_resources;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
 mod drawing;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
-pub use drawing::{requires_draws, CoreDrawing, DrawingCapability};
+pub use drawing::{
+    requires_draws, CanvasBinding, CoreDrawing, DrawingCapability, DrawingPresentation,
+};
 #[cfg(feature = "ibex-carrier")]
 pub mod ibex_carrier;
 #[cfg(not(exact_core_no_std))]
@@ -136,8 +138,10 @@ mod publisher;
 mod refusal;
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod reorder;
-#[cfg(any(exact_native, all(not(exact_core_no_std), feature = "typed-drag")))]
+#[cfg(any(exact_native, not(exact_core_no_std)))]
 mod transfer;
+#[cfg(all(feature = "development", not(exact_core_no_std)))]
+pub use carried::Offered;
 #[cfg(not(exact_core_no_std))]
 pub use reorder::ReorderPart;
 #[cfg_attr(exact_core_no_std, path = "stacking_absent.rs")]
@@ -1262,6 +1266,7 @@ where
         let Some(session) = &mut self.session else {
             return Ok(None);
         };
+        session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
         // An answer can retire a list's placement request without changing the core.
         #[cfg(exact_native)]
         let placing = session.placements_moved();

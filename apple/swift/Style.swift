@@ -28,6 +28,26 @@ final class SceneScroll: SceneScrollBase {
     super.layoutSubviews()
     if hasClipMask { host?.clip(UInt32(tag), self) }
   }
+  // A pop can place UIKit's edge below the retained rows. Move only scene layers,
+  // keeping their order, including backgrounds on wrappers without a view.
+  func lowerBarContent() {
+    guard let host, let snapshot = host.snapshot, let stack = layer.sublayers else { return }
+    var pending = snapshot.children(UInt32(tag))
+    var content = Set<CALayer>()
+    while let id = pending.popLast() {
+      content.formUnion(outerShadowLayers(host, id))
+      if let backing = host.layers[id] { content.insert(backing) }
+      if let view = host.views[id] {
+        content.insert(view.layer)
+      } else {
+        pending += snapshot.children(id)
+      }
+    }
+    if stack.prefix(while: content.contains).count == content.count { return }
+    for item in stack.reversed() where content.contains(item) {
+      layer.insertSublayer(item, at: 0)
+    }
+  }
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     sceneHit(self, point, event)
   }
@@ -188,6 +208,16 @@ extension SessionView {
     }
     return true
   }
+  func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
+    // Boxes and controls get their style before their new bounds. Use the size
+    // from the same publication as the clip and paint, even on first mount.
+    var bounds = view.bounds
+    if view is SceneBox || view is SceneControl, let node = snapshot?.node(id) {
+      bounds.size = node.frame.size
+    }
+    return bounds
+  }
+
   func clip(_ id: UInt32, _ view: UIView) {
     let (r, scroll): (ExactSceneClipRect?, SceneScroll?) = (
       snapshot?.row(id, .cliprect), view as? SceneScroll
@@ -206,7 +236,8 @@ extension SessionView {
     let rounded = painted.map { hasCornerRadii($0) } ?? false
     #if BOX_PAINT
       if let scroll,
-        scroll.clipsToBounds && r.x == 0 && r.y == 0 && CGFloat(r.width) == view.bounds.width
+        scroll.clipsToBounds && r.x == 0 && r.y == 0
+          && CGFloat(r.width) == stripClipWidth(view, view.bounds.width)
           && CGFloat(r.height) == view.bounds.height
       {
         if !rounded { return clearClip() }
@@ -215,10 +246,7 @@ extension SessionView {
     #endif
     let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
     suppressLayerActions(mask)
-    // A box is styled before mount gives it its new bounds. Use the size
-    // from the same publication as the clip and paint, even on first mount.
-    var bounds = view.bounds
-    if view is SceneBox, let node = snapshot?.node(id) { bounds.size = node.frame.size }
+    let bounds = paintBounds(id, view)
     (mask.frame, mask.path) = (
       bounds,
       CGPath(
@@ -350,6 +378,7 @@ extension SessionView {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
     defer { paintGroupedLines(self, id) }
     defer { paintFitSheet(self, id) }
+    defer { paintInspectorSheet(self, id) }
     defer { syncGradient(self, id, snapshot) }
     defer { boxShadowFaceHook(self, id) }
     let z = applyPaintOrder(id, snapshot)
@@ -391,6 +420,7 @@ extension SessionView {
       return
     }
     adjustInspectorPaint(self, id, &p)
+    adjustSidebarPaint(self, id, &p)
     #if COLOUR_SCOPES
       let solidDirect = p.background_light == p.background_dark
     #else
@@ -697,6 +727,7 @@ private func clipNativeViewCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) 
 private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 @inline(__always)
 private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
+@inline(__always) private func paintInspectorSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func paintFitSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
 @inline(__always)
@@ -705,6 +736,8 @@ private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}
 private func presentsTransforms<T: UIView>(_: T) -> Bool { false }
 @inline(__always)
 private func boxShadowFaceHook<T: UIView>(_: T, _: UInt32) {}
+@inline(__always)
+private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
 @inline(__always)
 private func refreshBoxShadowAppearanceHook<T: UIView>(_: T) {}
 @inline(__always)
@@ -735,4 +768,11 @@ private func borderStrokeHook<T: UIView>(
 @inline(__always)
 private func adjustInspectorPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
 
+@inline(__always)
+private func adjustSidebarPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
+
 @inline(__always) private func paintGroupedLines<T: UIView>(_: T, _: UInt32) {}
+
+@inline(__always) private func stripClipWidth<T: UIView>(_: T, _ width: CGFloat) -> CGFloat {
+  width
+}

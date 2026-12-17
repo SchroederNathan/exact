@@ -159,6 +159,8 @@ func exact_images_sizes(
   return true
 }
 
+func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage.SymbolConfiguration? { nil }
+
 final class Snapshot {
   var raw: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
   var header = ExactSceneHeader()
@@ -354,8 +356,10 @@ struct ImageLoadMain {
       palette_count: 2, palette_1_light: .max, palette_1_dark: .max, palette_2_role: gray)
     host.imageFace(1)
     check(v1.preferredSymbolConfiguration != nil, "unchanged source missed palette")
-    var ids: [UInt32] = [100, 1]
+    snap.setSource(99, kind: 1, source: "photo")
+    var ids: [UInt32] = [100, 99, 1]
     let configured = host.buttonSymbol(snap, &ids)?.1
+    check(ids == [100, 99], "button consumed an ordinary image as a symbol")
     let initialPaint = v1.preferredSymbolConfiguration
     snap.styles[1]?.palette_2_role = 0
     snap.styles[1]?.palette_2_light = 0xff0000ff
@@ -654,7 +658,7 @@ struct ImageLoadMain {
         UIColor.red.setFill()
         ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 100))
       }
-      hero.image = bitmap
+      hero.displayedImage = bitmap
       snap.styles[12] = ExactSceneImageStyle(fit: 3, extend: 9)
       host.imageFace(12)
       let bg = hero.subviews.compactMap { $0 as? UIBackgroundExtensionView }.first!

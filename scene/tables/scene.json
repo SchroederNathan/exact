@@ -101,6 +101,7 @@
     {
       "name": "heading",
       "uikit": "header",
+      "uikit_text_trait": "staticText",
       "name_from": "content",
       "control": false
     },
@@ -199,7 +200,17 @@
     },
     {
       "name": "checkbox",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "button"
+        ],
+        "ios17_traits": [
+          "toggleButton"
+        ],
+        "source": "A custom checkbox exposes a toggle button with .selected while aria-checked is true. The input control has separate admission."
+      },
       "appkit": "button",
       "name_from": "content",
       "control": true
@@ -458,7 +469,7 @@
     },
     {
       "name": "menuitemradio",
-      "uikit": null,
+      "uikit": "button",
       "appkit": "button",
       "name_from": "content",
       "control": true
@@ -805,7 +816,7 @@
       "name": "checked",
       "prop": "accessibilityChecked",
       "uikit": "selected",
-      "source": "aria-checked on a radio or switch: UIAccessibilityTraits.selected, as a chosen segment, checkmarked row, or toggling button"
+      "source": "aria-checked on a checkbox, radio or switch: UIAccessibilityTraits.selected, as a chosen segment, checkmarked row, or toggling button"
     },
     {
       "name": "pressed",
@@ -1708,8 +1719,8 @@
         [
           "grouped_edges",
           "u32",
-          [0, 7],
-          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author."
+          [0, 15],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image."
         ]
       ],
       "key": [
@@ -2861,7 +2872,7 @@
           "implicit_backgrounds",
           "u32",
           [0, 3],
-          "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to the inspector column."
+          "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to an attached sidebar or inspector."
         ],
         [
           "title",
@@ -3317,6 +3328,10 @@
         ],
         [
           "layout_timing",
+          "TransitionTiming"
+        ],
+        [
+          "rotate_timing",
           "TransitionTiming"
         ],
         [
@@ -4280,6 +4295,232 @@
       }
     },
     {
+      "name": "SystemBars",
+      "rows": "system_bars",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "style",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "visibility",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "fade",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "style": "0 absent, 1 auto, 2 light content, 3 dark content (LLP 1105).",
+        "visibility": "0 absent, 1 visible, 2 hidden. Resolve independently of style."
+      }
+    },
+    {
+      "name": "ScrollPolicy",
+      "rows": "scroll_policies",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "mode",
+          "u32",
+          [
+            0,
+            4
+          ]
+        ],
+        [
+          "indicators",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "content_top",
+          "f32"
+        ],
+        [
+          "content_right",
+          "f32"
+        ],
+        [
+          "content_bottom",
+          "f32"
+        ],
+        [
+          "content_left",
+          "f32"
+        ],
+        [
+          "vertical_top",
+          "f32"
+        ],
+        [
+          "vertical_right",
+          "f32"
+        ],
+        [
+          "vertical_bottom",
+          "f32"
+        ],
+        [
+          "vertical_left",
+          "f32"
+        ],
+        [
+          "horizontal_top",
+          "f32"
+        ],
+        [
+          "horizontal_right",
+          "f32"
+        ],
+        [
+          "horizontal_bottom",
+          "f32"
+        ],
+        [
+          "horizontal_left",
+          "f32"
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "mode": "0 absent, 1 automatic, 2 scrollable axes, 3 always, 4 never (LLP 1123 D14).",
+        "indicators": "0 absent, 1 auto, 2 none. All insets are signed physical points."
+      }
+    },
+    {
+      "name": "ViewMargins",
+      "rows": "view_margins",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "mode",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "preserve",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "from_safe_area",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "top",
+          "f32"
+        ],
+        [
+          "right_or_leading",
+          "f32"
+        ],
+        [
+          "bottom",
+          "f32"
+        ],
+        [
+          "left_or_trailing",
+          "f32"
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "mode": "0 host default, 1 physical clockwise, 2 directional in top, leading, bottom, trailing order (LLP 1263.000 D5).",
+        "preserve": "0 host default, 1 true, 2 false. The same codes apply to from_safe_area."
+      }
+    },
+    {
+      "name": "ControllerMargins",
+      "rows": "controller_margins",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "minimum",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "rules": {
+        "minimum": "0 host default, 1 respect system minimum margins, 2 allow smaller margins on the mounted controller (LLP 1263.000 D5)."
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -5000,8 +5241,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 121,
-  "admission_version": 122,
+  "native_version": 127,
+  "admission_version": 128,
   "field_traits": {
     "content": [
       [
@@ -5627,8 +5868,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 212,
-  "admission_vector_version": 213,
+  "native_vector_version": 218,
+  "admission_vector_version": 219,
   "vector_kinds": [
     {
       "name": "Svg",

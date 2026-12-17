@@ -78,7 +78,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     let url =
       options.urlContexts.first?.url.absoluteString ?? activity.flatMap(activityLocation)
     guard let scene = scene as? UIWindowScene else { return }
-    let controller = ScreenController()
+    let controller = makeWindowScreen(scene)
     let restorable = supportsWindowRestoration(controller)
     let incoming: String?
     if restorable {
@@ -214,7 +214,11 @@ func openKeyboardMinY(in host: UIView) -> CGFloat? {
   dockedKeyboardFrame(in: host)?.minY
 }
 
-final class ScreenController: LaunchScreen {
+@MainActor private func makeWindowScreen<T: UIScene>(_: T) -> ScreenController {
+  ScreenController()
+}
+
+class ScreenController: LaunchScreen {
   var location = "exact3:///"
   var isPrimaryScene = true
   var rootedLaunch = false
@@ -480,7 +484,7 @@ final class ScreenController: LaunchScreen {
           #endif
           element.accessibilityIdentifier = testIdentifier(id) ?? String(id)
           element.accessibilityLabel = snapshot.name(id)
-          element.accessibilityTraits = snapshot.role(id).traits
+          element.accessibilityTraits = snapshot.role(id).traits(for: snapshot.node(id)?.kind)
           element.accessibilityFrameInContainerSpace =
             frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite
               && frame.size.height.isFinite ? frame : .zero
