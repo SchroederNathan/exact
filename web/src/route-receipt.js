@@ -89,11 +89,11 @@ published=nav;}finally{publishing--;}
         if(Number.isSafeInteger(visit))owner.dataset.routeTraverse=visit;
         try{routeInput(routeAddress()+location.hash,owner);}
         finally{delete owner.dataset.routeTraverse;}
-      }else /*}else{*//*}shell-travel*/turn(()=>{
+      }else /*}else{*//*}shell-travel*//*commit-blur{*/if(/*}else{*//*}commit-blur*/turn(()=>{
       /*auth-fence{*/const curRec=current();fenced=typeof curRec.authGen!=='string'||curRec.authGen!==routeAuthGen;if(fenced){nav=routeMove('open',typeof routeShape==='function'?routeShape({tabs:[],tab:'',next:nav.next}):{stack:[],next:nav.next},routeAddress());return;}/*}else{*//*}auth-fence*//*continuation{*/const raw=routeAddress(),arrival=current().router,d=arrival?.stack?.at(-1)?.[2]===raw?undefined:routeURL(raw,true);
       nav=routeMove('go',nav,d?.url??raw,d,d?.redirected?undefined:arrival);
       /*}else{*/nav=routeMove('go',nav,routeAddress(),undefined,current().router);/*}continuation*//*stack-hash{*/routeReadHash();/*}else{*//*}stack-hash*/
-    });}finally{traversing=false;}
+    })/*commit-blur{*/==='Deferred')return/*}else{*//*}commit-blur*/;}finally{traversing=false;}
     /*auth-fence{*/if(fenced)return;/*}else{*//*}auth-fence*//*}tx-split*/
   }
   routeRestore(/*continuation{*//*route-scroll{*/undefined,previous===routeTop()/*}else{*//*}route-scroll*//*}else{*//*}continuation*/);

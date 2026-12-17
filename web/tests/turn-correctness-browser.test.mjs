@@ -553,33 +553,40 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
  });
 }
 
-function loadTwoRoutes(){
+function holdTwoRoutes(){
  const first=Promise.withResolvers(),second=Promise.withResolvers();
  window.holds={redirected:first,second};
  const writes=[],posts=[],blurs=[];
  window.fetch=(_,options)=>{posts.push([location.pathname,JSON.parse(options.body).value]);return new Promise(()=>{})};
- const push=history.pushState;
- history.pushState=function(...args){writes.push(args[2]);return push.apply(this,args)};
+ for(const method of ['pushState','replaceState']){
+  const write=history[method];
+  history[method]=function(...args){writes.push(args[2]);return write.apply(this,args)};
+ }
  window.readState=()=>[location.pathname,get('route').textContent,get('blurred').textContent,writes,posts,blurs,pageErrors];
  for(const id of ['modal-blur','refuse-blur'])get(id).addEventListener('blur',()=>blurs.push(id));
- get('modal-blur').focus();
- click('push');
- get('refuse-blur').focus();
+}
+function twoRoutes(name,check,mutate=s=>s){
+ return page(name,async e=>{
+  await e(`(${holdTwoRoutes})()`);
+  return check(e,async route=>{
+   await e(`holds.${route}.resolve()`);
+   await fixtureReady({evaluate:e},name,`__exactLoaded.has('${route}')`);
+  });
+ },s=>once(mutate(s),'load=import(regionPaths[name])',
+  "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
+ "!!navigation.currentEntry?.getState()?.router");
 }
 for(const name of ['blur-two-flat-release','blur-two-view-release']){
  test(name+' keeps both field edits when each redirect loads a different module',async()=>{
-  const run=mutate=>page(name,async e=>{
-   await e(`(${loadTwoRoutes})()`);
+  const run=mutate=>twoRoutes(name,async(e,release)=>{
+   await e("get('modal-blur').focus();click('push');get('refuse-blur').focus()");
    const first=await e('readState()');
-   await e('holds.redirected.resolve()');
-   await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')&&window.waiting==='second'");
+   await release('redirected');
+   expect(await e('waiting')).toBe('second');
    const second=await e('readState()');
-   await e('holds.second.resolve()');
-   await fixtureReady({evaluate:e},name,"__exactLoaded.has('second')");
+   await release('second');
    return [first,second,await e('readState()')];
-  },s=>once(mutate(s),'load=import(regionPaths[name])',
-   "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
-  "!!navigation.currentEntry?.getState()?.router");
+  },mutate);
   const first=['modal-blur'],both=[...first,'refuse-blur'];
   const pending=events=>['/','/','0',[],[],events,[]];
   const settled=(count,...posts)=>['/second','/second',count,['/second'],posts.map(value=>['/second',value]),both,[]];
@@ -587,6 +594,36 @@ for(const name of ['blur-two-flat-release','blur-two-view-release']){
   expect(await run(s=>s)).toEqual([...waiting,settled('11','redirect','again')]);
   const lost=await run(s=>once(s,"(p||v==='Accepted')","p"));
   expect(lost).toEqual([...waiting,settled('10','again')]);
+ });
+ test(name+' does not focus the saved field while Back waits for a module',async()=>{
+  const run=mutate=>twoRoutes(name,async(e,release)=>{
+   await e("get('modal-blur').focus();click('push')");
+   await release('redirected');
+   await e("get('refuse-blur').focus();navigation.back().finished");
+   const focused=await e("document.activeElement?.dataset.testid??null");
+   await release('second');
+   return [focused,await e('readState()')];
+  },mutate);
+  const first=['/redirect','redirect'],both=['modal-blur','refuse-blur'];
+  expect(await run()).toEqual([null,['/second','/second','11',['/redirect','/second'],[first,['/second','again']],both,[]]]);
+  const early=await run(s=>once(s,"return 'Deferred'}","return}"));
+  expect(early).toEqual(['modal-blur',['/redirect','/redirect','12',['/redirect','/redirect'],
+   [first,['/redirect','again'],first],[...both,'modal-blur'],[]]]);
+ });
+ test(name+' defers focus restoration through a second module load on Back',async()=>{
+  const run=mutate=>twoRoutes(name,async(e,release)=>{
+   await e("get('push').focus();click('push');get('modal-blur').focus();navigation.back().finished");
+   await e("get('refuse-blur').focus()");
+   await release('redirected');
+   const focused=await e("document.activeElement?.dataset.testid??null");
+   await release('second');
+   return [focused,await e('readState()')];
+  },mutate);
+  const settled=['/second','/second','11',['/detail','/second'],
+   [['/second','redirect'],['/second','again']],['modal-blur','refuse-blur'],[]];
+  expect(await run()).toEqual([null,settled]);
+  const early=await run(s=>once(s,"if(turn(...a)==='Deferred')return","turn(...a)"));
+  expect(early).toEqual(['push',settled]);
  });
 }
 

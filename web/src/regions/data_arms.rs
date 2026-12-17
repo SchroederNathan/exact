@@ -330,7 +330,7 @@ function resume(blur){
   if(t!==regionVisit||u!==location.href)return;
   routeBlur.retry=blur;
   if(tr)traversing=tr;
-  try{turn(...a)}finally{routeBlur.retry=null;if(tr)traversing=false}
+  try{if(turn(...a)==='Deferred')return}finally{routeBlur.retry=null;if(tr)traversing=false}
   if(tr)routeRestore();
 }
 p.then(()=>resume(again),e=>{if(tr&&again)resume(false);console.error(e)});"
