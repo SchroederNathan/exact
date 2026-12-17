@@ -171,34 +171,6 @@ fn omitted_style_runtime(base: &str) -> Checked<String> {
     Ok(indexed)
 }
 
-#[test]
-fn seeded_omitted_style_hooks_refuse_absent_and_duplicate_anchors() {
-    let runtime = include_str!("host-dev.js");
-    for anchor in [STYLE_LOOKUP, STYLE_READ] {
-        for replacement in [String::new(), anchor.repeat(2)] {
-            let seeded = runtime.replace(anchor, &replacement);
-            assert_ne!(runtime, seeded);
-            let refusal = omitted_style_runtime(&seeded).unwrap_err();
-            assert!(refusal.contains(&format!("{anchor:?}")), "{refusal}");
-        }
-    }
-}
-
-#[test]
-fn seeded_member_target_hooks_refuse_absent_and_duplicate_anchors() {
-    let runtime = include_str!("host-dev.js");
-    for changed in [
-        runtime.replace(MEMBER_TARGET, ""),
-        runtime.replace(MEMBER_TARGET, &MEMBER_TARGET.repeat(2)),
-    ] {
-        assert!(
-            crate::active::events::replace_once(&changed, MEMBER_TARGET, "member-family")
-                .unwrap_err()
-                .contains(MEMBER_TARGET)
-        );
-    }
-}
-
 pub(super) fn host_reply(template: &str, reply_cause: bool) -> Checked<String> {
     let reply = if reply_cause {
         concat!(
@@ -305,37 +277,6 @@ pub(super) fn local_request_rows(plan: &Plan) -> Checked<()> {
 // Local turns omit delivery and scheduling from the same turn template.
 pub(super) const DELIVERY_MARKERS: [&str; 3] = ["/*delivery{*/", "/*}else{*/", "/*}delivery*/"];
 
-#[cfg(test)]
-pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String> {
-    test_transaction(source, local, true)
-}
-
-#[cfg(test)]
-pub(crate) fn plan_transaction(plan: &Plan) -> String {
-    test_transaction(
-        include_str!("mutation.js"),
-        false,
-        !crate::resource::sources::read_only(plan),
-    )
-    .unwrap()
-}
-
-#[cfg(test)]
-fn test_transaction(source: &str, local: bool, writes: bool) -> Checked<String> {
-    transaction_with_requests(
-        &reply_recovery(&request_template(source, writes, true), true, false)?,
-        local,
-        false,
-        crate::routes::requests::Transport {
-            mutations: true,
-            ..Default::default()
-        },
-        false,
-        false,
-        None,
-    )
-}
-
 pub(super) fn transaction_with_requests(
     source: &str,
     local: bool,
@@ -367,11 +308,6 @@ pub(super) fn transaction_with_requests(
     Ok(crate::routes::select_template(&source, "delivery", !local))
 }
 
-#[cfg(test)]
-pub(crate) fn full_transaction() -> String {
-    transaction_template(include_str!("mutation.js"), false).unwrap()
-}
-
 /// Large development pages load the site table as data. The compact JSON
 /// has already been escaped for an inline script, including line separators.
 pub(super) fn inspector_sites(json: String) -> String {
@@ -389,35 +325,6 @@ pub(super) fn inspector_sites(json: String) -> String {
     out.push_str(&json[start..]);
     out.push_str("')");
     out
-}
-
-#[test]
-fn large_inspector_tables_preserve_inline_text_and_source_locations() {
-    let site = serde_json::json!({"file":"it's\\quoted</script>\u{2028}漢.contract","line": 19});
-    let sites = vec![site; 4096];
-    let raw = crate::sanitize::escape_inline_script(&serde_json::to_string(&sites).unwrap());
-    assert_eq!(inspector_sites("[]".into()), "[]");
-    let script = inspector_sites(raw);
-    assert!(script.starts_with("JSON.parse("));
-    assert!(!script.contains("</script>"));
-    let mut child = std::process::Command::new("bun")
-        .arg("-")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    use std::io::Write;
-    writeln!(
-        child.stdin.take().unwrap(),
-        "console.log(JSON.stringify({script}))"
-    )
-    .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout).unwrap(),
-        sites
-    );
 }
 
 pub(super) fn route_turn(
@@ -552,3 +459,7 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
         }
     ))
 }
+
+#[cfg(test)]
+#[path = "mutation_template_tests.rs"]
+pub(crate) mod template_tests;

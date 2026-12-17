@@ -1476,15 +1476,9 @@ pub(crate) use gates::{
 #[path = "mutation_host.rs"]
 mod host;
 pub(crate) use host::request;
+#[cfg(test)]
+pub(crate) use host::template_tests::{full_transaction, plan_transaction};
 use host::{
     checkpoint, host_runtime, local_request_rows, reply_recovery, route_turn,
     transaction_with_requests,
 };
-#[cfg(test)]
-pub(crate) use host::{full_transaction, plan_transaction, transaction_template};
-#[cfg(test)]
-use host::{host_reply, DELIVERY_MARKERS};
-
-#[cfg(test)]
-#[path = "mutation_template_tests.rs"]
-mod template_tests;
