@@ -253,6 +253,13 @@ component App:
     );
     covered_publications("blur-viewport", &viewport);
     let redirect = "    nav = select(nav, \"other\")\n";
+    let fragment = replace_fixture(source, redirect, "    nav = go(nav, \"/#summary\")\n");
+    let fragment = replace_fixture(
+        &fragment,
+        "            text e.name",
+        "            text e.fragment testId=`fragment-${e.name}`\n            text e.name",
+    );
+    covered_publications("blur-frag", &fragment);
     let cold = replace_fixture(
         source,
         "    detail \"/detail\"",

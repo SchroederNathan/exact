@@ -359,6 +359,39 @@ for(const name of ['blur-scheme','blur-scheme-release']){
  });
 }
 
+async function fragmentVisit(){
+ const writes=[];
+ const replace=history.replaceState;
+ history.replaceState=function(...args){writes.push(args[2]);return replace.apply(this,args)};
+ window.fetch=()=>new Promise(()=>{});
+ const read=()=>[location.pathname+location.hash,navigation.currentEntry.getState().router.stack.at(-1)[5],
+  get('fragment-home').textContent,navigation.entries().length];
+ click('push');
+ get('modal-blur').focus();
+ await navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e});
+ const first=read();
+ get('notice').close();
+ await navigation.forward().finished;
+ const forward=read();
+ await navigation.back().finished;
+ return [first,forward,read(),writes,pageErrors];
+}
+for(const name of ['blur-frag','blur-frag-release']){
+ test(name+' records a fragment-only redirect on the arrived entry',async()=>{
+  const run=mutate=>page(name,async(e,send)=>{
+   const visits=await e(`(${fragmentVisit})()`);
+   await send('Page.reload');
+   await fixtureReady({evaluate:e},name,"!window.get&&!!document.querySelector('[data-testid=push]')?._press");
+   const restored=await e(`[location.hash,document.querySelector('[data-testid=fragment-home]').textContent]`);
+   return [visits,restored];
+  },mutate,"!!navigation.currentEntry?.getState()?.router");
+  const home=['/#summary','summary','summary',2];
+  expect(await run()).toEqual([[home,['/detail','','summary',2],home,['/#summary'],[]],['#summary','summary']]);
+  const stale=await run(s=>once(s,"||routeBlur.arrival?.redirected&&top[5]!==location.hash.slice(1)",""));
+  expect(stale[0][0]).toEqual(['/','summary','summary',2]);
+ });
+}
+
 function coldPush(outcome){
  const writes=[],posts=[];
  const read=()=>[location.pathname,get('route').textContent,
