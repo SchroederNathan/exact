@@ -1332,7 +1332,7 @@ object PredictiveBackTest {
         val verified = mutableSetOf<String>()
         // Enabled and disabled Back handlers produce the same guarded entry.
         data class BackFrame(val entries: List<SceneEntry>, val guardDisabled: Boolean?)
-        val transitions = mutableSetOf<List<BackFrame>>()
+        val transitions = mutableSetOf<BackFrame>()
         var seededCaught = false
         repeat(caseCount) {
             val name = try {
@@ -1342,17 +1342,22 @@ object PredictiveBackTest {
             }
             requireTrue(name.isNotBlank()) { "empty engine case name" }
             val scene = SceneState()
-            val transition = List(buf.readCount("delta count", Int.SIZE_BYTES)) { index ->
+            repeat(buf.readCount("delta count", Int.SIZE_BYTES)) { index ->
                 val delta = buf.readBytes("delta length")
-                val previous = scene.generation
+                val generation = scene.generation
+                val revision = scene.revision
                 scene.applyDelta(delta)
-                requireTrue(index == 0 || scene.generation == previous) {
+                requireTrue(index == 0 || scene.generation == generation) {
                     "engine generation changed during $name"
                 }
-                val guard = scene.nodes.values.singleOrNull { it.testId == "guarded-back" }
-                BackFrame(scene.entries.toList(), guard?.isDisabled)
+                requireTrue(index == 0 || scene.revision > revision) {
+                    "engine revision did not advance during $name"
+                }
             }
-            requireTrue(transitions.add(transition)) { "repeated engine transition for $name" }
+            // Only the routed state at Back matters, independent of earlier frames and viewport size.
+            val routing = scene.entries.map { it.copy(colX = 0f, colW = 0f) }
+            val handler = scene.nodes.values.singleOrNull { it.testId == "guarded-back" }
+            requireTrue(transitions.add(BackFrame(routing, handler?.isDisabled))) { "repeated engine transition for $name" }
             val expectedVisit = buf.long
             val expectedOutNode = buf.int
             val guard = buf.get().toInt()
@@ -1363,61 +1368,48 @@ object PredictiveBackTest {
 
             assertEngineWireParity(name, scene, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)
 
-            // Real W1 independent seeded mutation checks:
-            // (a) flipping ONLY isBackTop off the top entry (preserving original order!) must fail
-            //     assertEngineWireParity — proves isBackTop alone governs authority, not order.
-            // (b) removing isBackTop from every entry must also fail (returns null).
-            if (!seededCaught && scene.entries.size >= 2 && !expectedGuarded) {
-                val movedMarkerOnly = SceneState()
-                movedMarkerOnly.roots = scene.roots
-                movedMarkerOnly.nodes.putAll(scene.nodes)
-                var assignedOther = false
-                for (e in scene.entries) {
-                    val corrupt = if (e.visit == expectedVisit) {
-                        e.copy(isBackTop = false)
-                    } else if (!assignedOther && e.selected && !e.isPlaceholder) {
-                        assignedOther = true
-                        e.copy(isBackTop = true)
-                    } else {
-                        e
-                    }
-                    movedMarkerOnly.entries.add(corrupt)
-                    if (corrupt.nodeId != 0) movedMarkerOnly.entryByNode[corrupt.nodeId] = corrupt
-                }
-                var failedMoved = false
-                try {
-                    assertEngineWireParity(name, movedMarkerOnly, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)
-                } catch (_: AssertionError) {
-                    failedMoved = true
-                }
-                requireTrue(failedMoved) { "W1 marker-only mutation on $name must fail assertEngineWireParity" }
-
-                val strippedMarker = SceneState()
-                strippedMarker.roots = scene.roots
-                strippedMarker.nodes.putAll(scene.nodes)
-                for (e in scene.entries) {
-                    val corrupt = e.copy(isBackTop = false)
-                    strippedMarker.entries.add(corrupt)
-                    if (corrupt.nodeId != 0) strippedMarker.entryByNode[corrupt.nodeId] = corrupt
-                }
-                requireEquals(null, ExactPredictiveBack.resolveStackTarget(strippedMarker), "missing isBackTop must return null")
-
-                if (expectedIncoming.isNotEmpty()) {
-                    val strippedIncoming = SceneState()
-                    strippedIncoming.roots = scene.roots
-                    strippedIncoming.nodes.putAll(scene.nodes)
-                    for (e in scene.entries) {
-                        val corrupt = e.copy(isBackIncoming = false)
-                        strippedIncoming.entries.add(corrupt)
-                        if (corrupt.nodeId != 0) strippedIncoming.entryByNode[corrupt.nodeId] = corrupt
-                    }
-                    var failedIncoming = false
+            if (!seededCaught && scene.entries.size >= 2 && !expectedGuarded && expectedIncoming.isNotEmpty()) {
+                fun refuse(reason: String, check: () -> Unit) {
                     try {
-                        assertEngineWireParity(name, strippedIncoming, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)
-                    } catch (_: AssertionError) {
-                        failedIncoming = true
+                        check()
+                    } catch (error: AssertionError) {
+                        requireEquals("parity[$name] $reason", error.message, "parity refusal")
+                        return
                     }
-                    requireTrue(failedIncoming) { "W1 stripped isBackIncoming mutation on $name must fail assertEngineWireParity" }
+                    throw AssertionError("parity[$name] accepted $reason")
+                }
+                val visit = expectedVisit xor 1L
+                refuse("outgoingVisit: expected <$visit>, got <$expectedVisit>") {
+                    assertEngineWireParity(name, scene, visit, expectedOutNode, expectedGuarded, expectedIncoming)
+                }
+                val node = expectedOutNode xor 1
+                refuse("outgoingNodeId: expected <$node>, got <$expectedOutNode>") {
+                    assertEngineWireParity(name, scene, expectedVisit, node, expectedGuarded, expectedIncoming)
+                }
+                val incoming = expectedIncoming.copyOf().apply { this[0] = this[0] xor 1 }
+                refuse("incomingNodeIds: expected ${incoming.contentToString()}, got ${expectedIncoming.contentToString()}") {
+                    assertEngineWireParity(name, scene, expectedVisit, expectedOutNode, expectedGuarded, incoming)
+                }
+
+                fun withEntries(change: (SceneEntry) -> SceneEntry) = SceneState().apply {
+                    roots = scene.roots
+                    nodes.putAll(scene.nodes)
+                    for (entry in scene.entries) {
+                        val changed = change(entry)
+                        entries.add(changed)
+                        if (changed.nodeId != 0) entryByNode[changed.nodeId] = changed
+                    }
+                }
+
+                // Move only the marker. The original order still identifies the outgoing entry.
+                val other = scene.entries.first { it.visit != expectedVisit && it.selected && !it.isPlaceholder }
+                val moved = withEntries { it.copy(isBackTop = it.visit == other.visit) }
+                requireEquals(null, ExactPredictiveBack.resolveStackTarget(moved), "covered isBackTop")
+                val stripped = withEntries { it.copy(isBackTop = false) }
+                requireEquals(null, ExactPredictiveBack.resolveStackTarget(stripped), "missing isBackTop")
+                val hidden = withEntries { it.copy(isBackIncoming = false) }
+                refuse("incomingNodeIds: expected ${expectedIncoming.contentToString()}, got []") {
+                    assertEngineWireParity(name, hidden, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)
                 }
                 seededCaught = true
             }

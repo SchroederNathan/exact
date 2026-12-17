@@ -208,6 +208,14 @@ fn write_parity_inputs(dir: &Path, cases: &[ParityCase]) {
         "expected a fresh engine generation"
     );
     write("fresh-duplicate.bin", &parity_fixture(&repeated));
+    let mut replay = repeated.clone();
+    let deltas = &mut replay.last_mut().unwrap().deltas;
+    deltas.insert(0, deltas[0].clone());
+    write("replayed-snapshot.bin", &parity_fixture(&replay));
+    for (index, delta) in replay.last_mut().unwrap().deltas.iter_mut().enumerate() {
+        delta[..size_of::<u64>()].copy_from_slice(&(index as u64 + 1).to_le_bytes());
+    }
+    write("longer-duplicate.bin", &parity_fixture(&replay));
 
     // The last byte of the encoded entry is padding. It cannot distinguish two pushes.
     let delta = repeated.last_mut().unwrap().deltas.last_mut().unwrap();
@@ -502,7 +510,7 @@ for f in "$java_dir"/*.kt; do
 done
 run_kotlinc "$stage/stub-classes" "${stub_sources[@]}"
 
-# A dialog can dismiss without route support.
+# The dialog host must compile with the route stub.
 mkdir -p "$stage/dialog-only-classes"
 dialog_only_sources=()
 for f in "$java_dir"/*.kt; do
@@ -582,6 +590,8 @@ expect_parity_refusal "AssertionError: distinct real-engine parity cases: expect
 expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/duplicate-transition.bin"
 expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/fresh-duplicate.bin"
 expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/padded-duplicate.bin"
+expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/longer-duplicate.bin"
+expect_parity_refusal "AssertionError: engine revision did not advance during wide-split-col1-push" "$stage/replayed-snapshot.bin"
 expect_parity_refusal "AssertionError: parity[guarded-top] backGuarded: expected <false>, got <true>" "$stage/wrong-guard.bin"
 expect_parity_refusal "AssertionError: engine generation changed during push-detail" "$stage/mixed-generation.bin"
 expect_parity_refusal "AssertionError: invalid engine case name" "$stage/malformed-name.bin"
