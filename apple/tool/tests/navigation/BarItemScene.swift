@@ -59,6 +59,7 @@ struct ExactSceneCovered {
   var whole: UInt32
 }
 
+enum SceneRole { case none, group }
 enum SceneKind: UInt32 { case button, field, box, image, text }
 
 struct ExactSceneNode {
@@ -106,6 +107,8 @@ final class Snapshot {
   func text(_ id: UInt32) -> String { subtitles[id] ?? "" }
   let store = FakeSideStore()
   var raw: UnsafeMutableRawPointer? { Unmanaged.passUnretained(store).toOpaque() }
+  var groups: Set<UInt32> = []
+  func role(_ id: UInt32) -> SceneRole { groups.contains(id) ? .group : .none }
   var kids: [UInt32: [UInt32]] = [:]
   var chromes: [UInt32: ExactSceneChrome] = [:]
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
@@ -443,6 +446,48 @@ struct ChromeBarItemsMain {
       bar.rightBarButtonItems?.count == 2 && bar.rightBarButtonItems?.last === filter,
       "removing an action displaced its neighbour")
 
+    if #available(iOS 26, *) {
+      // The nested wrapper is transparent. Only authored groups split shared glass.
+      bar.rightBarButtonItems = [filter]
+      snap.kids[21] = [22, 30]
+      snap.kids[30] = [31, 32]
+      snap.kids[31] = [23]
+      snap.kids[32] = [24]
+      snap.groups = [30, 31]
+      func refresh() {
+        session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+      }
+      refresh()
+      let divided = bar.rightBarButtonItems ?? []
+      check(
+        divided.count == 4 && divided[0] === filter && divided[1].title == "Settings"
+          && divided[2].primaryAction == nil && divided[2].menu == nil
+          && divided[3].title == "Done",
+        "nested toolbar group lost its boundary")
+      refresh()
+      check(bar.rightBarButtonItems == divided, "unchanged group replaced its items")
+      snap.groups = [30]
+      refresh()
+      let joined = bar.rightBarButtonItems ?? []
+      check(
+        joined.count == 3 && joined[0] === filter && joined[1].title == "Settings"
+          && joined[2].title == "Done", "one group retained a spacer")
+      snap.groups = [32]
+      refresh()
+      check(bar.rightBarButtonItems?.count == 4, "ungrouped neighbour shared the group")
+      snap.chromeItems[23]?.flags = 0
+      refresh()
+      let left = bar.leftBarButtonItems ?? []
+      check(left.contains(tools) && left.count == 3, "trailing group crossed to leading side")
+      snap.groups.insert(31)
+      bar.leftBarButtonItems = left.filter { $0 !== tools }
+      refresh()
+      let separated = bar.leftBarButtonItems ?? []
+      check(
+        separated.count == 3 && separated[0].title == "Profile" && separated[2].title == "Done",
+        "leading group lost its boundary")
+      bar.leftBarButtonItems = separated + [tools]
+    }
     // Hiding the bar removes its projected buttons and reveals the header.
     snap.chromes[20] = ExactSceneChrome(node: 20, bar: 2, mode: 1, large: 0, scroll: 0, header: 0)
     snap.covered.removeValue(forKey: 21)

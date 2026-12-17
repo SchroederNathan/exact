@@ -64,7 +64,21 @@ impl Http for Pages {
     }
 }
 
+#[cfg(all(
+    feature = "signed-live",
+    feature = "signed-network",
+    feature = "vulkan-canvas"
+))]
+#[path = "activation.rs"]
+mod activation;
+
 struct Session<P> {
+    #[cfg(all(
+        feature = "signed-live",
+        feature = "signed-network",
+        feature = "vulkan-canvas"
+    ))]
+    attempt: Option<activation::Attempt>,
     pages: Pages,
     #[cfg(feature = "activity-queries")]
     activities: Option<Box<activity::Service>>,
@@ -258,6 +272,12 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         placements: None,
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
         witness: None,
+        #[cfg(all(
+            feature = "signed-live",
+            feature = "signed-network",
+            feature = "vulkan-canvas"
+        ))]
+        active: None,
         #[cfg(feature = "drawing-activities")]
         installed: None,
         #[cfg(feature = "drawing-activities")]
@@ -290,6 +310,12 @@ struct Ready {
     installed: Option<exact_core_plan::host_facts::DeliveryFacts>,
     #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
     witness: Option<updates::Witness>,
+    #[cfg(all(
+        feature = "signed-live",
+        feature = "signed-network",
+        feature = "vulkan-canvas"
+    ))]
+    active: Option<updates::live::drawing::Active>,
     #[cfg(feature = "drawing-activities")]
     commands: Option<commands::Policy>,
 }
@@ -542,6 +568,12 @@ fn installed_ready(
         installed: local.installed.as_ref().map(|id| id.facts()),
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
         witness: None,
+        #[cfg(all(
+            feature = "signed-live",
+            feature = "signed-network",
+            feature = "vulkan-canvas"
+        ))]
+        active: None,
     })
 }
 
@@ -587,7 +619,7 @@ pub fn updated_vulkan_with_hosts<D: DrawingSource + Send + 'static, P: Into<Moti
             let (data, hosts) = make();
             check(content, &data, &hosts)
         },
-        |launch, mut content, mut witness| loop {
+        |mut launch, mut content, mut witness| loop {
             let (data, hosts) = make();
             check(&content, &data, &hosts)?;
             let mut ready = installed_ready(
@@ -599,6 +631,10 @@ pub fn updated_vulkan_with_hosts<D: DrawingSource + Send + 'static, P: Into<Moti
             )?;
             ready.installed = Some(launch.facts.clone());
             ready.witness = witness.take();
+            #[cfg(feature = "signed-live")]
+            {
+                ready.active = launch.active.clone();
+            }
             if present(ready, data, scale, vulkan::factory, hosts)? == Exit::Closed {
                 return Ok(());
             }
@@ -618,6 +654,12 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         entry,
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
         mut witness,
+        #[cfg(all(
+            feature = "signed-live",
+            feature = "signed-network",
+            feature = "vulkan-canvas"
+        ))]
+        active,
         dev,
         name,
         plan,
@@ -641,7 +683,33 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     let probe = witness
         .as_mut()
         .map(|w| w.probe.insert(crate::live::Probe::default()).clone());
+    #[cfg(all(
+        feature = "signed-live",
+        feature = "signed-network",
+        feature = "vulkan-canvas"
+    ))]
+    let live = active
+        .as_ref()
+        .map(|_| Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    #[cfg(all(
+        feature = "signed-network",
+        feature = "signed-live",
+        feature = "vulkan-canvas"
+    ))]
+    let probe = probe.or_else(|| active.as_ref().map(|_| crate::live::Probe::default()));
     let options = Options {
+        #[cfg(all(
+            feature = "signed-live",
+            feature = "signed-network",
+            feature = "vulkan-canvas"
+        ))]
+        live: live.clone(),
+        #[cfg(all(
+            feature = "signed-network",
+            feature = "signed-live",
+            feature = "vulkan-canvas"
+        ))]
+        live_queries: active.as_ref().and(probe.clone()),
         entry,
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
         witness,
@@ -679,7 +747,18 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             column: exact_core_plan::StyleColumn::Neutral,
         };
         let routed = plan.router.is_some();
-        let mut core: CoreEngine = CoreEngine::product(plan, 1, inputs, api::desktop_links())?;
+        let links = api::desktop_links();
+        #[cfg(all(
+            feature = "signed-live",
+            feature = "signed-network",
+            feature = "vulkan-canvas"
+        ))]
+        let links = if active.is_some() {
+            api::delivery::live_links()
+        } else {
+            links
+        };
+        let mut core: CoreEngine = CoreEngine::product(plan, 1, inputs, links)?;
         #[cfg(feature = "drawing-activities")]
         if let Some(identity) = installed {
             core.set_delivery(identity);
@@ -729,6 +808,12 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             wake(),
         )?;
         let mut session = Session {
+            #[cfg(all(
+                feature = "signed-live",
+                feature = "signed-network",
+                feature = "vulkan-canvas"
+            ))]
+            attempt: active.as_ref().map(|_| activation::Attempt::default()),
             pages,
             #[cfg(feature = "activity-queries")]
             activities,
@@ -760,6 +845,28 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             dirty: false,
         };
         session.settle()?;
+        #[cfg(all(
+            feature = "signed-live",
+            feature = "signed-network",
+            feature = "vulkan-canvas"
+        ))]
+        if let (Some(active), Some(cancelled)) = (active, live) {
+            return active.control(channels.input.clone(), cancelled, |control| {
+                worker::controlled::<false, _>(
+                    session,
+                    worker::Interactions {
+                        routed,
+                        ..Default::default()
+                    },
+                    Default::default(),
+                    Default::default(),
+                    font.row,
+                    origin,
+                    channels,
+                    Some(control),
+                )
+            });
+        }
         worker::drive::<false>(
             session,
             worker::Interactions {
@@ -863,7 +970,21 @@ impl<P: Into<Motion> + 'static> Session<P> {
         for entry in self.mail.take() {
             if let Mail::Called(key, value) = entry {
                 if let Some(cap) = self.pending.remove(&key) {
-                    self.engine.deliver(&cap, Reply::Called(value));
+                    #[cfg(all(
+                        feature = "signed-live",
+                        feature = "signed-network",
+                        feature = "vulkan-canvas"
+                    ))]
+                    let ok = value.is_ok();
+                    let _verdict = self.engine.deliver(&cap, Reply::Called(value));
+                    #[cfg(all(
+                        feature = "signed-live",
+                        feature = "signed-network",
+                        feature = "vulkan-canvas"
+                    ))]
+                    if let Some(attempt) = &mut self.attempt {
+                        attempt.completed(key, ok && _verdict == Verdict::Accepted);
+                    }
                 }
             }
         }
@@ -873,8 +994,24 @@ impl<P: Into<Motion> + 'static> Session<P> {
             }
         }
         for key in self.engine.take_cancelled() {
+            #[cfg(all(
+                feature = "signed-live",
+                feature = "signed-network",
+                feature = "vulkan-canvas"
+            ))]
+            if let Some(attempt) = &mut self.attempt {
+                attempt.completed(key, false);
+            }
             self.queries.cancel(key);
             self.pending.remove(&key);
+        }
+        #[cfg(all(
+            feature = "signed-network",
+            feature = "signed-live",
+            feature = "vulkan-canvas"
+        ))]
+        if let Some(attempt) = &mut self.attempt {
+            attempt.refresh(&mut self.engine)?;
         }
         for call in self.engine.take_calls() {
             let key = <CoreDrawing as Engine>::info(&call.capability).ticket;
@@ -890,6 +1027,14 @@ impl<P: Into<Motion> + 'static> Session<P> {
             else {
                 continue;
             };
+            #[cfg(all(
+                feature = "signed-live",
+                feature = "signed-network",
+                feature = "vulkan-canvas"
+            ))]
+            if let Some(attempt) = &mut self.attempt {
+                attempt.issued(key, &call.source);
+            }
             self.queries.call(&call.source, &args, answer);
         }
         self.retire.extend(self.engine.take_draw_retirements());
@@ -949,6 +1094,14 @@ impl<P: Into<Motion> + 'static> Session<P> {
             }
         }
         update(&mut self.backings, &mut self.painter, &frame.drawings)?;
+        #[cfg(all(
+            feature = "signed-live",
+            feature = "signed-network",
+            feature = "vulkan-canvas"
+        ))]
+        if let Some(attempt) = &mut self.attempt {
+            attempt.drawn |= !frame.drawings.is_empty();
+        }
         self.nav = Navigation::read(&self.scene, &self.display, None);
         self.ack = Some(frame.acknowledgement);
         self.dirty = true;
@@ -991,6 +1144,14 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
         }
     }
     fn take_reload(&mut self) -> bool {
+        #[cfg(all(
+            feature = "signed-live",
+            feature = "signed-network",
+            feature = "vulkan-canvas"
+        ))]
+        if let Some(attempt) = &mut self.attempt {
+            return attempt.commands(&mut self.engine);
+        }
         take_reload(&mut self.engine)
     }
 

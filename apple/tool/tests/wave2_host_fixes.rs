@@ -1076,6 +1076,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "foreground change missed or replaced the symbol item",
         ),
         (
+            "s.role(id) == .group ? id : group",
+            "group",
+            "nested toolbar group lost its boundary",
+        ),
+        (
             "item is ProjectedBarButton ? replacements.next() : item",
             "item is ProjectedBarButton ? replacements.next() : nil",
             "scoped update lost a trailing menu",

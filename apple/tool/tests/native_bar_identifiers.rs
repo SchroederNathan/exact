@@ -227,7 +227,7 @@ enum SceneTable: UInt32 {
   case tabbaritem = 5
 }
 
-enum SceneRole: UInt32 { case none = 0, button = 1, list, listitem }
+enum SceneRole: UInt32 { case none = 0, button = 1, list, listitem, group }
 enum SceneKind: UInt32 { case button, field }
 
 struct ExactSceneEntry {

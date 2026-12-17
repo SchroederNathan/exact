@@ -2225,6 +2225,38 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      paragraph analysis and line breaking there before widening the
      cache. These timings cover the isolated trial.
 
+   - **Break storage during typing.** Use the same four pairs with
+     shaping reuse in both builds. Compare the old full list with
+     [direct storage of break points](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9).
+     Also replace each `Latin` with `L` and a four-digit zero-padded
+     number from 0000 to 4095. The mixed paragraph must preserve
+     line ranges and Home hits even when words differ across lines.
+     Across 1,408 edits all lines and sampled views matched. Median
+     p95 through software paint on Windows 11 x64 fell from 54.9 to
+     52.4 ms for the repeated mixed text, 87.2 to 84.9 ms with
+     numbered words and 37.2 to 34.7 ms for English. Japanese went
+     from 14.1 to 13.1 ms with two slower pairs. The mixed text
+     still needs faster reflow to meet the 16 ms echo target.
+
+   - **Reflow after numbered words.** On the same numbered text,
+     compare [two changes](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9)
+     independently. Run four rounds with each build in each position
+     once. Limiting late retries alone brought median p95 from 80.7
+     to 59.8 ms. Allowing a restart after the digits alone brought
+     the median edit from 52.3 to 23.7 ms but raised p95 to 82.1 ms.
+
+     Repeat the four pairs above with both changes. For numbered
+     text the median fell from 52.4 to 23.8 ms and p95 from 80.9
+     to 60.6 ms. Of 40 measured edits, 19 revisited fewer old lines
+     and three revisited more. When a new restart failed to converge,
+     the extra attempts cost those three edits about 6 to 8 ms each.
+     The other p95 results changed little. Repeated mixed text went
+     from 51.5 to 51.2 ms, English from 34.3 to 33.8 ms and Japanese
+     from 12.3 to 12.0 ms. All 1,408 edits matched fresh layout and
+     the sampled pixels. These are isolated Windows 11 x64 results.
+     Keep native line breaking in the preview while the shared path
+     still misses the 16 ms target.
+
    - **Time to the first visible rows.** In the isolated trial use
      4,096 copies of the same mixed phrase at 406 px and 96 DPI.
      Insert 44 letters as above, starting at offset two. Keep full

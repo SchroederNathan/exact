@@ -996,7 +996,7 @@ fn seeded_live_rust_queries_cannot_be_repaired_by_generating_a_snapshot() {
     );
 }
 
-fn live_files<'a>(contract: &'a [u8], app: &'a [u8]) -> Vec<(&'a str, &'a [u8])> {
+pub(super) fn live_files<'a>(contract: &'a [u8], app: &'a [u8]) -> Vec<(&'a str, &'a [u8])> {
     let logic = br#"[package]
 name="sample-logic"
 version="0.1.0"

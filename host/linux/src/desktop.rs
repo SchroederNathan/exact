@@ -963,6 +963,12 @@ struct Options {
     witness: Option<updates::Witness>,
     #[cfg(feature = "signed-live")]
     live: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(all(
+        feature = "signed-network",
+        feature = "signed-live",
+        feature = "vulkan-canvas"
+    ))]
+    live_queries: Option<crate::live::Probe>,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     canvas_exit: Option<Rc<Cell<canvas::Exit>>>,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -1016,6 +1022,12 @@ async fn session(
         witness,
         #[cfg(feature = "signed-live")]
         live,
+        #[cfg(all(
+            feature = "signed-network",
+            feature = "signed-live",
+            feature = "vulkan-canvas"
+        ))]
+        live_queries,
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
         canvas_exit,
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -1167,6 +1179,14 @@ async fn session(
     let (close, mut closed) = unbounded();
     #[cfg(feature = "signed-live")]
     let display = live.map(|cancelled| updates::live::Display::new(cancelled, close.clone()));
+    #[cfg(all(
+        feature = "signed-network",
+        feature = "signed-live",
+        feature = "vulkan-canvas"
+    ))]
+    if let Some(probe) = live_queries {
+        probe.arm(close.clone());
+    }
     #[cfg(feature = "signed-updates")]
     let first = Cell::new(witness.map(|w| (w, close.clone())));
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]

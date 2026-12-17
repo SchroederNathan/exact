@@ -711,7 +711,8 @@ where
         let env_changed = core_env != prev_env
             || next_insets != self.window.insets
             || sample_in.preferences != self.window.preferences();
-        let next_split_geom = routing::viewport_geometry_from_fold(next, &core_env.fold);
+        let next_split_geom =
+            routing::viewport_geometry_from_fold(next, &core_env.fold, sample_in.preferences);
         let prev_split_geom = self.window.split_geometry();
         let split_changed = ROUTES
             && (next_split_geom != prev_split_geom

@@ -110,6 +110,7 @@ pub fn drawing(
         bundled_page,
         push.as_deref(),
         None,
+        false,
     )?;
     Ok(entries)
 }
@@ -122,8 +123,16 @@ fn admit_drawing(
     bundled_page: bool,
     push: Option<&str>,
     installed: Option<&delivery::Identity>,
+    live_drawing: bool,
 ) -> Result<(), String> {
-    let services = live::services(owner, providers, bundled_page, true, installed);
+    let services = live::check_services(
+        owner,
+        providers,
+        bundled_page,
+        true,
+        installed,
+        live_drawing,
+    );
     validate(entries, owner, push, Some(services))?;
     if providers.is_empty()
         || providers
@@ -135,7 +144,18 @@ fn admit_drawing(
     {
         return Err("match each drawing and activity to the app plan".into());
     }
-    if exact_core_plan::any_command(owner, |name, args| name != "reload" || args != 0) {
+    if live_drawing {
+        if !owner
+            .resources
+            .iter()
+            .any(|r| owner.str(r.source) == "exactDelivery")
+            || exact_core_plan::any_command(owner, |name, args| {
+                args != 0 || !matches!(name, "reload" | "deliveryActivate" | "deliveryCheck")
+            })
+        {
+            return Err("Read exactDelivery() and use only reload(), deliveryCheck() and deliveryActivate() for a live drawing.".into());
+        }
+    } else if exact_core_plan::any_command(owner, |name, args| name != "reload" || args != 0) {
         return Err("the GTK drawing session supports only reload()".into());
     }
     Ok(())
@@ -197,6 +217,7 @@ impl Drawing {
         push: Option<&str>,
         installed: Option<&delivery::Identity>,
         bundled: bool,
+        live_drawing: bool,
     ) -> Result<(), String> {
         if self.drawers.is_empty() {
             return Err("the drawing presenter needs a Canvas 2D source".into());
@@ -209,7 +230,15 @@ impl Drawing {
             .chain(&self.artwork)
             .cloned()
             .collect::<Vec<_>>();
-        admit_drawing(owner, entries, &roster, bundled, push, installed)
+        admit_drawing(
+            owner,
+            entries,
+            &roster,
+            bundled,
+            push,
+            installed,
+            live_drawing,
+        )
     }
 
     #[cfg(feature = "activity-compiler")]
@@ -246,22 +275,31 @@ impl Drawing {
     ) -> Result<App, String> {
         let installed = delivery::read(root, owner, release)?;
         let (mut entries, push) = placements(root, owner)?;
+        let manifest = contract::Manifest::read(root)?;
+        let mode = manifest
+            .json
+            .pointer("/host/linux/updates/mode")
+            .and_then(|v| v.as_str());
+        let live =
+            cfg!(all(feature = "signed-live", feature = "signed-updates")) && mode == Some("live");
         self.admit(
             owner,
             &mut entries,
             push.as_deref(),
             installed.as_ref(),
             names.is_some(),
+            live,
         )?;
         let mut receipt = live::Receipt::new(package, installed);
+        #[cfg(feature = "signed-live")]
+        {
+            receipt.live_drawing = live;
+        }
         receipt.drawing = Some(Box::new(self.clone()));
         #[cfg(feature = "page-activities")]
         if let Some(names) = names {
-            let signed = cfg!(feature = "signed-updates")
-                && super::manifest(root)?
-                    .pointer("/host/linux/updates/mode")
-                    .and_then(|mode| mode.as_str())
-                    == Some("nextLaunch");
+            let signed =
+                cfg!(feature = "signed-updates") && matches!(mode, Some("nextLaunch" | "live"));
             receipt.page = Some(Box::new(super::page::Files::read(
                 owner, root, names, signed,
             )?));
@@ -512,7 +550,14 @@ fn unpack(bytes: &[u8], package: Package<'_>) -> Result<(App, Plan), String> {
             {
                 return Err("drawing providers do not match the installed application".into());
             }
-            actual.admit(&plan, &mut placements, None, installed.as_ref(), bundled)?;
+            actual.admit(
+                &plan,
+                &mut placements,
+                None,
+                installed.as_ref(),
+                bundled,
+                false,
+            )?;
         }
         #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
         Package::Update => {
@@ -527,6 +572,7 @@ fn unpack(bytes: &[u8], package: Package<'_>) -> Result<(App, Plan), String> {
                 None,
                 installed.as_ref(),
                 bundled,
+                r.live_drawing(),
             )?;
         }
         Package::Ordinary(_) => admit(
