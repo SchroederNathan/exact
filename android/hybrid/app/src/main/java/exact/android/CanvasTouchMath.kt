@@ -2,6 +2,7 @@ package exact.android
 
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.view.MotionEvent
 import android.widget.EdgeEffect
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -42,6 +43,24 @@ internal fun isCanvasTargetLiveInScene(
         steps++
     }
     return false
+}
+
+// Android can split fingers between the canvas (origin 0) and native children.
+// Only the stream whose DOWN was accepted may move or finish the contact.
+internal inline fun routeCanvasTouch(
+    owner: Int,
+    origin: Int,
+    action: Int,
+    setOwner: (Int) -> Unit,
+    dispatch: () -> Boolean,
+): Boolean {
+    if (owner != origin && (owner != -1 || action != MotionEvent.ACTION_DOWN)) return false
+    val handled = dispatch()
+    when (action) {
+        MotionEvent.ACTION_DOWN -> setOwner(if (handled) origin else -1)
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> setOwner(-1)
+    }
+    return handled
 }
 
 internal fun horizontalDrag(dx: Float, dy: Float) = abs(dx) > abs(dy)

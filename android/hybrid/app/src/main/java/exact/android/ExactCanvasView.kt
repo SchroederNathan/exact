@@ -84,21 +84,17 @@ class ExactCanvasView(
     internal var hasVisibleNativeViewAt: ((Float, Float) -> Boolean)? = null
     private inline val nativeViewsEnabled: Boolean
         get() = EXACT_NATIVE_VIEWS_ENABLED && (nativeViewAncestorCheck != null || scene.trackNativeViews)
-    private var nativeHandoffHit: CanvasHitResult? = null
+    private var touchOwner = -1
 
-    internal fun dispatchNativeViewHandoffTouch(origin: Int, event: MotionEvent): Boolean {
-        if (event.actionMasked != MotionEvent.ACTION_DOWN) return onTouchEvent(event)
-        // A moving pane can put an unrelated control at the original screen position.
-        val hit = hitTest(event.x / density, event.y / density)
-        if (hit.nativeViewId != origin) return false
-        val previous = nativeHandoffHit
-        nativeHandoffHit = hit
-        return try {
-            onTouchEvent(event)
-        } finally {
-            nativeHandoffHit = previous
+    internal fun dispatchNativeViewHandoffTouch(origin: Int, event: MotionEvent): Boolean =
+        routeCanvasTouch(touchOwner, origin, event.actionMasked, { touchOwner = it }) {
+            // A moving pane can put an unrelated control at the original screen position.
+            val hit = if (origin != 0 && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                hitTest(event.x / density, event.y / density).also { if (it.nativeViewId != origin) return false }
+            } else null
+            handleTouch(event, hit)
         }
-    }
+
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val minFlingVel = ViewConfiguration.get(context).scaledMinimumFlingVelocity
     private val maxFlingVel = ViewConfiguration.get(context).scaledMaximumFlingVelocity
@@ -1080,7 +1076,10 @@ class ExactCanvasView(
         return isPointOverContractOverlay(event)
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
+    override fun onTouchEvent(event: MotionEvent): Boolean =
+        if (EXACT_NATIVE_VIEWS_ENABLED) dispatchNativeViewHandoffTouch(0, event) else handleTouch(event, null)
+
+    private fun handleTouch(event: MotionEvent, nativeHandoffHit: CanvasHitResult?): Boolean {
         val action = event.actionMasked
         if (LAYOUT_PANS && action == MotionEvent.ACTION_DOWN) {
             gestures.cancelLayoutPan()
@@ -1393,6 +1392,7 @@ class ExactCanvasView(
     }
 
     override fun onDetachedFromWindow() {
+        if (EXACT_NATIVE_VIEWS_ENABLED) touchOwner = -1
         if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
         if (ExactPredictiveBack.ENABLED) cancelPredictiveBackImmediate(clearGestureFence = true)
         clearPressRipple()

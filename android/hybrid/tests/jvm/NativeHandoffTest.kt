@@ -96,8 +96,35 @@ internal object NativeHandoffTest {
             scene.roots = intArrayOf(1)
             check(drag(afterDown = { child.parentId = 3 }) == retained)
         }
+        splitStreams()
         wholeSnapshotDuringContact()
         stationaryReleaseAfterRelocation()
+    }
+
+    private fun splitStreams() {
+        for ((first, other) in listOf(0 to 2, 2 to 0, 2 to 3)) {
+            var owner = -1
+            var delivered = 0
+            fun send(from: Int, action: Int, accept: Boolean = true) =
+                routeCanvasTouch(owner, from, action, { owner = it }) {
+                    delivered++
+                    accept
+                }
+            check(!send(first, MotionEvent.ACTION_DOWN, false))
+            check(!send(first, MotionEvent.ACTION_MOVE))
+            check(send(first, MotionEvent.ACTION_DOWN))
+            check(!send(other, MotionEvent.ACTION_DOWN))
+            check(!send(other, MotionEvent.ACTION_MOVE))
+            check(!send(other, MotionEvent.ACTION_CANCEL))
+            check(!send(other, MotionEvent.ACTION_UP))
+            check(send(first, MotionEvent.ACTION_MOVE))
+            check(send(first, MotionEvent.ACTION_UP))
+            check(owner == -1 && delivered == 4)
+            check(send(other, MotionEvent.ACTION_DOWN))
+            check(send(other, MotionEvent.ACTION_CANCEL))
+            check(!send(other, MotionEvent.ACTION_UP))
+            check(owner == -1 && delivered == 6)
+        }
     }
 
     private fun wholeSnapshotDuringContact() {
