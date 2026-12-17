@@ -502,11 +502,18 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
 }
 
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
-  for (const seeded of [false,true]) {
-    const name = seeded ? 'seed/discard the second refresh' : 'resource refresh before activation';
+  const refreshCases = [
+    ['resource refresh before activation', ['default','abort','reload','abort','reload']],
+    ['seed/discard the second refresh', ['default','abort','reload'],
+      'forced.add(0);', 'if(!window.refreshed){window.refreshed=true;forced.add(0);}'],
+    ['seed/delay cancellation until after reload', ['default','reload','reload','abort','abort'],
+      'entry.controller.abort();}for(const entry of wanted)',
+      'queueMicrotask(()=>entry.controller.abort());}for(const entry of wanted)'],
+  ];
+  for (const [name,sequence,needle,replacement] of refreshCases) {
     test([engine,mode,name].join('/'), async () => {
-      const edit = editSource('forced.add(0);','if(!window.refreshed){window.refreshed=true;forced.add(0);}');
-      const origin = site(published.dirs.get('feed/'+mode),'script',seeded ? edit.apply : undefined);
+      const edit = needle && editSource(needle, replacement);
+      const origin = site(published.dirs.get('feed/'+mode),'script',edit?.apply);
       const page = await (await browserFor(engine,'none')).newPage();
       try {
         // A refresh can abort the previous request before it reaches the server.
@@ -514,7 +521,9 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
           const send = window.fetch;
           window.requests = [];
           window.fetch = function (url, options) {
-            requests.push([url, options?.cache, options?.signal]);
+            const {cache, signal} = options ?? {};
+            requests.push({url, cache, aborted:signal?.aborted});
+            signal?.addEventListener('abort', () => requests.push('abort'), {once:true});
             return send.call(this, url, options);
           };
         });
@@ -527,14 +536,12 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
         expect(await page.evaluate(()=>requests)).toEqual([]);
         origin.release();
         await page.waitForLoadState();
-        expect(edit.hits()).toBe(Number(seeded));
-        const feed = origin.url + 'list/feed';
-        const calls = await page.evaluate(()=>requests.map(([url,cache,signal])=>[url,cache,signal?.aborted]));
-        expect(calls).toEqual(seeded
-          ? [[feed,'default',true], [feed,'reload',false]]
-          : [[feed,'default',true], [feed,'reload',true], [feed,'reload',false]]);
+        if (edit) expect(edit.hits()).toBe(1);
+        const expected = sequence.map(event => event === 'abort'
+          ? event : {url:origin.url + 'list/feed', cache:event, aborted:false});
+        expect(await page.evaluate(()=>requests)).toEqual(expected);
       } finally { await page.context().close().finally(origin.close); }
-    });
+    }, 12000);
   }
 }
 
