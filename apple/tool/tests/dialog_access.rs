@@ -103,6 +103,16 @@ fn removing_only_the_focus_post_invalidates_the_sheet_seed() {
 #[test]
 #[ignore = "requires the simulator prebuild and reads UIKit accessibility from a separate process"]
 fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
+    observe_dialogs(false)
+}
+
+#[test]
+#[ignore = "requires the simulator prebuild and checks sheet dismissal through XCTest"]
+fn sheet_dismissal_returns_focus_to_invoker() -> Result<()> {
+    observe_dialogs(true)
+}
+
+fn observe_dialogs(sheet_only: bool) -> Result<()> {
     assert!(
         std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_none(),
         "unset EXACT_TEST_BOOTED_SIMULATOR so the sheet probe owns its simulator"
@@ -113,6 +123,15 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
         checkout.canonicalize().unwrap(),
         "unset EXACT_TOOLCHAIN_ROOT so the sheet products come from this checkout"
     );
+    // Direct Cargo invocations share both the app bundles and XCTest products.
+    let derived = build::product_directory("dialog-xctest");
+    std::fs::create_dir_all(&derived).map_err(|error| error.to_string())?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(derived.join("observer.lock"))
+        .map_err(|error| error.to_string())?;
+    lock.lock().map_err(|error| error.to_string())?;
     build::prebuild(true)?;
     let fixture = root().join("apple/tool/tests/dialog_access");
     let mut products = vec![];
@@ -121,6 +140,9 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
         ("sheet-access", "sheet.contract"),
         ("nested-sheet-access", "nested.contract"),
     ] {
+        if sheet_only && name != "sheet-access" {
+            continue;
+        }
         for development in [true, false] {
             products.push((
                 name,
@@ -138,7 +160,6 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
         }
     }
     let project = fixture.join("Observe.xcodeproj");
-    let derived = build::product_directory("dialog-xctest");
     let common = strings(&[
         "-project",
         project.to_str().unwrap(),
@@ -166,25 +187,16 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
         Simulator::named_for_automation(&format!("dialog-access-{}", std::process::id()))?;
     for (_, _, product) in &products {
         device.install(product)?;
-        let documents = device.documents(product)?;
-        for trace in [
-            "sheet",
-            "no-focus",
-            "nested",
-            "nested-seed",
-            "unrelated",
-            "unrelated-seed",
-        ] {
-            let path = documents.join(format!("dialog-access-{trace}.json"));
-            if let Err(error) = std::fs::remove_file(&path) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    return Err(format!("clear {}: {error}", path.display()).into());
-                }
-            }
-        }
     }
     let destination = format!("id={}", device.id);
     let mut command = common;
+    if sheet_only {
+        command.extend(strings(&[
+            "-only-testing:Observe/Observe/testDevelopmentSheet",
+            "-only-testing:Observe/Observe/testReleaseSheet",
+            "-only-testing:Observe/Observe/testSheetFocusSeed",
+        ]));
+    }
     command.extend(strings(&[
         "-destination",
         &destination,
