@@ -2,7 +2,7 @@
 
 use std::env;
 use std::ffi::OsStr;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -36,7 +36,12 @@ pub(super) fn isolated(mut args: impl Iterator<Item = String>) -> bool {
 pub fn unavailable(reason: &str) -> ! {
     // Exiting would discard the other tests' results in a combined run.
     if isolated(env::args().skip(1)) {
-        eprintln!("Android JVM probe unavailable (exit 77): {reason}");
+        // Libtest cannot flush captured output once this process exits.
+        writeln!(
+            io::stderr().lock(),
+            "Android JVM probe unavailable (exit 77): {reason}"
+        )
+        .expect("write the missing tool diagnostic");
         std::process::exit(77);
     }
     panic!("Android JVM probe unavailable: {reason}");
@@ -260,24 +265,31 @@ impl Search {
 }
 
 pub fn android_jar(minimum: u32, allow_newer: bool) -> PathBuf {
-    let mut roots = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
-        .into_iter()
-        .filter_map(setting)
-        .collect::<Vec<_>>();
-    if let Some(home) = setting("HOME") {
+    let selected = setting("ANDROID_HOME").or_else(|| setting("ANDROID_SDK_ROOT"));
+    let mut roots = Vec::new();
+    if let Some(root) = &selected {
+        roots.push(root.clone());
+    } else if let Some(home) = setting("HOME") {
         roots.extend([home.join("Library/Android/sdk"), home.join("Android/Sdk")]);
     }
-    sdk_from(&roots, minimum, allow_newer)
+    sdk_from(&roots, minimum, allow_newer).unwrap_or_else(|| {
+        let suffix = if allow_newer { "+" } else { "" };
+        let reason = format!("Android API {minimum}{suffix} android.jar required under {roots:?}");
+        if selected.is_some() {
+            panic!("{reason}");
+        }
+        unavailable(&reason)
+    })
 }
 
-pub(super) fn sdk_from(roots: &[PathBuf], minimum: u32, allow_newer: bool) -> PathBuf {
+pub(super) fn sdk_from(roots: &[PathBuf], minimum: u32, allow_newer: bool) -> Option<PathBuf> {
     let mut search = Search::default();
     for root in roots {
         let platforms = root.join("platforms");
         if !allow_newer {
             let jar = platforms.join(format!("android-{minimum}/android.jar"));
             if search.file(&jar) {
-                return jar;
+                return Some(jar);
             }
             continue;
         }
@@ -300,14 +312,11 @@ pub(super) fn sdk_from(roots: &[PathBuf], minimum: u32, allow_newer: bool) -> Pa
             })
             .max();
         if let Some((_, jar)) = best {
-            return jar;
+            return Some(jar);
         }
     }
     search.check();
-    let suffix = if allow_newer { "+" } else { "" };
-    unavailable(&format!(
-        "Android API {minimum}{suffix} android.jar required under {roots:?}"
-    ))
+    None
 }
 
 pub fn kotlin(jdk: &Jdk) -> (impl Fn() -> Command + '_, PathBuf) {

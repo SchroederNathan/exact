@@ -513,7 +513,11 @@ fn sdk_discovery_distinguishes_absence_from_an_unreadable_installation() {
     fs::write(&jar, []).unwrap();
     for newer in [false, true] {
         let roots = [bad.clone(), sdk.clone()];
-        assert_eq!(tools::sdk_from(&roots, 36, newer), jar);
+        assert_eq!(tools::sdk_from(&roots, 36, newer), Some(jar.clone()));
+        assert_eq!(
+            tools::sdk_from(&[dir.path().join("absent")], 36, newer),
+            None
+        );
         let failure = std::panic::catch_unwind(|| tools::sdk_from(&roots[..1], 36, newer))
             .expect_err("a broken installation must fail");
         assert!(failure
