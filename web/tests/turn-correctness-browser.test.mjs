@@ -21,6 +21,9 @@ beforeAll(async()=>{
   const {pathname}=new URL(request.url);
   if(pathname===boot?.path)return new Response(boot.body,{headers:{'content-type':'text/javascript'}});
   if(site&&pathname.startsWith('/regions/'))return scripts.region(site,pathname);
+  if(site&&/^\/assets\/app\.[a-f0-9]+\.mjs$/.test(pathname)){
+   return new Response(readFileSync(resolve(site,pathname.slice(1))),{headers:{'content-type':'text/javascript'}});
+  }
   return new Response(html,{headers:{'content-type':'text/html'}});
  }});
  browser=await cdpBrowser();
@@ -275,6 +278,41 @@ for(const name of ['blur-scheme','blur-scheme-release']){
   expect(early).toEqual(['/',dark,dark,[]]);
   const lost=await run('keep-blur',false,s=>once(s,'schemeNext??=previousScheme;','{}'));
   expect(lost).toEqual(['/detail',initial,initial,[]]);
+ });
+}
+
+async function moduleBlur(name,field,refuse=false,mutate=s=>s){
+ return page(name,async evaluate=>{
+  const loads=await evaluate(`(()=>{
+   window.loads=[];
+   window.fetch=()=>new Promise(()=>{});
+   if(${refuse})history.pushState=()=>{throw new DOMException('refused','SecurityError')};
+   const field=${JSON.stringify(field)};
+   if(field)get(field).focus();
+   click('push');
+   return loads;
+  })()`);
+  if(loads.length)await fixtureReady({evaluate},name,"get('answer').textContent!==''||pageErrors.length");
+  return evaluate("[location.pathname,loads,get('answer').textContent,pageErrors]");
+ },s=>once(mutate(s),'function $appLoad(){','function $appLoad(){loads.push(location.pathname);'),
+ "!!navigation.currentEntry?.getState()?.router");
+}
+for(const name of ['blur-module','blur-module-release']){
+ test(name+' releases a cold module job once for the accepted key',async()=>{
+  const received=['/detail',['/detail'],'answer received',[]];
+  expect(await moduleBlur(name,null)).toEqual(received);
+  const same=await moduleBlur(name,'modal-blur');
+  const refused=await moduleBlur(name,'refuse-blur');
+  expect([same,refused]).toEqual([['/other',['/other'],'answer received',[]],received]);
+  expect(await moduleBlur(name,'change-blur')).toEqual(['/detail',['/detail'],'latest received',[]]);
+  expect(await moduleBlur(name,'cancel-blur')).toEqual(['/detail',[],'',[]]);
+  expect(await moduleBlur(name,'modal-blur',true)).toEqual(['/',[],'',[]]);
+  const lost=await moduleBlur(name,'modal-blur',false,s=>once(s,'$appPending=saved.jobs.concat($appPending);',''));
+  expect(lost).toEqual(['/other',[],'',[]]);
+  const dropped=await moduleBlur(name,'refuse-blur',false,s=>once(s,'$appPending=saved.jobs;','$appPending=[];'));
+  expect(dropped).toEqual(['/detail',[],'',[]]);
+  const obsolete=await moduleBlur(name,'change-blur',false,s=>once(s,'if(!prom&&(hidden||','if(false&&(hidden||'));
+  expect(obsolete).toEqual(['/detail',['/detail','/detail'],'latest received',[]]);
  });
 }
 

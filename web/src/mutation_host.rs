@@ -426,7 +426,10 @@ pub(super) fn route_turn(
     visit: bool,
     local: bool,
 ) -> Checked<String> {
-    let gates = if crate::resource::sources::keyed(plan) {
+    let hook = crate::active::events::replace_once;
+    let gates = if local {
+        ""
+    } else if crate::resource::sources::keyed(plan) {
         "sync();gates();"
     } else {
         "sync();routeGates();"
@@ -442,20 +445,10 @@ pub(super) fn route_turn(
     } else {
         "sync();gates();"
     };
-    let prepare = if local {
-        if visit {
-            "const visit=routeState();"
-        } else {
-            ""
-        }
-    } else {
-        &prepare
-    };
-    runtime = crate::active::events::replace_once(&runtime, prepare_hook, prepare)?;
+    runtime = hook(&runtime, prepare_hook, &prepare)?;
     let snapshot = if crate::routes::commit_blurs(plan) {
         // Only the enclosing turn can release requests, timers and persisted writes.
         // A successful blur supplies the timer keys for the final view.
-        let hook = crate::active::events::replace_once;
         if !local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan) {
             let (outer, nested) = if plan.timers.is_empty() {
                 ("", "")
@@ -467,6 +460,11 @@ pub(super) fn route_turn(
                 )?;
                 ("const {timing}=routeBlur;", "routeBlur.timing=timing;")
             };
+            let jobs = if !local && crate::app_data::esm::enabled(plan) {
+                "$appPending=saved.jobs.concat($appPending);"
+            } else {
+                ""
+            };
             runtime = hook(
                 &runtime,
                 "/*clock.release*/",
@@ -475,7 +473,7 @@ pub(super) fn route_turn(
             runtime = hook(
                 &runtime,
                 "/*mode.accept*/",
-                &format!("}}else{{{nested}verdict='Accepted';}}/*mode.accept*/"),
+                &format!("}}else{{{nested}{jobs}verdict='Accepted';}}/*mode.accept*/"),
             )?;
         }
         // History can refuse after patching. Restore the rows without evaluating the view again.
@@ -507,7 +505,7 @@ pub(super) fn route_turn(
             "restore(saved.slots);nav=saved.navigation;",
         ),
     ] {
-        runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
+        runtime = hook(&runtime, anchor, replacement)?;
     }
     Ok(runtime)
 }

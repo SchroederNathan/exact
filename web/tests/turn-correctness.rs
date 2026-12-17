@@ -21,6 +21,13 @@ fn publish_with(
     )
     .unwrap();
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
+    if name.starts_with("blur-module") {
+        std::fs::write(
+            temp.path().join("app.ts"),
+            r#"export async function message(key: string): Promise<string> { return key + " received"; }"#,
+        )
+        .unwrap();
+    }
     let out = temp.path().join("site");
     let result = exact_static_web::build(&exact_static_web::Build {
         app: temp.path().into(),
@@ -38,7 +45,8 @@ fn publish_with(
         )
         .unwrap();
         if name.starts_with("member-request-")
-            || name.starts_with("blur-") && out.join("regions").is_dir()
+            || name.starts_with("blur-")
+                && (out.join("regions").is_dir() || out.join("assets").is_dir())
             || (name.starts_with("member-selector-") && out.join("regions").is_dir())
         {
             std::fs::rename(&out, Path::new(&dest).join(name)).unwrap();
@@ -256,6 +264,32 @@ fn route_blur_fixtures_publish() {
         "      input blur=receive aria-label=\"Keep\" testId=\"keep-blur\"\n      input blur=redirect",
     );
     covered_publications("blur-scheme", &scheme);
+    let module = replace_fixture(
+        source,
+        "  state blurred = 0",
+        r#"  state blurred = 0
+  state wanted = false
+  state query = "answer"
+  resource result = message(query) when wanted as shape string else empty()
+  action changeQuery:
+    query = "latest"
+  action cancelQuery:
+    wanted = false"#,
+    );
+    let module = replace_fixture(
+        &module,
+        "  action pushDetail:\n",
+        "  action pushDetail:\n    wanted = true\n",
+    );
+    let module = replace_fixture(
+        &module,
+        "      text top(nav).url",
+        r#"      input blur=changeQuery aria-label="Change" testId="change-blur"
+      input blur=cancelQuery aria-label="Cancel" testId="cancel-blur"
+      text result testId="answer"
+      text top(nav).url"#,
+    );
+    covered_publications("blur-module", &module);
     let persisted = replace_fixture(
         source,
         "  state blurred = 0",
