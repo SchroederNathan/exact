@@ -1330,7 +1330,9 @@ object PredictiveBackTest {
         val caseCount = buf.int
         requireEquals(10, caseCount, "real-engine parity cases")
         val verified = mutableSetOf<String>()
-        val transitions = mutableSetOf<List<ByteBuffer>>()
+        // Enabled and disabled Back handlers produce the same guarded entry.
+        data class BackFrame(val entries: List<SceneEntry>, val guardDisabled: Boolean?)
+        val transitions = mutableSetOf<List<BackFrame>>()
         var seededCaught = false
         repeat(caseCount) {
             val name = try {
@@ -1347,8 +1349,8 @@ object PredictiveBackTest {
                 requireTrue(index == 0 || scene.generation == previous) {
                     "engine generation changed during $name"
                 }
-                // The generation after the revision identifies the session that captured this delta.
-                ByteBuffer.wrap(delta).putInt(Long.SIZE_BYTES, 0)
+                val guard = scene.nodes.values.singleOrNull { it.testId == "guarded-back" }
+                BackFrame(scene.entries.toList(), guard?.isDisabled)
             }
             requireTrue(transitions.add(transition)) { "repeated engine transition for $name" }
             val expectedVisit = buf.long

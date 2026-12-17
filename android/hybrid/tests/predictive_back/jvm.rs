@@ -193,23 +193,37 @@ fn write_parity_inputs(dir: &Path, cases: &[ParityCase]) {
     seed("duplicate-name.bin", |cases| {
         cases[9].name = cases[0].name.clone()
     });
-    seed("duplicate-transition.bin", |cases| {
-        cases[9] = ParityCase {
-            name: cases[9].name.clone(),
-            ..cases[0].clone()
-        };
-    });
-    seed("fresh-duplicate.bin", |cases| {
-        cases[9] = push_detail(&cases[9].name);
-        assert!(
-            cases[9].deltas != cases[0].deltas,
-            "expected a fresh engine generation"
-        );
-    });
+    let mut repeated = cases.to_vec();
+    let last = repeated.last_mut().unwrap();
+    *last = ParityCase {
+        name: last.name.clone(),
+        ..cases[0].clone()
+    };
+    write("duplicate-transition.bin", &parity_fixture(&repeated));
+
+    let last = repeated.last_mut().unwrap();
+    *last = push_detail(&last.name);
+    assert!(
+        last.deltas != cases[0].deltas,
+        "expected a fresh engine generation"
+    );
+    write("fresh-duplicate.bin", &parity_fixture(&repeated));
+
+    // The last byte of the encoded entry is padding. It cannot distinguish two pushes.
+    let delta = repeated.last_mut().unwrap().deltas.last_mut().unwrap();
+    let entries = decode_entr_from_delta(delta);
+    let mut tail = Vec::new();
+    encode_entries_tail(&mut tail, &entries);
+    assert!(delta.ends_with(&tail));
+    *delta.last_mut().unwrap() = 1;
+    assert_eq!(decode_entr_from_delta(delta), entries);
+    write("padded-duplicate.bin", &parity_fixture(&repeated));
+
     seed("mixed-generation.bin", |cases| {
         cases[0].deltas[1] = push_detail("push-detail").deltas.remove(1);
     });
     seed("invalid-guard.bin", |cases| cases[2].guard_byte = 2);
+    seed("wrong-guard.bin", |cases| cases[2].guard_byte = 0);
     seed("empty-name.bin", |cases| cases[0].name.clear());
 
     let mut malformed = valid.clone();
@@ -554,6 +568,8 @@ expect_parity_refusal "AssertionError: real-engine parity cases: expected <10>, 
 expect_parity_refusal "AssertionError: distinct real-engine parity cases: expected <10>, got <9>" "$stage/duplicate-name.bin"
 expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/duplicate-transition.bin"
 expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/fresh-duplicate.bin"
+expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/padded-duplicate.bin"
+expect_parity_refusal "AssertionError: parity[guarded-top] backGuarded: expected <false>, got <true>" "$stage/wrong-guard.bin"
 expect_parity_refusal "AssertionError: engine generation changed during push-detail" "$stage/mixed-generation.bin"
 expect_parity_refusal "AssertionError: invalid engine case name" "$stage/malformed-name.bin"
 expect_parity_refusal "AssertionError: empty engine case name" "$stage/empty-name.bin"
