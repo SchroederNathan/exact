@@ -1234,10 +1234,10 @@ async fn session(
     let companion =
         activities.map(|display| glib::spawn_future_local(display.serve(input.clone())));
     let (send, mut frames) = unbounded();
-    let system_dark = appearance::current(&window.settings());
+    let system = appearance::current(&window);
     let observer = std::cell::OnceCell::new();
     let channels = worker::Channels {
-        system_dark,
+        system,
         entry,
         #[cfg(feature = "commands")]
         commands: commands.is_some(),
@@ -1374,9 +1374,7 @@ async fn session(
         let event = next.await;
         // The worker needs its viewport before it can accept preference changes.
         if matches!(&event, Either::Right((Some(Ok(_)), _))) {
-            observer.get_or_init(|| {
-                appearance::Watch::start(window.settings(), &state.input, system_dark)
-            });
+            observer.get_or_init(|| appearance::Watch::start(&window, &state.input, system));
         }
         match event {
             Either::Left((reason, _)) => break reason.unwrap_or(Ok(())),

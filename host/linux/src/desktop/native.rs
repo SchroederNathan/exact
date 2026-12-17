@@ -743,7 +743,12 @@ impl Native {
         if self.content.is_some() {
             properties.push_str("padding: 0; border: 0;");
         }
-        if c.palette.styled {
+        if c.kind == Kind::Field {
+            if let Some(pair) = c.palette.caret {
+                write!(properties, "caret-color: #{:08x};", c.palette.pick(pair)).unwrap();
+            }
+        }
+        if c.palette.styled || (c.kind == Kind::Button && c.palette.accent.is_some()) {
             use exact_scene::ColourRole;
             let (face, label) = match c.kind {
                 Kind::Button => (Some(ColourRole::ButtonFace), ColourRole::ButtonText),
@@ -758,7 +763,13 @@ impl Native {
             }
         }
         if c.symbol.is_some() {
-            if let Some(ink) = c.meta.tint.map(|pair| c.palette.pick(pair)).or(c.ink) {
+            if let Some(ink) = c
+                .meta
+                .tint
+                .map(|pair| c.palette.pick(pair))
+                .or(c.ink)
+                .or_else(|| c.palette.accent.map(|pair| c.palette.pick(pair)))
+            {
                 write!(properties, "color: #{ink:08x};").unwrap();
             }
         }

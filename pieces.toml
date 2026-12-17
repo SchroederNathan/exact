@@ -1375,6 +1375,7 @@ grow = [
   [27, "Read live field focus when running authored assertions and report an unfocused or missing target (LLP 1172.025.000)."],
   [109, "Check authored state paths on committed turns without advancing the app clock (LLP 1172.025.000)."],
   [138, "Report refused turns and unexpected request failures across authored reloads (LLP 1172.025.000)."],
+  [64, "Resolve the authored epoch and time zone once for ordinary and collection tests, including reloads (LLP 1172.025.000 §1.1)."],
 ]
 
 [[piece]]
@@ -1384,6 +1385,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [125, "Carry local color declarations with a revision and resolve neutral drawing inputs at request and reply (LLP 1231.000 D30)."],
   [68, "Publish fixed hit areas and bundled tab icons and read state colours, shadows and screen reader status (LLPs 1172.007, 1245.000 and 1258.003)."],
   [18, "Apply natural image sizes against the acknowledged drawing revision (LLP 1231.000 D30)."],
   [227, "Apply checked presentation edits between drawing frames and retire stale work (LLP 1231.000 D30)."],
@@ -2042,6 +2044,7 @@ grow = [
   [20, "Resolve controller allocations against the published visit index with a fallback during design replacement (LLP 1245.000 S3)."],
   [27, "Publish system bar preferences with the native viewport (LLP 1105)."],
   [99, "Bind window and display insets to one viewport update and preserve their individual fallbacks (LLP 1263.000 D2)."],
+  [90, "Read action frames through committed transforms and share scroll placement with replay (LLP 1263.000 D1)."],
 ]
 
 [[piece]]
@@ -3050,6 +3053,7 @@ grow = [
   [3, "Store compact break points and matching edit states as the breaker emits them (LLP 1186 E9, LLP 1197 D3)."],
   [-19, "Separate edit tests from source while bounding retries and resuming after numbered words (LLP 1186 E9, LLP 1197 D3)."],
   [19, "Resolve each system weight and slant through Core Text (LLP 1186.003)."],
+  [4, "Double late edit windows to retain nearby wraps within the retry budget (LLP 1186 E9, LLP 1197 D3)."],
 ]
 
 [[piece]]
@@ -3546,6 +3550,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [99, "Inherit the scheme, accent and caret through GTK controls, text and detached views (LLP 1231.000 D30)."],
   [168, "Watch the desktop and resolve the app palette for paint, controls and drawings (LLP 1231.000 D30)."],
   [39, "Start appearance notifications after the first viewport and retire query health reports before reload (LLP 1231.000 D30)."],
   [10, "Share mounted image rows and load events between drawings and ordinary windows (LLP 1231.000 D30)."],
@@ -3704,6 +3709,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [3, "Admit local schemes, accents and caret colors in GTK packages (LLP 1231.000 D30)."],
   [8, "Allow a one-argument appearance command in drawing and live GTK releases (LLP 1231.000 D30)."],
   [9, "Carry the validated image catalogue through activity package decoding (LLP 1231.000 D30)."],
   [95, "Bind live drawing commands and the update mode to the signed native installation (LLP 1231.000 D30)."],

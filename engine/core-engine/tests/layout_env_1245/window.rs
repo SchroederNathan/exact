@@ -67,3 +67,71 @@ component App
         assert!(engine.take_revision().unwrap().is_none());
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn action_frames_follow_the_mounted_owner_and_its_transformed_content() {
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+component App
+  state answer = ""
+  action readBox
+    let f = frame("badge")
+    let m = measure("badge")
+    answer = `${round(f.x)},${round(f.y)},${round(f.width)},${round(f.height)}|${m.width},${m.height}`
+  view
+    main width="100%" height="100%" viewport-fit="cover"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId="owner"
+          scroll width=100 height=80 scale=0.5 translate="10% 25%" testId="port"
+            column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
+            column height=240
+          button "Read" press=readBox testId="read"
+          text answer testId="answer"
+"#,
+    );
+    let mut inputs = host(sample_at(402., 874.).viewport());
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    for (left, top, scroll) in [(0, 106, 0), (84, 47, 24), (0, 106, 24)] {
+        let sample = OwnerSample {
+            width: 402.,
+            height: 874.,
+            cover: 0,
+            safe_area: SafeAreaInsets {
+                top: top as f32,
+                left: left as f32,
+                ..Default::default()
+            },
+        };
+        assert_eq!(engine.update_owner(owner, Some(sample)), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_frame(&mut engine, &scene, "badge"), (0., 0., 40., 20.));
+        if left == 84 {
+            let node = node_id(&mut engine, "port");
+            engine.post(exact_engine_api::Event::Scroll {
+                node,
+                motion: exact_engine_api::ScrollMotion::Offset(scroll as f64),
+                position: None,
+            });
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+        }
+        let node = node_id(&mut engine, "read");
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        // The rotated badge covers (16, -6) to (36, 34) in its parent.
+        // The parent halves those distances and moves its origin by (35, 40).
+        assert_eq!(
+            node_text(&mut engine, &scene, "answer"),
+            format!("{},{},10,20|40,20", left + 43, top + 37 - scroll / 2)
+        );
+    }
+}

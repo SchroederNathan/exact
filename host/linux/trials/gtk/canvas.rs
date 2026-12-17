@@ -1292,8 +1292,8 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
     fn settle(&mut self) -> Result<(), String> {
         self.pump()
     }
-    fn appearance(&mut self, dark: bool) -> Result<(), String> {
-        if self.engine.set_platform_dark(dark)? {
+    fn appearance(&mut self, dark: bool, accent: Option<u32>) -> Result<(), String> {
+        if self.engine.set_platform_appearance(dark, accent)? {
             self.pump()?;
         }
         Ok(())

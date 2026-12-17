@@ -2406,17 +2406,39 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      Keep native line breaking in the preview while the shared path
      still misses the 16 ms target.
 
-   - **How much to retry.** Repeat the four pairs with the
-     [cumulative budget](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9)
-     for a third or later attempt set to half or a quarter of the
-     edited tail. On Windows 11 x64, the quarter limit saved 235
-     to 298 line visits on nine of 40 measured edits in the mixed
-     paragraph. Median p95 through software paint fell from 51.8
-     to 46.8 ms. English fell from 34.2 to 30.4 ms and Japanese
-     from 12.4 to 11.3 ms. With numbered words only one edit
-     saved line visits and p95 rose from 61.1 to 61.6 ms. All
-     1,408 edits matched fresh layout and sampled pixels. The
-     16 ms input-to-present target remains open.
+   - **Recovering the old wraps.** A fixed quarter of the tail
+     for all partial attempts can rule out a useful third attempt.
+     In the [text corpus](../text/engine/tests/breaks.txt), start
+     at each of 271 paragraphs and cycle through its section with
+     spaces between paragraphs. Use at least 8,192 or 16,384 scalars
+     on alternate starts. At widths of 20, 36, 54 and 82 em, insert
+     and remove a letter, insert a word, replace three scalars with
+     a Hebrew letter and insert a Han character. Compare every line
+     with fresh layout. Against a half limit, a quarter increased
+     preparation on 248 of 5,420 edits. The [decreasing budget](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9)
+     reduced the number of retained scalars prepared on 16 edits and
+     increased it on none. Repeat from every fifth paragraph with
+     at least 32,768 or 65,536 scalars at widths of 20, 42 and 78 em.
+     Of 825 edits, 56 prepared fewer scalars and 11 prepared more.
+
+     On Windows 11 x64, compare three builds in four rounds using
+     the same typing samples. Reverse the half and decreasing limits
+     in rounds two and four. Run the quarter limit last in the first
+     two rounds and first in the other two. Report median p95 through
+     software paint in ms.
+
+     | Paragraph | Half | Quarter | Decreasing |
+     |---|---:|---:|---:|
+     | Mixed | 52.8 | 46.7 | 49.1 |
+     | Numbered | 62.1 | 61.4 | 58.8 |
+     | English | 34.8 | 30.5 | 32.1 |
+     | Japanese | 12.4 | 11.3 | 12.3 |
+
+     The decreasing budget saved 117 to 149 line visits on nine
+     of 40 measured mixed edits against the half limit. Japanese
+     visited the same lines. All 2,112 edits matched fresh layout
+     and sampled pixels. The 16 ms input-to-present target remains
+     open.
 
    - **Time to the first visible rows.** In the isolated trial use
      4,096 copies of the same mixed phrase at 406 px and 96 DPI.

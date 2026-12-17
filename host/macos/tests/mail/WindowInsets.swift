@@ -21,6 +21,17 @@ extension ExactMacAppDelegate {
           height("content") == Float(top), height("screen") == Float(screen),
           height("view") == Float(safe), find("toggle") != nil
         {
+          guard let badge = find("badge").flatMap({ host.views[$0] }),
+            let sample = find("sample"), host.performAccessiblePress(sample)
+          else { fatalError("missing badge or sample action") }
+          let rect = host.convert(badge.bounds, from: badge)
+          let expected = [rect.minX, rect.minY, rect.width, rect.height]
+            .map { String(Int($0.rounded())) }.joined(separator: ",")
+          func answer() -> String { find("answer").flatMap { host.snapshot?.text($0) } ?? "" }
+          while answer() != expected {
+            if Date() > deadline { fatalError("AppKit \(expected), frame \(answer())") }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+          }
           return
         }
         if Date() > deadline {

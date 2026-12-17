@@ -5,6 +5,7 @@ use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, Verdict};
+use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -162,6 +163,48 @@ impl exact_core_plan::RootSettings for Settings {
 pub(super) struct Case {
     pub(super) faults: Faults,
     pub(super) settings: Option<Arc<Settings>>,
+    pub(super) clock: Option<(WallTime, String)>,
+}
+
+fn launch_time(test: &TestDecl) -> Result<Option<(WallTime, String)>, String> {
+    use chrono::{DateTime, NaiveDate, NaiveTime, Offset, Utc};
+    let (mut epoch, mut zone) = (None, None);
+    for step in test
+        .steps
+        .iter()
+        .take_while(|s| contract_syntax::is_launch(s))
+    {
+        match step {
+            Step::Epoch { value, .. } => epoch = Some(value.as_str()),
+            Step::TimeZone { zone: name, .. } => zone = Some(name.as_str()),
+            _ => {}
+        }
+    }
+    if epoch.is_none() && zone.is_none() {
+        return Ok(None);
+    }
+    let value = epoch.unwrap_or("0");
+    let instant = match value {
+        "now" => Some(DateTime::<Utc>::from(std::time::SystemTime::now())),
+        _ if value.contains('T') => value.parse().ok(),
+        _ if value.contains('-') => value
+            .parse::<NaiveDate>()
+            .ok()
+            .map(|d| d.and_time(NaiveTime::MIN).and_utc()),
+        _ => value.parse().ok().and_then(DateTime::from_timestamp_millis),
+    }
+    .filter(|t| t.timestamp_millis() >= 0)
+    .ok_or_else(|| format!("invalid test epoch {value:?}"))?;
+    let name = zone.unwrap_or("UTC");
+    let tz = name
+        .parse::<chrono_tz::Tz>()
+        .map_err(|_| format!("unknown time zone {name:?}"))?;
+    let offset = instant.with_timezone(&tz).offset().fix().local_minus_utc();
+    let time = WallTime {
+        epoch_at_zero: instant.timestamp_millis() as f64,
+        utc_offset: f64::from(offset) / 60.0,
+    };
+    Ok(Some((time, name.into())))
 }
 
 pub(super) fn reloads(test: &TestDecl) -> bool {
@@ -186,6 +229,7 @@ pub(crate) fn run_case<T>(
     let case = Case {
         faults: Faults::default(),
         settings: reloads(test).then(Arc::default),
+        clock: launch_time(test)?,
     };
     case.faults.lock().watch_failures = test
         .steps
@@ -367,7 +411,7 @@ fn run_lines(
     for step in launch {
         match step {
             Step::At { location: at, .. } => location = at,
-            Step::BeforeData { .. } => {}
+            Step::BeforeData { .. } | Step::Epoch { .. } | Step::TimeZone { .. } => {}
             Step::Size { width, height, .. } => viewport = Some((*width, *height)),
             _ if faults.lock().arm(step) => {}
             _ => {

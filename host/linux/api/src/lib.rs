@@ -946,6 +946,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | ObjectFit
                         | GlassTint
                         | TintColor
+                        | ColorScheme
+                        | AccentColor
+                        | CaretColor
                         | PositionType
                         | Top
                         | Right

@@ -255,10 +255,11 @@ pub(super) fn runs(
     title: &mut String,
 ) -> Vec<Run> {
     let mut runs = Vec::new();
-    let mut stack = vec![node];
-    while let Some(id) = stack.pop() {
+    let mut stack = vec![(node, palette)];
+    while let Some((id, inherited)) = stack.pop() {
         let Some(item) = scene.item(id) else { continue };
-        stack.extend(item.children.iter().rev().copied());
+        let palette = inherited.enter(companion, id);
+        stack.extend(item.children.iter().rev().map(|&id| (id, palette)));
         let Some((_, raw)) = scene.row::<Text>(id) else {
             continue;
         };

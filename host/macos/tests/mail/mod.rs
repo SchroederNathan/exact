@@ -435,6 +435,10 @@ fn window_content_and_screen_insets() {
 component App
   state covered = false
   state rows = range(80)
+  state answer = ""
+  action sample
+    let box = frame("badge")
+    answer = `${round(box.x)},${round(box.y)},${round(box.width)},${round(box.height)}`
   action toggle
     covered = !covered
   view
@@ -442,6 +446,10 @@ component App
       column height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content"
       column height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
       column height="env(safe-area-inset-top)" testId="view"
+      column width=100 height=80 scale=0.5 translate="10% 25%"
+        column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
+      text answer testId="answer"
+      button "Sample" press=sample testId="sample"
       button "Toggle" press=toggle testId="toggle"
       list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40
         for i in rows key=`r${i}`
