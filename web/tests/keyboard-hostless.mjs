@@ -1,6 +1,7 @@
 // The keyboard comparison without a browser: the emitted elements and attributes against the
 // scene's role, focus order and disabled flag. What Tab, Enter and Space do to an element is
 // HTML's rule for that element; a key handled only by script is not the platform's control.
+import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -9,7 +10,7 @@ import {compareFrame,comparisons} from './comparison.mjs';
 import {documentFor} from './routes-publication.mjs';
 import {documentScripts,runScripts} from './routes-hostless.mjs';
 import awaited from './keyboard-awaited.json';
-export const dimensions={hostless:['element','order'],chrome:['tab','enter','space','accessibility']};
+const dimensions={hostless:['element','order'],chrome:['tab','enter','space','accessibility']};
 export function documentOf(site,entry){
   const table=join(site,'routes.json');return existsSync(table)?documentFor(JSON.parse(readFileSync(table)),entry).document:'index.html';
 }
@@ -69,14 +70,32 @@ export async function compareHostless(c,site,dimension){
 }
 export const rows=(input,kind)=>input.cases.flatMap(c=>dimensions[kind].map(d=>({name:`${c.name} ${d}`,c,d})));
 export const listed=kind=>awaited.filter(w=>dimensions[kind].includes(w.check.split(' ').at(-1)));
+const differences = {
+  'not-focusable': {hostless:['element','order'], chrome:['tab']},
+  'tabindex-reorders': {hostless:['order'], chrome:['tab']},
+  'click-without-keys': {hostless:['element'], chrome:['enter','space']},
+  'disabled-activates': {hostless:['element','order'], chrome:['tab','enter','space','accessibility']},
+};
+export async function checkSeeds(input, kind, compare) {
+  const carrier = kind === 'chrome' ? 'Chrome' : 'hostless';
+  assert.deepEqual(Object.keys(input.seeds).sort(), Object.keys(differences).sort(), 'keyboard seeds');
+  for (const [seed, {case:name, site}] of Object.entries(input.seeds)) {
+    const c = input.cases.find(c => c.name === name), refused = [];
+    for (const dimension of dimensions[kind]) {
+      try {
+        await compare(c, site, dimension);
+      } catch (error) {
+        if (!error.comparison || error.fields !== dimension) throw error;
+        refused.push(dimension);
+      }
+    }
+    assert.deepEqual(refused, differences[seed][kind], `${carrier} seed ${seed}`);
+    console.info(`${carrier} seed refused: ${seed} (${refused.join(', ')})`);
+  }
+}
 if(import.meta.main){
   const input=JSON.parse(readFileSync(process.argv[2])),start=performance.now();
   const checks=await comparisons(rows(input,'hostless'),r=>compareHostless(r.c,r.c.site,r.d),listed('hostless'));
-  for(const [seed,{case:name,site}]of Object.entries(input.seeds)){
-    const c=input.cases.find(c=>c.name===name),results=[];
-    for(const d of dimensions.hostless)try{await compareHostless(c,site,d);results.push(null);}catch(e){if(!e.comparison)throw e;results.push(d);}
-    if(results.every(r=>r===null))throw Error(`hostless seed ${seed} was not refused`);
-    console.info(`hostless seed refused: ${seed} (${results.filter(Boolean).join(', ')})`);
-  }
+  await checkSeeds(input, 'hostless', compareHostless);
   console.info(JSON.stringify({keyboard:'hostless',cases:input.cases.length,checks,ms:Math.round(performance.now()-start)}));
 }
