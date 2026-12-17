@@ -164,7 +164,14 @@ function writeRecord(fields){
 /*development{*//*startup{*/r.routeCheck.entry=routeEntry;/*}else{*//*}startup*//*}else{*//*}development*/
 /*owner-kept{*//*startup{*/keptOpen(start);/*}else{*//*}startup*//*}else{*//*}owner-kept*/
 /*startup{*/}/*}else{*//*}startup*/
-function routeFocus(){/*commit-blur{*/
+/*commit-blur{*/function routeReceive(args){
+  const arrival=routeBlur.arrival={};
+  try{
+    const result=turn(...args);
+    return result==='CommitRefused'&&arrival.redirected?turn(...args):result;
+  }finally{routeBlur.arrival=null}
+}
+/*}else{*//*}commit-blur*/function routeFocus(){/*commit-blur{*/
   const arrival=routeBlur.arrival,before=nav;
   if(arrival?.redirected)return;
   /*embed{*/const a=doc.activeElement;if(!a||!r.contains(a))return;/*}else{*/const a=document.activeElement;/*}embed*/

@@ -33,7 +33,11 @@ async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`,
  const source=readFileSync(resolve(temp,name+'.html'),'utf8');
  site=name.startsWith('blur-')?resolve(temp,name):null;
  boot=null;
- if(name==='blur-store'){
+ if(name==='blur-shell-release'){
+  const path=source.match(/<script src="(\/assets\/session\.[a-f0-9]+\.js)">/)[1];
+  boot={path,body:mutate(readFileSync(resolve(site,path.slice(1)),'utf8'))};
+  html=source;
+ }else if(name==='blur-store'){
   const map=JSON.parse(source.match(/<script type="importmap">([^<]+)<\/script>/)[1]);
   const paths=Object.keys(map.integrity);
   expect(paths).toHaveLength(1);
@@ -581,6 +585,43 @@ for(const name of ['blur-dialog','blur-dialog-release']){
   expect(early).toEqual({...visit,writes:[['pushState','/detail','/detail',1]]});
  });
 }
+async function interceptedLink(refuse){
+ const writes=[], requests=[];
+ window.fetch=()=>{requests.push(location.pathname);return new Promise(()=>{})};
+ const replace=history.replaceState;
+ history.replaceState=function(...args){
+  writes.push(args[2]);
+  if(refuse)throw new DOMException('refused','SecurityError');
+  return replace.apply(this,args);
+ };
+ get('modal-blur').focus();
+ click('link');
+ await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+ const current=navigation.currentEntry;
+ return [location.pathname,get('route').textContent,current.getState()?.router?.stack.at(-1)[2]??null,
+  get('blurred').textContent,writes,requests,get('notice').open,pageErrors];
+}
+for(const name of ['blur-link','blur-link-release']){
+ test(name+' settles an intercepted link even if blur returns to the departure',async()=>{
+  const run=(refuse,mutate)=>page(name,evaluate=>evaluate(`(${interceptedLink})(${refuse})`),
+   mutate,"!!navigation.currentEntry?.getState()?.router");
+  expect(await run(false)).toEqual(['/','/','/','1',['/'],['/'],true,[]]);
+  expect(await run(true)).toEqual(['/detail','/detail','/detail','0',['/'],[],false,[]]);
+  const stale=await run(false,s=>once(s,"||traversing==='link')&&(published",")&&(published"));
+  expect(stale).toEqual(['/detail','/',null,'1',[],['/detail'],true,[]]);
+ });
+}
+for(const name of ['blur-shell','blur-shell-release']){
+ test(name+' settles refused Back through the authored navigation handler',async()=>{
+  const back=mutate=>runBlur(name,'rollback',mutate,'push');
+  const result=await back();
+  const home=['/','/','/'],detail=['/detail','/detail','/detail'];
+  expect(result).toEqual({route:home,writes:[['replaceState','/other','/other',0]],
+   requests:[],modals:0,errors:[],open:false,blurred:'0',draft:'preserved',journey:[detail,home]});
+  const lost=await back(s=>once(s,"==='CommitRefused'&&arrival.redirected","==='CommitRefused'&&false"));
+  expect(lost.route).toEqual(['/','/detail','/']);
+ });
+}
 for(const name of ['blur','blur-release','blur-instance','blur-instance-release']){
  const flat=name.startsWith('blur-instance');
  const run=(kind,mutate)=>runBlur(name,kind,mutate);
@@ -607,7 +648,7 @@ for(const name of ['blur','blur-release','blur-instance','blur-instance-release'
   const back=mutate=>runBlur(name,'redirect',mutate,'other');
   const expected={...visit,writes:[['replaceState','/other','/other',0]],journey:[visit.route,visit.route]};
   expect(await back()).toEqual(expected);
-  const stale=await back(s=>once(s,'||traversing===true)&&(published',')&&(published'));
+  const stale=await back(s=>once(s,"||traversing===true||traversing==='link')&&(published",")&&(published"));
   const wrong=['/','/other','/'];
   expect(stale).toEqual({...expected,route:wrong,writes:[],requests:[['POST','/',0]],journey:[visit.route,wrong]});
  });

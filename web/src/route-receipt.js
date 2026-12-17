@@ -42,13 +42,7 @@ published=nav;}finally{publishing--;}
     (result?.finished??result)?.catch?.(()=>{});
   }catch{release();}
 }/*}else{*//*}native-pop*/
-/*commit-blur{*/function routeReceive(body){
-  const arrival=routeBlur.arrival={};
-  try{
-    if(turn(body)==='CommitRefused'&&arrival.redirected)turn(body);
-  }finally{routeBlur.arrival=null}
-}
-/*}else{*//*}commit-blur*//*continuation{*/regionListen(navigation,'currententrychange',/*}else{*/navigation.addEventListener('currententrychange',/*}continuation*/({navigationType/*native-pop{*/,from/*}else{*//*}native-pop*/})=>{
+/*continuation{*/regionListen(navigation,'currententrychange',/*}else{*/navigation.addEventListener('currententrychange',/*}continuation*/({navigationType/*native-pop{*/,from/*}else{*//*}native-pop*/})=>{
   if(writing){writing=false;return;}
   /*private-rows{*/const prior=record;/*}else{*//*}private-rows*/
   record=null;
@@ -87,7 +81,7 @@ published=nav;}finally{publishing--;}
   }else/*}else{*//*}native-pop*/{/*native-pop{*/requests.clear();pending=null;/*}else{*//*}native-pop*/
 /*continuation{*/    /*route-scroll{*/previous=routeTop();/*}else{*//*}route-scroll*/
 /*}else{*//*}continuation*/    /*tx-split{*/const txRaw=routeAddress(),txTarget=routeURL(txRaw).row.name;
-    const txCommit=()=>{traversing=true;try{/*commit-blur{*/routeReceive/*}else{*/turn/*}commit-blur*/(()=>{nav=routeMove('go',nav,routeAddress(),undefined,current().router);/*stack-hash{*/routeReadHash();/*}else{*//*}stack-hash*/});}finally{traversing=false;}routeRestore();};
+    const txCommit=()=>{traversing=true;try{turn(()=>{nav=routeMove('go',nav,routeAddress(),undefined,current().router);/*stack-hash{*/routeReadHash();/*}else{*//*}stack-hash*/});}finally{traversing=false;}routeRestore();};
     if(regionViews.has(txTarget)){txCommit();}else{const txSeq=++regionNavSeq;regionLoad(txTarget).then(()=>{if(txSeq===regionNavSeq&&!hidden)txCommit();},()=>{if(txSeq===regionNavSeq&&!hidden)location.reload();});}return;/*}else{*/traversing=true;/*auth-fence{*/let fenced=false;/*}else{*//*}auth-fence*/
     try{/*shell-travel{*/const owner=r.querySelector('[data-route-navigate]');
       if(owner?._navigateRun&&!owner._retired){
@@ -95,7 +89,7 @@ published=nav;}finally{publishing--;}
         if(Number.isSafeInteger(visit))owner.dataset.routeTraverse=visit;
         try{routeInput(routeAddress()+location.hash,owner);}
         finally{delete owner.dataset.routeTraverse;}
-      }else /*}else{*//*}shell-travel*//*commit-blur{*/routeReceive/*}else{*/turn/*}commit-blur*/(()=>{
+      }else /*}else{*//*}shell-travel*/turn(()=>{
       /*auth-fence{*/const curRec=current();fenced=typeof curRec.authGen!=='string'||curRec.authGen!==routeAuthGen;if(fenced){nav=routeMove('open',typeof routeShape==='function'?routeShape({tabs:[],tab:'',next:nav.next}):{stack:[],next:nav.next},routeAddress());return;}/*}else{*//*}auth-fence*//*continuation{*/const raw=routeAddress(),arrival=current().router,d=arrival?.stack?.at(-1)?.[2]===raw?undefined:routeURL(raw,true);
       nav=routeMove('go',nav,d?.url??raw,d,d?.redirected?undefined:arrival);
       /*}else{*/nav=routeMove('go',nav,routeAddress(),undefined,current().router);/*}continuation*//*stack-hash{*/routeReadHash();/*}else{*//*}stack-hash*/

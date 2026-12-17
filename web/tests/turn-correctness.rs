@@ -15,11 +15,14 @@ fn publish_with(
     inspect: impl FnOnce(&Path),
 ) -> exact_op::Envelope {
     let temp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        temp.path().join("app.json"),
-        include_str!("../../apps/hello/app.json"),
-    )
-    .unwrap();
+    let manifest = include_str!("../../apps/hello/app.json");
+    if name.starts_with("blur-shell") {
+        let mut manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        manifest["web_routes"] = serde_json::json!({"client_shell": true});
+        std::fs::write(temp.path().join("app.json"), manifest.to_string()).unwrap();
+    } else {
+        std::fs::write(temp.path().join("app.json"), manifest).unwrap();
+    }
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
     if name.starts_with("blur-module") {
         std::fs::write(
@@ -272,6 +275,25 @@ component App:
         .replace(redirect, "    nav = back(nav)\n")
         .replace(effects, "");
     covered_publications("blur-pop", &pop);
+    let shell = replace_fixture(
+        source,
+        "  action pushDetail:",
+        "  action follow(url: string):\n    nav = go(nav, url)\n  action pushDetail:",
+    );
+    let shell = replace_fixture(
+        &shell,
+        "main navigationKey=",
+        "main navigate=follow navigationKey=",
+    );
+    covered_publications("blur-shell", &shell);
+    let link = replace_fixture(
+        &source.replace(redirect, "    nav = back(nav)\n"),
+        "      text top(nav).url",
+        r#"      link href="/detail" testId="link":
+        text "Follow"
+      text top(nav).url"#,
+    );
+    covered_publications("blur-link", &link);
     let timed = replace_fixture(
         &source.replace(effects, ""),
         "  state blurred = 0",

@@ -989,6 +989,11 @@ pub(crate) fn cache_turn(
         (false, true) => "if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}routeBlur.enter=false;",
         (false, false) => "",
     }.to_owned();
+    // A link or traversal has already moved the browser, including when an authored
+    // navigation handler owns the turn. Retry a refused redirect from the arrival.
+    if route_blur {
+        entry.push_str("if(!routeBlur.arrival&&(traversing===true||traversing==='link'))return routeReceive(arguments);");
+    }
     if instances && plan.facts.cold_region.is_none() && (journal || plan.facts.binding_graph.get())
     {
         entry.push_str("routeSeen=scopeNew();");
@@ -1338,18 +1343,15 @@ pub(crate) fn scope_wire(
     commit: &str,
     snapshot: bool,
 ) -> Result<String, String> {
+    let hook = crate::active::events::replace_once;
     let source = if snapshot {
         hooks(script, SCOPE_COMMIT_HOOKS)
     } else {
-        crate::active::events::replace_once(script, commit, &format!("{commit}{RETIRE}"))
+        hook(script, commit, &format!("{commit}{RETIRE}"))
     }?;
     if plan.facts.cache_journal.get() && crate::routes::commit_blurs(plan) {
         // Only the outer commit can retire the previously accepted scope.
-        crate::active::events::replace_once(
-            &source,
-            RETIRE,
-            &format!("if(!routeBlur.undo){{{RETIRE}}}"),
-        )
+        hook(&source, RETIRE, &format!("if(!routeBlur.undo){{{RETIRE}}}"))
     } else {
         Ok(source)
     }
