@@ -9,16 +9,24 @@ use exact_apple_tool::{
 const NO_DISMISSAL: &str = "sheet dismissal omitted the focus request for Open details";
 
 fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static str> {
-    let mut focus = events.iter().filter(|row| {
+    let mut phases = events.iter().filter(|row| {
         row.first()
-            .is_some_and(|phase| matches!(phase.as_str(), "show" | "close"))
+            .is_some_and(|phase| matches!(phase.as_str(), "launch" | "show" | "close"))
     });
-    let show = focus.next();
-    let close = focus.next().ok_or(NO_DISMISSAL)?;
-    if !show.is_some_and(|row| row.as_slice() == ["show", "Sheet details"]) {
+    if !phases
+        .next()
+        .is_some_and(|row| row.as_slice() == ["launch"])
+    {
+        return Err("missing sheet launch");
+    }
+    if !phases
+        .next()
+        .is_some_and(|row| row.as_slice() == ["show", "Sheet details"])
+    {
         return Err("opening the sheet must focus Sheet details first");
     }
-    if close.as_slice() != ["close", "Open details"] || focus.next().is_some() {
+    let close = phases.next().ok_or(NO_DISMISSAL)?;
+    if close.as_slice() != ["close", "Open details"] || phases.next().is_some() {
         return Err("expected one dismissal focus request targeting Open details");
     }
     Ok(())
@@ -26,23 +34,33 @@ fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static s
 
 #[test]
 fn only_one_return_to_the_invoker_completes_a_sheet_visit() {
+    let launch = vec!["launch".into()];
     let show = vec!["show".into(), "Sheet details".into()];
     let close = vec!["close".into(), "Open details".into()];
-    assert_eq!(
-        dismissal_focus(std::slice::from_ref(&show)),
-        Err(NO_DISMISSAL)
-    );
-    assert!(dismissal_focus(&[close.clone(), show.clone()]).is_err());
-    assert!(
-        dismissal_focus(&[show.clone(), vec!["close".into(), "Sheet details".into()]]).is_err()
-    );
-    assert!(dismissal_focus(&[show.clone(), close.clone(), close.clone()]).is_err());
-    assert_eq!(dismissal_focus(&[show, close]), Ok(()));
+    let wrong = vec!["close".into(), "Sheet details".into()];
+    let visit = [launch.clone(), show.clone(), close.clone()];
+    assert_eq!(dismissal_focus(&visit), Ok(()));
+    assert_eq!(dismissal_focus(&visit[..2]), Err(NO_DISMISSAL));
+    for trace in [
+        vec![],
+        vec![launch.clone()],
+        vec![show.clone(), close.clone()],
+        vec![launch.clone(), close.clone(), show.clone()],
+        vec![launch.clone(), show.clone(), wrong],
+        vec![launch, show, close.clone(), close],
+    ] {
+        let error = dismissal_focus(&trace).unwrap_err();
+        assert_ne!(error, NO_DISMISSAL, "{trace:?}");
+    }
 }
 
 #[test]
 #[ignore = "requires the simulator prebuild and reads UIKit accessibility from a separate process"]
 fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
+    assert!(
+        std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_none(),
+        "unset EXACT_TEST_BOOTED_SIMULATOR so the sheet probe owns its simulator"
+    );
     let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert_eq!(root(), checkout.canonicalize().unwrap());
     build::prebuild(true)?;
@@ -215,9 +233,6 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
             }
         }
         if name == "sheet-access" {
-            if !witness.iter().any(|row| row.as_slice() == ["launch"]) {
-                failures.push(format!("missing {name} launch development={development}"));
-            }
             if let Err(error) = dismissal_focus(&witness) {
                 failures.push(format!(
                     "{name} development={development}: {error} in {witness:?}"
@@ -228,15 +243,9 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
             }
             let seeded = read("no-focus");
             refusal = dismissal_focus(&seeded).err();
-            if refusal != Some(NO_DISMISSAL)
-                || !seeded.iter().any(|row| row.as_slice() == ["launch"])
-                || seeded.iter().any(|row| {
-                    row.first()
-                        .is_some_and(|phase| phase == "show" || phase == "close")
-                })
-            {
+            if refusal != Some(NO_DISMISSAL) {
                 failures.push(format!(
-                    "expected a launch without sheet focus requests: {seeded:?}"
+                    "expected only the dismissal focus request to be missing: {seeded:?}"
                 ));
             }
         }
