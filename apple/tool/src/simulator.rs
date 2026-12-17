@@ -85,7 +85,8 @@ fn simctl_with_limit(args: &[&str], limit: Duration) -> Result<String> {
     crate::checked_output("simctl", args, simctl_output(args, limit)?)
 }
 
-/// A seeded probe must distinguish its own exit code from a crash or a simulator failure.
+/// Return both streams and the status even when simctl exits unsuccessfully.
+/// Launch, capture and deadline failures return an error.
 pub fn simctl_output(args: &[&str], limit: Duration) -> Result<Output> {
     let mut command = tool_command("xcrun");
     command.arg("simctl").args(args).current_dir(root());
@@ -385,7 +386,7 @@ impl Simulator {
     pub fn named(session: &str) -> Result<Self> {
         let mut simulator = Self::unbooted(session, true)?;
         if simulator.id.is_empty() {
-            simulator.fresh_boot(2)?;
+            simulator.fresh_boot(2, Self::boot)?;
         }
         Ok(simulator)
     }
@@ -393,34 +394,34 @@ impl Simulator {
     /// Own one newly created device, with no borrowed-device or boot-retry path.
     pub fn fresh_named(session: &str) -> Result<Self> {
         let mut simulator = Self::unbooted(session, false)?;
-        simulator.create_device()?;
-        eprintln!("created {} ({})", simulator.name, simulator.id);
-        simulator.boot()?;
+        simulator.fresh_boot(1, Self::boot)?;
         Ok(simulator)
     }
 
     /// UI tests can start once SpringBoard runs, while a cold device finishes migration.
     pub fn named_for_automation(session: &str) -> Result<Self> {
         let mut simulator = Self::unbooted(session, true)?;
-        if !simulator.id.is_empty() {
-            return Ok(simulator);
+        if simulator.id.is_empty() {
+            simulator.fresh_boot(1, Self::boot_for_automation)?;
         }
-        simulator.create_device()?;
+        Ok(simulator)
+    }
+
+    fn boot_for_automation(&self) -> Result<()> {
         // CoreSimulator can spend much of a cold start inside boot itself.
         let deadline = Instant::now() + Duration::from_secs(300);
         let remaining = || deadline.saturating_duration_since(Instant::now());
-        simctl_with_limit(&["boot", &simulator.id], remaining())?;
+        simctl_with_limit(&["boot", &self.id], remaining())?;
         let probe = [
             "spawn",
-            &simulator.id,
+            &self.id,
             "launchctl",
             "print",
             "system/com.apple.SpringBoard",
         ];
-        wait_for_springboard(&simulator.id, remaining, |limit| {
+        wait_for_springboard(&self.id, remaining, |limit| {
             simctl_with_limit(&probe, limit)
-        })?;
-        Ok(simulator)
+        })
     }
 
     fn unbooted(session: &str, allow_borrowed: bool) -> Result<Self> {
@@ -449,12 +450,6 @@ impl Simulator {
         })
     }
 
-    fn create_device(&mut self) -> Result<()> {
-        self.id = simctl(&["create", &self.name, self.pin.device_type, self.pin.runtime])?;
-        self.owns_device = true;
-        Ok(())
-    }
-
     fn boot(&self) -> Result<()> {
         simctl(&["boot", &self.id])?;
         // The first boot of an owned device also migrates the fresh disk image.
@@ -462,10 +457,12 @@ impl Simulator {
         Ok(())
     }
 
-    fn fresh_boot(&mut self, attempts: usize) -> Result<()> {
+    fn fresh_boot(&mut self, attempts: usize, boot: fn(&Self) -> Result<()>) -> Result<()> {
         for attempt in 1..=attempts {
-            self.create_device()?;
-            let Err(error) = self.boot() else {
+            self.id = simctl(&["create", &self.name, self.pin.device_type, self.pin.runtime])?;
+            self.owns_device = true;
+            eprintln!("created {} ({})", self.name, self.id);
+            let Err(error) = boot(self) else {
                 return Ok(());
             };
             self.discard()
@@ -474,7 +471,7 @@ impl Simulator {
                 return Err(error);
             }
         }
-        unreachable!("the second attempt returns")
+        unreachable!("the last attempt returns")
     }
 
     fn discard(&mut self) -> Result<()> {
@@ -673,7 +670,7 @@ impl Simulator {
         };
         self.discard()
             .map_err(|cleanup| format!("{error}; cleanup failed: {cleanup}"))?;
-        self.fresh_boot(1)?;
+        self.fresh_boot(1, Self::boot)?;
         let bundles = self
             .bundles
             .get_mut()
