@@ -19,12 +19,20 @@ fn repo_root() -> PathBuf {
         .unwrap()
 }
 
+struct Mutation {
+    file: &'static str,
+    anchor: &'static str,
+    /// The harness substitutes a command-line guard for each '$active'.
+    replacement: &'static str,
+    failure: &'static str,
+}
+
 fn exercise(
     name: &str,
     sources: &[&Path],
     defines: &[&str],
     success: &str,
-    mutations: &[(&str, &str, &str, &str)],
+    mutations: &[Mutation],
 ) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -65,12 +73,19 @@ fn exercise(
     };
     let clean = compile(sources, name);
     // One binary serves all mutations. Its clean run checks that the guards are inert.
-    let seeded = (!mutations.is_empty()).then(|| {
+    assert!(!mutations.is_empty());
+    let seeded = {
         let mut inputs = sources
             .iter()
             .map(|path| path.to_path_buf())
             .collect::<Vec<_>>();
-        for (index, &(file, anchor, replacement, _)) in mutations.iter().enumerate() {
+        for (index, mutation) in mutations.iter().enumerate() {
+            let Mutation {
+                file,
+                anchor,
+                replacement,
+                ..
+            } = *mutation;
             let input = inputs.iter_mut().find(|path| path.ends_with(file)).unwrap();
             let text = fs::read_to_string(&*input).unwrap();
             assert_eq!(text.matches(anchor).count(), 1, "{file}: {anchor}");
@@ -82,7 +97,7 @@ fn exercise(
         }
         let files = inputs.iter().map(PathBuf::as_path).collect::<Vec<_>>();
         compile(&files, "seeded")
-    });
+    };
     let mut device =
         Simulator::named_for_automation(&format!("{name}-{}", std::process::id())).unwrap();
     let run = |path: &Path, case: &str, seconds| {
@@ -104,16 +119,15 @@ fn exercise(
     };
     // The first UIKit process may wait for services that start after SpringBoard.
     check(&clean, 120);
-    if let Some(binary) = seeded {
-        check(&binary, 30);
-        for (index, &(_, _, _, failure)) in mutations.iter().enumerate() {
-            let output = run(&binary, &index.to_string(), 30);
-            assert_eq!(output.status.code(), Some(2), "{name} {index}: {output:?}");
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let observed = stderr.lines().find_map(|line| line.strip_prefix("FAIL: "));
-            assert_eq!(observed, Some(failure), "{name} {index}: {output:?}");
-            eprintln!("{name} refused: {failure}");
-        }
+    check(&seeded, 30);
+    for (index, mutation) in mutations.iter().enumerate() {
+        let failure = mutation.failure;
+        let output = run(&seeded, &index.to_string(), 30);
+        assert_eq!(output.status.code(), Some(2), "{name} {index}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let observed = stderr.lines().find_map(|line| line.strip_prefix("FAIL: "));
+        assert_eq!(observed, Some(failure), "{name} {index}: {output:?}");
+        eprintln!("{name} refused: {failure}");
     }
     device.delete().unwrap();
 }
@@ -156,8 +170,11 @@ fn search_font_survives_editor_changes_and_style_removal() {
         &[&source, &probe],
         &[],
         "Search fonts passed",
-        &mutations.map(|(anchor, replacement, failure)| {
-            ("SearchFont.swift", anchor, replacement, failure)
+        &mutations.map(|(anchor, replacement, failure)| Mutation {
+            file: "SearchFont.swift",
+            anchor,
+            replacement,
+            failure,
         }),
     );
 }
@@ -654,48 +671,54 @@ fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
         &["NAVIGATION", "NAV_CHROME", "TEST_IDENTIFIERS"],
         "NATIVE_BAR_IDENTIFIERS_SIM_PASSED",
         &[
-            (
-                "Chrome.swift",
-                "backButton.accessibilityIdentifier = back.testId",
-                "if !$active { backButton.accessibilityIdentifier = back.testId }",
-                "native Back item must bind authored-back; got nil",
-            ),
-            (
-                "TabBarHost.swift",
-                "tab.accessibilityIdentifier = spec.identifier\n          vc.tabBarItem.accessibilityIdentifier",
-                "if !$active { tab.accessibilityIdentifier = spec.identifier }\n          vc.tabBarItem.accessibilityIdentifier",
-                "UITab[0] must bind home-tab; got nil",
-            ),
-            (
-                "TabBarHost.swift",
-                "if let session = sessionView {\n        rebuildTabController(on: session)",
-                "if !$active, let session = sessionView {\n        rebuildTabController(on: session)",
-                "live tab testId update on iOS 18+ must rebuild UITabBarController before mounting",
-            ),
-            (
-                "TabBarHost.swift",
-                "    return chrome\n",
-                "    return $active ? [tbc.tabBar] : chrome\n",
-                "publish the tab controller's separate strip exactly once",
-            ),
-            (
-                "Chrome.swift",
-                "if changed || nodesRemoved,",
-                "if $active || changed || nodesRemoved,",
-                "a flag change must use the retained Back binding",
-            ),
-            (
-                "Chrome.swift",
-                "if backAction != nil { backAction = nil }",
-                "if !$active && backAction != nil { backAction = nil }",
-                "a second UIKit Back action must not synthesize a duplicate",
-            ),
-            (
-                "Chrome.swift",
-                "backButton.isEnabled = !back.disabled",
-                "backButton.isEnabled = $active || !back.disabled",
-                "a disabled Back control must disable the bar item",
-            ),
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "backButton.accessibilityIdentifier = back.testId",
+                replacement: "if !$active { backButton.accessibilityIdentifier = back.testId }",
+                failure: "native Back item must bind authored-back; got nil",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "guard old.signature != next else { return false }",
+                replacement: "guard old.signature != next, !$active || old.signature.back?.testId == nil else { return false }",
+                failure: "native Back item must live-rename to renamed-back; got Optional(\"authored-back\")",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "tab.accessibilityIdentifier = spec.identifier\n          vc.tabBarItem.accessibilityIdentifier",
+                replacement: "if !$active { tab.accessibilityIdentifier = spec.identifier }\n          vc.tabBarItem.accessibilityIdentifier",
+                failure: "UITab[0] must bind home-tab; got nil",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "if let session = sessionView {\n        rebuildTabController(on: session)",
+                replacement: "if !$active, let session = sessionView {\n        rebuildTabController(on: session)",
+                failure: "live tab testId update on iOS 18+ must rebuild UITabBarController before mounting",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "    return chrome\n",
+                replacement: "    return $active ? [tbc.tabBar] : chrome\n",
+                failure: "publish the tab controller's separate strip exactly once",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "if changed || nodesRemoved,",
+                replacement: "if $active || changed || nodesRemoved,",
+                failure: "a flag change must use the retained Back binding",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "if backAction != nil { backAction = nil }",
+                replacement: "if !$active && backAction != nil { backAction = nil }",
+                failure: "a second UIKit Back action must not synthesize a duplicate",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "backButton.isEnabled = !back.disabled",
+                replacement: "backButton.isEnabled = $active || !back.disabled",
+                failure: "a disabled Back control must disable the bar item",
+            },
         ],
     );
 }
@@ -792,7 +815,13 @@ final class SessionView: UIView {
 
 @main enum Test {
   @MainActor static func main() {
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 800))
+    let window = UIWindow(frame: UIScreen.main.bounds)
+    func check(_ condition: Bool, _ reason: String) {
+      if !condition {
+        fputs("FAIL: \(reason)\n", stderr)
+        exit(2)
+      }
+    }
     let host = SessionView(frame: window.bounds)
     let scene = Snapshot()
     host.snapshot = scene
@@ -805,10 +834,11 @@ final class SessionView: UIView {
     let choice = UIButton(primaryAction: group.children.first as! UIAction)
     scene.groupParent = 9
     choice.sendActions(for: .primaryActionTriggered)
+    check(host.presses.isEmpty, "a moved submenu dispatched its old choice")
     scene.groupParent = 1
     scene.menuParent = 9
     choice.sendActions(for: .primaryActionTriggered)
-    precondition(host.presses.isEmpty, "a stale group must not activate another visit")
+    check(host.presses.isEmpty, "a moved menu dispatched its old choice")
     scene.menuParent = 1
     choice.sendActions(for: .primaryActionTriggered)
     precondition(host.presses == [5])
@@ -829,21 +859,20 @@ final class SessionView: UIView {
       let menu = result!.first as! UIMenu
       return UIButton(primaryAction: (menu.children.first as! UIAction))
     }
-    func refused(_ provider: LinkMenu.Provider) {
+    func refused(_ provider: LinkMenu.Provider, _ reason: String) {
       var result: [UIMenuElement]?
       provider { result = $0 }
-      precondition(
-        result?.isEmpty == true && host.aims.isEmpty, "obsolete configuration posted context input")
+      check(result?.isEmpty == true && host.aims.isEmpty, reason)
     }
     let replaced = prepare(8)
     scene.destination = "/city"
-    refused(replaced)
+    refused(replaced, "a replaced destination posted context input")
     scene.destination = "/lake"
     let old = prepare(8)
     let fresh = prepare(9)
-    refused(old)
+    refused(old, "an earlier opening posted context input")
     scene.header.session += 1
-    refused(fresh)
+    refused(fresh, "a previous session posted context input")
     let first = open(1)
     scene.header.revision += 1
     first.sendActions(for: .primaryActionTriggered)
@@ -854,9 +883,11 @@ final class SessionView: UIView {
     precondition(host.presses.isEmpty, "earlier opening still dispatched")
     scene.enabled = false
     second.sendActions(for: .primaryActionTriggered)
+    check(host.presses.isEmpty, "a disabled group still dispatched")
     scene.enabled = true
     scene.submenu = 7
     second.sendActions(for: .primaryActionTriggered)
+    check(host.presses.isEmpty, "a retargeted submenu dispatched its old choice")
     scene.submenu = 4
     scene.destination = "/city"
     second.sendActions(for: .primaryActionTriggered)
@@ -883,6 +914,31 @@ final class SessionView: UIView {
         ],
         &[],
         "Link menu passed",
-        &[],
+        &[
+            Mutation {
+                file: "BarMenu.swift",
+                anchor: "live.parent(inner.node) == groupOwner,",
+                replacement: "($active || live.parent(inner.node) == groupOwner),",
+                failure: "a moved submenu dispatched its old choice",
+            },
+            Mutation {
+                file: "BarMenu.swift",
+                anchor: "live.parent(menu.node) == owner,",
+                replacement: "($active || live.parent(menu.node) == owner),",
+                failure: "a moved menu dispatched its old choice",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "guard opening != nil,",
+                replacement: "guard ($active || opening != nil),",
+                failure: "an earlier opening posted context input",
+            },
+            Mutation {
+                file: "BarMenu.swift",
+                anchor: "opener.target == inner.node",
+                replacement: "($active || opener.target == inner.node)",
+                failure: "a retargeted submenu dispatched its old choice",
+            },
+        ],
     );
 }
