@@ -1334,7 +1334,7 @@ object PredictiveBackTest {
         requireEquals(10, caseCount, "real-engine parity cases")
         val verified = mutableSetOf<String>()
         data class Page(val controls: Set<Pair<String, Boolean>>)
-        data class BackFrame(val outgoing: Page, val incoming: Set<Page>, val guarded: Boolean)
+        data class BackFrame(val outgoing: Page, val incoming: Page?)
         val transitions = mutableSetOf<BackFrame>()
         var seededCaught = false
         repeat(caseCount) {
@@ -1367,12 +1367,15 @@ object PredictiveBackTest {
             val expectedGuarded = guard == 1
             val incCount = buf.readCount("incoming count", Int.SIZE_BYTES + Long.SIZE_BYTES)
             val revealed = List(incCount) { buf.int to buf.long }
-            val expectedIncoming = revealed.map { it.first }.sorted().toIntArray()
+            val expectedIncoming = revealed.map { it.first }.toIntArray()
             val successor = revealed.singleOrNull()?.second ?: ExactPredictiveBack.UNSET_VISIT
             val expected = BackExpectation(name, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming, successor)
             expected.check(scene)
+            // Each unguarded fixture reveals one page, including the wide split.
+            requireEquals(if (expectedGuarded) 0 else 1, incCount, "parity[$name] revealed entries")
             val marked = scene.entries.filter { it.isBackIncoming }
-            requireTrue(marked.map { it.nodeId to it.visit }.sortedBy { it.first } == revealed.sortedBy { it.first }) {
+            requireTrue(marked.all { it.selected }) { "unselected incoming entry during $name" }
+            requireTrue(marked.map { it.nodeId to it.visit } == revealed) {
                 "incorrect engine incoming markers during $name"
             }
             // These fixture pages put their test IDs on direct children. Node IDs can repeat
@@ -1387,7 +1390,7 @@ object PredictiveBackTest {
                 return Page(controls)
             }
             val top = scene.entries.single { it.isBackTop }
-            val frame = BackFrame(page(top), marked.map(::page).toSet(), top.backGuarded)
+            val frame = BackFrame(page(top), marked.singleOrNull()?.let(::page))
             requireTrue(transitions.add(frame)) { "repeated engine transition for $name" }
 
             if (!seededCaught && scene.entries.size >= 2 && !expectedGuarded && expectedIncoming.isNotEmpty()) {

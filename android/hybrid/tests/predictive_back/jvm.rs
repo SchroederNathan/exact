@@ -287,16 +287,29 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
         change(&mut entries);
         encode_entries_tail(delta, &entries);
     }
-    let mut reordered = repeated.clone();
-    change_entries(reordered.last_mut().unwrap(), |rows| rows.reverse());
-    reject(&parity_fixture(&reordered), duplicate);
-    let mut relaid = repeated.clone();
-    change_entries(relaid.last_mut().unwrap(), |rows| {
-        rows[0].column += 1;
-        rows[0].order += 1;
-        rows[0].presentation = 1;
+    let mut missing = repeated.clone();
+    let last = missing.last_mut().unwrap();
+    last.expected_incoming.clear();
+    change_entries(last, |rows| {
+        for row in rows {
+            row.is_back_incoming = false;
+        }
     });
-    reject(&parity_fixture(&relaid), duplicate);
+    reject(
+        &parity_fixture(&missing),
+        "parity[wide-split-col1-push] revealed entries: expected <1>, got <0>",
+    );
+    seed(
+        "unselected incoming entry during wide-split-col1-push",
+        |cases| {
+            change_entries(cases.last_mut().unwrap(), |rows| {
+                rows.iter_mut()
+                    .find(|row| row.is_back_incoming)
+                    .unwrap()
+                    .selected = false;
+            });
+        },
+    );
     let mut marked = repeated.clone();
     change_entries(marked.last_mut().unwrap(), |rows| {
         rows.iter_mut()
@@ -330,8 +343,15 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
         &format!("parity[push-detail] singleIncomingVisit: expected <{successor}>, got <{wrong}>"),
     );
 
-    // The last byte of the encoded entry is padding. It cannot distinguish two pushes.
-    let delta = repeated.last_mut().unwrap().deltas.last_mut().unwrap();
+    // Layout, row order and wire padding do not change which pages a push connects.
+    let last = repeated.last_mut().unwrap();
+    change_entries(last, |rows| {
+        rows[0].column += 1;
+        rows[0].order += 1;
+        rows[0].presentation = 1;
+        rows.reverse();
+    });
+    let delta = last.deltas.last_mut().unwrap();
     let entries = decode_entr_from_delta(delta);
     *delta.last_mut().unwrap() = 1;
     assert_eq!(decode_entr_from_delta(delta), entries);
