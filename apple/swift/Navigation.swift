@@ -1252,12 +1252,17 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
     return navigation.values.contains(where: blocks) || splitColumnNavs().contains(where: blocks)
   }
-  #if BACK_GUARDS
+  #if BACK_GUARDS || NAV_CHROME
     func navigationController(
-      _ navigationController: UINavigationController, willShow viewController: UIViewController,
-      animated: Bool
+      _ nav: UINavigationController, willShow page: UIViewController, animated: Bool
     ) {
-      (navigationController as? GuardedNavigationController)?.expectCompletion(viewController)
+      #if BACK_GUARDS
+        (nav as? GuardedNavigationController)?.expectCompletion(page)
+      #endif
+      #if NAV_CHROME
+        guard animated, !installing, !UIAccessibility.isReduceMotionEnabled else { return }
+        preparePopChrome(nav, page, stack: popStack(nav))
+      #endif
     }
   #endif
   func navigationController(
@@ -1300,18 +1305,16 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     postBack(outlet)
   }
 
-  private func popStack(_ navigationController: UINavigationController) -> (
-    UInt32, [ExactSceneEntry]
-  )? {
-    if let group = modals.group(of: navigationController), let outlet = modals.outlets[group] {
+  private func popStack(_ nav: UINavigationController) -> (UInt32, [ExactSceneEntry])? {
+    if let group = modals.group(of: nav), let outlet = modals.outlets[group] {
       guard modalEntryGroups().last?.group == group else { return nil }
       return (outlet, (snapshot?.entries ?? []).filter { $0.modal_group == group })
     }
     guard modalEntryGroups().isEmpty else { return nil }
     let matched: (outlet: UInt32, column: UInt32?)? =
-      navigation.first(where: { $0.value === navigationController })
+      navigation.first(where: { $0.value === nav })
       .map { (outlet: $0.key, column: splitColumnCount($0.key) > 1 ? 0 : nil) }
-      ?? splitColumnOwner(navigationController).map { (outlet: $0.outlet, column: $0.column) }
+      ?? splitColumnOwner(nav).map { (outlet: $0.outlet, column: $0.column) }
     guard let matched else { return nil }
     return (matched.outlet, entriesForPop(matched.outlet, column: matched.column))
   }

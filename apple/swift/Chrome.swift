@@ -339,9 +339,27 @@ extension SessionView {
   func chromeOwnsBackTestIdentifier(_ id: UInt32) -> Bool {
     ChromeBarCache.attached(to: self)?.backByNode[id]?.controller != nil
   }
+  private func barHidden(_ entry: ExactSceneEntry?, depth: Int) -> Bool {
+    entry.flatMap { chrome($0.node) }.map { $0.bar == 2 } ?? (depth <= 1)
+  }
+
+  func preparePopChrome(
+    _ nav: UINavigationController, _ page: UIViewController, stack: (UInt32, [ExactSceneEntry])?
+  ) {
+    // UIKit starts a native pop before didShow commits Back to the router.
+    guard let (outlet, entries) = stack,
+      navigation[outlet] === nav, searchDetailRoot(nav) == nil,
+      let previous = entries.dropLast().last, controllers[previous.visit] === page
+    else { return }
+    let hidden = barHidden(previous, depth: entries.count - 1)
+    guard nav.isNavigationBarHidden != hidden else { return }
+    // Reapply the current scene if the interactive transition is cancelled.
+    _ = deferPendingNavigationBarHidden(self, outlet: outlet, hidden: nav.isNavigationBarHidden)
+    nav.setNavigationBarHidden(hidden, animated: true)
+  }
+
   private func syncChromeBackBindings(for entries: [ExactSceneEntry]) -> Bool {
-    let hidden =
-      entries.last.flatMap { chrome($0.node) }.map { $0.bar == 2 } ?? (entries.count <= 1)
+    let hidden = barHidden(entries.last, depth: entries.count)
     #if TEST_IDENTIFIERS || BACK_GUARDS
       let cache = ChromeBarCache.ensure(on: self)
       var active = Set<UInt32>()

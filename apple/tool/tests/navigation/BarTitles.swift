@@ -295,10 +295,43 @@ extension ChromeBarItemsMain {
     check(push() == pushed, "nested push revealed an already visible bar")
   }
 
+  private static func checkPop(_ session: SessionView, _ snap: Snapshot) {
+    let nav = PushNavigation()
+    let original = session.navigation[1]
+    let entries = session.entriesByOutlet[1]!
+    let root = session.controllers[1]!
+    let detail = session.controllers[2]!
+    let first = snap.chromes[10]
+    defer {
+      session.navigation[1] = original
+      snap.chromes[10] = first
+    }
+    func pop(_ page: UIViewController, _ source: [ExactSceneEntry]) -> [String] {
+      nav.calls.removeAll()
+      session.preparePopChrome(nav, page, stack: (1, source))
+      return nav.calls
+    }
+    check(pop(root, entries).isEmpty, "a detached stack took the root bar")
+    session.navigation[1] = nav
+    check(pop(detail, entries).isEmpty, "showing the current page hid the bar")
+    check(pop(root, Array(entries.prefix(1))).isEmpty, "model pop hid the bar twice")
+    check(pop(root, entries) == ["hidden true true"], "pop left the Back button over the root")
+    check(pop(root, entries).isEmpty, "pop hid an already hidden bar")
+    snap.chromes[10] = ExactSceneChrome(node: 10, bar: 0, mode: 0, large: 0, scroll: 0, header: 0)
+    check(pop(root, entries) == ["hidden false true"], "pop missed a visible root bar")
+    let nested = entries + [ExactSceneEntry(visit: 3, node: 30, outlet: 1, column: 0)]
+    check(pop(detail, nested).isEmpty, "nested pop disturbed a visible bar")
+    snap.chromes[10]?.bar = 2
+    check(pop(root, entries) == ["hidden true true"], "pop missed an authored hidden bar")
+    check(pop(detail, nested) == ["hidden false true"], "pop missed its visible parent")
+    check(session.entriesByOutlet[1]?.count == 2, "preparing a pop changed route depth")
+  }
+
   static func checkTitles(_ session: SessionView, _ bar: UINavigationBar, _ item: UINavigationItem)
   {
     guard let snap = session.snapshot else { fatalError() }
     checkPush(session, snap)
+    checkPop(session, snap)
     let original = bar.standardAppearance.titleTextAttributes[.font] as? UIFont
     let edge = UINavigationBarAppearance()
     edge.backgroundEffect = UIBlurEffect(style: .systemMaterial)
