@@ -915,7 +915,7 @@ fn nested(
                         .transpose()
                 };
                 match property(PropId::Virtualized)? {
-                    Some(_) if window.is_some() => children,
+                    Some(enabled) if window.is_some() || enabled == "false" => children,
                     Some(enabled) => {
                         let estimate =
                             property(PropId::EstimatedItemHeight)?.unwrap_or("32".into());

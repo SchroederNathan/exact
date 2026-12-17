@@ -206,6 +206,34 @@ fn defaults_write_nothing_and_bound_choices_emit_only_non_defaults() {
 }
 
 #[test]
+fn a_flat_list_omits_virtualization_styles() {
+    let flat = r#"component App:
+  state selected = false
+  action toggle:
+    selected = !selected
+  view:
+    column:
+      button press=toggle:
+        text "Toggle"
+      list virtualized=false listStyle="none" height="64px":
+        for row in [0, 1] key=row:
+          box width=(selected ? "60px" : "30px") height=32 min-height=24
+"#;
+    for development in [false, true] {
+        for enabled in [false, true] {
+            let source = flat.replace("virtualized=false", &format!("virtualized={enabled}"));
+            let (_, _, html) = build_source(&source, development);
+            let script = extract_script(&html);
+            assert_eq!(
+                script.contains("contain-intrinsic-size:auto "),
+                enabled,
+                "virtualized={enabled}, development={development}"
+            );
+        }
+    }
+}
+
+#[test]
 fn long_list_hints_respect_all_four_conditions() {
     let header = "type Row = {\n  id: string,\n  title: string,\n}\n\nsource loadRows() -> Row[]:\n  url \"https://example.test/rows\"\n";
 
