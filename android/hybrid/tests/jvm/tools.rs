@@ -237,7 +237,6 @@ pub fn kotlin() -> (Option<PathBuf>, Option<PathBuf>) {
         if first.is_none() {
             unavailable(&format!("KOTLINC is not executable at {}", path.display()));
         }
-        unavailable(&format!("set KOTLIN_STDLIB for {}", path.display()));
     }
     // Predictive Back can supply a missing compiler or library from Gradle.
     (first, library)

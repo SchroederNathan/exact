@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[path = "../jvm/tools.rs"]
@@ -232,6 +233,80 @@ fn write_parity_inputs(dir: &Path, cases: &[ParityCase]) {
     }
 }
 
+fn cached_jar(cache: &Path, module: &str) -> Option<PathBuf> {
+    let dir = cache.join(module);
+    let versions = match dir.read_dir() {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => panic!("cannot read {}: {e}", dir.display()),
+    };
+    let (_, artifact) = module.rsplit_once('/').unwrap();
+    let mut jars = Vec::new();
+    for entry in versions {
+        let entry = entry.unwrap();
+        if !entry.file_type().unwrap().is_dir() {
+            continue;
+        }
+        let version = entry.file_name();
+        let version = version.to_string_lossy();
+        let release = version.split('-').next().unwrap();
+        let Ok(key) = release
+            .split('.')
+            .map(str::parse)
+            .collect::<Result<Vec<u32>, _>>()
+        else {
+            continue;
+        };
+        // Match the primary artifact exactly. A cache may hold only sources or metadata.
+        let file = format!("{artifact}-{version}.jar");
+        for hash in entry.path().read_dir().unwrap() {
+            let jar = hash.unwrap().path().join(&file);
+            if jar.is_file() {
+                jars.push((key.clone(), version == release, jar));
+            }
+        }
+    }
+    jars.into_iter().max().map(|(_, _, path)| path)
+}
+
+fn back_kotlin() -> (PathBuf, Vec<OsString>) {
+    let (compiler, library) = tools::kotlin();
+    let cached = |module: &str| {
+        let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+        let cache = PathBuf::from(home).join(".gradle/caches/modules-2/files-2.1");
+        cached_jar(&cache, module)
+    };
+    let library = library
+        .or_else(|| cached("org.jetbrains.kotlin/kotlin-stdlib"))
+        .unwrap_or_else(|| {
+            tools::unavailable("Kotlin standard library missing from the host and Gradle cache")
+        });
+    if let Some(compiler) = compiler {
+        return (library, vec![compiler.into_os_string()]);
+    }
+    let compiler = cached("org.jetbrains.kotlin/kotlin-compiler-embeddable").unwrap_or_else(|| {
+        tools::unavailable("Kotlin compiler missing from the host and Gradle cache")
+    });
+    let mut jars = vec![compiler, library.clone()];
+    jars.extend(
+        [
+            "org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm",
+            "org.jetbrains.kotlin/kotlin-script-runtime",
+            "org.jetbrains.kotlin/kotlin-reflect",
+            "org.jetbrains/annotations",
+        ]
+        .into_iter()
+        .filter_map(cached),
+    );
+    let command = vec![
+        "java".into(),
+        "-cp".into(),
+        std::env::join_paths(jars).unwrap(),
+        "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler".into(),
+    ];
+    (library, command)
+}
+
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -254,6 +329,25 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn gradle_fallback_selects_the_newest_primary_jar() {
+    let cache = TempDir::new("exact-kotlin-cache");
+    let module = "org.jetbrains.kotlin/kotlin-stdlib";
+    let jar = |version: &str, suffix: &str| {
+        let dir = cache.path().join(module).join(version).join("hash");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("kotlin-stdlib-{version}{suffix}.jar"));
+        fs::write(&file, []).unwrap();
+        file
+    };
+    jar("2.5.0", "-sources");
+    jar("2.4.20", "-javadoc");
+    assert_eq!(cached_jar(cache.path(), module), None);
+    jar("2.4.9", "");
+    let expected = jar("2.4.10", "");
+    assert_eq!(cached_jar(cache.path(), module), Some(expected));
 }
 
 #[test]
@@ -280,11 +374,9 @@ fn android_predictive_back_jvm_compile_and_regressions() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let jdk = tools::Jdk::resolve();
     let android_jar = tools::android_jar(36, true);
-    let (kotlinc, kotlin_stdlib) = tools::kotlin();
+    let (kotlin_stdlib, compiler) = back_kotlin();
     let stage = TempDir::new("exact-pb-jvm");
 
-    // Generate real engine wire parity cases (P11/P12) comparing Kotlin's resolveStackTarget
-    // against live exact-core-engine deltas and actual Event::Back outcomes.
     let p = (390.0, 844.0);
     let parity_cases = vec![
         push_detail("push-detail"),
@@ -360,46 +452,20 @@ hybrid_root="$1"
 stage="$2"
 parity_file="$3"
 android_jar="$4"
-kotlinc="$5"
-kotlin_stdlib="$6"
-kotlin_compiler_jar=""
-if [ ! -x "$kotlinc" ] && [ -d "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable" ]; then
-    kotlin_compiler_jar=$(ls -1 "$HOME"/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable/*/*/kotlin-compiler-embeddable-*.jar 2>/dev/null | sort -V | tail -1 || true)
-fi
-if [ ! -f "$kotlin_stdlib" ] && [ -d "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib" ]; then
-    kotlin_stdlib=$(ls -1 "$HOME"/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/*/*/kotlin-stdlib-*.jar 2>/dev/null | grep -v -- "-sources\|-javadoc" | sort -V | tail -1 || true)
-fi
-if [ ! -f "$kotlin_stdlib" ] || { [ ! -x "$kotlinc" ] && [ -z "$kotlin_compiler_jar" ]; }; then
-    echo "Kotlin compiler or standard library missing from the host and Gradle cache" >&2
-    exit 77
-fi
+kotlin_stdlib="$5"
+shift 5
+compiler=("$@")
 
 run_kotlinc() {
     local out_dir="$1"
     shift
     local cp="$android_jar:$kotlin_stdlib:$out_dir"
-    if [ -n "$kotlin_compiler_jar" ]; then
-        local gradle_cache="$HOME/.gradle/caches/modules-2/files-2.1"
-        local compiler_cp="$kotlin_compiler_jar:$kotlin_stdlib"
-        for extra in \
-            "$gradle_cache"/org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm/*/*/kotlinx-coroutines-core-jvm-*.jar \
-            "$gradle_cache"/org.jetbrains.kotlin/kotlin-script-runtime/*/*/kotlin-script-runtime-*.jar \
-            "$gradle_cache"/org.jetbrains.kotlin/kotlin-reflect/*/*/kotlin-reflect-*.jar \
-            "$gradle_cache"/org.jetbrains/annotations/*/*/annotations-*.jar; do
-            [ -f "$extra" ] || continue
-            case "$extra" in *-sources.jar|*-javadoc.jar) continue ;; esac
-            compiler_cp="$compiler_cp:$extra"
-        done
-        java -cp "$compiler_cp" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-            -jvm-target 17 -no-stdlib -no-reflect -classpath "$cp" -d "$out_dir" "$@"
-    else
-        "$kotlinc" -jvm-target 17 -no-stdlib -no-reflect -classpath "$cp" -d "$out_dir" "$@"
-    fi
+    "${compiler[@]}" -jvm-target 17 -no-stdlib -no-reflect -classpath "$cp" -d "$out_dir" "$@"
 }
 
 java_dir="$hybrid_root/app/src/main/java/exact/android"
 
-# 1. Compile zero-cost stub Kotlin graph (matching apps/hello --core).
+# The core Hello build uses stubs for both dialogs and routes.
 mkdir -p "$stage/stub-classes"
 stub_sources=()
 for f in "$java_dir"/*.kt; do
@@ -409,8 +475,7 @@ for f in "$java_dir"/*.kt; do
 done
 run_kotlinc "$stage/stub-classes" "${stub_sources[@]}"
 
-# 2. Compile dialog-only Kotlin graph (matching apps/apple-alerts and defect_dropped_back_or_dismissal_focus):
-#    real dialogs/ExactDialogHost.kt + ExactPredictiveBackStub.kt (zero route predictive-back code).
+# A dialog can dismiss without route support.
 mkdir -p "$stage/dialog-only-classes"
 dialog_only_sources=()
 for f in "$java_dir"/*.kt; do
@@ -423,8 +488,7 @@ done
 dialog_only_sources+=("$java_dir/dialogs/ExactDialogHost.kt" "$java_dir/dialogs/SheetPredictiveBackState.kt")
 run_kotlinc "$stage/dialog-only-classes" "${dialog_only_sources[@]}"
 
-# 2b. Compile routed-without-dialogs Kotlin graph (matching apps/notes --core):
-#     real predictiveback/*.kt + ExactDialogHostStub.kt (zero dialog host code).
+# The core Notes build routes Back without a dialog host.
 mkdir -p "$stage/routed-only-classes"
 routed_only_sources=()
 for f in "$java_dir"/*.kt; do
@@ -439,7 +503,6 @@ for f in "$java_dir/predictiveback/"*.kt; do
 done
 run_kotlinc "$stage/routed-only-classes" "${routed_only_sources[@]}"
 
-# 3. Compile full Kotlin graph (all opt-in hosts except world) + PredictiveBackTest.kt.
 mkdir -p "$stage/full-classes"
 full_sources=()
 for f in "$java_dir"/*.kt; do
@@ -465,7 +528,6 @@ done
 full_sources+=("$hybrid_root/tests/jvm/PredictiveBackTest.kt")
 run_kotlinc "$stage/full-classes" "${full_sources[@]}"
 
-# 4. Compile JVM graphics stubs and execute PredictiveBackTest with real engine wire parity cases.
 mkdir -p "$stage/jvm-stubs"
 stub_java=()
 while IFS= read -r jf; do
@@ -512,19 +574,12 @@ java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
         .arg(stage.path())
         .arg(stage.path().join("engine-parity.bin"))
         .arg(android_jar)
-        .arg(kotlinc.unwrap_or_default())
-        .arg(kotlin_stdlib.unwrap_or_default())
+        .arg(kotlin_stdlib)
+        .args(compiler)
         .output()
         .expect("invoke bash for PredictiveBackTest");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if out.status.code() == Some(77)
-        && stderr.trim()
-            == "Kotlin compiler or standard library missing from the host and Gradle cache"
-    {
-        drop(stage);
-        tools::unavailable(stderr.trim());
-    }
     assert!(
         out.status.success(),
         "PredictiveBackTest compile/run failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
