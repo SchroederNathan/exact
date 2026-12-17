@@ -1289,11 +1289,8 @@ fn style_entries(
     if !styled {
         return None;
     }
-    let borders = if borders {
-        "Some(exact_core_plan::read_border)"
-    } else {
-        "None"
-    };
+    let selected = |enabled, item| if enabled { item } else { "None" };
+    let borders = selected(borders, "Some(exact_core_plan::read_border)");
     let scalar = arms.is_empty() && metrics.is_empty() && !open_scalar;
     let named = match (named, lengths, body) {
         (true, true, _) => "named: Some(exact_core::style_ir::named::WITH_LENGTHS), ",
@@ -1439,11 +1436,7 @@ fn style_entries(
     } else {
         "None".to_owned()
     };
-    let offsets = if offsets {
-        "Some(&exact_core_plan::OFFSET_BASES)"
-    } else {
-        "None"
-    };
+    let offsets = selected(offsets, "Some(&exact_core_plan::OFFSET_BASES)");
     write!(out, ", paint: {paint}, offsets: {offsets}, grid: ").unwrap();
     if templates.is_empty() {
         out.push_str("None");
@@ -1482,16 +1475,11 @@ fn style_entries(
     } else {
         "None"
     };
-    let font_math = if font_math {
-        "Some(|id, vp, body, parent| MATH_TABLE.font(id, vp, body, parent))"
-    } else {
-        "None"
-    };
-    let insets = if insets {
-        "Some(exact_core::layout_seam::enable_insets)"
-    } else {
-        "None"
-    };
+    let font_math = selected(
+        font_math,
+        "Some(|id, vp, body, parent| MATH_TABLE.font(id, vp, body, parent))",
+    );
+    let insets = selected(insets, "Some(exact_core::layout_seam::enable_insets)");
     let typography = typography_fn.map_or_else(|| "None".into(), |f| format!("Some({f})"));
     write!(
         out,
