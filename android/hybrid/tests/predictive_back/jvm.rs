@@ -557,7 +557,8 @@ fn a_host_compiler_needs_permission_and_its_own_library() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new("exact-kotlinc");
     let compiler = dir.path().join("bin/kotlinc");
-    let find = |explicit, library| tools::kotlin_from(vec![compiler.clone()], library, explicit);
+    let find =
+        |explicit, library| tools::kotlin_from(vec![compiler.clone()], library, explicit, None);
     let absent = std::panic::catch_unwind(|| find(true, None)).expect_err("missing KOTLINC");
     assert!(absent
         .downcast_ref::<String>()
@@ -582,7 +583,7 @@ fn a_host_compiler_needs_permission_and_its_own_library() {
         .starts_with("KOTLINC at "));
     assert_eq!(find(false, None), None);
     assert_eq!(
-        tools::kotlin_from(vec![compiler.join("kotlinc")], None, false),
+        tools::kotlin_from(vec![compiler.join("kotlinc")], None, false, None),
         None
     );
     let path = compiler.canonicalize().unwrap();
@@ -590,7 +591,7 @@ fn a_host_compiler_needs_permission_and_its_own_library() {
     fs::write(&external, []).unwrap();
     assert_eq!(
         find(true, Some(external.clone())),
-        Some((path.clone(), external))
+        Some((path.clone(), Vec::new(), external))
     );
     let adjacent = path
         .parent()
@@ -600,7 +601,7 @@ fn a_host_compiler_needs_permission_and_its_own_library() {
         .join("lib/kotlin-stdlib.jar");
     fs::create_dir_all(adjacent.parent().unwrap()).unwrap();
     fs::write(&adjacent, []).unwrap();
-    assert_eq!(find(false, None), Some((path, adjacent)));
+    assert_eq!(find(false, None), Some((path, Vec::new(), adjacent)));
 }
 
 #[cfg(unix)]
@@ -621,8 +622,9 @@ fn broken_tool_links_and_non_file_sdk_jars_are_installation_errors() {
     fs::remove_dir(&jar).unwrap();
     std::os::unix::fs::symlink(sdk.join("missing"), &jar).unwrap();
     reject("cannot resolve");
-    let broken = std::panic::catch_unwind(|| tools::kotlin_from(vec![jar.clone()], None, true))
-        .expect_err("dangling KOTLINC");
+    let broken =
+        std::panic::catch_unwind(|| tools::kotlin_from(vec![jar.clone()], None, true, None))
+            .expect_err("dangling KOTLINC");
     assert!(broken
         .downcast_ref::<String>()
         .unwrap()
@@ -657,6 +659,21 @@ fn gradle_kotlin_uses_the_newest_complete_release() {
     compiler("2.4.9");
     library("2.4.9");
     assert_eq!(cached_kotlin(cache, None), Some(expected.clone()));
+    #[cfg(unix)]
+    {
+        let stale = cache.join("kotlinc");
+        std::os::unix::fs::symlink(cache.join("absent"), &stale).unwrap();
+        let find = |cache| tools::kotlin_from(vec![stale.clone()], None, false, cache);
+        let error = std::panic::catch_unwind(|| find(None)).expect_err("broken Kotlin link");
+        assert!(error
+            .downcast_ref::<String>()
+            .unwrap()
+            .starts_with("cannot resolve"));
+        let (program, args, library) = find(Some(cache)).expect("a complete cached compiler");
+        assert_eq!(program, Path::new("java"));
+        assert_eq!(library, expected.2);
+        assert!(std::env::split_paths(&args[1]).any(|jar| jar == expected.1));
+    }
     let directory =
         cache.join("org.jetbrains.kotlin/kotlin-stdlib/2.5.0/hash/kotlin-stdlib-2.5.0.jar");
     fs::create_dir_all(&directory).unwrap();

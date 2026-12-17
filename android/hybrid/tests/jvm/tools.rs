@@ -1,7 +1,7 @@
 //! Resolve the tools the three Android JVM probes run.
 
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -51,14 +51,11 @@ pub fn diagnostic(output: &[u8]) -> String {
     without_options(output, |name| env::var_os(name))
 }
 
-pub(super) fn without_options(
-    output: &[u8],
-    setting: impl Fn(&str) -> Option<std::ffi::OsString>,
-) -> String {
+pub(super) fn without_options(output: &[u8], setting: impl Fn(&str) -> Option<OsString>) -> String {
     let mut text = String::from_utf8_lossy(output).into_owned();
     for key in ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"] {
         let banner = format!("Picked up {key}:");
-        // A launcher prints the option string verbatim, including its line breaks.
+        // A wrapper can set options again after the probe clears the inherited environment.
         if let Some(value) = setting(key) {
             text = text.replace(&format!("{banner} {}", value.to_string_lossy()), &banner);
         }
@@ -165,7 +162,7 @@ impl Jdk {
                 }
                 panic!("{path} -version failed with {}", out.status);
             }
-            // The launcher writes its version to stderr. Either stream can also contain VM options.
+            // The Java and javac launchers can use different streams for their versions.
             let major = [&out.stdout, &out.stderr]
                 .into_iter()
                 .find_map(|bytes| jdk_major(name, diagnostic(bytes).as_bytes()))
@@ -345,42 +342,11 @@ pub fn kotlin(jdk: &Jdk) -> (impl Fn() -> Command + '_, PathBuf) {
                 .map(|dir| dir.join("kotlinc")),
         );
     }
-    let (program, args, stdlib) = match kotlin_from(candidates, library.clone(), selected.is_some())
-    {
-        Some((compiler, stdlib)) => (compiler, Vec::new(), stdlib),
-        None => {
-            let cache = setting("HOME")
-                .unwrap_or_else(|| {
-                    unavailable(
-                        "no installed Kotlin compiler or home directory for the Gradle cache",
-                    )
-                })
-                .join(".gradle/caches/modules-2/files-2.1");
-            let (version, compiler, stdlib) = cached_kotlin(&cache, library).unwrap_or_else(|| {
-                unavailable("no Kotlin compiler and matching standard library installed or cached")
-            });
-            let mut jars = vec![compiler, stdlib.clone()];
-            let jar = |module, release| cached_jar(&cache, module, release);
-            // Script runtime follows the compiler version. Reflection can be an older dependency.
-            let reflect = "org.jetbrains.kotlin/kotlin-reflect";
-            jars.extend(jar(
-                "org.jetbrains.kotlin/kotlin-script-runtime",
-                Some(&version),
-            ));
-            jars.extend(jar(reflect, Some(&version)).or_else(|| jar(reflect, None)));
-            jars.extend(jar(
-                "org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm",
-                None,
-            ));
-            jars.extend(jar("org.jetbrains/annotations", None));
-            let args = vec![
-                "-cp".into(),
-                env::join_paths(jars).unwrap(),
-                "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler".into(),
-            ];
-            (PathBuf::from("java"), args, stdlib)
-        }
-    };
+    let cache = setting("HOME").map(|home| home.join(".gradle/caches/modules-2/files-2.1"));
+    let (program, args, stdlib) =
+        kotlin_from(candidates, library, selected.is_some(), cache.as_deref()).unwrap_or_else(
+            || unavailable("no Kotlin compiler and matching standard library installed or cached"),
+        );
     let command = move || {
         let mut cmd = jdk.command(&program);
         cmd.args(&args);
@@ -393,7 +359,8 @@ pub(super) fn kotlin_from(
     candidates: Vec<PathBuf>,
     library: Option<PathBuf>,
     explicit: bool,
-) -> Option<(PathBuf, PathBuf)> {
+    cache: Option<&Path>,
+) -> Option<(PathBuf, Vec<OsString>, PathBuf)> {
     let mut search = Search::default();
     for candidate in candidates {
         let Some(metadata) = search.metadata(&candidate, !explicit) else {
@@ -429,7 +396,7 @@ pub(super) fn kotlin_from(
                 .into_iter()
                 .find(|p| search.file(p))
         }) {
-            return Some((compiler, stdlib));
+            return Some((compiler, Vec::new(), stdlib));
         }
         if explicit {
             search.check();
@@ -439,8 +406,40 @@ pub(super) fn kotlin_from(
             );
         }
     }
-    search.check();
-    None
+    let cached = cache
+        .filter(|_| !explicit)
+        .and_then(|root| cached_command(root, library));
+    if cached.is_none() {
+        search.check();
+    }
+    cached
+}
+
+fn cached_command(
+    cache: &Path,
+    library: Option<PathBuf>,
+) -> Option<(PathBuf, Vec<OsString>, PathBuf)> {
+    let (version, compiler, stdlib) = cached_kotlin(cache, library)?;
+    let mut jars = vec![compiler, stdlib.clone()];
+    let jar = |module, release| cached_jar(cache, module, release);
+    // Script runtime follows the compiler version. Reflection can be an older dependency.
+    let reflect = "org.jetbrains.kotlin/kotlin-reflect";
+    jars.extend(jar(
+        "org.jetbrains.kotlin/kotlin-script-runtime",
+        Some(&version),
+    ));
+    jars.extend(jar(reflect, Some(&version)).or_else(|| jar(reflect, None)));
+    jars.extend(jar(
+        "org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm",
+        None,
+    ));
+    jars.extend(jar("org.jetbrains/annotations", None));
+    let args = vec![
+        "-cp".into(),
+        env::join_paths(jars).unwrap(),
+        "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler".into(),
+    ];
+    Some((PathBuf::from("java"), args, stdlib))
 }
 
 impl Search {
