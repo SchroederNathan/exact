@@ -244,6 +244,7 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     };
     roster.truncate(drawers);
     let ready = Ready {
+        entry: LaunchUrl::default(),
         dev: false,
         name,
         plan,
@@ -275,6 +276,7 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
 }
 
 struct Ready {
+    entry: LaunchUrl,
     dev: bool,
     name: String,
     plan: exact_plan::Plan,
@@ -453,7 +455,8 @@ fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     painter: impl Fn() -> Result<Factory, String> + Send + Copy + 'static,
 ) -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (verify, dev) = match args.as_slice() {
+    let (entry, args) = LaunchUrl::split(&args)?;
+    let (verify, dev) = match args {
         [] => (false, false),
         [arg] if arg == "--verify" => (true, false),
         [arg] if arg == "--dev" && cfg!(debug_assertions) => (false, true),
@@ -476,7 +479,8 @@ fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         if verify {
             return Ok(());
         }
-        let ready = installed_ready(local, drawing, file.clone(), dev)?;
+        entry.check(&local.plan)?;
+        let ready = installed_ready(local, drawing, file.clone(), entry.clone(), dev)?;
         if present(ready, data, scale, painter, hosts)? == Exit::Closed {
             return Ok(());
         }
@@ -503,6 +507,7 @@ fn installed_ready(
     local: api::activity::Local,
     drawing: api::activity::Drawing,
     file: PathBuf,
+    entry: LaunchUrl,
     dev: bool,
 ) -> Result<Ready, String> {
     #[cfg(feature = "page-activities")]
@@ -519,6 +524,7 @@ fn installed_ready(
     #[cfg(not(feature = "page-activities"))]
     let pages = Pages::default();
     Ok(Ready {
+        entry,
         dev,
         commands: Some(commands::Policy::read(&local.plan)),
         name: local.name,
@@ -554,7 +560,8 @@ pub fn updated_vulkan_with_hosts<D: DrawingSource + Send + 'static, P: Into<Moti
 ) -> Result<(), String> {
     vulkan::verify()?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let verify = match args.as_slice() {
+    let (entry, args) = LaunchUrl::split(&args)?;
+    let verify = match args {
         [] => false,
         [arg] if arg == "--verify" => true,
         [arg] if arg == "--protocol" => {
@@ -575,6 +582,7 @@ pub fn updated_vulkan_with_hosts<D: DrawingSource + Send + 'static, P: Into<Moti
         &exe,
         &file,
         verify,
+        entry.clone(),
         |content| {
             let (data, hosts) = make();
             check(content, &data, &hosts)
@@ -582,7 +590,13 @@ pub fn updated_vulkan_with_hosts<D: DrawingSource + Send + 'static, P: Into<Moti
         |launch, mut content, mut witness| loop {
             let (data, hosts) = make();
             check(&content, &data, &hosts)?;
-            let mut ready = installed_ready(content.session, content.drawing, file.clone(), false)?;
+            let mut ready = installed_ready(
+                content.session,
+                content.drawing,
+                file.clone(),
+                entry.clone(),
+                false,
+            )?;
             ready.installed = Some(launch.facts.clone());
             ready.witness = witness.take();
             if present(ready, data, scale, vulkan::factory, hosts)? == Exit::Closed {
@@ -601,6 +615,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     hosts: Hosts<P>,
 ) -> Result<Exit, String> {
     let Ready {
+        entry,
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
         mut witness,
         dev,
@@ -627,6 +642,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         .as_mut()
         .map(|w| w.probe.insert(crate::live::Probe::default()).clone());
     let options = Options {
+        entry,
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
         witness,
         dev,
@@ -684,7 +700,9 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         };
         let drawers = drawers.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>();
         let mut engine = CoreDrawing::new(core, DrawSession::new(1).advance(), &drawers, scale)?;
-        engine.open("/").map_err(|e| format!("{e:?}"))?;
+        engine
+            .open(channels.entry.url())
+            .map_err(|e| format!("{e:?}"))?;
         if engine.live_clock(Box::new(move || origin.elapsed().as_secs_f64() * 1000.))
             != Verdict::Accepted
         {

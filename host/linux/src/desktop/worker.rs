@@ -850,6 +850,7 @@ fn project(
 }
 
 pub(super) struct Channels {
+    pub entry: LaunchUrl,
     #[cfg(feature = "commands")]
     pub commands: bool,
     #[cfg(feature = "commands")]
@@ -903,6 +904,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
     symbol_size: f32,
     origin: Instant,
     Channels {
+        entry: _,
         input,
         events,
         frames,

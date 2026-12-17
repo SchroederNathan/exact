@@ -217,7 +217,7 @@ fn supervise(file: &Path, owner: Arc<Queue>) {
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
         if let Some(p) = &owner.probe {
             if matches!(result, Ok((Ok(_), false))) {
-                p.0.lock().unwrap().answered = true;
+                p.answered();
             } else {
                 p.fail();
             }
@@ -244,7 +244,8 @@ mod health {
 
     #[derive(Default)]
     pub(super) struct State {
-        pub(super) answered: bool,
+        answered: bool,
+        ready: Option<futures_channel::oneshot::Sender<()>>,
         drawn: bool,
         failed: bool,
         close: Option<Close>,
@@ -270,10 +271,31 @@ mod health {
         pub(super) fn fail(&self) {
             let mut state = self.0.lock().unwrap();
             state.failed = true;
+            state.ready.take();
             Self::stop(&mut state);
         }
+        fn update(&self, record: impl FnOnce(&mut State)) {
+            let mut state = self.0.lock().unwrap();
+            if state.failed {
+                return;
+            }
+            record(&mut state);
+            if state.drawn && state.answered {
+                if let Some(ready) = state.ready.take() {
+                    let _ = ready.send(());
+                }
+            }
+        }
+        pub(super) fn answered(&self) {
+            self.update(|state| state.answered = true);
+        }
+        pub(crate) fn when_ready(&self) -> futures_channel::oneshot::Receiver<()> {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            self.update(|state| state.ready = Some(tx));
+            rx
+        }
         pub(crate) fn drawn(&self) {
-            self.0.lock().unwrap().drawn = true;
+            self.update(|state| state.drawn = true);
         }
         pub(crate) fn healthy(&self) -> bool {
             let mut state = self.0.lock().unwrap();
@@ -305,7 +327,7 @@ mod tests {
             let (close, mut rx) = futures_channel::mpsc::unbounded();
             probe.arm(close);
             if answered {
-                probe.0.lock().unwrap().answered = true;
+                probe.answered();
             }
             if drawn {
                 probe.drawn();
@@ -316,6 +338,27 @@ mod tests {
             assert_eq!(probe.healthy(), answered && drawn && !failed);
             assert_eq!(rx.try_recv().is_ok(), failed);
         }
+    }
+
+    #[test]
+    #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+    fn seeded_entry_station_picker_can_present_the_map_after_the_health_interval() {
+        let probe = Probe::default();
+        probe.answered();
+        let mut ready = probe.when_ready();
+        assert_eq!(ready.try_recv(), Ok(None));
+        probe.drawn();
+        assert_eq!(ready.try_recv(), Ok(Some(())));
+        assert!(probe.healthy());
+
+        let map = Probe::default();
+        map.drawn();
+        let mut ready = map.when_ready();
+        assert_eq!(ready.try_recv(), Ok(None));
+        map.answered();
+        assert_eq!(ready.try_recv(), Ok(Some(())));
+        map.fail();
+        assert!(!map.healthy());
     }
 
     #[test]

@@ -1,6 +1,8 @@
-use super::{mobile::common::Fixture, run, Files};
+use super::{
+    mobile::{common::Fixture, linux_bootstrap},
+    run, Files,
+};
 use serde_json::{json, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const PLAN: &str = "exact build linux --release --plan";
 const PLAIN: &[u8] = b"component App:\n  view:\n    text \"Hello\"\n";
@@ -15,20 +17,6 @@ component App:
     button "Update" press=update
 "#;
 
-pub(super) fn bootstrap(f: &mut Fixture) -> Value {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    f.root.issued_at = now - 15;
-    f.root.expires_at = now + 3600;
-    json!({
-        "domain":f.root.domain,"channel":f.root.channel,"origin":"https://updates.example/app",
-        "root_version":1,"root_text":String::from_utf8(f.bootstrap().root_bytes).unwrap(),
-        "target":"linux","runtime_abi":1,"plan_format":exact_plan::FORMAT_VERSION,"schema_version":1
-    })
-}
-
 fn manifest(setting: Value) -> String {
     json!({"app":{"id":"test.app","name":"Example"},"host":{"linux":{"updates":setting}}})
         .to_string()
@@ -36,7 +24,7 @@ fn manifest(setting: Value) -> String {
 
 #[test]
 fn seeded_linux_update_plan_binds_the_installed_product() {
-    let boot = bootstrap(&mut Fixture::new());
+    let boot = linux_bootstrap(&mut Fixture::new());
     let bytes = boot.to_string();
     let app = manifest(json!({"mode":"nextLaunch"}));
     let files: Files = &[
@@ -96,7 +84,7 @@ fn seeded_linux_update_plan_binds_the_installed_product() {
 
 #[test]
 fn seeded_linux_live_updates_require_each_slot_meaning_once() {
-    let boot = bootstrap(&mut Fixture::new()).to_string();
+    let boot = linux_bootstrap(&mut Fixture::new()).to_string();
     for cmd in ["exact check linux", PLAN] {
         for (setting, ok) in [
             (
@@ -140,7 +128,7 @@ fn seeded_linux_publication_checks_the_packages_and_the_installed_identity() {
     };
     use exact_linux_api as api;
     let mut f = Fixture::new();
-    let mut boot = bootstrap(&mut f);
+    let mut boot = linux_bootstrap(&mut f);
     let dir = Scratch::new(&[
         ("app.contract", LIVE),
         ("app.json", br#"{"app":{"id":"test.app","name":"Example"}}"#),
@@ -208,7 +196,7 @@ fn seeded_linux_publication_checks_the_packages_and_the_installed_identity() {
 fn seeded_linux_damage_to_the_launcher_cannot_change_the_origin() {
     use exact_linux_api::delivery::package::{blob, Stamp};
     use std::io::Cursor;
-    let boot = bootstrap(&mut Fixture::new());
+    let boot = linux_bootstrap(&mut Fixture::new());
     let stamp = Stamp {
         bootstrap: serde_json::from_value(boot).unwrap(),
         embedded: blob(PLAIN),
@@ -239,7 +227,7 @@ fn seeded_linux_drawing_publication_preserves_the_installed_native_interface() {
         delivery::{linked, package},
     };
     let mut f = Fixture::new();
-    let mut boot = bootstrap(&mut f);
+    let mut boot = linux_bootstrap(&mut f);
     let (source, app, activities) = super::authored::drawing_sample();
     let app = app.replace("org.example.departure", "test.app");
     let native = linked::Native {

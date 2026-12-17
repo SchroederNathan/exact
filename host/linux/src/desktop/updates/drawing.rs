@@ -30,6 +30,7 @@ pub(in crate::desktop) fn installed(
     exe: &Path,
     worker: &Path,
     verify: bool,
+    entry: LaunchUrl,
     check: impl FnOnce(&Content) -> Result<(), String>,
     show: impl FnOnce(Launch, Content, Option<Witness>) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -66,6 +67,7 @@ pub(in crate::desktop) fn installed(
         return Ok(());
     }
     let app = Installation {
+        entry,
         online: true,
         origin: boot.origin,
         presenter,

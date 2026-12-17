@@ -1322,6 +1322,8 @@ pub(super) fn drawing_sample() -> (String, String, &'static [u8]) {
 #[test]
 fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
     let (source, app, placement) = drawing_sample();
+    let boot =
+        super::mobile::linux_bootstrap(&mut super::mobile::common::Fixture::new()).to_string();
     let logic=b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries); exact_logic_abi::export_draw!(sample_data::Queries);";
     let projector = (
         "projector/src/lib.rs",
@@ -1418,8 +1420,6 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
                 "\"drawing\":",
                 r#""updates":{"mode":"nextLaunch"},"drawing":"#,
             );
-            let boot =
-                super::updates::bootstrap(&mut super::mobile::common::Fixture::new()).to_string();
             let mut signed_files = files.clone();
             signed_files[1].1 = signed.as_bytes();
             assert_ne!(run(command, &signed_files).0.exit_code, 0);
@@ -1457,8 +1457,6 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
                 .contains("libwebkitgtk-6.0"));
         }
         if !command.contains("build") || command.contains("--release") {
-            let boot =
-                super::updates::bootstrap(&mut super::mobile::common::Fixture::new()).to_string();
             web.push(("delivery.json", boot.as_bytes()));
             assert_ne!(run(command, &web).0.exit_code, 0);
             let signed = page.replace("org.example.departure", "test.app").replace(
