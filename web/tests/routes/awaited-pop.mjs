@@ -494,6 +494,41 @@ async function entryRecordWork(page, size, scroll, mode) {
   assert.ok(work.restore.reads<=3, 'Back shares its decoded entry records');
 }
 
+async function adjacentBack(page, change) {
+  const result=await page.evaluate(`(async()=>{
+    const field=matrix.node('draft');
+    field.focus();
+    const source=navigation.currentEntry;
+    const state=source.getState();
+    state.host='saved';
+    const change=${JSON.stringify(change)};
+    if(change==='visit')state.router.stack.at(-1)[0]+=100;
+    if(change==='scope')state.scope+='other';
+    navigation.updateCurrentEntry({state});
+    matrix.node('push').click();
+    if(change==='restore')dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    if(change==='duplicate')history.pushState(null,'','/detail');
+    if(change==='intervening')navigation.updateCurrentEntry({state:navigation.currentEntry.getState()});
+    (${holdRequests})();
+    matrix.enumerations=matrix.historicalReads=0;
+    matrix.node('back').click();
+    const counts=[matrix.enumerations,matrix.historicalReads,matrix.pendingRequests()];
+    if(matrix.pendingRequests())await matrix.deliver();
+    return {counts,path:location.pathname,same:source===navigation.currentEntry,
+      host:navigation.currentEntry.getState().host,focus:document.activeElement===field};
+  })()`);
+  if(change==='visit'||change==='scope'){
+    assert.deepEqual(result.counts,[1,1,0],'a foreign record cannot select a traversal');
+    assert.equal(result.same,false);
+  }else{
+    assert.deepEqual(result.counts,change?[1,1,1]:[0,0,1],'an adjacent Back uses the last verified push');
+    assert.equal(result.same,true);
+    assert.equal(result.host,'saved');
+    assert.equal(result.focus,true);
+  }
+  assert.equal(result.path,'/');
+}
+
 async function focusHistoryWork(page, mode) {
   const result = await page.evaluate(`(async()=>{
     matrix.node('draft').focus();
@@ -566,6 +601,21 @@ async function nativeDoubleBack(page, {click,wait}) {
 
 export function awaitedPopTests(test,run,mode,helpers,deadline) {
   const {check,mutation} = helpers;
+  const adjacent = change => page=>adjacentBack(page,change);
+  for (const change of ['', 'visit', 'scope', 'intervening', 'restore', 'duplicate']) {
+    check('adjacent Back '+(change||'direct'),adjacent(change),{fixture:'window'});
+  }
+  for (const [change,from,to] of [
+    ['', 'at>0&&recentPush?.visit===id', 'false'],
+    ['visit', 'recentPush?.visit===id', 'recentPush'],
+    ['scope', 'from&&record?.scope===routeScope', 'from'],
+    ['restore', 'recentPush=null;', ''],
+    ['intervening', 'recentPush=navigationType===', 'if(navigationType)recentPush=navigationType==='],
+  ]) {
+    const why = change==='visit'||change==='scope' ? 'a foreign record cannot select a traversal' :
+      'an adjacent Back uses the last verified push';
+    check('adjacent Back seed '+(change||'lookup'),adjacent(change),mutation(from,to,why,'window'));
+  }
   const focus = page=>focusHistoryWork(page,mode);
   check('focus reuse',focus,{fixture:'window'});
   for(const [field,from,to] of [
