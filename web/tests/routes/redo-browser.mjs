@@ -721,6 +721,7 @@ async function visitRefusal(page) {
   const records = () => page.evaluate(() => navigation.entries().map(entry => entry.getState()));
   await press(page, 'pushA');
   await shownDraft(page).fill('accepted draft');
+  const {index, stack} = await read(page);
   const before = await records();
   await page.evaluate(() => {
     const native = navigation.updateCurrentEntry;
@@ -728,6 +729,7 @@ async function visitRefusal(page) {
     navigation.updateCurrentEntry = function({state}) {
       if (Object.values(state.kept ?? {}).some(row => row[0] === 'refused draft')) {
         window.keptWriteRefused = true;
+        navigation.updateCurrentEntry = native;
         return native.call(this, {state:{...state, uncloneable:Symbol()}});
       }
       return native.call(this, {state});
@@ -737,7 +739,14 @@ async function visitRefusal(page) {
   assert.equal(await page.evaluate(() => window.keptWriteRefused), true, 'the edited row reached the refusing writer');
   assert.deepEqual(await records(), before, 'a refused write preserves every entry');
   await press(page, 'idle');
-  assert.equal(await shownDraft(page).inputValue(), 'accepted draft', 'a refused write restores the live own value');
+  assert.equal(await shownDraft(page).inputValue(), 'accepted draft', 'a refused write restores the field');
+  // The field can reuse its last binding. A new entry copies the live row for the covered visit.
+  await press(page, 'pushB');
+  const next = await read(page);
+  assert.deepEqual([next.index, next.address], [index + 1, '/b'], 'the next push creates an entry');
+  const draft = await page.evaluate(id => navigation.currentEntry.getState().kept[id][0], stack.at(-1)[0]);
+  assert.equal(draft, 'accepted draft', 'a refused write restores the live own value');
+  await traverse(page, -1, index);
   await page.reload();
   assert.equal(await shownDraft(page).inputValue(), 'accepted draft', 'a refused value cannot return after reload');
   return {refused:true, restored:'accepted draft'};
@@ -1079,7 +1088,8 @@ export function redoBrowserTests({test, afterAll}) {
           if (refusal) {
             await assert.rejects(() => journey(page, outside, job), error =>
               error.code === 'ERR_ASSERTION' && error.message.split('\n',1)[0] === refusal &&
-              (!copies || error.actual[5] === copies));
+              (!copies || error.actual[5] === copies) &&
+              (label !== 'visit-refusal-seed' || error.actual === 'refused draft' && error.expected === 'accepted draft'));
             assert.deepEqual([...errors, ...host.failures.slice(firstFailure)], []);
             console.info('ROUTE_KEPT_SEED', JSON.stringify({mode, label, refusal, copies}));
             return;
