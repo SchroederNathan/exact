@@ -375,6 +375,7 @@ grow = [
   [6, "Leave native scroll policies inert in static and reactive HTML (LLP 1263.000 D5)."],
   [23, "Project unavailable native readings in documents and omit native scroll edge effects (LLP 1263.000 D5)."],
   [3, "Keep native view margin bindings out of browser attributes and effects (LLP 1263.000 D5.2)."],
+  [112, "Cover explicitly visible descendants of covered route and split panes, keep them out of focus, and cancel interactivity transitions on inert flips (LLP 1172.007.000 D6)."],
 ]
 
 [[piece]]
