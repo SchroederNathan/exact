@@ -88,7 +88,7 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
         }
     }
     let project = fixture.join("Observe.xcodeproj");
-    let derived = root().join("target/dialog-xctest");
+    let derived = build::product_directory("dialog-xctest");
     let common = strings(&[
         "-project",
         project.to_str().unwrap(),
