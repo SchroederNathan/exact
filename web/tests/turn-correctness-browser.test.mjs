@@ -993,6 +993,33 @@ function trackBlurWrites(html) {
     };
     function cacheRefuse(){`);
 }
+async function syntheticBlur(refuse){
+ const input=get('modal-blur'),posted=[],writes=[];
+ window.fetch=()=>{posted.push(location.pathname);return new Promise(()=>{})};
+ const push=history.pushState;
+ history.pushState=function(...args){
+  writes.push([args[2],get('blurred').textContent]);
+  if(refuse)throw new DOMException('push refused','SecurityError');
+  return push.apply(this,args);
+ };
+ input.focus();
+ input.addEventListener('blur',()=>input.dispatchEvent(new FocusEvent('blur')),{capture:true,once:true});
+ click('push');
+ const accepted=get('blurred').textContent;
+ await Promise.resolve();
+ return [accepted,get('blurred').textContent,writes,posted,location.pathname,pageErrors];
+}
+for(const name of ['blur','blur-release','blur-plain','blur-plain-release']){
+ test(name+' defers a synthetic blur on the departing field to its own turn',async()=>{
+  const run=(refuse,mutate)=>page(name,e=>e(`(${syntheticBlur})(${refuse})`),mutate,
+   "!!navigation.currentEntry?.getState()?.router");
+  const single=['/other','1'];
+  expect(await run(false)).toEqual(['1','2',[single],['/other','/other'],'/other',[]]);
+  expect(await run(true)).toEqual(['0','0',[single,single],[],'/',[]]);
+  const mixed=await run(false,s=>once(s,'e.isTrusted?routeFieldEvent(e,run):run(e)','routeFieldEvent(e,run)'));
+  expect(mixed).toEqual(['2','2',[['/other','2']],['/other'],'/other',[]]);
+ });
+}
 async function duringBlur(kind,from) {
  const start=navigation.currentEntry.key;
  const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));

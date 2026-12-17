@@ -664,7 +664,7 @@ fn runtime_for(
     }
     if route_blur && kinds.contains(&EventKind::Blur) {
         out.push_str(
-            "if(row.event[0]==='blur'){n.addEventListener('blur',e=>routeFieldEvent(e,run),row.event[1]==='Capture');return;}",
+            "if(row.event[0]==='blur'){n.addEventListener('blur',e=>e.isTrusted?routeFieldEvent(e,run):run(e),row.event[1]==='Capture');return;}",
         );
     }
     if kinds.contains(&EventKind::Selectionchange) || kinds.contains(&EventKind::Select) {
