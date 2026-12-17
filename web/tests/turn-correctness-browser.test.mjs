@@ -1064,6 +1064,7 @@ for(const name of ['blur','blur-release','blur-plain','blur-plain-release']){
  });
 }
 async function duringBlur(kind,from) {
+ const rollback=kind.startsWith('rollback');
  const start=navigation.currentEntry.key;
  const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
  const field=get('draft-0');
@@ -1093,7 +1094,7 @@ async function duringBlur(kind,from) {
   const write=history[method];
   history[method]=function(...args){
    writes.push([method,args[2],get('route').textContent,modals]);
-   if(kind==='rollback')throw new DOMException('history write rejected','SecurityError');
+   if(rollback)throw new DOMException('history write rejected','SecurityError');
    return write.apply(this,args);
   };
  }
@@ -1105,15 +1106,15 @@ async function duringBlur(kind,from) {
    get('modal-blur').focus();
    get('modal-blur').blur();
   });
- }else get(kind==='refuse'?'refuse-blur':'modal-blur').focus();
- if(kind==='rollback')window.beforePush?.();
+ }else if(kind!=='rollback-push')get(kind==='refuse'?'refuse-blur':'modal-blur').focus();
+ if(rollback)window.beforePush?.();
  if(from){
   try{await navigation.back().finished}
   catch(error){if(error.name!=='AbortError')throw error}
  }else click('push');
  await frame();
  const result={writes:writes.slice(),requests:requests.slice(),modals,errors:pageErrors};
- if(kind==='rollback'){
+ if(rollback){
   result.open=get('notice').open;
   if(window.restored)result.restored=restored();
  }
@@ -1123,7 +1124,7 @@ async function duringBlur(kind,from) {
  if(kind==='refuse'){
   for(const id of ['other','list','back']){click(id);await frame()}
  }
- if(kind==='refuse'||kind==='rollback'){
+ if(kind==='refuse'||rollback){
   const input=get('draft-0');
   result.draft=input&&!input.closest('[inert]')?input.value:null;
  }
@@ -1152,7 +1153,7 @@ function stopAt(route,blurs,accepted,writes=1){
 }
 function runBlur(name,kind,mutate=s=>s,from){
  return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)},${JSON.stringify(from)})`),
-  html=>mutate(kind==='rollback'&&!from&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
+  html=>mutate(kind.startsWith('rollback')&&!from&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
 }
 function paintOnBlur(){
  const push=history.pushState;
@@ -1178,15 +1179,16 @@ for(const name of ['blur-leaf','blur-leaf-release']){
  });
 }
 for(const name of ['blur-viewport','blur-viewport-release']){
- test(name+' restores the retained list when history refuses the redirect',async()=>{
-  const result=await runBlur(name,'rollback');
-  expect([result.route,result.draft,result.restored,result.errors]).toEqual([
-   ['/','/','/'],'preserved',[true,true,true],[],
-  ]);
-  const repainted=await runBlur(name,'rollback',s=>once(s,'putBack(saved);',
-   'putBack(saved);prepared=view();commitView();'));
-  expect(repainted).toEqual({...result,restored:[false,true,true]});
- });
+ for(const [kind,destination] of [['rollback','/other'],['rollback-push','/detail']]){
+  test(name+' restores the retained list when history refuses '+destination,async()=>{
+   const result=await runBlur(name,kind);
+   expect(result).toEqual({route:['/','/','/'],draft:'preserved',restored:[true,true,true],errors:[],
+    writes:[['pushState',destination,destination,0]],blurred:'0',requests:[],modals:0,open:false});
+   const repainted=await runBlur(name,kind,s=>once(s,'putBack(saved);',
+    'putBack(saved);prepared=view();commitView();'));
+   expect(repainted).toEqual({...result,restored:[false,true,true]});
+  });
+ }
 }
 for(const name of ['blur-plain','blur-plain-release']){
  test(name+' queues unrelated actions even without a covered region',async()=>{
