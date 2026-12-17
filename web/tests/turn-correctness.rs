@@ -1,5 +1,7 @@
 use std::path::Path;
 
+#[path = "support/blur_redirects.rs"]
+mod blur_redirects;
 #[path = "support/script_bytes.rs"]
 mod script_bytes;
 use script_bytes::{inline_script_sizes, script_failures};
@@ -290,77 +292,7 @@ component App:
         "            text e.fragment testId=`fragment-${e.name}`\n            text e.name",
     );
     covered_publications("blur-frag", &fragment);
-    let cold = replace_fixture(
-        source,
-        "    detail \"/detail\"",
-        "    detail \"/detail\"\n    redirected \"/redirect\"",
-    );
-    let cold = replace_fixture(&cold, redirect, "    nav = push(nav, \"/redirect\")\n");
-    // Give the redirect a view large enough for its own route module.
-    let items = |indent: &str, count| {
-        (0..count)
-            .map(|i| format!(r#"{indent}text `Item {i} ${{blurred}}` testId="item-{i}""#))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let (flat, _) = cold.split_once("      for t in nav.tabs").unwrap();
-    let flat = format!(
-        "{flat}      if top(nav).name == \"redirected\":\n{}\n",
-        items("        ", 32)
-    );
-    publish("blur-coldflat-release", &flat, false);
-    let items = items("              ", 9);
-    let cold = replace_fixture(
-        &cold,
-        "            text e.name",
-        &format!("            if e.name == \"redirected\":\n{items}\n            text e.name"),
-    );
-    publish("blur-coldview-release", &cold, false);
-    publish("blur-cold-edit-release", &change_before_blur(&cold), false);
-    for (layout, first, indent, condition) in [
-        ("flat", &flat, "      ", "top(nav)"),
-        ("view", &cold, "            ", "e"),
-    ] {
-        let focus = replace_fixture(
-            first,
-            "focus=receive autofocus",
-            "focus=pushDetail autofocus",
-        );
-        publish(&format!("blur-focus-{layout}-release"), &focus, false);
-        let replace = replace_fixture(&focus, "focus=pushDetail", "focus=replaceDetail");
-        let replace = replace_fixture(
-            &replace,
-            "  action receive:",
-            "  action replaceDetail:\n    nav = replace(nav, \"/detail\")\n  action receive:",
-        );
-        publish(&format!("blur-replace-{layout}-release"), &replace, false);
-        if layout == "view" {
-            publish("blur-replace", &replace, true);
-        }
-        let two = replace_fixture(
-            first,
-            "    redirected \"/redirect\"",
-            "    redirected \"/redirect\"\n    second \"/second\"",
-        );
-        let two = replace_fixture(
-            &two,
-            "  action refuseBlur:\n    blurred = 1 / divisor",
-            r#"  mutation otherReply as shape SaveReply
-  action refuseBlur:
-    blurred = blurred + 10
-    nav = push(nav, "/second")
-    send otherReply = storeDraft("again")"#,
-        );
-        let two = replace_fixture(&two, "    showModal(\"notice\")\n", "");
-        let branch = format!("{indent}if {condition}.name == \"redirected\":");
-        let rows = (0..32)
-            .map(|i| format!("{indent}  text `Second {i} ${{blurred}}`"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let both = format!("{indent}if {condition}.name == \"second\":\n{rows}\n{branch}");
-        let two = replace_fixture(&two, &branch, &both);
-        publish(&format!("blur-two-{layout}-release"), &two, false);
-    }
+    blur_redirects::publish_redirects(source, redirect);
     let effects = "    send reply = storeDraft(\"redirect\")\n    showModal(\"notice\")\n";
     assert_eq!(source.matches(redirect).count(), 1);
     assert_eq!(source.matches(effects).count(), 1);
