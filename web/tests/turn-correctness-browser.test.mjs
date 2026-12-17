@@ -496,6 +496,18 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
  });
 }
 
+for(const layout of ['flat','view']){
+ const name='blur-focus-'+layout+'-release';
+ test(name+' opens the dialog once when its autofocus handler navigates',async()=>{
+  const run=async mutate=>(await coldBlur(name,'accept',mutate))[1];
+  const redirect='/redirect',detail='/detail';
+  expect(await run()).toEqual([detail,detail,detail,'1',true,[redirect,detail],[redirect],layout==='flat'?null:'Item 8 1',[]]);
+  const duplicate=await run(s=>once(s,'routeBlur.steps=[];','routeBlur.retry=retry;routeBlur.steps=[];'));
+  expect(duplicate).toEqual([redirect,redirect,redirect,'2',true,[redirect,redirect],[redirect,redirect],
+   layout==='flat'?'Item 8 2':'Item 8 1',[]]);
+ });
+}
+
 async function failedImport(kind){
  const hold=Promise.withResolvers(),reported=Promise.withResolvers(),writes=[],requests=[];
  window.redirectLoad=hold.promise;
@@ -607,7 +619,7 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
   "!!navigation.currentEntry?.getState()?.router");
   const expected=[[true,'/'],'/redirect','1',true,[['/redirect',false,1]],['/'],['/redirect'],[]];
   expect(await run(s=>s)).toEqual(expected);
-  const late=await run(s=>once(s,'if(!routeBlur.pending&&routeBlur.retry!==false)','if(!routeBlur.retry)'));
+  const late=await run(s=>once(s,'if(!routeBlur.pending&&retry!==false)','if(!retry)'));
   expect(late).toEqual([[true,'/'],'/redirect','1',true,[['/redirect',true,0]],['/redirect'],['/redirect'],[]]);
  });
 }

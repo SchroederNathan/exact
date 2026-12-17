@@ -276,8 +276,8 @@ pub(super) fn split(
     if stubs.is_empty() {
         return Ok(library.to_owned());
     }
-    // Focus has already left the field when an unloaded redirect resumes.
-    // Only the enclosing turn can retry both actions or discard them together.
+    // A redirect retries with its enclosing turn. Consume its steps before
+    // a released command can start a new navigation, such as dialog autofocus.
     let blur = declares.contains_key("routeBlur");
     let fields: Vec<String> = context
         .iter()
@@ -372,9 +372,11 @@ p.then(()=>resume(again),e=>{if(tr&&again)resume(false);console.error(e)});"
                 (
                     "try{a?.blur()}finally{routeBlur.field=null}",
                     "try{
+  const retry=routeBlur.retry;
+  routeBlur.retry=null;
   routeBlur.steps=[];
-  for(const again of routeBlur.retry||[])routeFieldEvent({target:a},again);
-  if(!routeBlur.pending&&routeBlur.retry!==false)a?.blur();
+  for(const again of retry||[])routeFieldEvent({target:a},again);
+  if(!routeBlur.pending&&retry!==false)a?.blur();
   if(routeBlur.pending)throw routeBlur.pending;
 }finally{routeBlur.field=routeBlur.steps=routeBlur.pending=null}",
                 ),

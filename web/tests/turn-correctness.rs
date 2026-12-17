@@ -310,6 +310,12 @@ component App:
         ("flat", &flat, "      ", "top(nav)"),
         ("view", &cold, "            ", "e"),
     ] {
+        let focus = replace_fixture(
+            first,
+            "focus=receive autofocus",
+            "focus=pushDetail autofocus",
+        );
+        publish(&format!("blur-focus-{layout}-release"), &focus, false);
         let two = replace_fixture(
             first,
             "    redirected \"/redirect\"",
