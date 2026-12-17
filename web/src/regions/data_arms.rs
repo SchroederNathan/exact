@@ -26,14 +26,13 @@ use std::collections::{BTreeMap, BTreeSet};
 const ARMS: &str = "$a";
 /// How a route module that holds its view exports it.
 pub(super) const ARM_EXPORT: &str = "export function regionArm($a){";
-/// The library's read of the router's top entry, which every navigation replaces.
-const VISIT: &str = "routeTop";
 /// The least view code worth a fetch of its own.
 pub(super) const ARM_BYTES: usize = 1_024;
 const HEAD: &str = "function regionLibrary($c){";
 /// The names the moved views add to the library and read from the runtime module.
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 9] = [
     "regionTurn",
+    "regionWait",
     "regionArm",
     "regionArms",
     "regionScope",
@@ -168,7 +167,7 @@ pub(super) fn split(
         .position(|s| s.hoisted && s.names == ["turn"]);
     let Some(turn) = turn.filter(|_| {
         !a.bound["turn"].iter().any(|u| u.write)
-            && a.statements.iter().any(|s| s.names == [VISIT])
+            && a.statements.iter().any(|s| s.names == ["routeTop"])
             && !NAMES.iter().chain([&ARMS]).any(|n| taken(n))
     }) else {
         return Ok(library.to_owned());
@@ -276,8 +275,6 @@ pub(super) fn split(
     if stubs.is_empty() {
         return Ok(library.to_owned());
     }
-    // A redirect retries with its enclosing turn. Consume its steps before
-    // a released command can start a new navigation, such as dialog autofocus.
     let blur = declares.contains_key("routeBlur");
     let fields = a.context_fields(&declares, &context);
     let mut out = HEAD.to_owned();
@@ -294,41 +291,22 @@ pub(super) fn split(
             continue;
         }
         if i + 1 == a.statements.len() {
-            out.push_str(concat!(
-                "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
-                "if(routeTop()!==o)regionVisit++;",
-            ));
-            if blur {
-                // A later field can need another module. Replay every accepted edit
-                // from this attempt along with the action that suspended it.
-                out.push_str(
-                    "if(routeBlur.field&&(p||v==='Accepted'))routeBlur.steps.push(()=>turn(...a));",
-                );
-            }
-            out.push_str("if(!p)return v;");
-            if blur {
-                out.push_str("if(routeBlur.field){routeBlur.pending={regionPending:p,again:routeBlur.steps};return v;}");
-            }
-            out.push_str("const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;");
             out.push_str(if blur {
-                // A failed import discards the captured actions. A different field
-                // focused during the wait still belongs to the browser's arrival.
-                "const again=turn.error.again;
-delete turn.error.again;
-function resume(blur){
-  if(t!==regionVisit||u!==location.href)return;
-  routeBlur.retry=blur;
-  if(tr)traversing=tr;
-  try{if(turn(...a)==='Deferred')return}finally{routeBlur.retry=null;if(tr)traversing=false}
-  if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();
-}
-p.then(()=>resume(again),e=>{if(tr&&again)resume([]);console.error(e)});"
+                // An import can outlive many visits. Its callbacks may retain a
+                // token, but only the live visit may hold the captured edits.
+                include_str!("data-blur.js")
             } else {
-                "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}routeRestore();})()):turn(...a)),e=>console.error(e));"
+                concat!(
+                    "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
+                    "if(routeTop()!==o)regionVisit++;",
+                    "if(!p)return v;",
+                    "const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
+                    "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}routeRestore();})()):turn(...a)),e=>console.error(e));",
+                    "return 'Deferred'}",
+                    "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
+                )
             });
             out.push_str(concat!(
-                "return 'Deferred'}",
-                "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
                 "const regionArms=new Map();",
                 "function regionArm(name){let f=regionArms.get(name);if(!f){const m=regionLoaded.get(name);",
                 "if(!m)throw{regionPending:regionModule(name)};",
@@ -338,14 +316,14 @@ p.then(()=>resume(again),e=>{if(tr&&again)resume([]);console.error(e)});"
             ));
         }
         let text = a.text(s);
-        match i == turn {
-            true => out.push_str(
-                &text
-                    .strip_prefix("function turn(")
-                    .map(|rest| format!("function regionTurn({rest}"))
-                    .ok_or("The library's turn is not one function declaration")?,
-            ),
-            false => out.push_str(text),
+        if i == turn {
+            let rest = text
+                .strip_prefix("function turn(")
+                .ok_or("The library's turn is not one function declaration")?;
+            out.push_str("function regionTurn(");
+            out.push_str(rest);
+        } else {
+            out.push_str(text);
         }
         if !out.ends_with([';', '}']) {
             out.push(';');

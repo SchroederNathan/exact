@@ -123,7 +123,7 @@ export function blurRedirectTests(page,once){
    const pending=await e("get('modal-blur').focus();click('push');Object.hasOwn(window.suspension,'again')");
    await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')");
    return [pending,await e("Object.hasOwn(window.suspension,'again')")];
-  },s=>once(mutate(s),'const again=turn.error.again;', 'window.suspension=turn.error;const again=turn.error.again;'),
+  },s=>once(mutate(s),'regionWait(p,regionVisit.token);','window.suspension=turn.error;regionWait(p,regionVisit.token);'),
   "!!navigation.currentEntry?.getState()?.router","window.fetch=()=>new Promise(()=>{})");
   expect(await retained(s=>s)).toEqual([false,false]);
   expect(await retained(s=>once(s,'delete turn.error.again;',''))).toEqual([true,true]);
@@ -262,7 +262,7 @@ export function blurRedirectTests(page,once){
    expect(await run('push')).toEqual([home,home,home,[],[],1,[]]);
    expect(await run('back')).toEqual([waiting,home,detail,[],[],1,[]]);
    expect(await run('supersede')).toEqual([waiting,other,other,['/other'],[],1,[]]);
-   const stale=await run('back',s=>once(s,'if(tr&&again)resume([]);',''));
+   const stale=await run('back',s=>once(s,'!loaded&&!(tr&&again)','!loaded'));
    expect(stale).toEqual([waiting,waiting,detail,[],[],1,[]]);
   });
  }
@@ -301,6 +301,33 @@ export function blurRedirectTests(page,once){
    "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
   "!!navigation.currentEntry?.getState()?.router",init);
  }
+ test('a stalled import releases each superseded field edit and its outer action',async()=>{
+  const watch='delete turn.error.again;';
+  const run=mutate=>heldRoutes('blur-cold-edit-release',async(e,release,send)=>{
+   const retained=async()=>{
+    await send('HeapProfiler.collectGarbage');
+    return e('references.map(pair=>pair.map(ref=>!!ref.deref()))');
+   };
+   await e('window.references=[]');
+   for(const text of ['first','second','last']){
+    await e("get('modal-blur').focus();get('modal-blur').select()");
+    await send('Input.insertText',{text});
+    await e("click('push')");
+   }
+   expect(await e('waiting')).toBe('redirected');
+   const pending=await retained();
+   await e("click('other')");
+   const superseded=await retained();
+   await release('redirected');
+   expect(await e('[location.pathname,readState()[4],pageErrors]')).toEqual(['/other',[],[]]);
+   return [pending,superseded];
+  },s=>once(mutate(s),watch,'references.push([new WeakRef(turn.error.again),new WeakRef(a)]);'+watch));
+  const live=[true,true],gone=[false,false];
+  expect(await run(s=>s)).toEqual([[gone,gone,live],[gone,gone,gone]]);
+  const retained=await run(s=>once(s,'p.then(()=>resume(true)',
+   'const held=regionVisit;p.then(()=>held&&resume(true)'));
+  expect(retained).toEqual([[live,live,live],[live,live,live]]);
+ });
  test('a keyup window command waits for the redirect and runs only once',async()=>{
   const init=`window.effects=(${trackWindows})();
    window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
@@ -352,7 +379,7 @@ export function blurRedirectTests(page,once){
    },mutate);
    const first=['/redirect','redirect'],both=['modal-blur','refuse-blur'];
    expect(await run()).toEqual([null,['/second','/second','11',['/redirect','/second'],[first,['/second','again']],both,[]]]);
-   const early=await run(s=>once(s,"return 'Deferred'}","return}"));
+   const early=await run(s=>once(s,"regionWait(p,regionVisit.token);\n  return 'Deferred';","regionWait(p,regionVisit.token);"));
    expect(early).toEqual(['modal-blur',['/redirect','/redirect','12',['/redirect','/redirect'],
     [first,['/redirect','again'],first],[...both,'modal-blur'],[]]]);
   });
