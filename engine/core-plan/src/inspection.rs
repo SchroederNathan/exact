@@ -1,5 +1,7 @@
 //! Admission of the tables, bindings and nodes selected by a product.
 use super::*;
+use crate::{sites::props, vocab::PropId};
+use exact_plan::EventKind;
 
 pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
     p: &Plan,
@@ -919,16 +921,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         #[cfg(exact_native)]
         if p.router.is_some()
             && n.parent.is_some_and(|id| {
-                p.node(id).bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    b.kind == BindingKind::Prop
-                        && b.id == crate::vocab::PropId::NavigationKey as u16
-                })
+                props(p, &p.node(id)).any(|b| b.id == PropId::NavigationKey as u16)
             })
-            && n.bindings.iter().any(|id| {
-                let b = p.binding(id);
-                b.kind == BindingKind::Prop
-                    && b.id == crate::vocab::PropId::SemanticTag as u16
+            && props(p, &n).any(|b| {
+                b.id == PropId::SemanticTag as u16
                     && direct(p.code(b.expr), Opcode::Str).is_none()
                     && code::closed_values(p, &b, |v| (v.as_str()? != "header").then_some(()))
                         .is_none()
@@ -948,12 +944,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let text = matches!(lookup(&key), Some(Lower::Node(k)) if k.is_text());
         let name = catalog::name(catalog::NODES, n.node_type.into());
         if name == Some("Video") {
-            for id in n.bindings.iter() {
-                let b = p.binding(id);
-                if b.kind != BindingKind::Prop {
-                    continue;
-                }
-                if b.id == crate::vocab::PropId::SemanticTag as u16
+            for b in props(p, &n) {
+                if b.id == PropId::SemanticTag as u16
                     && direct(p.code(b.expr), Opcode::Str)
                         .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
                 {
@@ -1013,39 +1005,36 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             mapped("layout.control-metrics".into(), 1);
         }
         for h in n.handlers.iter().map(|id| p.handler(id)) {
-            if h.event == exact_plan::EventKind::Drop
-                && !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                    b.kind == BindingKind::Prop
-                        && catalog::name(catalog::PROPS, b.id) == Some("dropAccept")
-                })
-            {
-                mapped("handlers.drop-target".into(), 1);
-            }
-            #[cfg(not(exact_core_no_std))]
-            if h.event == exact_plan::EventKind::Pan
-                && host == AdmissionHost::AndroidCanvas
-                && presentation::owns_drag(p, &n)
-            {
-                mapped("handlers.pan-target".into(), 1);
-            }
-            if h.event == exact_plan::EventKind::Submit
-                && lookup("handlers.event.submit").is_some()
-                && !sites::submit_target(p, &n, name)
-            {
-                mapped("handlers.submit-target".into(), 1);
-            }
-            if h.event == exact_plan::EventKind::Error
-                && lookup("handlers.event.error").is_some()
-                && name != Some("Image")
-            {
-                mapped("handlers.error-target".into(), 1);
-            }
-            if h.event == exact_plan::EventKind::Refresh
-                && lookup("handlers.event.refresh").is_some()
-                && !is_refresh_owner(n.node_type)
-            {
-                mapped("handlers.refresh-target".into(), 1);
-            }
+            let refusal = match h.event {
+                EventKind::Drop if !props(p, &n).any(|b| b.id == PropId::DropAccept as u16) => {
+                    "handlers.drop-target"
+                }
+                #[cfg(not(exact_core_no_std))]
+                EventKind::Pan
+                    if host == AdmissionHost::AndroidCanvas && presentation::owns_drag(p, &n) =>
+                {
+                    "handlers.pan-target"
+                }
+                EventKind::Submit
+                    if lookup("handlers.event.submit").is_some()
+                        && !sites::submit_target(p, &n, name) =>
+                {
+                    "handlers.submit-target"
+                }
+                EventKind::Error
+                    if lookup("handlers.event.error").is_some() && name != Some("Image") =>
+                {
+                    "handlers.error-target"
+                }
+                EventKind::Refresh
+                    if lookup("handlers.event.refresh").is_some()
+                        && !is_refresh_owner(n.node_type) =>
+                {
+                    "handlers.refresh-target"
+                }
+                _ => continue,
+            };
+            mapped(refusal.into(), 1);
         }
         if !is_refresh_owner(n.node_type) && node_binds_refreshing(p, &n) {
             mapped("prop.refreshing-target".into(), 1);
@@ -1463,12 +1452,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
     {
         for node in p.nodes.iter() {
-            for b in node
-                .bindings
-                .iter()
-                .map(|id| p.binding(id))
-                .filter(|b| b.kind == BindingKind::Prop)
-            {
+            for b in props(p, &node) {
                 native_tables::check_sheet(p, &node, &b, host == AdmissionHost::UIKit, &mut a);
             }
         }

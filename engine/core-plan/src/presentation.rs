@@ -1,7 +1,7 @@
 //! Apple timings are resolved once per plan and gated per mounted row. Rotation, scale,
 //! opacity and dimensions come from the mounted row, including in keyed lists.
 pub use crate::paint::rotates;
-use crate::sites::{enclosing, literal_prop};
+use crate::sites::{enclosing, literal_prop, props};
 use crate::AdmissionHost;
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
 use exact_plan::{
@@ -50,13 +50,11 @@ pub fn hears_pan(plan: &Plan) -> bool {
 
 pub fn owns_drag(plan: &Plan, node: &NodesRow) -> bool {
     may_have_gesture(plan, node)
-        || node.bindings.iter().any(|id| {
-            let b = plan.binding(id);
-            b.kind == BindingKind::Prop
-                && matches!(
-                    PropId::from_wire(b.id),
-                    Some(PropId::ReorderFor | PropId::HeightDragFor | PropId::TransformDragFor)
-                )
+        || props(plan, node).any(|b| {
+            matches!(
+                PropId::from_wire(b.id),
+                Some(PropId::ReorderFor | PropId::HeightDragFor | PropId::TransformDragFor)
+            )
         })
 }
 
@@ -480,12 +478,7 @@ fn photo_rotation<const CHOICES: bool>(
 /// A missing, ambiguous or computed target must not leave an inert handle.
 pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)> + '_ {
     plan.nodes.iter().enumerate().filter_map(|(i, node)| {
-        let prop = |id: PropId| {
-            node.bindings
-                .iter()
-                .map(|b| plan.binding(b))
-                .any(|b| b.kind == BindingKind::Prop && b.id == id as u16)
-        };
+        let prop = |id: PropId| props(plan, &node).any(|b| b.id == id as u16);
         let photo = prop(PropId::TransformDragFor);
         let sheet = prop(PropId::HeightDragFor);
         let geometry = node
@@ -694,11 +687,7 @@ pub fn uses_box_transform(plan: &Plan, node: &NodesRow, vector: bool) -> bool {
 /// string cannot establish which presenter owns the transform.
 /// Only product selection needs to prove that a key is always present.
 fn gesture_owner<const PRESENCE: bool>(plan: &Plan, node: &NodesRow) -> Option<Gesture> {
-    let mut datasets = node
-        .bindings
-        .iter()
-        .map(|id| plan.binding(id))
-        .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::Dataset as u16);
+    let mut datasets = props(plan, node).filter(|b| b.id == PropId::Dataset as u16);
     let Some(dataset) = datasets.next() else {
         return Some(Gesture::Absent);
     };
