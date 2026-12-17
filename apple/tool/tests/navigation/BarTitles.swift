@@ -16,14 +16,19 @@ func projectNativeNavigationItem(_ session: SessionView, _ controller: UIViewCon
   item.standardAppearance?.shadowColor = .magenta
   if #available(iOS 26, *) {
     session.projectedSubtitles.append(controller.navigationItem.subtitle)
-    session.projectedButton = controller.navigationItem.leftBarButtonItem?.title
+  } else {
+    session.projectedSubtitles.append(nil)
   }
+  session.projectedButton = item.leftBarButtonItem?.title
 }
 
 extension ChromeBarItemsMain {
-  @available(iOS 26, *)
   static func checkRouteChanges(_ session: SessionView, _ snap: Snapshot, _ item: UINavigationItem)
   {
+    func projected(_ subtitle: String) -> Bool {
+      if #available(iOS 26, *) { return session.projectedSubtitles == [subtitle] }
+      return session.projectedSubtitles == [nil]
+    }
     let entries = session.entriesByOutlet[1]
     let button = UInt64(SceneTable.chromeitem.rawValue) << 32 | 22
     let previous = snap.store.texts[button]
@@ -60,7 +65,7 @@ extension ChromeBarItemsMain {
     session.entriesByOutlet[1] = entries
     session.applyNavigationChrome(changed: true, coverage: [])
     check(
-      session.projectedSubtitles == ["Retained"] && session.projectedButton == "Done",
+      projected("Retained") && session.projectedButton == "Done",
       "reactivated route mixed revisions")
     check(
       item.scrollEdgeAppearance?.backgroundEffect != nil
@@ -121,7 +126,7 @@ extension ChromeBarItemsMain {
     session.projectedSubtitles.removeAll()
     session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: affected, touched: [31])
     check(
-      session.projectedSubtitles == ["Moved"] && session.projectedButton == nil
+      projected("Moved") && session.projectedButton == nil
         && item.leftBarButtonItem == nil, "old route kept a moved button")
     stale?.performWithSender(nil, target: nil)
     check(stale != nil && session.pressed.isEmpty, "retired route dispatched a moved button")
@@ -143,7 +148,7 @@ extension ChromeBarItemsMain {
       changed: false, coverage: [], itemRoutes: routes,
       nodesRemoved: true, touched: [31])
     check(
-      session.projectedSubtitles == ["Removed"] && session.projectedButton == nil
+      projected("Removed") && session.projectedButton == nil
         && item.leftBarButtonItem == nil && session.projectedBarItems[22] == nil,
       "removed button survived its node")
 
@@ -279,8 +284,8 @@ extension ChromeBarItemsMain {
       check(
         item.standardAppearance?.shadowColor == .magenta,
         "appearance refresh erased module decoration")
-      checkRouteChanges(session, snap, item)
     }
+    checkRouteChanges(session, snap, item)
     check(
       item.scrollEdgeAppearance?.backgroundEffect != nil, "styled title lost the bar's material")
     check(

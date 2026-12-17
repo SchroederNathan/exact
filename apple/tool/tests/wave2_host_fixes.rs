@@ -1237,15 +1237,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         ),
     ] {
         if (from == "touched.contains(title.subtitle)"
-            || from.starts_with("projectNativeNavigationItem")
-            || from.starts_with("r.table == SceneTable.node")
-            || from.starts_with("if let old = chromeItemRoute")
-            || from.starts_with("chromeItemRoute(id)")
-            || from.starts_with("let bar = controller.navigationController")
-            || from.starts_with("|| needsAppearance")
-            || from.starts_with("let barButton, projectedBarItems")
-            || from.starts_with("route: routeNode, back:")
-            || from.starts_with("title.projected"))
+            || from.starts_with("projectNativeNavigationItem"))
             && !stdout.contains("CHROME_NATIVE_SUBTITLE")
         {
             continue;
