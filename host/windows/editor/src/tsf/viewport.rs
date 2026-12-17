@@ -21,7 +21,7 @@ fn background(line: RopeSlice<'_>) -> bool {
     units >= 4096 || super::fallback::defer_layout(units, line.chunks().flat_map(str::encode_utf16))
 }
 
-fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
+pub(super) fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
     let mut tail = line.chars_at(line.len_chars());
     if tail.prev() != Some('\n') {
         return line;

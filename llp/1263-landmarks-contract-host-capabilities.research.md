@@ -380,6 +380,12 @@ With ordering limited to the outlet's siblings, UIKit chose light content above 
 
 On the open 951 point dual display the reference showed light icons on the detail photo. A standalone two-column UIKit split with the same photo and a 320 point sidebar reported the default style and showed dark icons both on direct display and after a push. The port matched that split. Leave the choice to UIKit when the page declares no style. These cases do not test an explicit status bar style.
 
+### R56. A system weight on two Apple hosts
+
+The detail heading requests weight 700. At 28 points the emphasized system role gave “Mount Fuji” a width of 132.996 points on the phone, matching UIKit semibold. UIKit bold measured 136.650 points. On the Mac the same role picked bold. A role alone cannot express a numeric weight on both hosts.
+
+Applying a weight trait to the system font matched the native advances for all nine named weights at 17, 28 and 44 points on each host, upright and italic. Between named weights the text engine uses the continuous Core Text trait. AppKit's system font convenience method can round to a named weight. The fallback check mixes the title with an emoji at weight 650 and keeps the title's face through resizing and a cache reset.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

@@ -9,10 +9,8 @@ use exact_plan_analysis::viewport_reads::Reads;
 
 pub(crate) fn viewport_field(name: &str) -> bool {
     viewport_size(name).is_some()
-        || matches!(
-            name,
-            "pointer" | "accessibilityTextSize" | "arrangementAvailable"
-        )
+        || name == "pointer"
+        || constant_field(name)
         || topology::Field::named(name).is_some()
 }
 
@@ -72,7 +70,7 @@ pub(crate) fn viewport_admit(
             {
                 return Err((row.name, format!("declare viewport.{name} as number")));
             }
-            if matches!(name, "prefersColorScheme" | "displayMode")
+            if matches!(name, "prefersColorScheme" | "displayMode" | "screenReader")
                 && plan.type_(plan.field(field).ty).kind != TypeKind::String
             {
                 return Err((row.name, format!("declare viewport.{name} as string")));
@@ -130,13 +128,18 @@ fn projected_viewport(plan: &Plan, reads: &Reads, gated: bool) -> bool {
         || gated
 }
 
+fn constant_field(name: &str) -> bool {
+    matches!(
+        name,
+        "screenReader" | "accessibilityTextSize" | "arrangementAvailable"
+    )
+}
+
 fn sampled_fields(reads: &Reads) -> impl Iterator<Item = &'static str> + '_ {
     exact_plan_analysis::viewport::FIELDS
         .iter()
         .copied()
-        .filter(|name| {
-            !matches!(*name, "accessibilityTextSize" | "arrangementAvailable") && reads.reads(name)
-        })
+        .filter(|name| !constant_field(name) && reads.reads(name))
 }
 
 fn viewport_sample(name: &str) -> Option<String> {
@@ -255,7 +258,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     for f in plan.type_(row.ty).fields.iter() {
         let name = plan.str(plan.field(f).name);
         names.push(name);
-        if matches!(name, "accessibilityTextSize" | "arrangementAvailable") {
+        if constant_field(name) {
             values.push(default(name)?);
             continue;
         }
@@ -325,6 +328,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     for (i, name) in names.iter().enumerate() {
         let check = match *name {
             "pointer" => "n==='fine'||n==='coarse'||n==='none'".to_owned(),
+            "screenReader" => "n==='unknown'".to_owned(),
             "accessibilityTextSize" | "arrangementAvailable" => "n===false".to_owned(),
             "devicePixelRatio" if optional_density => {
                 "n===null||(Number.isFinite(n)&&n>0)".to_owned()
@@ -573,12 +577,11 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
     } else {
         "commitView();"
     };
-    runtime = replace(
+    replace(
         &runtime,
         "putBack(saved);forced.clear();",
         &format!("putBack(saved);prepared=view();{repaint}forced.clear();"),
-    )?;
-    Ok(runtime)
+    )
 }
 const PLATFORM_SAMPLE_COUNT: &str = "$work.viewportSamples=($work.viewportSamples||0)+1;";
 
@@ -732,120 +735,5 @@ addEventListener('pagehide',platformPageHide);addEventListener('pageshow',platfo
 "#;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use exact_plan::{ResourcesId, ResourcesRow};
-
-    fn compiled() -> exact_plan::Plan {
-        contract::compile("type Viewport = {\n  width: number,\n}\ncomponent App:\n  resource viewport = exactViewport() as shape Viewport\n  view:\n    text `${viewport.width}`\n").unwrap()
-    }
-
-    #[test]
-    fn seeded_transactional_sample_requires_commit_and_rollback_hooks() {
-        let plan =
-            contract::compile(include_str!("../tests/fixtures/viewport/gated.contract")).unwrap();
-        let plan = Plan::new(&plan);
-        let runtime = crate::mutation::full_transaction();
-        assert!(platform_wire(&plan, runtime.clone()).is_ok());
-        for anchor in [
-            "const saved=snapshot();",
-            "commitView();",
-            "putBack(saved);forced.clear();",
-        ] {
-            for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(platform_wire(&plan, runtime.replace(anchor, &replacement))
-                    .unwrap_err()
-                    .contains(anchor));
-            }
-        }
-    }
-
-    #[test]
-    fn seeded_platform_counter_hooks_require_one_anchor() {
-        assert!(platform_helpers(PLATFORM_RUNTIME, true, false, true, false).is_ok());
-        for anchor in [
-            "/*platform.sample*/",
-            "/*platform.capability*/",
-            "/*platform.indices*/",
-            "/*platform.index-invalid*/",
-            "/*platform.turn-facts*/",
-            "/*platform.gate-read*/",
-            "/*platform.gate-dirty*/",
-            "/*platform.replay*/",
-            "/*platform.gate*/",
-        ] {
-            for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(platform_helpers(
-                    &PLATFORM_RUNTIME.replace(anchor, &replacement),
-                    true,
-                    false,
-                    true,
-                    false,
-                )
-                .is_err());
-            }
-        }
-    }
-    #[test]
-    fn viewport_refusals_name_the_condition_and_its_fix() {
-        type RefusalCase = (fn(&mut ResourcesRow), &'static str, &'static str);
-
-        let compiled = compiled();
-        let cases: [RefusalCase; 7] = [
-            (|r| r.args.len = 1, "arguments", "Call exactViewport()"),
-            (|r| r.keep = true, "keep", "Remove keep"),
-            (
-                |r| r.reader = true,
-                "store reader",
-                "answered by exactViewport()",
-            ),
-            (
-                |r| r.initial.len = 1,
-                "initial value",
-                "let the document answer",
-            ),
-            (
-                |r| r.placeholder = Some(ResourcesId(0)),
-                "placeholder",
-                "Remove the else clause",
-            ),
-            (
-                |r| r.placeholder_value.len = 1,
-                "placeholder",
-                "Remove the else clause",
-            ),
-            (|r| r.each.len = 1, "request family", "inside the component"),
-        ];
-        for development in [false, true] {
-            let mut plan = Plan::new(&compiled);
-            plan.facts.development = development;
-            platform_row(&plan, &plan.resources[0]).unwrap();
-            for (mutate, condition, fix) in cases {
-                let mut row = plan.resources[0].clone();
-                mutate(&mut row);
-                let reason = platform_row(&plan, &row).unwrap_err();
-                assert!(
-                    reason.contains(condition) && reason.contains(fix),
-                    "{reason}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn data_bake_cannot_turn_a_viewport_declaration_into_a_store_reader() {
-        let mut plan = compiled();
-        let before = plan.resources[0].clone();
-        let mut baked = contract::bake(plan.clone(), ()).unwrap();
-        assert_ne!(baked.resources[0].initial, before.initial);
-        baked.resources[0].reader = true;
-        assert!(platform_row(&Plan::new(&baked), &baked.resources[0]).is_err());
-        preserve_viewport_rows(&mut plan, |plan| {
-            *plan = baked;
-            Ok::<_, ()>(())
-        })
-        .unwrap();
-        assert_eq!(plan.resources[0], before);
-        platform_row(&Plan::new(&plan), &plan.resources[0]).unwrap();
-    }
-}
+#[path = "viewport_rows_tests.rs"]
+mod tests;

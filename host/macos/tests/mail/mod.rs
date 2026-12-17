@@ -429,6 +429,54 @@ fn exercise_search(worker: bool) {
 }
 
 #[test]
+#[ignore = "compares view, window and screen edges with AppKit"]
+fn window_content_and_screen_insets() {
+    let source = r#"
+component App
+  state covered = false
+  state rows = range(80)
+  action toggle
+    covered = !covered
+  view
+    main viewport-fit=(covered ? "cover" : "auto") width="100%" height="100%"
+      column height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content"
+      column height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
+      column height="env(safe-area-inset-top)" testId="view"
+      button "Toggle" press=toggle testId="toggle"
+      list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40
+        for i in rows key=`r${i}`
+          row height=40
+            text `Message ${i}`
+"#;
+    for worker in [false, true] {
+        exercise_list_fixture(worker, "Bands", source, include_str!("WindowInsets.swift"));
+    }
+}
+
+#[test]
+#[ignore = "checks region-only style reads in a split window"]
+fn header_search_regions() {
+    let source = include_str!("search.contract")
+        .replace(
+            "var(--exact-safe-area-inset-left)",
+            "var(--exact-layout-margins-inset-left, 9px)",
+        )
+        .replace(
+            "var(--exact-safe-area-inset-right)",
+            "env(-exact-readable-content-corners-inset-right, 9px)",
+        );
+    assert!(!source.contains("--exact-safe-area-inset-"));
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Regions",
+            &source,
+            include_str!("SearchWindow.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "grows a controlled editor on the worker"]
 fn growing_on_appkit() {
     exercise_growth(true);

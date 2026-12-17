@@ -465,9 +465,9 @@ impl ParagraphState {
             } else {
                 shifted(self.lines[window].source.start, delta)
             };
-            // Leave room for one ordinary retry. A later partial pass
-            // must fit with all earlier attempts in half the edited tail.
-            let budget = if attempts < 2 { tail } else { tail / 2 };
+            // Allow one retry for nearby wraps. After that, spend at
+            // most a quarter of the edited tail on all partial passes.
+            let budget = if attempts < 2 { tail } else { tail / 4 };
             if limit - source > budget.saturating_sub(used) {
                 window = n;
                 limit = text.len();

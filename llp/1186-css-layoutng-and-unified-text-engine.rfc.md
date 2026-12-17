@@ -883,16 +883,22 @@ Count UTF-8 bytes from the restart point to the edited paragraph's
 end. Allow the first two partial attempts together to cover that
 many bytes. One retry can recover the old wraps a few lines later.
 From the third attempt, require all partial attempts together,
-including the proposed one, to fit in half that span. If either
-limit would be exceeded, prepare the rest in one pass. This avoids
-reprocessing most of a long paragraph just before a full pass.
+including the proposed one, to fit in a quarter of that span.
+If either limit would be exceeded, prepare the rest in one pass.
+The quarter limit saves work when a change shifts every later wrap.
+If the old wraps return just outside the budget, it can cost more
+to prepare the entire tail. Stop emitting lines at the first
+compatible restart in either case.
 
 Even if no lines converge, the sum of all window lengths is at most
 twice that span. Count bytes before whitespace processing. The bound
 excludes shaping and painting. [Check](../text/engine/tests/streaming_edits.rs)
-a long paste, a one-word edit that shifts every later wrap, a short
-tail and a nearby line that restores the old breaks. Compare every
-resulting line with fresh layout.
+a long paste, a short tail and a one-word edit that shifts every
+later wrap. With a 9,289-byte tail the first two attempts cover
+133 and 532 bytes. Skip the next 2,128-byte attempt because the
+sum exceeds a quarter of the tail. In a separate case, add 800
+words that each fill a line. Require the third attempt to recover
+the old breaks within budget. Compare every line with fresh layout.
 
 **The streaming case** is the special case the replay exercises, and its bound holds only under its conditions: the append is at the paragraph's end and starts at a break opportunity; it adds no paired bracket, no European or Arabic digit or terminator, no strong class absent from the paragraph's last level run and no bidi control; the paragraph has no unclosed bracket and is not balanced; the append leaves the existing lines' metrics unchanged; and no exclusion band is in force. At most two retained lines are revisited per append in the single-paragraph fixture. The preparation-window law counts scalars included in each window, including lookahead and each retry, with a cap of 40 retained scalars per append and newly included scalars bounded by the token length. The host probe independently caps scalars sent for shaping at 40 plus the token length. A seed that prepares from paragraph start exceeds the same bounds. Adversarial edit fixtures compare the result with fresh layout. The paragraph's box then takes a new epoch: its fragment is recomputed from its lines, its ancestors re-place it, and everything else comes back (§2.2).
 

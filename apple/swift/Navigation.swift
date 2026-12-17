@@ -536,7 +536,9 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     let make = { (index: Int, registered: UINavigationController?) -> UINavigationController in
       let item = desired[index]
       let stack = item.entries.map { self.modalEntryController($0) }
-      let nav = registered ?? self.makeNavigationController(outlet: item.outlet)
+      let nav =
+        registered ?? makeSystemBarStack(self, item.outlet)
+        ?? self.makeNavigationController(outlet: item.outlet)
       nav.delegate = self
       if let coordinator = nav.transitionCoordinator, isInteractiveTransition(coordinator) {
         self.recordInteractiveDeferral(
@@ -1267,7 +1269,9 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         ObjectIdentifier(active) != divergedCoord
       else { return }
     }
-    guard !installing, let (outlet, entries) = popStack(navigationController) else { return }
+    guard !installing else { return }
+    refreshSystemBars(self)
+    guard let (outlet, entries) = popStack(navigationController) else { return }
     // Compare the shown platform destination with the entries; the native array is never the stack.
     guard let top = entries.last, controllers[top.visit] !== viewController else { return }
     let previous = entries.dropLast().last
@@ -1368,7 +1372,7 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
     entries.withUnsafeBufferPointer { view.applyBackGuards($0) }
   }
 
-  private final class GuardedNavigationController: UINavigationController {
+  class GuardedNavigationController: UINavigationController {
     let outlet: UInt32
 
     init(outlet: UInt32) {
@@ -1470,3 +1474,9 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
 @inline(__always) private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
   nil
 }
+
+@MainActor private func makeSystemBarStack<T: UIView>(_: T, _: UInt32) -> UINavigationController? {
+  nil
+}
+
+@MainActor private func refreshSystemBars<T: UIView>(_: T) {}

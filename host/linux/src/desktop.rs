@@ -11,6 +11,7 @@ pub use documents::run as run_documents;
 pub use script::run as run_script;
 #[cfg(feature = "activities")]
 pub mod activity;
+mod appearance;
 mod backend;
 #[cfg(feature = "camera")]
 pub mod camera;
@@ -174,6 +175,7 @@ struct WindowState {
     body: gtk4::ScrolledWindow,
     card: gtk4::Frame,
     card_background: native::Background,
+    button_focus: std::cell::OnceCell<gtk4::CssProvider>,
     popup: Fixed,
     return_to: Option<glib::WeakRef<Widget>>,
     back: Button,
@@ -431,6 +433,7 @@ impl WindowState {
                     &c,
                     self.input.clone(),
                     self.serial.clone(),
+                    &self.button_focus,
                     #[cfg(feature = "providers")]
                     &self.views,
                 )?;
@@ -1231,7 +1234,10 @@ async fn session(
     let companion =
         activities.map(|display| glib::spawn_future_local(display.serve(input.clone())));
     let (send, mut frames) = unbounded();
+    let system_dark = appearance::current(&window.settings());
+    let observer = std::cell::OnceCell::new();
     let channels = worker::Channels {
+        system_dark,
         entry,
         #[cfg(feature = "commands")]
         commands: commands.is_some(),
@@ -1271,6 +1277,7 @@ async fn session(
         body: scroll,
         card,
         card_background: native::Background::default(),
+        button_focus: Default::default(),
         popup,
         return_to: None,
         back,
@@ -1365,6 +1372,12 @@ async fn session(
         };
         #[cfg(not(feature = "providers"))]
         let event = next.await;
+        // The worker needs its viewport before it can accept preference changes.
+        if matches!(&event, Either::Right((Some(Ok(_)), _))) {
+            observer.get_or_init(|| {
+                appearance::Watch::start(window.settings(), &state.input, system_dark)
+            });
+        }
         match event {
             Either::Left((reason, _)) => break reason.unwrap_or(Ok(())),
             #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
