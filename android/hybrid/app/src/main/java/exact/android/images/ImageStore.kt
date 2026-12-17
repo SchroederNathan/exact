@@ -80,7 +80,6 @@ class ImageStore(
     private val failedAssets = ConcurrentHashMap.newKeySet<String>()
     private val failedHttp = ConcurrentHashMap<String, HttpFailureBackoff>()
     private val pendingUrls = ConcurrentLinkedQueue<String>()
-    private val errors = ImageErrors()
     private val notifyScheduled = AtomicBoolean(false)
     private val seqGen = AtomicLong(0L)
     private val shutdown = AtomicBoolean(false)
@@ -99,6 +98,10 @@ class ImageStore(
             val prev = demands[key]
             demands[key] = if (prev != null) maxOf(prev, priority) else priority
             true
+        }
+
+        fun awaiting(key: ImageCacheKey): Boolean = synchronized(this) {
+            !cancelled && !completed && key in demands
         }
 
         /** Claim the next pending demand not yet in [processed], or mark the flight completed when drained. */
@@ -144,6 +147,9 @@ class ImageStore(
     }
 
     private val flights = ConcurrentHashMap<String, Flight>()
+    private val errors = ImageErrors { key ->
+        cache.get(key) == null && flights[key.url]?.awaiting(key) != true
+    }
     private val revalidations = ConcurrentHashMap<Long, HttpCallHandle>()
 
     private class DecodeTask(
@@ -198,7 +204,7 @@ class ImageStore(
             val url = pendingUrls.poll() ?: break
             out.add(url)
         }
-        errors.drain { key -> cache.get(key) == null && !flights.containsKey(key.url) }
+        errors.drain()
     }
 
     internal fun dispatchErrors(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) = errors.dispatch(post)
@@ -493,6 +499,7 @@ class ImageStore(
         storeUrl: String?,
     ) {
         val processed = HashSet<ImageCacheKey>(4)
+        var missed: ArrayList<ImageCacheKey>? = null
         var anyDecoded = false
         while (true) {
             val key = flight.nextUnprocessedOrComplete(processed) ?: break
@@ -508,6 +515,9 @@ class ImageStore(
                 bmp.prepareToDraw()
                 cache.put(key, bmp)
                 anyDecoded = true
+            } else {
+                if (missed == null) missed = ArrayList()
+                missed.add(key)
             }
         }
         if (flight.cancelled || shutdown.get()) return
@@ -519,6 +529,8 @@ class ImageStore(
             if (bytes != null && storeHeaders != null && storeUrl != null) {
                 diskCache.storeAsync(storeUrl, storeHeaders, bytes)
             }
+            // A larger decode can fail even when the same bytes produced a thumbnail.
+            if (missed != null) errors.failed(missed)
             pendingUrls.add(flight.url)
             notifyBatch()
         } else if (processed.isNotEmpty()) {
@@ -531,7 +543,7 @@ class ImageStore(
         val url = flight.url
         synchronized(flight) {
             if (flight.cancelled || shutdown.get() || !flights.remove(url, flight)) return
-            flight.completed = true
+            flight.cancel()
             if (httpStatus == null) {
                 if (failedAssets.size < 1024) failedAssets.add(url)
             } else {

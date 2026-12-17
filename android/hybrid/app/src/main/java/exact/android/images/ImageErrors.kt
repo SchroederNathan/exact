@@ -1,26 +1,28 @@
 package exact.android.images
 
-import java.util.TreeMap
+import java.util.TreeSet
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /** Workers report failed cache keys. The UI thread owns the live mounts and event delivery. */
-internal class ImageErrors {
+internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) {
+    private class Mount(var spec: ImageDemandSpec)
+
     private val failedKeys = ConcurrentLinkedQueue<ImageCacheKey>()
     private var live = emptyList<ImageDemandSpec>()
-    private val seen = HashMap<Int, ImageDemandSpec>()
-    private val pending = TreeMap<Int, ImageDemandSpec>()
+    private val seen = HashMap<Int, Mount>()
+    private val pending = TreeSet<Int>()
     private var sending = false
 
     fun failed(keys: Collection<ImageCacheKey>) {
         failedKeys.addAll(keys)
     }
 
-    fun drain(stillFailed: (ImageCacheKey) -> Boolean) {
+    fun drain() {
         if (failedKeys.isEmpty()) return
         val failed = HashSet<ImageCacheKey>()
         while (true) {
             val key = failedKeys.poll() ?: break
-            if (stillFailed(key)) failed.add(key)
+            failed.add(key)
         }
         for (spec in live) {
             if (spec.key() in failed) offer(spec)
@@ -37,8 +39,10 @@ internal class ImageErrors {
         if (seen.isEmpty()) return
         val retired = HashSet(seen.keys)
         for (spec in live) {
-            val old = seen[spec.node] ?: continue
+            val mount = seen[spec.node] ?: continue
+            val old = mount.spec
             if (old.generation == spec.generation && old.mountedAt == spec.mountedAt && old.url == spec.url) {
+                mount.spec = spec
                 retired.remove(spec.node)
             }
         }
@@ -49,19 +53,31 @@ internal class ImageErrors {
     }
 
     fun offer(spec: ImageDemandSpec): Boolean {
-        if (seen.putIfAbsent(spec.node, spec) != null) return false
-        pending[spec.node] = spec
+        if (spec.node in seen) return false
+        seen[spec.node] = Mount(spec)
+        pending.add(spec.node)
         return true
+    }
+
+    private fun next(): Mount? {
+        while (pending.isNotEmpty()) {
+            val id = pending.pollFirst()
+            val mount = seen.getValue(id)
+            if (stillFailed(mount.spec.key())) return mount
+            seen.remove(id)
+        }
+        return null
     }
 
     /** An action can replace another image. Wait for its scene before taking the next target. */
     fun dispatch(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) {
         if (sending) return
-        val target = pending.pollFirstEntry()?.value ?: return
+        val mount = next() ?: return
         sending = true
-        post(target) { retry ->
+        post(mount.spec) { retry ->
             sending = false
-            if (retry && seen[target.node] === target) pending[target.node] = target
+            val id = mount.spec.node
+            if (retry && seen[id] === mount) pending.add(id)
             dispatch(post)
         }
     }
