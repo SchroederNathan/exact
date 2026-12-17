@@ -703,8 +703,6 @@ object AndroidHybridRegressionTest {
         val k1 = ImageCacheKey(url, 64, 64, 0)
         val k2 = ImageCacheKey(url, 256, 256, 0)
 
-        // 1. Flight cancelled while disk lookup was in progress: installing a newly created handle
-        //    must immediately cancel that handle and return false (no leaked uncancelled fetch).
         val flightCancelled = ImageStore.Flight(url)
         flightCancelled.addDemand(k1, HTTP_PRIORITY_NORMAL)
         requireHybridEquals(null, flightCancelled.cancel(), "no handle installed yet on early cancel")
@@ -721,8 +719,6 @@ object AndroidHybridRegressionTest {
         )
         requireHybridEquals(1, handleCancels.get(), "cancelled flight must immediately cancel newly installed handle")
 
-        // 2. Active flight drains K1, accepts K2 arriving during K1 decode, then marks completed
-        //    so any K3 arriving after completion is rejected (forcing caller to spawn a fresh flight).
         val flight = ImageStore.Flight(url)
         requireHybridTrue(flight.addDemand(k1, HTTP_PRIORITY_NORMAL)) { "add k1" }
         val processed = HashSet<ImageCacheKey>()
@@ -737,13 +733,25 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(k2, second, "drains late-arriving k2 before completion")
         processed.add(k2)
 
-        // Now all demands are drained -> flight transitions atomically to completed.
-        requireHybridEquals(null, flight.nextUnprocessedOrComplete(processed), "completes once drained")
-        requireHybridEquals(false, flight.awaiting(k1), "a drained flight cannot mask a decode failure")
+        val errors = exact.android.images.ImageErrors { !flight.awaiting(it) }
+        val firstSpec = exact.android.images.ImageDemandSpec(url, 64, 64, 0, HTTP_PRIORITY_NORMAL, 1, 3, 7)
+        errors.sync(listOf(firstSpec))
         val k3 = ImageCacheKey(url, 512, 512, 0)
-        requireHybridEquals(false, flight.addDemand(k3, HTTP_PRIORITY_HIGH), "completed flight rejects k3 so caller starts new flight")
+        val drained = flight.nextUnprocessedOrComplete(processed) {
+            check(Thread.holdsLock(flight) && flight.completed)
+            errors.failed(flight.demands.keys)
+        }
+        check(drained == null && !flight.awaiting(k1))
+        check(!flight.addDemand(k3, HTTP_PRIORITY_HIGH))
+        check(flight.nextUnprocessedOrComplete(processed) { error("completed twice") } == null)
+        val failed = ArrayList<Int>()
+        errors.dispatch { spec, done ->
+            check(!Thread.holdsLock(flight))
+            failed.add(spec.node)
+            done(false)
+        }
+        check(failed == listOf(firstSpec.node))
 
-        // 3. Local decode failure status 422 must NOT be permanent session-long suppression.
         val backoff422 = ImageStore.nextHttpFailureBackoff(null, 422, nowMs = 1_000L)
         requireHybridEquals(false, backoff422.permanent, "422 decode failure must not permanently suppress retries")
         val backoff404 = ImageStore.nextHttpFailureBackoff(null, 404, nowMs = 1_000L)

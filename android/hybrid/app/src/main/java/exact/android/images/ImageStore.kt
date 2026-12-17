@@ -244,32 +244,33 @@ class ImageStore(
     }
 
     private fun requestIfNeeded(key: ImageCacheKey, priority: Int, target: ImageDemandSpec? = null) {
-        if (shutdown.get() || cache.get(key) != null) return
         val url = key.url
         val isHttp = url.startsWith("http://") || url.startsWith("https://")
         val assetPath = if (isHttp) null else bundledAssetPath(url)
-        val failed = if (isHttp) {
-            val backoff = failedHttp[url]
-            backoff != null && isHttpRetrySuppressed(backoff, SystemClock.uptimeMillis())
-        } else {
-            assetPath == null || failedAssets.contains(url)
-        }
-        if (failed) {
-            if (HAS_IMAGE_ERRORS && target != null && errors.offer(target)) notifyBatch()
-            return
-        }
-
-        val flight = Flight(url)
-        flight.addDemand(key, priority)
+        var candidate: Flight
         while (true) {
-            if (shutdown.get()) return
-            val existing = flights.putIfAbsent(url, flight)
-            if (existing == null) break
-            if (existing.addDemand(key, priority)) return
-            // Existing flight already completed or was cancelled; remove stale map entry and retry.
-            flights.remove(url, existing)
+            if (shutdown.get() || cache.get(key) != null) return
+            val existing = flights[url]
+            if (existing != null) {
+                if (existing.addDemand(key, priority)) return
+                flights.remove(url, existing)
+                continue
+            }
+            val failed = if (isHttp) {
+                val backoff = failedHttp[url]
+                backoff != null && isHttpRetrySuppressed(backoff, SystemClock.uptimeMillis())
+            } else {
+                assetPath == null || failedAssets.contains(url)
+            }
+            if (failed) {
+                if (HAS_IMAGE_ERRORS && target != null && errors.offer(target)) notifyBatch()
+                return
+            }
+            candidate = Flight(url)
+            candidate.addDemand(key, priority)
+            if (flights.putIfAbsent(url, candidate) == null) break
         }
-
+        val flight = candidate
         if (assetPath != null) {
             if (!enqueueDecode(priority) {
                     try {
@@ -504,6 +505,8 @@ class ImageStore(
                 if (anyDecoded) {
                     failedHttp.remove(flight.url)
                     if (HAS_IMAGE_ERRORS) errors.decoded(processed, missed)
+                } else if (processed.isNotEmpty()) {
+                    publishFailure(flight, if (assetPath != null) null else 422)
                 }
             } ?: break
             processed.add(key)
@@ -534,10 +537,8 @@ class ImageStore(
                 diskCache.storeAsync(storeUrl, storeHeaders, bytes)
             }
             pendingUrls.add(flight.url)
-            notifyBatch()
-        } else if (processed.isNotEmpty()) {
-            fail(flight, if (assetPath != null) null else 422)
         }
+        if (anyDecoded || HAS_IMAGE_ERRORS && processed.isNotEmpty()) notifyBatch()
     }
 
     /** Only the current flight may publish a failure or suppress a later retry. */
@@ -546,15 +547,21 @@ class ImageStore(
         synchronized(flight) {
             if (flight.cancelled || shutdown.get() || flights[url] !== flight) return
             flight.cancel()
-            if (httpStatus == null) {
-                if (failedAssets.size < 1024) failedAssets.add(url)
-            } else {
-                recordHttpFailure(url, httpStatus, SystemClock.uptimeMillis())
-            }
-            if (HAS_IMAGE_ERRORS) errors.failed(flight.demands.keys)
+            publishFailure(flight, httpStatus)
             flights.remove(url, flight)
         }
         if (HAS_IMAGE_ERRORS) notifyBatch()
+    }
+
+    /** Called under the flight lock before a new size can replace this request. */
+    private fun publishFailure(flight: Flight, httpStatus: Int?) {
+        val url = flight.url
+        if (httpStatus == null) {
+            if (failedAssets.size < 1024) failedAssets.add(url)
+        } else {
+            recordHttpFailure(url, httpStatus, SystemClock.uptimeMillis())
+        }
+        if (HAS_IMAGE_ERRORS) errors.failed(flight.demands.keys)
     }
 
     private fun decodeBitmap(
