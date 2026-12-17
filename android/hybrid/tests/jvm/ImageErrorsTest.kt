@@ -20,6 +20,7 @@ object ImageErrorsTest {
         recheckBeforeOwnerPost()
         snapshotPreservesOnlyContinuousMounts()
         blockedMountDoesNotDelayEligiblePeers()
+        peerHidesBeforeSettlement()
         hiddenMountRetainsDeliveryUntilReplacement()
         println("ImageErrorsTest passed")
     }
@@ -210,6 +211,31 @@ object ImageErrorsTest {
         posts.finish()
         check(posts.nodes == listOf(2, 1, 1))
         check(!errors.sync(live, scene) && !errors.offer(avatar))
+    }
+
+    private fun peerHidesBeforeSettlement() {
+        val scene = SceneState()
+        scene.revision = 7
+        val peer = large.copy(url = "assets/peer.png")
+        val live = listOf(avatar, peer)
+        scene.mount(avatar)
+        scene.mount(peer)
+        val errors = ImageErrors { true }
+        val posts = Posts(errors)
+        errors.sync(live, scene)
+        errors.failed(listOf(avatar.key()))
+        posts.flush()
+        errors.failed(listOf(peer.key()))
+        errors.drain()
+        scene.revision++
+        errors.sync(listOf(avatar), scene)
+        posts.finish()
+        check(posts.settle == null)
+        scene.revision++
+        check(errors.sync(live, scene)) { "Settlement lost a hidden peer's failure" }
+        posts.flush()
+        posts.finish()
+        check(posts.nodes == listOf(1, 2) && !errors.sync(live, scene))
     }
 
     private fun hiddenMountRetainsDeliveryUntilReplacement() {

@@ -59,11 +59,14 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     }
 
     fun drain() {
-        // Settlement puts a refused target back in pending before we apply any recovery.
-        if (sending != null) return
         val batch = synchronized(this) {
             if (failedByKey.isEmpty()) return
-            failedByKey.also { failedByKey = HashMap() }
+            val outcomes = failedByKey
+            failedByKey = HashMap()
+            // Drain peers before they can hide. Keep a recovery for the owner until it settles.
+            val active = sending?.spec?.key()
+            if (active != null && outcomes[active] == false) failedByKey[active] = false
+            outcomes
         }
         val ids = pending.iterator()
         while (ids.hasNext()) {
