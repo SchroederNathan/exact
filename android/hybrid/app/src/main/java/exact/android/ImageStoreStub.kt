@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
 import exact.android.HttpTransport
+import exact.android.OwnerGate
+import exact.android.SceneState
 
 data class ImageDemandSpec(
     val url: String,
@@ -37,3 +39,12 @@ class ImageStore(
     ): Bitmap? = null
     fun shutdown() {}
 }
+
+@Suppress("UNUSED_PARAMETER")
+internal inline fun ImageStore.dispatchImageErrors(
+    scene: SceneState,
+    owner: OwnerGate,
+    handle: () -> Long,
+    nowMs: () -> Long,
+    settle: (() -> Unit) -> Unit,
+) {}

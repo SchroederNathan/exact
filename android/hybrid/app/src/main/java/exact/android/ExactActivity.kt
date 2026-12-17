@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import exact.android.images.ImageStore
+import exact.android.images.dispatchImageErrors
 import exact.android.power.*
 import java.io.FileDescriptor
 import java.io.PrintWriter
@@ -130,6 +131,7 @@ class ExactActivity : WakeActivity() {
     private val themeState = ExactThemeState()
 
     private val flushImagesRunnable = Runnable {
+        if (activityDestroyed) return@Runnable
         readyImageUrls.clear()
         images.drainReadyUrls(readyImageUrls)
         var anyDirty = false
@@ -148,6 +150,9 @@ class ExactActivity : WakeActivity() {
             canvasView.invalidate()
             if (::dialogHost.isInitialized) dialogHost.invalidateCanvases()
         }
+        images.dispatchImageErrors(
+            scene, owner, { if (activityDestroyed) 0L else sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi,
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1286,6 +1291,7 @@ class ExactActivity : WakeActivity() {
                     }
                     if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.flushPendingNativeViewEvents()
                 } else {
+                    images.syncSceneNodes(emptyList())
                     owner.post {
                         val cur = sessionHandle
                         if (cur != 0L) {
