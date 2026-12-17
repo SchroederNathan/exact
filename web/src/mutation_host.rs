@@ -427,24 +427,23 @@ pub(super) fn route_turn(
     local: bool,
 ) -> Checked<String> {
     let hook = crate::active::events::replace_once;
-    let gates = if local {
-        ""
+    const SYNC: &str = "sync();gates();";
+    let (prepare_hook, gates) = if local {
+        ("/*route.prepare*/", "")
     } else if crate::resource::sources::keyed(plan) {
-        "sync();gates();"
+        (SYNC, SYNC)
     } else {
-        "sync();routeGates();"
+        (SYNC, "sync();routeGates();")
     };
-    let prepare = if visit {
-        format!("const visit=routeState();{gates}")
+    let (prepare, invoke) = if visit {
+        (
+            format!("const visit=routeState();{gates}"),
+            "commitView(visit);",
+        )
     } else {
-        gates.into()
+        (gates.into(), "commitView();")
     };
     let commit = crate::routes::commit_call(true, visit);
-    let prepare_hook = if local {
-        "/*route.prepare*/"
-    } else {
-        "sync();gates();"
-    };
     runtime = hook(&runtime, prepare_hook, &prepare)?;
     let snapshot = if crate::routes::commit_blurs(plan) {
         // Only the enclosing turn can release requests, timers and persisted writes.
@@ -487,14 +486,7 @@ pub(super) fn route_turn(
         "return {navigation:nav,slots:read(),"
     };
     for (anchor, replacement) in [
-        (
-            "commitView();",
-            if visit {
-                "commitView(visit);"
-            } else {
-                "commitView();"
-            },
-        ),
+        ("commitView();", invoke),
         (
             "function commitView(){patch(r,prepared);}",
             &format!("function commitView(){{patch(r,prepared);{commit}}}"),

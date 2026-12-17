@@ -982,50 +982,32 @@ pub(crate) fn cache_turn(
     route_blur: bool,
 ) -> Result<String, String> {
     let journal = plan.facts.cache_journal.get();
-    let scope = instances
-        && plan.facts.cold_region.is_none()
-        && (journal || plan.facts.binding_graph.get());
+    // Synchronous input during preparation needs a fresh turn against the settled view.
+    // Only the departing field's own listener can enter the publishing turn.
+    let mut entry = match (journal, route_blur) {
+        (true, _) => "if(cacheUndo){queueMicrotask(()=>turn(body));return;}",
+        (false, true) => "if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}routeBlur.enter=false;",
+        (false, false) => "",
+    }.to_owned();
+    if instances && plan.facts.cold_region.is_none() && (journal || plan.facts.binding_graph.get())
+    {
+        entry.push_str("routeSeen=scopeNew();");
+    }
+    // The enclosing history write can still refuse an accepted blur.
+    let accept = match (journal, route_blur) {
+        (true, true) => "if(!routeBlur.undo)cacheUndo=null;",
+        (true, false) => "cacheUndo=null;",
+        (false, _) => "",
+    };
+    let begin = if journal { "cacheUndo=[];" } else { "" };
     hooks(
         source,
         &[
-            (
-                "/*cache.entry*/",
-                &format!(
-                    "{}{}",
-                    cache_reentry(journal, route_blur),
-                    if scope { "routeSeen=scopeNew();" } else { "" },
-                ),
-            ),
-            (
-                "/*cache.begin*/",
-                if journal { "cacheUndo=[];" } else { "" },
-            ),
-            (
-                "/*cache.accept*/",
-                if !journal {
-                    ""
-                } else if route_blur {
-                    // The enclosing history write can still refuse an accepted blur.
-                    "if(!routeBlur.undo)cacheUndo=null;"
-                } else {
-                    "cacheUndo=null;"
-                },
-            ),
+            ("/*cache.entry*/", &entry),
+            ("/*cache.begin*/", begin),
+            ("/*cache.accept*/", accept),
         ],
     )
-}
-
-fn cache_reentry(journal: bool, route_blur: bool) -> &'static str {
-    // A platform notification can synchronously submit input during preparation.
-    // Run that input against the settled view, with its own rollback boundary.
-    if journal {
-        "if(cacheUndo){queueMicrotask(()=>turn(body));return;}"
-    } else if route_blur {
-        // Only the departing field's own listener can enter the publishing turn.
-        "if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}routeBlur.enter=false;"
-    } else {
-        ""
-    }
 }
 
 pub(crate) fn cache_declarations(plan: &Plan) -> &'static str {
@@ -1204,7 +1186,7 @@ const SCOPE_COMMIT_HOOKS: &[(&str, &str)] = &[
         "routeLocals=saved.instances;bindingVersions=saved.bindingVersions;",
     ),
 ];
-fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, String> {
+pub(crate) fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, String> {
     let mut source = source.to_owned();
     for (from, to) in rows {
         source = crate::active::events::replace_once(&source, from, to)?;
@@ -1335,17 +1317,19 @@ fn scope_header(plan: &Plan, locals: bool) -> Result<String, String> {
     } else {
         String::new()
     };
-    let retire = crate::active::events::replace_once(retire, "/*scope.entry.retired*/", &forget)?;
     // Visiting each prepared scope includes keys created and dropped in the same turn.
-    let retire = if plan.facts.cache_journal.get() && crate::routes::commit_blurs(plan) {
-        crate::active::events::replace_once(
-            &retire,
-            "walk(old,next);",
-            "for(const scope of cacheUndo?.via||[]){walk(old,scope);old=scope}walk(old,next);",
-        )?
+    let walk = if plan.facts.cache_journal.get() && crate::routes::commit_blurs(plan) {
+        "for(const scope of cacheUndo?.via||[]){walk(old,scope);old=scope}walk(old,next);"
     } else {
-        retire
+        "walk(old,next);"
     };
+    let retire = hooks(
+        retire,
+        &[
+            ("/*scope.entry.retired*/", &forget),
+            ("walk(old,next);", walk),
+        ],
+    )?;
     Ok(format!("{}{retire}", include_str!("binding-scopes.js")))
 }
 pub(crate) fn scope_wire(

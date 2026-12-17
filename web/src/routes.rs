@@ -1432,11 +1432,9 @@ fn route_frame(view: String, id: usize) -> Result<String, String> {
 
 /// A cold region can contain a field before the route session takes over its events.
 pub(crate) fn commit_blurs(plan: &Plan) -> bool {
-    plan.router.is_some()
-        && plan
-            .handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Blur)
+    plan.handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Blur)
         && activated(plan, plan.facts.development)
 }
 

@@ -337,29 +337,19 @@ fn journal(source: &str) -> Result<String, String> {
             "function leafClear(){leafParents=new WeakMap();leafRows=new WeakMap();leafOwners.clear();leafNodes.clear();leafSlots.clear();leafPaint.clear();}",
             "function leafClear(){leafPaint.clear();}",
         ),
+        (
+            "if(old&&old.value!==value)",
+            "if(old?.value===value)return value;if(old)",
+        ),
+        // Every view produces a fresh outer array. Only cached child arrays need links.
+        ("leafLinks('root',rows);", ""),
+        ("if(!value?.tag)continue;", "if(!leafRows.has(value))continue;"),
+        (
+            "leafOwners.set(owner,links);",
+            "if(links.length)leafOwners.set(owner,links);else leafOwners.delete(owner);",
+        ),
     ];
-    let source = HOOKS
-        .iter()
-        .try_fold(source.to_owned(), |runtime, (from, to)| {
-            crate::active::events::replace_once(&runtime, from, to)
-        })?;
-    let source = crate::active::events::replace_once(
-        &source,
-        "if(old&&old.value!==value)",
-        "if(old?.value===value)return value;if(old)",
-    )?;
-    // Every view produces a fresh outer array. Only cached child arrays need links.
-    let source = crate::active::events::replace_once(&source, "leafLinks('root',rows);", "")?;
-    let source = crate::active::events::replace_once(
-        &source,
-        "if(!value?.tag)continue;",
-        "if(!leafRows.has(value))continue;",
-    )?;
-    let source = crate::active::events::replace_once(
-        &source,
-        "leafOwners.set(owner,links);",
-        "if(links.length)leafOwners.set(owner,links);else leafOwners.delete(owner);",
-    )?;
+    let source = crate::bindings::hooks(source, HOOKS)?;
     Ok(format!(
         "function leafRestore(link,value){{link.rows[link.at]=link.value=value;}}function leafRemove(readers,identity){{readers.delete(identity);}}{source}"
     ))
