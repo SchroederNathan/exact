@@ -778,11 +778,18 @@ When every occurrence reads a changed cell and membership stays fixed, a
 stateless row of one style-only leaf may retain its slot and field values.
 Reuse literals and expressions over its own item and index proved independent
 of the changed cells. Collect the other bindings and their reads in order.
-Only numeric replacements preserve the charge without recomputing it. Decide
-that for the whole group before publishing any field, otherwise render the
-rows in full. Publish through the ordinary style cascade and install changed
-subscriptions with the field cache only on commit. A nested child forces
+Only numeric replacements preserve the charge without recomputing it.
+Check the whole group before publishing any field. A nested child forces
 the ordinary walk (`retained_leaf_keeps_slots_and_updates_the_selected_reader`).
+
+If only host styles depend on changing inputs, refresh just the rows
+that read those inputs. Charge a translation once even when it sets
+several fields. If a row exceeds its budget, render in declaration
+order to identify the binding that failed. Check the group limit after
+accounting for both growth and shrinkage. Publish through the ordinary
+style cascade. Commit the new charges, cached fields and subscriptions
+together. A refused update leaves all three intact
+(`a_refused_translation_keeps_the_old_charge_and_can_retry`).
 
 During one such refresh, the evaluator can use the same operand and
 local buffers for successive expressions. Each expression starts with
@@ -824,9 +831,16 @@ binding. Discard the prepared bindings with the projection.
 
 When every dynamic binding is prepared, each reads the same single slot
 before any branch. Projection setup already checked the numeric fields
-and the subscription of every row. Read the slot on each evaluation and
-record it directly in the enclosing read set. A mixed group still checks
-prior fields and tracks reads separately for each row.
+and the subscription of every row. Check the prepared binding ids
+against the current dynamic fields in order once per turn. With a
+complete match, walk those bindings directly for every row. Reuse
+one item frame, replacing the item and index before each row. Read
+the slot on every evaluation and record it in the enclosing read set.
+Retain the same NaN bits and binding site for traps. An incomplete or
+reordered group looks up bindings by id, checks prior fields and tracks
+reads separately for each row. Test both cases and a fractional change
+in the last row
+(`projected_numbers_keep_field_and_item_order_until_the_last_row_relayouts`).
 
 The core unit compares numeric results at signed zero, nonfinite values
 and finite extremes. It rejects a substituted handler, an altered
@@ -1021,6 +1035,8 @@ At the first AppKit viewport report, a list at either document edge can spend on
 A jump farther than three viewports normally uses a compact buffer of 0.25 viewports above and 0.35 below. Use the same limits to place and measure the rows. In an AppKit list without end following or reach handlers, transfer the part clipped at a document edge to the other side. This leaves up to 0.6 viewports of extra space for an immediate reversal.
 
 On those AppKit lists, first try the jump threshold of 0.45 viewports on each side, including the transfer at either edge. Require each extension to fit at least one estimated row. At the start or end of the document, split nine eighths of a viewport evenly between the two sides before the transfer. This lets a reversal use the same reserve as the first movement without exceeding the available row slots. Keep the compact band even when it requires new rows. If there are more rows mounted than that band needs, use them up to the wider bound. When the wider band needs more rows than are available, trim the excess from the two ends as evenly as possible without cutting into the compact band. Compute this in positive-height row order so spacers and zero-height gaps spend no slots. The overscan starts at the first retained row and ends after the last. This prevents a partially visible row from shrinking all subsequent jumps to the compact band. Native view reuse still depends on matching row structure and accessibility settings. Store the policy with the list. Recompute from the original fractions at the current anchor for placement and measurement. A page replacement can move the anchor before the next scroll report. A nonzero step, even a fraction of a point, restores the ordinary movement rules. `compact_jumps_spend_clipped_mac_buffer_on_the_return_side` checks the middle, both edges, nearby offsets, replacement of all keys and repeated landings when one more row would be needed. `a_measured_zero_height_gap_does_not_spend_a_mac_row_on_a_jump` checks a disjoint window with a zero-height row. `mac_padded_list_keeps_loaded_rows_for_a_turn_at_either_edge` also checks an 819-point step back after a jump to each edge, within the available row slots.
+
+At an exact document edge, the wider jump band can leave slots free. Keep adjacent mounted rows beyond that band up to three viewports in total, the available slots or the first missing positive row, whichever comes first. Count from the edge in both directions. Stop carrying rows by index when the source changes. LLP 1270.002 and `mac_edge_jump_returns_through_mounted_rows_only` give the bounds for an immediate reversal.
 
 On dense AppKit lists, a report can combine the first two movements of an accelerating gesture. Allow up to three reported steps ahead within the ordinary one and a half viewport limit, with at least one viewport ahead. In a 96-point viewport with five-point rows, a 44-point report can precede two 58-point movements before the next reply. `mac_dense_list_covers_acceleration_before_the_fast_buffer` checks coverage, the rounded row budget and release on a slow step in both directions.
 
