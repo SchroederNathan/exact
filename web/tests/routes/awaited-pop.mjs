@@ -494,6 +494,59 @@ async function entryRecordWork(page, size, scroll, mode) {
   assert.ok(work.restore.reads<=3, 'Back shares its decoded entry records');
 }
 
+async function focusHistoryWork(page, mode) {
+  const result = await page.evaluate(`(async()=>{
+    matrix.node('draft').focus();
+    const update=navigation.updateCurrentEntry;
+    const writes=[];
+    navigation.updateCurrentEntry=function(change){
+      writes.push(location.pathname);
+      return update.call(this,change);
+    };
+    async function visit(id, changes){
+      const node=matrix.node(id);
+      node.focus();
+      const entry=navigation.currentEntry;
+      if(changes)update.call(navigation,{state:{...entry.getState(),...changes}});
+      writes.length=0;
+      matrix.node('push').click();
+      const capture=writes.slice();
+      const saved=entry.getState();
+      await navigation.back().finished;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return {capture,focused:document.activeElement===node,focus:saved.focus,
+        visit:saved.focusVisit,frame:saved.focusFrame,host:saved.host,
+        clean:!('visitState' in saved||'kept' in saved)};
+    }
+    try{
+      const first=await visit('draft');
+      const same=await visit('draft',{host:'new'});
+      const other=await visit('bump');
+      const changed=await visit('bump',{focus:other.focus.map(()=>'missing'),host:'newer'});
+      const stale=await visit('bump',{focusVisit:-1});
+      const frame=await visit('bump',{focusFrame:99});
+      const malformed=await visit('bump',{focus:{}});
+      const legacy=await visit('bump',{visitState:['discard'],kept:{}});
+      return {first,same,other,changed,stale,frame,malformed,legacy};
+    }finally{navigation.updateCurrentEntry=update;}
+  })()`);
+  const {first,same,other,changed,stale,frame,malformed,legacy}=result;
+  assert.deepEqual(first.capture,['/','/detail']);
+  assert.deepEqual(same.capture,['/detail'],'repeat focus stamps only the destination');
+  assert.equal(same.host,'new');
+  for(const row of [other,changed,stale,frame,malformed,legacy]){
+    assert.deepEqual(row.capture,['/','/detail'],'a changed departure must be recorded');
+    assert.deepEqual(row.focus,other.focus);
+    assert.equal(row.visit,first.visit);
+    assert.equal(row.frame,first.frame);
+  }
+  assert.notDeepEqual(first.focus,other.focus);
+  assert.equal(legacy.clean,true);
+  assert.equal(changed.host,'newer');
+  for(const row of Object.values(result))assert.equal(row.focused,true);
+  console.info('HISTORY_FOCUS',JSON.stringify({mode,first:first.capture,same:same.capture}));
+}
+
 async function nativeDoubleBack(page, {click,wait}) {
   await click(page, 'push');
   await click(page, 'alternate');
@@ -521,6 +574,18 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
   }
   function mutation(anchor, change, refusal, fixture) {
     return {fixture, refusal, seed:html=>once(html,anchor,change)};
+  }
+  const focus = page=>focusHistoryWork(page,mode);
+  check('focus reuse',focus,{fixture:'window'});
+  for(const [field,from,to] of [
+    ['write','if(fields.focus&&old.router','if(false&&fields.focus&&old.router'],
+    ['key','fields.focus.every((key,i)=>key===old.focus[i])','true'],
+    ['visit','old.focusVisit===fields.focusVisit','true'],
+    ['frame','old.focusFrame===fields.focusFrame','true'],
+    ['cleanup',"!('kept' in old||'visitState' in old)",'true'],
+  ]){
+    const why=field==='write'?'repeat focus stamps only the destination':'a changed departure must be recorded';
+    check('focus reuse seed '+field,focus,mutation(from,to,why,'window'));
   }
   const entries = (size,scroll) => page=>entryRecordWork(page,size,scroll,mode);
   check('two native Back clicks',page=>nativeDoubleBack(page,helpers));
