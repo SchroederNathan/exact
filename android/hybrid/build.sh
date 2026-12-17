@@ -687,6 +687,9 @@ echo "[3/6] Compiling Kotlin/Java sources..."
 set --
 for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     base=$(basename "$f")
+    if [ "$base" = ImageErrorsStub.kt ] && [ "$has_image_errors" = 1 ]; then
+        continue
+    fi
     if [ "$base" = LayoutPanStub.kt ] && [ "$has_pan" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pan/LayoutPan.kt"
     fi
@@ -817,14 +820,10 @@ if [ "$has_images" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/symbols/ExactSymbolRenderer.kt"
     for imf in "$root"/android/hybrid/app/src/main/java/exact/android/images/*.kt; do
         case "$imf" in
-            */ImageErrorsStub.kt) continue ;;
             */ImageErrors.kt|*/ImageErrorHost.kt) [ "$has_image_errors" = 1 ] || continue ;;
         esac
         set -- "$@" "$imf"
     done
-fi
-if [ "$has_image_errors" = 0 ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/images/ImageErrorsStub.kt"
 fi
 if [ "$has_paragraphs" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/paragraph/Paragraph.kt"
