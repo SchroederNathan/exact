@@ -285,7 +285,7 @@ async function duringBlur(kind) {
   catch(error){if(error.name!=='AbortError')throw error}
  }else click('push');
  await frame();
- const result={writes:writes.slice(),requests,modals,errors:pageErrors};
+ const result={writes:writes.slice(),requests:requests.slice(),modals,errors:pageErrors};
  if(kind==='rollback'){
   result.open=get('notice').open;
   result.restored=restored();
@@ -293,7 +293,8 @@ async function duringBlur(kind) {
   click('list');
   await frame();
  }
- result.route=[location.pathname,get('route').textContent,navigation.currentEntry.getState().router.stack.at(-1)[2]];
+ const route=()=>[location.pathname,get('route').textContent,navigation.currentEntry.getState().router.stack.at(-1)[2]];
+ result.route=route();
  result.blurred=get('blurred').textContent;
  if(kind==='refuse'){
   for(const id of ['other','list','back']){click(id);await frame()}
@@ -301,6 +302,18 @@ async function duringBlur(kind) {
  if(kind==='refuse'||kind==='rollback'){
   const input=get('draft-0');
   result.draft=input&&!input.closest('[inert]')?input.value:null;
+ }
+ if(kind==='traverse'){
+  get('notice').close();
+  await frame();
+  result.journey=[];
+  if(navigation.canGoForward){
+   for(const direction of ['forward','back']){
+    await navigation[direction]().finished;
+    await frame();
+    result.journey.push(route());
+   }
+  }
  }
  return result;
 }
@@ -345,7 +358,10 @@ for(const name of ['blur','blur-release']){
  });
  test(name+' releases the request and modal after a successful history call',async()=>{
   expect(await run('redirect')).toEqual({...visit,writes:[redirect]});
-  expect(await run('traverse')).toEqual({...visit,writes:[['replaceState','/other','/other',0]]});
+  expect(await run('traverse')).toEqual({...visit,writes:[['replaceState','/other','/other',0]],
+   journey:[['/detail','/detail','/detail'],visit.route]});
+  const pushed=await run('traverse',s=>once(s,"history[push?'pushState':'replaceState']","history.pushState"));
+  expect(pushed).toEqual({...visit,writes:[redirect],journey:[]});
   expect(await run('rollback')).toEqual(rollback);
  });
  test(name+' detects discarded owners and premature effects',async()=>{
