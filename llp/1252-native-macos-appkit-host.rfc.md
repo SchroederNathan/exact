@@ -2331,6 +2331,12 @@ the placed bounds during layout and keep its authored path. Both
 `scroll_actions` window tests check the first placement, eight unchanged
 layouts with a fill and with a divider, and the new edge after resize.
 
+A repaint keeps the measured document size while the inputs to the
+extent calculation stay fixed (LLP 1253.000 D1). The navigation test
+places a scroll view eight more times without measuring its descendants
+or moving the clip. A whole scene, a node change, a removal, a dialog
+update, an extent update or reuse of the view requires a fresh measurement.
+
 Keep the reporting cadence in §10. Sorting recycled views can rebuild
 the AppKit layer tree. During live scrolling in a worker window, defer
 that sort for vertically separated rows whose labels and clipped images
@@ -2452,6 +2458,15 @@ full string when the direction is uncertain. The mail test checks the
 shaped range for medium and long previews, wide labels, unbroken words,
 neutral prefixes and right-to-left paragraphs. Both list font windows
 compare the visible lines and their positions with a full frame.
+
+For a full paragraph of at least 64 UTF-16 units that is too short
+for a prefix or has no clamp, both Mac measurement paths can reuse
+one Core Text typesetter. Shape the whole line to test the fit. If it
+overflows, create the framesetter from that typesetter with the same
+line height. This applies to finite offers of at least one point.
+Keep one-line titles, tabs and mandatory breaks on their own paths.
+The two system label tests check the wrapped frame and compare its
+metrics with an independent full layout at fractional width.
 
 For a single run with zero spacing, a finite offer of at least one
 point and a positive clamp, both Mac measurement paths can use a
