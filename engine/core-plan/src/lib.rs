@@ -288,6 +288,7 @@ impl Links {
     ) -> impl Fn(&str) -> Option<Lower> {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
+        let android = host == AdmissionHost::AndroidCanvas;
         move |key| {
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
@@ -308,9 +309,9 @@ impl Links {
                         && self.property_mask & CLIPBOARD_WRITER != 0)
                         .then_some(Lower::Metadata)
                 })
-                .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| ((uikit || appkit || android) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| self.wake_lookup(host, key))
-                .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
+                .or_else(|| ((uikit || appkit || android || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
                 .or_else(|| {
                     (appkit && matches!(key,
                         "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"

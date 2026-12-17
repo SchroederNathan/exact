@@ -7,6 +7,17 @@ use crate::vocab::{NodeType, PropId};
 use exact_core::layout_seam::LayoutKind;
 use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan, StrId};
 
+pub(super) fn submit_target(p: &Plan, n: &exact_plan::NodesRow, name: Option<&str>) -> bool {
+    name == Some("NativeView")
+        || (name == Some("TextInput")
+            && !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
+                b.kind == BindingKind::Prop
+                    && catalog::name(catalog::PROPS, b.id) == Some("semanticTag")
+                    && crate::direct(p.code(b.expr), Opcode::Str)
+                        .is_none_or(|id| p.str(StrId(id)) == "textarea")
+            }))
+}
+
 pub(super) fn literal_clip_rule(
     p: &Plan,
     n: &exact_plan::NodesRow,

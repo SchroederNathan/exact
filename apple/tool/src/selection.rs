@@ -841,24 +841,9 @@ pub(crate) fn style_refusals_for_product(
             let reorder_handle = has_reorder_handle(plan, &n);
             let (parents, promoted) = (&parents, &promoted);
             let menus = &menus;
-            let competing_pan = n
-                .handlers
-                .iter()
+            let competing_pan = n.handlers.iter()
                 .any(|h| plan.handler(h).event == exact_plan::EventKind::Pan)
-                && (canvas
-                    || exact_core_plan::presentation::may_have_gesture(plan, &n)
-                    || reorder_handle
-                    || n.bindings.iter().any(|id| {
-                        let b = plan.binding(id);
-                        b.kind == exact_plan::BindingKind::Prop
-                            && matches!(
-                                exact_schema::PropId::from_wire(b.id),
-                                Some(
-                                    exact_schema::PropId::HeightDragFor
-                                        | exact_schema::PropId::TransformDragFor
-                                )
-                            )
-                    }));
+                && (canvas || exact_core_plan::presentation::owns_drag(plan, &n));
             let is_input = n.node_type == NodeType::TextInput as u8;
             styles
                 .filter_map(move |b| {

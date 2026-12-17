@@ -48,6 +48,18 @@ pub fn hears_pan(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Pan)
 }
 
+pub fn owns_drag(plan: &Plan, node: &NodesRow) -> bool {
+    may_have_gesture(plan, node)
+        || node.bindings.iter().any(|id| {
+            let b = plan.binding(id);
+            b.kind == BindingKind::Prop
+                && matches!(
+                    PropId::from_wire(b.id),
+                    Some(PropId::ReorderFor | PropId::HeightDragFor | PropId::TransformDragFor)
+                )
+        })
+}
+
 pub(crate) struct RotationChecks {
     pub binding: fn(&Plan, &BindingsRow, AdmissionHost) -> bool,
     pub node: fn(&Plan, &NodesRow, AdmissionHost) -> bool,

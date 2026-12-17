@@ -1021,16 +1021,16 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 mapped("handlers.drop-target".into(), 1);
             }
+            #[cfg(not(exact_core_no_std))]
+            if h.event == exact_plan::EventKind::Pan
+                && host == AdmissionHost::AndroidCanvas
+                && presentation::owns_drag(p, &n)
+            {
+                mapped("handlers.pan-target".into(), 1);
+            }
             if h.event == exact_plan::EventKind::Submit
                 && lookup("handlers.event.submit").is_some()
-                && name != Some("NativeView")
-                && (name != Some("TextInput")
-                    || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                        b.kind == BindingKind::Prop
-                            && catalog::name(catalog::PROPS, b.id) == Some("semanticTag")
-                            && direct(p.code(b.expr), Opcode::Str)
-                                .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
-                    }))
+                && !sites::submit_target(p, &n, name)
             {
                 mapped("handlers.submit-target".into(), 1);
             }

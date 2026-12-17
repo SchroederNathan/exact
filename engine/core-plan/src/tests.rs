@@ -531,6 +531,9 @@ component App:
         }
         let mut expected = positive.clone();
         let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
+        if apple || host == AdmissionHost::AndroidCanvas {
+            expected.extend(pan.map(String::from));
+        }
         if !apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
             for key in ["style.background_image", "style.field_sizing"] {
@@ -538,7 +541,6 @@ component App:
                 assert!(lookup(key).is_none(), "{key}");
             }
         } else {
-            expected.extend(pan.map(String::from));
             assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
             assert!(matches!(
                 lookup("style.field_sizing"),
@@ -605,7 +607,7 @@ component App:
 }
 
 #[test]
-fn desktop_and_apple_hosts_admit_error_only_on_images() {
+fn native_hosts_admit_error_only_on_images() {
     let source = r#"component App:
   state result = ""
   action failed(message: string):
@@ -622,6 +624,7 @@ fn desktop_and_apple_hosts_admit_error_only_on_images() {
         AdmissionHost::UIKit,
         AdmissionHost::AppKit,
         AdmissionHost::Gtk,
+        AdmissionHost::AndroidCanvas,
     ] {
         let accepted = inspect(host, &image);
         assert_eq!(accepted.used.get("handlers.event.error"), Some(&1));
@@ -632,11 +635,45 @@ fn desktop_and_apple_hosts_admit_error_only_on_images() {
             Some(&1)
         );
     }
-    for host in [AdmissionHost::Portable, AdmissionHost::AndroidCanvas] {
-        assert_eq!(
-            inspect(host, &image).missing.get("handlers.event.error"),
-            Some(&1)
-        );
+    assert_eq!(
+        inspect(AdmissionHost::Portable, &image)
+            .missing
+            .get("handlers.event.error"),
+        Some(&1)
+    );
+}
+
+#[test]
+fn android_pan_needs_one_drag_owner() {
+    let source = r#"component App:
+  state x = 0
+  action shift(dx: number, dy: number):
+    x = x + dx
+  view:
+    view pan=shift
+"#;
+    for extra in [
+        "",
+        r#" gesture="swipe(both, knee=28, commit=56)""#,
+        r#" reorderFor="items""#,
+        r#" heightDragFor="sheet""#,
+        r#" transformDragFor="photo""#,
+    ] {
+        let plan =
+            contract::compile(&source.replace("pan=shift", &format!("pan=shift{extra}"))).unwrap();
+        let check = DYNAMIC
+            .admit_on(AdmissionHost::AndroidCanvas, &plan, |_, _| {})
+            .unwrap();
+        if extra.is_empty() {
+            assert!(check.missing.is_empty(), "{:?}", check.missing);
+            assert_eq!(presentation::resolve(&plan)[0].1.touch, 4);
+        } else {
+            assert_eq!(
+                check.missing.get("handlers.pan-target"),
+                Some(&1),
+                "{extra}"
+            );
+        }
     }
 }
 
