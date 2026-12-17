@@ -5,6 +5,7 @@ import exact.android.images.ImageStore
 import kotlin.math.ceil
 
 internal const val IMAGE_ERROR = 38
+internal const val HAS_IMAGE_ERRORS = exact.android.images.HAS_IMAGE_ERRORS
 
 /**
  * Computes live image demand specs from [SceneState], assigning HIGH priority to nodes intersecting

@@ -424,6 +424,7 @@ class SceneState {
 
     fun applyDelta(bytes: ByteArray) {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val previousGeneration = generation
         revision = buf.long
         val incomingGeneration = buf.int
         if (generation != incomingGeneration) layoutMotion.clear()
@@ -470,7 +471,18 @@ class SceneState {
         axTopologyChanged = !trackAx || whole || removedCount != 0 || !oldRoots.contentEquals(roots)
 
         var savedScrolls: HashMap<Int, SavedScroll>? = null
+        var imageMounts: HashMap<Int, Pair<Int, Long>>? = null
         if (whole) {
+            // A whole snapshot rebuilds the node pool even for images that stayed mounted.
+            if (HAS_IMAGE_ERRORS && generation == previousGeneration && imageNodesByUrl.isNotEmpty()) {
+                imageMounts = HashMap()
+                for (ids in imageNodesByUrl.values) for (id in ids) {
+                    val image = nodes[id] ?: continue
+                    if (image.kind == KIND_IMAGE) imageMounts[id] = image.generation to image.mountedAt
+                }
+                for (id in removedIds) imageMounts.remove(id)
+                for (id in renewedIds) imageMounts.remove(id)
+            }
             if (scrollableIds.isNotEmpty()) {
                 val renewedSet = if (renewedIds.isNotEmpty()) renewedIds.toHashSet() else null
                 for (sid in scrollableIds) {
@@ -519,6 +531,7 @@ class SceneState {
         for (id in renewedIds) {
             val node = nodes[id]
             if (node != null) {
+                if (HAS_IMAGE_ERRORS && node.kind == KIND_IMAGE) node.mountedAt = revision
                 if (node.isScrollable) {
                     if (node.scrollX != 0f || node.scrollY != 0f) {
                         if (trackAx) axTopologyChanged = true
@@ -613,6 +626,10 @@ class SceneState {
                 if (node.generation != nextGeneration && id in gestureNodeIds) gesturesChanged = true
                 node.generation = nextGeneration
                 node.kind = buf.get().toInt() and 0xFF
+                if (HAS_IMAGE_ERRORS && imageMounts != null && node.kind == KIND_IMAGE) {
+                    val prior = imageMounts[id]
+                    if (prior?.first == nextGeneration) node.mountedAt = prior.second
+                }
                 node.role = buf.get().toInt() and 0xFF
                 node.flags = buf.int
                 check((node.flags and (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) != (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) {

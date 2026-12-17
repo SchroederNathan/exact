@@ -7,6 +7,8 @@ import exact.android.HttpTransport
 import exact.android.OwnerGate
 import exact.android.SceneState
 
+internal const val HAS_IMAGE_ERRORS = false
+
 data class ImageDemandSpec(
     val url: String,
     val widthPx: Int,

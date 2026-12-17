@@ -2,6 +2,8 @@ package exact.android.images
 
 import java.util.TreeSet
 
+internal const val HAS_IMAGE_ERRORS = true
+
 /** Workers report the last outcome per key. Only the UI thread touches mounts or posts events. */
 internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) {
     private class Mount(var spec: ImageDemandSpec)
