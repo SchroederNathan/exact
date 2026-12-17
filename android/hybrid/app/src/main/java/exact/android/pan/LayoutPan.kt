@@ -1,0 +1,148 @@
+package exact.android
+
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import kotlin.math.abs
+
+internal const val LAYOUT_PANS = true
+
+internal class PanTarget(val id: Int, val generation: Int, val policy: Int, val scrollCount: Int) {
+    fun live(scene: SceneState, root: Int): Boolean {
+        val node = scene.nodes[id] ?: return false
+        return node.motion?.policy == policy && !node.isDisabled && !node.isPointerNone &&
+            isCanvasTargetLiveInScene(scene, id, generation, root)
+    }
+}
+
+internal abstract class CanvasHitState {
+    internal var pans: ArrayList<PanTarget>? = null
+        private set
+    val hasPan get() = !pans.isNullOrEmpty()
+
+    fun includePan(node: SceneNode, scrollCount: Int) {
+        val policy = node.motion?.policy ?: 0
+        if (policy and 4 != 0 && !node.isDisabled && !node.isPointerNone) {
+            val targets = pans ?: ArrayList<PanTarget>(1).also { pans = it }
+            targets.add(PanTarget(node.id, node.generation, policy, scrollCount))
+        }
+    }
+
+    fun discardPans() { pans = null }
+
+    fun refreshPans(scene: SceneState, root: Int) {
+        pans?.removeAll { !it.live(scene, root) }
+    }
+}
+
+internal fun CanvasHitResult.choosePan(scene: SceneState, root: Int, dx: Float, dy: Float): PanTarget? {
+    if (!dx.isFinite() || !dy.isFinite() || (dx == 0f && dy == 0f)) return null
+    val x = abs(dx)
+    val y = abs(dy)
+    val axis = if (x >= y) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
+    return pans?.firstOrNull { target ->
+        target.live(scene, root) && when (target.policy and 3) {
+            1 -> true
+            2 -> y > x
+            3 -> x > y
+            // Only scrollers between the contact and this handler compete for an automatic pan.
+            else -> (0 until target.scrollCount).none { index ->
+                val node = scrollerAt(index, scene, axis) ?: return@none false
+                if (x >= y) node.canScrollX else node.canScrollY && (dy < 0f || node.scrollY > 0.5f)
+            }
+        }
+    }
+}
+
+// NativeEvent tags from scene/tables/scene.json.
+private const val PAN = 29
+private const val PAN_RELEASE = 16
+private const val PAN_CANCEL = 37
+
+// A layout pan moves its own hit box. Keep the contact in canvas pixels until each delivery.
+internal class LayoutPan(
+    private val target: PanTarget,
+    private val scene: SceneState,
+    private val root: Int,
+    private val density: Float,
+    private var lastX: Float,
+    private var lastY: Float,
+    private val send: (Int, Int, String) -> Unit,
+) {
+    private var ended = false
+
+    fun refresh(currentRoot: Int = root) {
+        if (!ended && (currentRoot != root || !target.live(scene, root))) ended = true
+    }
+
+    fun move(x: Float, y: Float) {
+        refresh()
+        if (ended || (x == lastX && y == lastY)) return
+        val dx = (x - lastX) / density
+        val dy = (y - lastY) / density
+        if (!dx.isFinite() || !dy.isFinite()) return cancel()
+        lastX = x
+        lastY = y
+        send(target.id, PAN, "$dx,$dy")
+    }
+
+    fun release(x: Float, y: Float, vx: Float, vy: Float) {
+        move(x, y)
+        finish(!vx.isFinite() || !vy.isFinite(), vx, vy)
+    }
+
+    fun cancel() = finish(true, 0f, 0f)
+
+    private fun finish(cancelled: Boolean, vx: Float, vy: Float) {
+        refresh()
+        if (ended) return
+        ended = true
+        if (cancelled && target.policy and 16 != 0) {
+            send(target.id, PAN_CANCEL, "")
+        } else if (target.policy and 8 != 0) {
+            send(target.id, PAN_RELEASE, if (cancelled) "0,0" else "${vx / density},${vy / density}")
+        }
+    }
+}
+
+abstract class CanvasGestureState internal constructor() {
+    internal var layoutPan: LayoutPan? = null
+    internal val hasActivePan get() = layoutPan != null
+}
+
+internal fun GestureController.beginLayoutPan(hit: CanvasHitResult?, event: MotionEvent, downX: Float, downY: Float): Boolean {
+    if (hit == null || !hit.hasPan || event.pointerCount != 1) return false
+    if (ownsTouch) return false
+    val target = hit.choosePan(scene, canvasRoot, event.x - downX, event.y - downY) ?: return false
+    cancelPendingMotion(event)
+    val pan = LayoutPan(target, scene, canvasRoot, density, downX, downY, onCommit)
+    layoutPan = pan
+    pan.move(event.x, event.y)
+    return true
+}
+
+internal fun GestureController.refreshLayoutPans(hit: CanvasHitResult?) {
+    hit?.refreshPans(scene, canvasRoot)
+    layoutPan?.refresh(canvasRoot)
+}
+
+internal fun GestureController.cancelLayoutPan(hit: CanvasHitResult? = null) {
+    hit?.discardPans()
+    layoutPan?.cancel()
+    layoutPan = null
+}
+
+internal fun GestureController.continueLayoutPan(event: MotionEvent, velocity: VelocityTracker?): Boolean {
+    val pan = layoutPan ?: return false
+    when (event.actionMasked) {
+        MotionEvent.ACTION_MOVE -> pan.move(event.x, event.y)
+        MotionEvent.ACTION_UP -> {
+            layoutPan = null
+            velocity?.computeCurrentVelocity(1000)
+            pan.release(event.x, event.y, velocity?.xVelocity ?: 0f, velocity?.yVelocity ?: 0f)
+        }
+        // Keep consuming the contact until its last pointer lifts.
+        MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> pan.cancel()
+        else -> cancelLayoutPan()
+    }
+    return true
+}

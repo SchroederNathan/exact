@@ -169,7 +169,7 @@ class ExactCanvasView(
     }
 
     internal fun syncGesturesFromScene() {
-        gestures.refreshLayoutPans(downHit)
+        if (LAYOUT_PANS) gestures.refreshLayoutPans(downHit)
         if (lastGesturesVersion != scene.gesturesVersion) {
             lastGesturesVersion = scene.gesturesVersion
             gestures.syncFromScene()
@@ -209,7 +209,7 @@ class ExactCanvasView(
     }
 
     internal fun cancelActiveInteractionForPredictiveBack() {
-        gestures.cancelLayoutPan()
+        if (LAYOUT_PANS) gestures.cancelLayoutPan()
         cancelActivePress()
         if (flinging) {
             flinging = false
@@ -322,7 +322,7 @@ class ExactCanvasView(
         val started = pb.onStarted(scene, swipeEdge, touchYPx, ExactPredictiveBack.isReducedMotion(), hasOpenDialog)
         if (started) {
             if (outgoingHasRenderConflict(pb)) {
-                cancelLayoutPans()
+                if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
                 pb.suppressVisualPreviewKeepSwipe()
             } else {
                 ensurePbRender()
@@ -1112,7 +1112,7 @@ class ExactCanvasView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) gestures.cancelLayoutPan()
+        if (LAYOUT_PANS && action == MotionEvent.ACTION_DOWN) gestures.cancelLayoutPan()
         if (ExactPredictiveBack.ENABLED) {
             if (swallowingTouchForPredictiveBack) {
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -1139,9 +1139,10 @@ class ExactCanvasView(
         velocityTracker?.addMovement(event)
 
         if (action != MotionEvent.ACTION_DOWN && gestures.hasGestures()) {
-            val decision = gestures.continueTouch(event, activeScrollId, velocityTracker)
-            if (decision == GestureController.TouchDecision.CLAIMED && action != MotionEvent.ACTION_CANCEL) {
-                downHit?.discardPans()
+            val claimed = (LAYOUT_PANS && gestures.continueLayoutPan(event, velocityTracker)) ||
+                gestures.onTouchEvent(event, SceneNode.EMPTY_INTS, activeScrollId) == GestureController.TouchDecision.CLAIMED
+            if (claimed && action != MotionEvent.ACTION_CANCEL) {
+                if (LAYOUT_PANS) downHit?.discardPans()
                 dragging = false
                 cancelActivePress()
                 lastX = event.x
@@ -1186,7 +1187,8 @@ class ExactCanvasView(
                 downTargetRev = scene.revision
                 activeScrollId = hits.scrollId
                 downHit = hits
-                if (passThroughUnclaimedTouches && downTargetId == 0 && activeScrollId == 0 && !hits.hasPan && hits.gestures.isEmpty() &&
+                if (passThroughUnclaimedTouches && downTargetId == 0 && activeScrollId == 0 &&
+                    !(LAYOUT_PANS && hits.hasPan) && hits.gestures.isEmpty() &&
                     !(nativeViewsEnabled && hits.hitAny && hasVisibleNativeViewAt?.invoke(event.x, event.y) == true)
                 ) {
                     return false
@@ -1218,7 +1220,7 @@ class ExactCanvasView(
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
-                downHit?.discardPans()
+                if (LAYOUT_PANS) downHit?.discardPans()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -1228,9 +1230,12 @@ class ExactCanvasView(
                 val totalDy = abs(event.y - downY)
                 if (!dragging && exceededTouchSlop(totalDx, totalDy, touchSlop.toFloat())) {
                     val lock = downHit?.choose(scene, totalDx, totalDy) ?: ScrollAxisLock(0, SCROLL_AXIS_NONE)
-                    val reserved = gestures.reserveNamedPan(totalDx, totalDy, lock.nodeId != 0)
-                    if (reserved || gestures.beginLayoutPan(downHit, event, downX, downY)) {
-                        if (!reserved) downHit = null
+                    if (gestures.reserveNamedPan(totalDx, totalDy, lock.nodeId != 0)) {
+                        cancelActivePress()
+                        return true
+                    }
+                    if (LAYOUT_PANS && gestures.beginLayoutPan(downHit, event, downX, downY)) {
+                        downHit = null
                         cancelActivePress()
                         return true
                     }
@@ -1385,19 +1390,14 @@ class ExactCanvasView(
         ax.syncTrackingBeforeDelta()
     }
 
-    private fun cancelLayoutPans() {
-        downHit?.discardPans()
-        gestures.cancelLayoutPan()
-    }
-
     fun onSurfaceActivityChanged(active: Boolean) {
-        if (!active) cancelLayoutPans()
+        if (LAYOUT_PANS && !active) gestures.cancelLayoutPan(downHit)
         ax.onSurfaceActivityChanged(active)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) cancelLayoutPans()
+        if (LAYOUT_PANS && visibility != VISIBLE) gestures.cancelLayoutPan(downHit)
         ax.onSurfaceVisibilityChanged(visibility == VISIBLE)
     }
 
@@ -1424,7 +1424,7 @@ class ExactCanvasView(
     }
 
     override fun onDetachedFromWindow() {
-        cancelLayoutPans()
+        if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
         if (ExactPredictiveBack.ENABLED) cancelPredictiveBackImmediate(clearGestureFence = true)
         clearPressRipple()
         ax.detach()
