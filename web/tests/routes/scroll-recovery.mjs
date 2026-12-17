@@ -83,7 +83,7 @@ export function countResetRows(matrix, seed, development) {
   };
 }
 
-function stackDigest(site, mode, seed, inputs) {
+function stackDigest(site, mode, inputs, {seed, provenance = text => text} = {}) {
   const digest = createHash('sha256');
   for (const path of readdirSync(site,{recursive:true}).sort()) {
     if (path.endsWith('.html') || path.endsWith('.js') || path.endsWith('.json')) {
@@ -93,7 +93,7 @@ function stackDigest(site, mode, seed, inputs) {
         if (mode === 'dev') bytes = withoutDevelopmentHost(bytes.toString());
       }
       if (path === 'provenance.json' && mode === 'dev') {
-        const text = bytes.toString();
+        const text = provenance(bytes.toString());
         assert.equal(JSON.parse(text).inputs_sha256,inputs,'stack provenance matches the compiled inputs');
         bytes = text.replace(inputs,'');
       }
@@ -112,14 +112,18 @@ export function assertStackPublication(site, mode) {
     release: '0f88554d4138a9e97d03b226d8ddb313f480637ce3f02b9d2161dfc5751a24f2',
   };
   const message = 'stack-only publication matches its recorded artifacts';
-  const check = seed => assert.equal(stackDigest(site,mode,seed,inputs),expected[mode],message);
+  const check = seed => assert.equal(stackDigest(site,mode,inputs,{seed}),expected[mode],message);
   check();
   assert.throws(()=>check('route'),error=>error.code==='ERR_ASSERTION' && error.message.startsWith(message));
   if (mode === 'dev') {
     check('host');
-    const stale = (inputs[0] === '0' ? '1' : '0') + inputs.slice(1);
-    assert.throws(()=>stackDigest(site,mode,null,stale),
+    const changed = (inputs[0] === '0' ? '1' : '0') + inputs.slice(1);
+    assert.throws(()=>stackDigest(site,mode,changed),
       error=>error.code==='ERR_ASSERTION' && error.message.startsWith('stack provenance matches the compiled inputs'));
+    assert.equal(stackDigest(site,mode,changed,{provenance:text=>text.replace(inputs,changed)}),
+      expected.dev,'an updated input fingerprint leaves the publication pin intact');
+    assert.notEqual(stackDigest(site,mode,inputs,{provenance:text=>text+'\n'}),
+      expected.dev,'the pin includes provenance whitespace');
   }
 }
 
