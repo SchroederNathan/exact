@@ -49,20 +49,11 @@ where
                 kind: exact_scene::NativeEvent::Key,
                 value,
                 ..
-            } => {
-                if value.len() > MAX_NATIVE_KEY_BYTES {
-                    Some(Verdict::AppRefused)
-                } else if !self.view.key_receiver_installed {
-                    Some(Verdict::WrongSession)
-                } else {
-                    None
-                }
-            }
+            } if value.len() > MAX_NATIVE_KEY_BYTES => Some(Verdict::AppRefused),
             #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave,
-                ..
-            } if !self.view.sites.hover => Some(Verdict::WrongSession),
+            Event::Native { kind, .. } if !self.native_receiver_installed(*kind) => {
+                Some(Verdict::WrongSession)
+            }
             #[cfg(exact_native)]
             Event::Native {
                 kind: exact_scene::NativeEvent::ReorderDrop,

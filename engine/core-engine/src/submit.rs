@@ -490,6 +490,52 @@ where
         self.deliver_action(id, exact_plan::EventKind::Refresh, None, writes)
     }
 
+    #[cfg(exact_native)]
+    pub(super) fn native_receiver_installed(&self, kind: exact_scene::NativeEvent) -> bool {
+        use exact_scene::NativeEvent as E;
+        match kind {
+            E::Key => self.view.key_receiver_installed,
+            E::HoverEnter | E::HoverLeave => self.view.sites.hover,
+            E::Activate
+            | E::Close
+            | E::RequestClose
+            | E::Navigate
+            | E::Focus
+            | E::Blur
+            | E::SwipeRight
+            | E::SwipeLeft
+            | E::DetentRelease
+            | E::HeightRelease
+            | E::TransformRelease
+            | E::DoubleTap
+            | E::LongPress
+            | E::PanRelease
+            | E::ReorderDrop
+            | E::Contextmenu
+            | E::ControlInput
+            | E::ControlChange
+            | E::Load
+            | E::Message
+            | E::Submit
+            | E::TransformGeometry
+            | E::PointerDown
+            | E::PointerMove
+            | E::PointerUp
+            | E::Refresh
+            | E::Pan
+            | E::DragStart
+            | E::DragEnd
+            | E::LocalDrop
+            | E::LocalEnter
+            | E::LocalOver
+            | E::LocalLeave
+            | E::LocalDropPreviewed
+            | E::PanCancel
+            | E::ImageError
+            | E::IntrinsicSize => true,
+        }
+    }
+
     /// Dispatch an input already checked against a companion scene publisher.
     pub fn dispatch_published_shown(
         &mut self,
@@ -524,18 +570,9 @@ where
                 request,
                 value,
             } => {
-                if *kind == exact_scene::NativeEvent::Key {
-                    if !self.view.key_receiver_installed {
-                        return Verdict::AppRefused;
-                    }
-                    if value.len() > MAX_NATIVE_KEY_BYTES {
-                        return Verdict::AppRefused;
-                    }
-                }
-                if matches!(
-                    kind,
-                    exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave
-                ) && !self.view.sites.hover
+                if !self.native_receiver_installed(*kind)
+                    || (*kind == exact_scene::NativeEvent::Key
+                        && value.len() > MAX_NATIVE_KEY_BYTES)
                 {
                     return Verdict::AppRefused;
                 }
@@ -684,12 +721,8 @@ where
             #[cfg(exact_native)]
             Event::Native { target, kind, .. } if captured => {
                 use exact_scene::NativeEvent as E;
-                match kind {
-                    E::Key if !self.view.key_receiver_installed => return Err(Verdict::AppRefused),
-                    E::HoverEnter | E::HoverLeave if !self.view.sites.hover => {
-                        return Err(Verdict::AppRefused)
-                    }
-                    _ => (),
+                if !self.native_receiver_installed(kind) {
+                    return Err(Verdict::AppRefused);
                 }
                 if revision != target.revision || generation != target.generation {
                     return Err(Verdict::Dropped);
