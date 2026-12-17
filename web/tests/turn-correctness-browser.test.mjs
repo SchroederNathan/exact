@@ -354,7 +354,6 @@ async function persistedBlur(evaluate,send){
  const reloaded=await evaluate(`(()=>{
   const field=id=>document.querySelector('[data-testid='+id+']');
   const counts=[field('pushed').textContent,field('blurred').textContent];
-  window.fetch=()=>new Promise(()=>{});
   field('modal-blur').focus();
   field('push').click();
   const stored={};
@@ -368,7 +367,9 @@ async function persistedBlur(evaluate,send){
 }
 for(const name of ['blur-persist','blur-persist-release']){
  test(name+' saves neither edit when the browser refuses a redirect',async()=>{
-  const run=mutate=>page(name,persistedBlur,mutate,"!!document.querySelector('[data-testid=push]')?.onclick");
+  // The early write seed also releases the POST. A reply could overwrite storage before reload.
+  const run=mutate=>page(name,persistedBlur,mutate,"!!document.querySelector('[data-testid=push]')?.onclick",
+   "window.fetch=()=>new Promise(()=>{});");
   expect(await run(s=>s)).toEqual([['/',[],[]],['0','0'],'/other',{pushed:'1',blurred:'1'},[]]);
   const early=await run(s=>once(s,'if(!routeBlur.field){','if(true){'));
   expect(early).toEqual([['/',[['pushed','1'],['blurred','1']],[]],['1','1'],'/other',{pushed:'2',blurred:'2'},[]]);
