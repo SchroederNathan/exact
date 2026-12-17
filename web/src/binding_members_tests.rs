@@ -63,8 +63,8 @@ fn cold_region_turns_have_no_instance_scope() {
         has_url: true,
         slots: Vec::new(),
     });
-    for covered in [false, true] {
-        plan.facts.covered_regions.set(covered);
+    for journal in [false, true] {
+        plan.facts.cache_journal.set(journal);
         let turn = cache_turn(&plan, include_str!("region-turn.js"), true, false).unwrap();
         assert!(!turn.contains("scopeNew()"));
         assert!(!turn.contains("routeSeen"));
@@ -76,11 +76,11 @@ fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
     let compiled = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
     let plan = Plan::new(&compiled);
     for template in [include_str!("mutation.js"), include_str!("region-turn.js")] {
-        plan.facts.covered_regions.set(false);
+        plan.facts.cache_journal.set(false);
         assert!(!cache_turn(&plan, template, false, false)
             .unwrap()
             .contains("cacheUndo"));
-        plan.facts.covered_regions.set(true);
+        plan.facts.cache_journal.set(true);
         let journal = cache_turn(&plan, template, false, false).unwrap();
         assert_eq!(journal.matches("cacheUndo=[];").count(), 1);
         assert_eq!(journal.matches("cacheUndo=null;").count(), 1);

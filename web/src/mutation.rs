@@ -434,6 +434,10 @@ pub(crate) fn script(
         && (no_requests || crate::resource::sources::subscription_only(plan))
         && crate::resource::range_rows::root_cache(plan);
     let instances = instances && !root_only;
+    // A nested blur can replace mounted owners even on a route with no covered regions.
+    let journal = plan.facts.covered_regions.get()
+        || route_blur && instances && plan.facts.binding_graph.get();
+    plan.facts.cache_journal.set(journal);
     let scoped = crate::bindings::scoped(plan) && !root_only;
     let mut head = std::mem::take(&mut js);
     let transport = crate::routes::requests::Transport {
@@ -518,7 +522,7 @@ pub(crate) fn script(
                 .map(|runtime| (runtime, crate::viewport_list::enabled(plan))),
         )?
     };
-    let runtime = crate::bindings::cache_turn(plan, &runtime, instances, routed)?;
+    let runtime = crate::bindings::cache_turn(plan, &runtime, instances, route_blur)?;
     let focus = crate::commands::selected(plan).focus;
     let shaped = plan
         .view_nodes()
@@ -758,7 +762,7 @@ pub(crate) fn script(
         format!(
             "{}{}{}",
             crate::derive::equality(),
-            crate::derive::runtime(scoped, plan.facts.cache_journal.get(), root_only)?,
+            crate::derive::runtime(scoped, journal, root_only)?,
             plan.facts
                 .derive_functions
                 .borrow()
@@ -952,7 +956,7 @@ pub(crate) fn script(
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));
     row_hooks.route_blur = route_blur;
-    row_hooks.cache_journal = plan.facts.cache_journal.get();
+    row_hooks.cache_journal = journal;
     row_hooks.unbound_multi_input = !routed
         && multi
         && plan.view_nodes().any(|(_, node)| {

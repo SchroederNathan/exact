@@ -979,15 +979,12 @@ pub(crate) fn cache_turn(
     plan: &Plan,
     source: &str,
     instances: bool,
-    routed: bool,
+    route_blur: bool,
 ) -> Result<String, String> {
-    let covered = plan.facts.covered_regions.get();
+    let journal = plan.facts.cache_journal.get();
     let scope = instances
         && plan.facts.cold_region.is_none()
-        && (covered || plan.facts.binding_graph.get());
-    // A nested blur can replace the owners of mounted components even on a flat route.
-    let journal = covered || scope && routed && crate::routes::commit_blurs(plan);
-    plan.facts.cache_journal.set(journal);
+        && (journal || plan.facts.binding_graph.get());
     hooks(
         source,
         &[
@@ -995,7 +992,7 @@ pub(crate) fn cache_turn(
                 "/*cache.entry*/",
                 &format!(
                     "{}{}",
-                    cache_reentry(plan, routed),
+                    cache_reentry(journal, route_blur),
                     if scope { "routeSeen=scopeNew();" } else { "" },
                 ),
             ),
@@ -1007,7 +1004,7 @@ pub(crate) fn cache_turn(
                 "/*cache.accept*/",
                 if !journal {
                     ""
-                } else if crate::routes::commit_blurs(plan) {
+                } else if route_blur {
                     // The enclosing history write can still refuse an accepted blur.
                     "if(!routeBlur.undo)cacheUndo=null;"
                 } else {
@@ -1018,12 +1015,12 @@ pub(crate) fn cache_turn(
     )
 }
 
-fn cache_reentry(plan: &Plan, routed: bool) -> &'static str {
+fn cache_reentry(journal: bool, route_blur: bool) -> &'static str {
     // A platform notification can synchronously submit input during preparation.
     // Run that input against the settled view, with its own rollback boundary.
-    if plan.facts.cache_journal.get() {
+    if journal {
         "if(cacheUndo){queueMicrotask(()=>turn(body));return;}"
-    } else if routed && crate::routes::commit_blurs(plan) {
+    } else if route_blur {
         // Only the departing field's own listener can enter the publishing turn.
         "if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}routeBlur.enter=false;"
     } else {

@@ -627,6 +627,7 @@ component App:
         }
         plan.facts.binding_graph.set(true);
         plan.facts.covered_regions.set(covered);
+        plan.facts.cache_journal.set(covered);
         let template = crate::bindings::cache_turn(&plan, &template, true, false).unwrap();
         let runtime =
             super::super::spent(&plan, template, true, &Default::default(), false).unwrap();
