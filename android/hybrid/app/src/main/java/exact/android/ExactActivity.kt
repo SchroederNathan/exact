@@ -18,6 +18,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import exact.android.images.ImageStore
 import exact.android.images.dispatchImageErrors
+import exact.android.images.suspendImageErrors
 import exact.android.power.*
 import java.io.FileDescriptor
 import java.io.PrintWriter
@@ -1293,7 +1294,7 @@ class ExactActivity : WakeActivity() {
                     }
                     if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.flushPendingNativeViewEvents()
                 } else {
-                    images.syncSceneNodes(emptyList())
+                    if (HAS_IMAGE_ERRORS) images.suspendImageErrors()
                     owner.post {
                         val cur = sessionHandle
                         if (cur != 0L) {

@@ -33,6 +33,8 @@ internal class ImageErrors(stillFailed: (ImageCacheKey) -> Boolean) {
     fun offer(spec: ImageDemandSpec) = false
 }
 
+internal fun ImageStore.suspendImageErrors() {}
+
 internal fun ImageStore.dispatchImageErrors(
     scene: SceneState,
     owner: OwnerGate,

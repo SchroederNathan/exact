@@ -26,6 +26,8 @@ open class ImageErrorState {
     internal lateinit var errors: ImageErrors
 }
 
+internal fun ImageStore.suspendImageErrors() = errors.suspendDelivery()
+
 internal fun ImageStore.dispatchErrors(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) = errors.dispatch(post)
 
 /** Workers report the last outcome per key. Only the UI thread touches mounts and scene state. */
@@ -94,17 +96,17 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         recovering = false
     }
 
+    /** Keep the last demands until a whole snapshot can identify surviving mounts. */
+    fun suspendDelivery() {
+        queued = null
+        recovering = true
+    }
+
     /** A covered or hidden subtree loses its fetch demand but keeps its mounted images. */
     fun sync(live: List<ImageDemandSpec>, scene: SceneState? = null): Boolean {
         // A worker can finish just before the scene hides its target and before the UI batch runs.
         if (this.live.isNotEmpty()) drain()
         this.live = live
-        // A torn delta clears the projection until its replacement snapshot arrives.
-        if (scene == null && this.scene?.revision == 0L) {
-            queued = null
-            recovering = true
-            return false
-        }
         if (this.scene !== scene || generation != scene?.generation) {
             queued = null
             seen.clear()
@@ -157,11 +159,12 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     }
 
     private fun eligible(mount: Mount): Boolean {
+        if (recovering) return false
         val scene = scene ?: return mount.refusedAt == null
-        if (recovering || !mount.demanded || scene.revision == 0L || mount.refusedAt == scene.revision) return false
+        if (!mount.demanded || scene.revision == 0L || mount.refusedAt == scene.revision) return false
         val node = scene.nodes[mount.spec.node] ?: return false
         // Authored inertness is projected onto each node, including the modal boundary.
-        return !node.inert && !node.isDisabled && node.opacity > 0f
+        return !node.inert && !node.isDisabled
     }
 
     fun offer(spec: ImageDemandSpec): Boolean {
@@ -176,7 +179,6 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     private fun unresolved(key: ImageCacheKey) =
         stillFailed(key) && synchronized(this) { failedByKey[key] != false }
 
-    /** The owner may have waited behind other work since the UI selected this immutable target. */
     fun canPost(target: ImageDemandSpec) = unresolved(target.key()) && queued === target
 
     private fun next(): Mount? {

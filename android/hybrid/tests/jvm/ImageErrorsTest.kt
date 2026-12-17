@@ -20,6 +20,7 @@ object ImageErrorsTest {
         recheckBeforeOwnerPost()
         snapshotPreservesOnlyContinuousMounts()
         blockedMountDoesNotDelayEligiblePeers()
+        failedWhileRebuildingScene()
         peerHidesBeforeSettlement()
         hiddenMountRetainsDeliveryUntilReplacement()
         println("ImageErrorsTest passed")
@@ -172,9 +173,41 @@ object ImageErrorsTest {
         return node
     }
 
+    private fun failedWhileRebuildingScene() {
+        for (replaced in listOf(false, true)) {
+            val scene = SceneState().apply {
+                revision = avatar.mountedAt
+                generation = 2
+                mount(avatar)
+            }
+            val errors = ImageErrors { true }
+            val posts = Posts(errors)
+            errors.sync(listOf(avatar), scene)
+            scene.resetOnDecodeFailure()
+            errors.suspendDelivery()
+            errors.failed(listOf(avatar.key()))
+            posts.flush()
+            check(posts.nodes.isEmpty())
+
+            val next = avatar.copy(mountedAt = 9, generation = if (replaced) 4 else 3)
+            scene.revision = next.mountedAt
+            scene.generation = 2
+            scene.mount(next)
+            check(errors.sync(listOf(next), scene) == !replaced)
+            posts.flush()
+            if (replaced) {
+                check(posts.nodes.isEmpty())
+            } else {
+                check(posts.nodes == listOf(avatar.node))
+                posts.finish()
+                check(!errors.sync(listOf(next), scene))
+            }
+        }
+    }
+
     private fun blockedMountDoesNotDelayEligiblePeers() {
         val scene = SceneState()
-        val header = scene.mount(avatar)
+        val header = scene.mount(avatar).apply { opacity = 0f }
         scene.mount(large)
         val errors = ImageErrors { true }
         val posts = Posts(errors)
