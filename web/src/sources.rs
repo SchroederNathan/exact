@@ -450,7 +450,7 @@ fn scalar_gate_rows(plan: &Plan, runtime: &str) -> Checked<String> {
 }
 
 pub(crate) fn read_only(plan: &Plan) -> bool {
-    plan.mutations.is_empty() && !plan.resources.is_empty()
+    plan.mutations.is_empty() && (!plan.resources.is_empty() || !plan.fetches.is_empty())
 }
 
 fn retry_turn(plan: &Plan) -> bool {

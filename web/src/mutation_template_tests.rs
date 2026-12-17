@@ -100,12 +100,13 @@ fn a_deferred_publication_with_a_fetch_row_keeps_delivery_helpers() {
         .unwrap()
         .trim_start_matches('/');
     let script = std::str::from_utf8(&site.files[path]).unwrap();
-    for helper in ["routeGates", "deliver", "release", "schedule"] {
+    for helper in ["routeGates", "deliver", "release", "land"] {
         assert!(
             script.contains(&format!("function {helper}(")),
             "continuation omits {helper}"
         );
     }
+    assert!(!script.contains("schedule("));
 }
 
 #[test]
@@ -127,6 +128,9 @@ fn seeded_resource_delivery_keeps_replies_without_a_mutation_queue() {
         }
     }
     for queued in [
+        "function schedule(",
+        "wake=null",
+        "sample=",
         "function send(",
         "function basis(",
         "function scan(",

@@ -483,12 +483,14 @@ pub(crate) fn script(
         Vec::new()
     };
     let has_kept = !kept_indices.is_empty();
-    let runtime = if plan.facts.cold_region.is_some() {
+    let delivery = !cold && !local;
+    let writes = delivery && !transport.read_only;
+    let runtime = if cold {
         include_str!("region-turn.js").to_owned()
     } else {
         let template = host::request_template(
             include_str!("mutation.js"),
-            !local && !transport.read_only,
+            writes,
             // Keep the scheduler for host-managed pages and work that can land later.
             development
                 || routed
@@ -705,7 +707,6 @@ pub(crate) fn script(
     )?;
     let runtime = crate::commands::scheme_turn(plan, runtime, census.scheme_cookie.as_ref())?;
     let runtime = crate::number_rows::wire(plan, runtime, true)?;
-    let delivery = !cold && !local;
     let runtime = if delivery {
         crate::resource::sources::wire(plan, runtime, &instance_slots, late, development)?
     } else {
@@ -715,7 +716,7 @@ pub(crate) fn script(
     let runtime = crate::world::wire(plan, runtime)?;
     let runtime = crate::media::wire(plan, runtime)?;
     let runtime =
-        crate::admission::clock::wire(plan, runtime, delivery, census.split_regions && !cold)?;
+        crate::admission::clock::wire(plan, runtime, writes, census.split_regions && !cold)?;
     let runtime = if plan.facts.binding_graph.get() {
         if !delivery || plan.resource_pages.is_empty() {
             if flat {
@@ -1172,7 +1173,11 @@ pub(crate) fn script(
         if local {
             js.push_str("const work=[],cancelled=[],capabilities=[],deliveries=[],book=new Map(),wake=null,complete=()=>'UnknownCapability',land=()=>verdict='Accepted',schedule=()=>{};let sample=()=>performance.now();");
         }
-        js.push_str(include_str!("mutation-dev.js"));
+        js.push_str(&crate::routes::select_template(
+            include_str!("mutation-dev.js"),
+            "writes",
+            !transport.read_only,
+        ));
     }
     if routed && development {
         js.push_str(&crate::routes::development(plan));

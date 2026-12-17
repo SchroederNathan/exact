@@ -474,22 +474,32 @@ fn sources_without_mutations_match_engine() {
 }
 
 #[test]
-fn only_mutations_need_separate_source_names_and_origins() {
+fn resource_reads_keep_authored_timers_without_mutation_scheduling() {
     let mixed = source().replace("text f.message", "text f.code").replace(
         "  view:\n    column:",
         "  state filter = \"\"\n  action edit(value: string):\n    filter = value\n  view:\n    column:\n      input value=filter input=edit aria-label=\"Filter\"",
     );
     let reads = mixed.replace("  mutation saved as shape Row\n", "");
+    let timed = reads.replace(
+        "  view:\n    column:",
+        "  action reset:\n    filter = \"\"\n  task clear when filter != \"\":\n    after(300, reset)\n  view:\n    column:",
+    );
     for development in [false, true] {
-        let read = build_mode(&reads, development);
+        let read = build_mode(&timed, development);
         let write = build_mode(&mixed, development);
         assert!(read.contains("function decodeReply("));
-        for declaration in ["sourceNames=", "origins="] {
-            assert!(write.contains(declaration));
-            assert!(
-                !read.contains(declaration),
-                "read-only replies already have a resource row"
-            );
+        assert!(read.contains("tick(timing);"));
+        assert!(!read.contains("exactClockNow"));
+        assert_eq!(write.contains("exactClockNow"), development);
+        for declaration in [
+            "sourceNames=",
+            "origins=",
+            "function schedule(",
+            "sample=",
+            "wake=null",
+        ] {
+            assert!(write.contains(declaration), "{declaration}");
+            assert!(!read.contains(declaration), "{declaration}");
         }
     }
 }
