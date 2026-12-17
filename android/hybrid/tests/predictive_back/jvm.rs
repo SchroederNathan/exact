@@ -353,6 +353,28 @@ impl Drop for TempDir {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn sdk_discovery_distinguishes_absence_from_an_unreadable_installation() {
+    let dir = TempDir::new("exact-sdk-search");
+    let bad = dir.path().join("broken");
+    std::os::unix::fs::symlink(&bad, &bad).unwrap();
+    let sdk = dir.path().join("sdk");
+    let jar = sdk.join("platforms/android-36/android.jar");
+    fs::create_dir_all(jar.parent().unwrap()).unwrap();
+    fs::write(&jar, []).unwrap();
+    for newer in [false, true] {
+        let roots = [bad.clone(), sdk.clone()];
+        assert_eq!(tools::sdk_from(&roots, 36, newer), jar);
+        let failure = std::panic::catch_unwind(|| tools::sdk_from(&roots[..1], 36, newer))
+            .expect_err("a broken installation must fail");
+        assert!(failure
+            .downcast_ref::<String>()
+            .unwrap()
+            .starts_with("cannot inspect "));
+    }
+}
+
 #[test]
 fn gradle_fallback_selects_the_newest_primary_jar() {
     let cache = TempDir::new("exact-kotlin-cache");

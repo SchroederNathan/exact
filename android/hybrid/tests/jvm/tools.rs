@@ -164,6 +164,35 @@ impl Jdk {
     }
 }
 
+// An unreadable candidate need not prevent a later installation from working.
+#[derive(Default)]
+struct Search(Option<String>);
+
+impl Search {
+    fn inspect<T>(&mut self, path: &Path, result: std::io::Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                self.0
+                    .get_or_insert_with(|| format!("cannot inspect {}: {e}", path.display()));
+                None
+            }
+        }
+    }
+
+    fn file(&mut self, path: &Path) -> bool {
+        self.inspect(path, path.metadata())
+            .is_some_and(|m| m.is_file())
+    }
+
+    fn check(self) {
+        if let Some(reason) = self.0 {
+            panic!("{reason}");
+        }
+    }
+}
+
 pub fn android_jar(minimum: u32, allow_newer: bool) -> PathBuf {
     let mut roots = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
         .into_iter()
@@ -172,21 +201,26 @@ pub fn android_jar(minimum: u32, allow_newer: bool) -> PathBuf {
     if let Some(home) = setting("HOME") {
         roots.extend([home.join("Library/Android/sdk"), home.join("Android/Sdk")]);
     }
-    for root in &roots {
+    sdk_from(&roots, minimum, allow_newer)
+}
+
+pub(super) fn sdk_from(roots: &[PathBuf], minimum: u32, allow_newer: bool) -> PathBuf {
+    let mut search = Search::default();
+    for root in roots {
         let platforms = root.join("platforms");
         if !allow_newer {
             let jar = platforms.join(format!("android-{minimum}/android.jar"));
-            if jar.is_file() {
+            if search.file(&jar) {
                 return jar;
             }
             continue;
         }
-        let Ok(entries) = platforms.read_dir() else {
+        let Some(entries) = search.inspect(&platforms, platforms.read_dir()) else {
             continue;
         };
         let best = entries
-            .flatten()
             .filter_map(|entry| {
+                let entry = search.inspect(&platforms, entry)?;
                 let name = entry.file_name();
                 let api: u32 = name
                     .to_str()?
@@ -196,13 +230,14 @@ pub fn android_jar(minimum: u32, allow_newer: bool) -> PathBuf {
                     .parse()
                     .ok()?;
                 let jar = entry.path().join("android.jar");
-                (api >= minimum && jar.is_file()).then_some((api, jar))
+                (api >= minimum && search.file(&jar)).then_some((api, jar))
             })
             .max();
         if let Some((_, jar)) = best {
             return jar;
         }
     }
+    search.check();
     let suffix = if allow_newer { "+" } else { "" };
     unavailable(&format!(
         "Android API {minimum}{suffix} android.jar required under {roots:?}"
@@ -214,8 +249,10 @@ pub fn kotlin() -> (Option<PathBuf>, Option<PathBuf>) {
     let path = env::var_os("PATH").unwrap_or_default();
     let selected = setting("KOTLINC");
     let library = setting("KOTLIN_STDLIB");
+    let mut search = Search::default();
     if let Some(file) = &library {
-        if !file.is_file() {
+        if !search.file(file) {
+            search.check();
             unavailable(&format!(
                 "KOTLIN_STDLIB file not found at {}",
                 file.display()
@@ -238,33 +275,34 @@ pub fn kotlin() -> (Option<PathBuf>, Option<PathBuf>) {
     }
     let mut first = None;
     for candidate in candidates {
-        if !candidate.is_file() {
-            continue;
-        }
-        let Ok(compiler) = candidate.canonicalize() else {
+        let Some(metadata) = search.inspect(&candidate, candidate.metadata()) else {
             continue;
         };
+        if !metadata.is_file() {
+            continue;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if !compiler
-                .metadata()
-                .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-            {
+            if metadata.permissions().mode() & 0o111 == 0 {
                 continue;
             }
         }
+        let Some(compiler) = search.inspect(&candidate, candidate.canonicalize()) else {
+            continue;
+        };
         if let Some(stdlib) = library.clone().or_else(|| {
             let root = compiler.parent()?.parent()?;
             ["lib", "libexec/lib"]
                 .map(|dir| root.join(dir).join("kotlin-stdlib.jar"))
                 .into_iter()
-                .find(|p| p.is_file())
+                .find(|p| search.file(p))
         }) {
             return (Some(compiler), Some(stdlib));
         }
         first.get_or_insert(compiler);
     }
+    search.check();
     if let Some(path) = selected {
         if first.is_none() {
             unavailable(&format!("KOTLINC is not executable at {}", path.display()));
