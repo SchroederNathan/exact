@@ -244,8 +244,10 @@ function trackBlurWrites(html) {
 async function duringBlur(kind) {
  const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
  const field=get('draft-0');
- field.value='preserved';
- field.dispatchEvent(new InputEvent('input',{bubbles:true,data:field.value}));
+ if(field){
+  field.value='preserved';
+  field.dispatchEvent(new InputEvent('input',{bubbles:true,data:field.value}));
+ }
  if(kind==='traverse'){
   click('push');
   await frame();
@@ -268,6 +270,7 @@ async function duringBlur(kind) {
    return write.apply(this,args);
   };
  }
+ if(kind==='interrupt')get('modal-blur').addEventListener('blur',()=>click('list'),{once:true,capture:true});
  if(kind==='reentry'){
   navigation.addEventListener('currententrychange',function blur(event){
    if(event.navigationType!=='push')return;
@@ -304,6 +307,18 @@ async function duringBlur(kind) {
 function runBlur(name,kind,mutate=s=>s){
  return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)})`),
   html=>mutate(kind==='rollback'?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
+}
+for(const name of ['blur-plain','blur-plain-release']){
+ test(name+' queues unrelated actions even without a covered region',async()=>{
+  const run=(kind,mutate)=>runBlur(name,kind,mutate);
+  const push=['pushState','/detail','/detail',0], redirect=['pushState','/other','/other',0];
+  const visit={route:['/other','/other','/other'],blurred:'1',modals:1,errors:[]};
+  expect(await run('reentry')).toEqual({...visit,writes:[push,redirect],requests:[['POST','/other',2]]});
+  expect(await run('interrupt')).toEqual({...visit,route:['/detail','/detail','/detail'],
+   writes:[redirect,['pushState','/detail','/detail',1]],requests:[['POST','/other',1]]});
+  const mixed=await run('reentry',s=>once(s,'if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}',''));
+  expect(mixed).toEqual({...visit,route:['/detail','/other','/other'],writes:[push],requests:[['POST','/detail',1]]});
+ });
 }
 for(const name of ['blur-dialog','blur-dialog-release']){
  test(name+' holds a dialog-only blur until the enclosing push succeeds',async()=>{

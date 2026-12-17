@@ -663,10 +663,16 @@ fn runtime_for(
         }
         out.push_str(INPUT_END);
     }
-    if route_blur && hooks.covered_regions && kinds.contains(&EventKind::Blur) {
-        out.push_str(
-            "if(row.event[0]==='blur'){n.addEventListener('blur',e=>cacheBlur(e,run),row.event[1]==='Capture');return;}",
-        );
+    if route_blur && kinds.contains(&EventKind::Blur) {
+        if hooks.covered_regions {
+            out.push_str(
+                "if(row.event[0]==='blur'){n.addEventListener('blur',e=>cacheBlur(e,run),row.event[1]==='Capture');return;}",
+            );
+        } else if routed {
+            out.push_str(
+                "if(row.event[0]==='blur'){n.addEventListener('blur',e=>{if(routeBlur.field!==e.target)return run(e);routeBlur.enter=true;try{run(e)}finally{routeBlur.enter=false}},row.event[1]==='Capture');return;}",
+            );
+        }
     }
     if kinds.contains(&EventKind::Selectionchange) || kinds.contains(&EventKind::Select) {
         removal.push_str(include_str!("selection.js"));

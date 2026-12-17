@@ -975,7 +975,12 @@ pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
     crate::active::events::replace_once(source, anchor, &format!("{anchor}cacheRefuse();"))
 }
 
-pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<String, String> {
+pub(crate) fn cache_turn(
+    plan: &Plan,
+    source: &str,
+    instances: bool,
+    routed: bool,
+) -> Result<String, String> {
     let journal = plan.facts.covered_regions.get();
     // A staged dialog takes reentry before the cache or scope can change.
     let scope = instances
@@ -988,7 +993,7 @@ pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<S
                 "/*cache.entry*/",
                 &format!(
                     "{}{}",
-                    cache_reentry(plan),
+                    cache_reentry(plan, routed),
                     if scope { "routeSeen=scopeNew();" } else { "" },
                 ),
             ),
@@ -1011,11 +1016,14 @@ pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<S
     )
 }
 
-fn cache_reentry(plan: &Plan) -> &'static str {
+fn cache_reentry(plan: &Plan, routed: bool) -> &'static str {
     // A platform notification can synchronously submit input during preparation.
     // Run that input against the settled view, with its own rollback boundary.
     if plan.facts.covered_regions.get() {
         "if(cacheUndo){queueMicrotask(()=>turn(body));return;}"
+    } else if routed && crate::routes::commit_blurs(plan) {
+        // Only the departing field's own listener can enter the publishing turn.
+        "if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}routeBlur.enter=false;"
     } else {
         ""
     }

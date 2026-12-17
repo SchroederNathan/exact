@@ -190,6 +190,10 @@ fn covered_blur_fixture_publishes() {
     assert_eq!(source.matches(redirect).count(), 1);
     assert_eq!(source.matches(effects).count(), 1);
     covered_publications("blur-dialog", &source.replace(redirect, ""));
+    let (plain, _) = source
+        .split_once("      for t in nav.tabs key=t.name:")
+        .unwrap();
+    covered_publications("blur-plain", plain);
     let pop = source
         .replace(redirect, "    nav = back(nav)\n")
         .replace(effects, "");
