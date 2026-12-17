@@ -67,6 +67,9 @@ object AndroidHybridRegressionTest {
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
         testReparentedGesture()
         testCanvasMotion()
+        val (pan, release, cancel, imageError) = args.map(String::toInt)
+        requireHybridEquals(imageError, IMAGE_ERROR, "image error wire ordinal")
+        testLayoutPan(pan, release, cancel)
         testTranslationHitTargets()
         testParagraphRuns()
         testPlainLineWidth()
@@ -570,6 +573,71 @@ object AndroidHybridRegressionTest {
         check(shownHit(90f) == photo.id)
     }
 
+    private fun testLayoutPan(pan: Int, release: Int, cancel: Int) {
+        val scene = SceneState().apply { roots = intArrayOf(1) }
+        fun motion(policy: Int) = CanvasMotion(0, 0, policy, 0f, 0f, 1f, null)
+        fun node(id: Int, parent: Int) = SceneNode(id).apply {
+            generation = 1
+            width = 200f
+            height = 200f
+            parentId = parent
+            scene.nodes[id] = this
+            scene.nodes[parent]?.children = intArrayOf(id)
+        }
+        val sheet = node(1, 0).apply { motion = motion(12) }
+        val list = node(2, 1).apply {
+            flags = FLAG_SCROLLS
+            contentHeight = 400f
+            contentWidth = 400f
+        }
+        val chart = node(3, 2).apply { motion = motion(31) }
+        fun hit() = hitTestScene(scene, 0, { null }, 40f, 40f)
+        fun target(x: Float, y: Float) = hit().choosePan(scene, 0, x, y)
+
+        val horizontal = checkNotNull(target(30f, 2f))
+        check(horizontal.id == chart.id && hit().choose(scene, 30f, 2f).nodeId == 0)
+        check(target(2f, -30f) == null && hit().choose(scene, 2f, 30f).nodeId == list.id)
+        list.scrollY = 10f
+        check(target(2f, 30f) == null)
+        list.scrollY = 0f
+        val downward = checkNotNull(target(2f, 30f))
+        check(downward.id == sheet.id)
+
+        val events = ArrayList<Triple<Int, Int, String>>()
+        fun begin(t: PanTarget) = LayoutPan(t, scene, 0, 2f, 10f, 20f) { id, kind, payload ->
+            events.add(Triple(id, kind, payload))
+        }
+        val drag = begin(horizontal)
+        drag.move(70f, 24f)
+        chart.x = 8f
+        scene.revision++
+        drag.move(70f, 24f)
+        drag.release(65f, 28f, -1300f, 32f)
+        drag.cancel()
+        check(events == listOf(
+            Triple(3, pan, "30.0,2.0"), Triple(3, pan, "-2.5,2.0"), Triple(3, release, "-650.0,16.0"),
+        ))
+        events.clear()
+        val interrupted = begin(horizontal)
+        interrupted.move(60f, 20f)
+        interrupted.cancel()
+        interrupted.cancel()
+        begin(downward).cancel()
+        check(events == listOf(Triple(3, pan, "25.0,0.0"), Triple(3, cancel, ""), Triple(1, release, "0,0")))
+
+        events.clear()
+        val stale = begin(horizontal)
+        chart.generation++
+        stale.release(80f, 20f, 300f, 0f)
+        check(events.isEmpty())
+        chart.motion = null
+        check(target(30f, 2f) == null)
+        chart.motion = motion(4)
+        check(target(30f, 2f)?.id == chart.id)
+        chart.motion = motion(6)
+        check(target(2f, 30f)?.id == chart.id && target(30f, 2f) == null)
+    }
+
     private fun testReparentedGesture() {
         val scene = SceneState()
         fun publish(parent: Int, generation: Int, declareGesture: Boolean = false): Boolean {
@@ -657,6 +725,7 @@ object AndroidHybridRegressionTest {
         val flight = ImageStore.Flight(url)
         requireHybridTrue(flight.addDemand(k1, HTTP_PRIORITY_NORMAL)) { "add k1" }
         val processed = HashSet<ImageCacheKey>()
+        requireHybridTrue(flight.awaiting(k1) && !flight.awaiting(k2)) { "retry must match the requested size" }
         val first = flight.nextUnprocessedOrComplete(processed)
         requireHybridEquals(k1, first, "drains k1 first")
         processed.add(k1)
@@ -669,6 +738,7 @@ object AndroidHybridRegressionTest {
 
         // Now all demands are drained -> flight transitions atomically to completed.
         requireHybridEquals(null, flight.nextUnprocessedOrComplete(processed), "completes once drained")
+        requireHybridEquals(false, flight.awaiting(k1), "a drained flight cannot mask a decode failure")
         val k3 = ImageCacheKey(url, 512, 512, 0)
         requireHybridEquals(false, flight.addDemand(k3, HTTP_PRIORITY_HIGH), "completed flight rejects k3 so caller starts new flight")
 
@@ -677,6 +747,74 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(false, backoff422.permanent, "422 decode failure must not permanently suppress retries")
         val backoff404 = ImageStore.nextHttpFailureBackoff(null, 404, nowMs = 1_000L)
         requireHybridEquals(true, backoff404.permanent, "404 remains permanent")
+        requireHybridEquals(true, ImageStore.isHttpRetrySuppressed(backoff422, 5_999), "retry before delay")
+        requireHybridEquals(false, ImageStore.isHttpRetrySuppressed(backoff422, 6_000), "retry after delay")
+        testImageErrorDelivery(url, k1)
+    }
+
+    private fun testImageErrorDelivery(url: String, key: ImageCacheKey) {
+        var failed = true
+        val errors = exact.android.images.ImageErrors { failed }
+        val first = exact.android.images.ImageDemandSpec(url, 40, 40, 0, HTTP_PRIORITY_HIGH, 1, 3, 7)
+        val second = first.copy(node = 2)
+        val large = first.copy(node = 3, widthPx = 256, heightPx = 256)
+        val sent = ArrayList<Pair<Int, Int>>()
+        var settle: ((Boolean) -> Unit)? = null
+        fun flush() {
+            errors.drain()
+            errors.dispatch { spec, done ->
+                requireHybridEquals(null, settle, "only one image event may be in flight")
+                sent.add(spec.node to spec.generation)
+                settle = done
+            }
+        }
+        fun finish(retry: Boolean = false) {
+            val done = checkNotNull(settle)
+            settle = null
+            done(retry)
+        }
+
+        errors.sync(listOf(second, first, large))
+        errors.failed(listOf(key, key))
+        flush()
+        flush()
+        requireHybridEquals(listOf(1 to 3), sent, "defer other image errors until scene settlement")
+        finish()
+        requireHybridEquals(listOf(1 to 3, 2 to 3), sent, "fan out only to the failed size")
+        finish()
+        val resized = first.copy(widthPx = 90, priority = HTTP_PRIORITY_NORMAL)
+        errors.sync(listOf(resized, second))
+        requireHybridEquals(false, errors.offer(resized), "repaint must not repeat a cached error")
+
+        val renewed = first.copy(generation = 4)
+        val remounted = second.copy(mountedAt = 10)
+        errors.sync(listOf(renewed, remounted))
+        requireHybridTrue(errors.offer(renewed) && errors.offer(remounted)) { "fresh mounts need cached errors" }
+        flush()
+        errors.sync(listOf(renewed.copy(url = "assets/replacement.png")))
+        finish(retry = true)
+        requireHybridEquals(null, settle, "superseded and removed targets must both retire")
+
+        errors.sync(listOf(first, second))
+        errors.failed(listOf(key))
+        flush()
+        failed = false
+        finish()
+        requireHybridEquals(null, settle, "a successful retry retired the queued failure")
+
+        errors.sync(emptyList())
+        sent.clear()
+        failed = true
+        errors.sync(listOf(first))
+        errors.failed(listOf(key))
+        flush()
+        finish(retry = true)
+        finish()
+        requireHybridEquals(listOf(1 to 3, 1 to 3), sent, "retry a parked result once")
+        errors.failed(listOf(key))
+        errors.clear()
+        flush()
+        requireHybridEquals(null, settle, "shutdown discards pending results")
     }
 
     private fun testWorldHostDistinguishesUnattachedFromClosed() {

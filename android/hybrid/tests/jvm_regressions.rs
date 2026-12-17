@@ -464,8 +464,17 @@ object PlainStubParityTest {
         android_jar.display(),
         stdlib.display(),
     );
+    use exact_scene::NativeEvent;
+    let events = [
+        NativeEvent::Pan,
+        NativeEvent::PanRelease,
+        NativeEvent::PanCancel,
+        NativeEvent::ImageError,
+    ];
     let stdout = run_checked(
-        Command::new("java").args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"]),
+        Command::new("java")
+            .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"])
+            .args(events.map(|e| (e as u32).to_string())),
         "java AndroidHybridRegressionTest",
     );
     assert!(
