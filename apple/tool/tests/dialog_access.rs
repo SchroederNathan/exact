@@ -27,17 +27,17 @@ fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static s
         .next()
         .is_some_and(|row| row.as_slice() == ["show", "Sheet details"])
     {
-        return Err("opening the sheet must focus Sheet details first");
+        return Err("opening the sheet must request focus for Sheet details first");
     }
     let close = phases.next().ok_or("sheet dismissal did not complete")?;
     if phases.next().is_some() {
-        return Err("expected exactly one return to the sheet invoker");
+        return Err("expected exactly one focus request for the sheet invoker");
     }
     if close.as_slice() == ["close-skipped", "Open details", "dismissed"] {
         return Err(NO_DISMISSAL);
     }
     if close.as_slice() != ["close", "Open details", "dismissed"] {
-        return Err("expected focus on Open details after UIKit dismissed the sheet");
+        return Err("expected a focus request for Open details after UIKit dismissed the sheet");
     }
     Ok(())
 }
