@@ -57,17 +57,11 @@ impl ImageEvents {
                 error: true,
             };
         }
-        for node in plan
-            .nodes
-            .iter()
-            .filter(|node| node.node_type == exact_schema::NodeType::Image as u8)
-        {
-            for handler in node.handlers.iter() {
-                match plan.handler(handler).event {
-                    exact_plan::EventKind::Load => hooks.load = true,
-                    exact_plan::EventKind::Error => hooks.error = true,
-                    _ => {}
-                }
+        for event in exact_core_link::image_events(plan) {
+            match event {
+                exact_plan::EventKind::Load => hooks.load = true,
+                exact_plan::EventKind::Error => hooks.error = true,
+                _ => {}
             }
         }
         hooks

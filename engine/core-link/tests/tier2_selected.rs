@@ -1,6 +1,48 @@
 //! Per-plan Tier-2 driver selection and shared Tier-2 promotion checks (`LLP 1236.000` D1).
 
 #[test]
+fn android_selects_pan_and_image_error_delivery_independently() {
+    let path = std::env::temp_dir().join(format!("android-events-{}.plan", std::process::id()));
+    for (body, expected) in [
+        ("text \"Hello\"", "0 0 0"),
+        ("image \"photo\"", "1 0 0"),
+        ("image \"photo\" error=failed", "1 0 1"),
+        ("view pan=moveBy", "0 1 0"),
+        (
+            "view pan=moveBy:\n      image \"photo\" error=failed",
+            "1 1 1",
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state x = 0
+  state message = ""
+  action moveBy(dx: number, dy: number):
+    x = x + dx
+  action failed(reason: string):
+    message = reason
+  view:
+    {body}
+"#
+        ))
+        .unwrap();
+        std::fs::write(&path, plan.encode()).unwrap();
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+            .args(["--has-images", "--has-pan", "--has-image-errors"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(
+            String::from_utf8(run.stdout).unwrap().trim(),
+            expected,
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn rotation_keeps_its_presenter_across_tiers_and_development_builds() {
     use exact_core_link as link;
     use exact_core_plan::AdmissionHost;

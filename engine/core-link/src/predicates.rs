@@ -1,12 +1,19 @@
 //! Plan-level capability predicates shared across build tools and `exact-core-link` (`P9`).
 
-use exact_plan::{BindingsRow, Plan, Value};
+use exact_kernel_style::generated::{NodeType, PropId, StyleId};
+use exact_plan::{BindingKind, BindingsRow, EventKind, Plan, Value};
 
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
 pub fn plan_uses_images(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| n.node_type == NodeType::Image as u8)
+}
+
+pub fn image_events(p: &Plan) -> impl Iterator<Item = EventKind> + '_ {
     p.nodes
         .iter()
-        .any(|n| n.node_type == exact_kernel_style::generated::NodeType::Image as u8)
+        .filter(|n| n.node_type == NodeType::Image as u8)
+        .flat_map(|n| n.handlers.iter())
+        .map(|h| p.handler(h).event)
 }
 
 /// Whether `p` declares >= 2 `tab` routes and may mount a native root `role="tablist"`
@@ -16,8 +23,6 @@ pub fn plan_uses_images(p: &Plan) -> bool {
 /// Conservative for dynamic roles/sources and repeated `for`-generated tab templates so a
 /// build never omits `TabBarHost.swift` when the engine projects `Table::TabBar`.
 pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
-    use exact_kernel_style::generated::{NodeType, PropId, StyleId};
-    use exact_plan::BindingKind;
     if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
         return false;
     }
@@ -90,8 +95,6 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
 /// Whether `p` declares any active `backgroundMaterial`, `glassGroup`, `glassInteractive`,
 /// `-exact-glass-tint`, or `buttonStyle` binding (`LLP 1053.000`, `LLP 1069.011`).
 pub fn plan_uses_material(p: &Plan) -> bool {
-    use exact_kernel_style::generated::{PropId, StyleId};
-    use exact_plan::BindingKind;
     let is_active_material = |name: &str| exact_kernel_style::generated::material(name).is_some();
     let is_active_button_style =
         |name: &str| exact_kernel_style::generated::button_style(name).is_some();
@@ -196,18 +199,18 @@ pub fn plan_uses_open_window(p: &Plan) -> bool {
 
 /// Whether `p` declares any `color-scheme` binding (`Table::ColourScope` scheme override).
 pub fn plan_uses_color_scheme(p: &Plan) -> bool {
-    let color_scheme = exact_kernel_style::StyleId::ColorScheme as u16;
-    p.bindings
-        .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == color_scheme)
+    declares_style(p, StyleId::ColorScheme)
 }
 
 /// Whether `p` declares any `accent-color` binding (`Table::ColourScope` accent override).
 pub fn plan_uses_accent_color(p: &Plan) -> bool {
-    let accent_color = exact_kernel_style::StyleId::AccentColor as u16;
+    declares_style(p, StyleId::AccentColor)
+}
+
+fn declares_style(p: &Plan, id: StyleId) -> bool {
     p.bindings
         .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == accent_color)
+        .any(|b| b.kind == BindingKind::Style && b.id == id as u16)
 }
 
 fn each_expanded(p: &Plan, b: &BindingsRow, value: &Value, check: impl Fn(&Value) -> bool) -> bool {
@@ -250,7 +253,7 @@ pub fn plan_uses_border_patterns(p: &Plan) -> bool {
         }
     };
     p.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
+        b.kind == BindingKind::Style
             && matches!(
                 exact_kernel_style::StyleId::from_bit(b.id.into()),
                 Some(BorderStyleTop | BorderStyleRight | BorderStyleBottom | BorderStyleLeft)
@@ -272,7 +275,6 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
     use exact_core_plan::paint::{PaintField, PaintValue};
     use exact_core_plan::Declaration;
     use exact_kernel_style::StyleId;
-    use exact_plan::BindingKind;
 
     if plan_uses_accent_color(p) {
         return true;
@@ -557,7 +559,7 @@ pub fn plan_uses_video(p: &Plan) -> bool {
         }
         let is_audio = n.bindings.iter().any(|id| {
             let b = p.binding(id);
-            b.kind == exact_plan::BindingKind::Prop
+            b.kind == BindingKind::Prop
                 && b.id == semantic_tag
                 && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
                     .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
@@ -568,8 +570,9 @@ pub fn plan_uses_video(p: &Plan) -> bool {
 
 /// Whether `p` declares any `NativeView` node (app-owned or package-owned custom view).
 pub fn plan_uses_native_views(p: &Plan) -> bool {
-    let native_view = exact_kernel_style::generated::NodeType::NativeView as u8;
-    p.nodes.iter().any(|n| n.node_type == native_view)
+    p.nodes
+        .iter()
+        .any(|n| n.node_type == NodeType::NativeView as u8)
 }
 
 /// A text node can own inline runs directly or through a dynamic child site.
@@ -580,21 +583,20 @@ pub fn plan_uses_paragraphs(p: &Plan) -> bool {
         .chain(p.regions.iter().filter_map(|region| region.parent))
         .chain(p.component_uses.iter().filter_map(|u| u.parent))
         .chain(p.component_slots.iter().filter_map(|slot| slot.parent))
-        .any(|id| p.node(id).node_type == exact_kernel_style::generated::NodeType::Text as u8)
+        .any(|id| p.node(id).node_type == NodeType::Text as u8)
 }
 
 /// Whether `p` declares any inline `<svg>` vector node (`vectors.bin`).
 pub fn plan_uses_vectors(p: &Plan) -> bool {
-    let svg = exact_kernel_style::generated::NodeType::Svg as u8;
-    p.nodes.iter().any(|n| n.node_type == svg)
+    p.nodes.iter().any(|n| n.node_type == NodeType::Svg as u8)
 }
 
 /// Whether `p` declares any `href` property binding that can resolve to an external URL
 /// (matching `core-engine` `publication.rs`: non-empty and not a single-leading-slash app path).
 pub fn plan_uses_hrefs(p: &Plan) -> bool {
-    let href = exact_kernel_style::generated::PropId::Href as u16;
+    let href = PropId::Href as u16;
     p.bindings.iter().any(|b| {
-        if b.kind != exact_plan::BindingKind::Prop || b.id != href {
+        if b.kind != BindingKind::Prop || b.id != href {
             return false;
         }
         let mut may_be_external = false;
@@ -648,7 +650,7 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
             .bindings
             .iter()
             .map(|bid| p.binding(bid))
-            .filter(|b| b.kind == exact_plan::BindingKind::Prop && b.id == dataset)
+            .filter(|b| b.kind == BindingKind::Prop && b.id == dataset)
             .last()
             .is_some_and(|b| literal_gesture(p, &b).is_some());
         if has_gesture {
@@ -656,9 +658,7 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
         }
         node.bindings.iter().any(|bid| {
             let b = p.binding(bid);
-            if b.kind != exact_plan::BindingKind::Style
-                || (b.id != tx && b.id != tx_pct && b.id != tx_z)
-            {
+            if b.kind != BindingKind::Style || (b.id != tx && b.id != tx_pct && b.id != tx_z) {
                 return false;
             }
             if p.code(b.expr) == none_code {
@@ -693,12 +693,10 @@ pub fn plan_uses_android_transforms(plan: &Plan) -> bool {
 
 /// Whether `p` declares any active `-exact-scroll-edge-effect` binding (`LLP 1172.002` E7, `P9` opt-in).
 pub fn plan_uses_scroll_edge(p: &Plan) -> bool {
-    use exact_kernel_style::generated::{SafeAreaEdges, ScrollEdgeEffect, StyleId};
+    use exact_kernel_style::generated::{SafeAreaEdges, ScrollEdgeEffect};
     p.bindings.iter().any(|b| {
         let hidden = b.id == StyleId::ScrollEdgeEffectHidden as u16;
-        if b.kind != exact_plan::BindingKind::Style
-            || (!hidden && b.id != StyleId::ScrollEdgeEffect as u16)
-        {
+        if b.kind != BindingKind::Style || (!hidden && b.id != StyleId::ScrollEdgeEffect as u16) {
             return false;
         }
         let active = |word: &str| {
