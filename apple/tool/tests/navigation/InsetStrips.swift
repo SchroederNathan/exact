@@ -616,3 +616,110 @@ extension FoldHostProbeMain {
       "group move disturbed another list")
   }
 }
+
+@MainActor func scrollPolicyHook(_ host: SessionView, _ id: UInt32) -> ViewportScrollInsets.Policy?
+{
+  id == 11 ? host.policy : nil
+}
+
+extension FoldHostProbeMain {
+  static func exerciseInsetPolicies(_ parent: UIView) {
+    let port = ProbeScroll(frame: parent.bounds, collectionViewLayout: UICollectionViewFlowLayout())
+    let rows = ProbeRows()
+    port.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+    port.dataSource = rows
+    port.alwaysBounceVertical = true
+    parent.addSubview(port)
+    defer {
+      port.removeFromSuperview()
+      withExtendedLifetime(rows) {}
+    }
+    parent.layoutIfNeeded()
+    port.layoutIfNeeded()
+    let host = SessionView(frame: parent.bounds)
+    host.snapshot?.header.revision = 9
+    host.views[11] = port
+    host.locateScrollInset(11, under: parent)
+    port.contentInset.top = 3
+    let band = port.safeAreaInsets
+    check(band.right >= 84, "missing controller side band")
+    host.terms.overlap = ExactSafeAreaInsets(
+      top: Float(band.top), right: Float(band.right), bottom: Float(band.bottom),
+      left: Float(band.left))
+    let extra = UIEdgeInsets(top: 20, left: 0, bottom: 10, right: -4)
+    let vertical = UIEdgeInsets(top: 6, left: 1, bottom: 5, right: 3)
+    let horizontal = UIEdgeInsets(top: 2, left: 4, bottom: 3, right: 1)
+    port.contentOffset.y = -port.adjustedContentInset.top
+    for mode: UIScrollView.ContentInsetAdjustmentBehavior in [
+      .automatic, .never, .always, .scrollableAxes,
+    ] {
+      host.policy = .init(
+        mode: mode, automaticIndicators: false, content: extra, vertical: vertical,
+        horizontal: horizontal)
+      host.applyReportedInsets()
+      port.layoutIfNeeded()
+      check(port.contentInsetAdjustmentBehavior == mode, "authored adjustment ignored")
+      let actual = port.adjustedContentInset
+      check(
+        abs(actual.top - band.top - 23) < 0.5 && abs(actual.right - band.right + 4) < 0.5,
+        "wrong content share under \(mode.rawValue): \(actual) against \(band)")
+      check(abs(port.contentOffset.y + actual.top) < 0.5, "mode moved the leading row")
+      check(!port.automaticallyAdjustsScrollIndicatorInsets, "automatic indicator policy still on")
+      check(
+        port.verticalScrollIndicatorInsets == vertical
+          && port.horizontalScrollIndicatorInsets == horizontal,
+        "indicator tracks shared a margin")
+      let writes = (port.contentWrites, port.indicatorWrites)
+      host.applyReportedInsets()
+      check((port.contentWrites, port.indicatorWrites) == writes, "repeat rewrote insets")
+    }
+    // A sibling can still have the previous bar's larger safe area.
+    host.policy?.mode = .always
+    host.terms.overlap.right = 12
+    host.applyReportedInsets()
+    check(port.adjustedContentInset.right == 8, "stale native band exceeded the owner")
+    host.terms.overlap.right = Float(band.right)
+    host.policy = nil
+    host.applyReportedInsets()
+    check(
+      port.contentInsetAdjustmentBehavior == .automatic
+        && port.automaticallyAdjustsScrollIndicatorInsets,
+      "removing a policy left stale settings")
+    check(
+      port.contentInset.top == 3 && port.verticalScrollIndicatorInsets == .zero
+        && port.horizontalScrollIndicatorInsets == .zero,
+      "withdrawal discarded another writer's contribution")
+  }
+}
+
+extension FoldHostProbeMain {
+  static func exerciseSignedClearance(_ host: SessionView, _ list: ViewportScroll) {
+    let margin = UIEdgeInsets(top: -14, left: -5, bottom: -21, right: -9)
+    host.policy = .init(mode: .never, automaticIndicators: false, content: margin)
+    for paid in [false, true] {
+      host.padding = paid ? host.terms.overlap : ExactSafeAreaInsets()
+      if paid { host.padding.bottom = 140 }
+      host.applyReportedInsets()
+      list.contentOffset = CGPoint(x: 40, y: 90)
+      let queries = host.queries.count
+      let edges = host.scrollInsets.applied[11]?.reorder.edges ?? .zero
+      var g = [Double](repeating: 0, count: 9)
+      check(reorderViewport(list, in: host, &g, credit: edges), "missing signed inset list")
+      check(
+        Array(g.prefix(4)) == [24, 64, 320, 196],
+        "signed margins moved a drop under an obstruction: \(g)")
+      check(
+        g[4] == (paid ? 76 : 140) && g[5] == (paid ? 465 : 669)
+          && g[1] - g[8] - g[4] == -90 && g[7] == -40,
+        "visible edges changed native travel: \(g)")
+      check(host.queries.count == queries, "a drop queried layout again")
+    }
+    host.padding = ExactSafeAreaInsets()
+    host.policy?.content = UIEdgeInsets(top: 8, left: 6, bottom: 9, right: 4)
+    host.applyReportedInsets()
+    check(host.scrollInsets.applied[11]?.reorder.edges == .zero, "credited a positive margin")
+    host.policy = nil
+    host.applyReportedInsets()
+    check(host.scrollInsets.applied[11]?.reorder.edges == .zero, "retained a signed margin")
+  }
+}
