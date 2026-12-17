@@ -493,7 +493,14 @@ object AndroidHybridRegressionTest {
             scene.applyDelta(buf.array().copyOf(buf.position()))
         }
         requireThrows("negative depth") { apply(3, 12, -1) }
-        requireThrows("bad pan") { apply(3, touch = 7) }
+        for (policy in listOf(4, 7, 13, 22, 31)) {
+            apply(3, touch = policy)
+            check(handle.motion?.touch == (policy and 3))
+        }
+        for (policy in listOf(8, 16, 36, -1)) {
+            requireThrows("invalid pan policy $policy") { apply(3, touch = policy) }
+        }
+        requireThrows("layout pan on a named handle") { apply(3, 12, 1, 7) }
         requireThrows("bad scale") { apply(3, scale = Float.NaN) }
         apply(3, bezier = listOf(0.25f, -1f, 0.75f, 2f))
         check(handle.motion?.timing?.curve == 6)
