@@ -994,6 +994,9 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
     );
 }
 
+#[path = "navigation/bar_item_seeds.rs"]
+mod bar_item_seeds;
+
 const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
     include_str!("navigation/BarItemScene.swift"),
     include_str!("navigation/BarTitles.swift"),
@@ -1001,9 +1004,18 @@ const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
 
 #[test]
 fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
-    let chrome_path = repo_root().join("apple/swift/Chrome.swift");
-    let chrome_src = fs::read_to_string(&chrome_path).unwrap();
+    let swift = repo_root().join("apple/swift");
+    let navigation = fs::read_to_string(swift.join("Navigation.swift")).unwrap();
+    let start = navigation.find("  func layoutEntries()").unwrap();
+    let end = start + navigation[start..].find("\n  }").unwrap() + 4;
+    let chrome_src = format!(
+        "{}\nextension SessionView {{\n{}\n}}\n",
+        fs::read_to_string(swift.join("Chrome.swift")).unwrap(),
+        &navigation[start..end]
+    );
     let tmp = tempfile::tempdir().unwrap();
+    let chrome_path = tmp.path().join("Chrome.swift");
+    fs::write(&chrome_path, &chrome_src).unwrap();
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("chrome_bar_items");
 
@@ -1051,193 +1063,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         "expected missing bar items to fail: {seeded_err}"
     );
     let badge_src = fs::read_to_string(&badge_path).unwrap();
-    for (from, to, failure) in [
-        (
-            "barButton.applyTint(id, in: s, host: self)",
-            "_ = id",
-            "symbol item lost its authored foreground",
-        ),
-        (
-            "guard next != foreground else { return }",
-            "guard foreground == nil else { return }",
-            "foreground change missed or replaced the symbol item",
-        ),
-        (
-            "s.role(id) == .group ? id : group",
-            "group",
-            "nested toolbar group lost its boundary",
-        ),
-        (
-            "item is ProjectedBarButton ? replacements.next() : item",
-            "item is ProjectedBarButton ? replacements.next() : nil",
-            "scoped update lost a trailing menu",
-        ),
-        (
-            "replacingProjectedButtons(bar.leftBarButtonItems, with: [])",
-            "nil",
-            "withdrawing a header must leave module items in place",
-        ),
-        (
-            "bar.rightBarButtonItems, with: sig.trailing.reversed()",
-            "nil, with: sig.trailing.reversed()",
-            "scoped update lost a trailing menu",
-        ),
-        (
-            "bar.leftBarButtonItems, with: leftItems",
-            "nil, with: leftItems",
-            "scoped update lost a leading menu",
-        ),
-        (
-            "updateAppearance(traits, on: bar)",
-            "updateAppearance(traits, on: controller?.navigationController?.navigationBar ?? UINavigationBar())",
-            "unattached item lost the destination bar",
-        ),
-        (
-            "let next = row?.title_weight ?? 0",
-            "let next: UInt32 = 0",
-            "inline heading lost its weight",
-        ),
-        (
-            "projectNativeNavigationItem(self, controller)",
-            "_ = controller",
-            "module missed a projected title",
-        ),
-        (
-            "r.table == SceneTable.node.rawValue || ",
-            "",
-            "removed button lost its route",
-        ),
-        (
-            "if let old = chromeItemRoute(row.node) { routes.insert(old) }",
-            "_ = row",
-            "button move missed a route",
-        ),
-        (
-            "chromeItemRoute(id) == routeNode,",
-            "",
-            "old route dispatched a moved button",
-        ),
-        (
-            "prior.leading.allSatisfy(owns)",
-            "true",
-            "reactivated tab lost its action",
-        ),
-        (
-            "routes[key] == e.signature.route",
-            "routes[key] != nil",
-            "inactive visit swap revived the old action",
-        ),
-        (
-            "entries[ObjectIdentifier(owner)]?.signature.route == row.route",
-            "row.route != 0 && entries[ObjectIdentifier(owner)] != nil",
-            "inactive move revived the old action",
-        ),
-        (
-            "if changed || nodesRemoved || !itemRoutes.isEmpty {",
-            "if changed || nodesRemoved {",
-            "inactive removal revived the old action",
-        ),
-        (
-            "prior.trailing where owns(item)",
-            "prior.trailing where owns(item) || (next != nil && prior.route != next?.route)",
-            "swapping routes evicted a live action",
-        ),
-        (
-            "let barButton, projectedBarItems[id] === barButton,",
-            "",
-            "returning to a route revived a stale action",
-        ),
-        (
-            "prior == next,",
-            "prior.leading == next?.leading, prior.trailing == next?.trailing, prior.back == next?.back,",
-            "retag lost the current button action",
-        ),
-        (
-            "title.projected = false }",
-            "title.projected = true }",
-            "module received an inactive route",
-        ),
-        (
-            "let bar = controller.navigationController?.navigationBar else",
-            "let bar = (controller.navigationController?.navigationBar ?? UINavigationBar()) as UINavigationBar? else",
-            "module received a detached controller",
-        ),
-        (
-            "|| needsAppearance {",
-            "{",
-            "reactivated title missed the new bar material",
-        ),
-        (
-            "(touched != nil || title.needsAppearance)",
-            "(touched != nil)",
-            "search lost the deferred subtitle",
-        ),
-        (
-            "touched.contains(title.subtitle)",
-            "false",
-            "subtitle update lost nonbreaking space",
-        ),
-        (
-            "let clear = index >= 2 && transparent",
-            "let clear = false",
-            "styled edge stopped being transparent",
-        ),
-        (
-            "item.image = face.render()",
-            "item.image = nil",
-            "a loading badge became a text button",
-        ),
-        (
-            "scene.node(id)?.generation == generation",
-            "true",
-            "stale image generation reached a badge",
-        ),
-        (
-            "projectChromeBadge(host, button, item)",
-            "_ = item",
-            "a late photo missed or replaced its items",
-        ),
-        (
-            "cornerRadius: radius).addClip()",
-            "cornerRadius: 0).addClip()",
-            "photo lost its circle or cover crop",
-        ),
-        (
-            "case .scaleAspectFill: factor = max",
-            "case .scaleAspectFill: factor = min",
-            "photo lost its circle or cover crop",
-        ),
-        (
-            "let hides = face != nil && !glass",
-            "let hides = false",
-            "plain badge gained a glass background",
-        ),
-        (
-            "let glass = barHasGlass(host, id)",
-            "let glass = false",
-            "badge needs its own glass",
-        ),
-        (
-            "item.sharesBackground = !glass",
-            "item.sharesBackground = false",
-            "removed glass left a separate item",
-        ),
-        (
-            "guard old?.face != face else { return }",
-            "guard face.picture != nil || old?.face != face else { return }",
-            "unchanged photo redrew",
-        ),
-        (
-            "text = value",
-            "text = \"A\"",
-            "updated badge initial did not draw",
-        ),
-        (
-            "item.image = old.image",
-            "_ = old.image",
-            "removed badge retained a stale image",
-        ),
-    ] {
+    for &(from, to, failure) in bar_item_seeds::SEEDS {
         if (from == "touched.contains(title.subtitle)"
             || from.starts_with("(touched != nil")
             || from.starts_with("projectNativeNavigationItem"))

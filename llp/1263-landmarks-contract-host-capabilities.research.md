@@ -372,6 +372,20 @@ The detail header groups Favorite and Collections together, with Share and Info 
 
 On the 375 point phone simulator, the four buttons began at 149, 205, 261.5 and 319 points. Toggling Favorite preserved the frames. Rotation moved each origin 270 points to the right. On the open dual-screen simulator the vertical origins were 189, 249, 301 and 361 points. The gap inside the group was 14 points and each outer gap was 22. Folding moved each origin down 50 points and reopening restored all four. These measurements describe the tested layouts. UIKit owns the distances.
 
+### R55. The status bar over a scrolling photo
+
+On a 375 point phone the document initially sat below the native scroll edge and indicators. Ordering every view again during navigation raised it above both. Restoring just the document's position changed the navigation controller's preferred status bar style from dark content to light content. Rebinding the scroll view and requesting another status bar update independently left it dark.
+
+With ordering limited to the outlet's siblings, UIKit chose light content above the photo, dark over the article and light again after returning to the top and presenting Info. The heading returned to y = 337.5. A repeated navigation layout test keeps an overlay above the outlet while preserving the sibling order inside the scroll view.
+
+On the open 951 point dual display the reference showed light icons on the detail photo. A standalone two-column UIKit split with the same photo and a 320 point sidebar reported the default style and showed dark icons both on direct display and after a push. The port matched that split. Leave the choice to UIKit when the page declares no style. These cases do not test an explicit status bar style.
+
+### R56. A system weight on two Apple hosts
+
+The detail heading requests weight 700. At 28 points the emphasized system role gave “Mount Fuji” a width of 132.996 points on the phone, matching UIKit semibold. UIKit bold measured 136.650 points. On the Mac the same role picked bold. A role alone cannot express a numeric weight on both hosts.
+
+Applying a weight trait to the system font matched the native advances for all nine named weights at 17, 28 and 44 points on each host, upright and italic. Between named weights the text engine uses the continuous Core Text trait. AppKit's system font convenience method can round to a named weight. The fallback check mixes the title with an emoji at weight 650 and keeps the title's face through resizing and a cache reset.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

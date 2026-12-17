@@ -106,7 +106,6 @@ func exact_snapshot_side_text(
 }
 
 final class Snapshot {
-  var entries: [ExactSceneEntry] = []
   var subtitles: [UInt32: String] = [:]
   func text(_ id: UInt32) -> String { subtitles[id] ?? "" }
   let store = FakeSideStore()
@@ -120,7 +119,11 @@ final class Snapshot {
   var colours: [UInt32: ExactSceneTextColour] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
-  var all: [UInt32] { Array(chromes.keys) + Array(covered.keys) + Array(chromeItems.keys) }
+  var entries: [ExactSceneEntry] = []
+  var mounting: [UInt32] = []
+  var all: [UInt32] {
+    mounting + Array(chromes.keys) + Array(covered.keys) + Array(chromeItems.keys)
+  }
   var blockedTargets: Set<UInt32> = []
   var generations: [UInt32: UInt32] = [:]
 
@@ -188,6 +191,24 @@ final class SessionView: UIView {
 
 @MainActor func barHasGlass(_ host: SessionView, _ id: UInt32) -> Bool {
   host.glassItems.contains(id)
+}
+
+@MainActor func layoutSearchPanes(_ host: SessionView) {}
+@MainActor func searchSidebar(_ host: SessionView, _ outlet: UInt32, _ frame: CGRect) -> CGRect {
+  frame
+}
+@MainActor func tabBarOwnsOutletHook(_ host: SessionView, _ outlet: UInt32) -> Bool { false }
+@MainActor func layoutTabBarHostHook(_ host: SessionView) {}
+@MainActor func restoreExitOrderHook(_ host: SessionView) {}
+@MainActor func columnContainer(_ nav: UINavigationController) -> UIViewController { nav }
+
+extension SessionView {
+  func placement(_ id: UInt32) -> (UIView, CGRect)? { nil }
+  func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
+  func layoutSplitColumns(_ outlet: UInt32) {}
+  func splitColumnCount(_ outlet: UInt32) -> Int { 1 }
+  func splitColumnNavs() -> [UINavigationController] { [] }
+  func splitColumnOwner(_ nav: UINavigationController) -> (outlet: UInt32, column: UInt32)? { nil }
 }
 
 @main
@@ -539,6 +560,28 @@ struct ChromeBarItemsMain {
       "hidden bar must clear rightBarButtonItems")
     check(
       detailVC.navigationItem.leftBarButtonItems == nil, "hidden bar must clear leftBarButtonItems")
+
+    // Only the overlay and the outlet share a parent. A scroll view owns
+    // the order of its document relative to the native edge and indicators.
+    let overlay = UIView()
+    let scroll = UIScrollView()
+    let document = UIView()
+    let decoration = UIView()
+    session.addSubview(overlay)
+    detailVC.view.addSubview(scroll)
+    scroll.addSubview(document)
+    scroll.addSubview(decoration)
+    session.views = [43: scroll, 44: document, 45: overlay]
+    snap.mounting = [1, 43, 44, 45]
+    let original = scroll.subviews
+    for _ in 0..<2 {
+      session.layoutEntries()
+      check(
+        session.subviews.last === overlay && nav.view.superview === session,
+        "navigation covered a later sibling")
+      check(
+        scroll.subviews == original, "navigation raised the document above native scroll chrome")
+    }
 
     print("CHROME_BAR_ITEMS_PASSED")
     exit(0)

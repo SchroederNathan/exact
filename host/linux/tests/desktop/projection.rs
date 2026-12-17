@@ -123,6 +123,228 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
     }
 }
 
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+#[allow(deprecated)]
+fn seeded_square_fill_skips_css_and_restores_shaped_faces() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    c.kind = Kind::Pressable;
+    c.role = Role::Button;
+    c.group = false;
+    let (tx, _rx) = mpsc::channel();
+    let mut button = Native::create(
+        c,
+        tx,
+        Rc::new(Cell::new(0)),
+        &Default::default(),
+        #[cfg(feature = "providers")]
+        &views::Registry::default(),
+    )
+    .unwrap();
+    c.title.clear();
+    let window = Window::builder().child(&button.widget).build();
+    window.present();
+    for (radius, edge, rgba, css) in [
+        (0., 0., 0x1262bbff, false),
+        (0., 0., 0xaa3366ff, false),
+        (4., 0., 0x1262bbff, true),
+        (0., 0., 0xaa3366ff, false),
+        (0., 2., 0x1262bbff, true),
+        (0., 0., 0, false),
+        (0., 0., 0xaa3366ff, false),
+        (0., 0., 0, false),
+    ] {
+        c.palette = appearance::resolve(0, rgba == 0xaa3366ff);
+        c.background = (rgba != 0).then_some(exact_scene::Paint {
+            background_light: rgba,
+            top_left_x: radius,
+            top: edge,
+            top_light: 0xffffffff,
+            ..Default::default()
+        });
+        button.apply(c, 0);
+        let snapshot = gtk4::Snapshot::new();
+        snapshot.render_background(&button.widget.style_context(), 0., 0., 96., 32.);
+        assert_eq!(
+            snapshot.to_node().is_some(),
+            css,
+            "corner {radius}, edge {edge}"
+        );
+        button.widget.allocate(96, 32, -1, None);
+        let snapshot = gtk4::Snapshot::new();
+        window.snapshot_child(&button.widget, &snapshot);
+        let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, 96, 32).unwrap();
+        if let Some(node) = snapshot.to_node() {
+            node.draw(&cairo::Context::new(&image).unwrap());
+        }
+        let i = (16 * 96 + 48) * 4;
+        let pixel = u32::from_ne_bytes(image.data().unwrap()[i..i + 4].try_into().unwrap());
+        assert_eq!(pixel, rgba.rotate_right(8), "corner {radius}, edge {edge}");
+    }
+    window.close();
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+#[allow(deprecated)]
+fn seeded_pressable_owns_its_face_and_keyboard_focus() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let focus = std::cell::OnceCell::new();
+    for (kind, role, group, themed) in [
+        (Kind::Button, Role::Button, false, true),
+        (Kind::Pressable, Role::Link, false, true),
+        (Kind::Pressable, Role::Button, true, true),
+        (Kind::Pressable, Role::Button, false, false),
+        (Kind::Pressable, Role::Button, false, false),
+    ] {
+        c.kind = kind;
+        c.group = group;
+        c.role = role;
+        let mut control = Native::create(
+            c,
+            tx.clone(),
+            Rc::new(Cell::new(0)),
+            &focus,
+            #[cfg(feature = "providers")]
+            &views::Registry::default(),
+        )
+        .unwrap();
+        control.apply(c, 0);
+        let button = control.widget.downcast_ref::<Button>().unwrap();
+        assert_eq!(button.css_name().as_str() == "button", themed);
+        assert_eq!(button.has_frame(), kind == Kind::Button);
+        assert!(button.is_focusable() && button.can_target());
+        if !themed {
+            let ring = || {
+                let snapshot = gtk4::Snapshot::new();
+                snapshot.render_focus(&button.style_context(), 0., 0., 96., 32.);
+                snapshot.to_node().is_some()
+            };
+            assert!(!ring());
+            button.set_state_flags(
+                gtk4::StateFlags::FOCUSED | gtk4::StateFlags::FOCUS_VISIBLE,
+                false,
+            );
+            assert!(ring(), "missing keyboard focus indicator");
+            let provider = focus.get().expect("missing window focus style");
+            button.style_context().remove_provider(provider);
+            assert!(!ring(), "button has its own copy of the focus rule");
+        } else {
+            assert!(focus.get().is_none());
+        }
+        button.emit_clicked();
+        assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_bare_caption_changes_keep_one_button() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    c.kind = Kind::Pressable;
+    c.role = Role::Button;
+    c.group = false;
+    c.runs.clear();
+    c.name.clear();
+    let (tx, rx) = mpsc::channel();
+    let mut control = Native::create(
+        c,
+        tx,
+        Rc::new(Cell::new(0)),
+        &Default::default(),
+        #[cfg(feature = "providers")]
+        &views::Registry::default(),
+    )
+    .unwrap();
+    for (title, icon, child) in [
+        ("First", None, false),
+        ("First\nSecond", None, true),
+        ("שלום", None, false),
+        ("", Some("edit-copy-symbolic"), true),
+        ("Café", None, false),
+    ] {
+        c.title = title.into();
+        c.symbol = icon;
+        assert!(control.reusable(c));
+        control.apply(c, 0);
+        let button = control.widget.downcast_ref::<Button>().unwrap();
+        assert_eq!(button.child().is_some(), child, "{title}");
+        assert_eq!(button.accessible_role(), gtk4::AccessibleRole::Button);
+        assert!(button.is_focusable());
+        button.emit_clicked();
+        assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
+    }
+    c.title = "Open ticket".into();
+    c.name = "Open     ticket".into();
+    control.apply(c, 0);
+    assert!(control
+        .widget
+        .downcast_ref::<Button>()
+        .unwrap()
+        .child()
+        .is_none());
+    c.title = "Café".into();
+    c.name = "Advance".into();
+    control.apply(c, 0);
+    let button = control.widget.downcast_ref::<Button>().unwrap();
+    let label = button.child().and_downcast::<Label>().unwrap();
+    assert_eq!(label.text().as_str(), "Café");
+
+    // An independent accessible name retains the GTK label. Compare its pixels
+    // with the direct path on the same button, including an ellipsized line.
+    let window = Window::builder().child(&control.widget).build();
+    window.present();
+    c.background = None;
+    for (width, height, title) in [
+        (260, 48, "Café"),
+        (261, 41, "שלום"),
+        (260, 48, "مرحبا"),
+        (55, 29, "Text that must be shortened"),
+    ] {
+        c.title = title.into();
+        c.rect.w = width;
+        c.rect.h = height;
+        let mut pixels = |name: &str| {
+            c.name = name.into();
+            control.apply(c, 0);
+            control.widget.allocate(width, height, -1, None);
+            let snapshot = gtk4::Snapshot::new();
+            window.snapshot_child(&control.widget, &snapshot);
+            let mut image =
+                cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).unwrap();
+            snapshot
+                .to_node()
+                .unwrap()
+                .draw(&cairo::Context::new(&image).unwrap());
+            let data = image.data().unwrap();
+            assert!(data.iter().any(|&b| b != 0));
+            data.to_vec()
+        };
+        let reference = pixels("Advance");
+        assert!(reference == pixels(""), "caption changed for {title}");
+    }
+    window.close();
+}
+
 fn retained_label_and_position() {
     let (host, target) = counter();
     let mut frames = replies(host, [Action::End]);
@@ -172,6 +394,57 @@ fn retained_label_and_position() {
         unchanged, 0,
         "reapplying a label changed its style or position"
     );
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_button_drops_its_pressed_state_when_toggle_ends() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut button = Native::create(
+        c,
+        tx,
+        Rc::new(Cell::new(0)),
+        &Default::default(),
+        #[cfg(feature = "providers")]
+        &Default::default(),
+    )
+    .unwrap();
+    let has_pressed =
+        |w: &Widget| gtk4::test_accessible_has_state(w, gtk4::AccessibleState::Pressed);
+    c.meta.toggle = true;
+    c.state = exact_scene::state::PRESSED;
+    button.apply(c, 0);
+    assert!(has_pressed(&button.widget));
+    assert!(button.widget.has_css_class("suggested-action"));
+    c.state = 0;
+    button.apply(c, 0);
+    assert!(has_pressed(&button.widget));
+    assert!(!button.widget.has_css_class("suggested-action"));
+    c.meta.toggle = false;
+    button.apply(c, 0);
+    assert!(
+        !has_pressed(&button.widget),
+        "ordinary button still exposes pressed"
+    );
+    c.state = exact_scene::state::PRESSED;
+    button.apply(c, 0);
+    assert!(has_pressed(&button.widget));
+    c.state = 0;
+    button.apply(c, 0);
+    assert!(!has_pressed(&button.widget));
+    button
+        .widget
+        .downcast_ref::<Button>()
+        .unwrap()
+        .emit_clicked();
+    assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
 }
 
 #[gtk4::test]
@@ -286,6 +559,7 @@ fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>)
         16.,
         Instant::now(),
         Channels {
+            system_dark: false,
             entry: Default::default(),
             #[cfg(feature = "commands")]
             commands: false,
@@ -580,4 +854,147 @@ fn seeded_parent_disconnect_targets_only_the_current_session() {
     assert!(retired.try_recv().is_err());
     assert_eq!(active.try_recv(), Ok(Ok(())));
     assert!(second.is_destroyed());
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
+    let plan = contract::compile(include_str!("../../trials/gtk/scroll.contract")).unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (540, 480)).unwrap();
+    host.frame().unwrap();
+    let list = host.find("list").unwrap();
+    let project_list = |host: &Host| {
+        let (_, controls, _) = project(
+            &mut Vec::new(),
+            &host.surface(),
+            None,
+            Visits::default(),
+            false,
+            &HashMap::new(),
+            Pictures::default(),
+            #[cfg(feature = "world-trial")]
+            &mut Receipt::default(),
+        )
+        .unwrap();
+        let mut rows = controls.iter().filter(|c| c.title.starts_with("Volume "));
+        let top = rows.next().unwrap().rect.y;
+        let last = rows.next_back().unwrap().rect;
+        let bottom = last.y + last.h;
+        let control = controls
+            .into_iter()
+            .find(|c| c.target.node == list)
+            .unwrap();
+        (control.target, control.port.unwrap(), top, bottom)
+    };
+    let (target, first, top, bottom) = project_list(&host);
+    let (tx, rx) = mpsc::channel();
+    let scroll = scroll::Scroll::new(target, tx);
+    let axis = scroll.window.vadjustment();
+    let shown = || {
+        scroll.window.allocate(340, 108, -1, None);
+        -scroll.content.compute_bounds(&scroll.window).unwrap().y() as i32
+    };
+    scroll.apply(&first);
+    let row = Button::new();
+    row.set_size_request(340, 44);
+    scroll.content.put(&row, 0., f64::from(bottom - 44));
+    assert_eq!(top, 0);
+    assert_eq!(shown(), 0);
+    axis.set_value(20.);
+    assert_eq!(shown(), 20);
+    axis.set_value(3412.);
+    assert_eq!(axis.value(), 3412.);
+    assert_eq!(shown(), bottom - 108);
+    let bounds = row.compute_bounds(&scroll.window).unwrap();
+    assert_eq!(bounds.y() + bounds.height(), 108.);
+    scroll.content.remove(&row);
+    let Some(Action::Scroll(id, position)) = rx.try_iter().last() else {
+        panic!("missing scroll report")
+    };
+    assert_eq!(id, target);
+    assert_eq!(position.offset, 3412.);
+    host.report_scroll(list, position).unwrap();
+    host.frame().unwrap();
+    let (_, last, top, bottom) = project_list(&host);
+    assert_eq!(bottom, 3520);
+    scroll.apply(&last);
+    assert_eq!(shown(), 3412);
+    axis.set_value(0.);
+    assert_eq!(shown(), top);
+    let Some(Action::Scroll(id, position)) = rx.try_iter().last() else {
+        panic!("missing reversal")
+    };
+    assert_eq!(id, target);
+    assert_eq!(position.offset, 0.);
+    scroll.apply(&first);
+    assert_eq!(shown(), 0);
+}
+
+#[test]
+fn seeded_scheme_command_alone_repaints_the_retained_controls() {
+    let plan = contract::compile(
+        r##"component App:
+  action night:
+    setScheme("dark")
+  action day:
+    setScheme("light")
+  action auto:
+    setScheme("system")
+  view:
+    column:
+      button testId="night" appearance="none" background-color="light-dark(#ffffff, #223344)" press=night:
+        text "Night" color="light-dark(#102030, #fedcba)"
+      button "Day" testId="day" press=day
+      button "System" testId="auto" press=auto
+"##,
+    ).unwrap();
+    #[cfg(feature = "reader-trial")]
+    let provider = reader::Documents::default();
+    #[cfg(not(feature = "reader-trial"))]
+    let provider = ();
+    let host: Host<(), _> = Host::boot(plan, "/", (), provider, (240, 96)).unwrap();
+    let target = |name| {
+        let node = host.find(name).unwrap();
+        Target {
+            visit: 1,
+            node,
+            generation: host
+                .surface()
+                .view
+                .snapshot
+                .item(node)
+                .unwrap()
+                .node
+                .generation,
+        }
+    };
+    let night = target("night");
+    let day = target("day");
+    let auto = target("auto");
+    let frames = replies(
+        host,
+        [
+            Action::Presented(1),
+            Action::Press(night),
+            Action::Press(day),
+            Action::Presented(1),
+            Action::Presented(2),
+            Action::SystemDark(true),
+            Action::Presented(3),
+            Action::Press(auto),
+            Action::Presented(4),
+            Action::SystemDark(false),
+            Action::End,
+        ],
+    );
+    let colors: Vec<_> = frames
+        .iter()
+        .map(|f| {
+            let button = f.controls.iter().find(|c| c.target == night).unwrap();
+            (button.background.unwrap().background_light, button.ink)
+        })
+        .collect();
+    let light = (0xffffffff, Some(0x102030ff));
+    let dark = (0x223344ff, Some(0xfedcbaff));
+    assert_eq!(colors, [light, dark, light, dark, light]);
 }
