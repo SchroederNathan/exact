@@ -174,6 +174,8 @@ fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
         (r#"rotate="0deg""#, false),
         (r#"rotate="2turn""#, false),
         (r#"rotate="0 0 -1 90deg""#, true),
+        (r#"rotate=(small ? "90deg" : "0deg")"#, true),
+        (r#"rotate=(small ? "0.5turn" : "none")"#, true),
         (r#"scale=0.5"#, true),
         (r#"translate="10% 5%""#, true),
         (
@@ -201,17 +203,38 @@ fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
             }
         }
     }
-    let out_of_plane =
-        contract::compile("component App:\n  view:\n    text \"Tilt\" rotate=\"x 45deg\"\n")
+    for rotate in [
+        r#""x 45deg""#,
+        r#"(small ? "1 0 0 45deg" : "0deg")"#,
+        "angle",
+    ] {
+        let source = format!(
+            "component App:\n  state small = true\n  state angle = \"45deg\"\n  view:\n    text \"Tilt\" rotate={rotate}\n"
+        );
+        let admission = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
+            .admit_appkit(&contract::compile(&source).unwrap())
             .unwrap();
-    let admission = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
-        .admit_appkit(&out_of_plane)
+        assert!(
+            admission.missing.contains_key("value.style.rotate"),
+            "{rotate}: {:?}",
+            admission.missing
+        );
+    }
+    // AppKit reads closed planar choices from the scene; the Android canvas keeps literals.
+    let chevron = contract::compile(
+        "component App:\n  state on = false\n  view:\n    view rotate=(on ? \"90deg\" : \"none\")\n",
+    )
+    .unwrap();
+    let android = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
+        .admit_on(
+            exact_core_plan::AdmissionHost::AndroidCanvas,
+            &chevron,
+            |_, _| {},
+        )
         .unwrap();
-    assert!(
-        admission.missing.contains_key("value.style.rotate_axis"),
-        "{:?}",
-        admission.missing
-    );
+    assert!(android.missing.contains_key("value.style.rotate"));
+    let product = exact_core_link::emit_appkit(&chevron, false, false, true, true).unwrap();
+    assert!(product.contains(".with_rotation::<true, false>()"));
 }
 
 #[test]

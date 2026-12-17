@@ -66,11 +66,7 @@ impl crate::paint::PaintUnit {
             &const {
                 RotationChecks {
                     binding: |p, b, host| {
-                        if host == AdmissionHost::AppKit {
-                            planar_rotation(p, b).is_some()
-                        } else {
-                            rotation_choices::<CHOICES>(p, b, false).is_some()
-                        }
+                        rotation_choices::<CHOICES>(p, b, host == AdmissionHost::AppKit).is_some()
                     },
                     node: |p, node, host| match host {
                         AdmissionHost::AppKit | AdmissionHost::AndroidCanvas => {

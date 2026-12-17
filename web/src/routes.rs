@@ -1238,6 +1238,7 @@ pub(crate) fn session(
         private,
         kept_windows,
     )?;
+    source = select_template(&source, "overlay-scroll", overlay);
     if !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
         source = checked_route_hooks(source, PLAIN_HEADING)?;
         // Preserve the shorter Brotli spelling for each existing pane selection.
@@ -1394,11 +1395,11 @@ pub(crate) fn entry_frame(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn visit_state(_plan: &Plan) -> bool {
     false
 }
-pub(crate) fn commit_call(routed: bool, _visit: bool) -> &'static str {
+pub(crate) fn commit_body(routed: bool) -> &'static str {
     if routed {
-        "routeCommit();"
+        "patch(r,prepared);routeCommit();"
     } else {
-        ""
+        "patch(r,prepared);"
     }
 }
 pub(crate) fn visit_runtime(_: &[usize], _: usize, _: bool, _: &str) -> String {

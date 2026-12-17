@@ -370,7 +370,7 @@ pub(super) fn route_turn(
     } else {
         (gates.into(), "commitView();")
     };
-    let commit = crate::routes::commit_call(true, visit);
+    let commit = crate::routes::commit_body(true);
     runtime = hook(&runtime, prepare_hook, &prepare)?;
     let snapshot = if plan.facts.route_blur.get() {
         // Only the enclosing turn can release requests, timers and persisted writes.
@@ -416,7 +416,7 @@ pub(super) fn route_turn(
         ("commitView();", invoke),
         (
             "function commitView(){patch(r,prepared);}",
-            &format!("function commitView(){{patch(r,prepared);{commit}}}"),
+            &format!("function commitView(){{{commit}}}"),
         ),
         ("return {slots:read(),", snapshot),
         (

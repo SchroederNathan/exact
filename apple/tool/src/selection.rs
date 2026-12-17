@@ -557,10 +557,20 @@ fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
 }
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
 pub fn appearance(plan: &exact_plan::Plan) -> bool {
-    selects_style(plan, |style, field| {
-        style["layout"] != true
-            || field.starts_with("border_")
-            || ["overflow_x", "overflow_y"].contains(&field)
+    view_region_styles(plan)
+        || native_property(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
+        || selects_style(plan, |style, field| {
+            style["layout"] != true
+                || field.starts_with("border_")
+                || ["overflow_x", "overflow_y"].contains(&field)
+        })
+}
+
+// These styles need a view even if the box has no other presentation.
+pub(crate) fn view_region_styles(plan: &exact_plan::Plan) -> bool {
+    style_reads(plan, |_, _, text| {
+        (text.contains("--exact-layout-margins-") || text.contains("--exact-readable-content-"))
+            && exact_kernel_style::style::env::reads_local_region(text)
     })
 }
 
@@ -1094,6 +1104,13 @@ pub fn typography(plan: &exact_plan::Plan) -> bool {
             .expect("scene schema");
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+            if n.node_type == NodeType::Text as u8
+                && b.kind == exact_plan::BindingKind::Prop
+                && b.id == PropId::Markup as u16
+            {
+                return literal_string(plan, b.expr)
+                    .is_none_or(|s| s.eq_ignore_ascii_case("markdown"));
+            }
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
                     !(r.2 && !b.written && has_heading(plan, &n))
@@ -1280,6 +1297,17 @@ pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool)
                             })
                         }))
             })
+    })
+}
+
+pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactGeometry"
+            && plan
+                .type_(row.ty)
+                .fields
+                .iter()
+                .any(|i| plan.str(plan.field(i).name) == "scroll")
     })
 }
 

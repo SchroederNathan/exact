@@ -23,6 +23,8 @@ pub struct SelectedPlan {
     pub visual_effects: bool,
     pub snap: bool,
     pub scroll_indicators: bool,
+    pub scroll_policy: bool,
+    pub scroll_geometry: bool,
     pub scroll: bool,
     pub virtual_lists: bool,
     pub pinned_headers: bool,
@@ -399,7 +401,10 @@ pub(crate) fn select_with_modules(
     let transitions = layout_transitions || uses_timing(exact_schema::StyleId::Transition);
     let transform = transitions || exact_core_link::plan_uses_translate(plan)
         || plan.bindings.iter().any(|b| {
-            exact_core_plan::presentation::planar_rotation(plan, &b).is_some_and(|angle| angle % 360. != 0.)
+            exact_core_plan::presentation::planar_rotation(plan, &b).map_or_else(
+                || exact_core_plan::presentation::rotates(&b) && exact_core_plan::literal_value(plan, &b).is_none(),
+                |angle| angle % 360. != 0.,
+            )
                 || (b.kind == exact_plan::BindingKind::Style
                     && b.id == exact_schema::StyleId::Scale as u16
                     && !matches!(exact_core_plan::literal_value(plan, &b), Some(exact_plan::Value::Number(n)) if n as f32 == 1.0))
@@ -458,7 +463,13 @@ pub(crate) fn select_with_modules(
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
+    let scroll_policy = exact_schema::safe_area::SCROLL_PROPERTIES
+        .iter()
+        .any(|&key| plan_uses_prop(plan, key));
+    let scroll_geometry = selection::geometry_scroll(plan);
     let native_hints = native_views
+        || scroll_geometry
+        || scroll_policy
         || image_events.any()
         || growing_textarea
         || focus_ring_override
@@ -626,6 +637,8 @@ pub(crate) fn select_with_modules(
         visual_effects,
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
+        scroll_policy,
+        scroll_geometry,
         pinned_headers: scroll && selection::pinned_headers(plan),
         grouped_rows: plan
             .bindings
@@ -813,6 +826,8 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         visual_effects: true,
         snap: true,
         scroll_indicators: true,
+        scroll_policy: true,
+        scroll_geometry: true,
         scroll: true,
         virtual_lists: true,
         pinned_headers: true,

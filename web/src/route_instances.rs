@@ -3,8 +3,8 @@ use crate::{census::Census, plan::Plan};
 use serde_json::json;
 
 use super::{
-    checked_route_hooks, commit_call, enabled, entry_frame, kept, route_frame, select_template,
-    visit_state, wrap_direct_handlers, InstanceSlots,
+    checked_route_hooks, commit_body, enabled, entry_frame, kept, route_frame, select_template,
+    wrap_direct_handlers, InstanceSlots,
 };
 
 pub(crate) fn instances(
@@ -159,15 +159,12 @@ pub(crate) fn instances(
     }
     let runtime = select_template(&runtime, "ordinary-local", !own || slots.ordinary);
     head.push_str(&select_template(&runtime, "route-locals", locals));
-    let commit = format!(
-        "patch(r,prepared);{}",
-        commit_call(routed, visit_state(plan))
-    );
+    let commit = commit_body(routed);
     if snapshot {
-        *tail = kept::wire(std::mem::take(tail), &commit, own)?;
+        *tail = kept::wire(std::mem::take(tail), commit, own)?;
     }
     let scope = if plan.facts.binding_graph.get() {
-        *tail = crate::bindings::scope_wire(plan, tail, &commit, snapshot)?;
+        *tail = crate::bindings::scope_wire(plan, tail, commit, snapshot)?;
         "scopeNew()"
     } else {
         "new Set()"
