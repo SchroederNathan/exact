@@ -464,17 +464,25 @@ object PlainStubParityTest {
         android_jar.display(),
         stdlib.display(),
     );
-    use exact_scene::NativeEvent;
-    let events = [
-        NativeEvent::Pan,
-        NativeEvent::PanRelease,
-        NativeEvent::PanCancel,
-        NativeEvent::ImageError,
-    ];
+    // The default test build has no native host. Read the same wire table
+    // that generates NativeEvent in a native build.
+    let scene: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
+    let events = ["pan", "pan-release", "pan-cancel", "image-error"].map(|name| {
+        scene["native_events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry[0] == name)
+            .unwrap_or_else(|| panic!("missing native event {name}"))[1]
+            .as_u64()
+            .unwrap()
+            .to_string()
+    });
     let stdout = run_checked(
         Command::new("java")
             .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"])
-            .args(events.map(|e| (e as u32).to_string())),
+            .args(events),
         "java AndroidHybridRegressionTest",
     );
     assert!(
