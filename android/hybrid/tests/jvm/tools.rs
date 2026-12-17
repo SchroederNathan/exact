@@ -116,28 +116,26 @@ pub struct Jdk(Option<PathBuf>);
 
 impl Jdk {
     pub fn resolve() -> Self {
-        let (jdk, source) = if let Some(home) = setting("JAVA_HOME") {
-            (Self(Some(home)), "JAVA_HOME")
+        let (home, source) = if let Some(home) = setting("JAVA_HOME") {
+            (Some(home), "JAVA_HOME")
         } else {
-            let studio = Self(Some(
-                "/Applications/Android Studio.app/Contents/jbr/Contents/Home".into(),
-            ));
-            if studio.check().is_ok() {
-                return studio;
+            let studio = "/Applications/Android Studio.app/Contents/jbr/Contents/Home";
+            if let Ok(jdk) = Self::at(Some(studio.into())) {
+                return jdk;
             }
-            (Self(None), "PATH")
+            (None, "PATH")
         };
-        if let Err(reason) = jdk.check() {
+        Self::at(home).unwrap_or_else(|reason| {
             unavailable(&format!(
                 "{source} requires Java and javac 17 or newer. {reason}"
-            ));
-        }
-        jdk
+            ))
+        })
     }
 
-    fn check(&self) -> Result<(), String> {
+    pub(super) fn at(home: Option<PathBuf>) -> Result<Self, String> {
+        let jdk = Self(home);
         for name in ["java", "javac"] {
-            let mut cmd = self.command(name);
+            let mut cmd = jdk.command(name);
             let path = Path::new(cmd.get_program()).display().to_string();
             let out = match cmd.arg("-version").output() {
                 Ok(out) => out,
@@ -150,7 +148,7 @@ impl Jdk {
             };
             if !out.status.success() {
                 if cfg!(target_os = "macos")
-                    && self.0.is_none()
+                    && jdk.0.is_none()
                     && launcher(cmd.get_program()).is_some_and(|p| {
                         missing_mac_runtime(
                             &p,
@@ -172,25 +170,36 @@ impl Jdk {
                 return Err(format!("{path} reported major version {major}"));
             }
         }
-        Ok(())
+        Ok(jdk)
     }
 
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let program = Path::new(program.as_ref());
-        let Some(home) = &self.0 else {
-            let mut cmd = Command::new(program);
-            cmd.env_remove("JAVA_HOME");
-            return cmd;
+        let bin = self.0.as_ref().map(|home| home.join("bin"));
+        let mut cmd = match &bin {
+            Some(bin) if program == Path::new("java") || program == Path::new("javac") => {
+                Command::new(bin.join(program))
+            }
+            _ => Command::new(program),
         };
-        let bin = home.join("bin");
-        let mut cmd = if program == Path::new("java") || program == Path::new("javac") {
-            Command::new(bin.join(program))
+        if let (Some(home), Some(bin)) = (&self.0, bin) {
+            let path = env::var_os("PATH").unwrap_or_default();
+            let path = env::join_paths([bin].into_iter().chain(env::split_paths(&path))).unwrap();
+            cmd.env("JAVA_HOME", home).env("PATH", path);
         } else {
-            Command::new(program)
-        };
-        let path = env::var_os("PATH").unwrap_or_default();
-        let path = env::join_paths([bin].into_iter().chain(env::split_paths(&path))).unwrap();
-        cmd.env("JAVA_HOME", home).env("PATH", path);
+            cmd.env_remove("JAVA_HOME");
+        }
+        // A launcher can print an option again as a system property under a different name.
+        for key in [
+            "JAVA_TOOL_OPTIONS",
+            "JDK_JAVA_OPTIONS",
+            "_JAVA_OPTIONS",
+            "JDK_JAVAC_OPTIONS",
+            "JAVA_OPTS",
+            "KOTLIN_OPTS",
+        ] {
+            cmd.env_remove(key);
+        }
         cmd
     }
 }

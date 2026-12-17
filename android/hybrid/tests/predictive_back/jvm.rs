@@ -519,14 +519,33 @@ fn java_probes_require_a_recognized_version_or_a_known_missing_runtime() {
     assert!(!missing_mac_runtime(stub, Some(1), b"broken launcher"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_broken_launcher_is_distinct_from_a_missing_compiler() {
+    use std::os::unix::fs::PermissionsExt;
+
     let dir = TempDir::new("exact-jdk-search");
-    let compiler = dir.path().join("javac");
-    assert_eq!(tools::launcher(compiler.as_os_str()), None);
-    fs::write(&compiler, b"#!/missing/interpreter\n").unwrap();
-    assert_eq!(tools::launcher(compiler.join("javac").as_os_str()), None);
-    assert_eq!(tools::launcher(compiler.as_os_str()), Some(compiler));
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let java = bin.join("java");
+    let find = || tools::Jdk::at(Some(dir.path().into()));
+    assert!(matches!(find(), Err(e) if e.ends_with("not found")));
+    for (script, expected) in [
+        ("#!/missing/interpreter\n", "cannot run"),
+        ("#!/bin/sh\nexit 42\n", "exit status: 42"),
+    ] {
+        fs::write(&java, script).unwrap();
+        assert_eq!(tools::launcher(java.join("javac").as_os_str()), None);
+        fs::set_permissions(&java, fs::Permissions::from_mode(0o755)).unwrap();
+        let error = std::panic::catch_unwind(find)
+            .err()
+            .expect("broken java was skipped");
+        let reason = error.downcast_ref::<String>().unwrap();
+        assert!(
+            reason.contains("-version") && reason.contains(expected),
+            "{reason}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -683,6 +702,38 @@ fn jvm_failures_omit_option_announcements() {
             tools::without_options(text.as_bytes(), |name| (name == key).then(|| value.into())),
             "warning\nassertion\n"
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn probe_children_do_not_inherit_options_that_print_properties() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("exact-jdk-options");
+    let home = dir.path();
+    fs::create_dir(home.join("bin")).unwrap();
+    let java = home.join("bin/java");
+    let javac = home.join("bin/javac");
+    for (file, version) in [(&java, "openjdk 17"), (&javac, "javac 17")] {
+        fs::write(file, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let jdk = tools::Jdk::at(Some(home.into())).unwrap();
+    for program in ["java", "javac", "kotlinc", "bash"] {
+        let command = jdk.command(program);
+        for key in [
+            "JAVA_TOOL_OPTIONS",
+            "JDK_JAVA_OPTIONS",
+            "_JAVA_OPTIONS",
+            "JDK_JAVAC_OPTIONS",
+            "JAVA_OPTS",
+            "KOTLIN_OPTS",
+        ] {
+            assert!(
+                command.get_envs().any(|(k, v)| k == key && v.is_none()),
+                "{program} inherited {key}"
+            );
+        }
     }
 }
 
