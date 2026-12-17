@@ -93,6 +93,55 @@ impl Drop for TempDir {
     }
 }
 
+fn native_event_tags() -> [u64; 4] {
+    let scene: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
+    let events = scene["native_events"].as_array().unwrap();
+    ["pan", "pan-release", "pan-cancel", "image-error"].map(|name| {
+        events
+            .iter()
+            .find(|row| row[0] == name)
+            .unwrap_or_else(|| panic!("missing native event {name}"))[1]
+            .as_u64()
+            .unwrap()
+    })
+}
+
+#[test]
+fn android_delivery_matches_the_native_event_table() {
+    let pan = include_str!("../app/src/main/java/exact/android/pan/LayoutPan.kt");
+    let image = include_str!("../app/src/main/java/exact/android/SceneImageDemand.kt");
+    let names = [
+        (pan, "PAN"),
+        (pan, "PAN_RELEASE"),
+        (pan, "PAN_CANCEL"),
+        (image, "IMAGE_ERROR"),
+    ];
+    for ((source, name), tag) in names.into_iter().zip(native_event_tags()) {
+        let constant = format!("const val {name} = {tag}");
+        assert!(
+            source.lines().any(|line| line.ends_with(&constant)),
+            "missing {constant}"
+        );
+    }
+}
+
+fn remove_unused_stubs(classes: &Path) {
+    let dir = classes.join("exact/android");
+    for file in [
+        "ExactNativeViewHostStubKt.class",
+        "LayoutPanStubKt.class",
+        "images/ImageStoreStubKt.class",
+        "images/ImageErrorsStubKt.class",
+        "images/ImageErrors.class",
+    ] {
+        let path = dir.join(file);
+        if path.exists() {
+            fs::remove_file(path).unwrap();
+        }
+    }
+}
+
 #[test]
 #[ignore = "compiles Android hybrid Kotlin host against android-36/android.jar and runs AndroidHybridRegressionTest on the JVM"]
 fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
@@ -217,6 +266,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ImageErrorsTest.kt"));
     let full_cp = format!("{}:{}", android_jar.display(), shell_classes.display());
     run_checked(
         Command::new(&kotlinc)
@@ -271,6 +321,10 @@ import android.view.View
 object PlainStubParityTest {
     @JvmStatic
     fun main(args: Array<String>) {
+        check(!HAS_IMAGE_ERRORS && !LAYOUT_PANS)
+        check(exact.android.images.ImageStore::class.java.superclass == Any::class.java)
+        check(exact.android.images.ImageDemandSpec::class.java.declaredFields.map { it.name }.toSet() ==
+            setOf("url", "widthPx", "heightPx", "fit", "priority"))
         check(!EXACT_NATIVE_VIEWS_ENABLED) { "stub build must compile with EXACT_NATIVE_VIEWS_ENABLED=false" }
         val s = SceneState()
         val p = SceneNode(1).apply {
@@ -393,10 +447,7 @@ object PlainStubParityTest {
             .arg(&plain_test_classes),
         "kotlinc PlainStubParityTest against stub_classes",
     );
-    let stub_facade = stub_classes.join("exact/android/ExactNativeViewHostStubKt.class");
-    if stub_facade.exists() {
-        fs::remove_file(&stub_facade).unwrap();
-    }
+    remove_unused_stubs(&stub_classes);
     let plain_run_cp = format!(
         "{}:{}:{}:{}:{}",
         stub_android_classes.display(),
@@ -414,16 +465,26 @@ object PlainStubParityTest {
         "unexpected PlainStubParityTest output: {plain_stdout}"
     );
 
-    // Compile and run VideoCanvasTest against a plain-video stub variant (real ExactVideoHost.kt +
-    // ExactNativeViewHostStub.kt, EXACT_NATIVE_VIEWS_ENABLED = false) with ExactNativeViewHostStubKt.class
-    // deleted to prove plain video apps keep full parity and zero native-view runtime dependencies.
+    // A bitmap consumer without an error listener must also link after the error stubs are gone.
     let mut stub_video_kt: Vec<PathBuf> = stub_kt
         .iter()
-        .filter(|p| p.file_name().and_then(|s| s.to_str()) != Some("ExactVideoHostStub.kt"))
+        .filter(|p| {
+            !matches!(
+                p.file_name().and_then(|s| s.to_str()),
+                Some("ExactVideoHostStub.kt" | "ExactSymbolStub.kt" | "ImageStoreStub.kt")
+            )
+        })
         .cloned()
         .collect();
-    stub_video_kt
-        .push(root.join("android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"));
+    let android = root.join("android/hybrid/app/src/main/java/exact/android");
+    for file in [
+        "video/ExactVideoHost.kt",
+        "symbols/ExactSymbolRenderer.kt",
+        "images/ImageStore.kt",
+        "images/ImageDiskCache.kt",
+    ] {
+        stub_video_kt.push(android.join(file));
+    }
     stub_video_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     stub_video_kt.sort();
     run_checked(
@@ -435,17 +496,22 @@ object PlainStubParityTest {
             .arg(&stub_video_classes),
         "kotlinc plain-video stub variant + VideoCanvasTest",
     );
-    let stub_video_facade =
-        stub_video_classes.join("exact/android/ExactNativeViewHostStubKt.class");
-    if stub_video_facade.exists() {
-        fs::remove_file(&stub_video_facade).unwrap();
-    }
+    remove_unused_stubs(&stub_video_classes);
     let stub_video_run_cp = format!(
-        "{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}",
         stub_android_classes.display(),
+        plain_test_classes.display(),
         stub_video_classes.display(),
         android_jar.display(),
         stdlib.display(),
+    );
+    run_checked(
+        Command::new("java").args([
+            "-cp",
+            &stub_video_run_cp,
+            "exact.android.PlainStubParityTest",
+        ]),
+        "java PlainStubParityTest with bitmaps and no image listeners",
     );
     let stub_video_stdout = run_checked(
         Command::new("java").args(["-cp", &stub_video_run_cp, "exact.android.VideoCanvasTest"]),
@@ -464,25 +530,10 @@ object PlainStubParityTest {
         android_jar.display(),
         stdlib.display(),
     );
-    // The default test build has no native host. Read the same wire table
-    // that generates NativeEvent in a native build.
-    let scene: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
-    let events = ["pan", "pan-release", "pan-cancel", "image-error"].map(|name| {
-        scene["native_events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry[0] == name)
-            .unwrap_or_else(|| panic!("missing native event {name}"))[1]
-            .as_u64()
-            .unwrap()
-            .to_string()
-    });
     let stdout = run_checked(
         Command::new("java")
             .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"])
-            .args(events),
+            .args(native_event_tags().map(|n| n.to_string())),
         "java AndroidHybridRegressionTest",
     );
     assert!(

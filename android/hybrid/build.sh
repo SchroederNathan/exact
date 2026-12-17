@@ -327,10 +327,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-app-sources --has-video --has-transforms --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs --has-wakelock \
+    --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs --has-wakelock --has-pan --has-image-errors \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_ibc has_video has_transforms has_layout_motion has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography has_color_scheme has_accent_color has_colour_roles has_dialogs has_routes has_tier2 has_paragraphs has_wakelock < "$stage/plan-flags"
+    has_font_typography has_color_scheme has_accent_color has_colour_roles has_dialogs has_routes has_tier2 has_paragraphs has_wakelock has_pan has_image_errors < "$stage/plan-flags"
 rm -f "$stage/assets/app.plan.map.json" "$stage/assets/app.bundle.json" "$stage/assets/app.bundle.mjs" "$stage/assets"/.app.*.exact-publication.lock
 if [ "$has_ibc" = "1" ]; then
     if [ ! -s "$stage/assets/app.ibc" ]; then
@@ -687,6 +687,9 @@ echo "[3/6] Compiling Kotlin/Java sources..."
 set --
 for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     base=$(basename "$f")
+    if [ "$base" = LayoutPanStub.kt ] && [ "$has_pan" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/pan/LayoutPan.kt"
+    fi
     if [ "$base" = WakeActivityStub.kt ] && [ "$has_wakelock" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/power/WakeActivity.kt"
     fi
@@ -813,8 +816,15 @@ fi
 if [ "$has_images" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/symbols/ExactSymbolRenderer.kt"
     for imf in "$root"/android/hybrid/app/src/main/java/exact/android/images/*.kt; do
+        case "$imf" in
+            */ImageErrorsStub.kt) continue ;;
+            */ImageErrors.kt|*/ImageErrorHost.kt) [ "$has_image_errors" = 1 ] || continue ;;
+        esac
         set -- "$@" "$imf"
     done
+fi
+if [ "$has_image_errors" = 0 ]; then
+    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/images/ImageErrorsStub.kt"
 fi
 if [ "$has_paragraphs" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/paragraph/Paragraph.kt"
@@ -988,7 +998,13 @@ compile_host() {
             rm "$stage/classes/exact/android/ExactProtocolKt.class"
         fi
     fi
-    # The default activity base is a compile-time Kotlin type alias.
+    # Kotlin eliminates calls in unselected constant branches. D8 retains their unused facades.
+    if [ "$has_image_errors" = 0 ]; then
+        rm -f "$stage/classes/exact/android/images/ImageStoreStubKt.class" \
+            "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \
+            "$stage/classes/exact/android/images/ImageErrors.class"
+    fi
+    rm -f "$stage/classes/exact/android/LayoutPanStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
     if [ "$has_local_calls" = 0 ]; then

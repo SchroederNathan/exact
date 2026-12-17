@@ -150,9 +150,11 @@ class ExactActivity : WakeActivity() {
             canvasView.invalidate()
             if (::dialogHost.isInitialized) dialogHost.invalidateCanvases()
         }
-        images.dispatchImageErrors(
-            scene, owner, { if (activityDestroyed) 0L else sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi,
-        )
+        if (HAS_IMAGE_ERRORS) {
+            images.dispatchImageErrors(
+                scene, owner, { if (activityDestroyed) 0L else sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi,
+            )
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

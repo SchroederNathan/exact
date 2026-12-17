@@ -1067,6 +1067,7 @@ component NotFound:
         std::fs::write(
             &stub_kt,
             r#"package exact.android
+internal const val HAS_IMAGE_ERRORS = false
 class TextMeasurer
 class CanvasPrimitives
 class Tier2Host {
@@ -1158,6 +1159,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/SceneMetadata.kt"))
             .arg(root.join("app/src/main/java/exact/android/SceneOcclusion.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasTouchMath.kt"))
+            .arg(root.join("app/src/main/java/exact/android/LayoutPanStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasHitTest.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasMotion.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactTransformsStub.kt"))

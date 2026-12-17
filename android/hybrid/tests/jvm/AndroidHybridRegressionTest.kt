@@ -81,6 +81,7 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(48f, paragraphHeight(48, 1, 20f, false, true), "natural height")
         testFontStackGenericBeforeBundledDoesNotInvert()
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
+        ImageErrorsTest.main(emptyArray())
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
         testQuietScrollWakeSuppression()
