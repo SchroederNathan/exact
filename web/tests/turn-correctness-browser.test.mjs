@@ -506,6 +506,27 @@ for(const layout of ['flat','view']){
   expect(duplicate).toEqual([redirect,redirect,redirect,'2',true,[redirect,redirect],[redirect,redirect],
    layout==='flat'?'Item 8 2':'Item 8 1',[]]);
  });
+ test(name+' gives dialog autofocus its own navigation after Back redirects',async()=>{
+  const run=mutate=>twoRoutes(name,async(e,release)=>{
+   await e(`get('dialog-field').addEventListener('focus',()=>{
+    const heading=document.createElement('h2');
+    heading.dataset.testid='caption';
+    heading.textContent='Caption';
+    get('notice').appendChild(heading);
+   },{once:true});
+   click('push');get('modal-blur').focus();navigation.back().finished`);
+   await release('redirected');
+   return e(`[readState(),document.activeElement?.dataset.testid,
+    navigation.entries().map(entry=>new URL(entry.url).pathname),navigation.currentEntry.index]`);
+  },mutate);
+  const visit=['/detail','/detail','1',['/detail','/redirect','/detail'],
+   [['/redirect','redirect']],['modal-blur'],[]];
+  expect(await run()).toEqual([visit,'dialog-field',['/redirect','/detail'],1]);
+  const inherited=await run(s=>once(s,'if(routeBlur.arrival){routeBlur.arrival=null;traversing=false;}',''));
+  expect(inherited).toEqual([visit,'caption',['/detail','/detail'],0]);
+  const stale=await run(s=>once(s,'if(tr&&historyEntry().key===regionEntry)routeRestore();','if(tr)routeRestore();'));
+  expect(stale).toEqual([visit,'caption',['/redirect','/detail'],1]);
+ });
 }
 
 async function failedImport(kind){
