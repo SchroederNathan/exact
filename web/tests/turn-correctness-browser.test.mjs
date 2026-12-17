@@ -1272,6 +1272,30 @@ for(const name of ['blur-leaf','blur-leaf-release']){
  });
 }
 for(const name of ['blur-viewport','blur-viewport-release']){
+ test(name+' rolls back a refused resize and replays the sample on the next turn',async()=>{
+  const run=mutate=>page(name,async(evaluate,send)=>{
+   const before=await evaluate("Number(get('width').textContent)");
+   const width=before+83;
+   await evaluate(`window.refuseWidth=${width}`);
+   await send('Emulation.setDeviceMetricsOverride',{width,height:750,deviceScaleFactor:1,mobile:false});
+   await fixtureReady({evaluate},name,"!!window.attemptedWidth");
+   const restored=await evaluate("[attemptedWidth,Number(get('width').textContent),location.pathname]");
+   await evaluate("click('push')");
+   const next=await evaluate("[Number(get('width').textContent),location.pathname,pageErrors]");
+   return {before,width,restored,next};
+  },s=>once(mutate(s),'prepared);routeCommit();',`prepared);
+   if(window.refuseWidth===innerWidth){
+    window.refuseWidth=null;
+    window.attemptedWidth=Number(get('width').textContent);
+    throw Error('refused viewport sample');
+   }
+   routeCommit();`),"!!navigation.currentEntry?.getState()?.router");
+  const {before,width,restored,next}=await run(s=>s);
+  expect(restored).toEqual([width,before,'/']);
+  expect(next).toEqual([width,'/detail',[]]);
+  const leaked=await run(s=>once(s,'if(saved?.rows&&prepared!==saved.rows)','if(false)'));
+  expect(leaked.restored).toEqual([leaked.width,leaked.width,'/']);
+ });
  for(const [kind,destination] of [['rollback','/other'],['rollback-push','/detail']]){
   test(name+' restores the retained list when history refuses '+destination,async()=>{
    const result=await runBlur(name,kind);
