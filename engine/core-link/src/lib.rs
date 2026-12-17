@@ -1153,7 +1153,7 @@ fn style_entries(
         }
         let mut arm = |v: &Value, d: Declaration| -> Option<()> {
             let expr = render_decl(d)?;
-            let inputs = if id == StyleId::LineHeight && !p.theme.is_empty() && v.is_str() {
+            let inputs = if id == StyleId::LineHeight && v.is_str() {
                 style::height_inputs(p, &b, v)?
             } else {
                 String::new()

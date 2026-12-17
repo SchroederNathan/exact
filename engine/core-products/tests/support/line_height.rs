@@ -724,4 +724,13 @@ fn mounted_line_height_keeps_the_number_from_a_closed_choice_or_helper() {
         )
         .unwrap(),
     );
+    const OLD: Links = include!(concat!(env!("OUT_DIR"), "/number-choices.without.rs"));
+    const STALE: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            parse: OLD.styles.unwrap().parse,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
 }

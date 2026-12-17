@@ -1010,6 +1010,13 @@ fn plan_theme_table(plan: &Plan) -> exact_kernel_style::style::theme::Table {
 pub(super) fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<String> {
     let mut guard = String::new();
     let (_, names) = parse_with_roles_and_themes(p, b, v, true)?;
+    // A later theme may give a keyword such as normal a numeric meaning.
+    let word = v.as_str()?.trim();
+    if names.is_empty() && word.bytes().all(|c| c.is_ascii_alphabetic()) && !word.is_empty() {
+        guard.push_str(&format!(
+            " && exact_core_plan::theme_fixed_scalar(p, {word:?}).is_none()"
+        ));
+    }
     for name in names {
         let scalar = exact_core_plan::theme_fixed_scalar(p, &name)?;
         guard.push_str(&format!(
