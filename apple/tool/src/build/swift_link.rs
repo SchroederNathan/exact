@@ -12,6 +12,9 @@ impl swift_hooks::SwiftHooks {
     ) {
         if universal || exact_core_link::plan_uses_foreground_blur(plan) {
             sources.push(root().join("apple/foreground/ForegroundBlur.swift"));
+            if self.images {
+                out.push_str("extension SceneImageView: ImageBlurSurface {}\n");
+            }
             if self.tier2_text {
                 sources.push(root().join("apple/foreground/BlurredGlyphTextView.swift"));
             } else {
@@ -21,6 +24,16 @@ impl swift_hooks::SwiftHooks {
         } else {
             out.push_str("@MainActor @inline(__always) func foregroundTextType(_ host: SessionView, _ id: UInt32, _ base: UIView.Type) -> UIView.Type { base }\n@MainActor @inline(__always) func applyForegroundBlur(_ host: SessionView, _ id: UInt32) {}\n");
         }
+    }
+}
+
+pub(super) fn select_system_bars(
+    sources: &mut Vec<PathBuf>,
+    plan: &exact_plan::Plan,
+    reloadable: bool,
+) {
+    if reloadable || exact_apple_stamp::classify::system_bars(plan) {
+        sources.push(root().join("apple/system-bars/SystemBars.swift"));
     }
 }
 

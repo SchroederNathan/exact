@@ -4,9 +4,13 @@ use exact_core_engine::{CoreEngine, HostInputs};
 use exact_engine_api::{CanvasAcknowledgement, DrawSession, Draws};
 use std::os::unix::fs::PermissionsExt;
 
-fn drawing(label: &str) -> (String, Vec<u8>) {
+const LOGO: &[u8] = include_bytes!("../../../../apps/caltrain/assets/caltrain.png");
+
+fn drawing(label: &str, logo: &[u8]) -> (String, Vec<u8>) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    fs::create_dir(root.join("assets")).unwrap();
+    fs::write(root.join("assets/logo.png"), logo).unwrap();
     let manifest = include_str!("../../trials/gtk/departure/app.json")
         .replace("org.example.departure", "test.app")
         .replace(
@@ -26,12 +30,16 @@ fn drawing(label: &str) -> (String, Vec<u8>) {
 component App:
   resource info = exactDelivery() as shape Release
   resource train = twice(55) as shape number
+  action dark:
+    setScheme("dark")
   action apply:
     deliveryActivate()"#,
         )
         .replace(
             "      text \"Train 101 to San Francisco\"",
-            r#"      text "Period" id="label"
+            r#"      image "assets/logo.png" width=96 aria-label="Train"
+      text "Period" id="label"
+      button "Dark" press=dark
       canvas surface=chart(train) width=160 height=90
       if info.staged:
         button "Update" press=apply"#,
@@ -58,8 +66,18 @@ component App:
     .unwrap()
 }
 
+#[test]
+fn seeded_live_drawing_binds_the_packaged_image_to_its_target() {
+    let (target, bytes) = drawing("Morning", LOGO);
+    let other = include_bytes!("../../../../apps/apple-images/assets/sample.png");
+    let (changed, swapped) = drawing("Morning", other);
+    assert_ne!(target, changed);
+    linked::open(&bytes, "test.app", &target).unwrap();
+    assert!(linked::open(&swapped, "test.app", &target).is_err());
+}
+
 fn installed() -> (Fixture, Installation) {
-    let (target, bytes) = drawing("Morning");
+    let (target, bytes) = drawing("Morning", LOGO);
     let mut f = Fixture::new();
     fs::set_permissions(f.dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     f.envelope.target = target;
@@ -162,7 +180,7 @@ fn seeded_live_gtk_drawing_claims_the_visible_offer_and_recovers_its_pin() {
     host.observed = true;
     assert_eq!(turn(owner, &mut host, Event::Idle), Step::Start);
     turn(owner, &mut host, Event::Painted(Step::Start, 1, start));
-    let (_, second) = drawing("Evening");
+    let (_, second) = drawing("Evening", LOGO);
     let id = publish(&f, &owner.install, 1, &second);
     host.request = Some(Request::Check);
     turn(owner, &mut host, Event::Idle);

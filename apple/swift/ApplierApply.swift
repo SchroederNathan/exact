@@ -743,6 +743,7 @@ extension SessionView {
     #if REPORTS && SCROLL
       recordMountedScrollOrigins(scrolls)
     #endif
+    applySystemBars(self, revision)
     return autofocus
   }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
@@ -1459,3 +1460,5 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 
 @inline(__always) private func syncArrangements<T: UIView>(_: T, _: Revision) {}
 @inline(__always) private func arrangedParent<T: UIView>(_: T, _: UInt32) -> UIView? { nil }
+
+@inline(__always) private func applySystemBars<T: UIView>(_: T, _: Revision) {}

@@ -17,6 +17,7 @@ pub fn report() -> serde_json::Value {
 }
 
 pub struct Local {
+    pub images: super::Images,
     pub name: String,
     pub plan: Plan,
     pub placements: Vec<Placement>,
@@ -150,13 +151,18 @@ fn admit_drawing(
             .iter()
             .any(|r| owner.str(r.source) == "exactDelivery")
             || exact_core_plan::any_command(owner, |name, args| {
-                args != 0 || !matches!(name, "reload" | "deliveryActivate" | "deliveryCheck")
+                !matches!(
+                    (name, args),
+                    ("reload" | "deliveryActivate" | "deliveryCheck", 0) | ("setScheme", 1)
+                )
             })
         {
-            return Err("Read exactDelivery() and use only reload(), deliveryCheck() and deliveryActivate() for a live drawing.".into());
+            return Err("Read exactDelivery() and use only reload(), setScheme(mode), deliveryCheck() and deliveryActivate() for a live drawing.".into());
         }
-    } else if exact_core_plan::any_command(owner, |name, args| name != "reload" || args != 0) {
-        return Err("the GTK drawing session supports only reload()".into());
+    } else if exact_core_plan::any_command(owner, |name, args| {
+        !matches!((name, args), ("reload", 0) | ("setScheme", 1))
+    }) {
+        return Err("the GTK drawing session supports only reload() and setScheme(mode)".into());
     }
     Ok(())
 }
@@ -607,6 +613,7 @@ pub(super) fn local(mut app: App, plan: Plan) -> Result<Local, String> {
         _ => return Err("missing activity placement".into()),
     };
     Ok(Local {
+        images: app.images,
         #[cfg(feature = "page-activities")]
         page,
         installed,
