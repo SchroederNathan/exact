@@ -286,6 +286,34 @@ component App:
         &format!("            if e.name == \"redirected\":\n{items}\n            text e.name"),
     );
     publish("blur-coldview-release", &cold, false);
+    for (layout, first, indent, condition) in [
+        ("flat", &flat, "      ", "top(nav)"),
+        ("view", &cold, "            ", "e"),
+    ] {
+        let two = replace_fixture(
+            first,
+            "    redirected \"/redirect\"",
+            "    redirected \"/redirect\"\n    second \"/second\"",
+        );
+        let two = replace_fixture(
+            &two,
+            "  action refuseBlur:\n    blurred = 1 / divisor",
+            r#"  mutation otherReply as shape SaveReply
+  action refuseBlur:
+    blurred = blurred + 10
+    nav = push(nav, "/second")
+    send otherReply = storeDraft("again")"#,
+        );
+        let two = replace_fixture(&two, "    showModal(\"notice\")\n", "");
+        let branch = format!("{indent}if {condition}.name == \"redirected\":");
+        let rows = (0..32)
+            .map(|i| format!("{indent}  text `Second {i} ${{blurred}}`"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let both = format!("{indent}if {condition}.name == \"second\":\n{rows}\n{branch}");
+        let two = replace_fixture(&two, &branch, &both);
+        publish(&format!("blur-two-{layout}-release"), &two, false);
+    }
     let effects = "    send reply = storeDraft(\"redirect\")\n    showModal(\"notice\")\n";
     assert_eq!(source.matches(redirect).count(), 1);
     assert_eq!(source.matches(effects).count(), 1);

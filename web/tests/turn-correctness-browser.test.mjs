@@ -477,6 +477,43 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
  });
 }
 
+function loadTwoRoutes(){
+ const first=Promise.withResolvers(),second=Promise.withResolvers();
+ window.holds={redirected:first,second};
+ const writes=[],posts=[],blurs=[];
+ window.fetch=(_,options)=>{posts.push([location.pathname,JSON.parse(options.body).value]);return new Promise(()=>{})};
+ const push=history.pushState;
+ history.pushState=function(...args){writes.push(args[2]);return push.apply(this,args)};
+ window.readState=()=>[location.pathname,get('route').textContent,get('blurred').textContent,writes,posts,blurs,pageErrors];
+ for(const id of ['modal-blur','refuse-blur'])get(id).addEventListener('blur',()=>blurs.push(id));
+ get('modal-blur').focus();
+ click('push');
+ get('refuse-blur').focus();
+}
+for(const name of ['blur-two-flat-release','blur-two-view-release']){
+ test(name+' keeps both field edits when each redirect loads a different module',async()=>{
+  const run=mutate=>page(name,async e=>{
+   await e(`(${loadTwoRoutes})()`);
+   const first=await e('readState()');
+   await e('holds.redirected.resolve()');
+   await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')&&window.waiting==='second'");
+   const second=await e('readState()');
+   await e('holds.second.resolve()');
+   await fixtureReady({evaluate:e},name,"__exactLoaded.has('second')");
+   return [first,second,await e('readState()')];
+  },s=>once(mutate(s),'load=import(regionPaths[name])',
+   "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
+  "!!navigation.currentEntry?.getState()?.router");
+  const first=['modal-blur'],both=[...first,'refuse-blur'];
+  const pending=events=>['/','/','0',[],[],events,[]];
+  const settled=(count,...posts)=>['/second','/second',count,['/second'],posts.map(value=>['/second',value]),both,[]];
+  const waiting=[pending(first),pending(both)];
+  expect(await run(s=>s)).toEqual([...waiting,settled('11','redirect','again')]);
+  const lost=await run(s=>once(s,"(p||v==='Accepted')","p"));
+  expect(lost).toEqual([...waiting,settled('10','again')]);
+ });
+}
+
 function focusWhileLoading(){
  const held=Promise.withResolvers();
  window.allow=held.promise;

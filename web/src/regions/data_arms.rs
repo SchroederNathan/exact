@@ -308,10 +308,18 @@ pub(super) fn split(
         if i + 1 == a.statements.len() {
             out.push_str(concat!(
                 "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
-                "if(routeTop()!==o)regionVisit++;if(!p)return v;",
+                "if(routeTop()!==o)regionVisit++;",
             ));
             if blur {
-                out.push_str("if(routeBlur.field){routeBlur.pending={regionPending:p,again:()=>turn(...a)};return v;}");
+                // A later field can need another module. Replay every accepted edit
+                // from this attempt along with the action that suspended it.
+                out.push_str(
+                    "if(routeBlur.field&&(p||v==='Accepted'))routeBlur.steps.push(()=>turn(...a));",
+                );
+            }
+            out.push_str("if(!p)return v;");
+            if blur {
+                out.push_str("if(routeBlur.field){routeBlur.pending={regionPending:routeBlur.pending?Promise.all([routeBlur.pending.regionPending,p]):p,again:routeBlur.steps};return v;}");
             }
             out.push_str("const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;");
             out.push_str(if blur {
@@ -357,24 +365,18 @@ p.then(()=>resume(again),e=>{if(tr&&again)resume(false);console.error(e)});"
     }
     out.push('}');
     if blur {
-        let replay = if declares.contains_key("cacheBlur") {
-            "cacheBlur({target:a},routeBlur.retry)"
-        } else {
-            "routeBlur.enter=true;try{routeBlur.retry()}finally{routeBlur.enter=false}"
-        };
         out = crate::bindings::hooks(
             &out,
             &[
                 ("))routeFocus();", "||routeBlur.retry))routeFocus();"),
                 (
                     "try{a?.blur()}finally{routeBlur.field=null}",
-                    &format!(
-                        "try{{
-  if(routeBlur.retry){{{replay}}}
+                    "try{
+  routeBlur.steps=[];
+  for(const again of routeBlur.retry||[])routeFieldEvent({target:a},again);
   if(!routeBlur.pending&&routeBlur.retry!==false)a?.blur();
   if(routeBlur.pending)throw routeBlur.pending;
-}}finally{{routeBlur.field=routeBlur.pending=null}}"
-                    ),
+}finally{routeBlur.field=routeBlur.steps=routeBlur.pending=null}",
                 ),
             ],
         )?;

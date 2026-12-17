@@ -7,12 +7,12 @@ function cacheTrack(cache){
   return cache
 }
 function cacheRefuse(){if(cacheUndo)for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);cacheUndo=null}/*commit-blur{*/
-function cacheBlur(e,run){
+function routeFieldEvent(e,run){
   if(!cacheUndo||routeBlur.field!==e.target||routeBlur.undo)return run(e);
   /*scopes{*/const seen=routeSeen;
   /*}else{*//*}scopes*/routeBlur.undo=cacheUndo;
   cacheUndo=null;
-  try{run(e)}finally{
+  try{return run(e)}finally{
     if(cacheUndo){
       /*scopes{*/(routeBlur.undo.via??=[]).push(seen);
       /*}else{*//*}scopes*/for(const op of cacheUndo)routeBlur.undo.push(op)

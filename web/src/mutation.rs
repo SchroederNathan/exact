@@ -319,7 +319,8 @@ pub(crate) fn script(
         }
         js.push_str(&session);
     }
-    // A deferred navigation module and the first request share the same blur state.
+    // The document and deferred navigation share the departing field, turn admission
+    // and undo records. The arrival, retry actions and timer keys belong to this turn.
     if route_blur {
         js.push_str("const routeBlur={};");
     }
@@ -441,6 +442,9 @@ pub(crate) fn script(
     let journal = plan.facts.covered_regions.get()
         || route_blur && instances && plan.facts.binding_graph.get();
     plan.facts.cache_journal.set(journal);
+    if route_blur && !journal {
+        js.push_str("function routeFieldEvent(e,run){if(routeBlur.field!==e.target)return run(e);routeBlur.enter=true;try{return run(e)}finally{routeBlur.enter=false}}");
+    }
     let scoped = crate::bindings::scoped(plan) && !root_only;
     let mut head = std::mem::take(&mut js);
     let transport = crate::routes::requests::Transport {
@@ -956,7 +960,6 @@ pub(crate) fn script(
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));
     row_hooks.route_blur = route_blur;
-    row_hooks.cache_journal = journal;
     row_hooks.unbound_multi_input = !routed
         && multi
         && plan.view_nodes().any(|(_, node)| {
