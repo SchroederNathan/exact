@@ -1468,3 +1468,4 @@
 {"command":"RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --features back-to-first-tab --test predictive_back","seconds":0.921471167,"build_seconds":48.8968365}
 {"command":"RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back","seconds":0.9645951249999882,"build_seconds":110.117655292}
 {"command":"RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back -- --ignored --nocapture --exact jvm::android_predictive_back_jvm_compile_and_regressions","seconds":57.835834833999996,"build_seconds":20.361831584}
+{"command":"cargo test -p exact-apple-tool --lib build::seed_patches::tests::","seconds":0.484,"build_seconds":0.0,"evidence":"apportioned"}
