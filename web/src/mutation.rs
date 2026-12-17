@@ -446,11 +446,11 @@ pub(crate) fn script(
         startup,
         development,
         keyed: crate::resource::sources::keyed(plan),
-        mutations: !plan.mutations.is_empty(),
+        read_only: crate::resource::sources::read_only(plan),
         app_mutations,
         modules: !plan.modules.is_empty(),
     };
-    if !transport.decode_from_row() {
+    if !transport.read_only {
         js.push_str(&format!(
             "const sourceNames=[{}],origins=[{}];",
             plan.fetches
@@ -488,7 +488,7 @@ pub(crate) fn script(
     } else {
         let template = host::request_template(
             include_str!("mutation.js"),
-            !local && !crate::resource::sources::read_only(plan),
+            !local && !transport.read_only,
             // Keep the scheduler for host-managed pages and work that can land later.
             development
                 || routed

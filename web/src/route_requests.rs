@@ -433,15 +433,9 @@ pub(crate) struct Transport {
     pub startup: bool,
     pub development: bool,
     pub keyed: bool,
-    pub mutations: bool,
+    pub read_only: bool,
     pub app_mutations: bool,
     pub modules: bool,
-}
-
-impl Transport {
-    pub(crate) fn decode_from_row(self) -> bool {
-        (self.startup || self.keyed) && !self.mutations
-    }
 }
 
 const TRACE_REQUEST: &str = "const {request}=entry,forced=entry.forced||false;work.push({ticket,forced,method:request.method,url:request.url,body:request.body,headers:request.headers});";
@@ -630,7 +624,7 @@ fn startup_carrier(sender: &str, launch: bool, transport: Transport) -> String {
         String::new()
     };
     let held = if launch { ",held" } else { "" };
-    let mutation = if transport.mutations {
+    let mutation = if !transport.read_only {
         "||entry.mutation!==undefined"
     } else {
         ""
@@ -709,7 +703,7 @@ pub(crate) fn wire_transport(
         (true, false) => "carry(entry);".into(),
         (false, _) => format!("{TRACE_REQUEST}carry(capability,request,controller,forced);"),
     };
-    let decode = if transport.decode_from_row() {
+    let decode = if transport.read_only {
         "const row=resources[entry.resource],{source,origin}=row;"
     } else {
         "const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation],source=entry.mutation===undefined?row.source:sourceNames[entry.source],origin=entry.mutation===undefined?row.origin:origins[entry.source];"

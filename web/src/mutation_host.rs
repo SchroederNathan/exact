@@ -327,7 +327,7 @@ fn test_transaction(source: &str, local: bool, writes: bool) -> Checked<String> 
         local,
         false,
         crate::routes::requests::Transport {
-            mutations: true,
+            read_only: !writes,
             ..Default::default()
         },
         false,

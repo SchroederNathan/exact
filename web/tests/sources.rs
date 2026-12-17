@@ -474,6 +474,27 @@ fn sources_without_mutations_match_engine() {
 }
 
 #[test]
+fn only_mutations_need_separate_source_names_and_origins() {
+    let mixed = source().replace("text f.message", "text f.code").replace(
+        "  view:\n    column:",
+        "  state filter = \"\"\n  action edit(value: string):\n    filter = value\n  view:\n    column:\n      input value=filter input=edit aria-label=\"Filter\"",
+    );
+    let reads = mixed.replace("  mutation saved as shape Row\n", "");
+    for development in [false, true] {
+        let read = build_mode(&reads, development);
+        let write = build_mode(&mixed, development);
+        assert!(read.contains("function decodeReply("));
+        for declaration in ["sourceNames=", "origins="] {
+            assert!(write.contains(declaration));
+            assert!(
+                !read.contains(declaration),
+                "read-only replies already have a resource row"
+            );
+        }
+    }
+}
+
+#[test]
 fn source_failure_preparation_ships_only_the_selected_rollback() {
     fn has_recovery_code(html: &str, code: &str) -> bool {
         let (_, recovery) = html.split_once("function failedTurn(").unwrap();
