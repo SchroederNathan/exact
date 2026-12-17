@@ -1,4 +1,4 @@
-//! Resolve the tools the three Android JVM probes will actually run.
+//! Resolve the tools the three Android JVM probes run.
 
 use std::env;
 use std::ffi::OsStr;
@@ -41,6 +41,26 @@ pub fn unavailable(reason: &str) -> ! {
     panic!("Android JVM probe unavailable: {reason}");
 }
 
+fn jdk_major(program: &str, output: &[u8]) -> Option<u32> {
+    String::from_utf8_lossy(output).lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        let version = match (program, words.next()?) {
+            ("java", "java" | "openjdk") => match words.next()? {
+                "version" => words.next()?,
+                v => v,
+            },
+            ("javac", "javac") => words.next()?,
+            _ => return None,
+        };
+        version
+            .trim_matches('"')
+            .split(['.', '-', '+', '_'])
+            .next()?
+            .parse()
+            .ok()
+    })
+}
+
 pub struct Jdk(Option<PathBuf>);
 
 impl Jdk {
@@ -68,29 +88,25 @@ impl Jdk {
         for name in ["java", "javac"] {
             let mut cmd = self.command(name);
             let path = Path::new(cmd.get_program()).display().to_string();
-            let out = cmd
-                .arg("--version")
-                .output()
-                .map_err(|e| format!("{path}: {e}"))?;
-            if !out.status.success() {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                return Err(format!(
-                    "{path} exited with {}: {}",
-                    out.status,
-                    stderr.trim()
-                ));
-            }
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let major = stdout
-                .split_whitespace()
-                .nth(1)
-                .and_then(|v| v.split(['.', '-', '+', '_']).next())
-                .and_then(|v| v.parse::<u32>().ok());
-            if major.is_none_or(|v| v < 17) {
-                return Err(format!(
-                    "{path} reported {:?}",
-                    stdout.lines().next().unwrap_or_default()
-                ));
+            let out = match cmd.arg("-version").output() {
+                Ok(out) => out,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(format!("{path} not found"));
+                }
+                Err(e) => panic!("cannot run {path} -version: {e}"),
+            };
+            assert!(
+                out.status.success(),
+                "{path} -version failed with {}",
+                out.status
+            );
+            // The launcher writes its version to stderr. Either stream can also contain VM options.
+            let major = [&out.stdout, &out.stderr]
+                .into_iter()
+                .find_map(|bytes| jdk_major(name, bytes))
+                .unwrap_or_else(|| panic!("{path} -version returned no recognizable version"));
+            if major < 17 {
+                return Err(format!("{path} reported major version {major}"));
             }
         }
         Ok(())
