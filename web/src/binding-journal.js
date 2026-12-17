@@ -8,14 +8,14 @@ function cacheTrack(cache){
 }
 function cacheRefuse(){if(cacheUndo)for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);cacheUndo=null}/*commit-blur{*/
 function cacheBlur(e,run){
-  if(!cacheUndo||routeFocus.field!==e.target||routeFocus.undo)return run(e);
+  if(!cacheUndo||routeBlur.field!==e.target||routeBlur.undo)return run(e);
   /*scopes{*/const seen=routeSeen;
-  /*}else{*//*}scopes*/routeFocus.undo=cacheUndo;
+  /*}else{*//*}scopes*/routeBlur.undo=cacheUndo;
   cacheUndo=null;
   try{run(e)}finally{
-    if(cacheUndo){for(const op of cacheUndo)routeFocus.undo.push(op)}
+    if(cacheUndo){for(const op of cacheUndo)routeBlur.undo.push(op)}
     /*scopes{*/else routeSeen=seen;
-    /*}else{*//*}scopes*/cacheUndo=routeFocus.undo;
-    routeFocus.undo=null;
+    /*}else{*//*}scopes*/cacheUndo=routeBlur.undo;
+    routeBlur.undo=null;
   }
 }/*}else{*//*}commit-blur*/

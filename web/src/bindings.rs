@@ -1002,7 +1002,7 @@ pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<S
                     ""
                 } else if crate::routes::commit_blurs(plan) {
                     // The enclosing history write can still refuse an accepted blur.
-                    "if(!routeFocus.undo)cacheUndo=null;"
+                    "if(!routeBlur.undo)cacheUndo=null;"
                 } else {
                     "cacheUndo=null;"
                 },
@@ -1347,7 +1347,7 @@ pub(crate) fn scope_wire(
         crate::active::events::replace_once(
             &source,
             RETIRE,
-            &format!("if(!routeFocus.undo){{{RETIRE}}}"),
+            &format!("if(!routeBlur.undo){{{RETIRE}}}"),
         )
     } else {
         Ok(source)

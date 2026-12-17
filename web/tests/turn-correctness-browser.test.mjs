@@ -4,9 +4,10 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
+import {seedChunk} from './route-loading/literal-browser.mjs';
 import {routeScripts} from './support/route-scripts.mjs';
 describe('turn correctness',()=>{
-let browser,server,temp,html,site;
+let browser,server,temp,html,site,boot;
 const scripts=routeScripts();
 const published=process.env.EXACT_TURN_CASES;
 function once(s,a,b){if(s.split(a).length!==2)throw Error('seed needs one anchor: '+a);return s.replace(a,b)}
@@ -18,6 +19,7 @@ beforeAll(async()=>{
  }
  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
   const {pathname}=new URL(request.url);
+  if(pathname===boot?.path)return new Response(boot.body,{headers:{'content-type':'text/javascript'}});
   if(site&&pathname.startsWith('/regions/'))return scripts.region(site,pathname);
   return new Response(html,{headers:{'content-type':'text/html'}});
  }});
@@ -26,8 +28,15 @@ beforeAll(async()=>{
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp&&!published)rmSync(temp,{recursive:true,force:true})});
 async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`){
  const source=readFileSync(resolve(temp,name+'.html'),'utf8');
- site=name==='blur-release'?resolve(temp,name):null;
- html=site?scripts.edit(site,source,mutate):mutate(source);
+ site=name.startsWith('blur-')?resolve(temp,name):null;
+ boot=null;
+ if(name==='blur-store'){
+  const map=JSON.parse(source.match(/<script type="importmap">([^<]+)<\/script>/)[1]);
+  const paths=Object.keys(map.integrity);
+  expect(paths).toHaveLength(1);
+  boot=seedChunk(site,paths[0],mutate);
+  html=boot.seal(source);
+ }else html=site?scripts.edit(site,source,mutate):mutate(source);
  const {targetId,sessionId}=await browser.page(),send=(m,p={})=>browser.cdp.send(m,p,sessionId);
  const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
  try{await send('Page.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:"globalThis.pageErrors=[];addEventListener('error',e=>pageErrors.push(e.message));"});await send('Page.navigate',{url:server.url.href});await fixtureReady({evaluate},name,ready);await evaluate(`globalThis.get=id=>document.querySelector('[data-testid="'+id+'"]');globalThis.click=id=>get(id).click();`);return await check(evaluate,send);}finally{await browser.cdp.send('Target.closeTarget',{targetId})}
@@ -145,6 +154,46 @@ test('non-reentrant publication is refused by the same native blur check',async(
  expect(actual.entries).toBe(2);
 });
 
+async function signup(evaluate){
+ const ready=signal=>fixtureReady({evaluate},'storefront',signal);
+ await evaluate(`{
+  const send=window.fetch;
+  window.posts=[];
+  window.fetch=async function(url,options){
+   if(url!=='https://storefront.example/api/vip')return send.call(this,url,options);
+   posts.push([options.method,location.pathname]);
+   return Response.json({ok:true,message:'Joined '+posts.length});
+  };
+  window.join=()=>{
+   const field=get('vip-input');
+   field.value='guest@storefront.example';
+   field.dispatchEvent(new Event('input',{bubbles:true}));
+   click('vip-submit');
+  };
+  join();
+ }`);
+ await ready("pageErrors.length||get('vip-status')?.textContent==='Joined 1'");
+ if(!await evaluate('pageErrors.length')){
+  await evaluate("click('nav-order')");
+  await ready("location.pathname==='/order'&&!!get('menu-card')");
+  await evaluate("click('nav-home')");
+  await ready("location.pathname==='/'&&!!get('vip-input')");
+  await evaluate('join()');
+  await ready("pageErrors.length||get('vip-status')?.textContent==='Joined 2'");
+ }
+ return evaluate('[posts,get("vip-status")?.textContent??null,[...new Set(pageErrors)]]');
+}
+test('a blur listener preserves requests before and after deferred navigation loads',async()=>{
+ const run=mutate=>page('blur-store',signup,source=>{
+  expect(source).toContain('const loadNav=');
+  expect(source).not.toContain('function routeFocus(');
+  return once(mutate(source),'turn.error=error;', 'turn.error=error;pageErrors.push(error.message);');
+ },"!!document.querySelector('[data-testid=vip-input]')");
+ expect(await run(s=>s)).toEqual([[['POST','/'],['POST','/']],'Joined 2',[]]);
+ expect(await run(s=>once(s,'if(routeBlur.field)return;','if(routeFocus.field)return;')))
+  .toEqual([[],null,['routeFocus is not defined']]);
+});
+
 // A failed commit can replace records without changing the size of either cache.
 function trackBlurWrites(html) {
  const owner=html.includes('$c.acceptedScope')?'$c.':'';
@@ -238,19 +287,19 @@ for(const name of ['blur','blur-release']){
  test(name+' detects discarded owners and premature effects',async()=>{
   const lost=await run('refuse',s=>once(s,s.includes('$c.routeSeen')?'else $c.routeSeen=seen;':'else routeSeen=seen;',''));
   expect(lost).toEqual({...refused,draft:''});
-  const early=await run('redirect',s=>once(s,'if(previous&&routeFocus.field)previous.push(...commands);else ',''));
+  const early=await run('redirect',s=>once(s,'if(previous&&routeBlur.field)previous.push(...commands);else ',''));
   expect(early).toEqual({...visit,writes:[['pushState','/other','/other',1]]});
-  const leaking=await run('rollback',s=>once(s,'function release(){if(routeFocus.field)return;','function release(){'));
+  const leaking=await run('rollback',s=>once(s,'function release(){if(routeBlur.field)return;','function release(){'));
   expect(leaking).toEqual({...rollback,requests:[['POST','/',0]]});
-  const unrelated=await run('reentry',s=>once(s,'routeFocus.field!==e.target','!publishing'));
+  const unrelated=await run('reentry',s=>once(s,'routeBlur.field!==e.target','!publishing'));
   expect(unrelated).toEqual({...visit,writes:[push],route:['/detail','/other','/other'],requests:[['POST','/detail',1]]});
  });
  test(name+' detects lost outer and inner undo records and early retirement',async()=>{
-  for(const mutation of ['cacheUndo=routeFocus.undo;','for(const op of cacheUndo)routeFocus.undo.push(op)']){
+  for(const mutation of ['cacheUndo=routeBlur.undo;','for(const op of cacheUndo)routeBlur.undo.push(op)']){
    const lost=await run('rollback',s=>once(s,mutation,''));
    expect(lost).toEqual({...rollback,restored:[true,false,false]});
   }
-  const early=await run('rollback',s=>once(s,'if(!routeFocus.undo){scopeRetire(','{scopeRetire('));
+  const early=await run('rollback',s=>once(s,'if(!routeBlur.undo){scopeRetire(','{scopeRetire('));
   expect(early).toEqual({...rollback,restored:[false,true,true]});
  });
 }

@@ -38,7 +38,7 @@ fn publish_with(
         )
         .unwrap();
         if name.starts_with("member-request-")
-            || name == "blur-release"
+            || name.starts_with("blur-") && out.join("regions").is_dir()
             || (name.starts_with("member-selector-") && out.join("regions").is_dir())
         {
             std::fs::rename(&out, Path::new(&dest).join(name)).unwrap();
@@ -184,6 +184,15 @@ fn nested_focus_commit_fixture_publishes() {
 #[test]
 fn covered_blur_fixture_publishes() {
     covered_publications("blur", include_str!("fixtures/turn-blur.contract"));
+}
+
+#[test]
+fn deferred_navigation_blur_fixture_publishes() {
+    let source = include_str!("fixtures/storefront/app.contract");
+    let submit = "              submit=submitVip";
+    assert_eq!(source.matches(submit).count(), 1);
+    let source = source.replace(submit, &format!("{submit}\n              blur=submitVip"));
+    publish("blur-store", &source, false);
 }
 
 #[test]

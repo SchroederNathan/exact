@@ -301,30 +301,23 @@ pub(crate) fn script(
                 .as_ref()
                 .is_some_and(|e| e.history != crate::route_embed::HistoryMode::Document),
         );
-        let full_session = crate::routes::session(
-            plan,
-            local,
-            false,
-            startup,
-            kept_windows.unwrap_or_default(),
-        )?;
+        let windows = kept_windows.unwrap_or_default();
+        let full_session = crate::routes::session(plan, local, false, startup, windows)?;
         let session = if defer_nav {
             crate::tx_opt::cold_nav_core(plan, &full_session)?
         } else {
             full_session
         };
         if census.split_regions {
-            let continuation = crate::routes::session(
-                plan,
-                deferred_local,
-                true,
-                false,
-                kept_windows.unwrap_or_default(),
-            )?;
+            let continuation = crate::routes::session(plan, deferred_local, true, false, windows)?;
             page.region_edits
                 .push(Edit::at(js.len(), &session, Some(continuation)));
         }
         js.push_str(&session);
+    }
+    // A deferred navigation module and the first request share the same blur state.
+    if crate::routes::commit_blurs(plan) {
+        js.push_str("const routeBlur={};");
     }
     let persisted_slots = crate::web_persist::eligible_slots(plan, census, &reached);
     if !persisted_slots.is_empty() {
@@ -738,7 +731,7 @@ pub(crate) fn script(
         runtime = events::replace_once(
             &runtime,
             "function release(){",
-            "function release(){if(routeFocus.field)return;",
+            "function release(){if(routeBlur.field)return;",
         )?;
     }
     let runtime = crate::web_keep::wire_runtime(plan, &kept_indices, routed, runtime, &mut head);
