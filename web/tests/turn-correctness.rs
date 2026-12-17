@@ -249,6 +249,35 @@ component App:
     );
     let source = include_str!("fixtures/turn-blur.contract");
     covered_publications("blur", source);
+    let whole = replace_fixture(source, "    showModal(\"notice\")\n", "");
+    let whole = replace_fixture(
+        &whole,
+        "  action pushDetail:",
+        "  state saved = nav\n  action pushDetail:\n    saved = nav",
+    );
+    let whole = replace_fixture(
+        &whole,
+        "    nav = select(nav, \"other\")",
+        "    nav = saved",
+    );
+    let whole = replace_fixture(
+        &whole,
+        "    detail \"/detail\"",
+        "    detail \"/detail\"\n    later \"/later\"",
+    );
+    let whole = replace_fixture(
+        &whole,
+        "  action previous:",
+        "  action later:\n    nav = push(nav, \"/later\")\n  action previous:",
+    );
+    let whole = replace_fixture(
+        &whole,
+        "      text top(nav).url",
+        r#"      button press=later testId="later":
+        text "Later"
+      text top(nav).url"#,
+    );
+    covered_publications("blur-whole", &whole);
     let private = replace_fixture(source, "    showModal(\"notice\")\n", "");
     let private = replace_fixture(
         &private,

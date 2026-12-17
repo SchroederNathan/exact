@@ -424,6 +424,30 @@ for(const name of ['blur-frag','blur-frag-release']){
 
 blurRedirectTests(page,once);
 
+for(const name of ['blur-whole','blur-whole-release']){
+ test(name+' keeps visit IDs distinct when blur restores an earlier router',async()=>{
+  const run=mutate=>page(name,e=>e(`(async()=>{
+   window.fetch=()=>new Promise(()=>{});
+   const read=()=>{
+    const {router}=navigation.currentEntry.getState();
+    return [location.pathname,get('route').textContent,router.stack.at(-1)[0],router.next];
+   };
+   click('push');
+   const detail=read();
+   get('modal-blur').focus();
+   await navigation.back().finished;
+   const home=read();
+   click('later');
+   return [detail,home,read(),get('blurred').textContent,pageErrors];
+  })()`),mutate,"!!navigation.currentEntry?.getState()?.router");
+  const visits=next=>[['/detail','/detail',2,3],['/','/',0,next],['/later','/later',next,next+1],'1',[]];
+  expect(await run()).toEqual(visits(3));
+  const reused=await run(s=>once(once(s,'if(publishing>1)return;',''),
+   'function routeCommit(){publishing++;try{','function routeCommit(){publishing++;try{if(publishing>1)return;'));
+  expect(reused).toEqual(visits(2));
+ });
+}
+
 function modeOnBlur(refuse){
  const state=()=>[document.body.dataset.exactMode,getComputedStyle(get('reader')).rowGap];
  const push=history.pushState;
