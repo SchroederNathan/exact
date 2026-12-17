@@ -120,6 +120,8 @@ export function blurRedirectTests(page,once){
  test('the retry owns the captured field actions as soon as the import starts',async()=>{
   const name='blur-cold-edit-release';
   const retained=mutate=>page(name,async e=>{
+   expect(await e("get('modal-blur').getAttribute('aria-label')"))
+    .toBe('))routeFocus(); return routeReceive(arguments); try{a?.blur()}finally{routeBlur.field=null}');
    const pending=await e("get('modal-blur').focus();click('push');Object.hasOwn(window.suspension,'again')");
    await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')");
    return [pending,await e("Object.hasOwn(window.suspension,'again')")];

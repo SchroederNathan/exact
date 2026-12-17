@@ -276,6 +276,32 @@ pub(super) fn split(
         return Ok(library.to_owned());
     }
     let blur = declares.contains_key("routeBlur");
+    // Only the generated functions own the hooks. A field label can contain
+    // any of the same text, and a command queue can wrap the turn.
+    let mut retry = BTreeMap::new();
+    if blur {
+        let entry = declares.get("commitBrowserTurn").unwrap_or(&turn);
+        for (at, from, to) in [
+            // Native blur can fire after a suspended change rolled back.
+            // Record its action before it reads the old slots.
+            (Some(entry), "return routeReceive(arguments);",
+             "return routeReceive(arguments);if(routeBlur.pending){routeBlur.steps.push(()=>turn(...arguments));return 'Deferred';}"),
+            (declares.get("routeCommit"), "))routeFocus();", "||routeBlur.retry))routeFocus();"),
+            (declares.get("routeFocus"), "try{a?.blur()}finally{routeBlur.field=null}",
+             "try{
+  const retry=routeBlur.retry;
+  routeBlur.retry=null;
+  routeBlur.steps=[];
+  for(const again of retry||[])routeFieldEvent({target:a},again);
+  if(!routeBlur.pending)a?.blur();
+  if(routeBlur.pending)throw routeBlur.pending;
+}finally{routeBlur.field=routeBlur.steps=routeBlur.pending=null}"),
+        ] {
+            let &i = at.ok_or("The data split needs the route commit and focus functions")?;
+            let body = a.text(&a.statements[i]);
+            retry.insert(i, crate::active::events::replace_once(body, from, to)?);
+        }
+    }
     let fields = a.context_fields(&declares, &context);
     let mut out = HEAD.to_owned();
     for (i, s) in a.statements.iter().enumerate() {
@@ -315,7 +341,7 @@ pub(super) fn split(
                 "regionArms.set(name,f=m.regionArm(regionScope??={{{fields}}}));}}return f}}"
             ));
         }
-        let text = a.text(s);
+        let text = retry.get(&i).map_or_else(|| a.text(s), String::as_str);
         if i == turn {
             let rest = text
                 .strip_prefix("function turn(")
@@ -330,31 +356,6 @@ pub(super) fn split(
         }
     }
     out.push('}');
-    if blur {
-        out = crate::bindings::hooks(
-            &out,
-            &[
-                // Native blur still fires after a suspended change rolled back.
-                // Capture its admitted action before it can read the old slots.
-                (
-                    "return routeReceive(arguments);",
-                    "return routeReceive(arguments);if(routeBlur.pending){routeBlur.steps.push(()=>turn(...arguments));return 'Deferred';}",
-                ),
-                ("))routeFocus();", "||routeBlur.retry))routeFocus();"),
-                (
-                    "try{a?.blur()}finally{routeBlur.field=null}",
-                    "try{
-  const retry=routeBlur.retry;
-  routeBlur.retry=null;
-  routeBlur.steps=[];
-  for(const again of retry||[])routeFieldEvent({target:a},again);
-  if(!routeBlur.pending)a?.blur();
-  if(routeBlur.pending)throw routeBlur.pending;
-}finally{routeBlur.field=routeBlur.steps=routeBlur.pending=null}",
-                ),
-            ],
-        )?;
-    }
     parses(&out)?;
     Ok(out)
 }

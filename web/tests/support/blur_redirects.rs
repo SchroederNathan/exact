@@ -28,7 +28,13 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     );
     publish("blur-coldview-release", &cold, false);
     let edit = change_before_blur(&cold);
-    publish("blur-cold-edit-release", &edit, false);
+    // The label includes each hook the split rewrites in generated code.
+    let literal = replace_fixture(
+        &edit,
+        r#"aria-label="Redirect""#,
+        r#"aria-label="))routeFocus(); return routeReceive(arguments); try{a?.blur()}finally{routeBlur.field=null}""#,
+    );
+    publish("blur-cold-edit-release", &literal, false);
     let window = replace_fixture(
         &edit,
         r#"showModal("notice")"#,
