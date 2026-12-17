@@ -17,7 +17,7 @@
 //! of the history, or any change of the URL. A failed fetch leaves
 //! it refused (LLP 1177.022 I1), and the next turn that reaches the route fetches again. A
 //! document's own routes are loaded before it activates, so its first view never waits.
-use super::data_library::{accessor, read, splice, through};
+use super::data_library::{read, splice, through};
 use crate::plan::Plan;
 use exact_plan::{ArmsId, NodesId, Opcode as O, RegionKind, Stdlib, StrId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -279,19 +279,7 @@ pub(super) fn split(
     // A redirect retries with its enclosing turn. Consume its steps before
     // a released command can start a new navigation, such as dialog autofocus.
     let blur = declares.contains_key("routeBlur");
-    let fields: Vec<String> = context
-        .iter()
-        .map(|(name, written)| {
-            let fixed = declares
-                .get(name.as_str())
-                .is_some_and(|&d| a.statements[d].hoisted)
-                && !a.bound[name].iter().any(|u| u.write);
-            match fixed {
-                true => name.clone(),
-                false => accessor((name, written)),
-            }
-        })
-        .collect();
+    let fields = a.context_fields(&declares, &context);
     let mut out = HEAD.to_owned();
     for (i, s) in a.statements.iter().enumerate() {
         if let Some(route) = stubs.get(&i) {
@@ -346,8 +334,7 @@ p.then(()=>resume(again),e=>{if(tr&&again)resume([]);console.error(e)});"
                 "if(!m)throw{regionPending:regionModule(name)};",
             ));
             out.push_str(&format!(
-                "regionArms.set(name,f=m.regionArm(regionScope??={{{}}}));}}return f}}",
-                fields.join(",")
+                "regionArms.set(name,f=m.regionArm(regionScope??={{{fields}}}));}}return f}}"
             ));
         }
         let text = a.text(s);
