@@ -106,6 +106,9 @@ pub trait Http {
 
     fn finished(&mut self, _capability: &Capability) {}
 
+    #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+    fn window_epoch(&mut self, _epoch: u64) {}
+
     /// A device or network request can return its answer from another thread.
     fn submit(&mut self, work: &exact_engine_api::Work<Capability>, answer: HttpAnswer) {
         answer.give(self.fetch(&work.method, &work.url, &work.body));
@@ -177,6 +180,17 @@ pub(crate) type Media = (
     Vec<exact_core_engine::VectorNodeRow>,
 );
 
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub(crate) fn media_for(plan: &exact_plan::Plan) -> Option<Box<Media>> {
+    plan.nodes
+        .iter()
+        .any(|node| {
+            use exact_core_plan::vocab::NodeType;
+            node.node_type == NodeType::Image as u8 || node.node_type == NodeType::Svg as u8
+        })
+        .then(Box::default)
+}
+
 /// A session's engine with the product's selections (`exact_core_engine::CoreEngine`).
 pub struct Host<
     C: Calls = (),
@@ -229,6 +243,7 @@ pub struct Host<
     closed: bool,
     /// What is presented no longer shows the session: a new frame is due.
     stale: bool,
+    pub(crate) deliveries: u64,
     /// The focus search an arrow runs.
     search: Search,
     /// The app's pictures, and the one it last gave for each image source.
@@ -464,6 +479,7 @@ where
             }
             // What a function answered at once is here already; the rest arrives later.
             let mail = self.mailbox.take();
+            self.deliveries += mail.len() as u64;
             let quiet =
                 calls.is_empty() && work.is_empty() && commands.is_empty() && mail.is_empty();
             for arrived in mail {
@@ -485,6 +501,8 @@ where
                     }
                 }
             }
+            #[cfg(all(target_os = "linux", feature = "commands", feature = "sends"))]
+            self.http.window_epoch(self.engine.seen_auth_epoch());
             for item in work {
                 let answer = HttpAnswer::to(item.capability.clone(), &self.mailbox);
                 self.http.submit(&item, answer);

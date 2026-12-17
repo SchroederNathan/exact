@@ -317,6 +317,7 @@ extension SessionView {
           gates.formUnion(snapshot.subtree(changedEntries))
         }
       }
+      syncControllerMargins(self, revision, navChanged)
       #if BACK_GUARDS
         if backGuardsActive { applyBackGuards(revision.entries) }
       #endif
@@ -743,6 +744,7 @@ extension SessionView {
     #if REPORTS && SCROLL
       recordMountedScrollOrigins(scrolls)
     #endif
+    applySystemBars(self, revision)
     return autofocus
   }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
@@ -1048,6 +1050,7 @@ extension SessionView {
         if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
         (views[id], view.tag) = (view, Int(id))
       }
+      applyViewMargins(self, view, id)
       updateHover(view, n)
       bindSpringLink(self, view, n)
       bindDragLink(self, view, n)
@@ -1459,3 +1462,8 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 
 @inline(__always) private func syncArrangements<T: UIView>(_: T, _: Revision) {}
 @inline(__always) private func arrangedParent<T: UIView>(_: T, _: UInt32) -> UIView? { nil }
+
+@inline(__always) private func applySystemBars<T: UIView>(_: T, _: Revision) {}
+
+@inline(__always) private func syncControllerMargins<T: UIView>(_: T, _: Revision, _: Bool) {}
+@inline(__always) private func applyViewMargins<T: UIView>(_: T, _: UIView, _: UInt32) {}
