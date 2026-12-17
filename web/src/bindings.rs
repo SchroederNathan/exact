@@ -975,12 +975,8 @@ pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
     crate::active::events::replace_once(source, anchor, &format!("{anchor}cacheRefuse();"))
 }
 
-pub(crate) fn cache_turn(
-    plan: &Plan,
-    source: &str,
-    instances: bool,
-    route_blur: bool,
-) -> Result<String, String> {
+pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<String, String> {
+    let route_blur = plan.facts.route_blur.get();
     let journal = plan.facts.cache_journal.get();
     // Synchronous input during preparation needs a fresh turn against the settled view.
     // Only the departing field's own listener can enter the publishing turn.
@@ -1044,7 +1040,7 @@ pub(crate) fn cache_runtime(plan: &Plan, runtime: String, scopes: bool) -> Resul
     let journal =
         crate::routes::select_template(include_str!("binding-journal.js"), "scopes", scopes);
     let journal =
-        crate::routes::select_template(&journal, "commit-blur", crate::routes::commit_blurs(plan));
+        crate::routes::select_template(&journal, "commit-blur", plan.facts.route_blur.get());
     Ok(format!("{journal}{runtime}"))
 }
 pub(crate) fn dom(
@@ -1323,7 +1319,7 @@ fn scope_header(plan: &Plan, locals: bool) -> Result<String, String> {
         String::new()
     };
     // Visiting each prepared scope includes keys created and dropped in the same turn.
-    let walk = if plan.facts.cache_journal.get() && crate::routes::commit_blurs(plan) {
+    let walk = if plan.facts.cache_journal.get() && plan.facts.route_blur.get() {
         "for(const scope of cacheUndo?.via||[]){walk(old,scope);old=scope}walk(old,next);"
     } else {
         "walk(old,next);"
@@ -1349,7 +1345,7 @@ pub(crate) fn scope_wire(
     } else {
         hook(script, commit, &format!("{commit}{RETIRE}"))
     }?;
-    if plan.facts.cache_journal.get() && crate::routes::commit_blurs(plan) {
+    if plan.facts.cache_journal.get() && plan.facts.route_blur.get() {
         // Only the outer commit can retire the previously accepted scope.
         hook(&source, RETIRE, &format!("if(!routeBlur.undo){{{RETIRE}}}"))
     } else {

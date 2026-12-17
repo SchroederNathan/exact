@@ -145,7 +145,7 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
         js.push_str(if floating { "const pinWord=(table,tuple)=>modeWords[table[tuple]],tupleIndex=word=>modeWords.indexOf(word);" } else { "const pinWord=word=>word,tupleIndex=()=>0;" });
         js.push_str(include_str!("window-pins.js"));
     }
-    if crate::routes::commit_blurs(plan) {
+    if plan.facts.route_blur.get() {
         // Blur belongs to the pending route. It cannot update the saved slots that
         // acceptMode keeps for independently committed input.
         js.push_str(
@@ -194,7 +194,7 @@ pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String
     let begin = "const mode={parent:modeTurn,saved:saved.slots};modeTurn=mode;";
     let publish = "if(mode.word){undo=r.dataset.exactMode;writeMode(mode.word);}";
     let body = "body(mode);mode.edits=edits;";
-    let (publish_mode, accept_mode) = if crate::routes::commit_blurs(plan) {
+    let (publish_mode, accept_mode) = if plan.facts.route_blur.get() {
         (
             "if(!routeBlur.field)publishMode(mode);",
             "if(routeBlur.field)joinMode(mode);else acceptMode(mode);",

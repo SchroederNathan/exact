@@ -74,7 +74,7 @@ pub(crate) struct RowHooks {
     pub(crate) ordered: bool,
     /// The route commit blurs a focused node that listens for `blur` (`events::focused_blur`).
     pub(crate) route_blur: bool,
-    /// The enclosing turn can still refuse the departing field’s cache writes.
+    /// Covered regions and nested blur turns can both roll back cache writes.
     pub(crate) cache_journal: bool,
     /// A removed row retires the managed controls inside it.
     pub(crate) control_drop: bool,

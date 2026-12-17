@@ -214,17 +214,20 @@ test('a focused field submits on blur through the deferred navigation module',as
   .toEqual([[],null,['routeFocus is not defined']]);
 });
 
-test('static route documents handle blur without shipping the inactive router',async()=>{
- for(const name of ['blur-static','blur-static-release']){
-  const routed=name==='blur-static';
-  const result=await page(name,evaluate=>evaluate(`(()=>{
+function staticBlur(evaluate){
+ return evaluate(`(()=>{
    get('name').focus();
    get('name').blur();
    const value=[get('count').textContent,document.documentElement.style.colorScheme,pageErrors];
    const cookie=document.cookie.split('; ').find(value=>value.startsWith('exact-scheme-'));
    if(cookie)document.cookie=cookie+'; Path=/; Max-Age=0';
    return value;
-  })()`),s=>{
+  })()`);
+}
+test('static route documents handle blur without shipping the inactive router',async()=>{
+ for(const name of ['blur-static','blur-static-release']){
+  const routed=name==='blur-static';
+  const result=await page(name,staticBlur,s=>{
    for(const marker of ['function routeFocus(','routeBlur','_retireBlur']){
     expect(s.includes(marker),name+' '+marker).toBe(routed);
    }
@@ -232,6 +235,11 @@ test('static route documents handle blur without shipping the inactive router',a
   },"document.readyState==='complete'");
   expect(result).toEqual(['1','light',[]]);
  }
+ const stale=await page('blur-static-release',staticBlur,s=>{
+  s=once(s,'turn.error=error;', 'turn.error=error;pageErrors.push(error.message);');
+  return once(s,'releaseScheme(previousScheme);','if(schemeNext===undefined||!routeBlur.field)releaseScheme(previousScheme);');
+ },"document.readyState==='complete'");
+ expect(stale).toEqual(['1','',['routeBlur is not defined']]);
 });
 
 function singleTimer(){

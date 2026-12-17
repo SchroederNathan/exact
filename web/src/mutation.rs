@@ -177,6 +177,8 @@ pub(crate) fn script(
         js.push_str(&crate::routes::opening_address());
     }
     let routed = routed && !standalone;
+    let route_blur = routed && crate::routes::has_blur_handler(plan);
+    plan.facts.route_blur.set(route_blur);
     let kept_windows = if routed {
         crate::list_window::kept_ports(
             plan,
@@ -316,7 +318,6 @@ pub(crate) fn script(
         js.push_str(&session);
     }
     // A deferred navigation module and the first request share the same blur state.
-    let route_blur = routed && crate::routes::commit_blurs(plan);
     if route_blur {
         js.push_str("const routeBlur={};");
     }
@@ -522,7 +523,7 @@ pub(crate) fn script(
                 .map(|runtime| (runtime, crate::viewport_list::enabled(plan))),
         )?
     };
-    let runtime = crate::bindings::cache_turn(plan, &runtime, instances, route_blur)?;
+    let runtime = crate::bindings::cache_turn(plan, &runtime, instances)?;
     let focus = crate::commands::selected(plan).focus;
     let shaped = plan
         .view_nodes()

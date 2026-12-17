@@ -293,7 +293,7 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
     };
     if plan.facts.cache_journal.get() {
         helper = journal(&helper)?;
-        if crate::routes::commit_blurs(plan) {
+        if plan.facts.route_blur.get() {
             // Restoring a reused parent skips leaves painted directly on their mounted nodes.
             helper = hook(
                 &helper,

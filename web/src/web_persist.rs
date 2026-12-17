@@ -87,7 +87,8 @@ pub(crate) fn wrap_init(persisted: &[(usize, u32)], reached_i: usize, init: Stri
     }
 }
 
-/// The first accepted verdict belongs to the turn that releases effects.
+/// Insert `persistSave()` at the first accepted verdict. The later verdict
+/// belongs to a nested blur whose enclosing turn can still refuse the edit.
 pub(crate) fn wire_commit(has_persisted: bool, runtime: String) -> String {
     if has_persisted {
         runtime.replacen(

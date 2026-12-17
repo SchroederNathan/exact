@@ -422,7 +422,6 @@ fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
             layout_pan: layout_pan(plan),
             menu_pointer: plan.handlers.iter().any(|h| menu_record(plan, &h)),
             settle_cancelled_input: plan.router.is_none(),
-            route_blur: plan.router.is_some(),
             ..Default::default()
         },
     )
@@ -668,7 +667,7 @@ fn runtime_for(
             out.push_str(
                 "if(row.event[0]==='blur'){n.addEventListener('blur',e=>cacheBlur(e,run),row.event[1]==='Capture');return;}",
             );
-        } else if routed {
+        } else {
             out.push_str(
                 "if(row.event[0]==='blur'){n.addEventListener('blur',e=>{if(routeBlur.field!==e.target)return run(e);routeBlur.enter=true;try{run(e)}finally{routeBlur.enter=false}},row.event[1]==='Capture');return;}",
             );

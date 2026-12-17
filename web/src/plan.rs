@@ -143,6 +143,8 @@ pub(crate) struct Facts {
     pub(crate) range_prior: Cell<bool>,
     pub(crate) filtered_text: Cell<bool>,
     pub(crate) covered_regions: Cell<bool>,
+    /// The emitted document has a live route session and a field that handles blur.
+    pub(crate) route_blur: Cell<bool>,
     pub(crate) cache_journal: Cell<bool>,
     pub(crate) member_collection: Cell<bool>,
     pub(crate) member_version: Cell<bool>,

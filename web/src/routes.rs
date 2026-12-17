@@ -1165,7 +1165,7 @@ pub(crate) fn session(
             || props::has_prop(plan, id, PropId::Popover)
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
-    let blurs = commit_blurs(plan);
+    let blurs = has_blur_handler(plan);
     let blur = if blurs {
         crate::active::events::focused_blur(plan)
     } else {
@@ -1430,12 +1430,12 @@ fn route_frame(view: String, id: usize) -> Result<String, String> {
     checked_route_hooks(view, &[(&anchor, &replacement)])
 }
 
-/// A cold region can contain a field before the route session takes over its events.
-pub(crate) fn commit_blurs(plan: &Plan) -> bool {
+/// A live session checks these fields with `events::focused_blur`. A deferred
+/// navigation module reads the authored plan before document hooks are selected.
+pub(crate) fn has_blur_handler(plan: &Plan) -> bool {
     plan.handlers
         .iter()
         .any(|h| h.event == exact_plan::EventKind::Blur)
-        && activated(plan, plan.facts.development)
 }
 
 #[cfg(test)]

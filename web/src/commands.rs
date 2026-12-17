@@ -581,7 +581,7 @@ pub(crate) fn turn_template(plan: &Plan, template: &str, popovers: bool) -> Resu
         (true, false) => ["", "", "prepareBrowserDialogs();", "", "", "", ""].map(String::from),
         (true, true) => {
             let mut hooks = TRANSACTION.map(|parts| stack(parts, popovers));
-            if selection.blur_dialog && crate::routes::commit_blurs(plan) {
+            if selection.blur_dialog && plan.facts.route_blur.get() {
                 // A departing field shares the outer turn's queue. An ordinary button
                 // keeps the dialog transaction that closes a partially opened dialog.
                 hooks[2].insert_str(0, "if(routeBlur.field){for(const id of dialogCommands)browserCommands.push([openBrowserDialog,id]);prepareBrowserDialogs()}else ");
@@ -675,7 +675,7 @@ pub(crate) fn wire(
     }
     let mut script = String::new();
     let ordered =
-        scoped || selection.ordered() || selection.blur_dialog && crate::routes::commit_blurs(plan);
+        scoped || selection.ordered() || selection.blur_dialog && plan.facts.route_blur.get();
     if selection.dialog {
         if ordered {
             let dialog = crate::routes::select_template(
@@ -775,7 +775,7 @@ pub(crate) fn wire(
         script.push_str(&crate::routes::select_template(
             &turn,
             "commit-blur",
-            crate::routes::commit_blurs(plan),
+            plan.facts.route_blur.get(),
         ));
     }
     script.push_str(&runtime);
@@ -876,7 +876,7 @@ pub(crate) fn scheme_turn(
         ),
         (
             "/*scheme.release*/",
-            if crate::routes::commit_blurs(plan) {
+            if plan.facts.route_blur.get() {
                 "if(routeBlur.field)schemeNext??=previousScheme;else releaseScheme(previousScheme);"
             } else {
                 "releaseScheme(previousScheme);"

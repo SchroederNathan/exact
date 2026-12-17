@@ -46,7 +46,7 @@ pub(super) fn host_runtime(
     let result = if window { "rows" } else { "stamp" };
     let (commit, prepared, finish) = if window {
         // A redirect can install the final view's stamp inside hostCommit.
-        let finish = if crate::routes::commit_blurs(plan) {
+        let finish = if plan.facts.route_blur.get() {
             "};if(mode)mode.present??=present;else present();\n"
         } else {
             "};if(mode)mode.present=present;else present();\n"
@@ -358,7 +358,7 @@ pub(super) fn route_turn(
     };
     let commit = crate::routes::commit_call(true, visit);
     runtime = hook(&runtime, prepare_hook, &prepare)?;
-    let snapshot = if crate::routes::commit_blurs(plan) {
+    let snapshot = if plan.facts.route_blur.get() {
         // Only the enclosing turn can release requests, timers and persisted writes.
         // A successful blur supplies the timer keys for the final view.
         if !local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan) {

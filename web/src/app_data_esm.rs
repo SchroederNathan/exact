@@ -1070,7 +1070,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     };
     let local = module.local_imports;
     let check_owner = !plan.resource_pages.is_empty() || has_provider || owned || local;
-    let (ready, before_import, before_call) = if check_owner || crate::routes::commit_blurs(plan) {
+    let (ready, before_import, before_call) = if check_owner || plan.facts.route_blur.get() {
         (
             if owned {
                 "$appMod&&$appMod[fnName]?.pure===true"
@@ -1282,7 +1282,7 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
             "function release(){",
             "function release(){appEsmRelease();",
         )?;
-        if crate::routes::commit_blurs(plan) {
+        if plan.facts.route_blur.get() {
             // Each gate pass starts a fresh queue. A refused blur owes the outer pass
             // its jobs, and an accepted blur can supersede them by changing the key.
             runtime = replace(
