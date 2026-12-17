@@ -187,7 +187,12 @@ function acceptMode(mode){{
 pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String, String> {
     let repair =
         "if(mode.dirty||mode.innerWrites&&mode.edits.length){prepared=view();commitView();}";
-    let repair = select(!crate::resource::sources::platforms(plan), repair);
+    // The route snapshot restores pin rows too. Recommitting the departure
+    // here would overwrite the entry that Back has already reached.
+    let repair = select(
+        !plan.facts.route_blur.get() && !crate::resource::sources::platforms(plan),
+        repair,
+    );
     let prune = select(pins, "prunePins(mode);");
     let refuse = format!("{repair}}}finally{{modeTurn=mode.parent;{prune}if(mode.undo!==undefined||mode.dirty)writeMode(mode.undo??modeTuple,mode.dirty);}}");
     let local = final_write(plan);

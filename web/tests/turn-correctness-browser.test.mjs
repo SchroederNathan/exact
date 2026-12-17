@@ -462,6 +462,65 @@ for(const name of ['blur-mode-axes','blur-mode-axes-release']){
  });
 }
 
+function readRevisions(refuse){
+ const revision=()=>document.body.sessionHost.frame().at.applied;
+ const before=revision(),push=history.pushState;
+ let atPush;
+ history.pushState=function(...args){
+  atPush=revision()-before;
+  if(refuse)throw new DOMException('refused','SecurityError');
+  return push.apply(this,args);
+ };
+ get('modal-blur').focus();
+ click('push');
+ const after=revision();
+ click(refuse?'list':'other');
+ return [atPush,after-before,revision()-after,pageErrors];
+}
+test('only the final accepted view advances the development revision',async()=>{
+ const run=(refuse,mutate)=>page('blur-timer',e=>e(`(${readRevisions})(${refuse})`),
+  mutate,"!!navigation.currentEntry?.getState()?.router",`(${singleTimer})();`);
+ expect(await run(false)).toEqual([0,1,0,[]]);
+ expect(await run(true)).toEqual([0,0,0,[]]);
+ const nested=await run(true,s=>once(s,'hostCommit();if(routeBlur.field)return;','hostCommit();'));
+ expect(nested).toEqual([1,1,1,[]]);
+ const stale=await run(false,s=>once(s,
+  'hostCommit();if(routeBlur.field)return;\n  const stamp=JSON.stringify(prepared);',
+  'const stamp=JSON.stringify(prepared);hostCommit();if(routeBlur.field)return;'));
+ expect(stale).toEqual([0,1,1,[]]);
+});
+async function modeBack(once){
+ click('push');
+ const writes=[];
+ const read=()=>[location.pathname,get('route').textContent,navigation.currentEntry.getState().router.stack.at(-1)[2],
+  document.body.dataset.exactMode,get('pin').dataset.exactMode,get('blurred').textContent];
+ const before=read();
+ const replace=history.replaceState;
+ history.replaceState=function(...args){
+  writes.push(args[2]);
+  if(!once||writes.length===1)throw new DOMException('refused','SecurityError');
+  return replace.apply(this,args);
+ };
+ get('modal-blur').focus();
+ await navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e});
+ const arrived=read();
+ await navigation.forward().finished;
+ return [before,arrived,read(),writes,pageErrors];
+}
+for(const name of ['blur-mode-axes','blur-mode-axes-release']){
+ test(name+' restores pinned rows without writing history again on refused Back',async()=>{
+  const run=(single,mutate)=>page(name,e=>e(`(${modeBack})(${single})`),
+   mutate,"!!navigation.currentEntry?.getState()?.router");
+  const view=path=>[path,path,path,'tone=strong density=compact','tone=strong density=roomy','0'];
+  const detail=view('/detail'), home=view('/');
+  for(const single of [false,true]){
+   expect(await run(single)).toEqual([detail,home,detail,['/other'],[]]);
+  }
+  const repeated=await run(true,s=>once(s,'putBack(saved);','putBack(saved);if(mode.dirty){prepared=view();commitView();}'));
+  expect(repeated).toEqual([detail,detail,detail,['/other','/detail'],[]]);
+ });
+}
+
 async function moduleBlur(name,field,refuse=false,mutate=s=>s){
  return page(name,async evaluate=>{
   const loads=await evaluate(`(()=>{

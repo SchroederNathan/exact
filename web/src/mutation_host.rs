@@ -36,6 +36,7 @@ pub(super) fn host_runtime(
     reply_cause: bool,
 ) -> Checked<String> {
     let window = crate::window_mode::enabled(plan);
+    let blur = plan.facts.route_blur.get();
     let modes = crate::mode::retained(plan);
     let leaves = modes && crate::leaf_updates::enabled(plan);
     let previous = if window {
@@ -46,12 +47,19 @@ pub(super) fn host_runtime(
     let result = if window { "rows" } else { "stamp" };
     let (commit, prepared, finish) = if window {
         // A redirect can install the final view's stamp inside hostCommit.
-        let finish = if plan.facts.route_blur.get() {
+        let finish = if blur {
             "};if(mode)mode.present??=present;else present();\n"
         } else {
             "};if(mode)mode.present=present;else present();\n"
         };
         ("  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n", "rowsAtCommit", finish)
+    } else if blur {
+        // The outer call sees the final rows after history accepts the redirect.
+        (
+            "  hostCommit();if(routeBlur.field)return;\n",
+            "prepared",
+            "",
+        )
     } else {
         ("  hostCommit();\n", "prepared", "")
     };
@@ -62,7 +70,13 @@ pub(super) fn host_runtime(
             format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n{commit}  const {result}=hostModeStamp({prepared},{previous},clean);\n")
         }, "      const entry=hostSites[n.dataset.site],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
     } else {
-        (format!("  const stamp=JSON.stringify(prepared);\n{commit}"),
+        let stamp = "  const stamp=JSON.stringify(prepared);\n";
+        let stamp = if !window && blur {
+            format!("{commit}{stamp}")
+        } else {
+            format!("{stamp}{commit}")
+        };
+        (stamp,
          "      const entry=hostSites[n.dataset.site],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
     };
     if window {
