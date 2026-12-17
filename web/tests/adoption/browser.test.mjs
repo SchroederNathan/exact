@@ -195,7 +195,6 @@ async function runOnce(engine, row, mutate) {
     }
     const refusedBoot = time === 'script' && ['refused','recovery'].includes(turn);
     const attempts = await page.evaluate(() => window.attempts);
-    if (row.nestedTurn) expect(await page.evaluate(()=>window.nestedTurn)).toEqual(row.nestedTurn);
     if (turn === 'recovery') await click('revise');
     const after = await read();
     const expected = {value:entered, model:refusedBoot ? 'a' : entered,
@@ -208,6 +207,7 @@ async function runOnce(engine, row, mutate) {
       if (JSON.stringify(seen)!==JSON.stringify(want)) failures.push({name,seen,want});
     };
     for (const key of Object.keys(expected)) check(key, after[key], expected[key]);
+    if (row.nestedTurns) check('nested turns', await page.evaluate(()=>window.nestedTurns), row.nestedTurns);
     if (time === 'script' && typing && refusedBoot) {
       const model = await get('bound').evaluate(n => n.model);
       check('adopted model', model, 'a');
@@ -414,16 +414,18 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
     for (const seeded of [false,true]) {
       const edit = editSource('if(cacheUndo){queueMicrotask(()=>turn(body));return;}',
         `if(cacheUndo){${seeded ? 'drain(true);' : ''}queueMicrotask(()=>{
-          window.nestedTurn={attempts:window.attempts,edits:window.deliveries(),verdict:turn(body)};
+          (window.nestedTurns ??= []).push({attempts:window.attempts,edits:window.deliveries(),verdict:turn(body)});
         });return;}`);
       const row = {kind:'routed',mode,time:'script',action:'type',turn:'nested',history:'none',
-        nestedTurn:{attempts:1,edits:seeded ? 0 : 1,verdict:'CommitRefused'}};
+        nestedTurns:[{attempts:1,edits:seeded ? 0 : 1,verdict:'CommitRefused'}]};
       const failures = await run(engine,row,edit.apply);
       expect(edit.hits()).toBe(1);
-      if (seeded) expect(failures.find(f=>f.name==='edits')).toEqual({name:'edits',seen:0,want:1});
-      else expect(failures).toEqual([]);
+      expect(failures).toEqual(seeded ? [
+        {name:'model',seen:'a',want:'x'},
+        {name:'edits',seen:0,want:1},
+      ] : []);
     }
-  });
+  }, 12000);
 
   test([engine,mode,'seed','unbind an adopted field'].join('/'), async () => {
     for (const seeded of [false,true]) {
