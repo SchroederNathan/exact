@@ -565,16 +565,7 @@ async function nativeDoubleBack(page, {click,wait}) {
 }
 
 export function awaitedPopTests(test,run,mode,helpers,deadline) {
-  function check(name, observe, {fixture, seed, refusal} = {}) {
-    test('history commits '+name+'/'+mode, () => {
-      const read = () => run(({page,frame})=>observe(page,{frame}),mode,{fixture,seed});
-      if (!refusal) return read();
-      return assert.rejects(read, error=>error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]===refusal);
-    }, deadline);
-  }
-  function mutation(anchor, change, refusal, fixture) {
-    return {fixture, refusal, seed:html=>once(html,anchor,change)};
-  }
+  const {check,mutation} = helpers;
   const focus = page=>focusHistoryWork(page,mode);
   check('focus reuse',focus,{fixture:'window'});
   for(const [field,from,to] of [

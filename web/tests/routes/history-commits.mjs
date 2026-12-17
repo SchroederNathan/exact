@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {countDoors} from '../route-loading/literal-browser.mjs';
 import {attachProbe, probeAnchors, reloadClamp, serve} from './history-server.mjs';
 import awaited from './history-commits-awaited.json';
+import {once} from '../support/differential.mjs';
 import {awaitedPopTests} from './awaited-pop.mjs';
 import {requestLifecycleTests} from './request-lifecycle.mjs';
 import {privacyHistoryPage, visitPrivacyTests} from './visit-privacy.mjs';
@@ -1259,8 +1260,18 @@ export function historyCommitTests({test, tab, afterAll}) {
   visitPrivacyTests(test, run, record, attachProbe, deadline);
   mountedCases(test, run, record, deadline);
   for (const mode of ['dev','release']) {
-    requestLifecycleTests(test,run,mode,{wait},deadline);
-    awaitedPopTests(test,run,mode,{click,toolbar,wait},deadline);
+    function check(name, observe, {refusal, ...options} = {}) {
+      test('history commits '+name+'/'+mode, () => {
+        const read = () => run(context=>observe(context.page,context),mode,options);
+        if (!refusal) return read();
+        return assert.rejects(read, error=>error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]===refusal);
+      }, deadline);
+    }
+    function mutation(anchor, change, refusal, fixture) {
+      return {fixture, refusal, seed:html=>once(html,anchor,change)};
+    }
+    requestLifecycleTests(check,mutation);
+    awaitedPopTests(test,run,mode,{click,toolbar,wait,check,mutation},deadline);
     record('held-release-chunk', mode, {fixture:'split'}, `held-release-chunk/${mode}/plain`);
     test(`history commits authored scroll marker/${mode}`,()=>run('scroll-marker',mode,{fixture:'scroll-recovery'}),deadline);
     for (const name of recoveryNames) {
