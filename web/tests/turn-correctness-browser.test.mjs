@@ -399,6 +399,85 @@ for(const name of ['blur-coldview-release','blur-coldflat-release']){
  });
 }
 
+async function failedImport(kind){
+ const hold=Promise.withResolvers(),reported=Promise.withResolvers(),writes=[],requests=[];
+ window.redirectLoad=hold.promise;
+ const read=()=>[location.pathname,get('route').textContent,navigation.currentEntry.getState()?.router?.stack.at(-1)[2],
+  get('blurred').textContent,get('notice').open];
+ if(kind!=='push')click('push');
+ const input=get('modal-blur');
+ let blurs=0;
+ input.addEventListener('blur',()=>blurs++);
+ const failed=Error('redirect failed'),log=console.error;
+ console.error=e=>{if(e===failed)reported.resolve();else log(e)};
+ window.fetch=()=>{requests.push(location.pathname);return new Promise(()=>{})};
+ for(const method of ['pushState','replaceState']){
+  const write=history[method];
+  history[method]=function(...args){
+   writes.push(args[2]);
+   return write.apply(this,args);
+  };
+ }
+ input.focus();
+ if(kind==='push')click('push');else await navigation.back().finished;
+ const pending=read();
+ if(kind==='supersede')click('other');
+ hold.reject(failed);
+ await reported.promise;
+ const settled=read();
+ if(kind==='back')await navigation.forward().finished;
+ return [pending,settled,read(),writes,requests,blurs,pageErrors];
+}
+for(const name of ['blur-coldview-release','blur-coldflat-release']){
+ test(name+' settles a browser arrival when the blur destination fails to load',async()=>{
+  const run=(kind,mutate=s=>s)=>page(name,e=>e(`(${failedImport})(${JSON.stringify(kind)})`),
+   s=>once(mutate(s),'load=import(regionPaths[name])',"load=(name==='redirected'?window.redirectLoad:import(regionPaths[name]))"),
+   "!!navigation.currentEntry?.getState()?.router");
+  const view=path=>[path,path,path,'0',false];
+  const home=view('/'),detail=view('/detail'),other=view('/other');
+  const waiting=['/','/detail','/','0',false];
+  expect(await run('push')).toEqual([home,home,home,[],[],1,[]]);
+  expect(await run('back')).toEqual([waiting,home,detail,[],[],1,[]]);
+  expect(await run('supersede')).toEqual([waiting,other,other,['/other'],[],1,[]]);
+  const stale=await run('back',s=>once(s,'if(tr&&again)resume(false);',''));
+  expect(stale).toEqual([waiting,waiting,detail,[],[],1,[]]);
+ });
+}
+
+function focusWhileLoading(){
+ const held=Promise.withResolvers();
+ window.allow=held.promise;
+ const posts=[],writes=[],blurs=[];
+ window.fetch=()=>{posts.push(location.pathname);return new Promise(()=>{})};
+ const field=get('refuse-blur');
+ field.addEventListener('blur',()=>blurs.push(location.pathname));
+ const push=history.pushState;
+ history.pushState=function(...args){
+  writes.push([args[2],document.activeElement===field,blurs.length]);
+  return push.apply(this,args);
+ };
+ get('modal-blur').focus();
+ click('push');
+ field.focus();
+ const pending=[document.activeElement===field,location.pathname];
+ held.resolve();
+ window.afterLoad=()=>[pending,location.pathname,get('blurred').textContent,get('notice').open,writes,blurs,posts,pageErrors];
+}
+for(const name of ['blur-coldview-release','blur-coldflat-release']){
+ test(name+' blurs a field focused while a redirect loads',async()=>{
+  const run=mutate=>page(name,async e=>{
+   await e(`(${focusWhileLoading})()`);
+   await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')");
+   return e('afterLoad()');
+  },s=>once(mutate(s),'load=import(regionPaths[name])',"load=(name==='redirected'?window.allow:Promise.resolve()).then(()=>import(regionPaths[name]))"),
+  "!!navigation.currentEntry?.getState()?.router");
+  const expected=[[true,'/'],'/redirect','1',true,[['/redirect',false,1]],['/'],['/redirect'],[]];
+  expect(await run(s=>s)).toEqual(expected);
+  const late=await run(s=>once(s,'if(!routeBlur.pending&&routeBlur.retry!==false)','if(!routeBlur.retry)'));
+  expect(late).toEqual([[true,'/'],'/redirect','1',true,[['/redirect',true,0]],['/redirect'],['/redirect'],[]]);
+ });
+}
+
 function modeOnBlur(refuse){
  const state=()=>[document.body.dataset.exactMode,getComputedStyle(get('reader')).rowGap];
  const push=history.pushState;
