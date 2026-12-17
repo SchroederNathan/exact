@@ -1,7 +1,8 @@
-//! Use the combined Windows ICU library. A break iterator borrows one hard
-//! line and is closed before its UTF-16 buffer can move or be dropped.
+//! Use the combined Windows ICU library. Close each break iterator
+//! before its UTF-16 buffer can move or be dropped.
 use super::{position, Document, Store};
 use std::{ffi::c_void, ops::Range, rc::Rc};
+use windows::Data::Text::WordsSegmenter;
 use windows::Win32::{Foundation::E_FAIL, UI::TextServices::TS_E_SYNCHRONOUS};
 use windows_core::{link, Result};
 
@@ -9,6 +10,8 @@ mod japanese;
 
 const UBRK_WORD: i32 = 1;
 const RADIUS: usize = 2048;
+const LOCAL_STEPS: usize = 256;
+const LF: u16 = b'\n' as u16;
 link!("icu.dll" "C" fn ubrk_open(kind: i32, locale: *const u8, text: *const u16, len: i32, status: *mut i32) -> *mut c_void);
 link!("icu.dll" "C" fn ubrk_preceding(iter: *mut c_void, offset: i32) -> i32);
 link!("icu.dll" "C" fn ubrk_next(iter: *mut c_void) -> i32);
@@ -29,6 +32,10 @@ impl Document {
         let first = self.text.line_to_char(line);
         let base = self.text.char_to_utf16_cu(first);
         let line = super::viewport::content(self.text.line(line));
+        Ok((base, Self::word_text(line)))
+    }
+
+    fn word_text(line: ropey::RopeSlice<'_>) -> Vec<u16> {
         let mut text = Vec::with_capacity(line.len_utf16_cu());
         // Rich Edit separates identifiers and decimals even where ICU
         // joins letters or digits on either side.
@@ -38,7 +45,37 @@ impl Document {
                 _ => unit,
             }));
         }
-        Ok((base, text))
+        text
+    }
+
+    // From a line start, take only whole lines on the requested side.
+    // Stop before any line that needs the Japanese dictionary.
+    fn word_block(&self, point: usize, forward: bool) -> Option<(usize, Vec<u16>)> {
+        let ch = self.text.utf16_cu_to_char(point);
+        if ch > 0 && self.text.char(ch - 1) != '\n' {
+            return None;
+        }
+        let mut chars = self.text.chars_at(ch);
+        if !forward {
+            chars.reverse();
+        }
+        let n = chars
+            .take(4096)
+            .take_while(|&c| !u16::try_from(c).is_ok_and(|u| japanese::kana(&u)))
+            .count();
+        let range = if forward {
+            ch..self.text.line_to_char(self.text.char_to_line(ch + n))
+        } else if n == ch {
+            0..ch
+        } else {
+            self.text
+                .line_to_char(self.text.char_to_line(ch - n - 1) + 1)..ch
+        };
+        if range.is_empty() {
+            return None;
+        }
+        let base = self.text.char_to_utf16_cu(range.start);
+        Some((base, Self::word_text(self.text.slice(range))))
     }
 
     fn icu(&self, base: usize, text: &[u16], caret: usize, local: bool) -> Result<Vec<usize>> {
@@ -91,7 +128,13 @@ impl Document {
                 } else {
                     Some(c.is_ascii_punctuation())
                 };
-                if i == 0 || (!c.is_whitespace() && (run.is_none() || (known && previous != run))) {
+                // A hard break and the following line start are both stops,
+                // even before indentation. CRLF is one grapheme.
+                let edge = i == 0
+                    || text[i - 1] == LF
+                    || c == '\n'
+                    || (c == '\r' && text.get(i + 1) == Some(&LF));
+                if edge || (!c.is_whitespace() && (run.is_none() || (known && previous != run))) {
                     stops.push(at);
                     if local && at >= caret + RADIUS {
                         return Ok(stops);
@@ -118,33 +161,67 @@ pub(super) struct Words {
 }
 
 impl Store {
-    fn stops(&self, point: usize, count: usize) -> Result<Rc<[usize]>> {
+    fn word_state(&self) -> Option<impl PartialEq> {
+        let doc = self.document.try_borrow().ok()?;
+        (self.lock.get() == 0).then(|| {
+            (
+                doc.revision(),
+                doc.selection(),
+                doc.composition(),
+                self.style.get(),
+                self.trailing.get(),
+            )
+        })
+    }
+
+    fn stops(
+        &self,
+        point: usize,
+        count: usize,
+        forward: bool,
+        dictionary: &mut Option<WordsSegmenter>,
+    ) -> Result<Rc<[usize]>> {
         let doc = self.document.borrow();
         let revision = doc.revision();
-        if let Some(words) = self.words.borrow().as_ref() {
-            if words.revision == revision && words.valid.contains(&point) {
-                return Ok(words.stops.clone());
+        let cached = self
+            .words
+            .borrow()
+            .as_ref()
+            .filter(|w| w.revision == revision && w.valid.contains(&point))
+            .map(|w| w.stops.clone());
+        // At the start of a cached line all its stops lie to the right.
+        if count > LOCAL_STEPS
+            && doc.text.len_lines() > 1
+            && cached.as_ref().is_none_or(|s| !forward && s[0] == point)
+        {
+            if let Some((base, text)) = doc.word_block(point, forward) {
+                return Ok(doc.icu(base, &text, point, false)?.into());
             }
+        }
+        if let Some(stops) = cached {
+            return Ok(stops);
         }
         self.words.take();
         let (base, text) = doc.word_line(point)?;
         let kana = text.iter().any(japanese::kana);
-        let local = !kana && count <= 256 && text.len() > 2 * RADIUS;
+        let local = !kana && count <= LOCAL_STEPS && text.len() > 2 * RADIUS;
         let mut stops = doc.icu(base, &text, point, local)?;
         // A long word or punctuation run can cover the whole lookbehind.
         if local && stops[0] != base && stops[0] >= point {
             stops = doc.icu(base, &text, point, false)?;
         }
         if kana {
-            let before = (revision, doc.selection(), self.style.get());
             drop(doc);
-            let result = japanese::segmenter("ja-JP")
-                .and_then(|segmenter| japanese::spans(&segmenter, &text));
-            let doc = self.document.borrow();
-            if before != (doc.revision(), doc.selection(), self.style.get()) || self.lock.get() != 0
-            {
-                return Err(TS_E_SYNCHRONOUS.into());
-            }
+            let result = japanese::checked(
+                || self.word_state(),
+                || {
+                    japanese::lookup(
+                        dictionary,
+                        || japanese::segmenter("ja-JP"),
+                        |tokenizer| japanese::spans(tokenizer, &text),
+                    )
+                },
+            )?;
             let Ok(spans) = result else {
                 return Ok(stops.into());
             };
@@ -173,21 +250,36 @@ impl Store {
         Ok(stops)
     }
 
-    pub(super) fn word(&self, point: usize, forward: bool) -> Result<usize> {
-        self.word_steps(point, forward, 1)
+    pub(super) fn word_steps(&self, point: usize, forward: bool, steps: usize) -> Result<usize> {
+        let count = i32::try_from(steps).map_err(|_| E_FAIL)?;
+        self.span_words(point, if forward { count } else { -count }, false)
+            .map(|(at, _)| at)
     }
 
-    pub(super) fn word_steps(
-        &self,
-        mut point: usize,
-        forward: bool,
-        mut remaining: usize,
-    ) -> Result<usize> {
-        while remaining > 0 {
-            let stops = self.stops(point, remaining)?;
+    /// An expanded range needs a word at the destination. An endpoint
+    /// can also land just past the last word.
+    pub fn span_words(&self, mut point: usize, count: i32, expand: bool) -> Result<(usize, i32)> {
+        let doc = self.document.try_borrow().map_err(|_| TS_E_SYNCHRONOUS)?;
+        doc.chars(&(point..point)).map_err(position)?;
+        let limit = doc.units();
+        drop(doc);
+        let forward = count > 0;
+        let total = count.unsigned_abs() as usize;
+        let mut remaining = total;
+        let mut dictionary = None;
+        let edge = if forward { limit } else { 0 };
+        while remaining > 0 && point != edge {
+            let stops = self.stops(point, remaining, forward, &mut dictionary)?;
             let (start, available) = if forward {
                 let first = stops.partition_point(|&x| x <= point);
-                (first, stops.len() - first)
+                let mut end = stops.len();
+                if expand && stops[end - 1] == limit {
+                    end -= 1;
+                    if first >= end {
+                        break;
+                    }
+                }
+                (first, end - first)
             } else {
                 let end = stops.partition_point(|&x| x < point);
                 (end, end)
@@ -198,7 +290,7 @@ impl Store {
                     .borrow()
                     .adjacent(point, forward)
                     .map_err(position)?;
-                if next == point {
+                if next == point || (expand && forward && next == limit) {
                     break;
                 }
                 point = next;
@@ -213,11 +305,14 @@ impl Store {
                 remaining -= steps;
             }
         }
-        Ok(point)
+        japanese::release(dictionary, || self.word_state())?;
+        Ok((point, (total - remaining) as i32 * count.signum()))
     }
 
     pub(super) fn word_at(&self, point: usize) -> Result<Range<usize>> {
-        let stops = self.stops(point, 1)?;
+        let mut dictionary = None;
+        let stops = self.stops(point, 1, true, &mut dictionary)?;
+        japanese::release(dictionary, || self.word_state())?;
         let end = stops
             .partition_point(|&at| at <= point)
             .min(stops.len() - 1);

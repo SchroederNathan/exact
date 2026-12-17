@@ -946,6 +946,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | ObjectFit
                         | GlassTint
                         | TintColor
+                        | ColorScheme
+                        | AccentColor
+                        | CaretColor
                         | PositionType
                         | Top
                         | Right
@@ -1096,6 +1099,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | SemanticTag
                         | ViewportFit
                         | RetainFocus
+                        | FocusGuide
                         | NavigationScroll
                         | NavigationBar
                         | NavigationKey
@@ -1193,7 +1197,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             || app.world.is_some()
             || app.regions.is_some()
             || app.workspace.is_some()
-            || !app.images.empty()
             || !app.vectors.is_empty()
         {
             return Err("use only local controls in an activity app".into());

@@ -445,6 +445,30 @@ fn preview_locates_only_the_refused_literal_link_properties() {
         })
         .collect();
     assert_eq!(ranges, [(6, 12), (8, 12)]);
+    let text = exact_cli::render::envelope(&check);
+    for entry in [
+        finding.message.as_str(),
+        "app.contract:6:12",
+        "app.contract:8:12",
+    ] {
+        assert_eq!(text.matches(entry).count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn check_prints_each_compiler_diagnostic_once_with_its_fix() {
+    for source in [
+        include_str!("../../../diag/fixtures/check.warning/input/app.contract"),
+        include_str!("../../../diag/fixtures/check.finding/input/app.contract"),
+    ] {
+        let (check, _) = run("exact check", &[("app.contract", source.as_bytes())]);
+        let [finding] = check.findings.as_slice() else {
+            panic!("{:?}", check.findings)
+        };
+        let text = exact_cli::render::envelope(&check);
+        assert_eq!(text.matches(&finding.message).count(), 1, "{text}");
+        assert!(text.contains(&finding.fixes[0].title), "{text}");
+    }
 }
 
 #[test]

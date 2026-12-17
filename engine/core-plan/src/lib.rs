@@ -300,7 +300,7 @@ impl Links {
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
                         && (appkit || uikit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
-                        && (appkit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
+                        && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
                 .or_else(|| {
                     (host.supports_clipboard()

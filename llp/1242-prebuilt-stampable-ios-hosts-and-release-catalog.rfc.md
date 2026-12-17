@@ -187,6 +187,7 @@ The iOS stamper and per-app link both select the UIKit catalogue, which accepts 
    - **Empirical corpus count (`LLP 1172.010` Q1):** S2 runs the classifier across every app in `apps/` and records the resulting corpus breakdown in `LLP 1172.010` §6 Q1.
 
 2. **Fast, zero-subprocess classification (`exact build ios --plan --json`):**
+   - A status bar style or system bar visibility declaration needs a per-app UIKit link (LLP 1105). Both templates report `system_bars_unlinked`. Animation alone leaves the choice unchanged.
    - A windowed list with `scroll-start="end"` requires the per-app UIKit placement consumer (LLP 1172.002.001). Both device and simulator templates require a native build for this plan.
    - Mark descendants of lowered SVGs in plan order. Walk ancestors for plans with later parents or a region, component use or slot attached inside a marked subtree.
    - Runs purely in-process (< 100 ms): parses `app.json`, runs the generated `P15` impact table, compiles `app.contract` + `check_plan_target(..., "ios", ...)`, runs host-matched `dynamic(column).admit(&plan)` + `require_supported` + Apple UIKit style admission (when `host.engine == "core"`), checks canonical `ArtifactSurfaceSet` containment (`modules/schema/src/closure.rs`), scans for native files (`*.swift`, `*.m`, `*.mm`, `*.c`, `*.cpp`, `data/Cargo.toml`, `modules/`, `worlds/`), and checks `app_drawers_requested` without invoking `cargo` (fixing `apple/tool/src/selection.rs:155`).

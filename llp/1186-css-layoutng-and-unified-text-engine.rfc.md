@@ -872,27 +872,31 @@ digits outside ASCII. Scan back from the boundary so an unclosed
 bracket cannot make every line scan a long numeric prefix.
 
 **Bounding retries.** Start with three old lines of lookahead beyond the
-affected range and extend to a certified boundary. If the lines have
-yet to converge, request at least four times as many source bytes in
-the edited document, or the rest of the paragraph. Advancing the end
-by three times the current length works in old or new offsets because
-both ends of that advance lie after the edit. Round up to the next
-certified boundary. Keep the original restart point.
+affected range and extend to a certified boundary. Count UTF-8 bytes
+after the edit and before whitespace processing, including pasted text.
+Keep the restart point fixed. On each of the first two retries, request
+four times the current span. Double it on later retries. Round the end
+up to a certified line boundary. Advancing the end uses the same byte
+distance in either revision because both positions follow the edit.
 
-Count UTF-8 bytes from the restart point to the edited paragraph's
-end. Allow the first two partial attempts together to cover that
-many bytes. One retry can recover the old wraps a few lines later.
-From the third attempt, require all partial attempts together,
-including the proposed one, to fit in half that span. If either
-limit would be exceeded, prepare the rest in one pass. This avoids
-reprocessing most of a long paragraph just before a full pass.
+The tail runs from the restart point to the end of the edited paragraph.
+Allow the first two partial attempts together to cover its length.
+After two or more failed attempts, divide that length by the number
+of failures. If the sum of partial attempts including the proposed one
+would exceed this budget, prepare the full tail. The third attempt can
+therefore recover the old wraps within half the tail. A shorter step
+can still fit a fourth attempt into a third of the tail. If the wraps
+return just outside the budget, preparing the full tail can cost more.
+Stop emitting lines at the first compatible restart in either case.
 
-Even if no lines converge, the sum of all window lengths is at most
-twice that span. Count bytes before whitespace processing. The bound
-excludes shaping and painting. [Check](../text/engine/tests/streaming_edits.rs)
-a long paste, a one-word edit that shifts every later wrap, a short
-tail and a nearby line that restores the old breaks. Compare every
-resulting line with fresh layout.
+Even when no lines converge, the total length of all windows is at most
+twice the tail. This bound excludes shaping and painting. [Check](../text/engine/tests/streaming_edits.rs)
+a long paste, a short tail and a one-word edit that shifts every later
+wrap. Insert one word among 200 short words followed by 490 words that
+each fill a line. The first three windows cover 133, 532 and 2,139 bytes.
+They recover the old wraps without preparing the full 7,959-byte tail.
+Require recovery on the fourth attempt with 600 short words followed
+by 1,400 wide ones. Compare every line with fresh layout.
 
 **The streaming case** is the special case the replay exercises, and its bound holds only under its conditions: the append is at the paragraph's end and starts at a break opportunity; it adds no paired bracket, no European or Arabic digit or terminator, no strong class absent from the paragraph's last level run and no bidi control; the paragraph has no unclosed bracket and is not balanced; the append leaves the existing lines' metrics unchanged; and no exclusion band is in force. At most two retained lines are revisited per append in the single-paragraph fixture. The preparation-window law counts scalars included in each window, including lookahead and each retry, with a cap of 40 retained scalars per append and newly included scalars bounded by the token length. The host probe independently caps scalars sent for shaping at 40 plus the token length. A seed that prepares from paragraph start exceeds the same bounds. Adversarial edit fixtures compare the result with fresh layout. The paragraph's box then takes a new epoch: its fragment is recomputed from its lines, its ancestors re-place it, and everything else comes back (§2.2).
 
