@@ -253,7 +253,10 @@ pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
         })
         .collect::<Vec<_>>()
         .join(",");
-    let source = include_str!("leaf-updates.js");
+    // Restoring a reused parent skips its children, including any leaf painted in place.
+    let undo = plan.facts.cache_journal.get() && crate::routes::commit_blurs(plan);
+    let source =
+        &crate::routes::select_template(include_str!("leaf-updates.js"), "commit-blur", undo);
     let helper = if crate::mode::changing(plan) {
         const UNLINK: &str = "for(const link of leafOwners.get(owner)||[]){leafParents.get(link.value)?.delete(owner);}";
         const ROWS: &str = "const rows=Array.isArray(value)?value:value?.children,links=[];";

@@ -500,6 +500,29 @@ function runBlur(name,kind,mutate=s=>s,from){
  return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)},${JSON.stringify(from)})`),
   html=>mutate(kind==='rollback'&&!from&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
 }
+function paintOnBlur(){
+ const push=history.pushState;
+ const read=()=>[get('label-0').textContent,get('label-1').textContent];
+ const attempted=[];
+ history.pushState=()=>{attempted.push(read());throw new DOMException('refused','SecurityError')};
+ get('modal-blur').focus();
+ click('push');
+ const restored=read();
+ history.pushState=push;
+ get('modal-blur').focus();
+ click('push');
+ return [attempted,restored,read(),location.pathname,pageErrors];
+}
+for(const name of ['blur-leaf','blur-leaf-release']){
+ test(name+' restores text painted inside unchanged cached parents',async()=>{
+  const run=mutate=>page(name,evaluate=>evaluate(`(${paintOnBlur})()`),mutate,
+   "!!navigation.currentEntry?.getState()?.router","window.fetch=()=>new Promise(()=>{});");
+  const changed=['changed','changed'], original=['original','original'];
+  expect(await run(s=>s)).toEqual([[changed],original,changed,'/other',[]]);
+  const stale=await run(s=>once(s,'cacheUndo?.push([patch,group,[node._row]]);',''));
+  expect(stale).toEqual([[changed],changed,changed,'/other',[]]);
+ });
+}
 for(const name of ['blur-viewport','blur-viewport-release']){
  test(name+' restores the retained list when history refuses the redirect',async()=>{
   const result=await runBlur(name,'rollback');

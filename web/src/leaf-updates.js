@@ -6,7 +6,11 @@ function leafReplace(old,value){const parents=leafParents.get(old);if(parents){f
 function leaf(id,key,version,compute,slots){const identity=id+'|'+key,old=leafNodes.get(identity),value=kept(id,key,version(),compute);if(old&&old.value!==value)leafReplace(old.value,value);const entry={value,node:old?.node,refresh:()=>leaf(id,key,version,compute,slots)};leafNodes.set(identity,entry);leafRows.set(value,identity);for(const slot of slots){const readers=leafSlots.get(slot)||new Set();readers.add(identity);leafSlots.set(slot,readers);}return value;}
 function leafPrepare(before,view){leafPaint=new Map();const current=read(),dirty=new Set();for(const slot of leafInputs){if(!Object.is(before[slot],current[slot]))for(const identity of leafSlots.get(slot)||[]){dirty.add(identity);}}for(const identity of dirty){const entry=leafNodes.get(identity);if(!entry)continue;const value=entry.refresh();if(entry.node&&value!==entry.value)leafPaint.set(entry.node,value);}const rows=view();leafLinks('root',rows);return rows;}
 function leafAttach(node,row){const identity=leafRows.get(row),entry=leafNodes.get(identity);if(entry)entry.node=node;}
-function leafCommit(){const rows=leafPaint;leafPaint=new Map();for(const [node,row]of rows){if(r.contains(node))patch({children:[node],firstElementChild:node},[row]);}}
+function leafCommit(){const rows=leafPaint;leafPaint=new Map();for(const [node,row]of rows){if(r.contains(node))/*commit-blur{*/{
+  const group={children:[node],firstElementChild:node};
+  cacheUndo?.push([patch,group,[node._row]]);
+  patch(group,[row]);
+}/*}else{*/patch({children:[node],firstElementChild:node},[row]);/*}commit-blur*/}}
 function leafForget(owner){leafLinks(owner,null);leafOwners.delete(owner);if(owner.startsWith('b|')){const identity=owner.slice(2);leafNodes.delete(identity);for(const readers of leafSlots.values()){readers.delete(identity);}}}
 function leafClear(){leafParents=new WeakMap();leafRows=new WeakMap();leafOwners.clear();leafNodes.clear();leafSlots.clear();leafPaint.clear();}
 for(const [kind,cache]of [['b',bindingCache],['r',regionCache]]){const remove=cache.delete.bind(cache);cache.delete=identity=>{leafForget(kind+'|'+identity);return remove(identity);};}
