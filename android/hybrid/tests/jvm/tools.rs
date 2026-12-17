@@ -221,9 +221,30 @@ impl Search {
         }
     }
 
+    fn metadata(&mut self, path: &Path, on_path: bool) -> Option<std::fs::Metadata> {
+        match path.metadata() {
+            Err(e) if on_path && e.kind() == ErrorKind::NotADirectory => None,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                // A dangling link names an installation even though its target is absent.
+                self.inspect(path, path.symlink_metadata())?;
+                self.0
+                    .get_or_insert_with(|| format!("cannot resolve {}", path.display()));
+                None
+            }
+            result => self.inspect(path, result),
+        }
+    }
+
     fn file(&mut self, path: &Path) -> bool {
-        self.inspect(path, path.metadata())
-            .is_some_and(|m| m.is_file())
+        let Some(metadata) = self.metadata(path, false) else {
+            return false;
+        };
+        if metadata.is_file() {
+            return true;
+        }
+        self.0
+            .get_or_insert_with(|| format!("not a file: {}", path.display()));
+        false
     }
 
     fn check(self) {
@@ -323,15 +344,7 @@ pub(super) fn kotlin_from(
 ) -> Option<(PathBuf, PathBuf)> {
     let mut search = Search::default();
     for candidate in candidates {
-        let metadata = candidate.metadata();
-        if !explicit
-            && metadata
-                .as_ref()
-                .is_err_and(|e| e.kind() == ErrorKind::NotADirectory)
-        {
-            continue;
-        }
-        let Some(metadata) = search.inspect(&candidate, metadata) else {
+        let Some(metadata) = search.metadata(&candidate, !explicit) else {
             if explicit {
                 search.check();
                 unavailable(&format!("KOTLINC not found at {}", candidate.display()));

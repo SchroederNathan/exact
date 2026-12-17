@@ -635,6 +635,32 @@ fn a_host_compiler_needs_permission_and_its_own_library() {
     assert_eq!(find(false, None), Some((path, adjacent)));
 }
 
+#[cfg(unix)]
+#[test]
+fn broken_tool_links_and_non_file_sdk_jars_are_installation_errors() {
+    let dir = TempDir::new("exact-android-jar");
+    let sdk = dir.path();
+    let jar = sdk.join("platforms/android-36/android.jar");
+    fs::create_dir_all(&jar).unwrap();
+    let reject = |wrong: &str| {
+        for newer in [true, false] {
+            let failure = std::panic::catch_unwind(|| tools::sdk_from(&[sdk.into()], 36, newer))
+                .expect_err("invalid Android SDK jar");
+            assert!(failure.downcast_ref::<String>().unwrap().starts_with(wrong));
+        }
+    };
+    reject("not a file:");
+    fs::remove_dir(&jar).unwrap();
+    std::os::unix::fs::symlink(sdk.join("missing"), &jar).unwrap();
+    reject("cannot resolve");
+    let broken = std::panic::catch_unwind(|| tools::kotlin_from(vec![jar.clone()], None, true))
+        .expect_err("dangling KOTLINC");
+    assert!(broken
+        .downcast_ref::<String>()
+        .unwrap()
+        .starts_with("cannot resolve"));
+}
+
 #[test]
 fn gradle_kotlin_uses_the_newest_complete_release() {
     let dir = TempDir::new("exact-kotlin-releases");
