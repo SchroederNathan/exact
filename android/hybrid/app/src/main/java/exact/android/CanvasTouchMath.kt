@@ -22,6 +22,7 @@ internal fun isCanvasTargetLiveInScene(
     nodeId: Int,
     generation: Int,
     rootOverride: Int = 0,
+    captured: Boolean = false,
 ): Boolean {
     if (nodeId == 0) return false
     var node = scene.nodes[nodeId] ?: return false
@@ -30,12 +31,8 @@ internal fun isCanvasTargetLiveInScene(
     var steps = 0
     while (steps <= maxSteps) {
         val allowDialogRoot = rootOverride != 0 && node.id == rootOverride
-        if (node.isCovered ||
-            (node.isDialogRoot && !allowDialogRoot) ||
-            node.opacity <= 0f
-        ) {
-            return false
-        }
+        if (node.isDialogRoot && !allowDialogRoot) return false
+        if (!captured && (node.isCovered || node.opacity <= 0f)) return false
         if (allowDialogRoot) return true
         val pid = node.parentId
         if (pid == 0) return rootOverride == 0 && node.id in scene.roots

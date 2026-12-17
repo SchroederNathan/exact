@@ -7,10 +7,10 @@ import kotlin.math.abs
 internal const val LAYOUT_PANS = true
 
 internal class PanTarget(val id: Int, val generation: Int, val policy: Int, val scrollCount: Int) {
-    fun live(scene: SceneState, root: Int): Boolean {
+    fun live(scene: SceneState, root: Int, captured: Boolean = false): Boolean {
         val node = scene.nodes[id] ?: return false
         return node.motion?.policy == policy && !node.isDisabled && !node.isPointerNone &&
-            isCanvasTargetLiveInScene(scene, id, generation, root)
+            isCanvasTargetLiveInScene(scene, id, generation, root, captured)
     }
 }
 
@@ -40,14 +40,17 @@ internal fun CanvasHitResult.choosePan(scene: SceneState, root: Int, dx: Float, 
     val y = abs(dy)
     val axis = if (x >= y) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
     return pans?.firstOrNull { target ->
-        target.live(scene, root) && when (target.policy and 3) {
-            1 -> true
-            2 -> y > x
-            3 -> x > y
-            // Only scrollers between the contact and this handler compete for an automatic pan.
-            else -> (0 until target.scrollCount).none { index ->
-                val node = scrollerAt(index, scene, axis) ?: return@none false
-                if (x >= y) node.canScrollX else node.canScrollY && (dy < 0f || node.scrollY > 0.5f)
+        if (!target.live(scene, root)) return@firstOrNull false
+        val touch = target.policy and 3
+        if (touch == 1) return@firstOrNull true
+        if ((touch == 2 && y <= x) || (touch == 3 && x <= y)) return@firstOrNull false
+        // A policy on a pane cannot steal an axis already owned by a nested scroll view.
+        (0 until target.scrollCount).none { index ->
+            val node = scrollerAt(index, scene, axis) ?: return@none false
+            when {
+                touch != 0 && node.id == target.id -> false
+                x >= y -> node.canScrollX
+                else -> node.canScrollY && (touch != 0 || dy < 0f || node.scrollY > 0.5f)
             }
         }
     }
@@ -71,7 +74,12 @@ internal class LayoutPan(
     private var ended = false
 
     fun refresh(currentRoot: Int = root) {
-        if (!ended && (currentRoot != root || !target.live(scene, root))) ended = true
+        if (ended) return
+        if (currentRoot != root || !target.live(scene, root, captured = true)) {
+            ended = true
+        } else if (scene.isHiddenByCoverOrInert(target.id, root)) {
+            finish(true, 0f, 0f)
+        }
     }
 
     fun move(x: Float, y: Float) {
@@ -90,10 +98,12 @@ internal class LayoutPan(
         finish(!vx.isFinite() || !vy.isFinite(), vx, vy)
     }
 
-    fun cancel() = finish(true, 0f, 0f)
+    fun cancel() {
+        refresh()
+        finish(true, 0f, 0f)
+    }
 
     private fun finish(cancelled: Boolean, vx: Float, vy: Float) {
-        refresh()
         if (ended) return
         ended = true
         if (cancelled && target.policy and 16 != 0) {

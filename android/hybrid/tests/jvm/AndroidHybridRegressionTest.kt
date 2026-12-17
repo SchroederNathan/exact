@@ -627,6 +627,25 @@ object AndroidHybridRegressionTest {
         check(events == listOf(Triple(3, pan, "25.0,0.0"), Triple(3, cancel, ""), Triple(1, release, "0,0")))
 
         events.clear()
+        val fading = begin(horizontal)
+        fading.move(50f, 20f)
+        chart.opacity = 0f
+        fading.refresh()
+        check(target(30f, 2f) == null)
+        fading.release(50f, 20f, 60f, 0f)
+        check(events == listOf(Triple(3, pan, "20.0,0.0"), Triple(3, release, "30.0,0.0")))
+        chart.opacity = 1f
+
+        events.clear()
+        val covered = begin(horizontal)
+        covered.move(50f, 20f)
+        sheet.flags = FLAG_COVERED
+        covered.refresh()
+        covered.release(55f, 20f, 60f, 0f)
+        check(events == listOf(Triple(3, pan, "20.0,0.0"), Triple(3, cancel, "")))
+        sheet.flags = 0
+
+        events.clear()
         val stale = begin(horizontal)
         chart.generation++
         stale.release(80f, 20f, 300f, 0f)
@@ -637,6 +656,18 @@ object AndroidHybridRegressionTest {
         check(target(30f, 2f)?.id == chart.id)
         chart.motion = motion(6)
         check(target(2f, 30f)?.id == chart.id && target(30f, 2f) == null)
+
+        sheet.motion = motion(31)
+        list.motion = motion(3)
+        list.contentWidth = list.width
+        val shelf = node(4, list.id).apply {
+            flags = FLAG_SCROLLS
+            contentWidth = width * 2f
+        }
+        check(target(30f, 2f) == null && hit().choose(scene, 30f, 2f).nodeId == shelf.id)
+        check(target(2f, 30f) == null && hit().choose(scene, 2f, 30f).nodeId == list.id)
+        shelf.contentWidth = shelf.width
+        check(target(30f, 2f)?.id == sheet.id)
     }
 
     private fun testReparentedGesture() {

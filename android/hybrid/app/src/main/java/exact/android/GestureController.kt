@@ -286,7 +286,7 @@ class GestureController(
         }
         val wantHandle = ids.isNotEmpty() || scaleIds.isNotEmpty() || scene.reorderLists.isNotEmpty()
         if (!wantHandle && registrations.isEmpty() && scales.isEmpty() &&
-            !reorderActive && !liftedActive && reorderSiblingOffsets.isEmpty()) return
+            !reorderArmed && !reorderActive && !liftedActive && reorderSiblingOffsets.isEmpty()) return
         if (handle == 0L && wantHandle) {
             handle = Native.gestureCreate(touchSlopDp.toDouble())
         }
@@ -537,6 +537,7 @@ class GestureController(
         val prevHidden = hiddenReorderRowId
         val hadOffsets = reorderSiblingOffsets.isNotEmpty()
         reorderActive = Native.gestureSyncReorder(h, out.toByteArray(), nowS)
+        if (!reorderActive || liveLists.isEmpty()) clearReorderContact()
         drainHaptics()
         drainCommits()
         val vis = sampleReorderNow(nowS)
@@ -887,6 +888,12 @@ class GestureController(
         return TouchDecision.PASS_THROUGH
     }
 
+    private fun clearReorderContact() {
+        reorderArmed = false
+        reorderDragging = false
+        reorderPointerId = -1
+    }
+
     private fun stepReorderTouch(
         h: Long,
         event: MotionEvent,
@@ -895,9 +902,7 @@ class GestureController(
         val nowS = nowSeconds()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                reorderArmed = false
-                reorderDragging = false
-                reorderPointerId = -1
+                clearReorderContact()
                 if (hitGestureChain.isEmpty()) return null
                 var hasHandle = false
                 for (id in hitGestureChain) {
@@ -942,9 +947,7 @@ class GestureController(
                     return TouchDecision.CLAIMED
                 }
                 if ((bits and 2) == 0) {
-                    reorderArmed = false
-                    reorderDragging = false
-                    reorderPointerId = -1
+                    clearReorderContact()
                     return null
                 }
                 return TouchDecision.PASS_THROUGH
@@ -959,9 +962,7 @@ class GestureController(
                     h, reorderPointerId, phase,
                     (event.getX(idx) / density).toDouble(), (event.getY(idx) / density).toDouble(), nowS, EMPTY_LONGS,
                 )
-                reorderArmed = false
-                reorderDragging = false
-                reorderPointerId = -1
+                clearReorderContact()
                 drainHaptics()
                 drainCommits()
                 val prevHidden = hiddenReorderRowId
