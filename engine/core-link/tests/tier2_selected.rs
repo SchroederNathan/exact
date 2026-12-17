@@ -2,7 +2,9 @@
 
 #[test]
 fn android_selects_pan_and_image_error_delivery_independently() {
-    let path = std::env::temp_dir().join(format!("android-events-{}.plan", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("android-events-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("test.plan");
     for (body, expected) in [
         ("text \"Hello\"", "0 0 0"),
         ("image \"photo\"", "1 0 0"),
@@ -32,7 +34,6 @@ fn android_selects_pan_and_image_error_delivery_independently() {
             .arg(&path)
             .output()
             .unwrap();
-        std::fs::remove_file(&path).unwrap();
         assert!(run.status.success(), "{run:?}");
         assert_eq!(
             String::from_utf8(run.stdout).unwrap().trim(),
@@ -40,6 +41,7 @@ fn android_selects_pan_and_image_error_delivery_independently() {
             "{body}"
         );
     }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
