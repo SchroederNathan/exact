@@ -334,7 +334,12 @@ pub(super) fn inspector_sites(json: String) -> String {
     out
 }
 
-pub(super) fn route_turn(plan: &Plan, mut runtime: String, local: bool) -> Checked<String> {
+pub(super) fn route_turn(
+    plan: &Plan,
+    mut runtime: String,
+    local: bool,
+    data_module: bool,
+) -> Checked<String> {
     let hook = crate::active::events::replace_once;
     const SYNC: &str = "sync();gates();";
     let (prepare_hook, gates) = if local {
@@ -346,37 +351,43 @@ pub(super) fn route_turn(plan: &Plan, mut runtime: String, local: bool) -> Check
     };
     let commit = crate::routes::commit_body(true);
     runtime = hook(&runtime, prepare_hook, gates)?;
-    let snapshot = if plan.facts.route_blur.get() {
+    let blur = plan.facts.route_blur.get();
+    if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
+    {
         // Only the enclosing turn can release requests, timers and persisted writes.
         // A successful blur supplies the timer keys for the final view.
-        if !local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan) {
-            let (outer, nested) = if plan.timers.is_empty() {
-                ("", "")
-            } else {
-                runtime = hook(
-                    &runtime,
-                    "/*clock.prepare*/",
-                    "/*clock.prepare*/if(!routeBlur.field)routeBlur.timing=timing;",
-                )?;
-                ("const {timing}=routeBlur;", "routeBlur.timing=timing;")
-            };
-            let jobs = if !local && crate::app_data::esm::enabled(plan) {
-                "$appPending=saved.jobs.concat($appPending);"
-            } else {
-                ""
-            };
+        let (outer, nested) = if plan.timers.is_empty() {
+            ("", "")
+        } else {
             runtime = hook(
                 &runtime,
-                "/*clock.release*/",
-                &format!("if(!routeBlur.field){{{outer}/*clock.release*/"),
+                "/*clock.prepare*/",
+                "/*clock.prepare*/if(!routeBlur.field)routeBlur.timing=timing;",
             )?;
-            runtime = hook(
-                &runtime,
-                "/*mode.accept*/",
-                &format!("}}else{{{nested}{jobs}verdict='Accepted';}}/*mode.accept*/"),
-            )?;
-        }
-        // History can refuse after patching. Restore the rows without evaluating the view again.
+            ("const {timing}=routeBlur;", "routeBlur.timing=timing;")
+        };
+        let jobs = if !local && crate::app_data::esm::enabled(plan) {
+            "$appPending=saved.jobs.concat($appPending);"
+        } else {
+            ""
+        };
+        runtime = hook(
+            &runtime,
+            "/*clock.release*/",
+            &format!("if(!routeBlur.field){{{outer}/*clock.release*/"),
+        )?;
+        runtime = hook(
+            &runtime,
+            "/*mode.accept*/",
+            &format!("}}else{{{nested}{jobs}verdict='Accepted';}}/*mode.accept*/"),
+        )?;
+    }
+    // History can refuse a write after the new rows are visible. The platform
+    // sampler already repaints on refusal unless a field can join the turn.
+    let snapshot = if blur
+        || crate::commands::selected(plan).queues_window(plan, data_module)
+            && !crate::resource::sources::platforms(plan)
+    {
         runtime = hook(
             &runtime,
             "turn.error=error;",

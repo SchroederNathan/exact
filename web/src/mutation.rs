@@ -590,7 +590,7 @@ pub(crate) fn script(
         },
     );
     let runtime = if routed {
-        route_turn(plan, runtime, local)?
+        route_turn(plan, runtime, local, data_module)?
     } else {
         runtime
     };

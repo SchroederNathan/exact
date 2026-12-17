@@ -58,6 +58,15 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         "input keyup=viaKey blur=redirect",
     );
     publish("blur-key-window-release", &key, false);
+    let plain = replace_fixture(&key, " blur=refuseBlur", "");
+    let plain = replace_fixture(&plain, " blur=redirect", "");
+    let plain = replace_fixture(
+        &plain,
+        "    openWindow(\"/detail\", reuse=true)\n    nav = push(nav, \"/detail\")",
+        "    openWindow(\"/detail\", reuse=true)\n    nav = push(nav, \"/redirect\")",
+    );
+    assert!(!plain.contains("blur="));
+    publish("blur-key-plain-release", &plain, false);
     publish_link_focus(&cold);
     let guarded = |source: &str, action: &str, target: &str| {
         let guard = guarded_detail(source);

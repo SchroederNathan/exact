@@ -330,27 +330,39 @@ export function blurRedirectTests(page,once){
    'const held=regionVisit;p.then(()=>held&&resume(true)'));
   expect(retained).toEqual([[live,live,live],[live,live,live]]);
  });
- test('a keyup window command waits for the redirect and runs only once',async()=>{
-  const init=`window.effects=(${trackWindows})();
-   window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
-  const run=(refuse,mutate)=>heldRoutes('blur-key-window-release',async(e,release,send)=>{
-   await e("get('modal-blur').focus()");
-   if(refuse)await e("history.pushState=()=>{throw new DOMException('refused','SecurityError')}");
-   for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'a',code:'KeyA'});
-   const pending=await e('[waiting,location.pathname,effects]');
-   await release('redirected');
-   return [pending,await e('[location.pathname,get("route").textContent,effects,readState()[4],pageErrors]')];
-  },mutate,init);
-  const pending=['redirected','/',[]];
-  const opened=path=>[['open','/detail',path],['focus',path],['message','focus',path]];
-  const accepted=effects=>['/redirect','/redirect',effects,[['/redirect','redirect']],[]];
-  expect(await run(false)).toEqual([pending,accepted(opened('/redirect'))]);
-  expect(await run(true)).toEqual([pending,['/','/',[],[],[]]]);
-  const early=await run(false,s=>once(s,'if(browserCommands)browserCommands.push([deliverWindow])',
-   'if(false)browserCommands.push([deliverWindow])'));
-  expect(early).toEqual([['redirected','/',opened('/')],
-   accepted([...opened('/'),['focus','/'],['message','nav','/']])]);
- });
+ for(const [name,title,posts] of [
+  ['blur-key-window-release','a keyup window command waits for the redirect and runs only once',[['/redirect','redirect']]],
+  ['blur-key-plain-release','a keyup window command waits for a cold view without a blur handler',[]],
+ ]){
+  test(title,async()=>{
+   const init=`window.effects=(${trackWindows})();
+    window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
+   const run=(refuse,mutate)=>heldRoutes(name,async(e,release,send)=>{
+    await e("get('modal-blur').focus()");
+    if(refuse)await e("history.pushState=()=>{throw new DOMException('refused','SecurityError')}");
+    for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'a',code:'KeyA'});
+    const pending=await e('[waiting,location.pathname,effects]');
+    await release('redirected');
+    return [pending,await e('[location.pathname,get("route").textContent,effects,readState()[4],pageErrors]')];
+   },s=>{
+    if(!posts.length)expect(s).not.toContain('routeBlur');
+    return mutate?mutate(s):s;
+   },init);
+   const pending=['redirected','/',[]];
+   const opened=path=>[['open','/detail',path],['focus',path],['message','focus',path]];
+   const accepted=effects=>['/redirect','/redirect',effects,posts,[]];
+   expect(await run(false)).toEqual([pending,accepted(opened('/redirect'))]);
+   expect(await run(true)).toEqual([pending,['/','/',[],[],[]]]);
+   if(!posts.length){
+    const stale=await run(true,s=>once(s,'if(saved?.rows&&prepared!==saved.rows)','if(false)'));
+    expect(stale).toEqual([pending,['/','/redirect',[],[],[]]]);
+   }
+   const early=await run(false,s=>once(s,'if(browserCommands)browserCommands.push([deliverWindow])',
+    'if(false)browserCommands.push([deliverWindow])'));
+   expect(early).toEqual([['redirected','/',opened('/')],
+    accepted([...opened('/'),['focus','/'],['message','nav','/']])]);
+  });
+ }
  for(const name of ['blur-two-flat-release','blur-two-view-release']){
   test(name+' keeps a pending Back when a competing redirect is refused',async()=>{
    const run=mutate=>heldRoutes(name,async(e,release)=>{

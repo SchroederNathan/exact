@@ -305,7 +305,7 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
     let plan = crate::plan::Plan::new(&plan);
     for blur in [false, true] {
         plan.facts.route_blur.set(blur);
-        assert!(route_turn(&plan, runtime.clone(), false).is_ok());
+        assert!(route_turn(&plan, runtime.clone(), false, false).is_ok());
         for anchor in [
             "sync();gates();",
             "commitView();",
@@ -315,7 +315,7 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
         ] {
             for replacement in [String::new(), anchor.repeat(2)] {
                 assert!(
-                    route_turn(&plan, runtime.replace(anchor, &replacement), false)
+                    route_turn(&plan, runtime.replace(anchor, &replacement), false, false)
                         .unwrap_err()
                         .contains(anchor)
                 );

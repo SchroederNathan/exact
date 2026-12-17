@@ -84,16 +84,12 @@ pub(crate) fn eligible(plan: &Plan) -> bool {
             .any(|r| r.render == exact_plan::RenderPolicy::Request)
 }
 
-/// A routed app that sends data, or reads data its route addresses, splits into shared modules
-/// (LLP 1191 D2.3); see `data_split`. Sharing is what justifies the split: a mutating app's
-/// documents share their commit machinery whatever their state or render policies, and an app
-/// whose requests read the route shows each route its own data through code every route
-/// repeats. A read whose request reads only local state draws nothing route-shaped, and a read
-/// with a route rendered per request belongs to the deferred regions, whose cold documents keep
-/// inline activation where LLP 1177.022 §4.4 measured it; both keep their activation inline.
-/// Tabbed apps keep theirs too, and so do apps whose presses a held, replayed click cannot
-/// stand in for: browser commands that need the press's own user activation, window modes and
-/// height drags, none of which a browser check yet drives through the split.
+/// Mutating routes share their commit machinery. Route-addressed requests and
+/// large local apps can also share activation across documents (LLP 1191 D2.3).
+/// A read whose request uses only local state gives the split no route work.
+/// Request-rendered reads keep inline activation (LLP 1177.022 §4.4).
+/// A replayed press cannot recover synchronous browser activation, window mode
+/// changes or the original height drag.
 pub(crate) fn data_eligible(plan: &Plan) -> bool {
     #[cfg(test)]
     if plan.facts.publication_work.exclude_data_regions {

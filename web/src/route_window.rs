@@ -1,7 +1,7 @@
 //! Imperative `openWindow` runtime helper and `window=` policy table for Web
 //! (`LLP 1212.000` D3, `LLP 1212.001` D3).
 //!
-//! Emitted ONLY when the compiled plan invokes `openWindow(...)` (`P9`: zero bytes otherwise).
+//! Only routed plans with an `openWindow` command or a `window=` link need this helper.
 //! Uses UTF-8 FNV-1a 64-bit hashed `exact_<16-hex>` `window.name` tokens so entity URLs/PII
 //! never leak into cross-origin-observable `window.name`, RFC 3986 query decoding/encoding
 //! matching `location::canonical_entity_key`, and `BroadcastChannel` in-place reuse navigation
