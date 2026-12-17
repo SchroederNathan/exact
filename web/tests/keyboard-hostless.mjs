@@ -70,26 +70,47 @@ export async function compareHostless(c,site,dimension){
 }
 export const rows=(input,kind)=>input.cases.flatMap(c=>dimensions[kind].map(d=>({name:`${c.name} ${d}`,c,d})));
 export const listed=kind=>awaited.filter(w=>dimensions[kind].includes(w.check.split(' ').at(-1)));
-const differences = {
-  'not-focusable': {hostless:['element','order'], chrome:['tab']},
-  'tabindex-reorders': {hostless:['order'], chrome:['tab']},
-  'click-without-keys': {hostless:['element'], chrome:['enter','space']},
-  'disabled-activates': {hostless:['element','order'], chrome:['tab','enter','space','accessibility']},
+const note = id => id.startsWith('row-');
+const changeElements = (matches, changed) => nodes => nodes.map(n => matches(n.id) ? {...n, ...changed} : n);
+const changes = {
+  'not-focusable': {
+    element: changeElements(note, {focusable:false}),
+    tab: ids => ids.filter(id => !note(id)),
+  },
+  'tabindex-reorders': {
+    tab: ids => ['open', ...ids.filter(id => id !== 'open')],
+  },
+  'click-without-keys': {
+    element: changeElements(note, {activation:'pointer'}),
+    press: keys => Object.fromEntries(Object.entries(keys).map(([id, value]) => [id, note(id) ? false : value])),
+  },
+  'disabled-activates': {
+    element: changeElements(id => id === 'unavailable', {focusable:true, disabled:false, activation:'native'}),
+    tab: (ids, c) => c.nodes.map(n => n.id).filter(id => id === 'unavailable' || ids.includes(id)),
+    press: keys => ({...keys, unavailable:true}),
+    accessibility: tree => ({...tree, unavailable:{...tree.unavailable, disabled:false}}),
+  },
 };
 export async function checkSeeds(input, kind, compare) {
   const carrier = kind === 'chrome' ? 'Chrome' : 'hostless';
-  assert.deepEqual(Object.keys(input.seeds).sort(), Object.keys(differences).sort(), 'keyboard seeds');
+  assert.deepEqual(Object.keys(input.seeds).sort(), Object.keys(changes).sort(), 'keyboard seeds');
   for (const [seed, {case:name, site}] of Object.entries(input.seeds)) {
     const c = input.cases.find(c => c.name === name), refused = [];
     for (const dimension of dimensions[kind]) {
+      const field = {order:'tab', enter:'press', space:'press'}[dimension] ?? dimension;
+      const change = changes[seed][field];
+      const label = `${carrier} seed ${seed} (${dimension})`;
       try {
         await compare(c, site, dimension);
       } catch (error) {
-        if (!error.comparison || error.fields !== dimension) throw error;
+        if (!error.comparison || error.fields !== dimension || !change) throw error;
+        assert.deepEqual(error.actual, change(error.expected, c), label);
         refused.push(dimension);
+        continue;
       }
+      assert.ok(!change, `${label} did not change the reference`);
     }
-    assert.deepEqual(refused, differences[seed][kind], `${carrier} seed ${seed}`);
+    assert.ok(refused.length, `${carrier} missed keyboard seed ${seed}`);
     console.info(`${carrier} seed refused: ${seed} (${refused.join(', ')})`);
   }
 }
