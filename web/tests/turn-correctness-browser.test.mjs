@@ -1013,7 +1013,7 @@ for(const name of ['blur-module','blur-module-release']){
     "attempts.push(args[0]);const out=Promise.reject(Error('discarded read'));"),
    "!!navigation.currentEntry?.getState()?.router","window.attempts=[];");
   expect(await run(s=>s)).toEqual(['/','answer received',['latest'],[],[]]);
-  const escaped=await run(s=>once(s,'Promise.allSettled($appPending.map(job=>job[4]));',''));
+  const escaped=await run(s=>once(s,'Promise.allSettled($appPending.map(([,,,,promise])=>promise));',''));
   expect(escaped).toEqual(['/','answer received',['latest'],['discarded read'],[]]);
  });
 }
