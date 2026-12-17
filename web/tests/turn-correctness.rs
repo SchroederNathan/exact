@@ -1,10 +1,12 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[path = "support/blur_redirects.rs"]
 mod blur_redirects;
 #[path = "support/script_bytes.rs"]
 mod script_bytes;
 use script_bytes::{inline_script_sizes, script_failures};
+
+const MANIFEST: (&str, &str) = ("app.json", include_str!("../../apps/hello/app.json"));
 
 fn publish(name: &str, source: &str, development: bool) -> exact_op::Envelope {
     publish_with(name, source, development, |_| {})
@@ -16,32 +18,29 @@ fn publish_with(
     development: bool,
     inspect: impl FnOnce(&Path),
 ) -> exact_op::Envelope {
-    let temp = tempfile::tempdir().unwrap();
-    let manifest = include_str!("../../apps/hello/app.json");
-    if name.starts_with("blur-shell") {
-        let mut manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
-        manifest["web_routes"] = serde_json::json!({"client_shell": true});
-        std::fs::write(temp.path().join("app.json"), manifest.to_string()).unwrap();
+    publish_files(name, source, development, &[MANIFEST], inspect)
+}
+
+fn publish_files(
+    name: &str,
+    source: &str,
+    development: bool,
+    files: &[(&str, &str)],
+    inspect: impl FnOnce(&Path),
+) -> exact_op::Envelope {
+    let dest = std::env::var_os("EXACT_TURN_CASES").map(PathBuf::from);
+    // Moving a complete site into the browser fixtures requires the same volume.
+    let temp = if let Some(dir) = &dest {
+        std::fs::create_dir_all(dir).unwrap();
+        tempfile::tempdir_in(dir)
     } else {
-        std::fs::write(temp.path().join("app.json"), manifest).unwrap();
+        tempfile::tempdir()
+    }
+    .unwrap();
+    for (file, contents) in files {
+        std::fs::write(temp.path().join(file), contents).unwrap();
     }
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
-    if name.starts_with("blur-mode") {
-        let design = include_str!("fixtures/mode-viewport/app.forma");
-        let design = if name.starts_with("blur-mode-axes") {
-            replace_fixture(design, "axes\n", "axes\n  tone = soft | strong\n")
-        } else {
-            design.to_owned()
-        };
-        std::fs::write(temp.path().join("app.forma"), design).unwrap();
-    }
-    if name.starts_with("blur-module") {
-        std::fs::write(
-            temp.path().join("app.ts"),
-            r#"export async function message(key: string): Promise<string> { return key + " received"; }"#,
-        )
-        .unwrap();
-    }
     let out = temp.path().join("site");
     let result = exact_static_web::build(&exact_static_web::Build {
         app: temp.path().into(),
@@ -51,19 +50,14 @@ fn publish_with(
     });
     assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
     inspect(&out);
-    if let Some(dest) = std::env::var_os("EXACT_TURN_CASES") {
-        std::fs::create_dir_all(&dest).unwrap();
-        std::fs::copy(
-            out.join("index.html"),
-            Path::new(&dest).join(format!("{name}.html")),
-        )
-        .unwrap();
+    if let Some(dest) = dest {
+        std::fs::copy(out.join("index.html"), dest.join(format!("{name}.html"))).unwrap();
         if name.starts_with("member-request-")
             || name.starts_with("blur-")
                 && (out.join("regions").is_dir() || out.join("assets").is_dir())
             || (name.starts_with("member-selector-") && out.join("regions").is_dir())
         {
-            std::fs::rename(&out, Path::new(&dest).join(name)).unwrap();
+            std::fs::rename(&out, dest.join(name)).unwrap();
         }
     }
     result
@@ -358,7 +352,9 @@ component App:
         "main navigationKey=",
         "main navigate=follow navigationKey=",
     );
-    covered_publications("blur-shell", &shell);
+    let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST.1).unwrap();
+    manifest["web_routes"] = serde_json::json!({"client_shell": true});
+    covered_files("blur-shell", &shell, &[("app.json", &manifest.to_string())]);
     let link = replace_fixture(
         &source.replace(redirect, "    nav = back(nav)\n"),
         "      text top(nav).url",
@@ -403,7 +399,8 @@ component App:
         text "Spacing"
       text top(nav).url"#,
     );
-    covered_publications("blur-mode", &mode);
+    let design = include_str!("fixtures/mode-viewport/app.forma");
+    covered_files("blur-mode", &mode, &[MANIFEST, ("app.forma", design)]);
     let axes = replace_fixture(
         &mode,
         "  action pushDetail:\n",
@@ -415,7 +412,8 @@ component App:
         r#"      column -exact-mode=(blurred == 1 ? "density=compact" : "density=roomy") gap="space" testId="pin"
       text top(nav).url"#,
     );
-    covered_publications("blur-mode-axes", &axes);
+    let tone = replace_fixture(design, "axes\n", "axes\n  tone = soft | strong\n");
+    covered_files("blur-mode-axes", &axes, &[MANIFEST, ("app.forma", &tone)]);
     let module = replace_fixture(
         source,
         "  state blurred = 0",
@@ -441,7 +439,8 @@ component App:
       text result testId="answer"
       text top(nav).url"#,
     );
-    covered_publications("blur-module", &module);
+    let message = r#"export async function message(key: string): Promise<string> { return key + " received"; }"#;
+    covered_files("blur-module", &module, &[MANIFEST, ("app.ts", message)]);
     let persisted = replace_fixture(
         source,
         "  state blurred = 0",
@@ -546,8 +545,12 @@ fn covered_nested_owner_fixture_publishes() {
 }
 
 fn covered_publications(name: &str, source: &str) {
-    publish(name, source, true);
-    publish(&format!("{name}-release"), source, false);
+    covered_files(name, source, &[MANIFEST]);
+}
+
+fn covered_files(name: &str, source: &str, files: &[(&str, &str)]) {
+    publish_files(name, source, true, files, |_| {});
+    publish_files(&format!("{name}-release"), source, false, files, |_| {});
 }
 
 #[test]
