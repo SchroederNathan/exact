@@ -667,7 +667,9 @@ Give AppKit the measured size of the scroll document on each axis.
 document in a 400-point clip with a 66-point toolbar has no travel.
 Compare both limits against a native clip in
 `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`.
-Keep a virtual list on its vertical axis. For other documents report
+Keep a virtual list on its vertical axis. For a listener, use the axis
+in the current scroll extent even when both directions have travel
+from margins alone (LLP 1172.002 E7). Without a listener, report
 horizontal travel when only the inset-adjusted width overflows. When
 both axes can move, keep the horizontal axis for a strip wider than
 the pane whose height fits the pane. When the axis changes or

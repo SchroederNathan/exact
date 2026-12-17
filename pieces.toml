@@ -1343,6 +1343,8 @@ grow = [
   [23, "Apply controller minimums on demand and unify fixed-size and resized viewport samples (LLP 1263.000 D2 and D5.3)."],
   [6, "Select the plain viewport report for Apple safe area resource reads (LLP 1245.000 S1)."],
   [10, "Protect covered UIKit edges from signed scroll margins without changing travel (LLP 1263.000 D5.1)."],
+  [20, "Read UIKit travel on the axis of the authored scroll listener (LLP 1172.002 E7)."],
+  [4, "Restore a clamped strip as UIKit regains travel without side insets (LLP 1245.000 S3)."],
 ]
 
 [[piece]]
@@ -2094,6 +2096,7 @@ grow = [
   [24, "Publish physical and directional margins together with the two UIKit inheritance settings (LLP 1263.000 D5.2)."],
   [190, "Share mounted view measurements with local style readers and commit changed edges together (LLP 1263.000 D2)."],
   [5, "Keep controller minimum policy independent of view promotion and layout (LLP 1263.000 D5.3)."],
+  [13, "Publish listener axes with native scroll extents including short documents (LLP 1172.002 E7)."],
 ]
 
 [[piece]]
@@ -3170,6 +3173,7 @@ grow = [
   [12, "Validate the two optional window and screen edge reports in the layout environment (LLP 1263.000 D2)."],
   [5, "Inspect pending scene work without discarding unobserved geometry changes (LLP 1263.000 D6)."],
   [37, "Carry the view reader edge mask and generation through the layout driver (LLP 1263.000 D2)."],
+  [12, "Track changes to the reporting axis in the existing layout flags (LLP 1172.002 E7)."],
 ]
 
 [[piece]]
@@ -4183,6 +4187,7 @@ grow = [
   [2, "Reuse one AppKit frame and safe area per distinct view in a hierarchy sample (LLP 1263.000 D6)."],
   [4, "Select resting pointer deferral only with the AppKit scroll host (LLP 1252 D3)."],
   [4, "Preserve covered AppKit edges when negative content margins shorten clip insets (LLP 1263.000 D5.1)."],
+  [7, "Read the AppKit clip range on the listener axis through reconfiguration and reuse (LLP 1172.002 E7)."],
 ]
 
 [[piece]]
