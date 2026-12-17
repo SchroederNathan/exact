@@ -108,7 +108,7 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
 
 #[test]
 #[ignore = "requires the simulator prebuild and checks sheet dismissal through XCTest"]
-fn sheet_dismissal_returns_focus_to_invoker() -> Result<()> {
+fn sheet_dismissal_restores_editor_focus() -> Result<()> {
     observe_dialogs(true)
 }
 
@@ -159,6 +159,25 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
             ));
         }
     }
+    let source = include_str!("dialog_access/sheet.contract");
+    let focus = r#"focus("draft")"#;
+    assert_eq!(source.matches(focus).count(), 1);
+    let seeded = derived.join("wrong-editor");
+    std::fs::create_dir_all(&seeded).map_err(|error| error.to_string())?;
+    std::fs::copy(fixture.join("app.json"), seeded.join("app.json"))
+        .map_err(|error| error.to_string())?;
+    let contract = seeded.join("app.contract");
+    std::fs::write(&contract, source.replace(focus, r#"focus("alternate")"#))
+        .map_err(|error| error.to_string())?;
+    let wrong_editor = build::build_app_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "sheet-wrong-editor",
+        &contract,
+    )?;
     let project = fixture.join("Observe.xcodeproj");
     let common = strings(&[
         "-project",
@@ -188,14 +207,17 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
     for (_, _, product) in &products {
         device.install(product)?;
     }
+    device.install(&wrong_editor)?;
     let destination = format!("id={}", device.id);
     let mut command = common;
+    let visits = [
+        "testDevelopmentSheet",
+        "testReleaseSheet",
+        "testSheetFocusSeed",
+        "testMisdirectedSheet",
+    ];
     if sheet_only {
-        command.extend(strings(&[
-            "-only-testing:Observe/Observe/testDevelopmentSheet",
-            "-only-testing:Observe/Observe/testReleaseSheet",
-            "-only-testing:Observe/Observe/testSheetFocusSeed",
-        ]));
+        command.extend(visits.map(|name| format!("-only-testing:Observe/Observe/{name}")));
     }
     command.extend(strings(&[
         "-destination",
@@ -206,17 +228,35 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
     let mut refusal = None;
     match run("xcodebuild", &command) {
         Ok(report) => {
-            for line in report
-                .lines()
-                .filter(|line| line.contains("Test Case") || line.contains("Executed "))
-            {
+            for visit in visits {
+                let prefix = format!("Test Case '-[Observe.Observe {visit}]' passed");
+                if report
+                    .lines()
+                    .filter(|line| line.starts_with(&prefix))
+                    .count()
+                    != 1
+                {
+                    failures.push(format!("expected one passing XCTest for {visit}"));
+                }
+            }
+            for line in report.lines().filter(|line| {
+                line.contains("Test Case")
+                    || line.contains("Executed ")
+                    || line.contains("Sheet editors after dismissal")
+            }) {
                 eprintln!("{line}");
             }
         }
         Err(error) => failures.push(error.to_string()),
     }
     for (name, development, product) in products {
-        let documents = device.documents(&product)?;
+        let documents = match device.documents(&product) {
+            Ok(directory) => directory,
+            Err(error) => {
+                failures.push(error.to_string());
+                continue;
+            }
+        };
         let read = |witness: &str| -> Vec<Vec<String>> {
             let path = documents.join(format!("dialog-access-{witness}.json"));
             match std::fs::read(&path) {
@@ -320,5 +360,6 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
     }
     let refusal = refusal.ok_or("the sheet focus seed did not run")?;
     eprintln!("seed refused: skips-native-sheet-focus :: {refusal}");
+    eprintln!("seed refused: misdirects-sheet-editor-focus :: Alternate received the next digit after sheet dismissal");
     Ok(())
 }

@@ -1,4 +1,4 @@
-check = "cargo test -p exact-apple-tool --test dialog_access -- --ignored --nocapture --exact sheet_dismissal_returns_focus_to_invoker"
+check = "cargo test -p exact-apple-tool --test dialog_access -- --ignored --nocapture --exact sheet_dismissal_restores_editor_focus"
 exclusive = ["simulator"]
 hourly_seconds = 245.0
 prebuilt = ["cache:apple-simulator"]
@@ -10,4 +10,4 @@ package = "exact-apple-tool"
 paths = ["apple", "scene", "engine", "apps/hello/app.json"]
 requires = ["xcrun --find simctl", "xcrun --find swiftc", "xcrun --find xcodebuild"]
 
-reason = "Open and close a sheet through XCTest in development and release. Check the app’s record beside the UIKit focus request for the restored button after dismissal and reject a missing request."
+reason = "Move keyboard focus into a sheet in development and release. Type after dismissal without tapping a field and reject the next digit reaching the wrong editor. Check the app’s accessibility request for the invoker separately."

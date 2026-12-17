@@ -1,5 +1,18 @@
 component App:
   state presses = 0
+  state closes = 0
+  state draft = ""
+  state alternate = ""
+  state note = ""
+  action editNote(value: string):
+    note = value
+  action editDraft(value: string):
+    draft = value
+  action editAlternate(value: string):
+    alternate = value
+  action restore:
+    closes = closes + 1
+    focus("draft")
   action mark:
     presses = presses + 1
   view:
@@ -8,7 +21,11 @@ component App:
       button appearance="none" press=mark commandfor="detail" command="show-modal" width=180 height=44:
         text "Open details"
       text `Presses: ${presses}`
-      dialog id="detail" aria-label="Sheet details" width=300 height=260:
+      text `Closed ${closes}` width=180 height=44
+      input id="draft" aria-label="Draft" value=draft input=editDraft width=180 height=44
+      input id="alternate" aria-label="Alternate" value=alternate input=editAlternate width=180 height=44
+      dialog id="detail" close=restore aria-label="Sheet details" width=300 height=260:
         text "Dialog content" width=180 height=44
+        input aria-label="Sheet note" value=note input=editNote width=180 height=44
         button appearance="none" press=mark commandfor="detail" command="close" width=180 height=44:
           text "Close details"
