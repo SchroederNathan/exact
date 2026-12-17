@@ -27,13 +27,20 @@ struct Mutation {
     failure: &'static str,
 }
 
-fn exercise(
-    name: &str,
+struct Probe {
+    name: &'static str,
+    binaries: tempfile::TempDir,
+    success: &'static str,
+    failures: Vec<&'static str>,
+}
+
+fn prepare(
+    name: &'static str,
     sources: &[&Path],
     defines: &[&str],
-    success: &str,
+    success: &'static str,
     mutations: &[Mutation],
-) {
+) -> Probe {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let sdk = sdk_tool(
@@ -69,35 +76,53 @@ fn exercise(
         args.extend(files.iter().map(|file| file.to_str().unwrap().to_owned()));
         args.extend(strings(&["-o", binary.to_str().unwrap()]));
         run_swift_in(dir, &args, dir).unwrap();
-        binary
     };
-    let clean = compile(sources, name);
+    compile(sources, name);
     // One binary serves all mutations. Its clean run checks that the guards are inert.
     assert!(!mutations.is_empty());
-    let seeded = {
-        let mut inputs = sources
-            .iter()
-            .map(|path| path.to_path_buf())
-            .collect::<Vec<_>>();
-        for (index, mutation) in mutations.iter().enumerate() {
-            let Mutation {
-                file,
-                anchor,
-                replacement,
-                ..
-            } = *mutation;
-            let input = inputs.iter_mut().find(|path| path.ends_with(file)).unwrap();
-            let text = fs::read_to_string(&*input).unwrap();
-            assert_eq!(text.matches(anchor).count(), 1, "{file}: {anchor}");
-            assert!(replacement.contains("$active"));
-            let test = format!("(CommandLine.arguments.last == \"{index}\")");
-            let changed = text.replace(anchor, &replacement.replace("$active", &test));
-            *input = dir.join(file);
-            fs::write(&*input, changed).unwrap();
-        }
-        let files = inputs.iter().map(PathBuf::as_path).collect::<Vec<_>>();
-        compile(&files, "seeded")
-    };
+    let mut inputs = sources
+        .iter()
+        .map(|path| path.to_path_buf())
+        .collect::<Vec<_>>();
+    for (index, mutation) in mutations.iter().enumerate() {
+        let Mutation {
+            file,
+            anchor,
+            replacement,
+            ..
+        } = *mutation;
+        let input = inputs.iter_mut().find(|path| path.ends_with(file)).unwrap();
+        let text = fs::read_to_string(&*input).unwrap();
+        assert_eq!(text.matches(anchor).count(), 1, "{file}: {anchor}");
+        assert!(replacement.contains("$active"));
+        let test = format!("(CommandLine.arguments.last == \"{index}\")");
+        let changed = text.replace(anchor, &replacement.replace("$active", &test));
+        *input = dir.join(file);
+        fs::write(&*input, changed).unwrap();
+    }
+    let files = inputs.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+    compile(&files, "seeded");
+    Probe {
+        name,
+        binaries: tmp,
+        success,
+        failures: mutations.iter().map(|m| m.failure).collect(),
+    }
+}
+
+fn exercise(probe: Probe) {
+    assert!(
+        std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_none(),
+        "unset EXACT_TEST_BOOTED_SIMULATOR so the native bar probe owns its simulator"
+    );
+    let Probe {
+        name,
+        binaries,
+        success,
+        failures,
+    } = probe;
+    let clean = binaries.path().join(name);
+    let seeded = binaries.path().join("seeded");
     let mut device =
         Simulator::named_for_automation(&format!("{name}-{}", std::process::id())).unwrap();
     let run = |path: &Path, case: &str, seconds| {
@@ -120,8 +145,7 @@ fn exercise(
     // The first UIKit process may wait for services that start after SpringBoard.
     check(&clean, 120);
     check(&seeded, 30);
-    for (index, mutation) in mutations.iter().enumerate() {
-        let failure = mutation.failure;
+    for (index, failure) in failures.into_iter().enumerate() {
         let output = run(&seeded, &index.to_string(), 30);
         assert_eq!(output.status.code(), Some(2), "{name} {index}: {output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -135,6 +159,10 @@ fn exercise(
 #[test]
 #[ignore = "runs the search editor on a reserved iOS simulator"]
 fn search_font_survives_editor_changes_and_style_removal() {
+    exercise(search_fonts());
+}
+
+fn search_fonts() -> Probe {
     let root = repo_root();
     let probe = root.join("apple/tool/tests/navigation/SearchFontProbe.swift");
     let source = root.join("apple/swift/SearchFont.swift");
@@ -165,7 +193,7 @@ fn search_font_survives_editor_changes_and_style_removal() {
             "live change",
         ),
     ];
-    exercise(
+    prepare(
         "search_font",
         &[&source, &probe],
         &[],
@@ -176,7 +204,7 @@ fn search_font_survives_editor_changes_and_style_removal() {
             replacement,
             failure,
         }),
-    );
+    )
 }
 
 const HARNESS_SWIFT: &str = r#"
@@ -268,7 +296,7 @@ func exact_session_identifiers(
 
 final class TextStore {
   var texts: [UInt64: String] = [:]
-  var buffer: [UInt8] = []
+  var buffer = NSData()
 }
 
 func exact_snapshot_side_text(
@@ -281,9 +309,9 @@ func exact_snapshot_side_text(
     count.pointee = 0
     return nil
   }
-  store.buffer = Array(s.utf8)
-  count.pointee = store.buffer.count
-  return store.buffer.withUnsafeBufferPointer { $0.baseAddress }
+  store.buffer = Data(s.utf8) as NSData
+  count.pointee = store.buffer.length
+  return store.buffer.bytes.assumingMemoryBound(to: UInt8.self)
 }
 
 func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
@@ -539,7 +567,8 @@ enum Main {
       "native Back item must live-rename to renamed-back; got \(String(describing: renamedBackItem?.accessibilityIdentifier))"
     )
     initialBackItem?.primaryAction?.performWithSender(nil, target: nil)
-    check(backActionHits == 1, "a stale Back item must not pop the active route")
+    check(backActionHits == 1 && nav.topViewController === detailVC,
+          "a stale Back item must not pop the active route")
     let renamedTbc = rootVC.children.compactMap { $0 as? UITabBarController }.first
     check(renamedTbc != nil, "UITabBarController must remain attached after live rename")
     if #available(iOS 18.0, *) {
@@ -656,11 +685,15 @@ enum Main {
 #[test]
 #[ignore = "runs native Back and tab identifiers on a reserved iOS simulator"]
 fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
+    exercise(bar_identifiers());
+}
+
+fn bar_identifiers() -> Probe {
     let root = repo_root();
     let tmp = tempfile::tempdir().unwrap();
     let harness = tmp.path().join("Harness.swift");
     fs::write(&harness, HARNESS_SWIFT).unwrap();
-    exercise(
+    prepare(
         "native_bar_ids",
         &[
             &root.join("apple/swift/Chrome.swift"),
@@ -676,6 +709,12 @@ fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
                 anchor: "backButton.accessibilityIdentifier = back.testId",
                 replacement: "if !$active { backButton.accessibilityIdentifier = back.testId }",
                 failure: "native Back item must bind authored-back; got nil",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "controller.navigationItem.leftBarButtonItem === backButton,",
+                replacement: "($active || controller.navigationItem.leftBarButtonItem === backButton),",
+                failure: "a stale Back item must not pop the active route",
             },
             Mutation {
                 file: "Chrome.swift",
@@ -720,7 +759,14 @@ fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
                 failure: "a disabled Back control must disable the bar item",
             },
         ],
-    );
+    )
+}
+
+#[test]
+fn native_bar_probes_and_mutations_compile_without_a_simulator() {
+    search_fonts();
+    bar_identifiers();
+    link_menu();
 }
 
 #[test]
@@ -743,6 +789,10 @@ fn test_identifiers_fixture_compiles_for_ios_in_development_and_release() {
 #[test]
 #[ignore = "runs live submenu changes on a reserved iOS simulator"]
 fn link_menu_tracks_the_opening_and_live_submenu() {
+    exercise(link_menu());
+}
+
+fn link_menu() -> Probe {
     let dir = tempfile::tempdir().unwrap();
     let fixture = dir.path().join("LinkFixture.swift");
     fs::write(
@@ -789,7 +839,7 @@ final class Snapshot {
     case .invocation: return id == 3 ? ExactSceneInvocation(target: submenu) as? T : nil
     case .contextmenu: return ExactSceneContextMenu(target: 2) as? T
     case .dialogpart: return id == 4 ? nil : ExactSceneDialogPart(owner: id == 3 ? 2 : 4) as? T
-    case .authored: return ExactSceneAuthored(state: checked ? 2 : 0) as? T
+    case .authored: return ExactSceneAuthored(state: id == 5 && checked ? 2 : 0) as? T
     }
   }
 }
@@ -829,7 +879,7 @@ final class SessionView: UIView {
     // Bar groups are sibling popovers. A stale selection must not cross visits.
     scene.groupParent = 1
     let groups = menuElements(host, scene, scene.node(2)!) { _ in true }
-    precondition(groups.first is UIMenu, "a sibling popover must open a submenu")
+    check(groups.first is UIMenu, "a sibling popover must open a submenu")
     let group = groups.first as! UIMenu
     let choice = UIButton(primaryAction: group.children.first as! UIAction)
     scene.groupParent = 9
@@ -841,7 +891,7 @@ final class SessionView: UIView {
     check(host.presses.isEmpty, "a moved menu dispatched its old choice")
     scene.menuParent = 1
     choice.sendActions(for: .primaryActionTriggered)
-    precondition(host.presses == [5])
+    check(host.presses == [5], "the live choice must dispatch once")
     host.presses = []
     scene.groupParent = 2
     func prepare(_ id: UInt32) -> LinkMenu.Provider {
@@ -876,11 +926,11 @@ final class SessionView: UIView {
     let first = open(1)
     scene.header.revision += 1
     first.sendActions(for: .primaryActionTriggered)
-    precondition(host.presses == [5], "unrelated update suppressed selection")
+    check(host.presses == [5], "unrelated update suppressed selection")
     host.presses = []
     let second = open(6)
     first.sendActions(for: .primaryActionTriggered)
-    precondition(host.presses.isEmpty, "earlier opening still dispatched")
+    check(host.presses.isEmpty, "earlier opening still dispatched")
     scene.enabled = false
     second.sendActions(for: .primaryActionTriggered)
     check(host.presses.isEmpty, "a disabled group still dispatched")
@@ -891,13 +941,14 @@ final class SessionView: UIView {
     scene.submenu = 4
     scene.destination = "/city"
     second.sendActions(for: .primaryActionTriggered)
+    check(host.presses.isEmpty, "a changed destination dispatched its old choice")
     scene.destination = "/lake"
     scene.checked = true
     second.sendActions(for: .primaryActionTriggered)
-    precondition(host.presses.isEmpty, "stale submenu still dispatched")
+    check(host.presses.isEmpty, "a changed checkmark dispatched its old choice")
     scene.checked = false
     second.sendActions(for: .primaryActionTriggered)
-    precondition(host.presses == [5])
+    check(host.presses == [5], "the live choice must dispatch once")
     print("Link menu passed")
   }
 }
@@ -905,7 +956,7 @@ final class SessionView: UIView {
     )
     .unwrap();
     let swift = repo_root().join("apple/swift");
-    exercise(
+    prepare(
         "link_menu",
         &[
             &swift.join("BarMenu.swift"),
@@ -915,6 +966,12 @@ final class SessionView: UIView {
         &[],
         "Link menu passed",
         &[
+            Mutation {
+                file: "BarMenu.swift",
+                anchor: "        current(live),",
+                replacement: "        ($active || current(live)),",
+                failure: "a changed checkmark dispatched its old choice",
+            },
             Mutation {
                 file: "BarMenu.swift",
                 anchor: "live.parent(inner.node) == groupOwner,",
@@ -934,11 +991,29 @@ final class SessionView: UIView {
                 failure: "an earlier opening posted context input",
             },
             Mutation {
+                file: "LinkMenu.swift",
+                anchor: "before.session == live.header.session",
+                replacement: "($active || before.session == live.header.session)",
+                failure: "a previous session posted context input",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "live.hrefValue(self.id) == destination",
+                replacement: "($active || live.hrefValue(self.id) == destination)",
+                failure: "a replaced destination posted context input",
+            },
+            Mutation {
+                file: "BarMenu.swift",
+                anchor: "node.flags & SceneFlag.disabled == 0,",
+                replacement: "($active || node.flags & SceneFlag.disabled == 0),",
+                failure: "a disabled group still dispatched",
+            },
+            Mutation {
                 file: "BarMenu.swift",
                 anchor: "opener.target == inner.node",
                 replacement: "($active || opener.target == inner.node)",
                 failure: "a retargeted submenu dispatched its old choice",
             },
         ],
-    );
+    )
 }
