@@ -17,6 +17,7 @@ object ImageErrorsTest {
     fun main(args: Array<String>) {
         recoveryOutlivesBitmapEviction()
         recoveryDuringValidation()
+        recheckBeforeOwnerPost()
         snapshotPreservesOnlyContinuousMounts()
         blockedMountDoesNotDelayEligiblePeers()
         hiddenMountRetainsDeliveryUntilReplacement()
@@ -90,6 +91,38 @@ object ImageErrorsTest {
         posts.flush()
         worker.get(5, TimeUnit.SECONDS)
         check(posts.nodes.isEmpty()) { "A stale cache miss overrode the worker's success" }
+    }
+
+    private fun recheckBeforeOwnerPost() {
+        val scene = SceneState()
+        scene.revision = 7
+        val node = scene.mount(avatar)
+        val errors = ImageErrors { true }
+        val posts = Posts(errors)
+        fun sync() = errors.sync(listOf(avatar), scene)
+        sync()
+        check(errors.offer(avatar))
+        posts.flush()
+        errors.sync(listOf(avatar.copy()), scene)
+        check(errors.canPost(avatar)) { "An unchanged demand invalidated the queued target" }
+        node.inert = true
+        sync()
+        check(!errors.canPost(avatar)) { "The drawer opened while the owner was busy" }
+        posts.finish(retry = true)
+        check(posts.settle == null)
+        node.inert = false
+        check(sync())
+        posts.flush()
+        scene.revision++
+        sync()
+        check(!errors.canPost(avatar)) { "A queued target kept an old revision" }
+        posts.finish(retry = true)
+        check(errors.canPost(avatar)) { "A fresh revision should revalidate the same image" }
+        errors.decoded(setOf(avatar.key()), null)
+        check(!errors.canPost(avatar)) { "A queued target survived recovery and eviction" }
+        errors.clear()
+        posts.finish(retry = true)
+        check(posts.settle == null)
     }
 
     private fun snapshotPreservesOnlyContinuousMounts() {

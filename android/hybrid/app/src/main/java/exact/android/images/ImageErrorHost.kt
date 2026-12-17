@@ -20,11 +20,11 @@ internal fun ImageStore.dispatchImageErrors(
             val h = handle()
             if (h != session) return@post
             // A newer scene may already be on its way to the UI. Recheck the mount after it settles.
-            val pending = Native.hasPendingRevision(h)
-            val accepted = !pending &&
+            val deferred = Native.hasPendingRevision(h) || !errors.canPost(target)
+            val accepted = !deferred &&
                 Native.nativeEvent(h, revision, target.node, target.generation, IMAGE_ERROR, "", nowMs())
             settle {
-                if (!pending && !accepted) errors.refused(revision)
+                if (!deferred && !accepted) errors.refused(revision)
                 done(!accepted)
             }
         }

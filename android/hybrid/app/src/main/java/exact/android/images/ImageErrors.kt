@@ -28,7 +28,7 @@ open class ImageErrorState {
 
 internal fun ImageStore.dispatchErrors(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) = errors.dispatch(post)
 
-/** Workers report the last outcome per key. Only the UI thread touches mounts or posts events. */
+/** Workers report the last outcome per key. Only the UI thread touches mounts and scene state. */
 internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) {
     private class Mount(var spec: ImageDemandSpec) {
         var demanded = true
@@ -43,6 +43,8 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     private val seen = HashMap<Int, Mount>()
     private val pending = TreeSet<Int>()
     private var sending: Mount? = null
+    private var queuedAt = 0L
+    @Volatile private var queued: ImageDemandSpec? = null
 
     @Synchronized
     fun failed(keys: Collection<ImageCacheKey>) {
@@ -78,6 +80,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     }
 
     fun clear() {
+        queued = null
         synchronized(this) { failedByKey.clear() }
         seen.clear()
         pending.clear()
@@ -95,10 +98,12 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         this.live = live
         // A torn delta clears the projection until its replacement snapshot arrives.
         if (scene == null && this.scene?.revision == 0L) {
+            queued = null
             recovering = true
             return false
         }
         if (this.scene !== scene || generation != scene?.generation) {
+            queued = null
             seen.clear()
             pending.clear()
         }
@@ -135,6 +140,11 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
                 mount.demanded = false
             }
         }
+        sending?.let { mount ->
+            if (queuedAt != (scene?.revision ?: 0L) || seen[mount.spec.node] !== mount ||
+                !eligible(mount) || queued?.key() != mount.spec.key()
+            ) queued = null
+        }
         return sending == null && pending.any { eligible(seen.getValue(it)) }
     }
 
@@ -159,6 +169,13 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         return eligible(mount)
     }
 
+    // Flight completion can race the cache probe. Never hold our lock while probing a flight.
+    private fun unresolved(key: ImageCacheKey) =
+        stillFailed(key) && synchronized(this) { failedByKey[key] != false }
+
+    /** The owner may have waited behind other work since the UI selected this immutable target. */
+    fun canPost(target: ImageDemandSpec) = unresolved(target.key()) && queued === target
+
     private fun next(): Mount? {
         val ids = pending.iterator()
         while (ids.hasNext()) {
@@ -166,9 +183,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
             val mount = seen.getValue(id)
             if (!eligible(mount)) continue
             ids.remove()
-            val key = mount.spec.key()
-            // Flight completion can race the cache probe. Never hold our lock while probing a flight.
-            if (stillFailed(key) && synchronized(this) { failedByKey[key] != false }) return mount
+            if (unresolved(mount.spec.key())) return mount
             seen.remove(id)
         }
         return null
@@ -184,8 +199,11 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         drain()
         val mount = next() ?: return
         sending = mount
+        queuedAt = scene?.revision ?: 0L
+        queued = mount.spec
         post(mount.spec) done@{ retry ->
             if (sending !== mount) return@done
+            queued = null
             sending = null
             val id = mount.spec.node
             if (retry && seen[id] === mount) pending.add(id)
