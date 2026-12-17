@@ -58,7 +58,7 @@ pub fn diagnostic(output: &[u8]) -> String {
         .collect()
 }
 
-fn jdk_major(program: &str, output: &[u8]) -> Option<u32> {
+pub(super) fn jdk_major(program: &str, output: &[u8]) -> Option<u32> {
     String::from_utf8_lossy(output).lines().find_map(|line| {
         let mut words = line.split_whitespace();
         let version = match (program, words.next()?) {
@@ -81,13 +81,22 @@ fn jdk_major(program: &str, output: &[u8]) -> Option<u32> {
 }
 
 // A launcher whose interpreter is missing also fails to spawn with NotFound.
-fn launcher_missing(program: &OsStr) -> bool {
+pub(super) fn launcher(program: &OsStr) -> Option<PathBuf> {
     let path = Path::new(program);
-    let absent = |path: &Path| matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let present = |p: &Path| !matches!(p.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     if path.components().count() > 1 {
-        return absent(path);
+        return present(path).then(|| path.to_path_buf());
     }
-    env::split_paths(&env::var_os("PATH").unwrap_or_default()).all(|dir| absent(&dir.join(path)))
+    env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(path))
+        .find(|p| present(p))
+}
+
+// macOS ships launchers on PATH even when it has no Java runtime.
+pub(super) fn missing_mac_runtime(path: &Path, code: Option<i32>, stderr: &[u8]) -> bool {
+    matches!(path.to_str(), Some("/usr/bin/java" | "/usr/bin/javac"))
+        && code == Some(1)
+        && String::from_utf8_lossy(stderr).contains("Unable to locate a Java Runtime")
 }
 
 pub struct Jdk(Option<PathBuf>);
@@ -121,17 +130,22 @@ impl Jdk {
                 Ok(out) => out,
                 Err(e)
                     if e.kind() == std::io::ErrorKind::NotFound
-                        && launcher_missing(cmd.get_program()) =>
+                        && launcher(cmd.get_program()).is_none() =>
                 {
                     return Err(format!("{path} not found"));
                 }
                 Err(e) => panic!("cannot run {path} -version: {e}"),
             };
-            assert!(
-                out.status.success(),
-                "{path} -version failed with {}",
-                out.status
-            );
+            if !out.status.success() {
+                if cfg!(target_os = "macos")
+                    && self.0.is_none()
+                    && launcher(cmd.get_program())
+                        .is_some_and(|p| missing_mac_runtime(&p, out.status.code(), &out.stderr))
+                {
+                    return Err(format!("no runtime for {path}"));
+                }
+                panic!("{path} -version failed with {}", out.status);
+            }
             // The launcher writes its version to stderr. Either stream can also contain VM options.
             let major = [&out.stdout, &out.stderr]
                 .into_iter()

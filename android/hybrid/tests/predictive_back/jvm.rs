@@ -353,6 +353,45 @@ impl Drop for TempDir {
     }
 }
 
+#[test]
+fn java_probes_require_a_recognized_version_or_a_known_missing_runtime() {
+    use tools::{jdk_major, missing_mac_runtime};
+    assert_eq!(jdk_major("java", br#"java version "1.8.0_372""#), Some(8));
+    assert_eq!(
+        jdk_major("java", br#"openjdk version "22-ea+10""#),
+        Some(22)
+    );
+    assert_eq!(jdk_major("javac", b"javac 21+35"), Some(21));
+    assert_eq!(jdk_major("java", b"javac 21.0.1"), None);
+    assert_eq!(jdk_major("javac", b"compiler failed"), None);
+
+    let stub = Path::new("/usr/bin/java");
+    let absent = b"Unable to locate a Java Runtime that supports javac.";
+    assert!(missing_mac_runtime(stub, Some(1), absent));
+    assert!(missing_mac_runtime(
+        Path::new("/usr/bin/javac"),
+        Some(1),
+        absent
+    ));
+    assert!(!missing_mac_runtime(
+        Path::new("/opt/jdk/bin/java"),
+        Some(1),
+        absent
+    ));
+    assert!(!missing_mac_runtime(stub, Some(2), absent));
+    assert!(!missing_mac_runtime(stub, None, absent));
+    assert!(!missing_mac_runtime(stub, Some(1), b"broken launcher"));
+}
+
+#[test]
+fn a_broken_launcher_is_distinct_from_a_missing_compiler() {
+    let dir = TempDir::new("exact-jdk-search");
+    let compiler = dir.path().join("javac");
+    assert_eq!(tools::launcher(compiler.as_os_str()), None);
+    fs::write(&compiler, b"#!/missing/interpreter\n").unwrap();
+    assert_eq!(tools::launcher(compiler.as_os_str()), Some(compiler));
+}
+
 #[cfg(unix)]
 #[test]
 fn sdk_discovery_distinguishes_absence_from_an_unreadable_installation() {
