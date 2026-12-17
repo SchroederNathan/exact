@@ -65,12 +65,39 @@ fn only_one_return_to_the_invoker_completes_a_sheet_visit() {
         vec![launch.clone(), show.clone()],
         visit(wrong),
         visit(early),
+        visit(vec![
+            "close-skipped".into(),
+            "Open details".into(),
+            "presented".into(),
+        ]),
+        visit(vec![
+            "close-skipped".into(),
+            "Sheet details".into(),
+            "dismissed".into(),
+        ]),
         vec![launch.clone(), show.clone(), skipped, close.clone()],
         vec![launch, show, close.clone(), close],
     ] {
         let error = dismissal_focus(&trace).unwrap_err();
         assert_ne!(error, NO_DISMISSAL, "{trace:?}");
     }
+}
+
+#[test]
+fn removing_only_the_focus_post_invalidates_the_sheet_seed() {
+    use build::seed_patches::{apply_to_source, SeedSelection};
+    let source = include_str!("../../swift/Dialogs.swift");
+    let missing = source.replace(
+        "UIAccessibility.post(notification: .screenChanged, argument: target)",
+        "",
+    );
+    let error = apply_to_source("Dialogs.swift", &missing, SeedSelection::All)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("skips-native-sheet-focus") && error.contains("found 0"),
+        "{error}"
+    );
 }
 
 #[test]
