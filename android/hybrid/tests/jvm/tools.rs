@@ -42,20 +42,32 @@ pub fn unavailable(reason: &str) -> ! {
 }
 
 pub fn diagnostic(output: &[u8]) -> String {
-    let announcements = [
-        "Picked up JAVA_TOOL_OPTIONS:",
-        "Picked up _JAVA_OPTIONS:",
-        "Picked up JDK_JAVA_OPTIONS:",
-        "NOTE: Picked up JDK_JAVA_OPTIONS:",
-    ];
-    String::from_utf8_lossy(output)
-        .split_inclusive('\n')
-        .filter(|line| {
-            !announcements
-                .iter()
-                .any(|prefix| line.trim_start().starts_with(prefix))
-        })
-        .collect()
+    without_options(output, |name| env::var_os(name))
+}
+
+pub(super) fn without_options(
+    output: &[u8],
+    setting: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> String {
+    let mut text = String::from_utf8_lossy(output).into_owned();
+    for key in ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"] {
+        let banner = format!("Picked up {key}:");
+        // A launcher prints the option string verbatim, including its line breaks.
+        if let Some(value) = setting(key) {
+            text = text.replace(&format!("{banner} {}", value.to_string_lossy()), &banner);
+        }
+        text = text
+            .split_inclusive('\n')
+            .filter(|line| {
+                let line = line.trim_start();
+                !line
+                    .strip_prefix("NOTE: ")
+                    .unwrap_or(line)
+                    .starts_with(&banner)
+            })
+            .collect();
+    }
+    text
 }
 
 pub(super) fn jdk_major(program: &str, output: &[u8]) -> Option<u32> {
@@ -139,8 +151,13 @@ impl Jdk {
             if !out.status.success() {
                 if cfg!(target_os = "macos")
                     && self.0.is_none()
-                    && launcher(cmd.get_program())
-                        .is_some_and(|p| missing_mac_runtime(&p, out.status.code(), &out.stderr))
+                    && launcher(cmd.get_program()).is_some_and(|p| {
+                        missing_mac_runtime(
+                            &p,
+                            out.status.code(),
+                            diagnostic(&out.stderr).as_bytes(),
+                        )
+                    })
                 {
                     return Err(format!("no runtime for {path}"));
                 }
@@ -149,7 +166,7 @@ impl Jdk {
             // The launcher writes its version to stderr. Either stream can also contain VM options.
             let major = [&out.stdout, &out.stderr]
                 .into_iter()
-                .find_map(|bytes| jdk_major(name, bytes))
+                .find_map(|bytes| jdk_major(name, diagnostic(bytes).as_bytes()))
                 .unwrap_or_else(|| panic!("{path} -version returned no recognizable version"));
             if major < 17 {
                 return Err(format!("{path} reported major version {major}"));

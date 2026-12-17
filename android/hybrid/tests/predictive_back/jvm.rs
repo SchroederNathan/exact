@@ -179,27 +179,60 @@ fn push_detail(name: &str) -> ParityCase {
     )
 }
 
-fn write_parity_inputs(dir: &Path, cases: &[ParityCase]) {
-    let write =
-        |file: &str, bytes: &[u8]| fs::write(dir.join(file), bytes).expect("write parity fixture");
+fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases: &[ParityCase]) {
+    let path = dir.join("engine-parity.bin");
+    let run = |args: &[&Path]| {
+        jdk.command("java")
+            .arg("-cp")
+            .arg(classpath)
+            .arg("exact.android.PredictiveBackTest")
+            .args(args)
+            .output()
+            .expect("invoke PredictiveBackTest")
+    };
+    let refuse = |files: &[&Path], reason: &str| {
+        let out = run(files);
+        let stderr = tools::diagnostic(&out.stderr);
+        let prefix = "Exception in thread \"main\" java.lang.";
+        let error = stderr.lines().find_map(|line| line.strip_prefix(prefix));
+        assert!(
+            out.status.code() == Some(1) && error == Some(reason),
+            "PredictiveBackTest expected {reason}, got {}\nstdout: {}\nstderr: {stderr}",
+            out.status,
+            tools::diagnostic(&out.stdout)
+        );
+    };
     let valid = parity_fixture(cases);
-    write("engine-parity.bin", &valid);
-    write("nine-cases.bin", &parity_fixture(&cases[..9]));
-    let seed = |file: &str, change: fn(&mut [ParityCase])| {
+    fs::write(&path, &valid).unwrap();
+    let usage = "IllegalArgumentException: Expected one engine parity file";
+    refuse(&[], usage);
+    refuse(&[&path, &path], usage);
+
+    let reject = |bytes: &[u8], reason: &str| {
+        fs::write(&path, bytes).unwrap();
+        refuse(&[&path], &format!("AssertionError: {reason}"));
+    };
+    reject(
+        &parity_fixture(&cases[..9]),
+        "real-engine parity cases: expected <10>, got <9>",
+    );
+    let seed = |reason: &str, change: fn(&mut [ParityCase])| {
         let mut altered = cases.to_vec();
         change(&mut altered);
-        write(file, &parity_fixture(&altered));
+        reject(&parity_fixture(&altered), reason);
     };
-    seed("duplicate-name.bin", |cases| {
-        cases[9].name = cases[0].name.clone()
-    });
+    seed(
+        "distinct real-engine parity cases: expected <10>, got <9>",
+        |cases| cases[9].name = cases[0].name.clone(),
+    );
+    let duplicate = "repeated engine transition for wide-split-col1-push";
     let mut repeated = cases.to_vec();
     let last = repeated.last_mut().unwrap();
     *last = ParityCase {
         name: last.name.clone(),
         ..cases[0].clone()
     };
-    write("duplicate-transition.bin", &parity_fixture(&repeated));
+    reject(&parity_fixture(&repeated), duplicate);
 
     let last = repeated.last_mut().unwrap();
     *last = push_detail(&last.name);
@@ -207,15 +240,18 @@ fn write_parity_inputs(dir: &Path, cases: &[ParityCase]) {
         last.deltas != cases[0].deltas,
         "expected a fresh engine generation"
     );
-    write("fresh-duplicate.bin", &parity_fixture(&repeated));
+    reject(&parity_fixture(&repeated), duplicate);
     let mut replay = repeated.clone();
     let deltas = &mut replay.last_mut().unwrap().deltas;
     deltas.insert(0, deltas[0].clone());
-    write("replayed-snapshot.bin", &parity_fixture(&replay));
+    reject(
+        &parity_fixture(&replay),
+        "engine revision did not advance during wide-split-col1-push",
+    );
     for (index, delta) in replay.last_mut().unwrap().deltas.iter_mut().enumerate() {
         delta[..size_of::<u64>()].copy_from_slice(&(index as u64 + 1).to_le_bytes());
     }
-    write("longer-duplicate.bin", &parity_fixture(&replay));
+    reject(&parity_fixture(&replay), duplicate);
 
     // The last byte of the encoded entry is padding. It cannot distinguish two pushes.
     let delta = repeated.last_mut().unwrap().deltas.last_mut().unwrap();
@@ -225,34 +261,56 @@ fn write_parity_inputs(dir: &Path, cases: &[ParityCase]) {
     assert!(delta.ends_with(&tail));
     *delta.last_mut().unwrap() = 1;
     assert_eq!(decode_entr_from_delta(delta), entries);
-    write("padded-duplicate.bin", &parity_fixture(&repeated));
+    reject(&parity_fixture(&repeated), duplicate);
 
-    seed("mixed-generation.bin", |cases| {
+    seed("engine generation changed during push-detail", |cases| {
         cases[0].deltas[1] = push_detail("push-detail").deltas.remove(1);
     });
-    seed("invalid-guard.bin", |cases| cases[2].guard_byte = 2);
-    seed("wrong-guard.bin", |cases| cases[2].guard_byte = 0);
-    seed("empty-name.bin", |cases| cases[0].name.clear());
+    seed("invalid engine guard byte for guarded-top", |cases| {
+        cases[2].guard_byte = 2
+    });
+    seed(
+        "parity[guarded-top] backGuarded: expected <false>, got <true>",
+        |cases| cases[2].guard_byte = 0,
+    );
+    seed("empty engine case name", |cases| cases[0].name.clear());
 
     let mut malformed = valid.clone();
     let name = 2 * size_of::<u32>();
     malformed[name] = 0xff;
-    write("malformed-name.bin", &malformed);
+    reject(&malformed, "invalid engine case name");
 
     let delta_count = name + cases[0].name.len();
     let incoming = &cases.last().unwrap().expected_incoming_node_ids;
     let incoming_count = valid.len() - (incoming.len() + 1) * size_of::<u32>();
     let too_many = (valid.len() as u32 + 1).to_le_bytes();
-    for (file, offset) in [
-        ("name-length.bin", size_of::<u32>()),
-        ("delta-count.bin", delta_count),
-        ("delta-length.bin", delta_count + size_of::<u32>()),
-        ("incoming-count.bin", incoming_count),
+    for (field, offset) in [
+        ("name length", size_of::<u32>()),
+        ("delta count", delta_count),
+        ("delta length", delta_count + size_of::<u32>()),
+        ("incoming count", incoming_count),
     ] {
         let mut bytes = valid.clone();
         bytes[offset..offset + too_many.len()].copy_from_slice(&too_many);
-        write(file, &bytes);
+        reject(&bytes, &format!("invalid engine {field}"));
     }
+    reject(
+        &valid.repeat(2),
+        "trailing bytes after the engine parity cases",
+    );
+
+    fs::write(&path, valid).unwrap();
+    let out = run(&[&path]);
+    let stdout = tools::diagnostic(&out.stdout);
+    assert!(
+        out.status.success()
+            && stdout
+                .lines()
+                .any(|line| line == "PredictiveBackTest: all 9 suites passed"),
+        "PredictiveBackTest exited with {}\nstdout: {stdout}\nstderr: {}",
+        out.status,
+        tools::diagnostic(&out.stderr)
+    );
 }
 
 fn cached_jar(cache: &Path, module: &str) -> Option<PathBuf> {
@@ -529,6 +587,14 @@ fn jvm_failures_omit_option_announcements() {
         tools::diagnostic(output),
         "compiler warning\nAssertionError: parity mismatch"
     );
+    for key in ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"] {
+        let value = "-Dfirst=hidden\n-Dsecond=hidden\r\n-Dthird=hidden";
+        let text = format!("warning\nNOTE: Picked up {key}: {value}\nassertion\n");
+        assert_eq!(
+            tools::without_options(text.as_bytes(), |name| (name == key).then(|| value.into())),
+            "warning\nassertion\n"
+        );
+    }
 }
 
 #[test]
@@ -625,16 +691,14 @@ fn android_predictive_back_jvm_compile_and_regressions() {
             BackOutcome::Pop,
         ),
     ];
-    write_parity_inputs(stage.path(), &parity_cases);
 
     let script = r#"
 set -euo pipefail
 hybrid_root="$1"
 stage="$2"
-parity_file="$3"
-android_jar="$4"
-kotlin_stdlib="$5"
-shift 5
+android_jar="$3"
+kotlin_stdlib="$4"
+shift 4
 compiler=("$@")
 
 run_kotlinc() {
@@ -656,7 +720,6 @@ for f in "$java_dir"/*.kt; do
 done
 run_kotlinc "$stage/stub-classes" "${stub_sources[@]}"
 
-# The dialog host must compile with the route stub.
 mkdir -p "$stage/dialog-only-classes"
 dialog_only_sources=()
 for f in "$java_dir"/*.kt; do
@@ -717,39 +780,6 @@ done < <(find "$hybrid_root/tests/jvm/stubs" -name '*.java' | sort)
 if [ "${#stub_java[@]}" -gt 0 ]; then
     javac -source 17 -target 17 -cp "$android_jar" -d "$stage/jvm-stubs" "${stub_java[@]}"
 fi
-classpath="$stage/full-classes:$stage/jvm-stubs:$kotlin_stdlib:$android_jar"
-expect_parity_refusal() {
-    local reason="$1"
-    shift
-    local status=0
-    java -cp "$classpath" exact.android.PredictiveBackTest "$@" >"$stage/refusal.log" 2>&1 || status=$?
-    if [ "$status" -ne 1 ] || ! grep -Fxq "Exception in thread \"main\" java.lang.$reason" "$stage/refusal.log"; then
-        echo "PredictiveBackTest $* exited with $status, expected $reason" >&2
-        cat "$stage/refusal.log" >&2
-        exit 1
-    fi
-}
-expect_parity_refusal "IllegalArgumentException: Expected one engine parity file"
-expect_parity_refusal "IllegalArgumentException: Expected one engine parity file" "$parity_file" "$parity_file"
-expect_parity_refusal "AssertionError: real-engine parity cases: expected <10>, got <9>" "$stage/nine-cases.bin"
-expect_parity_refusal "AssertionError: distinct real-engine parity cases: expected <10>, got <9>" "$stage/duplicate-name.bin"
-expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/duplicate-transition.bin"
-expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/fresh-duplicate.bin"
-expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/padded-duplicate.bin"
-expect_parity_refusal "AssertionError: repeated engine transition for wide-split-col1-push" "$stage/longer-duplicate.bin"
-expect_parity_refusal "AssertionError: engine revision did not advance during wide-split-col1-push" "$stage/replayed-snapshot.bin"
-expect_parity_refusal "AssertionError: parity[guarded-top] backGuarded: expected <false>, got <true>" "$stage/wrong-guard.bin"
-expect_parity_refusal "AssertionError: engine generation changed during push-detail" "$stage/mixed-generation.bin"
-expect_parity_refusal "AssertionError: invalid engine case name" "$stage/malformed-name.bin"
-expect_parity_refusal "AssertionError: empty engine case name" "$stage/empty-name.bin"
-expect_parity_refusal "AssertionError: invalid engine name length" "$stage/name-length.bin"
-expect_parity_refusal "AssertionError: invalid engine delta count" "$stage/delta-count.bin"
-expect_parity_refusal "AssertionError: invalid engine delta length" "$stage/delta-length.bin"
-expect_parity_refusal "AssertionError: invalid engine incoming count" "$stage/incoming-count.bin"
-expect_parity_refusal "AssertionError: invalid engine guard byte for guarded-top" "$stage/invalid-guard.bin"
-cat "$parity_file" "$parity_file" >"$stage/trailing.bin"
-expect_parity_refusal "AssertionError: trailing bytes after the engine parity cases" "$stage/trailing.bin"
-java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
 "#;
 
     let out = jdk
@@ -757,22 +787,24 @@ java -cp "$classpath" exact.android.PredictiveBackTest "$parity_file"
         .args(["-c", script, "pb-jvm"])
         .arg(&root)
         .arg(stage.path())
-        .arg(stage.path().join("engine-parity.bin"))
-        .arg(android_jar)
-        .arg(kotlin_stdlib)
+        .arg(&android_jar)
+        .arg(&kotlin_stdlib)
         .args(compiler)
         .output()
         .expect("invoke bash for PredictiveBackTest");
-    let stdout = tools::diagnostic(&out.stdout);
-    let stderr = tools::diagnostic(&out.stderr);
     assert!(
         out.status.success(),
-        "PredictiveBackTest compile/run failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        "PredictiveBackTest compilation failed with {}\nstdout: {}\nstderr: {}",
+        out.status,
+        tools::diagnostic(&out.stdout),
+        tools::diagnostic(&out.stderr)
     );
-    assert!(
-        stdout
-            .lines()
-            .any(|line| line == "PredictiveBackTest: all 9 suites passed"),
-        "missing pass banner in stdout:\n{stdout}\nstderr:\n{stderr}"
-    );
+    let classpath = std::env::join_paths([
+        stage.path().join("full-classes"),
+        stage.path().join("jvm-stubs"),
+        kotlin_stdlib,
+        android_jar,
+    ])
+    .unwrap();
+    check_parity(&jdk, &classpath, stage.path(), &parity_cases);
 }
