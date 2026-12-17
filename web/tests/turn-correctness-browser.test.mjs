@@ -284,6 +284,7 @@ async function duringBlur(kind) {
  await frame();
  const result={writes:writes.slice(),requests,modals,errors:pageErrors};
  if(kind==='rollback'){
+  result.open=get('notice').open;
   result.restored=restored();
   result.path=location.pathname;
   click('list');
@@ -300,14 +301,29 @@ async function duringBlur(kind) {
  }
  return result;
 }
-for(const name of ['blur','blur-release']){
- const run=(kind,mutate=s=>s)=>page(name,
-  evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)})`),
+function runBlur(name,kind,mutate=s=>s){
+ return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)})`),
   html=>mutate(kind==='rollback'?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
+}
+for(const name of ['blur-dialog','blur-dialog-release']){
+ test(name+' holds a dialog-only blur until the enclosing push succeeds',async()=>{
+  const push=['pushState','/detail','/detail',0];
+  const visit={route:['/detail','/detail','/detail'],writes:[push],blurred:'1',
+   requests:[['POST','/detail',1]],modals:1,errors:[]};
+  expect(await runBlur(name,'redirect')).toEqual(visit);
+  const rollback=await runBlur(name,'rollback');
+  expect([rollback.writes,rollback.path,rollback.open,rollback.modals,rollback.requests,rollback.errors])
+   .toEqual([[push],'/',false,0,[],[]]);
+  const early=await runBlur(name,'redirect',s=>once(s,'if(previous&&routeBlur.field)previous.push(...commands);else ',''));
+  expect(early).toEqual({...visit,writes:[['pushState','/detail','/detail',1]]});
+ });
+}
+for(const name of ['blur','blur-release']){
+ const run=(kind,mutate)=>runBlur(name,kind,mutate);
  const push=['pushState','/detail','/detail',0], redirect=['pushState','/other','/other',0];
  const visit={route:['/other','/other','/other'],blurred:'1',requests:[['POST','/other',1]],modals:1,errors:[]};
  const refused={route:['/detail','/detail','/detail'],writes:[push],blurred:'0',requests:[],modals:0,draft:'preserved',errors:[]};
- const rollback={...refused,route:['/','/','/'],path:'/',writes:[redirect],restored:[true,true,true]};
+ const rollback={...refused,open:false,route:['/','/','/'],path:'/',writes:[redirect],restored:[true,true,true]};
  test(name+' keeps the owner of a refused blur and defers unrelated input',async()=>{
   expect(await run('refuse')).toEqual(refused);
   expect(await run('reentry')).toEqual({...visit,writes:[push,redirect],requests:[['POST','/other',2]]});

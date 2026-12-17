@@ -189,6 +189,7 @@ fn covered_blur_fixture_publishes() {
     let effects = "    send reply = storeDraft(\"redirect\")\n    showModal(\"notice\")\n";
     assert_eq!(source.matches(redirect).count(), 1);
     assert_eq!(source.matches(effects).count(), 1);
+    covered_publications("blur-dialog", &source.replace(redirect, ""));
     let pop = source
         .replace(redirect, "    nav = back(nav)\n")
         .replace(effects, "");

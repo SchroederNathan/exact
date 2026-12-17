@@ -140,18 +140,20 @@ pub(crate) fn reaches_command(plan: &Plan, name: &str) -> bool {
 pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
     plan.facts.commands.get_or_init(|| {
         let mut seen = Selection {
-            // Defer when a handler can navigate and open a dialog in the same turn.
-            // A separate navigation button must not disable dialog rollback.
-            defer_dialog: plan
-                .view_handlers()
-                .any(|h| h.event == exact_plan::EventKind::Close)
-                || plan.router.is_some_and(|router| {
-                    command_roots(plan).into_iter().any(|body| {
-                        reached(plan, vec![body]).any(|op| op == "showModal")
-                            && crate::active::access(plan, body, Opcode::StoreSlot)
-                                .contains(&router.0)
-                    })
-                }),
+            // Navigation can invoke the departing field’s blur inside the same turn.
+            // Its dialog must wait for history even if the blur leaves the router alone.
+            defer_dialog: plan.view_handlers().any(|h| {
+                h.event == exact_plan::EventKind::Close
+                    || plan.router.is_some()
+                        && h.event == exact_plan::EventKind::Blur
+                        && reached(plan, vec![plan.action(h.action).body])
+                            .any(|op| op == "showModal")
+            }) || plan.router.is_some_and(|router| {
+                command_roots(plan).into_iter().any(|body| {
+                    reached(plan, vec![body]).any(|op| op == "showModal")
+                        && crate::active::access(plan, body, Opcode::StoreSlot).contains(&router.0)
+                })
+            }),
             ..Default::default()
         };
         seen.context = plan.view_bindings().any(|b| {
