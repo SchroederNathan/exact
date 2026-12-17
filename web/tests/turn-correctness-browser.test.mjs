@@ -993,6 +993,24 @@ function trackBlurWrites(html) {
     };
     function cacheRefuse(){`);
 }
+async function refocusOnRefusal(){
+ const field=get('modal-blur'),writes=[],posts=[];
+ window.fetch=()=>{posts.push(location.pathname);return new Promise(()=>{})};
+ click('push');
+ field.focus();
+ const replace=history.replaceState;
+ history.replaceState=function(...args){
+  writes.push(args[2]);
+  if(writes.length===1){
+   field.focus();
+   throw new DOMException('refused','SecurityError');
+  }
+  return replace.apply(this,args);
+ };
+ await navigation.back().committed;
+ return [location.pathname,get('route').textContent,get('blurred').textContent,writes,posts,
+  document.activeElement?.dataset.testid??null,navigation.canGoForward,pageErrors];
+}
 async function syntheticBlur(refuse){
  const input=get('modal-blur'),posted=[],writes=[];
  window.fetch=()=>{posted.push(location.pathname);return new Promise(()=>{})};
@@ -1010,6 +1028,13 @@ async function syntheticBlur(refuse){
  return [accepted,get('blurred').textContent,writes,posted,location.pathname,pageErrors];
 }
 for(const name of ['blur','blur-release','blur-plain','blur-plain-release']){
+ test(name+' skips a second blur when a refused Back redirect restores focus',async()=>{
+  const run=mutate=>page(name,e=>e(`(${refocusOnRefusal})()`),mutate,
+   "!!navigation.currentEntry?.getState()?.router");
+  expect(await run()).toEqual(['/','/','0',['/other'],[],'modal-blur',true,[]]);
+  const repeated=await run(s=>once(s,'if(arrival?.redirected)return;',''));
+  expect(repeated).toEqual(['/other','/other','1',['/other','/other'],['/other'],'dialog-field',true,[]]);
+ });
  test(name+' defers a synthetic blur on the departing field to its own turn',async()=>{
   const run=(refuse,mutate)=>page(name,e=>e(`(${syntheticBlur})(${refuse})`),mutate,
    "!!navigation.currentEntry?.getState()?.router");
