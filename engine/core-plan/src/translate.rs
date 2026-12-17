@@ -179,7 +179,7 @@ fn binding_in<const SELECT: u32>(
                         } else if id == StylePropId::COLOR {
                             (t.colour)(plan, raw)
                         } else {
-                            crate::theme::fixed_scalar(plan, raw)
+                            crate::theme::fixed_scalar(plan, raw).map(|(_, text)| text)
                         }
                     });
                     styles::Literal::Str(named.unwrap_or(raw))

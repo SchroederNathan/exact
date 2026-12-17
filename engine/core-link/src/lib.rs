@@ -880,6 +880,7 @@ fn style_entries(
         &METRIC_COLUMNS
     };
     let mut arms = BTreeSet::new();
+    let mut theme_inputs = false;
     let mut open_values = BTreeSet::new();
     let mut templates = BTreeSet::new();
     let mut insets = false;
@@ -1152,11 +1153,17 @@ fn style_entries(
         }
         let mut arm = |v: &Value, d: Declaration| -> Option<()> {
             let expr = render_decl(d)?;
+            let inputs = if id == StyleId::LineHeight && !p.theme.is_empty() && v.is_str() {
+                style::height_inputs(p, &b, v)?
+            } else {
+                String::new()
+            };
+            theme_inputs |= !inputs.is_empty();
             for (alias, guard) in style::guards(p, id, v)? {
                 arms.insert((
                     alias,
                     format!(
-                        "{} if b.written == {} && {guard} => Some({expr}),",
+                        "{} if b.written == {} && {guard}{inputs} => Some({expr}),",
                         b.id, b.written
                     ),
                 ));
@@ -1325,7 +1332,7 @@ fn style_entries(
     // A unit whose every literal is a column's has no arm to read the value.
     let argument = |used, name| if open_scalar || used { name } else { "_" };
     let value = argument(!arms.is_empty(), "v");
-    let plan = argument(!templates.is_empty(), "p");
+    let plan = argument(theme_inputs || !templates.is_empty(), "p");
     write!(out, "parse: |{plan}, b, {value}| {{ #[allow(unused_imports)] use exact_core_plan::{{Declaration::*, StyleValue::*, Direction as Dir, paint::{{ShadowLayer, ShadowColour::*}}}}; match b.id {{\n").unwrap();
     for (_, arm) in arms {
         writeln!(out, "        {arm}").unwrap();

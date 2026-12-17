@@ -1006,6 +1006,19 @@ fn plan_theme_table(plan: &Plan) -> exact_kernel_style::style::theme::Table {
     )
 }
 
+// A calculation can keep its spelling when one of its theme inputs changes.
+pub(super) fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<String> {
+    let mut guard = String::new();
+    let (_, names) = parse_with_roles_and_themes(p, b, v, true)?;
+    for name in names {
+        let scalar = exact_core_plan::theme_fixed_scalar(p, &name)?;
+        guard.push_str(&format!(
+            " && exact_core_plan::theme_fixed_scalar(p, {name:?}) == Some({scalar:?})"
+        ));
+    }
+    Some(guard)
+}
+
 // A token can resolve to another binding's literal. Sort aliases after all
 // authored values so the literal keeps its own declaration.
 pub(super) fn guards(

@@ -43,10 +43,10 @@ pub fn family<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
 
 /// A fixed length (`kind == 1`) or number (`kind == 2`) theme entry whose value is a concrete
 /// literal (`px`, `rem`, `em`, `%`, or plain number, never `calc(...)` or another token).
-pub fn fixed_scalar<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
+pub fn fixed_scalar<'p>(p: &'p Plan, name: &str) -> Option<(u8, &'p str)> {
     let row = p.theme.iter().find(|r| p.str(r.name) == name)?;
     match row.kind {
-        1 | 2 => fixed_style(p, row),
+        1 | 2 => Some((row.kind, fixed_style(p, row)?)),
         _ => None,
     }
 }
@@ -89,12 +89,9 @@ pub fn fixed_literal<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
 
 // A number token supplies a factor, while a string such as "1.5" is invalid CSS here.
 pub(crate) fn line_height(p: &Plan, value: &Value) -> Option<Value> {
-    let key = value.as_str()?.trim();
-    let row = p.theme.iter().find(|row| p.str(row.name) == key)?;
-    let raw = fixed_style(p, row)?;
-    match row.kind {
-        1 => Some(Value::str(raw)),
-        2 => Some(Value::Number(exact_num::parse_f64(raw).ok()?)),
+    match fixed_scalar(p, value.as_str()?.trim())? {
+        (1, raw) => Some(Value::str(raw)),
+        (2, raw) => Some(Value::Number(exact_num::parse_f64(raw).ok()?)),
         _ => None,
     }
 }

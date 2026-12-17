@@ -128,7 +128,10 @@ pub use links::{
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
-pub use theme::{family as theme_family, fixed_literal as theme_fixed_literal, FULL_THEME};
+pub use theme::{
+    family as theme_family, fixed_literal as theme_fixed_literal,
+    fixed_scalar as theme_fixed_scalar, FULL_THEME,
+};
 mod theme;
 use columns::rule_of;
 

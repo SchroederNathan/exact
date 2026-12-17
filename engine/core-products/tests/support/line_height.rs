@@ -631,3 +631,58 @@ fn line_height_number_tokens_preserve_their_type_on_live_rows() {
     assert_eq!(PLAIN.selection(), LINKS.selection());
     refuses_incomplete::<{ PLAIN.selection() }>(&plan, PLAIN);
 }
+
+#[test]
+fn a_line_height_calculation_requires_the_theme_it_read() {
+    const LINKS: Links = include!(concat!(
+        env!("OUT_DIR"),
+        "/theme-calculation-leading.with.rs"
+    ));
+    const OLD: Links = include!(concat!(
+        env!("OUT_DIR"),
+        "/theme-calculation-leading.without.rs"
+    ));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/theme-calculation-leading.plan"
+    )))
+    .unwrap();
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let [a, b, live] = ["direct", "mounted", "live"].map(|id| find(&mut engine, id));
+        let node = find(&mut engine, "go");
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        for (font, expected) in [(17., 25.5), (20., 30.), (24., 36.)] {
+            assert_eq!(
+                engine.resize(Viewport { font, ..VIEWPORT }),
+                Verdict::Accepted
+            );
+            drain_scene(&mut engine, &mut scene);
+            for node in [a, b] {
+                assert_eq!(scene.item(node).unwrap().node.height, expected + 4.);
+            }
+            assert_eq!(scene.item(live).unwrap().node.height, expected);
+        }
+    }
+    check(CoreEngine::new(&plan, 7, host()).unwrap());
+    check(
+        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
+            &plan,
+            7,
+            host(),
+            LINKS,
+        )
+        .unwrap(),
+    );
+    const STALE: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            parse: OLD.styles.unwrap().parse,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
+}
