@@ -116,20 +116,19 @@ pub struct Jdk(Option<PathBuf>);
 
 impl Jdk {
     pub fn resolve() -> Self {
-        let (home, source) = if let Some(home) = setting("JAVA_HOME") {
-            (Some(home), "JAVA_HOME")
-        } else {
-            let studio = "/Applications/Android Studio.app/Contents/jbr/Contents/Home";
-            if let Ok(jdk) = Self::at(Some(studio.into())) {
-                return jdk;
-            }
-            (None, "PATH")
-        };
-        Self::at(home).unwrap_or_else(|reason| {
-            unavailable(&format!(
-                "{source} requires Java and javac 17 or newer. {reason}"
-            ))
-        })
+        if let Some(home) = setting("JAVA_HOME") {
+            return Self::at(Some(home)).unwrap_or_else(|reason| {
+                panic!("JAVA_HOME requires Java and javac 17 or newer. {reason}")
+            });
+        }
+        let studio = "/Applications/Android Studio.app/Contents/jbr/Contents/Home";
+        Self::at(Some(studio.into()))
+            .or_else(|_| Self::at(None))
+            .unwrap_or_else(|reason| {
+                unavailable(&format!(
+                    "PATH requires Java and javac 17 or newer. {reason}"
+                ))
+            })
     }
 
     pub(super) fn at(home: Option<PathBuf>) -> Result<Self, String> {
@@ -189,7 +188,8 @@ impl Jdk {
         } else {
             cmd.env_remove("JAVA_HOME");
         }
-        // A launcher can print an option again as a system property under a different name.
+        // Launchers can print option values as properties. The Kotlin script also
+        // consults JAVACMD and can switch its main class before it invokes Java.
         for key in [
             "JAVA_TOOL_OPTIONS",
             "JDK_JAVA_OPTIONS",
@@ -197,6 +197,11 @@ impl Jdk {
             "JDK_JAVAC_OPTIONS",
             "JAVA_OPTS",
             "KOTLIN_OPTS",
+            "JAVACMD",
+            "KOTLIN_RUNNER",
+            "KOTLIN_COMPILER",
+            "KOTLIN_TOOL",
+            "KOTLIN_HOME",
         ] {
             cmd.env_remove(key);
         }
@@ -314,10 +319,7 @@ pub fn kotlin() -> Option<(PathBuf, PathBuf)> {
     if let Some(file) = &library {
         if !search.file(file) {
             search.check();
-            unavailable(&format!(
-                "KOTLIN_STDLIB file not found at {}",
-                file.display()
-            ));
+            panic!("KOTLIN_STDLIB file not found at {}", file.display());
         }
     }
     let mut candidates = Vec::new();
@@ -347,7 +349,7 @@ pub(super) fn kotlin_from(
         let Some(metadata) = search.metadata(&candidate, !explicit) else {
             if explicit {
                 search.check();
-                unavailable(&format!("KOTLINC not found at {}", candidate.display()));
+                panic!("KOTLINC not found at {}", candidate.display());
             }
             continue;
         };
@@ -381,10 +383,10 @@ pub(super) fn kotlin_from(
         }
         if explicit {
             search.check();
-            unavailable(&format!(
+            panic!(
                 "KOTLINC at {} needs an adjacent standard library or an explicit KOTLIN_STDLIB",
                 candidate.display()
-            ));
+            );
         }
     }
     search.check();

@@ -641,10 +641,16 @@ fn a_host_compiler_needs_permission_and_its_own_library() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new("exact-kotlinc");
     let compiler = dir.path().join("bin/kotlinc");
+    let find = |explicit, library| tools::kotlin_from(vec![compiler.clone()], library, explicit);
+    let absent = std::panic::catch_unwind(|| find(true, None)).expect_err("missing KOTLINC");
+    assert!(absent
+        .downcast_ref::<String>()
+        .unwrap()
+        .starts_with("KOTLINC not found"));
+    assert_eq!(find(false, None), None);
     fs::create_dir_all(compiler.parent().unwrap()).unwrap();
     fs::write(&compiler, []).unwrap();
     fs::set_permissions(&compiler, fs::Permissions::from_mode(0o644)).unwrap();
-    let find = |explicit, library| tools::kotlin_from(vec![compiler.clone()], library, explicit);
     let error = std::panic::catch_unwind(|| find(true, None)).expect_err("non-executable KOTLINC");
     assert!(error
         .downcast_ref::<String>()
@@ -657,7 +663,7 @@ fn a_host_compiler_needs_permission_and_its_own_library() {
     assert!(missing
         .downcast_ref::<String>()
         .unwrap()
-        .contains("explicit KOTLIN_STDLIB"));
+        .starts_with("KOTLINC at "));
     assert_eq!(find(false, None), None);
     assert_eq!(
         tools::kotlin_from(vec![compiler.join("kotlinc")], None, false),
@@ -779,7 +785,7 @@ fn jvm_failures_omit_option_announcements() {
 
 #[cfg(unix)]
 #[test]
-fn probe_children_do_not_inherit_options_that_print_properties() {
+fn probe_children_ignore_option_and_launcher_overrides() {
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new("exact-jdk-options");
     let home = dir.path();
@@ -800,6 +806,11 @@ fn probe_children_do_not_inherit_options_that_print_properties() {
             "JDK_JAVAC_OPTIONS",
             "JAVA_OPTS",
             "KOTLIN_OPTS",
+            "JAVACMD",
+            "KOTLIN_RUNNER",
+            "KOTLIN_COMPILER",
+            "KOTLIN_TOOL",
+            "KOTLIN_HOME",
         ] {
             assert!(
                 command.get_envs().any(|(k, v)| k == key && v.is_none()),
