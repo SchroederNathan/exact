@@ -148,6 +148,7 @@ fn remove_unused_stubs(classes: &Path) {
                 "exact.android.ExactActivity",
                 "exact.android.ExactCanvasView",
                 "exact.android.GestureController",
+                "exact.android.CanvasHitResult",
                 "exact.android.SceneImageDemandKt",
                 "exact.android.images.ImageStore",
             ]),
@@ -161,8 +162,12 @@ fn remove_unused_stubs(classes: &Path) {
         );
     }
     for helper in [
-        "getOwnsTouch",
-        "cancelPendingMotion",
+        "beginLayoutPan",
+        "continueLayoutPan",
+        "cancelLayoutPan",
+        "refreshLayoutPans",
+        "includePan",
+        "hasLayoutPan",
         "dispatchImageErrors",
         "choosePan",
     ] {
