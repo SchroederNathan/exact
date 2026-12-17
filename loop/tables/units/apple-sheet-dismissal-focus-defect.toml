@@ -1,5 +1,6 @@
 check = "cargo test -p exact-apple-tool --test dialog_access -- --ignored --nocapture --exact dialog_accessibility_follows_uikit_presentation"
 exclusive = ["simulator"]
+hourly_seconds = 190.0
 prebuilt = ["cache:apple-simulator"]
 
 gate = false
