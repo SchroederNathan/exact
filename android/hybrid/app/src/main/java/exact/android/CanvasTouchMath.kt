@@ -17,7 +17,7 @@ internal typealias NativeViewPreLayerPunch = (
     (Canvas, SceneNode, Float, Float) -> Unit,
 ) -> Unit
 
-internal fun isRippleTargetLiveInScene(
+internal fun isCanvasTargetLiveInScene(
     scene: SceneState,
     nodeId: Int,
     generation: Int,
@@ -38,9 +38,9 @@ internal fun isRippleTargetLiveInScene(
         }
         if (allowDialogRoot) return true
         val pid = node.parentId
-        if (pid == 0) return rootOverride == 0
+        if (pid == 0) return rootOverride == 0 && node.id in scene.roots
         if (pid == node.id) return false
-        node = scene.nodes[pid] ?: return rootOverride == 0
+        node = scene.nodes[pid] ?: return false
         steps++
     }
     return false

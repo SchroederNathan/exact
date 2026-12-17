@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -21,6 +22,57 @@ import kotlin.math.roundToInt
 internal fun GestureController.TransformState?.heightOr(layoutHeight: Float): Float {
     val sampled = this?.heightOverride ?: return layoutHeight
     return if (sampled.isFinite() && sampled >= 0f) sampled else layoutHeight
+}
+
+// NativeEvent tags from scene/tables/scene.json.
+private const val PAN = 29
+private const val PAN_RELEASE = 16
+private const val PAN_CANCEL = 37
+
+// A layout pan moves its own hit box. Keep the contact in canvas pixels until each delivery.
+internal class LayoutPan(
+    private val target: PanTarget,
+    private val scene: SceneState,
+    private val root: Int,
+    private val density: Float,
+    private var lastX: Float,
+    private var lastY: Float,
+    private val send: (Int, Int, String) -> Unit,
+) {
+    private var ended = false
+
+    fun refresh(currentRoot: Int = root) {
+        if (!ended && (currentRoot != root || !target.live(scene, root))) ended = true
+    }
+
+    fun move(x: Float, y: Float) {
+        refresh()
+        if (ended || (x == lastX && y == lastY)) return
+        val dx = (x - lastX) / density
+        val dy = (y - lastY) / density
+        if (!dx.isFinite() || !dy.isFinite()) return cancel()
+        lastX = x
+        lastY = y
+        send(target.id, PAN, "$dx,$dy")
+    }
+
+    fun release(x: Float, y: Float, vx: Float, vy: Float) {
+        move(x, y)
+        finish(!vx.isFinite() || !vy.isFinite(), vx, vy)
+    }
+
+    fun cancel() = finish(true, 0f, 0f)
+
+    private fun finish(cancelled: Boolean, vx: Float, vy: Float) {
+        refresh()
+        if (ended) return
+        ended = true
+        if (cancelled && target.policy and 16 != 0) {
+            send(target.id, PAN_CANCEL, "")
+        } else if (target.policy and 8 != 0) {
+            send(target.id, PAN_RELEASE, if (cancelled) "0,0" else "${vx / density},${vy / density}")
+        }
+    }
 }
 
 /**
@@ -154,6 +206,7 @@ class GestureController(
     private var anchorCenterYDp: Float = 0f
     private var gestureRecognized = false
     private val activePointerIds = ArrayList<Int>(4)
+    private var layoutPan: LayoutPan? = null
 
     // Continuous scroll=handoff coordination with ExactCanvasView's inner scrollable.
     private var handoffMode = HandoffMode.NONE
@@ -223,7 +276,33 @@ class GestureController(
         return false
     }
 
-    fun hasGestures(): Boolean = registrations.isNotEmpty() || hasReorderLists() || reorderActive || liftedActive
+    fun hasGestures(): Boolean =
+        layoutPan != null || registrations.isNotEmpty() || hasReorderLists() || reorderActive || liftedActive
+
+    internal fun beginLayoutPan(hit: CanvasHitResult?, event: MotionEvent, downX: Float, downY: Float): Boolean {
+        if (hit == null || !hit.hasPan || event.pointerCount != 1) return false
+        if (gestureRecognized || reorderArmed || handoffMode != HandoffMode.NONE) return false
+        val target = hit.choosePan(scene, canvasRoot, event.x - downX, event.y - downY) ?: return false
+        if (activeHitChain.isNotEmpty()) {
+            val now = nowSeconds()
+            for (pid in activePointerIds) stepPointer(pid, PHASE_CANCEL, event.x, event.y, now, EMPTY_LONGS)
+            resetTouchState()
+        }
+        val pan = LayoutPan(target, scene, canvasRoot, density, downX, downY, onCommit)
+        layoutPan = pan
+        pan.move(event.x, event.y)
+        return true
+    }
+
+    internal fun refreshLayoutPans(hit: CanvasHitResult?) {
+        hit?.refreshPans(scene, canvasRoot)
+        layoutPan?.refresh(canvasRoot)
+    }
+
+    internal fun cancelLayoutPan() {
+        layoutPan?.cancel()
+        layoutPan = null
+    }
 
     fun transformFor(nodeId: Int): TransformState? {
         if (transforms.isEmpty() && scales.isEmpty() && reorderSiblingOffsets.isEmpty()) {
@@ -725,6 +804,22 @@ class GestureController(
         return ok
     }
 
+    internal fun continueTouch(event: MotionEvent, scrollId: Int, velocity: VelocityTracker?): TouchDecision {
+        val pan = layoutPan ?: return onTouchEvent(event, SceneNode.EMPTY_INTS, scrollId)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> pan.move(event.x, event.y)
+            MotionEvent.ACTION_UP -> {
+                layoutPan = null
+                velocity?.computeCurrentVelocity(1000)
+                pan.release(event.x, event.y, velocity?.xVelocity ?: 0f, velocity?.yVelocity ?: 0f)
+            }
+            // Keep consuming the contact until its last pointer lifts.
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> pan.cancel()
+            else -> cancelLayoutPan()
+        }
+        return TouchDecision.CLAIMED
+    }
+
     fun onTouchEvent(
         event: MotionEvent,
         hitGestureChain: IntArray,
@@ -1218,6 +1313,7 @@ class GestureController(
     }
 
     fun destroy() {
+        cancelLayoutPan()
         hostView.removeCallbacks(deadlineRunnable)
         pendingDeadlineS = -1.0
         stopAnimation()

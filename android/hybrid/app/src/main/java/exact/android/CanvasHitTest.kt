@@ -1,7 +1,16 @@
 package exact.android
 
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+
+internal class PanTarget(val id: Int, val generation: Int, val policy: Int, val scrollCount: Int) {
+    fun live(scene: SceneState, root: Int): Boolean {
+        val node = scene.nodes[id] ?: return false
+        return node.motion?.policy == policy && !node.isDisabled && !node.isPointerNone &&
+            isCanvasTargetLiveInScene(scene, id, generation, root)
+    }
+}
 
 internal data class CanvasHitResult(
     var pressableId: Int = 0,
@@ -31,8 +40,15 @@ internal data class CanvasHitResult(
     }
 
     private var axes = 3
-    private data class Candidate(val id: Int, val generation: Int, val axes: Int)
+    private data class Candidate(val id: Int, val generation: Int, val axes: Int) {
+        fun scroller(scene: SceneState, axis: Int): SceneNode? {
+            if (axes and axis == 0) return null
+            return scene.nodes[id]?.takeIf { it.generation == generation && it.isScrollable && !it.inert }
+        }
+    }
     private val candidates = ArrayList<Candidate>(2)
+    private var pans: ArrayList<PanTarget>? = null
+    val hasPan get() = !pans.isNullOrEmpty()
 
     // The hit unwinds from child to parent. An outer policy cannot revoke an inner pan.
     fun include(node: SceneNode) {
@@ -44,6 +60,15 @@ internal data class CanvasHitResult(
             else -> 3
         }
         if (node.hasGesture || node.isReorderHandle) gestures.add(node.id)
+        includeScroll(node)
+        val policy = node.motion?.policy ?: 0
+        if (policy and 4 != 0 && !node.isDisabled && !node.isPointerNone) {
+            val targets = pans ?: ArrayList<PanTarget>(1).also { pans = it }
+            targets.add(PanTarget(node.id, node.generation, policy, candidates.size))
+        }
+    }
+
+    private fun includeScroll(node: SceneNode) {
         if (!node.isScrollable || axes == 0) return
         if (axes == ExactCanvasView.SCROLL_AXIS_X && !node.canScrollX) return
         if (axes == ExactCanvasView.SCROLL_AXIS_Y && !node.canScrollY) return
@@ -52,16 +77,37 @@ internal data class CanvasHitResult(
         if (scrollId == 0) scrollId = node.id
     }
 
+    fun discardPans() { pans = null }
+
+    fun refreshPans(scene: SceneState, root: Int) {
+        pans?.removeAll { !it.live(scene, root) }
+    }
+
+    fun choosePan(scene: SceneState, root: Int, dx: Float, dy: Float): PanTarget? {
+        if (!dx.isFinite() || !dy.isFinite() || (dx == 0f && dy == 0f)) return null
+        val x = abs(dx)
+        val y = abs(dy)
+        val axis = if (x >= y) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
+        return pans?.firstOrNull { target ->
+            target.live(scene, root) && when (target.policy and 3) {
+                1 -> true
+                2 -> y > x
+                3 -> x > y
+                // Only scrollers between the contact and this handler compete for an automatic pan.
+                else -> (0 until target.scrollCount).none { index ->
+                    val node = candidates[index].scroller(scene, axis) ?: return@none false
+                    if (x >= y) node.canScrollX else node.canScrollY && (dy < 0f || node.scrollY > 0.5f)
+                }
+            }
+        }
+    }
+
     fun live(scene: SceneState, id: Int) =
         candidates.any { it.id == id && scene.nodes[id]?.generation == it.generation }
 
     fun choose(scene: SceneState, dx: Float, dy: Float): ExactCanvasView.ScrollAxisLock {
         val axis = if (dx > dy) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
-        val valid = candidates.filter { c ->
-            val n = scene.nodes[c.id]
-            n != null && n.generation == c.generation && n.isScrollable && !n.inert &&
-                (c.axes and axis) != 0
-        }
+        val valid = candidates.filter { it.scroller(scene, axis) != null }
         if (valid.isEmpty()) return ExactCanvasView.ScrollAxisLock(0, ExactCanvasView.SCROLL_AXIS_NONE)
         val ids = IntArray(valid.size) { valid[it].id }
         return ExactCanvasView.pickScrollAxisLock(scene, ids, ids[0], dx, dy)
@@ -231,10 +277,10 @@ private fun hitTestNode(
         return true
     }
     if (!node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
-        node.bgColor == 0 && (!node.isPressable || node.isDisabled) && (node.motion?.touch ?: 0) == 0) return false
+        node.bgColor == 0 && (!node.isPressable || node.isDisabled) && (node.motion?.policy ?: 0) == 0) return false
     if (EXACT_NATIVE_VIEWS_ENABLED && nativeViewsEnabled &&
         !node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
-        (!node.isPressable || node.isDisabled) && (node.motion?.touch ?: 0) == 0 &&
+        (!node.isPressable || node.isDisabled) && (node.motion?.policy ?: 0) == 0 &&
         node.shownWidth > 0f && effH > 0f && !pointInsideRoundedNativeNode(node, nx, ny, effH)
     ) return false
     if (EXACT_NATIVE_VIEWS_ENABLED) out.hitAny = true
