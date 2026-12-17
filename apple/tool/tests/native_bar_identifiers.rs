@@ -732,19 +732,53 @@ enum Main {
       session.syncTabBarHost()
       selection.invalidate()
       let selected = controller.tabs[1]
-      check(controller.selectedTab === selected && controller.selectedIndex == 1
-            && nav.parent === selected.viewController && nav.view.superview === nav.parent?.view,
-            "the committed tab must immediately own the navigation stack")
+      func ownsStack() -> Bool {
+        controller.selectedTab === selected && controller.selectedIndex == 1
+          && nav.parent === selected.viewController && nav.view.superview === nav.parent?.view
+      }
+      check(ownsStack(), "the committed tab must immediately own the navigation stack")
       check(animated == !UIAccessibility.isReduceMotionEnabled,
             "a visible tab change must respect the system motion preference")
       if hosted {
         if let transition = controller.transitionCoordinator {
           await withCheckedContinuation { done in
-            _ = transition.animate(alongsideTransition: nil) { _ in done.resume() }
+            let registered = transition.animate(alongsideTransition: nil) { context in
+              check(!context.isCancelled, "the tab transition was cancelled")
+              done.resume()
+            }
+            check(registered, "UIKit declined the tab completion callback")
           }
         }
-        check(nav.view.window === window && nav.view.isDescendant(of: controller.view),
-              "the navigation stack must be visible when the tab transition finishes")
+        check(ownsStack(), "the selected tab must still own the stack after the transition")
+        check(window.windowScene?.activationState == .foregroundActive,
+              "tab visibility requires an active scene")
+        func showsStack() -> Bool {
+          guard nav.view.window === window, nav.view.isDescendant(of: controller.view) else { return false }
+          var visible = nav.view.convert(nav.view.bounds, to: window)
+          var ancestor: UIView? = nav.view
+          while let view = ancestor {
+            if view.isHidden || view.alpha == 0 { return false }
+            if view.clipsToBounds || view === window {
+              visible = visible.intersection(view.convert(view.bounds, to: window))
+            }
+            ancestor = view.superview
+          }
+          return !visible.isEmpty
+        }
+        check(showsStack(), "the navigation stack must be visible when the tab transition finishes")
+        let slot = selected.viewController!.view!
+        slot.isHidden = true
+        check(!showsStack(), "a hidden tab must not count as visible")
+        slot.isHidden = false
+        let alpha = nav.view.alpha
+        nav.view.alpha = 0
+        check(!showsStack(), "a transparent stack must not count as visible")
+        nav.view.alpha = alpha
+        let transform = nav.view.transform
+        nav.view.transform = CGAffineTransform(translationX: 2 * window.bounds.width, y: 0)
+        check(!showsStack(), "an offscreen stack must not count as visible")
+        nav.view.transform = transform
+        check(showsStack(), "the visibility controls must restore the selected stack")
       }
     }
 
