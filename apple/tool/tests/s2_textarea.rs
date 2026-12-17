@@ -6,7 +6,7 @@
 use exact_apple_tool::{
     build::{scene_headers, TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION, TEXT_INPUT_HINTS},
     run_swift_in, sdk_tool,
-    simulator::{simctl_output, Simulator},
+    simulator::simctl_output,
     strings,
 };
 use std::{
@@ -17,6 +17,16 @@ use std::{
 };
 
 const WITNESS: &str = "textarea-collapses-bidi-selection";
+
+#[path = "support/automation.rs"]
+mod automation;
+
+#[test]
+fn failed_startup_and_assertions_keep_the_cleanup_error_and_retry_deletion() {
+    automation::check_cleanup(
+        textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2,
+    );
+}
 
 // Build one additional copy for all writer mutations. Every launch chooses one
 // mutation, and the same copy with no mutation must pass the same checks as the clean build.
@@ -331,50 +341,50 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let (inputs, seeds) = seeded_sources(dir, &sources);
     let mutated = compile("mutated", true, &inputs);
 
-    let mut sim =
-        Simulator::named_for_automation(&format!("textarea-{}", std::process::id())).unwrap();
-    let run = |bin: &Path, name: &str, seconds| {
-        simctl_output(
-            &["spawn", &sim.id, bin.to_str().unwrap(), name],
-            Duration::from_secs(seconds),
-        )
-        .unwrap()
-    };
-    // The first UIKit process also waits for services starting after SpringBoard.
-    for (bin, seconds) in [(&canvas, 120), (&core, 30), (&mutated, 30)] {
-        let output = run(bin, "clean", seconds);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.lines().any(|line| line == "S2_TEXTAREA_SIM_PASSED"),
-            "{}: {output:?}",
-            bin.display()
-        );
-    }
-    let refuse = |bin: &Path, name: &str, expected: &str| {
-        let output = run(bin, name, 30);
-        assert_eq!(output.status.code(), Some(2), "{name}: {output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let observed = stderr
-            .lines()
-            .find_map(|line| line.strip_prefix("FAIL: "))
-            .unwrap_or_else(|| panic!("{name}: {output:?}"));
-        assert_eq!(observed, expected, "{name}");
-        eprintln!("{name} refused: {observed}");
-        observed.to_owned()
-    };
-    refuse(
-        &unobserved,
-        "unobserved",
-        "single-line field must deliver only the subscribed focus event",
-    );
-    let mut witness = None;
-    for (name, expected) in seeds {
-        let observed = refuse(&mutated, name, &expected);
-        if name == WITNESS {
-            witness = Some(observed);
+    let refused = automation::with_simulator("textarea", |sim| {
+        let run = |bin: &Path, name: &str, seconds| {
+            simctl_output(
+                &["spawn", &sim.id, bin.to_str().unwrap(), name],
+                Duration::from_secs(seconds),
+            )
+            .unwrap()
+        };
+        // The first UIKit process also waits for services starting after SpringBoard.
+        for (bin, seconds) in [(&canvas, 120), (&core, 30), (&mutated, 30)] {
+            let output = run(bin, "clean", seconds);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success()
+                    && stdout.lines().any(|line| line == "S2_TEXTAREA_SIM_PASSED"),
+                "{}: {output:?}",
+                bin.display()
+            );
         }
-    }
-    sim.delete().unwrap();
-    let refused = witness.unwrap();
+        let refuse = |bin: &Path, name: &str, expected: &str| {
+            let output = run(bin, name, 30);
+            assert_eq!(output.status.code(), Some(2), "{name}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let observed = stderr
+                .lines()
+                .find_map(|line| line.strip_prefix("FAIL: "))
+                .unwrap_or_else(|| panic!("{name}: {output:?}"));
+            assert_eq!(observed, expected, "{name}");
+            eprintln!("{name} refused: {observed}");
+            observed.to_owned()
+        };
+        refuse(
+            &unobserved,
+            "unobserved",
+            "single-line field must deliver only the subscribed focus event",
+        );
+        let mut witness = None;
+        for (name, expected) in seeds {
+            let observed = refuse(&mutated, name, &expected);
+            if name == WITNESS {
+                witness = Some(observed);
+            }
+        }
+        witness.unwrap()
+    });
     eprintln!("seed refused: textarea-collapses-bidi-selection :: {refused}");
 }
