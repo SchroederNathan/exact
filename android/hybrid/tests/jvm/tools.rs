@@ -2,10 +2,11 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn setting(key: &str) -> Option<PathBuf> {
+pub(super) fn setting(key: &str) -> Option<PathBuf> {
     env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -95,7 +96,7 @@ pub(super) fn jdk_major(program: &str, output: &[u8]) -> Option<u32> {
 // A launcher whose interpreter is missing also fails to spawn with NotFound.
 pub(super) fn launcher(program: &OsStr) -> Option<PathBuf> {
     let path = Path::new(program);
-    let present = |p: &Path| !matches!(p.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let present = |p: &Path| !matches!(p.symlink_metadata(), Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
     if path.components().count() > 1 {
         return present(path).then(|| path.to_path_buf());
     }
@@ -141,8 +142,7 @@ impl Jdk {
             let out = match cmd.arg("-version").output() {
                 Ok(out) => out,
                 Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound
-                        && launcher(cmd.get_program()).is_none() =>
+                    if e.kind() == ErrorKind::NotFound && launcher(cmd.get_program()).is_none() =>
                 {
                     return Err(format!("{path} not found"));
                 }
@@ -203,7 +203,7 @@ impl Search {
     fn inspect<T>(&mut self, path: &Path, result: std::io::Result<T>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(e) => {
                 self.0
                     .get_or_insert_with(|| format!("cannot inspect {}: {e}", path.display()));
@@ -275,7 +275,7 @@ pub(super) fn sdk_from(roots: &[PathBuf], minimum: u32, allow_newer: bool) -> Pa
     ))
 }
 
-pub fn kotlin() -> (Option<PathBuf>, Option<PathBuf>) {
+pub fn kotlin() -> Option<(PathBuf, PathBuf)> {
     let studio = "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc";
     let path = env::var_os("PATH").unwrap_or_default();
     let selected = setting("KOTLINC");
@@ -304,18 +304,44 @@ pub fn kotlin() -> (Option<PathBuf>, Option<PathBuf>) {
                 .map(|dir| dir.join("kotlinc")),
         );
     }
-    let mut first = None;
+    kotlin_from(candidates, library, selected.is_some())
+}
+
+pub(super) fn kotlin_from(
+    candidates: Vec<PathBuf>,
+    library: Option<PathBuf>,
+    explicit: bool,
+) -> Option<(PathBuf, PathBuf)> {
+    let mut search = Search::default();
     for candidate in candidates {
-        let Some(metadata) = search.inspect(&candidate, candidate.metadata()) else {
+        let metadata = candidate.metadata();
+        if !explicit
+            && metadata
+                .as_ref()
+                .is_err_and(|e| e.kind() == ErrorKind::NotADirectory)
+        {
+            continue;
+        }
+        let Some(metadata) = search.inspect(&candidate, metadata) else {
+            if explicit {
+                search.check();
+                unavailable(&format!("KOTLINC not found at {}", candidate.display()));
+            }
             continue;
         };
         if !metadata.is_file() {
+            assert!(!explicit, "KOTLINC is not a file: {}", candidate.display());
             continue;
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             if metadata.permissions().mode() & 0o111 == 0 {
+                assert!(
+                    !explicit,
+                    "KOTLINC is not executable: {}",
+                    candidate.display()
+                );
                 continue;
             }
         }
@@ -329,16 +355,16 @@ pub fn kotlin() -> (Option<PathBuf>, Option<PathBuf>) {
                 .into_iter()
                 .find(|p| search.file(p))
         }) {
-            return (Some(compiler), Some(stdlib));
+            return Some((compiler, stdlib));
         }
-        first.get_or_insert(compiler);
+        if explicit {
+            search.check();
+            unavailable(&format!(
+                "KOTLINC at {} needs an adjacent standard library or an explicit KOTLIN_STDLIB",
+                candidate.display()
+            ));
+        }
     }
     search.check();
-    if let Some(path) = selected {
-        if first.is_none() {
-            unavailable(&format!("KOTLINC is not executable at {}", path.display()));
-        }
-    }
-    // Predictive Back can supply a missing compiler or library from Gradle.
-    (first, library)
+    None
 }

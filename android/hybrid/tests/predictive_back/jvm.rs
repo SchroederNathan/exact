@@ -431,19 +431,12 @@ fn cached_kotlin(cache: &Path, library: Option<PathBuf>) -> Option<(PathBuf, Pat
 }
 
 fn back_kotlin() -> (PathBuf, Vec<OsString>) {
-    let (compiler, library) = tools::kotlin();
-    let cache = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(|home| PathBuf::from(home).join(".gradle/caches/modules-2/files-2.1"));
-    let cached = |module: &str| cached_jar(cache.as_deref()?, module);
-    if let Some(compiler) = compiler {
-        let library = library
-            .or_else(|| cached("org.jetbrains.kotlin/kotlin-stdlib"))
-            .unwrap_or_else(|| {
-                tools::unavailable("Kotlin standard library missing from the host and Gradle cache")
-            });
+    if let Some((compiler, library)) = tools::kotlin() {
         return (library, vec![compiler.into_os_string()]);
     }
+    let cache = tools::setting("HOME").map(|home| home.join(".gradle/caches/modules-2/files-2.1"));
+    let cached = |module: &str| cached_jar(cache.as_deref()?, module);
+    let library = tools::setting("KOTLIN_STDLIB");
     let (compiler, library) = cache
         .as_deref()
         .and_then(|cache| cached_kotlin(cache, library))
@@ -532,6 +525,7 @@ fn a_broken_launcher_is_distinct_from_a_missing_compiler() {
     let compiler = dir.path().join("javac");
     assert_eq!(tools::launcher(compiler.as_os_str()), None);
     fs::write(&compiler, b"#!/missing/interpreter\n").unwrap();
+    assert_eq!(tools::launcher(compiler.join("javac").as_os_str()), None);
     assert_eq!(tools::launcher(compiler.as_os_str()), Some(compiler));
 }
 
@@ -574,6 +568,52 @@ fn gradle_fallback_selects_the_newest_primary_jar() {
     jar("2.4.9", "");
     let expected = jar("2.4.10", "");
     assert_eq!(cached_jar(cache.path(), module), Some(expected));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_compiler_needs_permission_and_its_own_library() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("exact-kotlinc");
+    let compiler = dir.path().join("bin/kotlinc");
+    fs::create_dir_all(compiler.parent().unwrap()).unwrap();
+    fs::write(&compiler, []).unwrap();
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o644)).unwrap();
+    let find = |explicit, library| tools::kotlin_from(vec![compiler.clone()], library, explicit);
+    let error = std::panic::catch_unwind(|| find(true, None)).expect_err("non-executable KOTLINC");
+    assert!(error
+        .downcast_ref::<String>()
+        .unwrap()
+        .starts_with("KOTLINC is not executable:"));
+    assert_eq!(find(false, None), None);
+    fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
+    let missing = std::panic::catch_unwind(|| find(true, None))
+        .expect_err("an explicit compiler must never pick an unrelated library");
+    assert!(missing
+        .downcast_ref::<String>()
+        .unwrap()
+        .contains("explicit KOTLIN_STDLIB"));
+    assert_eq!(find(false, None), None);
+    assert_eq!(
+        tools::kotlin_from(vec![compiler.join("kotlinc")], None, false),
+        None
+    );
+    let path = compiler.canonicalize().unwrap();
+    let external = dir.path().join("standalone.jar");
+    fs::write(&external, []).unwrap();
+    assert_eq!(
+        find(true, Some(external.clone())),
+        Some((path.clone(), external))
+    );
+    let adjacent = path
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("lib/kotlin-stdlib.jar");
+    fs::create_dir_all(adjacent.parent().unwrap()).unwrap();
+    fs::write(&adjacent, []).unwrap();
+    assert_eq!(find(false, None), Some((path, adjacent)));
 }
 
 #[test]

@@ -60,14 +60,8 @@ impl Drop for TempDir {
 fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     let jdk = tools::Jdk::resolve();
     let android_jar = tools::android_jar(36, false);
-    let (compiler, library) = tools::kotlin();
-    let kotlinc = compiler.unwrap_or_else(|| tools::unavailable("kotlinc required"));
-    let stdlib = library.unwrap_or_else(|| {
-        tools::unavailable(&format!(
-            "kotlin-stdlib.jar not found beside {}",
-            kotlinc.display()
-        ))
-    });
+    let (kotlinc, stdlib) = tools::kotlin()
+        .unwrap_or_else(|| tools::unavailable("kotlinc and kotlin-stdlib.jar required"));
 
     let root = repo_root();
     let nanos = std::time::SystemTime::now()
@@ -319,17 +313,19 @@ object PlainStubParityTest {
     if stub_facade.exists() {
         fs::remove_file(&stub_facade).unwrap();
     }
-    let plain_run_cp = format!(
-        "{}:{}:{}:{}:{}",
-        stub_android_classes.display(),
-        plain_test_classes.display(),
-        stub_classes.display(),
-        android_jar.display(),
-        stdlib.display(),
-    );
+    let plain_run_cp = std::env::join_paths([
+        &stub_android_classes,
+        &plain_test_classes,
+        &stub_classes,
+        &android_jar,
+        &stdlib,
+    ])
+    .unwrap();
     let plain_stdout = run_checked(
         jdk.command("java")
-            .args(["-cp", &plain_run_cp, "exact.android.PlainStubParityTest"]),
+            .arg("-cp")
+            .arg(&plain_run_cp)
+            .arg("exact.android.PlainStubParityTest"),
         "java PlainStubParityTest (stub variant with ExactNativeViewHostStubKt.class deleted)",
     );
     assert!(
@@ -363,15 +359,15 @@ object PlainStubParityTest {
     if stub_video_facade.exists() {
         fs::remove_file(&stub_video_facade).unwrap();
     }
-    let stub_video_run_cp = format!(
-        "{}:{}:{}:{}",
-        stub_android_classes.display(),
-        stub_video_classes.display(),
-        android_jar.display(),
-        stdlib.display(),
-    );
+    let stub_video_run_cp = std::env::join_paths([
+        &stub_android_classes,
+        &stub_video_classes,
+        &android_jar,
+        &stdlib,
+    ])
+    .unwrap();
     let stub_video_stdout = run_checked(
-        jdk.command("java").args(["-cp", &stub_video_run_cp, "exact.android.VideoCanvasTest"]),
+        jdk.command("java").arg("-cp").arg(&stub_video_run_cp).arg("exact.android.VideoCanvasTest"),
         "java VideoCanvasTest (plain-video stub variant with ExactNativeViewHostStubKt.class deleted)",
     );
     assert!(
@@ -379,17 +375,19 @@ object PlainStubParityTest {
         "unexpected plain-video stub VideoCanvasTest output: {stub_video_stdout}"
     );
 
-    let run_cp = format!(
-        "{}:{}:{}:{}:{}",
-        stub_android_classes.display(),
-        full_classes.display(),
-        shell_classes.display(),
-        android_jar.display(),
-        stdlib.display(),
-    );
+    let run_cp = std::env::join_paths([
+        &stub_android_classes,
+        &full_classes,
+        &shell_classes,
+        &android_jar,
+        &stdlib,
+    ])
+    .unwrap();
     let stdout = run_checked(
         jdk.command("java")
-            .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"]),
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.AndroidHybridRegressionTest"),
         "java AndroidHybridRegressionTest",
     );
     assert!(
@@ -398,7 +396,9 @@ object PlainStubParityTest {
     );
     let video_stdout = run_checked(
         jdk.command("java")
-            .args(["-cp", &run_cp, "exact.android.VideoCanvasTest"]),
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.VideoCanvasTest"),
         "java VideoCanvasTest",
     );
     assert!(

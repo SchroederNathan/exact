@@ -948,14 +948,8 @@ component NotFound:
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let jdk = tools::Jdk::resolve();
         let android_jar = tools::android_jar(36, true);
-        let (compiler, library) = tools::kotlin();
-        let kotlinc = compiler.unwrap_or_else(|| tools::unavailable("kotlinc required"));
-        let kotlin_stdlib = library.unwrap_or_else(|| {
-            tools::unavailable(&format!(
-                "kotlin-stdlib.jar not found beside {}",
-                kotlinc.display()
-            ))
-        });
+        let (kotlinc, kotlin_stdlib) = tools::kotlin()
+            .unwrap_or_else(|| tools::unavailable("kotlinc and kotlin-stdlib.jar required"));
 
         let scratch = ScratchDir(
             std::env::temp_dir().join(format!("exact-android-nv-jvm-{}", std::process::id())),
@@ -1138,14 +1132,14 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             tools::diagnostic(&test_status.stderr)
         );
 
-        let cp = format!(
-            "{}:{}:{}:{}:{}",
-            test_classes.display(),
-            prod_classes.display(),
-            stub_classes.display(),
-            kotlin_stdlib.display(),
-            android_jar.display()
-        );
+        let cp = std::env::join_paths([
+            &test_classes,
+            &prod_classes,
+            &stub_classes,
+            &kotlin_stdlib,
+            &android_jar,
+        ])
+        .unwrap();
         let ordinals = [
             NativeEvent::Activate as u32,
             NativeEvent::Focus as u32,
