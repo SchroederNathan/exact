@@ -103,6 +103,12 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     send otherReply = storeDraft("again")"#,
         );
         let two = replace_fixture(&two, "    showModal(\"notice\")\n", "");
+        let two = replace_fixture(
+            &two,
+            "      input blur=refuseBlur",
+            r#"      input blur=pick("other") aria-label="Select tab" testId="compete"
+      input blur=refuseBlur"#,
+        );
         let branch = format!("{indent}if {condition}.name == \"redirected\":");
         let rows = (0..32)
             .map(|i| format!("{indent}  text `Second {i} ${{blurred}}`"))

@@ -2,7 +2,7 @@ let regionScope,regionVisit;
 function turn(...a){
   const token=regionVisit?.token,o=routeTop();
   const v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;
-  if(routeTop()!==o&&regionVisit?.token===token)regionVisit=null;
+  if(!routeBlur.field&&v==='Accepted'&&routeTop()!==o&&regionVisit?.token===token)regionVisit=null;
   if(routeBlur.field&&(p||v==='Accepted'))routeBlur.steps.push(()=>turn(...a));
   if(!p)return v;
   if(routeBlur.field){routeBlur.pending={regionPending:p,again:routeBlur.steps};return v;}

@@ -350,6 +350,30 @@ export function blurRedirectTests(page,once){
    accepted([...opened('/'),['focus','/'],['message','nav','/']])]);
  });
  for(const name of ['blur-two-flat-release','blur-two-view-release']){
+  test(name+' keeps a pending Back when a competing redirect is refused',async()=>{
+   const run=mutate=>heldRoutes(name,async(e,release)=>{
+    await e("click('push');get('modal-blur').focus();navigation.back().finished");
+    expect(await e('waiting')).toBe('redirected');
+    const refused=await e(`(()=>{
+     get('compete').focus();
+     const push=history.pushState;
+     let url;
+     history.pushState=(_,__,path)=>{url=path;throw new DOMException('refused','SecurityError')};
+     try{click('back')}finally{history.pushState=push}
+     return [url,readState()];
+    })()`);
+    await release('redirected');
+    const settled=await e('[readState(),navigation.canGoForward]');
+    await e('navigation.forward().finished');
+    return [refused,settled,await e('readState()')];
+   },mutate);
+   const state=(url,route,saved)=>[url,route,saved?'1':'0',saved?['/detail','/redirect']:['/detail'],
+    saved?[['/redirect','redirect']]:[],['modal-blur'],[]];
+   const pending=state('/','/detail',false),refused=['/other',pending];
+   expect(await run()).toEqual([refused,[state('/redirect','/redirect',true),true],state('/detail','/detail',true)]);
+   const canceled=await run(s=>once(s,"!routeBlur.field&&v==='Accepted'&&routeTop()!==o","routeTop()!==o"));
+   expect(canceled).toEqual([refused,[pending,true],state('/detail','/detail',false)]);
+  });
   test(name+' keeps both field edits when each redirect loads a different module',async()=>{
    const run=mutate=>heldRoutes(name,async(e,release)=>{
     await e("get('modal-blur').focus();click('push');get('refuse-blur').focus()");
