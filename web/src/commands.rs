@@ -860,7 +860,7 @@ pub(crate) fn scheme_turn(
         ),
         (
             "/*scheme.release*/",
-            if !cold && crate::routes::commit_blurs(plan) {
+            if crate::routes::commit_blurs(plan) {
                 "if(routeBlur.field)schemeNext??=previousScheme;else releaseScheme(previousScheme);"
             } else {
                 "releaseScheme(previousScheme);"

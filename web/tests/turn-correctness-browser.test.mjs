@@ -210,6 +210,26 @@ test('a focused field submits on blur through the deferred navigation module',as
   .toEqual([[],null,['routeFocus is not defined']]);
 });
 
+test('static route documents handle blur without shipping the inactive router',async()=>{
+ for(const name of ['blur-static','blur-static-release']){
+  const routed=name==='blur-static';
+  const result=await page(name,evaluate=>evaluate(`(()=>{
+   get('name').focus();
+   get('name').blur();
+   const value=[get('count').textContent,document.documentElement.style.colorScheme,pageErrors];
+   const cookie=document.cookie.split('; ').find(value=>value.startsWith('exact-scheme-'));
+   if(cookie)document.cookie=cookie+'; Path=/; Max-Age=0';
+   return value;
+  })()`),s=>{
+   for(const marker of ['function routeFocus(','routeBlur','_retireBlur']){
+    expect(s.includes(marker),name+' '+marker).toBe(routed);
+   }
+   return s;
+  },"document.readyState==='complete'");
+  expect(result).toEqual(['1','light',[]]);
+ }
+});
+
 function singleTimer(){
  let pending,now=0;
  window.armed=[];

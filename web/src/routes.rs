@@ -1430,14 +1430,14 @@ fn route_frame(view: String, id: usize) -> Result<String, String> {
     checked_route_hooks(view, &[(&anchor, &replacement)])
 }
 
-/// Whether the route commit blurs a focused field that listens for `blur`. Where this holds,
-/// the commit reads what each `blur` listener's attachment writes (`events::focused_blur`).
+/// A cold region can contain a field before the route session takes over its events.
 pub(crate) fn commit_blurs(plan: &Plan) -> bool {
     plan.router.is_some()
         && plan
             .handlers
             .iter()
             .any(|h| h.event == exact_plan::EventKind::Blur)
+        && activated(plan, plan.facts.development)
 }
 
 #[cfg(test)]

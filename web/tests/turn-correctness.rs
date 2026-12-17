@@ -191,6 +191,23 @@ fn nested_focus_commit_fixture_publishes() {
 
 #[test]
 fn route_blur_fixtures_publish() {
+    covered_publications(
+        "blur-static",
+        r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+  notfound render=build
+component App:
+  state count = 0
+  action leave:
+    count = count + 1
+    setScheme("light")
+  view:
+    column:
+      input blur=leave aria-label="Name" testId="name"
+      text `${count}` testId="count"
+"#,
+    );
     let source = include_str!("fixtures/turn-blur.contract");
     covered_publications("blur", source);
     let viewport = replace_fixture(

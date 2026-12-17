@@ -316,7 +316,8 @@ pub(crate) fn script(
         js.push_str(&session);
     }
     // A deferred navigation module and the first request share the same blur state.
-    if crate::routes::commit_blurs(plan) {
+    let route_blur = routed && crate::routes::commit_blurs(plan);
+    if route_blur {
         js.push_str("const routeBlur={};");
     }
     let persisted_slots = crate::web_persist::eligible_slots(plan, census, &reached);
@@ -950,7 +951,7 @@ pub(crate) fn script(
     row_hooks.settle_cancelled_input = !routed;
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));
-    row_hooks.route_blur = crate::routes::commit_blurs(plan);
+    row_hooks.route_blur = route_blur;
     row_hooks.cache_journal = plan.facts.cache_journal.get();
     row_hooks.unbound_multi_input = !routed
         && multi
