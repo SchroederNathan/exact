@@ -776,6 +776,9 @@ fn decode_reorder_sync(bytes: &[u8]) -> Option<(Vec<ReorderListDesc>, Vec<Reorde
 mod tests {
     use super::*;
 
+    #[cfg(all(exact_native, exact_android_canvas))]
+    mod layout_pan;
+
     #[test]
     fn named_height_uses_the_last_position_and_returns_on_no_write() {
         let mut s = HybridGestureSession::new(8.0);
