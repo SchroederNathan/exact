@@ -1163,6 +1163,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "reactivated title missed the new bar material",
         ),
         (
+            "(touched != nil || title.needsAppearance)",
+            "(touched != nil)",
+            "search lost the deferred subtitle",
+        ),
+        (
             "touched.contains(title.subtitle)",
             "false",
             "subtitle update lost nonbreaking space",
@@ -1229,6 +1234,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         ),
     ] {
         if (from == "touched.contains(title.subtitle)"
+            || from.starts_with("(touched != nil")
             || from.starts_with("projectNativeNavigationItem"))
             && !stdout.contains("CHROME_NATIVE_SUBTITLE")
         {
@@ -1321,6 +1327,11 @@ extension SessionView {{
             "navigationItem.largeTitleDisplayMode = .always",
             "navigationItem.largeTitleDisplayMode = .never",
             "missing native results title",
+        ),
+        (
+            "host?.refreshChromeTitles(nil, restored: nav)",
+            "",
+            "dismissal skipped the restored title",
         ),
         (
             "nav.setNavigationBarHidden(priorBar.hidden, animated: false)",

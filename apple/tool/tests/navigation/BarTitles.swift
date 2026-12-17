@@ -46,6 +46,22 @@ extension ChromeBarItemsMain {
         && item.scrollEdgeAppearance?.shadowColor == .systemOrange,
       "detachment before projection lost bar material")
     nav.setViewControllers(stack, animated: false)
+    session.applyNavigationChrome(changed: true, coverage: [])
+    session.projectedSubtitles.removeAll()
+    nav.setViewControllers([stack[0]], animated: false)
+    snap.subtitles[31] = "While searching"
+    session.refreshChromeTitles([31])
+    session.refreshChromeTitles(nil, restored: nav)
+    check(session.projectedSubtitles.isEmpty, "search notified a detached page")
+    nav.setViewControllers(stack, animated: false)
+    session.refreshChromeTitles(nil, restored: UINavigationController())
+    check(session.projectedSubtitles.isEmpty, "another bar consumed the deferred title")
+    session.refreshChromeTitles(nil, restored: nav)
+    session.refreshChromeTitles(nil, restored: nav)
+    check(
+      projected("While searching"), "search lost the deferred subtitle or repeated its callback")
+    check(item.standardAppearance?.shadowColor == .magenta, "search lost module appearance")
+    session.projectedSubtitles.removeAll()
     session.entriesByOutlet[1]?.removeLast()
     session.applyNavigationChrome(changed: true, coverage: [])
     snap.subtitles[31] = "Retained"

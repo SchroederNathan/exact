@@ -512,18 +512,20 @@ extension SessionView {
     return row
   }
 
-  func refreshChromeTitles(_ touched: Set<UInt32>?) {
+  func refreshChromeTitles(_ touched: Set<UInt32>?, restored nav: UINavigationController? = nil) {
     guard let cache = ChromeBarCache.attached(to: self), let scene = snapshot else { return }
     for title in cache.titles.values {
       guard let controller = title.controller else { continue }
+      if let nav, !title.needsAppearance || controller.navigationController !== nav { continue }
+      if let touched, title.subtitle == 0 || !touched.contains(title.subtitle) { continue }
       guard title.projected, let bar = controller.navigationController?.navigationBar else {
         title.needsAppearance = true
         continue
       }
-      if let touched {
-        guard title.subtitle != 0, touched.contains(title.subtitle) else { continue }
+      if title.subtitle != 0 && (touched != nil || title.needsAppearance) {
         title.updateSubtitle(in: scene)
-      } else {
+      }
+      if touched == nil || title.needsAppearance {
         title.updateAppearance(traitCollection, on: bar)
       }
       projectNativeNavigationItem(self, controller)
@@ -590,9 +592,8 @@ extension SessionView {
     }
     for (outlet, group) in changed ? entryGroups() : [:] {
       for (col, colGroup) in Dictionary(grouping: group, by: \.column) {
-        guard let nav = (col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)) else {
-          continue
-        }
+        let column = col == 0 ? navigation[outlet] : splitColumnNav(outlet, col)
+        guard let nav = column else { continue }
         // A pushed page can hide its bar without changing the result root's title style.
         let results = searchDetailRoot(nav)
         let hidden =

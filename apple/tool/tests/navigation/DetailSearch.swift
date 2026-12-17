@@ -68,6 +68,10 @@ final class SessionView: UIView {
   var views = [UInt32: UIView]()
   func hostViewController() -> UIViewController? { owner }
   var secondary: UINavigationController?
+  weak var restored: UIViewController?
+  func refreshChromeTitles(_ touched: Set<UInt32>?, restored nav: UINavigationController?) {
+    restored = nav?.topViewController
+  }
   func splitColumnNavs() -> [UINavigationController] { secondary.map { [$0] } ?? [] }
   func splitColumnNav(_ id: UInt32, _ col: UInt32) -> UINavigationController? { secondary }
   func take() {}
@@ -345,6 +349,7 @@ enum Probe {
       secondary.viewControllers == [page] && secondary.isNavigationBarHidden
         && !secondary.navigationBar.prefersLargeTitles && page.navigationItem.title == nil,
       "dismissal changed the covered page")
+    precondition(host.restored === page, "dismissal skipped the restored title")
     precondition(
       pane.parent == nil && coveredSearchRoots(host) == [21], "dismissed results were remounted")
     search.isActive = true
