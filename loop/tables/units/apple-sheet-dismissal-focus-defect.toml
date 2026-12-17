@@ -1,0 +1,12 @@
+check = "cargo test -p exact-apple-tool --test dialog_access -- --ignored --nocapture --exact dialog_accessibility_follows_uikit_presentation"
+exclusive = ["simulator"]
+prebuilt = ["cache:apple-simulator"]
+
+gate = false
+daily = true
+platform = "macos"
+package = "exact-apple-tool"
+paths = ["apple", "scene", "engine", "apps/hello/app.json"]
+requires = ["xcrun --find simctl", "xcrun --find swiftc", "xcrun --find xcodebuild"]
+
+reason = "Open and close a sheet through XCTest in development and release. Require one UIKit focus request for the restored button and reject a sheet that omits it."

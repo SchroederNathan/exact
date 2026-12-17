@@ -6,9 +6,46 @@ use exact_apple_tool::{
     strings, Result,
 };
 
+const NO_DISMISSAL: &str = "sheet dismissal omitted the focus request for Open details";
+
+fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static str> {
+    let mut focus = events.iter().filter(|row| {
+        row.first()
+            .is_some_and(|phase| matches!(phase.as_str(), "show" | "close"))
+    });
+    let show = focus.next();
+    let close = focus.next().ok_or(NO_DISMISSAL)?;
+    if !show.is_some_and(|row| row.as_slice() == ["show", "Sheet details"]) {
+        return Err("opening the sheet must focus Sheet details first");
+    }
+    if close.as_slice() != ["close", "Open details"] || focus.next().is_some() {
+        return Err("expected one dismissal focus request targeting Open details");
+    }
+    Ok(())
+}
+
+#[test]
+fn only_one_return_to_the_invoker_completes_a_sheet_visit() {
+    let show = vec!["show".into(), "Sheet details".into()];
+    let close = vec!["close".into(), "Open details".into()];
+    assert_eq!(
+        dismissal_focus(std::slice::from_ref(&show)),
+        Err(NO_DISMISSAL)
+    );
+    assert!(dismissal_focus(&[close.clone(), show.clone()]).is_err());
+    assert!(
+        dismissal_focus(&[show.clone(), vec!["close".into(), "Sheet details".into()]]).is_err()
+    );
+    assert!(dismissal_focus(&[show.clone(), close.clone(), close.clone()]).is_err());
+    assert_eq!(dismissal_focus(&[show, close]), Ok(()));
+}
+
 #[test]
 #[ignore = "requires the simulator prebuild and reads UIKit accessibility from a separate process"]
 fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(root(), checkout.canonicalize().unwrap());
+    build::prebuild(true)?;
     let fixture = root().join("apple/tool/tests/dialog_access");
     let mut products = vec![];
     for (name, file) in [
@@ -42,7 +79,7 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
         "-derivedDataPath",
         derived.to_str().unwrap(),
         "-jobs",
-        "8",
+        "1",
         "-parallel-testing-enabled",
         "NO",
         "ARCHS=arm64",
@@ -57,9 +94,26 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
     ]));
     run("xcodebuild", &command)?;
 
-    let device = Simulator::named(&format!("dialog-access-{}", std::process::id()))?;
+    let mut device =
+        Simulator::named_for_automation(&format!("dialog-access-{}", std::process::id()))?;
     for (_, _, product) in &products {
         device.install(product)?;
+        let documents = device.documents(product)?;
+        for trace in [
+            "sheet",
+            "no-focus",
+            "nested",
+            "nested-seed",
+            "unrelated",
+            "unrelated-seed",
+        ] {
+            let path = documents.join(format!("dialog-access-{trace}.json"));
+            if let Err(error) = std::fs::remove_file(&path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(format!("clear {}: {error}", path.display()).into());
+                }
+            }
+        }
     }
     let destination = format!("id={}", device.id);
     let mut command = common;
@@ -69,6 +123,7 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
         "test-without-building",
     ]));
     let mut failures = vec![];
+    let mut refusal = None;
     match run("xcodebuild", &command) {
         Ok(report) => {
             for line in report
@@ -98,10 +153,7 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
         };
         let (trace, wanted) = match name {
             "dialog-access" => ("unrelated", vec![("unrelated", "Visible sibling")]),
-            "sheet-access" => (
-                "sheet",
-                vec![("show", "Sheet details"), ("close", "Open details")],
-            ),
+            "sheet-access" => ("sheet", vec![]),
             _ => (
                 "nested",
                 vec![
@@ -162,27 +214,38 @@ fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
                 eprintln!("unscoped seed refused: a plain UIKit presentation hides the background");
             }
         }
-        if name == "sheet-access" && development {
+        if name == "sheet-access" {
+            if !witness.iter().any(|row| row.as_slice() == ["launch"]) {
+                failures.push(format!("missing {name} launch development={development}"));
+            }
+            if let Err(error) = dismissal_focus(&witness) {
+                failures.push(format!(
+                    "{name} development={development}: {error} in {witness:?}"
+                ));
+            }
+            if !development {
+                continue;
+            }
             let seeded = read("no-focus");
-            if !seeded
-                .iter()
-                .any(|row| row.first().is_some_and(|kind| kind == "launch"))
+            refusal = dismissal_focus(&seeded).err();
+            if refusal != Some(NO_DISMISSAL)
+                || !seeded.iter().any(|row| row.as_slice() == ["launch"])
                 || seeded.iter().any(|row| {
                     row.first()
-                        .is_some_and(|kind| matches!(kind.as_str(), "show" | "close"))
+                        .is_some_and(|phase| phase == "show" || phase == "close")
                 })
             {
                 failures.push(format!(
-                    "the no-focus seed did not run without announcements: {seeded:?}"
+                    "expected a launch without sheet focus requests: {seeded:?}"
                 ));
-            } else {
-                eprintln!("sheet focus seed refused: no show or close announcement");
             }
         }
     }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n").into())
+    device.delete()?;
+    if !failures.is_empty() {
+        return Err(failures.join("\n").into());
     }
+    let refusal = refusal.ok_or("the sheet focus seed did not run")?;
+    eprintln!("seed refused: skips-native-sheet-focus :: {refusal}");
+    Ok(())
 }

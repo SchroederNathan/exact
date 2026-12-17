@@ -17,7 +17,6 @@ rust = [
     "apple/tool/tests/clock_selection.rs#timer_free_mutation_continuation_runs",
     "apple/tool/tests/clock_selection.rs#timer_free_runner_deadline_arms_native_wake",
     "apple/tool/tests/clock_selection.rs#timer_free_vector_and_image_list_link_clockless_runners",
-    "apple/tool/tests/dialog_access.rs#dialog_accessibility_follows_uikit_presentation",
     "apple/tool/tests/hourly_prebuild.rs#declared_reader_refuses_unpublished_compiler_inputs",
     "apple/tool/tests/images/reuse.rs#image_loader_keeps_same_turn_demands_on_one_request",
     "apple/tool/tests/images/reuse.rs#image_loader_measures_one_screen_away_and_back",
