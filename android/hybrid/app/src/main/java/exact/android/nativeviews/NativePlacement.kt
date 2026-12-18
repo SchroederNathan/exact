@@ -65,6 +65,8 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
     private var document = 0
     private var root = 0
 
+    fun cancel() = path.clear()
+
     fun begin() {
         path.clear()
         document = scene.generation

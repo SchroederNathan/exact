@@ -33,6 +33,7 @@ internal object NativeHandoffTest {
         fun drag(
             dx: Float = 45f,
             dy: Float = 0f,
+            secondPointer: Boolean = false,
             afterDown: () -> Unit = {},
             onMove: (ExactNativeContainer) -> Unit = {},
         ): List<String> {
@@ -58,6 +59,7 @@ internal object NativeHandoffTest {
             }
             send(MotionEvent.ACTION_DOWN, 10f, 10f)
             afterDown()
+            if (secondPointer) send(MotionEvent.ACTION_POINTER_DOWN, 11f, 10f)
             send(MotionEvent.ACTION_MOVE, 10f + dx, 10f + dy)
             send(MotionEvent.ACTION_UP, 10f + dx, 10f + dy)
             return calls
@@ -69,7 +71,10 @@ internal object NativeHandoffTest {
     fun runAll() {
         val retained = listOf("child:0", "child:2", "child:1")
         val transferred = listOf("child:0", "child:2", "canvas:0", "child:3", "canvas:2", "canvas:1")
-        check(Fixture(Context()).drag() == transferred)
+        with(Fixture(Context())) {
+            check(drag(secondPointer = true) == listOf("child:0", "child:5", "child:2", "child:1"))
+            check(drag() == transferred)
+        }
         val scrolled = listOf("child:0", "canvas:0", "child:3", "canvas:2", "canvas:1")
         check(Fixture(Context()).drag(0f, -45f) == scrolled)
         // Identity transforms are omitted from the scene. Their presence alone must never

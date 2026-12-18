@@ -1363,8 +1363,8 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             return false
         }
         if (!touchInProgress) return false
-        if (action == MotionEvent.ACTION_POINTER_DOWN) downTimeMs = -1
-        if (action == MotionEvent.ACTION_MOVE && !childDisallowedIntercept && downTimeMs >= 0) {
+        if (action == MotionEvent.ACTION_POINTER_DOWN) handoff?.cancel()
+        if (action == MotionEvent.ACTION_MOVE && !childDisallowedIntercept) {
             val dx = ev.rawX - downRawX
             val dy = ev.rawY - downRawY
             if (maxOf(abs(dx), abs(dy)) <= touchSlopPx) return dispatchToMountedChild(ev, "touch")
