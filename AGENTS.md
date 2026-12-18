@@ -2,10 +2,11 @@
 
 Building for the web? Start with the [website guide](web/AUTHORING.md).
 Testing Windows remotely? [Reuse one SSH connection](llp/1197.001-reusing-ssh-for-windows-tests.research.md) for the batch.
+Cutting a major Exact version? Follow the [docs cutover playbook](docs/site/CUTOVER.md).
 
 ## Read
 
-1. [`rules/RULES.md`](rules/RULES.md) and [`rules/DEFERRED.md`](rules/DEFERRED.md). They bind; this file does not.
+1. [`rules/RULES.md`](rules/RULES.md) and [`rules/DEFERRED.md`](rules/DEFERRED.md). They bind, and `rules/RULES.md` makes [`TESTING.md`](TESTING.md) and this file's [writing guidelines](#writing) bind too; the rest of this file does not.
 2. The `AGENTS.md` nearest the files you change. Each is scoped to its directory and budgeted. Read only those on your path.
 3. The design that governs your paths. [`llp/0000-exact3.explainer.md`](llp/0000-exact3.explainer.md) maps the LLPs by number. From M0, `exact governs <path>` lists the properties, decisions and checks that govern a path.
 
@@ -13,7 +14,7 @@ Do not read the LLPs front to back. Look up the property or step a change touche
 
 ## The gate
 
-The gate is `scripts/gate`. It runs the units a change selects. A unit is a declared command, run as written in the working tree (`loop/tables/units.toml`, and each table with a `check` in `copied/*.toml`), and a changed path selects the units that name it; a path no unit names selects every blocking unit. A unit that passed on this exact tree is not run again, on any worktree of this machine. It finishes within 30 s and returns one JSON verdict with every failure. Run it before you hand a change to the queue. `scripts/gate --all --budget-ms 3600000` runs every blocking unit (`loop/README.md`).
+The gate is `scripts/gate`. It runs the units a change selects. A unit is a declared command, run as written in the working tree (`loop/tables/units.toml`, and each table with a `check` in `copied/*.toml`), and a changed path selects the units that name it; a path no unit names selects every blocking unit. A unit that passed on this exact tree is not run again, on any worktree of this machine. It finishes within 30 s and returns one JSON verdict with every failure. Run it before you hand a change to the queue. It builds offline, so run `cargo fetch --locked` once in a fresh clone. `scripts/gate --all --budget-ms 3600000` runs every blocking unit (`loop/README.md`).
 
 Everything else (device runs, long suites, cross-platform builds) runs about hourly (`scripts/hourly`), and a failure there is attributed to its commit. Do not run the slow suites before landing; the gate decides what blocks.
 
@@ -23,7 +24,7 @@ A merge queue is the only writer to `main`. Do not push to `main`.
 
 - Hand the queue your branch (`scripts/queue submit <branch> --message-file <file>`). It merges it with `main`, runs the gate and the privacy check on the merged revision, and lands it at once if they pass. A conflict bounces; the queue resolves nothing.
 - A bounce returns the command that reproduces it. Fix that and resubmit; do not rebase over someone else's landed change to make yours pass.
-- Before you hand a change over, its code has been simplified, its tests follow the [test optimization guidelines](TESTING.md), and its prose and commit message follow the [writing guidelines](#writing). Do this before testing; prose edited after testing needs no rerun unless it changes behavior, like a prompt or agent context.
+- Before you push a change for review, and again before it lands, its code has been simplified, its tests follow the [test optimization guidelines](TESTING.md), and its prose and commit message follow the [writing guidelines](#writing) (`rules/RULES.md`, "Readying a change"). Do this before testing; prose edited after testing needs no rerun unless it changes behavior, like a prompt or agent context.
 - Each integrated revision has a qualification record: what passed, what was reused from the store and what is pending, by host and capability scope.
 
 ## Repository rules
@@ -66,7 +67,7 @@ For all prose: comments, commit messages, guides, LLPs, issues and PR text.
 - Say what the reader needs to know about the topic and nothing more. Do not recount history or keep a diary; an alternative not chosen earns a line when it explains the choice. State a decision as the design, with its reason.
 - Cite sources where they help: standard specifications, and host platform API documentation and guidelines.
 - Comments should communicate information that cannot be easily inferred from the code. Judiciously omit or remove comments or parts of comments that do not clearly explain anything that is not already communicated by the code, though take care not to delete comments with meaningful marginal value.
-- Before opening a PR or handing a change to the queue, do an editing pass: reread the prose you added or changed as a reader new to the work would, and hold each line to the points above.
+- Do an editing pass: reread the prose you added or changed as a reader new to the work would, and hold each line to the points above.
 
 Everything here is written as if public: name no people, compare with no other framework, link to nothing private. The privacy check runs in the queue, on each candidate revision, over the tree and the commit messages, and reports file, line and category.
 

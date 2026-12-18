@@ -2,8 +2,8 @@
 //! admission when omitted.
 use exact_core_engine::{edits, routes, CoreEngine, HostInputs};
 use exact_core_plan::{
-    Links, StyleColumn, BORDERS, BOUND_STYLE, CARRIED, CONTROLS, HIDDEN_TEXT, LISTS, MOUNTED_STYLE,
-    PROPERTY_WORDS, ROOT_FONT, SCHEDULED, STATEFUL, STYLED, TABS,
+    Links, StyleColumn, BORDERS, BOUND_STYLE, CARRIED, CONTROLS, GUARD_CALLS, HIDDEN_TEXT, LISTS,
+    MOUNTED_STYLE, PROPERTY_WORDS, ROOT_FONT, SCHEDULED, STATEFUL, STYLED, TABS,
 };
 use exact_engine_api::*;
 use exact_plan::Plan;
@@ -130,6 +130,37 @@ fn fractional_percent_widths_reach_mounted_rows_in_a_generated_product() {
 }
 
 #[test]
+fn fractional_percent_meter_beside_conditional_width_loop_works_in_generated_product() {
+    const L: Links = include!(concat!(
+        env!("OUT_DIR"),
+        "/fractional-percent-conditional.with.rs"
+    ));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/fractional-percent-conditional.plan"
+    )))
+    .unwrap();
+    let mut engine = CoreEngine::<
+        { L.data.is_some() },
+        { edits(&L) },
+        { routes(&L) },
+        { L.selection() },
+    >::product(&plan, 7, measured(), L)
+    .unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    drain_scene(&mut engine, &mut scene);
+    for (button, expected) in [("half", 150.), ("thirds", 200.01), ("five", 249.99)] {
+        let node = find(&mut engine, button);
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{button}");
+        drain_scene(&mut engine, &mut scene);
+        let width = scene.item(find(&mut engine, "bar")).unwrap().node.width;
+        assert!((width - expected).abs() <= 1. / 64., "{button}: {width}");
+    }
+}
+
+#[test]
 fn route_text_colour_tracks_the_selected_tab() {
     const WITH: Links = include!(concat!(env!("OUT_DIR"), "/route-colour.with.rs"));
     const WITHOUT: Links = include!(concat!(env!("OUT_DIR"), "/route-colour.without.rs"));
@@ -167,10 +198,7 @@ fn route_text_colour_tracks_the_selected_tab() {
         >::product(&plan, 7, measured(), WITH)
         .unwrap(),
     );
-    assert_eq!(
-        WITH.selection() ^ WITHOUT.selection(),
-        exact_core_plan::GUARD_CALLS
-    );
+    assert_eq!(WITH.selection() ^ WITHOUT.selection(), GUARD_CALLS);
     let missing = WITHOUT
         .in_column(StyleColumn::Web)
         .admit_linked::<{ WITHOUT.data.is_some() }, { WITHOUT.selection() }>(&plan)
@@ -421,10 +449,7 @@ fn route_font_size_tracks_the_selected_tab_and_the_host_body() {
         >::product(&plan, 7, measured(), WITH)
         .unwrap(),
     );
-    assert_eq!(
-        WITH.selection() ^ WITHOUT.selection(),
-        exact_core_plan::GUARD_CALLS
-    );
+    assert_eq!(WITH.selection() ^ WITHOUT.selection(), GUARD_CALLS);
     let missing = WITHOUT
         .in_column(StyleColumn::Web)
         .admit_linked::<{ WITHOUT.data.is_some() }, { WITHOUT.selection() }>(&plan)
@@ -1205,11 +1230,7 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
         "layout.button-text-direction"
     );
     pair!("hidden-text", HIDDEN_TEXT, "style.visibility");
-    pair!(
-        "display-length",
-        exact_core_plan::GUARD_CALLS,
-        "style-binding.computed"
-    );
+    pair!("display-length", GUARD_CALLS, "style-binding.computed");
     assert_eq!(
         bits,
         u32::from(u8::MAX)
@@ -1219,7 +1240,7 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
             | TABS
             | exact_core_plan::VIEWPORT_MINIMA
             | exact_core_plan::CENTERED_CAPTION
-            | exact_core_plan::GUARD_CALLS
+            | GUARD_CALLS
     );
     // The same bit selects the regional reader in a product with keyed rows.
     bits = 0;
@@ -1230,11 +1251,7 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
         "regions.arm-bindings"; [48., 0., 48.]
     );
     assert_eq!(bits, HIDDEN_TEXT);
-    pair!(
-        "silent-cue",
-        exact_core_plan::GUARD_CALLS,
-        "value.style.press_haptic"
-    );
+    pair!("silent-cue", GUARD_CALLS, "value.style.press_haptic");
     pair!("bound-block", 0, "style.value-unlinked"; [28., 0., 28.]);
     pair!("block-slot", 0, "style.value-unlinked"; [0., 24., 0.]);
     pair!("block-option", 0, "style.value-unlinked"; [24., 0., 24.]);
@@ -1335,10 +1352,7 @@ fn prefix_row_background_moves_between_retained_rows() {
         >::product(&plan, 7, measured(), WITH)
         .unwrap(),
     );
-    assert_eq!(
-        WITH.selection() ^ WITHOUT.selection(),
-        exact_core_plan::GUARD_CALLS
-    );
+    assert_eq!(WITH.selection() ^ WITHOUT.selection(), GUARD_CALLS);
     let missing = WITHOUT
         .in_column(StyleColumn::Web)
         .admit_linked::<{ WITHOUT.data.is_some() }, { WITHOUT.selection() }>(&plan)

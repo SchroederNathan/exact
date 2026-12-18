@@ -138,6 +138,53 @@ unsafe fn paint(field: HWND) -> Result<()> {
     UpdateWindow(field).ok()
 }
 
+#[cfg(feature = "markdown")]
+unsafe fn long_markdown(
+    window: &Window,
+    note: &Control,
+    provider: &windows::Win32::UI::Accessibility::ITextProvider2,
+) -> Result<()> {
+    let store = note.store();
+    let paragraph = "Latin עברית كتب ".repeat(4096) + "**Monday** *walk* ~~rain~~ 🦊";
+    let source = format!("~~\n\n{paragraph}");
+    store.select_span(0..store.value()?.encode_utf16().count())?;
+    store.insert(&source)?;
+    InvalidateRect(Some(note.hwnd), None, false).ok()?;
+    UpdateWindow(note.hwnd).ok()?;
+    assert!(store.preparing(), "paste measured on the window thread");
+    let start = std::time::Instant::now();
+    for ch in b"WX" {
+        note.handle(window, WM_CHAR, WPARAM(*ch as usize), LPARAM(1))?;
+        assert!(store.preparing());
+        assert!(store.owned_caret()?.is_none());
+        assert_eq!(store.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
+    }
+    let dispatch = start.elapsed();
+    let end = source.encode_utf16().count() + 2;
+    assert_eq!(store.selection(), end..end);
+    assert_eq!(
+        provider.DocumentRange()?.GetText(-1)?.to_string(),
+        source + "WX"
+    );
+    let after = settle(note.hwnd)?;
+    GdiFlush().ok()?;
+    println!(
+        "Markdown WX dispatch {dispatch:?}, through flush {:?}",
+        start.elapsed()
+    );
+    assert!(!store.span_rects(end - 2..end)?.is_empty());
+    assert!(store.undo()?);
+    InvalidateRect(Some(note.hwnd), None, false).ok()?;
+    paint(note.hwnd)?;
+    settle(note.hwnd)?;
+    assert_eq!(store.selection(), end - 2..end - 2);
+    assert!(store.redo()?);
+    InvalidateRect(Some(note.hwnd), None, false).ok()?;
+    paint(note.hwnd)?;
+    assert_eq!(settle(note.hwnd)?, after);
+    Ok(())
+}
+
 unsafe fn settle(field: HWND) -> Result<RECT> {
     let restored = std::time::Instant::now();
     let mut info = GUITHREADINFO {
@@ -267,7 +314,7 @@ unsafe fn check_resize(
     form.edit(undo).unwrap();
     widen(0)?;
     assert!(next_size() == initial);
-    settle(form, latest, initial, "Your name will appear here");
+    settle(form, latest, initial, "Name preview");
     assert_eq!(caret(name.hwnd)?, start);
     let old_scale = Viewport {
         dpi: initial.dpi + 24,
@@ -296,6 +343,14 @@ enum Trial<'a> {
     Services(&'a [InputScope]),
     Submit,
     ReadOnly,
+    Contrast,
+    #[cfg(feature = "markdown")]
+    Markdown,
+    #[cfg(feature = "gpu-fields")]
+    Recovery,
+    TextSize,
+    Scroll,
+    Spelling,
     Reflow,
 }
 
@@ -305,14 +360,19 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     let window = Window {
         hwnd,
         routed: plan.routed(),
+        settings: TextSettings::watch(hwnd).ok(),
+        shown: Cell::default(),
+        wheel: Cell::default(),
         outbox: RefCell::new(queue),
         received,
         children: RefCell::default(),
         installing: Cell::default(),
         #[cfg(feature = "gpu-fields")]
         device: Default::default(),
+        #[cfg(feature = "gpu-fields")]
+        session_events: watch_session(hwnd),
         last: Cell::default(),
-        closing: Cell::new(false),
+        shutdown: Cell::new(Shutdown::Open),
         redraw: Cell::new(Redraw::Idle),
     };
     mount(&window)?;
@@ -320,16 +380,17 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         Trial::Services(_) => {
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         }
-        Trial::Reflow | Trial::ReadOnly => {
+        Trial::Submit => (),
+        _ => {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
-        Trial::Submit => (),
     }
     let view = Viewport::read(hwnd)?;
     let mut form = plan.open(view.size()).unwrap();
     let reply = |form: &mut Form, page: Page, view, requested| {
         let stale = form.present(page.painted).unwrap();
         send.try_send(PaintReply {
+            content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,
             revision: page.revision,
@@ -345,8 +406,16 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     show(&mut form, page, view, false);
     let scopes = match trial {
         Trial::Submit => return actions::check_submit(&window, &mut form, &events),
+        Trial::Spelling => return reflow::check_spelling(&window, &events),
+        Trial::Scroll => return reflow::check_scroll(&window, &mut form, &events, reply),
+        #[cfg(feature = "gpu-fields")]
+        Trial::Recovery => return reflow::check_recovery(&window),
+        Trial::TextSize => return reflow::check_text_size(&window),
+        Trial::Contrast => return reflow::check_contrast(&window, form.stage().unwrap()),
+        #[cfg(feature = "markdown")]
+        Trial::Markdown => return reflow::check_markdown(&window),
         Trial::ReadOnly => return reflow::check_read_only(&window, &events),
-        Trial::Reflow => return reflow::check(&window, &mut form, &events),
+        Trial::Reflow => return reflow::check(&window, &mut form, events),
         Trial::Services(scopes) => scopes,
     };
     if !scopes.is_empty() {
@@ -638,6 +707,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         // every input. Free the reply slot without waiting for that message.
         form.present(page.painted).unwrap();
         send.try_send(PaintReply {
+            content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,
             revision: displayed,

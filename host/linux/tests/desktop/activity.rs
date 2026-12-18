@@ -5,6 +5,32 @@ fn fixture() -> &'static Path {
 }
 
 #[test]
+fn seeded_activity_packages_the_owner_logo_without_network_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["app.json", "activities.contract"] {
+        std::fs::copy(fixture().join(file), root.join(file)).unwrap();
+    }
+    let owner = std::fs::read_to_string(fixture().join("app.contract")).unwrap();
+    let with_image = |source: &str| {
+        let app = owner.replace(
+            "      text \"Mountain View\"",
+            &format!("      image \"{source}\" width=96"),
+        );
+        std::fs::write(root.join("app.contract"), app).unwrap();
+        load(root)
+    };
+    let source = "assets/logo.png";
+    assert!(with_image(source).is_err());
+    std::fs::create_dir(root.join("assets")).unwrap();
+    let logo = include_bytes!("../../../../apps/caltrain/assets/caltrain.png");
+    std::fs::write(root.join(source), logo).unwrap();
+    let installed = with_image(source).unwrap();
+    assert_eq!(installed.images.files[source], logo);
+    assert!(with_image("https://example.invalid/logo.png").is_err());
+}
+
+#[test]
 fn seeded_activity_refuses_push_and_unsupported_sends_before_linking() {
     let app = load(fixture()).unwrap();
     assert_eq!(app.placements[0].plan.activity_slots.len(), 8);
@@ -828,7 +854,9 @@ fn seeded_activity_drawing_requires_every_service_before_launch() {
     let with_page = compile(&page);
     assert!(prepare(&with_page, &roster).is_err());
     bundled(&with_page).unwrap();
+    bundled(&compile(&page.replace("reload()", r#"setScheme("dark")"#))).unwrap();
     for change in [
+        r#"setScheme("dark", "light")"#,
         "deliveryActivate()",
         "reload(\"preview\")",
         "send reply = unsupported(1)",
@@ -908,6 +936,7 @@ fn seeded_activity_installed_drawing_binds_roles_and_worker() {
     let linked = api::activity::Drawing {
         drawers: vec![chart.clone()],
         projector: Some(cards.clone()),
+        artwork: None,
     };
     let worker = root.join(api::live::FILE);
     std::fs::write(&worker, b"app worker").unwrap();
@@ -922,11 +951,17 @@ fn seeded_activity_installed_drawing_binds_roles_and_worker() {
     let bytes = seal(&mut app, &plan);
     let pin = checksum(&bytes);
     let local = linked.decode(&bytes, &pin, &worker).unwrap();
+    let mut changed = linked.clone();
+    changed.artwork = changed.projector.take();
+    assert!(changed.decode(&bytes, &pin, &worker).is_err());
     assert_eq!(local.placements[0].kind, "departure");
     assert!(api::activity::decode_queries(&bytes, &worker).is_err());
+    #[cfg(feature = "page-activities")]
+    assert!(linked.decode_page(&bytes, &pin, &worker).is_err());
     let swapped = api::activity::Drawing {
         drawers: vec![cards],
         projector: Some(chart),
+        artwork: None,
     };
     assert!(swapped.decode(&bytes, &pin, &worker).is_err());
     let mut next = app.clone();
@@ -964,4 +999,243 @@ fn seeded_activity_reload_pins_the_original_worker_across_an_upgrade() {
     let (_replacement, installed) = pin(&path).unwrap();
     assert_eq!(std::fs::read(original).unwrap(), b"first");
     assert_eq!(std::fs::read(installed).unwrap(), b"second");
+}
+
+#[cfg(feature = "page-activities")]
+#[test]
+fn seeded_activity_installed_page_retains_the_sealed_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    combined(root);
+    let file = root.join("app.contract");
+    let source = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("  view:", "  action receive(payload):\n    n = 2\n  view:")
+        .replace(
+            "      text \"Mountain View\"",
+            r#"      iframe src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
+      canvas surface=chart(train) width=120 height=40"#,
+        );
+    std::fs::write(&file, &source).unwrap();
+    let plan = compile_plan(root).unwrap();
+    let linked = api::activity::Drawing {
+        drawers: vec![("chart".to_owned(), 1)],
+        projector: None,
+        artwork: None,
+    };
+    let worker = root.join(api::live::FILE);
+    std::fs::write(&worker, b"app worker").unwrap();
+    let deck = root.join("deck");
+    std::fs::create_dir(&deck).unwrap();
+    let paths = ["deck/index.html", "deck/app.mjs"];
+    std::fs::write(root.join(paths[0]), "<p>Train</p>").unwrap();
+    std::fs::write(root.join(paths[1]), "export default 1").unwrap();
+    let build = |names: &[&str]| {
+        let mut app = linked.product_with_page(root, &plan, "schedule", None, names)?;
+        api::live::seal(&mut app, &plan, &worker)?;
+        api::encode(&app, &plan)
+    };
+    let checksum = |bytes: &[u8]| -> [u8; 32] { bytes[..32].try_into().unwrap() };
+    assert!(linked.product(root, &plan, "schedule", None).is_err());
+    assert!(build(&paths[1..]).is_err());
+    let bytes = build(&paths).unwrap();
+    assert_eq!(build(&[paths[1], paths[0]]).unwrap(), bytes);
+    let pin = checksum(&bytes);
+    assert!(linked.decode(&bytes, &pin, &worker).is_err());
+    assert!(api::activity::decode_queries(&bytes, &worker).is_err());
+
+    std::fs::write(root.join(paths[1]), "export default 2").unwrap();
+    let next = build(&paths).unwrap();
+    assert!(linked.decode_page(&next, &pin, &worker).is_err());
+    // Replacing just the page and recomputing the outer pin leaves a stale worker receipt.
+    use sha2::{Digest, Sha256};
+    let mut mixed = bytes.clone();
+    let target = b"export default 1";
+    let pos = mixed
+        .windows(target.len())
+        .position(|s| s == target)
+        .unwrap();
+    mixed[pos + target.len() - 1] = b'2';
+    let digest = Sha256::digest(&mixed[32..]);
+    mixed[..32].copy_from_slice(&digest);
+    assert!(linked
+        .decode_page(&mixed, &checksum(&mixed), &worker)
+        .err()
+        .unwrap()
+        .contains("worker and plan do not match"));
+
+    // A fully resealed owner still has to agree with the embedded page.
+    let mut app = linked
+        .product_with_page(root, &plan, "schedule", None, &paths)
+        .unwrap();
+    for changed in [
+        source.replace("/deck/index.html", "/deck/other.html"),
+        source.replace("allow-scripts ", ""),
+        source.replace("n = 2", "deliveryActivate()"),
+    ] {
+        std::fs::write(&file, changed).unwrap();
+        let owner = compile_plan(root).unwrap();
+        api::live::seal(&mut app, &owner, &worker).unwrap();
+        let denied = api::encode(&app, &owner).unwrap();
+        assert!(linked
+            .decode_page(&denied, &checksum(&denied), &worker)
+            .is_err());
+    }
+
+    std::fs::remove_dir_all(deck).unwrap();
+    for (release, expected) in [(&bytes, "export default 1"), (&next, "export default 2")] {
+        let local = linked
+            .decode_page(release, &checksum(release), &worker)
+            .unwrap();
+        assert_eq!(local.placements[0].kind, "departure");
+        let (sites, page) = local.page.unwrap();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(page.entry, "/deck/index.html");
+        assert_eq!(
+            page.get("/deck/app.mjs"),
+            Some((expected.as_bytes(), "text/javascript"))
+        );
+        assert_eq!(page.get("/deck/other.mjs"), None);
+    }
+}
+
+#[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+#[test]
+fn seeded_activity_bulletin_commits_only_drawn_state_and_fences_late_replies() {
+    use serde_json::json;
+    let mut local = load(fixture()).unwrap();
+    local.placements[0].publisher = Some("https://example.org/service".into());
+    let (mut host, mut inbox) = open(local);
+    let (input, _actions) = std::sync::mpsc::channel();
+    service(&mut host).subscribe(input);
+    let (requests, rx) = std::sync::mpsc::channel();
+    service(&mut host)
+        .feeds
+        .get_mut("departure")
+        .unwrap()
+        .worker = Some(requests);
+    let poll = |host: &mut Board| {
+        let service = service(host);
+        let due = service.feeds["departure"].due;
+        service.advance(due).unwrap();
+        rx.try_recv().expect("one request for the active topic")
+    };
+    let reply = |host: &mut Board, data: serde_json::Value| {
+        deliver(
+            host,
+            Event::Bulletin(remote::Reply {
+                kind: "departure".into(),
+                result: remote::parse(data.to_string().as_bytes()).map(Some),
+            }),
+        );
+    };
+    let state = json!({"station":"Palo Alto","destination":"San Jose","train":55,"at":1000,"status":"Boarding"});
+    let update = |n| json!({"generation":2,"revision":n,"state":state});
+    let end = |n| json!({"generation":2,"revision":n,"end":true});
+    press(&mut host, "follow");
+    let (id, first) = shown(&mut inbox, "On time");
+    service(&mut host).advance(0.).unwrap();
+    assert!(rx.try_recv().is_err());
+    deliver(&mut host, Event::Drawn(id.clone(), first));
+    assert_eq!(poll(&mut host), None);
+    reply(&mut host, json!({"generation":1,"revision":5,"end":true}));
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(poll(&mut host), Some((1, 5)));
+    let mut malformed = update(1);
+    malformed["state"]["train"] = "55".into();
+    reply(&mut host, malformed);
+    assert!(service(&mut host).feeds["departure"].stale);
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(poll(&mut host), Some((1, 5)));
+    reply(&mut host, update(1));
+    assert!(!service(&mut host).feeds["departure"].stale);
+    let (_, missed) = shown(&mut inbox, "Boarding");
+    deliver(&mut host, Event::Drawn(id.clone(), first));
+    assert!(service(&mut host).active[&id].state.contains("On time"));
+    let timeout = service(&mut host).pending[&id].limit;
+    service(&mut host).advance(timeout).unwrap();
+    assert_eq!(shown(&mut inbox, "On time").1, 0);
+    deliver(&mut host, Event::Drawn(id.clone(), missed));
+    assert_eq!(rx.try_recv().unwrap(), Some((1, 5)));
+    reply(&mut host, update(1));
+    let (_, next) = shown(&mut inbox, "Boarding");
+    deliver(&mut host, Event::Drawn(id.clone(), next));
+    assert!(service(&mut host).active[&id].state.contains("Boarding"));
+    for old in [update(1), json!({"generation":1,"revision":99,"end":true})] {
+        assert_eq!(poll(&mut host), Some((2, 1)));
+        reply(&mut host, old);
+        assert!(inbox.try_recv().is_err());
+    }
+    poll(&mut host);
+    press(&mut host, "later");
+    let (_, later) = shown(&mut inbox, "Delayed");
+    reply(&mut host, update(2));
+    assert!(inbox.try_recv().is_err());
+    deliver(&mut host, Event::Drawn(id.clone(), later));
+    assert_eq!(poll(&mut host), Some((2, 1)));
+    reply(&mut host, end(3));
+    assert!(matches!(inbox.try_recv(),Ok(Output::Close(k)) if k==id));
+    assert!(host.find("active").is_some());
+    deliver(&mut host, Event::Closed(id));
+    press(&mut host, "follow");
+    let (id, first) = shown(&mut inbox, "On time");
+    deliver(&mut host, Event::Drawn(id.clone(), first));
+    assert_eq!(poll(&mut host), None);
+    press(&mut host, "end");
+    assert!(matches!(inbox.try_recv(),Ok(Output::Close(k)) if k==id));
+    deliver(&mut host, Event::Closed(id));
+    press(&mut host, "follow");
+    let (id, first) = shown(&mut inbox, "On time");
+    deliver(&mut host, Event::Drawn(id, first));
+    reply(&mut host, update(8));
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(poll(&mut host), None);
+    reply(&mut host, update(9));
+    let (a, revision) = shown(&mut inbox, "Boarding");
+    deliver(&mut host, Event::Drawn(a.clone(), revision));
+
+    // A second window joins the topic without inheriting the first cursor.
+    let service = service(&mut host);
+    let entry = &service.entries["departure"];
+    let args = [
+        Value::str("departure"),
+        entry.replacement(&state).unwrap(),
+        Value::str(entry.signatures["startActivity"].first().unwrap()),
+    ];
+    let (b, start) = service.request("startActivity", &args).unwrap();
+    service.stage(b.clone(), start, None);
+    let (_, revision) = shown(&mut inbox, "Boarding");
+    deliver(&mut host, Event::Drawn(b.clone(), revision));
+    assert_eq!(poll(&mut host), None);
+    assert!(rx.try_recv().is_err());
+    reply(&mut host, update(10));
+    let mut both = vec![a, b];
+    for _ in 0..2 {
+        let (id, revision) = shown(&mut inbox, "Boarding");
+        both.retain(|x| *x != id);
+        deliver(&mut host, Event::Drawn(id, revision));
+    }
+    assert!(both.is_empty());
+    assert_eq!(poll(&mut host), Some((2, 10)));
+}
+
+#[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+#[test]
+fn seeded_activity_bulletin_needs_one_complete_operation() {
+    use serde_json::json;
+    for document in [
+        json!({}),
+        json!({"generation":1,"revision":1}),
+        json!({"generation":1,"revision":1,"end":false}),
+        json!({"generation":1,"revision":1,"end":true,"state":{}}),
+        json!({"generation":1,"revision":1,"state":null}),
+        json!({"generation":1,"revision":0,"end":true}),
+        json!({"generation":0,"revision":1,"end":true}),
+        json!({"generation":1,"revision":1,"end":true,"action":"open"}),
+    ] {
+        assert!(
+            remote::parse(document.to_string().as_bytes()).is_err(),
+            "{document}"
+        );
+    }
 }

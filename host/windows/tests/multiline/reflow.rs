@@ -1,3 +1,5 @@
+#[path = "reflow/composition.rs"]
+mod composition;
 #[path = "reflow/dense.rs"]
 mod dense;
 #[path = "reflow/jumps.rs"]
@@ -22,8 +24,12 @@ fn await_paint(hwnd: HWND, deadline: Instant) -> Result<()> {
 }
 
 fn draw(hwnd: HWND, line: &Line, store: &Store) -> Result<usize> {
-    let shaped = match line.draw(store, RECTANGLE, 96, 0) {
-        Err(e) if e.code() == TS_E_NOLAYOUT => finish(hwnd, line, store, RECTANGLE, 96)?,
+    draw_at(hwnd, line, store, RECTANGLE, 96)
+}
+
+fn draw_at(hwnd: HWND, line: &Line, store: &Store, area: RECT, dpi: u32) -> Result<usize> {
+    let shaped = match line.draw(store, area, dpi, 0) {
+        Err(e) if e.code() == TS_E_NOLAYOUT => finish(hwnd, line, store, area, dpi)?,
         result => result?,
     };
     unsafe {
@@ -264,38 +270,39 @@ fn seeded_uncertain_arrows_still_require_layout() -> Result<()> {
     let prefix = "W".repeat(8192);
     let beyond = ".".repeat(65);
     let marks = "e".to_owned() + &"\u{301}".repeat(64);
-    for (tail, range, wrapped) in [
-        (beyond.as_str(), 65..65, false),
-        ("abאב", 2..2, false),
-        ("א(א)", 4..4, false),
-        ("a(א", 2..2, false),
-        ("אב!", 3..3, false),
-        ("ابت12", 5..5, false),
-        ("a!אב", 1..1, false),
-        ("a!\u{301}", 1..1, false),
-        ("a\u{2067}end!", 6..6, false),
-        ("\u{202b}end!", 5..5, false),
-        ("ab🦊", 4..4, false),
-        ("e\u{301}x", 2..2, false),
-        ("be\u{301}", 1..1, false),
-        ("\u{600}ab", 2..2, false),
-        ("\u{202e}abc", 3..3, false),
-        ("\u{202d}אב", 2..2, false),
-        ("אב", 2..2, false),
-        ("tail", 2..3, false),
-        ("tail", 2..2, true),
-        ("tail", 3..4, true),
-        (marks.as_str(), 65..65, true),
-        ("end \u{301}", 5..5, true),
-        ("אב)", 3..3, true),
-        ("אב!", 3..3, true),
-        ("ابت12", 5..5, true),
-        ("e.\u{301}", 3..3, true),
-        ("א\u{301}", 2..2, true),
-        ("1️⃣", 3..3, true),
-        ("\u{202e}🦊", 3..3, true),
-        ("\u{202e}end", 4..4, true),
-        ("אב", 2..2, true),
+    let both: &[Motion] = &[Motion::Left, Motion::Right];
+    for (tail, range, wrapped, directions) in [
+        (beyond.as_str(), 65..65, false, both),
+        ("abאב", 2..2, false, &[Motion::Right]),
+        ("א(א)", 4..4, false, both),
+        ("a(א", 2..2, false, &[Motion::Right]),
+        ("אב!", 3..3, false, both),
+        ("ابت12", 5..5, false, both),
+        ("a!אב", 1..1, false, both),
+        ("a!\u{301}", 1..1, false, both),
+        ("a\u{2067}end!", 6..6, false, both),
+        ("\u{202b}end!", 5..5, false, both),
+        ("ab🦊", 4..4, false, both),
+        ("e\u{301}x", 2..2, false, &[Motion::Left]),
+        ("be\u{301}", 1..1, false, both),
+        ("\u{600}ab", 2..2, false, &[Motion::Left]),
+        ("\u{202e}abc", 3..3, false, both),
+        ("\u{202d}אב", 2..2, false, both),
+        ("אב", 2..2, false, both),
+        ("abאב", 2..3, false, both),
+        ("tail", 2..2, true, &[Motion::Left]),
+        ("abאב", 3..4, true, both),
+        (marks.as_str(), 65..65, true, both),
+        ("end \u{301}", 5..5, true, both),
+        ("אב)", 3..3, true, both),
+        ("אב!", 3..3, true, both),
+        ("ابت12", 5..5, true, both),
+        ("e.\u{301}", 3..3, true, both),
+        ("א\u{301}", 2..2, true, both),
+        ("1️⃣", 3..3, true, both),
+        ("\u{202e}🦊", 3..3, true, both),
+        ("\u{202e}end", 4..4, true, both),
+        ("אב", 2..2, true, both),
     ] {
         let mut doc = Document::new(FIELD, 1, &format!("{prefix}{tail}")).unwrap();
         doc.select(prefix.len() + range.start..prefix.len() + range.end)
@@ -311,7 +318,7 @@ fn seeded_uncertain_arrows_still_require_layout() -> Result<()> {
             TS_E_NOLAYOUT
         );
         let target = store.edit_target();
-        for motion in [Motion::Left, Motion::Right] {
+        for &motion in directions {
             let result = store.navigate(motion, false);
             assert_eq!(
                 result.err().map(|e| e.code()),
@@ -1084,8 +1091,9 @@ fn seeded_same_length_replacement_rejects_a_different_reply() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires a focused Windows desktop"]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     show(hwnd)?;
@@ -1094,11 +1102,7 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
         let area = RECT { right, ..RECTANGLE };
         store.invalidate_geometry();
         let start = Instant::now();
-        let shaped = match line.draw(&store, area, dpi, 0) {
-            Err(e) if e.code() == TS_E_NOLAYOUT => finish(hwnd, &line, &store, area, dpi)?,
-            result => result?,
-        };
-        unsafe { GdiFlush().ok()? };
+        let shaped = draw_at(hwnd, &line, &store, area, dpi)?;
         let elapsed = start.elapsed();
         let caret = store.owned_caret()?.unwrap();
         let hit = query(&binding, 2)?;
@@ -1106,10 +1110,21 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
         Ok((shaped, elapsed, (caret, hit, sample(hwnd, area)?)))
     };
     let (_, _, original) = resize(420, 96)?;
-    // Intermediate sizes during the drag must not replace the starting one.
+    // Keep the start and the last step of a drag, even across scales.
     assert_eq!(resize(342, 96)?.0, 1);
+    let (count, _, middle) = resize(310, 96)?;
+    assert_eq!(count, 1);
     let (count, _, narrow) = resize(248, 144)?;
     assert_eq!(count, 1);
+    for (right, dpi, expected) in [
+        (310, 96, &middle),
+        (420, 96, &original),
+        (248, 144, &narrow),
+    ] {
+        let (count, _, actual) = resize(right, dpi)?;
+        assert_eq!(count, 0, "repeated layout at {right}");
+        assert!(&actual == expected);
+    }
     let mut cost = Vec::new();
     let mut layouts = 0;
     for i in 0..12 {
@@ -1133,7 +1148,7 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
     binding.character(u16::from(b'Z'))?;
     assert_eq!(draw(hwnd, &line, &store)?, 1);
     assert_eq!(resize(248, 144)?.0, 1);
-    // There is room for one extra view. The start of the typing group owns it.
+    // A resize must leave the start of the typing group available for Undo.
     assert_eq!(resize(420, 96)?.0, 1);
     assert!(store.undo()?);
     let (count, _, restored) = resize(420, 96)?;
@@ -1141,12 +1156,22 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
     assert!(restored == original);
     store.invalidate_layout();
     assert_eq!(resize(248, 144)?.0, 1);
+
+    // Two copies of 65,537 units exceed the shared limit by two.
+    drop(binding);
+    let (store, _binding, line) = shown(hwnd, &"a".repeat(65_537))?;
+    for (right, expected) in [(342, 1), (310, 1), (342, 1), (420, 0)] {
+        let area = RECT { right, ..RECTANGLE };
+        store.invalidate_geometry();
+        assert_eq!(draw_at(hwnd, &line, &store, area, 96)?, expected);
+    }
     Ok(())
 }
 
 #[test]
 #[ignore = "requires a Windows desktop, without taking focus"]
 fn seeded_restore_uses_the_logical_width_even_with_a_fixed_clip() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     let text = format!("東京{}W", "Latin עברית كتب ".repeat(512));
@@ -1175,8 +1200,27 @@ fn seeded_restore_uses_the_logical_width_even_with_a_fixed_clip() -> Result<()> 
     let wide = home(153, true)?;
     let narrow = home(152, true)?;
     assert!(wide != narrow);
+    let smallest = home(151, true)?;
+    assert!(home(152, false)? == narrow);
+    assert!(home(153, false)? == wide);
+    assert!(home(151, false)? == smallest);
     assert!(home(153, false)? == wide);
     assert!(home(152, false)? == narrow);
+
+    // A hidden window can have no destination pixels on a private desktop.
+    // Its first visible paint must still copy the fully rendered field.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd).ok()?;
+    }
+    assert_eq!(line.draw(&store, area, 120, 0)?, 0);
+    let first = pixels_across(hwnd, area, 191)?;
+    store.invalidate_layout();
+    Line::new()?.paint(&store, area, 120)?;
+    let fresh = pixels_across(hwnd, area, 191)?;
+    assert!(fresh.windows(2).any(|p| p[0] != p[1]), "blank reference");
+    assert!(first == fresh, "missing ink on the first visible paint");
+
     store.invalidate_layout();
     store.set_wrap_width(153)?;
     assert_eq!(
