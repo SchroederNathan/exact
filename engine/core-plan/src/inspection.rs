@@ -1387,7 +1387,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if const { SELECT & WINDOWS != 0 && SELECT & COMPONENTS != 0 } && !p.component_slots.is_empty()
     {
         let mut filled = alloc::collections::BTreeSet::new();
-        let windows = lists::window_arms(p, theme::contextual(links), &mut filled);
+        let windows = lists::window_arms(p, &links, &mut filled);
         for slot in &p.component_slots {
             if let Some(list) = slot
                 .arm

@@ -1155,7 +1155,9 @@ where
         view: &mut PublicationState<SELECT>,
         window: &WindowState,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
-        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS } {
+        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS }
+            && !session.hostless_lists()
+        {
             for (_, args) in
                 session.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 7)
             {

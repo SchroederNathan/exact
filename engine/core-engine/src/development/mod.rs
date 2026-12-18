@@ -104,7 +104,7 @@ impl Locations {
 pub struct Compiled {
     manifest: PathBuf,
     plan: exact_core_plan::PlanRef,
-    portable: std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>,
+    portable: [std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>; 2],
     dev: DevState,
 }
 
@@ -198,6 +198,7 @@ pub(super) struct DevState {
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
+    list_error: Option<String>,
     offline_images: Option<Box<offline_images::Images>>,
     sizes: Option<Box<viewport::Sizes>>,
     #[cfg(debug_assertions)]
@@ -218,6 +219,7 @@ impl DevState {
             details: BTreeMap::new(),
             viewport,
             scroll_requests: None,
+            list_error: None,
             offline_images: None,
             sizes: None,
             #[cfg(debug_assertions)]
@@ -429,8 +431,16 @@ impl CoreEngine {
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
         // A hostless test reads the wake result, so it admits `wakelock`.
-        let links =
-            |column| exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
+        let hostless =
+            test && exact_core_plan::PLACES && exact_core_plan::lists::uses_window(&app.plan);
+        let links = |column| {
+            let mut links =
+                exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
+            if let Some(regions) = &mut links.regions {
+                regions.hostless_lists = hostless;
+            }
+            links
+        };
         let start = |column, links| {
             let host = HostInputs {
                 viewport: DEFAULT_VIEWPORT,
@@ -441,7 +451,7 @@ impl CoreEngine {
                 return Self::selected(&app.plan, session, host, links);
             }
             Self::product_with(app.plan.clone(), session, host, links, |plan, links| {
-                app.portable
+                app.portable[usize::from(hostless)]
                     .get_or_init(|| Admitted::new(plan, links))
                     .clone()
             })
@@ -817,6 +827,9 @@ where
         view: &PublicationState<SELECT>,
         dev: Option<&DevState>,
     ) -> Result<exact_scene::Tables, String> {
+        if let Some(error) = dev.and_then(|d| d.list_error.as_ref()) {
+            return Err(error.clone());
+        }
         let mut numbers = view.numbers.clone();
         let projection =
             view.sites
@@ -826,8 +839,6 @@ where
             dev.visits
                 .set(dev.visits.get() + projection.tables.items.len());
         }
-        #[cfg(not(debug_assertions))]
-        let _ = dev;
         #[cfg(not(exact_native))]
         view.scene.mark_input_stamp();
         Ok(projection.tables)
