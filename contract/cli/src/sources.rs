@@ -53,6 +53,7 @@ thread_local! {
 #[derive(Clone)]
 pub(crate) struct Sources {
     pub(crate) allow_web_options: bool,
+    pub(crate) android_target: bool,
     /// Watch plans share GUI lowering but have their own root and tools.
     pub(crate) watch_entry: bool,
     paths: Vec<PathBuf>,
@@ -717,6 +718,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             root_given: path.to_path_buf(),
             sources: Sources {
                 allow_web_options: false,
+                android_target: false,
                 watch_entry: false,
                 paths: vec![first],
                 origins: vec![Origin::App],

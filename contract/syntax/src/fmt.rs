@@ -468,7 +468,7 @@ impl<'a> Layout<'a> {
         if let Some(routes) = &file.routes {
             self.attributes.extend(routes.fields.iter().map(|a| a.span));
             for route in &routes.rows {
-                self.attributes.extend(route.fields.iter().map(|a| a.span));
+                self.mark_attributes(&route.fields);
                 // Route query params `?edit: bool = false` are not ternary expressions
                 // (`LLP 1212.002` D1): keep `?` attached to its param name and remove the
                 // param's type `:` from `ternary_colons`.

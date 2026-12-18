@@ -25,6 +25,9 @@ mod action_bodies;
 #[path = "behavior/duo_lab.rs"]
 mod duo_lab;
 
+#[path = "behavior/route_detents.rs"]
+mod route_detents;
+
 #[test]
 fn conditional_description_uses_the_runner_region_links() {
     use exact_engine_api::{Engine, Viewport};
