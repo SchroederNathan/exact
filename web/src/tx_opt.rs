@@ -951,10 +951,10 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     let prelude = crate::routes::prelude(plan, true, false);
     let full = crate::routes::session(
         plan,
-        no_delivery_routed(plan, false, false),
-        false,
-        false,
-        (false, false),
+        crate::routes::Session {
+            deferred_local: no_delivery_routed(plan, false, false),
+            ..Default::default()
+        },
     )?;
     // 1. Slice [0 .. const scopeKey=) from `full` (usually empty when prelude is separate)
     // and prepend the full URL codec prelude (`routeURL`, `routeRows`, `urlDecode`, `urlEncode`).

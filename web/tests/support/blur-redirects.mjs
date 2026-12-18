@@ -24,22 +24,38 @@ export function blurRedirectTests(page,once){
   field.focus();
   field.select();
  }
- async function sendEdit(name,kind,mutate,text='fresh',track){
+ async function sendEdit(name,kind,mutate,text='fresh',init='',read='editState()'){
   return page(name,async(evaluate,send)=>{
    await evaluate(`(${watchEdit})(${JSON.stringify(kind)})`);
-   if(track)await evaluate(`window.effects=(${track})()`);
+   if(init)await evaluate(init);
    await send('Input.insertText',{text});
    expect(await evaluate("[get('modal-blur').value,get('saved').textContent]")).toEqual([text,'initial']);
    if(kind==='back')await evaluate("navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e})");
    else await evaluate("click('push')");
    if(kind==='cold')await fixtureReady({evaluate},name,"__exactLoaded.has('redirected')");
-   return evaluate(track?'[editState(),effects]':'editState()');
+   return evaluate(read);
   },mutate,"!!navigation.currentEntry?.getState()?.router");
  }
  const nativeEdit=[['input',true],['change',true],['blur',true]];
+ function refuseStamp(limit,path='/other'){
+  const write=navigation.updateCurrentEntry.bind(navigation),log=console.error;
+  const failure=new DOMException('stamp refused','InvalidStateError');
+  const attempts=[];
+  let reports=0;
+  console.error=error=>{if(error===failure)reports++;else log(error)};
+  navigation.updateCurrentEntry=options=>{
+   if(location.pathname===path){
+    attempts.push(get('notice').open);
+    if(attempts.length<=limit)throw failure;
+   }
+   write(options);
+  };
+  window.readStamp=()=>[attempts,reports,navigation.currentEntry.getState()?.router?.stack.at(-1)[2]??null,
+   navigation.canGoForward];
+ }
  for(const name of ['blur-edit','blur-edit-release','blur-plain-edit','blur-plain-edit-release']){
+  const accepted=method=>[nativeEdit,'/other','/other','fresh','fresh',true,[[method,'/other','fresh',false]],[['/other','fresh']],[]];
   test(name+' delivers the native change before the departing field saves its edit',async()=>{
-   const accepted=method=>[nativeEdit,'/other','/other','fresh','fresh',true,[[method,'/other','fresh',false]],[['/other','fresh']],[]];
    expect(await sendEdit(name,'push')).toEqual(accepted('pushState'));
    expect(await sendEdit(name,'back')).toEqual(accepted('replaceState'));
    expect(await sendEdit(name,'refuse')).toEqual([nativeEdit,'/','/','initial','initial',false,[['pushState','/other','fresh',false]],[],[]]);
@@ -47,6 +63,17 @@ export function blurRedirectTests(page,once){
    expect(stale[7]).toEqual([['/other','initial']]);
    const early=await sendEdit(name,'push',s=>once(s,'if(routeBlur.field){for(const id of dialogCommands)','if(false){for(const id of dialogCommands)'));
    expect(early[6]).toEqual([['pushState','/other','fresh',true]]);
+  });
+  test(name+' retries only the entry stamp once the browser has moved',async()=>{
+   const run=(kind,limit,mutate)=>sendEdit(name,kind,mutate,'fresh',`(${refuseStamp})(${limit})`,'[editState(),readStamp()]');
+   expect(await run('push',1)).toEqual([accepted('pushState'),[[false,false],1,'/other',false]]);
+   expect(await run('back',1)).toEqual([accepted('replaceState'),[[false,false],1,'/other',true]]);
+   // After both attempts fail, the dialog's turn can repair the missing record.
+   expect(await run('push',2)).toEqual([accepted('pushState'),[[false,false,true],2,'/other',false]]);
+   expect(await run('push',Infinity)).toEqual([accepted('pushState'),[[false,false,true],2,null,false]]);
+   const lost=await run('push',1,s=>once(s,'if(!arrived)throw error;','throw error;'));
+   expect(lost).toEqual([[nativeEdit,'/other','/','initial','initial',false,
+    [['pushState','/other','fresh',false]],[],[]],[[false],0,null,false]]);
   });
   test(name+' defers a synthetic change on the same field until after the redirect',async()=>{
    const final=value=>[[...nativeEdit,['change',false]],'/other','/other','later','later',true,
@@ -66,7 +93,7 @@ export function blurRedirectTests(page,once){
  }
  for(const [name,kind,path] of [['blur-window','push','/other'],['blur-window-release','cold','/redirect']]){
   test(name+' opens a reusable window once under the accepted address',async()=>{
-   const send=(how,mutate,text='/detail')=>sendEdit(name,how,mutate,text,trackWindows);
+   const send=(how,mutate,text='/detail')=>sendEdit(name,how,mutate,text,`window.effects=(${trackWindows})()`,'[editState(),effects]');
    const settled=(value,posts)=>[nativeEdit,path,path,value,value,false,[['pushState',path,value,false]],posts,[]];
    const opened=address=>[['open','/detail',address],['focus',address]];
    const accepted=settled('/detail',[[path,'/detail']]);
@@ -339,10 +366,12 @@ export function blurRedirectTests(page,once){
     window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
    const run=(refuse,mutate)=>heldRoutes(name,async(e,release,send)=>{
     await e("get('modal-blur').focus()");
-    if(refuse)await e("history.pushState=()=>{throw new DOMException('refused','SecurityError')}");
+    if(refuse==='stamp')await e(`(${refuseStamp})(1,'/redirect')`);
+    else if(refuse)await e("history.pushState=()=>{throw new DOMException('refused','SecurityError')}");
     for(const type of ['rawKeyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'a',code:'KeyA'});
     const pending=await e('[waiting,location.pathname,effects]');
     await release('redirected');
+    if(refuse==='stamp')expect(await e('readStamp()')).toEqual([[false,false],1,'/redirect',false]);
     return [pending,await e('[location.pathname,get("route").textContent,effects,readState()[4],pageErrors]')];
    },s=>{
     if(!posts.length)expect(s).not.toContain('routeBlur');
@@ -352,6 +381,7 @@ export function blurRedirectTests(page,once){
    const opened=path=>[['open','/detail',path],['focus',path],['message','focus',path]];
    const accepted=effects=>['/redirect','/redirect',effects,posts,[]];
    expect(await run(false)).toEqual([pending,accepted(opened('/redirect'))]);
+   expect(await run('stamp')).toEqual([pending,accepted(opened('/redirect'))]);
    expect(await run(true)).toEqual([pending,['/','/',[],[],[]]]);
    if(!posts.length){
     const stale=await run(true,s=>once(s,'if(saved?.rows&&prepared!==saved.rows)','if(false)'));

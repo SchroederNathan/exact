@@ -158,8 +158,7 @@ component App:
         let gates = |source: &str| {
             let compiled = contract::compile(source).unwrap();
             let mut plan = crate::plan::Plan::new(&compiled);
-            let runtime =
-                crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
+            let runtime = crate::routes::session(&plan, Default::default()).unwrap();
             let start = runtime.find("function routeGates(){").unwrap();
             let tail = &runtime[start..];
             let end = tail.find("navigation.addEventListener(").unwrap();

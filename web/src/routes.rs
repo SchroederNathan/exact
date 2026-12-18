@@ -1124,13 +1124,16 @@ pub(crate) fn repeat_page_gates(plan: &Plan) -> bool {
         && crate::mutation::can_cycle_gates(plan)
 }
 
-pub(crate) fn session(
-    plan: &Plan,
-    deferred_local: bool,
-    has_continuation: bool,
-    startup: bool,
-    kept_windows: (bool, bool),
-) -> Result<String, String> {
+#[derive(Default)]
+pub(crate) struct Session {
+    pub(crate) deferred_local: bool,
+    pub(crate) has_continuation: bool,
+    pub(crate) startup: bool,
+    pub(crate) data_module: bool,
+    pub(crate) kept_windows: (bool, bool),
+}
+
+pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     use exact_kernel_style::PropId;
     use exact_plan::{BindingKind, Opcode, RoutesRow, Stdlib};
     let (root, _) = plan
@@ -1234,7 +1237,7 @@ pub(crate) fn session(
         place_scroll_in_task,
         routed_input || router_store && authored_shorten,
         private,
-        kept_windows,
+        options.kept_windows,
     )?;
     source = select_template(&source, "overlay-scroll", overlay);
     if !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
@@ -1252,13 +1255,17 @@ pub(crate) fn session(
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let redirects = plan.facts.blur_redirects();
-    let source = select_template(&source, "keep-arrival", has_continuation || redirects);
+    let keep_arrival = options.has_continuation || redirects;
+    let source = select_template(&source, "keep-arrival", keep_arrival);
     let source = select_template(&source, "commit-blur", redirects);
+    let retry_stamp =
+        blurs || crate::commands::selected(plan).queues_window(plan, options.data_module);
+    let source = select_template(&source, "retry-stamp", retry_stamp);
     let source = select_template(&source, "field-blur", blurs);
     let source = select_template(&source, "tx-split", plan.facts.tx_split);
     let source = select_template(&source, "cold-continuation", continuation);
-    let source = select_template(&source, "continuation", has_continuation);
-    let source = select_template(&source, "startup", startup);
+    let source = select_template(&source, "continuation", options.has_continuation);
+    let source = select_template(&source, "startup", options.startup);
     let viewport = crate::resource::sources::platforms(plan);
     let source = select_template(&source, "gate-sweep", repeat_page_gates(plan));
     let source = select_template(&source, "platform-gates", viewport);
@@ -1269,7 +1276,7 @@ pub(crate) fn session(
         "route-gates",
         viewport || !plan.resources.is_empty(),
     );
-    let source = select_template(&source, "route-delivery", !deferred_local);
+    let source = select_template(&source, "route-delivery", !options.deferred_local);
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
     let autofocus = plan.facts.route_options.client_shell
         && plan.view_bindings().any(|b| {
@@ -1277,7 +1284,7 @@ pub(crate) fn session(
                 && b.id == exact_kernel_style::PropId::Autofocus as u16
         });
     let source = select_template(&source, "arrival-autofocus", autofocus);
-    let visit_params = parameterized || has_continuation;
+    let visit_params = parameterized || options.has_continuation;
     let source = select_template(&source, "path-params", parameterized);
     let source = select_template(&source, "visit-params", visit_params);
     let source = select_template(&source, "ancestor", captured_parent || captured_root);

@@ -301,15 +301,24 @@ pub(crate) fn script(
                 .as_ref()
                 .is_some_and(|e| e.history != crate::route_embed::HistoryMode::Document),
         );
-        let windows = kept_windows.unwrap_or_default();
-        let full_session = crate::routes::session(plan, local, false, startup, windows)?;
+        let build_session = |deferred_local, has_continuation| {
+            let options = crate::routes::Session {
+                deferred_local,
+                has_continuation,
+                startup: startup && !has_continuation,
+                data_module,
+                kept_windows: kept_windows.unwrap_or_default(),
+            };
+            crate::routes::session(plan, options)
+        };
+        let full_session = build_session(local, false)?;
         let session = if defer_nav {
             crate::tx_opt::cold_nav_core(plan, &full_session)?
         } else {
             full_session
         };
         if census.split_regions {
-            let continuation = crate::routes::session(plan, deferred_local, true, false, windows)?;
+            let continuation = build_session(deferred_local, true)?;
             page.region_edits
                 .push(Edit::at(js.len(), &session, Some(continuation)));
         }
