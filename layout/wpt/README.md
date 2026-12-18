@@ -258,10 +258,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   whitespace. The body may also have plain `br` separators. Along the path
   to the text allow margins and an automatic, fixed or percentage width.
   Any floats must stay inside independent formatting contexts below the
-  body. Exclude sticky, out-of-flow or generated boxes, scripted expectation
+  body. Exclude sticky, fixed and generated boxes, scripted expectation
   changes and style changes other than width or height. Recheck the
   containing widths at every layout read.
   Both browser replays retain the text and check viewport overflow.
+
+  The only out-of-flow boxes allowed here are empty, absolutely positioned
+  grids directly under the body. Require automatic sizes, bounds and insets,
+  default self-alignment and fixed tracks, gaps and edges. The intrinsic
+  minimum equals the maximum, so moving the static position changes only
+  placement. Only the border-box size can be checked.
+  [CSS Position 3 §4.1](https://drafts.csswg.org/css-position-3/#abspos-auto-size)
 
   Anonymous flex and grid items group contiguous text across comments and elements that generate no box. A box,
   including an out-of-flow box, separates runs. Runs made entirely of document

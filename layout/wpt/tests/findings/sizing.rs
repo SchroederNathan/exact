@@ -159,6 +159,46 @@ fn relayout_rechecks_the_width_of_the_text_containing_block() {
 }
 
 #[test]
+fn fixed_grid_tracks_keep_their_size_when_text_moves_the_static_position() {
+    let page = r#"<p>Grid size</p>
+        <div id="t" style="position:absolute;display:grid;grid-template-columns:32px 10px;
+            column-gap:6px;grid-template-rows:20px;padding:2px 3px;border:1px solid"
+            data-expected-width="56" data-expected-height="26"></div>"#;
+    admit(page, CHECK);
+    let vertical = page.replace("display:grid", "display:grid;writing-mode:vertical-rl");
+    assert!(
+        matches!(fixture(&vertical, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "28")
+    );
+    admit(&vertical.replace("56", "28").replace("26", "54"), CHECK);
+    admit(
+        &page
+            .replace("grid-template-rows:20px;", "")
+            .replace("26", "6"),
+        CHECK,
+    );
+    admit(
+        &page
+            .replace("grid-template-columns:32px 10px;", "")
+            .replace("56", "8"),
+        CHECK,
+    );
+    for dependent in [
+        page.replace("data-expected-height", "data-offset-y"),
+        page.replace("32px 10px", "repeat(auto-fill,10px)"),
+        page.replace("32px 10px", "30% 10px"),
+        page.replace("32px 10px", "1fr"),
+        page.replace("absolute", "fixed"),
+        page.replace("absolute", "absolute;max-height:stretch"),
+        page.replace("absolute", "absolute;top:0;bottom:0"),
+        page.replace("absolute", "absolute;align-self:stretch"),
+        page.replace("</div>", "<div></div></div>"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
 fn seeded_normal_flow_sibling_sizes_do_not_need_the_preceding_line_metrics() {
     let page = r#"<p>Leading text</p><div id="t" style="width:80px"><div style="padding-top:25%" data-expected-height="20"></div></div>"#;
     admit(page, CHECK);

@@ -1,6 +1,6 @@
 use super::{
-    css_whitespace, parity, Child, Display, Document, FloatSide, LengthValue, Position, Resolved,
-    Writing,
+    css_whitespace, grid_labels, parity, Child, Display, Document, FloatSide, LengthValue,
+    Position, Resolved, Writing,
 };
 use crate::mutations::ScriptAction;
 use std::collections::BTreeSet;
@@ -31,11 +31,6 @@ pub(super) fn independent_text(
         || !styles[0].unstyled
         || !plain_block(0)
         || !plain_block(body)
-        || styles.iter().enumerate().any(|(i, s)| {
-            s.positioned
-                || (s.float != FloatSide::None && !doc.ancestors(i).any(isolates_floats))
-                || computed[i].style.position == Position::Sticky
-        })
         || doc.actions.iter().any(|action| match action {
             ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. } => true,
             ScriptAction::SetStyle { prop, .. } => !matches!(prop.as_str(), "width" | "height"),
@@ -43,6 +38,20 @@ pub(super) fn independent_text(
         })
     {
         return None;
+    }
+    for (i, item) in computed.iter().enumerate() {
+        let independent = match item.style.position {
+            Position::Static | Position::Relative => {
+                item.style.float == FloatSide::None || doc.ancestors(i).any(isolates_floats)
+            }
+            Position::Absolute => {
+                doc.elements[i].parent == Some(body) && grid_labels::fixed_empty_grid(doc, i, item)
+            }
+            Position::Sticky | Position::Fixed => false,
+        };
+        if !independent {
+            return None;
+        }
     }
     // The DOM is in preorder. Descend only through blocks whose width
     // comes from their containing block or an explicit length.
