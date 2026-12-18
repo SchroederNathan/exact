@@ -468,7 +468,7 @@ fn bar_identifiers() -> (Probe, Probe) {
                 file: "TabBarHost.swift",
                 anchor: "for child in container.children {",
                 replacement: "for child in container.children where !$active {",
-                failure: "the destination must release the displaced stack",
+                failure: "the destination must own only the live stack before selection",
             },
             Mutation {
                 file: "TabBarHost.swift",
@@ -481,6 +481,18 @@ fn bar_identifiers() -> (Probe, Probe) {
                 anchor: "let preview = preview(of: source, in: source)",
                 replacement: "!$active, let preview = preview(of: source, in: source)",
                 failure: "the visible tab needs one preview during the handoff",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "self.selectTab(tbc: tbc, index: self.selectedTabIndex)",
+                replacement: "self.selectTab(tbc: tbc, index: self.selectedTabIndex)\n          if $active { self.adoptedNav?.view.isHidden = true }",
+                failure: "the restored stack must be visible after a refused press",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "!activeNavs.contains(where: { $0 === existing })",
+                replacement: "(!$active || nav.parent === container), !activeNavs.contains(where: { $0 === existing })",
+                failure: "the destination must own only the live stack before selection",
             },
         ],
     );

@@ -215,11 +215,13 @@ func updateTabBarTestIdentifierHook(_ view: SessionView, _ id: UInt32, _ identif
   view.updateTabBarTestIdentifier(id, identifier)
 }
 
+func fail(_ message: String) -> Never {
+  fputs("FAIL: \(message)\n", stderr)
+  exit(2)
+}
+
 func check(_ cond: Bool, _ msg: String) {
-  if !cond {
-    fputs("FAIL: \(msg)\n", stderr)
-    exit(2)
-  }
+  if !cond { fail(msg) }
 }
 
 @MainActor
@@ -434,7 +436,6 @@ enum Main {
       ExactSceneEntry(visit: 200, node: 20, outlet: 1, column: 0),
     ]
 
-    // Authored back button (node 30) and native tab bar (node 40, tabs 41 & 42).
     let backBtn = UIButton(type: .system)
     backBtn.accessibilityIdentifier = "authored-back"
     session.views[30] = backBtn
@@ -639,8 +640,7 @@ enum Main {
         }
         select(1, entries: [ExactSceneEntry(visit: 300, node: 21, outlet: 1, column: 0)])
         guard let other = session.navigation[1], other !== nav else {
-          check(false, "the first visit must install a separate tab stack")
-          return
+          fail("the first visit must install a separate tab stack")
         }
         let root = UIViewController()
         session.controllers[300] = root
@@ -659,7 +659,7 @@ enum Main {
         }
         session.syncTabBarHost()
         selection.invalidate()
-        guard let target = controller.selectedViewController else { fatalError("missing tab") }
+        guard let target = controller.selectedViewController else { fail("missing tab") }
         func ownsStacks() -> Bool {
           controller.selectedTab === selected && controller.selectedIndex == 1
             && controller.selectedViewController === target && selected.viewController === target
@@ -692,6 +692,11 @@ enum Main {
         check(
           ownsStacks() && other.view.window === window,
           "a refused press must restore the original tab and its content")
+        if hosted {
+          await frames.checkStack(
+            other, page: root.view, in: controller,
+            "the restored stack must be visible after a refused press")
+        }
         select(0, entries: originalEntries)
         UIView.performWithoutAnimation { session.syncTabBarHost() }
         if hosted {
@@ -704,7 +709,16 @@ enum Main {
 
         // A programmatic change can project the same visits in a different slot.
         select(1, entries: originalEntries)
+        func ownsTransfer() -> Bool {
+          target.children == [nav] && nav.parent === target && nav.view.superview === target.view
+            && other.parent == nil && other.view.superview == nil
+        }
+        var ownedBeforeSelection: Bool?
+        let transfer = controller.observe(\.selectedTab, options: [.prior]) { _, change in
+          if change.isPrior && ownedBeforeSelection == nil { ownedBeforeSelection = ownsTransfer() }
+        }
         session.syncTabBarHost()
+        transfer.invalidate()
       #else
         check(
           allowed == !UIAccessibility.isReduceMotionEnabled,
@@ -728,12 +742,18 @@ enum Main {
         check(
           animated == !UIAccessibility.isReduceMotionEnabled,
           "a visible tab change must respect the system motion preference")
-        guard let target = controller.selectedViewController else { fatalError("missing tab") }
+        guard let target = controller.selectedViewController else { fail("missing tab") }
       #endif
       check(
         nav.parent === target && nav.view.superview === target.view
           && controller.selectedTab === selected,
         "the committed tab must immediately own the navigation stack")
+      #if NATIVE_HINTS
+        check(
+          ownedBeforeSelection == true,
+          "the destination must own only the live stack before selection")
+        check(ownsTransfer(), "selection must preserve sole ownership of the live stack")
+      #endif
       func previews() -> [UIView] {
         initial.view.subviews.filter { view in
           view.frame == initial.view.bounds && !view.isHidden && view.alpha == 1
@@ -746,7 +766,7 @@ enum Main {
           transition.viewController(forKey: .to) === target,
           let source = transition.viewController(forKey: .from)?.viewIfLoaded,
           source.window === window
-        else { fatalError("the handoff requires a live outgoing tab and a native transition") }
+        else { fail("the handoff requires a live outgoing tab and a native transition") }
         check(
           source === initial.view && outgoing.count == 1,
           "the visible tab needs one preview during the handoff")
@@ -758,9 +778,7 @@ enum Main {
         if hosted {
           await frames.finish(controller, from: initial, to: target)
           check(
-            controller.selectedViewController === target && target.children == [nav]
-              && nav.parent === target && nav.view.superview === target.view
-              && other.parent == nil && other.view.superview == nil,
+            controller.selectedViewController === target && ownsTransfer(),
             "the destination must release the displaced stack")
           check(
             outgoing.allSatisfy { $0.superview == nil } && previews().isEmpty,
@@ -808,7 +826,7 @@ enum Main {
       session.syncTabBarHost()
       guard let c = rootVC.children.compactMap({ $0 as? UITabBarController }).first,
         c.tabs.count == 7
-      else { fatalError("missing overflow tabs") }
+      else { fail("missing overflow tabs") }
       c.view.layoutIfNeeded()
       let more = c.moreNavigationController
       if c.tabBar.items?.last === more.tabBarItem {
@@ -824,7 +842,7 @@ enum Main {
           }
           return nil
         }
-        guard let table = list(in: more.view) else { fatalError("missing More list") }
+        guard let table = list(in: more.view) else { fail("missing More list") }
         let path = IndexPath(row: 0, section: 0)
         table.selectRow(at: path, animated: false, scrollPosition: .none)
         UIView.performWithoutAnimation {
