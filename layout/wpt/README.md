@@ -160,6 +160,31 @@ refuse lost matches by name, and the ordinary replay names new matches.
   flow-root or inline-block parent. Positioned grids outside the flow, aspect
   ratios and unresolved box constraints are refused.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
+- **Table sizing.** A horizontal in-flow `display:table` can be empty or
+  contain block-level boxes. Those boxes share one anonymous cell, so their
+  floats occupy the same formatting context. The table solver fits the
+  columns to the available width. A percentage limit uses the full containing
+  block even when a float narrows the space. The reader refuses inline
+  margins after a float and generated content on in-flow tables.
+  An absolutely positioned CSS table can have a block `::before` in its
+  anonymous cell. It needs four pixel insets, two automatic sizes and no
+  preferred ratio. Normal alignment fits the content. Explicit stretch
+  fills the chosen axis subject to the table minimum. Overflow alignment
+  can shift the table, so the reader accepts only border-box size checks
+  on these pages and refuses scripted edits.
+  An HTML `table` can contain unstyled `tbody` groups and `tr` rows with
+  equal counts of unspanned, automatically sized `td` cells. It defaults
+  to border-box sizing, 2 px border spacing and 1 px cell padding.
+  One or two whole-pixel lengths set the spacing. The outer spacing
+  consumes room inside the content box. Rows and groups span their cells.
+  A cell can contain fixed inline blocks with an unverified line strut
+  only when the checks read table widths in horizontal flow and the line
+  height cannot affect those widths. The reader refuses ratio tables as
+  flex items and ratio transfers across padding or borders for automatic
+  widths or content-box ratios. In a horizontal grid, an empty table can
+  also use vertical writing. With no columns, transferring a ratio to an
+  automatic inline size requires zero border spacing.
+  [CSS Tables 3 §§2.2.1, 3.9–3.10](https://drafts.csswg.org/css-tables-3/)
 - **Block margin trimming.** `margin-trim` accepts `none`, `block`, `block-start`,
   `block-end` or both block edges. The block solver follows adjoining margins
   through empty in-flow blocks. The converter refuses trim paths that reach
@@ -406,7 +431,8 @@ a nonnumeric attribute fails against a finite CSSOM observation.
 
 [CSSOM View](https://drafts.csswg.org/cssom-view/#extensions-to-the-htmlelement-interface)
 defines the offset-parent walk and the padding-edge origin. The walk stops
-at the body or a nearer positioned ancestor. Fixed boxes use the initial
+at the body or a nearer positioned ancestor. For a static box it also stops
+at an HTML table or cell. Fixed boxes use the initial
 containing block and the body's own offset is zero. For the body as offset
 parent, the reader uses the browser's canvas origin when it is static and its
 border-box origin when it is positioned.

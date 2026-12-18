@@ -323,6 +323,9 @@ pub fn form_control(name: &str) -> bool {
 pub fn default_display(name: &str) -> Option<Display> {
     Some(match name {
         "head" | "style" | "script" | "title" | "meta" | "link" => Display::None,
+        "table" => Display::Table,
+        "tbody" | "tr" => Display::TableRow,
+        "td" => Display::TableCell,
         _ if form_control(name) => Display::InlineBlock,
         "html" | "body" | "div" | "p" | "section" | "article" | "main" | "header" | "footer"
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
