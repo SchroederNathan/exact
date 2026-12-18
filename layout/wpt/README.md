@@ -129,6 +129,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [CSS Writing Modes 4 §3.1](https://www.w3.org/TR/css-writing-modes-4/#block-flow) ·
   [CSS Align 3 §6](https://www.w3.org/TR/css-align-3/#self-alignment) ·
   [CSS Cascade 5 §5](https://www.w3.org/TR/css-cascade-5/#filtering)
+- **Viewport queries.** A top-level `@media` rule may compare physical
+  `width` or `height` with `=` and a nonnegative integer length in
+  `px`, `vw`, `vh`, `vmin` or `vmax`. Resolve these units against the full
+  800 by 600 px viewport even with forced scrollbars. Matching rules enter
+  the cascade in source order. Refuse compound queries and nested at-rules.
+  [Media Queries 4 §4](https://www.w3.org/TR/mediaqueries-4/#mf-dimensions) ·
+  [CSS Values 4 §6.1.2](https://www.w3.org/TR/css-values-4/#viewport-relative-lengths)
 - **Properties.** [The declaration and value allowlist](tests/values.rs) covers
   horizontal sizing, box edges, display, positioning, floats, flex and grid,
   overflow, text, and the named paint-only forms. Length conversion accepts px,

@@ -150,6 +150,13 @@ mod seeds {
              box.setAttribute('data-expected-width', window.innerWidth - 2 * gap);
              checkLayout('#t');",
         );
+        let viewport_query = simple(
+            "<style>html{overflow-y:scroll}
+             @media (width = 100vw) { #t { width:40px } }
+             @media (height = 100vh) { #t { height:30px } }
+             @media (width = 100vh) { #t { height:10px } }</style>",
+            r#"<div id="t" data-expected-width="40" data-expected-height="30"></div>"#,
+        );
         let empty_inline = |family: &str| {
             page(
                 "",
@@ -278,6 +285,14 @@ mod seeds {
                 ),
                 "pass",
             ),
+            Seed {
+                name: "viewport-query-misses",
+                original: viewport_query.clone(),
+                believed: viewport_query.replace("100vw", "99vw"),
+                edit: None,
+                status: "reading-differs",
+            },
+            same("viewport-query", viewport_query, "pass"),
             Seed {
                 name: "both-edge-deduction",
                 original: gutter.clone(),

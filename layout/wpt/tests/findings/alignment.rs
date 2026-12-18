@@ -410,6 +410,68 @@ fn forced_overlay_scrollbars_leave_viewport_units_unchanged() {
 }
 
 #[test]
+fn viewport_queries_use_both_physical_dimensions_before_scrollbar_deductions() {
+    let page = |query: &str, height| {
+        format!(
+            r#"<style>
+                html {{ overflow-y:scroll; scrollbar-gutter:stable both-edges }}
+                #t {{ height:12px; width:40px }}
+                @media ({query}) {{
+                    #t {{ height:34px; width:50px }}
+                    div {{ height:56px }}
+                }}
+                #t {{ width:60px }}
+            </style>
+            <p>Viewport size</p>
+            <div id="t" data-expected-width="60" data-expected-height="{height}"></div>"#
+        )
+    };
+    for query in [
+        "width = 100vw",
+        "HEIGHT=100VH",
+        "width = 100vmax",
+        "height = 100vmin",
+        "width/**/=800px",
+    ] {
+        admit(&page(query, 34), CHECK);
+    }
+    for query in [
+        "width = 100vh",
+        "height = 100vw",
+        "width = 799px",
+        "height = 601px",
+    ] {
+        admit(&page(query, 12), CHECK);
+    }
+    let smaller = page("width = 99vw", 34);
+    assert!(matches!(
+        fixture(&smaller, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "12"
+    ));
+    let important = page("height = 600px", 12).replace("12px", "12px !important");
+    admit(&important, CHECK);
+    for query in [
+        "width > 799px",
+        "width = 100%",
+        "width = 50em",
+        "width = 799.99999px",
+        "width = 100 vw",
+        "width = 100vw extra",
+        "width = 100vw) and (height = 600px",
+        "orientation = landscape",
+    ] {
+        refuse(&page(query, 12), CHECK, "stylesheet rule @media");
+    }
+    for nested in [
+        "@import '/fonts/ahem.css';",
+        "@media (width = 100vw) { div { height:1px } }",
+    ] {
+        let source = page("width = 799px", 12).replace("div { height:56px }", nested);
+        refuse(&source, CHECK, "stylesheet rule @media");
+    }
+}
+
+#[test]
 fn viewport_expectations_use_the_measured_client_box() {
     let page = r#"<style>html{overflow:auto;scrollbar-gutter:stable both-edges}body{margin:0}</style>
         <div id="t" style="width:calc(100vw - 6px);height:10px"></div>
