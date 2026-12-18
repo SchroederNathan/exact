@@ -48,13 +48,11 @@ function serveCase(name,mutate){
  }});
 }
 
-async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`,init='',needs=[]){
+async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`,init='',options){
  const server=serveCase(name,mutate);
  let browser;
  try{
-  // Chrome can discard the only frozen entry under host memory pressure.
-  const args=needs.includes('bfcache')?['--enable-features=BFCachePerformanceManagerPolicy:foreground_cache_size_on_critical_pressure/1/background_cache_size_on_critical_pressure/1']:[];
-  browser=await cdpBrowser({needs,args});
+  browser=await cdpBrowser(options);
   const {sessionId}=await browser.page();
   const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};

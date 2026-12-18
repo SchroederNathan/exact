@@ -15,7 +15,7 @@ import {scrollOwnershipAwaited, scrollOwnershipTests} from './scroll-ownership.m
 import assert from 'node:assert/strict';
 import {test as register, beforeAll, afterAll} from 'bun:test';
 import {cdpBrowser} from '../../../tools/browser/launch.mjs';
-import {fixtureDeadlineMs} from '../support/browser.mjs';
+import {fixtureDeadlineMs,frozenDocument} from '../support/browser.mjs';
 import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
 
 const awaiting = {
@@ -97,7 +97,7 @@ afterAll(async()=>{
 },fixtureDeadlineMs);
 
 async function tab({cache=false,viewport=false}={}) {
-  if(cache&&!cacheBrowser){cacheBrowser=await cdpBrowser({needs:['bfcache']});await cacheBrowser.cdp.send('Memory.setPressureNotificationsSuppressed',{suppressed:true});cacheBrowser.cdp.listeners.push(receive);}
+  if(cache&&!cacheBrowser){cacheBrowser=await cdpBrowser(frozenDocument);cacheBrowser.cdp.listeners.push(receive);}
   const carrier=cache?cacheBrowser:browser;
   const {targetId,sessionId}=await carrier.page();
   const send=(method,params)=>carrier.cdp.send(method,params,sessionId,fixtureDeadlineMs);

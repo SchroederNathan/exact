@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {fixtureReady} from './browser.mjs';
+import {fixtureReady,frozenDocument} from './browser.mjs';
 
 export function blurRedirectTests(page,once){
  function watchEdit(kind){
@@ -367,7 +367,7 @@ export function blurRedirectTests(page,once){
   expect(await run()).toEqual(restored('inside'));
   expect(await run(s=>once(s,'if(paths)captures.set(key,paths);',''))).toEqual(restored(null));
  });
- function heldRoutes(name,check,mutate=s=>s,init,needs){
+ function heldRoutes(name,check,mutate=s=>s,init,options){
   return page(name,async(e,send)=>{
    await e(`window.holds={redirected:Promise.withResolvers(),second:Promise.withResolvers()};
     (${watchNavigation})()`);
@@ -377,7 +377,7 @@ export function blurRedirectTests(page,once){
    },send);
   },s=>once(mutate(s),'load=import(regionPaths[name])',
    "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
-  "!!navigation.currentEntry?.getState()?.router",init,needs);
+  "!!navigation.currentEntry?.getState()?.router",init,options);
  }
  test('an intercepted link places the scroller only after a held redirect commits',async()=>{
   const name='blur-scroll-release';
@@ -634,13 +634,14 @@ export function blurRedirectTests(page,once){
     const {entries,currentIndex}=await send('Page.getNavigationHistory');
     await send('Page.navigateToHistoryEntry',{entryId:entries[currentIndex-1].id});
     await wait("location.pathname==='/'&&document.readyState==='complete'&&(!window.frozen||frozen.length===2)");
-    expect(await e('window.frozen')).toEqual([true,true]);
+    const frozen=await e("window.frozen??performance.getEntriesByType('navigation')[0]?.notRestoredReasons?.toJSON()");
+    expect(frozen).toEqual([true,true]);
     await frame(e);
     const resumed=await read();
     await release('redirected');
     await frame(e);
     return [pending,resumed,await read()];
-   },mutate,undefined,['bfcache']);
+   },mutate,undefined,frozenDocument);
    const state=route=>['/',route,'0',['/detail'],[],['modal-blur'],[],false,'/'];
    const pending=state('/detail'),home=state('/');
    expect(await run()).toEqual([pending,home,home]);
