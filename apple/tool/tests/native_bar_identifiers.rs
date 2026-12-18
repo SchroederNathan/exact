@@ -494,6 +494,12 @@ fn bar_identifiers() -> (Probe, Probe) {
                 replacement: "(!$active || nav.parent === container), !activeNavs.contains(where: { $0 === existing })",
                 failure: "the destination must own only the live stack before selection",
             },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "self.pendingSelectionToken == token,",
+                replacement: "!$active, self.pendingSelectionToken == token,",
+                failure: "a refused press must restore the original tab and its content",
+            },
         ],
     );
     (native, shared)

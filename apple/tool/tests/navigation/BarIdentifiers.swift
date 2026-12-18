@@ -709,8 +709,27 @@ enum Main {
         check(
           realized && session.pressed.count == beforeReturn + 1 && session.pressed.last?.0 == 41,
           "a realized tab must select directly and send one press")
-        // UIKit accepted the tap. The engine refused it without publishing another revision.
-        UIView.performWithoutAnimation { controller.selectedTab = controller.tabs[0] }
+        // The engine refuses this tap without publishing another revision.
+        let animate = hosted && !UIAccessibility.isReduceMotionEnabled
+        if animate {
+          controller.selectedTab = controller.tabs[0]
+        } else {
+          UIView.performWithoutAnimation { controller.selectedTab = controller.tabs[0] }
+        }
+        check(
+          controller.selectedTab === controller.tabs[0]
+            && controller.selectedViewController === initial,
+          "UIKit must select the requested tab before the host restores it")
+        if animate {
+          guard let transition = controller.transitionCoordinator, transition.isAnimated,
+            transition.viewController(forKey: .from) === target,
+            transition.viewController(forKey: .to) === initial
+          else { fail("the refused tap must begin a native transition") }
+          await withCheckedContinuation { done in
+            let registered = transition.animate(alongsideTransition: nil) { _ in done.resume() }
+            check(registered, "UIKit declined the refused tap completion callback")
+          }
+        }
         await withCheckedContinuation { done in
           DispatchQueue.main.async { done.resume() }
         }
@@ -839,7 +858,7 @@ enum Main {
       !session.chromeOwnsBackTestIdentifier(30), "removed controls must release their Back binding")
 
     if #available(iOS 18.0, *) {
-      session.testIdentifiers.names[45] = (slot: 1, value: "overflow")
+      session.testIdentifiers.names[45] = (slot: 3, value: "overflow")
       snap.tabBars[40]?.count = 7
       for id: UInt32 in 43...47 {
         snap.nodes[id] = ExactSceneNode(node: id, generation: 1)
