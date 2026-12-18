@@ -105,6 +105,21 @@ impl DialogHostState {
         })
     }
 
+    #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
+    pub(crate) fn invoker_changes_stack(&self, snapshot: &Snapshot) -> bool {
+        self.deferred_invokers.iter().any(|p| match p.command {
+            1 | 4 => {
+                !self.closed_in_pending_turn.contains(&p.target)
+                    && snapshot
+                        .item(p.target)
+                        .is_some_and(|item| !self.open.contains(&(p.target, item.node.generation)))
+            }
+            2 | 3 | 5 => self.is_open(p.target),
+            6 => true,
+            _ => false,
+        })
+    }
+
     pub fn open_ids(&self) -> Vec<u32> {
         self.open.iter().map(|&(id, _)| id).collect()
     }

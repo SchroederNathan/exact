@@ -758,12 +758,7 @@ impl Session {
                 use exact_scene::NativeEvent::{Pan, PanCancel, PanRelease};
                 // The host owns declarative invokers and closed, still-mounted sheet roots.
                 if matches!(kind, Pan | PanRelease)
-                    && (self.dialogs.has_pending_open()
-                        || self
-                            .dialogs
-                            .deferred_invokers
-                            .iter()
-                            .any(|p| self.dialogs.is_open(p.target))
+                    && (self.dialogs.invoker_changes_stack(&self.snapshot)
                         || self.dialogs.blocks_background_node(&self.snapshot, node))
                 {
                     if kind == Pan || !self.engine.captured_pan_release(target, &value) {

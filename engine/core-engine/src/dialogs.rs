@@ -171,20 +171,24 @@ where
     #[cfg(exact_canvas_pans)]
     pub(super) fn dialog_transition_pending(&self, reader: &ReaderProjection) -> bool {
         let d = &self.view.dialogs;
-        // Resolved closes already exclude closed roots. A timer can still have
-        // unresolved names, and closing any presented ancestor dismisses the top.
+        // The first real change interrupts the contact, even if later commands
+        // restore the stack. Showing an already presented mount does nothing.
         let name_of = |&node| {
             let slot = self.view.numbers.id(node)?;
             reader.get(slot)?.properties.string(StringProperty::Id)
         };
-        !d.pending.is_empty()
-            || self.has_in_flight_dialog_commands()
+        let flight = d.in_flight.as_ref().map_or(&[][..], |(_, c)| c);
+        flight
+            .iter()
+            .chain(&d.pending)
+            .any(|c| (c.action == DialogAction::ShowModal) != d.presented.contains(&c.target))
             || d.pending_ids.iter().any(|(action, name)| {
-                *action == DialogAction::ShowModal
-                    || d.presented
-                        .iter()
-                        .filter_map(name_of)
-                        .any(|id| id == name.as_str())
+                let open = d
+                    .presented
+                    .iter()
+                    .filter_map(name_of)
+                    .any(|id| id == name.as_str());
+                (*action == DialogAction::ShowModal) != open
             })
     }
 

@@ -864,3 +864,125 @@ fn sheet_pan_only_finishes_an_accepted_layout_contact() {
         }
     }
 }
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_ignores_repeated_shows_but_an_ancestor_close_interrupts_it() {
+    for (command, expected) in [
+        ("showModal(\"top\")", "Offset 50"),
+        ("showModal(\"lower\")", "Offset 50"),
+        ("close(\"lower\")", "Offset -1"),
+        ("close(\"top\")\n    showModal(\"top\")", "Offset -1"),
+    ] {
+        let mut app = App::open(&format!(
+            r#"component App:
+  state x = 0
+  action expire:
+    {command}
+  action move(dx: number, dy: number):
+    x = x + dx
+  action settle(vx: number, vy: number):
+    x = vx
+  action abort:
+    x = -1
+  task expiry mount:
+    after(100, expire)
+  view:
+    column:
+      button commandfor="lower" command="show-modal" testId="open":
+        text "Open"
+      text `Offset ${{x}}` testId="offset"
+      dialog id="lower" closedby="any" testId="lower":
+        button commandfor="top" command="show-modal" testId="next":
+          text "Open next"
+      dialog id="top" closedby="any" testId="top":
+        button appearance="none" pan=move panrelease=settle pancancel=abort testId="inside":
+          text "Sheet"
+"#
+        ));
+        app.session.set_test_clock_ms(0.);
+        assert!(app.press(app.target(app.node("open")), 1));
+        assert!(app.press(app.target(app.node("next")), 2));
+        let stack = [app.node("lower"), app.node("top")];
+        assert_eq!(app.scene.dialogs.as_ref().unwrap().open_stack, stack);
+        let (id, mount) = app.target(app.node("inside"));
+        assert!(app
+            .session
+            .native_event(app.scene.revision, id, mount, 29, "40,0".into(), 3));
+        app.publish();
+        let deadline = app.session.next_deadline().unwrap();
+        app.session.set_test_clock_ms(deadline.at_ms);
+        assert!(app
+            .session
+            .native_event(app.scene.revision, id, mount, 16, "50,0".into(), 100));
+        app.publish();
+        assert_eq!(app.text("offset"), expected, "{command}");
+        let remaining = if command == "close(\"lower\")" {
+            &[][..]
+        } else {
+            &stack[..]
+        };
+        assert_eq!(app.scene.dialogs.as_ref().unwrap().open_stack, remaining);
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_ignores_a_repeated_show_before_the_next_ack() {
+    for declarative in [true, false] {
+        for in_flight in [false, true] {
+            let command = if declarative {
+                r#"commandfor="sheet" command="show-modal""#
+            } else {
+                "press=again"
+            };
+            let mut app = App::open(&format!(
+                r#"component App:
+  state x = 0
+  action again:
+    showModal("sheet")
+  action move(dx: number, dy: number):
+    x = x + dx
+  action settle(vx: number, vy: number):
+    x = vx
+  view:
+    column:
+      button commandfor="sheet" command="show-modal" testId="open":
+        text "Open"
+      text `Offset ${{x}}` testId="offset"
+      dialog id="sheet" closedby="any" testId="modal":
+        button {command} testId="again":
+          text "Repeat"
+        view pan=move panrelease=settle testId="inside" height=30
+"#
+            ));
+            assert!(app.press(app.target(app.node("open")), 1));
+            let (id, mount) = app.target(app.node("inside"));
+            let rev = app.scene.revision;
+            assert!(app
+                .session
+                .native_event(rev, id, mount, 29, "40,0".into(), 2));
+            let again = app.target(app.node("again"));
+            assert!(app.session.press(rev, again.0, again.1, 3));
+            if in_flight {
+                app.scene.apply(app.session.take_delta().unwrap());
+            }
+            assert!(app
+                .session
+                .native_event(rev, id, mount, 16, "50,0".into(), 4));
+            if in_flight {
+                assert!(app.session.acknowledge_in_flight());
+            }
+            app.publish();
+            assert_eq!(
+                app.text("offset"),
+                "Offset 50",
+                "{command}, flight={in_flight}"
+            );
+            assert_eq!(
+                app.scene.dialogs.as_ref().unwrap().open_stack,
+                [app.node("modal")]
+            );
+        }
+    }
+}
