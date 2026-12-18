@@ -802,7 +802,10 @@ impl GridFrame {
         (space.fixed[0].is_none()
             && !space.ignore_own_size[0]
             && !space.ignore_own_bounds[0]
-            && style.uses_intrinsic_keyword(0))
+            && (style.uses_intrinsic_keyword(0)
+                || (style.display == Display::Table
+                    && style.size[0] == LengthValue::Auto
+                    && space.inline_offer().is_some())))
         .then(|| inline_content(space, ctx.tree.epoch(ctx.node)))
     }
 

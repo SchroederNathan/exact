@@ -361,6 +361,11 @@ impl GridFrame {
         if axis == 1 && retry.is_none() {
             sizing.fit.intrinsic_bounds = intrinsic_row_bounds(style, &self.kind);
         }
+        // GRIDMIN and the row minimums take precedence over the table's
+        // preferred size and maximum (CSS Tables 3 §3.9–10).
+        if style.display == Display::Table && (axis == 1 || basis.is_some()) {
+            sizing.fit.intrinsic_bounds[0] = true;
+        }
         sizing.fit_range =
             self.repeats[axis].fit_range(style.grid_container.auto_repeat[axis].as_ref());
         sizing.cyclic_percentages = basis.is_none() && gap_value.reads_basis(calc);

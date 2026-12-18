@@ -106,121 +106,14 @@ pub(crate) struct Tables {
     anon_offsets: BTreeMap<NodeKey, LayoutPoint>,
 }
 
-/// Register the measured grid solver together with the shrink-to-fit HTML table solver.
 pub(crate) fn register_grid_and_table(reg: &mut SolverRegistry) {
     exact_layout_grid::register_measured_grid(reg);
-    reg.table = table_solver_factory;
+    reg.table = reg.grid;
 }
 
-/// Register the inline-capable grid solver together with an inline-capable HTML table solver.
 pub(crate) fn register_inline_grid_and_table(reg: &mut SolverRegistry) {
     exact_layout_grid::register_grid(reg);
-    reg.table = inline_table_solver_factory;
-}
-
-fn measured_grid_frame(
-    node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    exact_layout_grid::register_measured_grid(&mut reg);
-    (reg.grid)(node, kind)
-}
-
-fn inline_grid_frame(
-    node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    exact_layout_grid::register_grid(&mut reg);
-    (reg.grid)(node, kind)
-}
-
-fn table_solver_factory(
-    _node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(TableFrame {
-        kind: kind.clone(),
-        grid: measured_grid_frame,
-        inner: None,
-        measuring: false,
-    }))
-}
-
-fn inline_table_solver_factory(
-    _node: NodeKey,
-    kind: &QuestionKind,
-) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(TableFrame {
-        kind: kind.clone(),
-        grid: inline_grid_frame,
-        inner: None,
-        measuring: false,
-    }))
-}
-
-/// Wraps `GridFrame` with shrink-to-fit sizing for auto-width tables in block flow,
-/// matching `item_is_table` in `kernel/src/style/table.rs`.
-struct TableFrame {
-    kind: QuestionKind,
-    grid: SolverFactory,
-    inner: Option<Box<dyn SolverFrame>>,
-    measuring: bool,
-}
-
-impl SolverFrame for TableFrame {
-    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
-        if self.inner.is_none() {
-            let style = ctx.tree.style(ctx.node);
-            let shrink = match &self.kind {
-                QuestionKind::Layout(space) | QuestionKind::Measure(space)
-                    if space.fixed[0].is_none()
-                        && matches!(space.available[0], Available::Definite(_))
-                        && style.size[0] == LengthValue::Auto =>
-                {
-                    Some(space.clone())
-                }
-                _ => None,
-            };
-            let first = if let Some(space) = shrink {
-                self.measuring = true;
-                QuestionKind::Intrinsic(IntrinsicInput {
-                    ignore_preferred_inline_size: false,
-                    ignore_inline_bounds: false,
-                    ..space.intrinsic_input(ctx.tree.epoch(ctx.node))
-                })
-            } else {
-                self.kind.clone()
-            };
-            match (self.grid)(ctx.node, &first) {
-                Ok(frame) => self.inner = Some(frame),
-                Err(refusal) => return FrameStep::Refuse(refusal),
-            }
-        }
-        let step = self.inner.as_mut().unwrap().step(ctx, budget);
-        if self.measuring {
-            if let FrameStep::Finish(FrameAnswer::Intrinsic(sizes)) = step {
-                let mut final_kind = self.kind.clone();
-                if let QuestionKind::Layout(space) | QuestionKind::Measure(space) = &mut final_kind
-                {
-                    if let Available::Definite(offer) = space.available[0] {
-                        let width = offer.max(sizes.min_content).min(sizes.max_content);
-                        space.fixed[0] = Some((width, Definite(true)));
-                    }
-                }
-                self.measuring = false;
-                match (self.grid)(ctx.node, &final_kind) {
-                    Ok(frame) => {
-                        self.inner = Some(frame);
-                        return FrameStep::Continue;
-                    }
-                    Err(refusal) => return FrameStep::Refuse(refusal),
-                }
-            }
-        }
-        step
-    }
+    reg.table = reg.grid;
 }
 
 /// Apply HTML UA `1px` cell padding on any side the author left unsaid (0 in terminal mode).
