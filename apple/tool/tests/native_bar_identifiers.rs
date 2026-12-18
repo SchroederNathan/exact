@@ -580,7 +580,8 @@ final class SessionView: UIView {
     aims.append(id)
     return true
   }
-  func runPosted(shown: Bool, completion: @escaping (Bool) -> Void) { completion(true) }
+  var posted: [(Bool) -> Void] = []
+  func runPosted(shown: Bool, completion: @escaping (Bool) -> Void) { posted.append(completion) }
   func sharingBarItem(_ id: UInt32, in window: UIWindow) -> (UIViewController, UIBarButtonItem)? {
     nil
   }
@@ -629,8 +630,12 @@ final class SessionView: UIView {
     }
     func open(_ id: UInt32) -> UIButton {
       var result: [UIMenuElement]?
+      let prior = host.aims
       let provider = prepare(id)
       provider { result = $0 }
+      check(host.aims == prior + [id] && host.posted.count == 1 && result == nil,
+            "a live opening must post once and wait for delivery")
+      host.posted.removeFirst()(true)
       let menu = result!.first as! UIMenu
       return UIButton(primaryAction: (menu.children.first as! UIAction))
     }
@@ -648,6 +653,15 @@ final class SessionView: UIView {
     refused(old, "an earlier opening posted context input")
     scene.header.session += 1
     refused(fresh, "a previous session posted context input")
+    let pending = prepare(8)
+    var sizes: [Int] = []
+    pending { sizes.append($0.count) }
+    check(host.aims == [8] && host.posted.count == 1 && sizes.isEmpty,
+          "the first opening must wait for its posted input")
+    _ = prepare(9)
+    host.posted.removeFirst()(true)
+    check(sizes == [0] && host.aims == [8] && host.posted.isEmpty,
+          "a superseded opening must complete once with an empty menu")
     let first = open(1)
     scene.header.revision += 1
     first.sendActions(for: .primaryActionTriggered)
@@ -714,6 +728,12 @@ final class SessionView: UIView {
                 anchor: "guard opening != nil,",
                 replacement: "guard ($active || opening != nil),",
                 failure: "an earlier opening posted context input",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "valid(applied) else {",
+                replacement: "($active || valid(applied)) else {",
+                failure: "a superseded opening must complete once with an empty menu",
             },
             Mutation {
                 file: "LinkMenu.swift",
