@@ -1032,6 +1032,7 @@ fn build_at(
             (hover, "apple/swift/Hover.swift"),
             (check_fields, "apple/tool/tests/fields/Checks.swift"),
             (scroll_touch, "apple/swift/ScrollTouch.swift"),
+            (scroll_touch && button, "apple/swift/ScrollButton.swift"),
             (appearance, "apple/swift/Style.swift"),
             (heading, "apple/swift/Heading.swift"),
         ] {
@@ -1077,6 +1078,7 @@ fn build_at(
         );
         own.set_ibex_carrier(ibex_carrier);
         delivery_json = delivery::prepare(app_dir, &mut header, &mut sources, &own.packages)?;
+        own.select_plan_updates(delivery_json.is_some() || resident.is_some());
         auth = auth::prepare(&manifest, &mut header, &mut sources)?;
         if test_identifiers {
             sources.push(root().join("apple/swift/TestIdentifiers.swift"));
