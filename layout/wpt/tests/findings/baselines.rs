@@ -287,6 +287,10 @@ fn fieldset_admission_requires_a_single_in_flow_legend_and_independent_lines() {
         </style><div id="t"><fieldset data-expected-width="58">
         <legend><span></span></legend><span></span></fieldset></div>"#;
     admit(page, CHECK);
+    admit(
+        &page.replace("<style>", "<style>html {font-size:1px}"),
+        CHECK,
+    );
     refuse(
         r#"<div id="t" style="display:flex" data-expected-height="20">
         <fieldset style="display:table"></fieldset></div>"#,
@@ -306,6 +310,11 @@ fn fieldset_admission_requires_a_single_in_flow_legend_and_independent_lines() {
             "<legend>",
             "<legend style='position:absolute'>",
             "fieldset box",
+        ),
+        (
+            "<legend>",
+            "<legend style='font-size:1px'>",
+            "rendered legend",
         ),
         ("<legend>", "<legend style='margin:2px'>", "rendered legend"),
         ("</legend>", "</legend>text", "fieldset content"),
