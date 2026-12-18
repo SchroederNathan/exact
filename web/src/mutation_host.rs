@@ -385,7 +385,7 @@ pub(super) fn route_turn(
     // History can refuse a write after the new rows are visible. The platform
     // sampler already repaints on refusal unless a field can join the turn.
     let snapshot = if blur
-        || crate::commands::selected(plan).queues_window(plan, data_module)
+        || crate::routes::defers_until_stamp(plan, data_module)
             && !crate::resource::sources::platforms(plan)
     {
         runtime = hook(

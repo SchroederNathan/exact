@@ -1128,6 +1128,11 @@ pub(crate) struct Session {
     pub(crate) kept_windows: (bool, bool),
 }
 
+pub(crate) fn defers_until_stamp(plan: &Plan, data_module: bool) -> bool {
+    !plan.route_guards.is_empty() && operations(plan).reset
+        || crate::commands::selected(plan).queues_window(plan, data_module)
+}
+
 pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     use exact_kernel_style::PropId;
     use exact_plan::{BindingKind, Opcode, RoutesRow};
@@ -1213,8 +1218,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let keep_arrival = options.has_continuation || redirects;
     let source = select_template(&source, "keep-arrival", keep_arrival);
     let source = select_template(&source, "commit-blur", redirects);
-    let retry_stamp =
-        blurs || crate::commands::selected(plan).queues_window(plan, options.data_module);
+    let retry_stamp = blurs || defers_until_stamp(plan, options.data_module);
     let source = select_template(&source, "retry-stamp", retry_stamp);
     let source = select_template(&source, "field-blur", blurs);
     let source = select_template(&source, "tx-split", plan.facts.tx_split);

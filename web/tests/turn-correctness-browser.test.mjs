@@ -460,6 +460,50 @@ function trackResets(){
   return post.apply(this,arguments);
  };
 }
+for(const name of ['blur-guard-button','blur-guard-button-release']){
+ test(name+' publishes sign-out once if the destination record needs a retry',async()=>{
+  function signOut(refuseURL){
+   const writes=[],attempts=[],store=navigation.updateCurrentEntry.bind(navigation);
+   const failure=new DOMException('stamp refused','InvalidStateError'),log=console.error;
+   let reports=0;
+   console.error=error=>{if(error===failure)reports++;else log(error)};
+   for(const method of ['pushState','replaceState']){
+    const write=history[method];
+    history[method]=function(...args){
+     writes.push([method,args[2]]);
+     if(refuseURL)throw new DOMException('refused','SecurityError');
+     return write.apply(this,args);
+    };
+   }
+   navigation.updateCurrentEntry=options=>{
+    if(location.pathname==='/login'){
+     attempts.push(options.state.authGen);
+     if(attempts.length===1)throw failure;
+    }
+    return store(options);
+   };
+   click('sign-out');
+   const state=navigation.currentEntry.getState();
+   return {url:location.pathname,view:['home','login','waiting'].filter(get),allowed:get('allowed').textContent,
+    route:state?.router.stack.at(-1)[2]??null,generation:state?.authGen??null,writes,attempts,reports,
+    effects:fences.map(([kind,path,p])=>[kind,path,p.u,p.g]),pageErrors};
+  }
+  const run=(refuse,mutate)=>page(name,e=>e(`(${signOut})(${refuse})`),mutate,
+   "document.querySelector('[data-testid=allowed]')?.textContent==='true'",
+   `(${trackResets})();window.fetch=async()=>Response.json({ok:true})`);
+  const writes=[['pushState','/login']];
+  const refused={url:'/',view:['home'],allowed:'true',route:'/',generation:'0',writes,attempts:[],reports:0,effects:[],pageErrors:[]};
+  expect(await run(true)).toEqual(refused);
+  const accepted=await run(false),g=accepted.generation;
+  expect(Number(g)).toBeGreaterThan(0);
+  expect(accepted).toEqual({url:'/login',view:['login'],allowed:'false',route:'/login',generation:g,writes,
+   attempts:[g,g],reports:1,effects:[['store','/login','/login',g],['message','/login','/login',g]],pageErrors:[]});
+  const lost=await run(false,s=>once(s,'if(!arrived)throw error;','throw error;'));
+  expect([lost.route,lost.view,lost.attempts.length,lost.effects]).toEqual([null,['home'],1,[]]);
+  const stale=await run(true,s=>once(s,'if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);',''));
+  expect(stale).toEqual({...refused,view:['login'],allowed:'false'});
+ });
+}
 for(const name of ['blur-guard','blur-guard-release','blur-guard-cold-release']){
  test(name+' publishes a guarded reset only after history accepts it',async()=>{
   const cold=name.includes('cold'),target=cold?'/redirect':'/other';

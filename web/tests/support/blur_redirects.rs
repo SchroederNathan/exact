@@ -82,11 +82,28 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     publish("blur-guard-cold-release", &guard, false);
     let session = include_str!("../fixtures/turn-blur-guard.contract");
     publish("blur-guard-session", session, true);
-    let reader = replace_fixture(session, r#"nav = reset(nav, "/detail")"#, "blocked = true");
-    let reader = replace_fixture(
-        &reader,
+    let controlled = replace_fixture(
+        session,
         "  action signOut:",
         "  state draft = \"\"\n  action edit(value: string):\n    draft = value\n  action signOut:",
+    );
+    let sign_out = replace_fixture(
+        &controlled,
+        r#"nav = reset(nav, "/detail")"#,
+        "blocked = true\n    nav = reset(nav, \"/login\")",
+    );
+    let sign_out = replace_fixture(
+        &sign_out,
+        r#"input blur=signOut aria-label="Sign out" testId="sign-out""#,
+        r#"input value=draft input=edit aria-label="Draft"
+      button press=signOut testId="sign-out":
+        text "Sign out""#,
+    );
+    super::covered_publications("blur-guard-button", &sign_out);
+    let reader = replace_fixture(
+        &controlled,
+        r#"nav = reset(nav, "/detail")"#,
+        "blocked = true",
     );
     let reader = replace_fixture(&reader, "input blur=", "input value=draft input=edit blur=");
     publish("blur-guard-reader-release", &reader, false);
