@@ -1,6 +1,24 @@
 //! Length resolution from computed style values into layout units.
 use super::*;
 
+pub fn min_block_is_zero_or_unresolved(style: &BoxStyle, calc: &CalcTable) -> bool {
+    matches!(
+        resolve_length(style.min_size[1], None, calc),
+        Ok(None) | Ok(Some(LayoutUnit::ZERO))
+    )
+}
+
+/// Overflow cannot add a scrollbar or reserve a gutter on either axis.
+#[inline]
+pub fn non_scrolling_overflow(style: &BoxStyle) -> bool {
+    style
+        .overflow
+        .iter()
+        .all(|value| matches!(value, Overflow::Visible | Overflow::Clip | Overflow::Hidden))
+        && style.gutter_extent(0) == LayoutUnit::ZERO
+        && style.gutter_extent(1) == LayoutUnit::ZERO
+}
+
 /// Resolve CSS Sizing 4 `stretch` keyword to a border-box size on logical `axis`.
 /// Returns `Ok(Some(border_box_size))` when `value` is `Stretch` and `basis` is definite,
 /// subtracting non-auto margins along `axis` (CSS Sizing 4 §4.1: auto margins count as 0).

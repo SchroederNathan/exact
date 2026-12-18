@@ -558,18 +558,6 @@ pub(super) fn prebuilt_info(
 }
 
 #[inline]
-pub(super) fn non_scrolling_overflow(s: &BoxStyle) -> bool {
-    matches!(
-        s.overflow[0],
-        Overflow::Visible | Overflow::Clip | Overflow::Hidden
-    ) && matches!(
-        s.overflow[1],
-        Overflow::Visible | Overflow::Clip | Overflow::Hidden
-    ) && s.gutter_extent(0) == ZERO
-        && s.gutter_extent(1) == ZERO
-}
-
-#[inline]
 pub(super) fn container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
     s.display == Display::Flex
         && s.writing == Writing::default()

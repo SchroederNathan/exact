@@ -1,8 +1,8 @@
 //! Simple `position: absolute` child placement and abs-only flex container fast path.
 use super::solve_child_container;
 use super::support::{
-    all_zero_edges, non_scrolling_overflow, prebuilt_info, resolve_border_axis, SubtreeCheck,
-    ALLOW_BLOCK, ALLOW_GRID, ALLOW_LEAF,
+    all_zero_edges, prebuilt_info, resolve_border_axis, SubtreeCheck, ALLOW_BLOCK, ALLOW_GRID,
+    ALLOW_LEAF,
 };
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
