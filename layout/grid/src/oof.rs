@@ -7,8 +7,8 @@ use crate::no_std_prelude::*;
 impl GridBaselines {
     fn export(&self, rows: &AxisSizing, start: LayoutUnit) -> Baselines {
         let line = |row, last, fallback| {
-            let first = self.shared[1].get(&row);
-            let end = self.shared_last[1].get(&row);
+            let first = self.shared[1][0].get(&row);
+            let end = self.shared[1][1].get(&(row + 1));
             if first.is_none() && end.is_none() {
                 return fallback;
             }
@@ -135,19 +135,16 @@ impl GridFrame {
             else {
                 continue;
             };
-            let track = self.range(item, axis);
-            if !use_end {
-                if let Some(&shared) = self.baselines.shared[axis].get(&track.start) {
-                    offset[axis] = geometry.origin[axis] + shared - i64::from(b.raw());
-                }
+            let (side, line) = sharing_edge(self.range(item, axis), use_end);
+            let Some(&distance) = self.baselines.shared[axis][side].get(&line) else {
+                continue;
+            };
+            let shared = if use_end {
+                i64::from(geometry.size[axis].raw()) - distance
             } else {
-                let key = track.end.saturating_sub(1);
-                if let Some(&shared_descent) = self.baselines.shared_last[axis].get(&key) {
-                    offset[axis] = geometry.origin[axis] + i64::from(geometry.size[axis].raw())
-                        - shared_descent
-                        - i64::from(b.raw());
-                }
-            }
+                distance
+            };
+            offset[axis] = geometry.origin[axis] + shared - i64::from(b.raw());
         }
         let first = (row.start, column);
         let last = (row.end, column);

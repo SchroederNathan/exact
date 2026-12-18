@@ -74,6 +74,32 @@ fn a_sideways_grid_synthesizes_the_perpendicular_baseline_at_the_bottom() {
 }
 
 #[test]
+fn sideways_baselines_share_only_the_matching_edge_of_a_grid_line() {
+    for (rows, offsets) in [
+        (["1", "1", "2", "2"], [34, 30, 73, 67]),
+        (["1 / 3", "2", "1 / 3", "1"], [101, 97, 6, 0]),
+    ] {
+        let mut page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:grid;writing-mode:vertical-lr;
+            text-orientation:sideways;width:190px;height:190px;gap:7px;place-content:start;
+            grid-template-rows:60px 60px;grid-template-columns:repeat(4,40px)">"#
+        );
+        for (i, font) in [10, 30, 10, 40].into_iter().enumerate() {
+            let align = if i < 2 { "last baseline" } else { "baseline" };
+            page.push_str(&format!(
+                r#"<div data-offset-x="{}" style="grid-row:{};grid-column:{};
+                align-self:{align};font:{font}px/1 Ahem">X</div>"#,
+                offsets[i],
+                rows[i],
+                i + 1
+            ));
+        }
+        page.push_str("</div>");
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn changing_the_inherited_orientation_realigns_the_column() {
     let page = format!(
         r#"{AHEM}<div id="t" style="position:relative;display:grid;justify-items:baseline;
