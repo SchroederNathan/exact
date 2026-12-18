@@ -42,7 +42,11 @@ fn compare(
 #[ignore = "compares bound UIKit fields across both publications on the simulator"]
 fn bound_edits_agree_in_development_and_release() -> Result<()> {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert_eq!(root(), checkout.canonicalize().unwrap());
+    assert_eq!(
+        root(),
+        checkout.canonicalize().expect("workspace exists"),
+        "unset EXACT_TOOLCHAIN_ROOT to check the simulator host from this checkout"
+    );
     prepare_native()?;
     let source = source_with(
         include_str!("field_queue.contract"),

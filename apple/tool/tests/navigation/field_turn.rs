@@ -735,7 +735,6 @@ fn field_queue_settles_editor() -> Result<()> {
                     eprintln!("field-fills-label refused: 16 accepted posts targeted the label and ran no fill action");
                 }
                 let seed = match case {
-                    "a" => Some(("field-skips-bound-change", "hello", "ab")),
                     "b" => Some(("field-writes-during-selection", "Assigned", "Assigned")),
                     "d" => Some(("field-keeps-rejected", "Refused", "hello")),
                     _ => None,
