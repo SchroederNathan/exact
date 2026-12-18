@@ -89,9 +89,11 @@ export async function closeWindowsBrowser(child, cdp, exited, profile, terminate
   };
   const bounded = value => value == null ? null : String(value).slice(-2048);
   const didExit = process => process.exitCode !== null || process.signalCode !== null;
-  try { await cdp.send('Browser.close', {}, undefined, 2000); detail.cdp = {outcome:'reply', ms:elapsed()}; }
-  catch (error) { detail.cdp = {error:bounded(error.message), ms:elapsed()}; }
-  await wait(exited);
+  if (cdp) {
+    try { await cdp.send('Browser.close', {}, undefined, 2000); detail.cdp = {outcome:'reply', ms:elapsed()}; }
+    catch (error) { detail.cdp = {error:bounded(error.message), ms:elapsed()}; }
+    await wait(exited);
+  }
   detail.graceMs = elapsed();
   let helper, helperExit = Promise.resolve();
   if (!didExit(child)) {
@@ -391,8 +393,6 @@ const sharedCdpBrowsers = new Map();
 const pendingCdpLaunches = new Map();
 const closingCdpBrowsers = new Set();
 const SHARED_CDP_CLOSERS_KEY = Symbol.for('exact.closeSharedCdpBrowsers');
-const SHARED_CDP_LIVE_WINDOWS_KEY = Symbol.for('exact.liveWindowsCdpBrowsers');
-const SHARED_CDP_HOOKED_KEY = Symbol.for('exact.sharedCdpProcessHooked');
 
 // One-line POSIX sh startup barrier: pauses Chromium exec until watcher and hourly group
 // registration complete, then replaces itself in-place so the PID, PGID, start time, and
@@ -423,7 +423,7 @@ const UNIX_CDP_WATCHER = [
   '    if ! kill -0 "$own_pid" 2>/dev/null; then dead=1',
   '    elif [ -n "$own_start" ]; then',
   '      cur_start=$(ps -o lstart= -p "$own_pid" 2>/dev/null | sed "s/^ *//;s/ *$//")',
-  '      if [ -z "$cur_start" ] || [ "$cur_start" != "$own_start" ]; then dead=1; fi',
+  '      if [ -n "$cur_start" ] && [ "$cur_start" != "$own_start" ]; then dead=1; fi',
   '    fi',
   '    if [ "$dead" -eq 1 ]; then',
   '      stale="${record_lock}.stale.$$"',
@@ -482,21 +482,23 @@ const UNIX_CDP_WATCHER = [
   '  return 1',
   '}',
   'leader_matches() {',
-  '  line=$(ps -ww -o stat=,lstart=,args= -p "$pgid" 2>/dev/null) || return 0',
-  '  [ -n "$line" ] || return 0',
+  '  kill -0 "$pgid" 2>/dev/null || return 0',
+  '  line=$(ps -ww -o stat=,lstart=,args= -p "$pgid" 2>/dev/null) || { ! kill -0 "$pgid" 2>/dev/null; return; }',
   '  IFS=" \t" read -r stat rest <<EOF',
   '$line',
   'EOF',
-  '  [ -n "$stat" ] || return 0',
-  '  if [ -n "$started" ]; then',
-  '    case "$rest" in "$started"*) ;; *) return 1 ;; esac',
-  '  fi',
+  '  [ -n "$stat" ] || return 1',
+  '  case "$rest" in "$started"*) ;; *) return 1 ;; esac',
   '  case "$stat" in Z*) return 0 ;; esac',
   '  case "$rest" in *"$profile"*) return 0 ;; *) return 1 ;; esac',
   '}',
   'finish_if_gone() {',
   '  if ! kill -0 -"$pgid" 2>/dev/null; then cleanup_files || exit 1; exit 0; fi',
-  '  if ! leader_matches; then cleanup_files || exit 1; exit 0; fi',
+  '}',
+  'owned=1',
+  'signal_group() {',
+  '  [ "$owned" -eq 1 ] || return',
+  '  if leader_matches; then kill -"$1" -"$pgid" 2>/dev/null || :; else owned=0; fi',
   '}',
   'exited=0',
   'while IFS= read -r cmd; do',
@@ -509,15 +511,15 @@ const UNIX_CDP_WATCHER = [
   'if [ "$exited" -eq 1 ]; then cleanup_files || exit 1; exit 0; fi',
   'i=0; while [ "$i" -lt 60 ]; do finish_if_gone; sleep 0.05; i=$((i+1)); done',
   'finish_if_gone',
-  'kill -TERM -"$pgid" 2>/dev/null || :',
+  'signal_group TERM',
   'i=0; while [ "$i" -lt 20 ]; do finish_if_gone; sleep 0.05; i=$((i+1)); done',
-  'i=0; while [ "$i" -lt 20 ]; do finish_if_gone; kill -KILL -"$pgid" 2>/dev/null || :; sleep 0.05; i=$((i+1)); done',
+  'i=0; while [ "$i" -lt 20 ]; do finish_if_gone; signal_group KILL; sleep 0.05; i=$((i+1)); done',
   'finish_if_gone',
   'exit 1',
 ].join('\n');
 
 const WINDOWS_CDP_WATCHER = [
-  'const {spawnSync} = require("node:child_process"), {rmSync} = require("node:fs");',
+  'const {rmSync} = require("node:fs");',
   'process.stdout.on("error", () => {});',
   '(async () => {',
   '  const [profile, pid] = process.argv.slice(1);',
@@ -545,8 +547,15 @@ const WINDOWS_CDP_WATCHER = [
   '  if (tail === "done") process.exit(0);',
   '  if (tail === "exited" || tail === "cleanup") exited = true;',
   '  if (!exited) {',
-  '    const r = spawnSync("taskkill", ["/PID", pid, "/T", "/F"], {windowsHide: true, stdio: "ignore"});',
-  '    if (r.status !== 0 && r.status !== 128) process.exit(1);',
+  // On abrupt exit the CDP pipe closes. Only the launcher owns the child
+  // handle. The watcher must never kill a process by a possibly reused PID.
+  '    const until = Date.now() + 10000;',
+  '    for (;;) {',
+  '      try { process.kill(Number(pid), 0); }',
+  '      catch (e) { if (e.code === "ESRCH") break; throw e; }',
+  '      if (Date.now() >= until) process.exit(1);',
+  '      await new Promise(ok => setTimeout(ok, 100));',
+  '    }',
   '  }',
   '  await removeProfile();',
   '})();',
@@ -573,83 +582,39 @@ async function drainLocalSharedCdpBrowsers() {
   if (failures.length > 1) throw new AggregateError(failures, `failed to close ${failures.length} shared CDP browsers`);
 }
 
-function hasPendingSharedCdpBrowsers() {
-  const closers = globalThis[SHARED_CDP_CLOSERS_KEY];
-  if (!closers) return false;
-  for (const entry of closers) {
-    if (entry.hasPending()) return true;
-  }
-  return false;
-}
-
-/** Quit every shared CDP Chromium launched in this process (across all launcher module instances)
- * and remove its temporary profile and hourly process-group record. */
+/** Drain every active launcher, including modules loaded while a close is pending. */
 export async function closeSharedCdpBrowsers() {
   const failures = [];
-  let ranOnce = false;
-  while (!ranOnce || hasPendingSharedCdpBrowsers()) {
-    ranOnce = true;
-    const closers = globalThis[SHARED_CDP_CLOSERS_KEY];
-    const entries = closers ? [...closers].filter(entry => entry.hasPending()) : [];
-    if (entries.length === 0) {
-      if (sharedCdpBrowsers.size === 0 && closingCdpBrowsers.size === 0 && pendingCdpLaunches.size === 0) break;
-      entries.push(localCloserEntry);
-    }
-    const results = await Promise.allSettled(entries.map(entry => entry.drain()));
+  while (process.listenerCount(SHARED_CDP_CLOSERS_KEY)) {
+    const drains = process.listeners(SHARED_CDP_CLOSERS_KEY);
+    const results = await Promise.allSettled(drains.map(drain => drain()));
     for (const result of results) {
       if (result.status === 'rejected') failures.push(result.reason);
     }
   }
   if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) throw new AggregateError(failures, `failed to close ${failures.length} shared CDP browser registries`);
+  if (failures.length > 1) throw new AggregateError(failures, 'failed to close shared CDP browsers');
 }
 
-function getLiveWindowsBrowsers() {
-  return globalThis[SHARED_CDP_LIVE_WINDOWS_KEY] ??= new Set();
+function closeOnIdle() {
+  drainLocalSharedCdpBrowsers().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }
 
-const localCloserEntry = {
-  drain: drainLocalSharedCdpBrowsers,
-  hasPending: () => sharedCdpBrowsers.size > 0 || closingCdpBrowsers.size > 0 || pendingCdpLaunches.size > 0,
-};
-
+// A launcher participates in process teardown only while it owns work.
+// Separate module instances can drain each other without retaining old sessions.
 function registerSharedCdpTeardown() {
-  const closers = globalThis[SHARED_CDP_CLOSERS_KEY] ??= new Set();
-  closers.add(localCloserEntry);
-  if (!globalThis[SHARED_CDP_HOOKED_KEY]) {
-    globalThis[SHARED_CDP_HOOKED_KEY] = true;
-    process.on('beforeExit', () => {
-      if (hasPendingSharedCdpBrowsers()) {
-        closeSharedCdpBrowsers().catch(error => {
-          console.error(error);
-          process.exitCode = 1;
-        });
-      }
-    });
-    process.on('exit', () => {
-      for (const entry of [...getLiveWindowsBrowsers()]) {
-        if (!entry.pid) continue;
-        try {
-          if (entry.exited && !entry.disarmed) continue;
-          let killed = Boolean(entry.exited);
-          if (!killed) {
-            const r = spawnSync('taskkill', ['/PID', String(entry.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-            killed = r.status === 0 || r.status === 128;
-            if (killed) entry.exited = true;
-          }
-          if (killed) {
-            try {
-              rmSync(entry.profile, { recursive: true, force: true });
-              getLiveWindowsBrowsers().delete(entry);
-              entry.finishWatcher?.('done', false);
-            } catch {
-              entry.finishWatcher?.('cleanup', false);
-            }
-          }
-        } catch {}
-      }
-    });
-  }
+  if (process.listeners(SHARED_CDP_CLOSERS_KEY).includes(drainLocalSharedCdpBrowsers)) return;
+  process.on(SHARED_CDP_CLOSERS_KEY, drainLocalSharedCdpBrowsers);
+  process.on('beforeExit', closeOnIdle);
+}
+
+function releaseSharedCdpTeardown() {
+  if (sharedCdpBrowsers.size || closingCdpBrowsers.size || pendingCdpLaunches.size) return;
+  process.off(SHARED_CDP_CLOSERS_KEY, drainLocalSharedCdpBrowsers);
+  process.off('beforeExit', closeOnIdle);
 }
 
 function processAlive(pid) {
@@ -673,43 +638,56 @@ function groupStillAlive(pid) {
 
 function readProcessStart(pid) {
   try {
-    return spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).stdout?.trim() ?? '';
+    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
+    if (r.status === 0) return r.stdout.trim();
   } catch {
-    return '';
+    // The caller decides whether a missing start time prevents the operation.
   }
+  return '';
 }
 
 function unixLeaderMatches(pid, profile, started) {
-  let line = '';
+  // Surviving group members keep the PGID reserved after their leader exits.
+  if (!processAlive(pid)) return true;
+  if (!started) return false;
   try {
     const r = spawnSync('ps', ['-ww', '-o', 'stat=,lstart=,args=', '-p', String(pid)], { encoding: 'utf8' });
-    if (r.status !== 0) return true;
-    line = r.stdout?.trim() ?? '';
+    if (r.status !== 0) return !processAlive(pid);
+    const match = r.stdout.trim().match(/^(\S+)\s+([\s\S]+)$/);
+    if (!match) return false;
+    const [, stat, rest] = match;
+    return rest.startsWith(started) && (stat.startsWith('Z') || rest.includes(profile));
   } catch {
-    return true;
+    return false;
   }
-  if (!line) return true;
-  const match = line.match(/^(\S+)\s+([\s\S]+)$/);
-  if (!match) return true;
-  const [, stat, rest] = match;
-  if (started && !rest.startsWith(started)) return false;
-  if (stat.startsWith('Z')) return true;
-  return rest.includes(profile);
 }
 
-async function ensureUnixProcessGroupExited(pid, profile, started) {
-  if (!pid || !groupStillAlive(pid)) return true;
-  for (let attempt = 0; attempt < 20; attempt++) {
-    if (!groupStillAlive(pid) || !unixLeaderMatches(pid, profile, started)) return true;
+// Only ESRCH confirms exit. A failed identity check forbids signaling the
+// group and leaves the profile and hourly record in place while it lives.
+function unixBrowserGroup(pid, profile, started) {
+  let gone = false, owned = true;
+  const exited = () => gone ||= !groupStillAlive(pid);
+  const kill = () => {
+    if (exited() || !owned) return;
+    owned = unixLeaderMatches(pid, profile, started);
+    if (!owned) return;
     try {
       process.kill(-pid, 'SIGKILL');
     } catch (error) {
-      if (error?.code === 'ESRCH') return true;
+      if (error?.code === 'ESRCH') gone = true;
     }
-    if (!groupStillAlive(pid) || !unixLeaderMatches(pid, profile, started)) return true;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  return !groupStillAlive(pid) || !unixLeaderMatches(pid, profile, started);
+  };
+  return {
+    kill,
+    async stop() {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        kill();
+        if (exited()) return true;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      return exited();
+    },
+  };
 }
 
 function reclaimAbandonedLock(lockPath, missingOwnerTicks) {
@@ -725,7 +703,8 @@ function reclaimAbandonedLock(lockPath, missingOwnerTicks) {
     const [pidText, ownerStart = ''] = ownerText.trimEnd().split('\t');
     const ownerPid = /^[1-9]\d{0,9}$/.test(pidText) ? Number(pidText) : 0;
     if (ownerPid > 0 && ownerPid <= 2147483647) {
-      if (!processAlive(ownerPid) || (ownerStart && readProcessStart(ownerPid) !== ownerStart)) removeStale();
+      const current = ownerStart && readProcessStart(ownerPid);
+      if (!processAlive(ownerPid) || (current && current !== ownerStart)) removeStale();
       return 0;
     }
   }
@@ -867,34 +846,35 @@ async function launchSharedCdpBrowser(key, executable, args) {
   });
   child.stdin?.on('error', () => {});
   const started = unix && child.pid ? readProcessStart(child.pid) : '';
+  const group = unix && child.pid ? unixBrowserGroup(child.pid, profile, started) : null;
+  const abortLaunch = async error => {
+    try {
+      child.stdin?.end();
+      if (group) {
+        if (!await group.stop()) throw new Error(`Chrome process group ${child.pid} still alive after launch failed`);
+      } else if (child.pid) {
+        const exited = new Promise(resolve => {
+          if (child.exitCode !== null || child.signalCode !== null) resolve();
+          else child.once('exit', resolve);
+        });
+        await closeWindowsBrowser(child, null, exited, profile);
+      }
+      await removeBrowserProfile(profile);
+    } catch (failure) {
+      retainCleanupError(error, failure);
+    } finally {
+      releaseHandles([child, child.stdin, child.stderr, child.stdio[3], child.stdio[4]]);
+    }
+    throw error;
+  };
+  if (group && !started) return abortLaunch(new Error(`Cannot read start time for Chrome ${child.pid} with ps`));
   if (!child.pid || !child.stdio[3] || !child.stdio[4]) {
     let timer;
     const error = spawnError ?? await Promise.race([
       spawnFailed,
       new Promise(resolve => { timer = setTimeout(() => resolve(new Error('failed to launch CDP browser')), 1000); }),
     ]).finally(() => clearTimeout(timer));
-    try { child.stdin?.end(); } catch {}
-    let canRemoveProfile = true;
-    if (child.pid) {
-      if (unix) {
-        canRemoveProfile = await ensureUnixProcessGroupExited(child.pid, profile, started);
-        if (!canRemoveProfile) retainCleanupError(error, new Error(`Chrome process group ${child.pid} still alive after exit`));
-      } else {
-        try {
-          const r = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-          canRemoveProfile = r.status === 0 || r.status === 128;
-        } catch (killError) {
-          canRemoveProfile = false;
-          retainCleanupError(error, killError);
-        }
-      }
-    }
-    releaseHandles([child, child.stdin, child.stderr, child.stdio[3], child.stdio[4]]);
-    if (canRemoveProfile) {
-      try { await removeBrowserProfile(profile); }
-      catch (cleanupError) { retainCleanupError(error, cleanupError); }
-    }
-    throw error;
+    return abortLaunch(error);
   }
   const groupRecord = groupsDir ? resolve(groupsDir, String(child.pid)) : null;
   const expectedGroupRecord = groupRecord ? `${profile}\t${started}\n` : null;
@@ -951,15 +931,11 @@ async function launchSharedCdpBrowser(key, executable, args) {
       catch { onDisconnect(); }
     });
   };
-  const finishWatcher = (cmd = 'done', wait = true) => {
+  const finishWatcher = cmd => {
     if (watcherDone || !watcher) return Promise.resolve();
     watcherDone = true;
     const stdin = watcher.stdin;
     if (!stdin) return Promise.resolve();
-    if (!wait) {
-      try { stdin.end(`${cmd}\n`); } catch {}
-      return Promise.resolve();
-    }
     return new Promise(done => {
       let settled = false;
       const settle = () => {
@@ -980,39 +956,20 @@ async function launchSharedCdpBrowser(key, executable, args) {
       catch { settle(); }
     });
   };
-  if (unix) {
-    try {
-      watcher = spawn('/bin/sh', ['-c', UNIX_CDP_WATCHER, profile, String(child.pid), groupRecord ?? '', started], {
-        detached: true, stdio: ['pipe', 'pipe', 'ignore'],
-      });
-      watcher.on('error', () => {});
-      watcher.stdin?.on('error', () => {});
-      watcher.stdout?.on('error', () => {});
-      if (!watcher.pid || !watcher.stdin || !watcher.stdout) throw new Error('failed to launch CDP browser watcher');
-    } catch (error) {
-      try { child.stdin?.end(); } catch {}
-      const groupExited = await ensureUnixProcessGroupExited(child.pid, profile, started);
-      if (groupExited) {
-        try { await removeBrowserProfile(profile); }
-        catch (cleanupError) { retainCleanupError(error, cleanupError); }
-      } else {
-        retainCleanupError(error, new Error(`Chrome process group ${child.pid} still alive after exit`));
-      }
-      releaseHandles([child, child.stdin, child.stderr, child.stdio[3], child.stdio[4], watcher, watcher?.stdin, watcher?.stdout]);
-      throw error;
-    }
-  } else {
-    try {
-      watcher = spawn(process.execPath, ['-e', WINDOWS_CDP_WATCHER, profile, String(child.pid)], {
-        detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-      });
-      watcher.on('error', () => {});
-      watcher.stdin?.on('error', () => {});
-      watcher.stdout?.on('error', () => {});
-      if (!watcher.pid || !watcher.stdin || !watcher.stdout) watcher = null;
-    } catch {
-      watcher = null;
-    }
+  try {
+    const args = unix
+      ? ['-c', UNIX_CDP_WATCHER, profile, String(child.pid), groupRecord ?? '', started]
+      : ['-e', WINDOWS_CDP_WATCHER, profile, String(child.pid)];
+    watcher = spawn(unix ? '/bin/sh' : process.execPath, args, {
+      detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    watcher.on('error', () => {});
+    watcher.stdin?.on('error', () => {});
+    watcher.stdout?.on('error', () => {});
+    if (!watcher.pid || !watcher.stdin || !watcher.stdout) throw new Error('failed to launch CDP browser watcher');
+  } catch (error) {
+    releaseHandles([watcher, watcher?.stdin, watcher?.stdout]);
+    return abortLaunch(error);
   }
   // Register the detached browser process group with hourly's row guard before releasing the
   // startup barrier, so killing the test process cannot leave an unregistered Chromium group.
@@ -1024,7 +981,7 @@ async function launchSharedCdpBrowser(key, executable, args) {
       await writeGroupRecord(groupsDir, child.pid, groupRecord, expectedGroupRecord);
     } catch (error) {
       try { child.stdin?.end(); } catch {}
-      const groupExited = await ensureUnixProcessGroupExited(child.pid, profile, started);
+      const groupExited = await group.stop();
       if (groupExited) {
         const disarmed = await notifyWatcherExited();
         if (disarmed) {
@@ -1051,9 +1008,15 @@ async function launchSharedCdpBrowser(key, executable, args) {
   }
   if (unix) {
     try { child.stdin.end('go\n'); } catch {}
+  } else {
+    const stopOnExit = () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      }
+    };
+    process.once('exit', stopOnExit);
+    child.once('exit', () => process.off('exit', stopOnExit));
   }
-  const windowsEntry = !unix ? { pid: child.pid, profile, child, exited: false, disarmed: false, finishWatcher } : null;
-  if (windowsEntry) getLiveWindowsBrowsers().add(windowsEntry);
   const shared = { cdp: new Cdp(child.stdio[3], child.stdio[4]), lines: [], pendingAcquisitions: 0 };
   child.stderr.on('data', (d) => { for (const l of String(d).split('\n')) if (l && !browserDiagnosticNoise(l)) shared.lines.push(l); });
   let closing;
@@ -1089,45 +1052,16 @@ async function launchSharedCdpBrowser(key, executable, args) {
     closing = (async () => {
       const cleanupErrors = [];
       let shutdownError = null;
-      let groupTerminallyGone = false;
-      const killValidatedGroup = () => {
-        if (groupTerminallyGone || !child.pid) return;
-        if (!groupStillAlive(child.pid) || !unixLeaderMatches(child.pid, profile, started)) {
-          groupTerminallyGone = true;
-          return;
-        }
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-        } catch (error) {
-          if (error?.code === 'ESRCH') groupTerminallyGone = true;
-        }
-      };
       if (child.pid) {
         try {
           if (!unix) await closeWindowsBrowser(child, shared.cdp, exited, profile);
-          else await quitBrowser(child, shared.cdp, exited, { kill: killValidatedGroup });
+          else await quitBrowser(child, shared.cdp, exited, { kill: group.kill });
         } catch (error) {
           shutdownError = error;
         }
       }
-      const groupExited = !unix || !child.pid || groupTerminallyGone
-        ? true
-        : await ensureUnixProcessGroupExited(child.pid, profile, started);
-      if (!unix) {
-        if (!shutdownError) {
-          if (windowsEntry) windowsEntry.exited = true;
-          const disarmed = await notifyWatcherExited();
-          if (disarmed) {
-            if (windowsEntry) windowsEntry.disarmed = true;
-            try { await removeBrowserProfile(profile); }
-            catch (error) { cleanupErrors.push(error); }
-            if (cleanupErrors.length === 0 && windowsEntry) getLiveWindowsBrowsers().delete(windowsEntry);
-            await finishWatcher(cleanupErrors.length === 0 ? 'done' : 'cleanup');
-          } else {
-            cleanupErrors.push(new Error(`CDP browser watcher ${watcher?.pid ?? ''} did not acknowledge disarm`));
-          }
-        }
-      } else if (groupExited) {
+      const confirmed = group ? await group.stop() : !shutdownError;
+      if (confirmed) {
         const disarmed = await notifyWatcherExited();
         if (disarmed) {
           if (groupRecord) {
@@ -1140,7 +1074,7 @@ async function launchSharedCdpBrowser(key, executable, args) {
         } else {
           cleanupErrors.push(new Error(`CDP browser watcher ${watcher?.pid ?? ''} did not acknowledge disarm`));
         }
-      } else {
+      } else if (group) {
         cleanupErrors.push(new Error(`Chrome process group ${child.pid} still alive after exit`));
       }
       if (shutdownError) {
@@ -1151,13 +1085,15 @@ async function launchSharedCdpBrowser(key, executable, args) {
       if (cleanupErrors.length > 1) throw new AggregateError(cleanupErrors, `failed to clean up CDP browser profile ${profile}`);
     })();
     closingCdpBrowsers.add(closing);
-    closing.finally(() => closingCdpBrowsers.delete(closing)).catch(() => {});
+    closing.finally(() => {
+      closingCdpBrowsers.delete(closing);
+      releaseSharedCdpTeardown();
+    }).catch(() => {});
     return closing;
   };
   // Shared, it must not hold the process open: a pending call's deadline does that while one waits.
   for (const handle of [child, child.stdin, child.stderr, child.stdio[3], child.stdio[4], watcher, watcher?.stdin, watcher?.stdout]) handle?.unref?.();
   sharedCdpBrowsers.set(key, shared);
-  registerSharedCdpTeardown();
   return shared;
 }
 
@@ -1178,6 +1114,7 @@ export async function cdpBrowser({ needs = [], args = [] } = {}) {
         shared = await launchPromise;
       } finally {
         if (pendingCdpLaunches.get(key) === launchPromise) pendingCdpLaunches.delete(key);
+        releaseSharedCdpTeardown();
       }
     }
   }

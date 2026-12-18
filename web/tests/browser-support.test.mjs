@@ -16,7 +16,7 @@ test('the browser sandbox follows the environment', () => {
   expect(() => chromiumSandboxArgs({CHROME_NO_SANDBOX:'yes'})).toThrow('CHROME_NO_SANDBOX');
 });
 
-test('a real fixture signals readiness and a never-ready seed names its deadline', async () => {
+test.concurrent('a real fixture signals readiness and a never-ready seed names its deadline', async () => {
   const browser = await cdpBrowser();
   const {targetId, sessionId} = await browser.page();
   const page = {evaluate: async expression => {
@@ -72,12 +72,12 @@ async function waitForFile(path, timeoutMs = 15000) {
       const value = readFileSync(path, 'utf8').trim();
       if (value) return value;
     }
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await new Promise(resolve => setTimeout(resolve, 50));
   }
   throw new Error(`timed out waiting for ${path}`);
 }
 
-test('cdpBrowser shares across test modes, supervises abrupt exits, and cleans up profiles and group records', async () => {
+test.concurrent('cdpBrowser shares across test modes, supervises abrupt exits, and cleans up profiles and group records', async () => {
   const isoTmp = mkdtempSync(join(tmpdir(), 'exact-cdp-cleanup-'));
   const groupsDir = join(isoTmp, 'groups');
   const scriptDir = mkdtempSync(join(tmpdir(), 'exact-cdp-probe-'));
@@ -227,12 +227,14 @@ test('closeSharedCdpBrowsers drains all launcher module instances concurrently',
   const modA = await import(${JSON.stringify(LAUNCH_PATH)});
   const modB = await import(${JSON.stringify(`${LAUNCH_PATH}?second`)});
   expect(modA.cdpBrowser).not.toBe(modB.cdpBrowser);
+  const hooks = process.listenerCount('beforeExit');
   const a = await modA.cdpBrowser();
   const b = await modB.cdpBrowser();
   expect(readdirSync(process.env.TMPDIR).filter(n => n.startsWith('exact-cdp-')).length).toBe(2);
   await a.close();
   await b.close();
   await modA.closeSharedCdpBrowsers();
+  expect(process.listenerCount('beforeExit')).toBe(hooks);
   expect(a.cdp.closed).toBeTruthy();
   expect(b.cdp.closed).toBeTruthy();
   expect(readdirSync(process.env.TMPDIR).filter(n => n.startsWith('exact-cdp-')).length).toBe(0);
@@ -293,7 +295,11 @@ test('fails after acquiring cdpBrowser', async () => {
       scriptProbe,
       `import {readdirSync} from 'node:fs';
 import {cdpBrowser, closeSharedCdpBrowsers} from ${JSON.stringify(LAUNCH_URL)};
-const first = await cdpBrowser();
+const [first, peer] = await Promise.all([cdpBrowser(), cdpBrowser()]);
+if (first.cdp !== peer.cdp || first.browserContextId === peer.browserContextId) {
+  throw Error('concurrent callers must share a transport and own separate contexts');
+}
+await peer.close();
 if (readdirSync(process.env.TMPDIR).filter(n => n.startsWith('exact-cdp-')).length !== 1) {
   throw Error('expected exact-cdp profile while first browser is open');
 }
@@ -397,7 +403,7 @@ exec ${JSON.stringify(process.execPath)} -e '
       }
     }
   });
-  setInterval(() => {}, 1000);
+  setTimeout(() => process.exit(1), 60000);
 ' -- "$@"
 `,
       );
@@ -472,7 +478,7 @@ let caught = null;
 try { await cdpBrowser(); } catch (e) { caught = e; }
 if (!caught) throw Error('expected hourly group registration failure');
 if (caught.cleanupError) throw Error('unexpected cleanupError: ' + caught.cleanupError.message);
-console.log('EXACT_CDP_REG_FAIL_CAUGHT');
+console.log('EXACT_CDP_REG_FAIL_CAUGHT', caught.message);
 `,
       );
       const runRegFail = await runChild([process.execPath, regFailProbe], {
@@ -481,6 +487,14 @@ console.log('EXACT_CDP_REG_FAIL_CAUGHT');
       expect(runRegFail.exitCode, runRegFail.stderr + runRegFail.stdout).toBe(0);
       expect(runRegFail.stdout).toContain('EXACT_CDP_REG_FAIL_CAUGHT');
       expect(liveProfiles(), 'registration failure profiles').toEqual([]);
+
+      writeFileSync(join(scriptDir, 'ps'), '#!/bin/sh\nexit 1\n', {mode: 0o755});
+      const noIdentity = await runChild([process.execPath, regFailProbe], {
+        env: {...childEnv, PATH: scriptDir + ':' + childEnv.PATH},
+      });
+      expect(noIdentity.exitCode, noIdentity.stderr).toBe(0);
+      expect(noIdentity.stdout).toContain('start time');
+      assertClean('unavailable process start time');
 
       // 11. Missing-interpreter launch failure does not mutate process.exitCode or leak profiles.
       const badChrome = join(scriptDir, 'bad-chrome');
@@ -502,6 +516,29 @@ console.log('EXACT_CDP_BAD_LAUNCH_CAUGHT');
       expect(runBadLaunch.exitCode, runBadLaunch.stderr + runBadLaunch.stdout).toBe(0);
       expect(runBadLaunch.stdout).toContain('EXACT_CDP_BAD_LAUNCH_CAUGHT');
       assertClean('missing-interpreter launch failure');
+
+      // A wrapper may omit the profile argument. Losing the identity check
+      // must stop escalation without certifying that the live group exited.
+      const wrapper = join(scriptDir, 'wrapper');
+      writeFileSync(wrapper, '#!/bin/sh\nexec "$SLOW_CHROME"\n', {mode: 0o755});
+      rmSync(slowReady);
+      let pid;
+      try {
+        const refusal = await runChild([process.execPath, slowKillProbe], {
+          env: {...childEnv, CHROME: wrapper, SLOW_CHROME: slowChrome},
+        });
+        pid = Number(readFileSync(slowReady, 'utf8'));
+        expect(refusal.exitCode).not.toBe(0);
+        expect(refusal.stderr).toContain(`Chrome ${pid} did not exit`);
+        expect(groupStillAlive(pid)).toBe(true);
+        expect(liveRecords()).toEqual([String(pid)]);
+        const [profile] = readFileSync(join(groupsDir, String(pid)), 'utf8').split('\t');
+        expect(existsSync(profile)).toBe(true);
+      } finally {
+        if (!pid && existsSync(slowReady)) pid = Number(readFileSync(slowReady, 'utf8'));
+        if (pid > 0 && groupStillAlive(pid)) process.kill(-pid, 'SIGKILL');
+      }
+      await waitClean('wrapper group exit', {pgids: [pid]});
     }
   } finally {
     rmSync(isoTmp, {recursive: true, force: true});
