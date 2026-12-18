@@ -19,13 +19,18 @@ pub(super) fn independent_text(
             && styles[i].writing == Writing::default()
             && styles[i].display == Display::Block
     };
+    let isolates_floats = |i: usize| {
+        i > body
+            && styles[i].display != Display::Inline
+            && exact_layout_block::isolates_floats(&computed[i].style)
+    };
     if has_generated_boxes
         || !styles[0].unstyled
         || !plain_block(0)
         || !plain_block(body)
         || styles.iter().enumerate().any(|(i, s)| {
             s.positioned
-                || s.float != FloatSide::None
+                || (s.float != FloatSide::None && !doc.ancestors(i).any(isolates_floats))
                 || computed[i].style.position == Position::Sticky
         })
         || doc.actions.iter().any(|action| match action {

@@ -52,6 +52,64 @@ fn a_text_block_cannot_hide_a_position_dependency() {
 }
 
 #[test]
+fn a_column_resize_keeps_floats_in_their_own_formatting_context() {
+    let page = r#"<p>Two floats</p><div id="t" style="width:500px">
+        <div id="column" style="display:flex;flex-direction:column;width:70px;position:relative"
+            data-expected-height="100">
+          <div>
+            <div style="float:left;width:50px;height:100px"></div>
+            <div style="float:left;width:50px;height:100px" data-offset-x="50" data-offset-y="0"></div>
+          </div>
+        </div>
+    </div>"#;
+    let resize = r#"<script>document.body.offsetTop;
+        document.getElementById('column').style.width = '100px'; checkLayout('#t')</script>"#;
+    admit(page, resize);
+    let narrow = resize.replace("100px", "99px");
+    assert!(
+        matches!(fixture(page, &narrow, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "200")
+    );
+    for display in [
+        "grid",
+        "flow-root",
+        "block;overflow:hidden",
+        "block;align-content:start",
+    ] {
+        admit(
+            &page.replace("display:flex", &format!("display:{display}")),
+            resize,
+        );
+    }
+    for display in ["block", "block;overflow:clip"] {
+        refuse(
+            &page.replace("display:flex", &format!("display:{display}")),
+            resize,
+            "font",
+        );
+    }
+}
+
+#[test]
+fn intrinsic_column_wrapping_uses_the_contained_floats() {
+    let page = r#"<p>Wrapped columns</p>
+      <div id="t" style="display:flex;flex-flow:column wrap;position:relative;width:max-content;height:100px"
+        data-expected-width="100">
+        <div style="width:10%;aspect-ratio:1/5;min-height:0;flex:none" data-expected-height="50">
+          <div style="float:left;width:10px;height:200px"></div>
+          <div style="float:left;width:10px;height:200px" data-offset-y="200"></div>
+        </div>
+        <div style="width:80px;flex:0 0 1px;min-height:0" data-offset-x="0"></div>
+      </div>"#;
+    admit(page, CHECK);
+    let shorter = page.replace("1/5", "1/4");
+    assert!(
+        matches!(fixture(&shorter, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "80")
+    );
+}
+
+#[test]
 fn seeded_normal_flow_sibling_sizes_do_not_need_the_preceding_line_metrics() {
     let page = r#"<p>Leading text</p><div id="t" style="width:80px"><div style="padding-top:25%" data-expected-height="20"></div></div>"#;
     admit(page, CHECK);

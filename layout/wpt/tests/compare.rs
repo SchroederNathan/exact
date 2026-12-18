@@ -93,7 +93,7 @@ pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize)
         doc,
         |index| {
             std::iter::once(index)
-                .chain(ancestors(doc, index))
+                .chain(doc.ancestors(index))
                 .any(|i| doc.elements[i].parent == Some(body) && floated(i))
         },
         |_| false,
@@ -150,7 +150,7 @@ pub fn only_subtree_geometry(
         local_metrics(
             node,
             || local_size(i),
-            || ancestors(doc, i).any(&offset_parent),
+            || doc.ancestors(i).any(&offset_parent),
         )
     })
 }
@@ -186,12 +186,6 @@ pub struct Reading {
 
 fn raw_sides(sides: LayoutSides) -> [f64; 4] {
     [sides.top, sides.right, sides.bottom, sides.left].map(LayoutUnit::to_f64)
-}
-
-fn ancestors<'a>(doc: &'a Document<'_>, index: usize) -> impl Iterator<Item = usize> + 'a {
-    std::iter::successors(doc.elements[index].parent, |&parent| {
-        doc.elements[parent].parent
-    })
 }
 
 fn js_number(value: &str) -> f64 {
@@ -348,7 +342,7 @@ impl Checks {
                     return Err("scrolling area".into());
                 }
                 if matches!(metric, Metric::Offset(_) | Metric::Total(_))
-                    && ancestors(doc, index).any(|parent| {
+                    && doc.ancestors(index).any(|parent| {
                         let s = tree.style(nodes[parent]);
                         s.display == Display::Inline && s.position != Position::Static
                     })
@@ -683,7 +677,7 @@ fn observe(
         if style.position == Position::Fixed {
             return Some(round(frame.origin[axis]));
         }
-        let parent = ancestors(doc, index).find(|&parent| {
+        let parent = doc.ancestors(index).find(|&parent| {
             doc.elements[parent].name == "body"
                 || tree.style(nodes[parent]).position != Position::Static
         });
