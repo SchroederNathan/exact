@@ -2,147 +2,162 @@
   "stack-0 release /detail/a/more": {
     "style": {
       "visit-home": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       },
       "visit-homeDetail": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       },
       "visit-homeMore": {
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "visible"
       }
     },
     "script": [
-      57774,
-      15206
+      57114,
+      15360
     ],
-    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 52 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and -5 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, -12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 219 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls."
+    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 52 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and -5 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, -12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 219 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. The fixture includes the covering rule as text. Cancelling input transitions and updating that text add 363 raw and 168 Brotli bytes."
   },
   "stack-0 release /": {
-    "digest": "a9668f094cef1e65e6d791c07a82c48edd982dd23cf2e3aed01c82f6f800f834",
-    "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked concatenation and ordered staging move refusing visit labels into the turn that reads them. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. Dialog focus follows the active visit. A read with no refresh writer skips refresh tracking and dispatches directly to its source."
+    "digest": "6991d590b963895b1db6f128499ef8cfb215bced776dd56072f58341ae98be62",
+    "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked concatenation and ordered staging move refusing visit labels into the turn that reads them. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. Activation installs the covering layer before author styles and restores input on traversal."
   },
   "stack-2 release /detail/a/more": {
     "style": {
       "visit-home": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       },
       "visit-homeDetail": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       },
       "visit-homeMore": {
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "visible"
       },
       "visit-other": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       }
     },
     "script": [
-      61508,
-      15878
+      61303,
+      16185
     ],
-    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 33 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -120 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by +8 bytes. The first rewrite keeps the browser fragment (+16 raw, +6 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 199 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls."
+    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 33 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -120 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by +8 bytes. The first rewrite keeps the browser fragment (+16 raw, +6 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 199 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. The fixture includes the covering rule as text. Cancelling input transitions and updating that text add 363 raw and 131 Brotli bytes."
   },
   "stack-0 development /detail/a/more": {
     "style": {
       "visit-home": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       },
       "visit-homeDetail": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       },
       "visit-homeMore": {
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "visible"
       }
     },
     "script": [
-      62308,
-      16326
+      61991,
+      16594
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 13 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and +8 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, +5 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 196 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 13 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and +8 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, +5 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 196 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. The fixture includes the covering rule as text. Cancelling input transitions and updating that text add 363 raw and 140 Brotli bytes."
   },
   "stack-0 development /": {
-    "digest": "e7e970c4810d270c6ee7f4c3fe13a1d77773f0950106ee2e23427891ef92e4aa",
-    "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked concatenation and ordered staging move refusing visit labels into the turn that reads them. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. Dialog focus follows the active visit. A read with no refresh writer skips refresh tracking and dispatches directly to its source."
+    "digest": "4605dc0e44120719ad9dc84e94133eabc2f30575d5e98902b39756856ff31eff",
+    "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked concatenation and ordered staging move refusing visit labels into the turn that reads them. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. Activation installs the covering layer before author styles and restores input on traversal."
   },
   "stack-2 development /detail/a/more": {
     "style": {
       "visit-home": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       },
       "visit-homeDetail": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       },
       "visit-homeMore": {
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "visible"
       },
       "visit-other": {
+        "clip-path": "polygon(0px 0px)",
         "display": "flex",
         "flex-direction": "column",
         "position": "relative",
+        "transition-behavior": "normal",
         "visibility": "hidden"
       }
     },
     "script": [
-      65868,
-      16969
+      66024,
+      17388
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 35 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -86 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by -19 bytes. The first rewrite keeps the browser fragment (+16 raw, +12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 201 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 35 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -86 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by -19 bytes. The first rewrite keeps the browser fragment (+16 raw, +12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 201 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. The fixture includes the covering rule as text. Cancelling input transitions and updating that text add 363 raw and 148 Brotli bytes."
   },
   "literal release /detail": "1c8d4f111dd5910b2420faec112755f2aeb78682ba954c3f2b2bb5f33953c754",
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate release /detail": "d501b417b55b0534ecc7182e3cb06881aa488bb4fa45890c7d302d8f3e2fc1fc",
   "empty release /detail": "d9f677d2f96be221d31fe054cee14037c6c3bac48e965c3cd8a2b5ae0665dce5",
-  "scalar release /detail": {
-    "digest": "6aae52c12c96323d225122f16002c64b83779e10e6598637fe8fbd0a4740daf8",
-    "reason": "The document names the deferred press module that preserves the fragment and reconciles traversal. Only the module name and its integrity entry changed."
-  },
-  "literal development /detail": {
-    "digest": "b5ae1967c682d958c3abfaa5bcf69e5cc1e13fa412e6ee905ab46b732526737e",
-    "reason": "A local route turn has no mutation writes to synchronize. Back runs before URL decoding."
-  },
-  "navigate development /detail": {
-    "digest": "e55f1950b4998a79dd4a08c7b3aacbd464d6ae587ded361966b6376ba0f4c94d",
-    "reason": "A local route turn has no mutation writes to synchronize. Back runs before URL decoding."
-  },
+  "scalar release /detail": "31d97dace21164678273364403ad4dc932d9c95a36acd5b4a8f1fb2ceb917792",
+  "literal development /detail": "33c1490042892f775e68a791405b9eb2d1020734f7ae2cb90d14f084d77e65aa",
+  "navigate development /detail": "d5fbed9ac369aa06f3e6b0495f7aaf9b15d9494c771241b38cfd1c6b5c2f8268",
   "awaited release /detail/a/more": {
     "cold": {
       "inert": true,
@@ -174,10 +189,12 @@
         },
         "panel-other": {
           "background-color": "rgb(52, 86, 120)",
+          "clip-path": "polygon(0px 0px)",
           "display": "flex",
           "flex-direction": "column",
           "height": "64px",
           "pointer-events": "none",
+          "transition-behavior": "normal",
           "visibility": "hidden"
         }
       }
@@ -214,10 +231,12 @@
         },
         "panel-other": {
           "background-color": "rgb(52, 86, 120)",
+          "clip-path": "polygon(0px 0px)",
           "display": "flex",
           "flex-direction": "column",
           "height": "64px",
           "pointer-events": "none",
+          "transition-behavior": "normal",
           "visibility": "hidden"
         }
       }

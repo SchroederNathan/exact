@@ -1153,6 +1153,47 @@ pub(crate) fn family_member(
     Ok(member)
 }
 
+fn source_index(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<usize> {
+    plan.fetches
+        .iter()
+        .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(row.source))
+}
+
+pub(crate) fn scalar_row(
+    plan: &Plan,
+    row: &exact_plan::ResourcesRow,
+    direct: bool,
+) -> Checked<String> {
+    let initial = resource(plan, row)?;
+    let source = source_index(plan, row).ok_or("mutation refresh needs a declared source")?;
+    let args = arguments(plan, row)?;
+    let request = if !plan.resource_pages.is_empty() {
+        format!("inputs:()=>[{args}],request:args=>pageRequest({source},args)")
+    } else if direct {
+        format!("request:()=>sources[{source}]([{args}])")
+    } else {
+        format!("request:()=>requestFor({source},[{args}])")
+    };
+    let gates = gates(plan, row)?;
+    Ok(format!(
+        "{{value:{},pending:false,failed:false,failure:null,active:null,gate:{},{request},decode:v=>{},source:{},origin:{}}}",
+        initial,
+        crate::mutation::resource_gate(&gates, &initial),
+        crate::admission::auth::seen(
+            plan,
+            row,
+            decode(
+                plan,
+                row.ty,
+                &selected(plan, plan.fetches[source].pointer, "v"),
+                Some(plan.str(row.name))
+            )?
+        ),
+        quote(plan.str(row.source)),
+        quote(plan.str(plan.fetches[source].origin))
+    ))
+}
+
 pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
     let member = family_member(plan, row)?;
     let entries = if let Some((list, key)) = plan.resource_each(row) {
@@ -1173,11 +1214,7 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
             String::new(),
         )
     } else {
-        let source = plan
-            .fetches
-            .iter()
-            .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(row.source))
-            .ok_or("resource needs a declared source")?;
+        let source = source_index(plan, row).ok_or("resource needs a declared source")?;
         if plan.fetches[source].params.len != row.args.len {
             return Err("resource source argument count".into());
         }

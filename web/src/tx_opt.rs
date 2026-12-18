@@ -432,7 +432,13 @@ pub(crate) fn is_unconditional_static_keep(
     development: bool,
     region_template: bool,
 ) -> bool {
-    if !plan.facts.tx_split || development || region_template || !plan.resources.is_empty() {
+    // Windowed lists hydrate through the ordinary patcher, which needs full rows.
+    if !plan.facts.tx_split
+        || development
+        || region_template
+        || !plan.resources.is_empty()
+        || crate::list_window::enabled(plan)
+    {
         return false;
     }
     let node = plan.node(exact_plan::NodesId(id as u32));
@@ -716,6 +722,8 @@ pub(crate) fn defer_nav_eligible(
         && plan.route_guards.is_empty()
         && plan.redirects.is_empty()
         && plan.query_params.is_empty()
+        // A measured band retries restoration before the first navigation.
+        && !matches!(crate::list_window::kept_ports(plan, true), Some((true, _)))
         && !needs_boot_url_parse(plan)
         && !crate::routes::codec::CodecSpec::from_plan(plan).has_typed_params()
         && !plan.routes.iter().any(|r| {
@@ -1322,38 +1330,8 @@ pub(crate) fn emit_source_tables(
             census.record(format!("resource {i}"), "script");
             continue;
         }
-        let initial = crate::resource::sources::resource(plan, row)?;
-        let source = plan
-            .fetches
-            .iter()
-            .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(row.source))
-            .ok_or("mutation refresh needs a declared source")?;
-        let args = crate::resource::sources::arguments(plan, row)?;
-        let request = if !plan.resource_pages.is_empty() {
-            format!("inputs:()=>[{args}],request:args=>pageRequest({source},args)")
-        } else if direct {
-            format!("request:()=>sources[{source}]([{args}])")
-        } else {
-            format!("request:()=>requestFor({source},[{args}])")
-        };
-        let gates = crate::resource::sources::gates(plan, row)?;
-        js.push_str(&format!(
-            "{{value:{},pending:false,failed:false,failure:null,active:null,gate:{},{request},decode:v=>{},source:{},origin:{}}},",
-            initial,
-            crate::mutation::resource_gate(&gates, &initial),
-            crate::admission::auth::seen(
-                plan,
-                row,
-                crate::resource::decode(
-                    plan,
-                    row.ty,
-                    &crate::resource::sources::selected(plan, plan.fetches[source].pointer, "v"),
-                    Some(plan.str(row.name))
-                )?
-            ),
-            crate::resource::quote(plan.str(row.source)),
-            crate::resource::quote(plan.str(plan.fetches[source].origin))
-        ));
+        js.push_str(&crate::resource::sources::scalar_row(plan, row, direct)?);
+        js.push(',');
         let key = format!("resource {i}");
         if !census.drops(&key) {
             census.record(key, "script");
