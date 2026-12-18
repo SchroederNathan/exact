@@ -1,6 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
     println!("cargo:rustc-check-cfg=cfg(exact_dialogs)");
     let has = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
