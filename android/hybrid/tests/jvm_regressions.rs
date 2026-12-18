@@ -1,6 +1,5 @@
-//! Host-side JVM harness compiling the Android hybrid Kotlin host in both full and zero-cost
-//! stub configurations against `android-36/android.jar` and running
-//! `exact.android.AndroidHybridRegressionTest` (`LLP 1177.010` W1 executable check).
+//! The hybrid JVM check compiles the full host and its stubs against Android 36.
+//! The app file reader needs only the JDK and Kotlin.
 
 #[path = "jvm/tools.rs"]
 mod tools;
@@ -440,15 +439,12 @@ object PlainStubParityTest {
     );
 }
 
-/// Compiles `AppFiles` with five seeded copies, each in a package of its own, and runs
-/// `AppFilesTest`, which requires the real reader to pass and each copy to fail.
+/// Each seeded copy needs its own package so the JVM can load it alongside the real reader.
 #[test]
 #[ignore = "compiles the Android app file reader with kotlinc and runs AppFilesTest on the JVM"]
 fn app_files_resolve_like_apple_and_refuse_each_seed() {
-    let Some(kotlinc) = find_kotlinc() else {
-        eprintln!("Android JVM test unavailable (exit 77): kotlinc not found");
-        std::process::exit(77);
-    };
+    let jdk = tools::Jdk::resolve();
+    let (kotlinc, stdlib) = tools::kotlin(&jdk);
     let root = repo_root().join("android/hybrid");
     let reader = root.join("app/src/main/java/exact/android/images/AppFiles.kt");
     let source = fs::read_to_string(&reader).unwrap();
@@ -457,8 +453,11 @@ fn app_files_resolve_like_apple_and_refuse_each_seed() {
         std::env::temp_dir().join(format!("exact-app-files-{}-{nanos}", std::process::id())),
     );
     fs::create_dir_all(&stage.0).unwrap();
-    let mut compile = Command::new(kotlinc);
-    compile.args(["-jvm-target", "17"]).arg(&reader);
+    let mut compile = kotlinc();
+    compile
+        .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+        .arg(&stdlib)
+        .arg(&reader);
     let seeds = [
         ("dots", r#" || it == "..""#, ""),
         ("backslash", r" || it == '\\'", ""),
@@ -488,17 +487,18 @@ fn app_files_resolve_like_apple_and_refuse_each_seed() {
     run_checked(
         compile
             .arg(root.join("tests/jvm/AppFilesTest.kt"))
-            .args(["-include-runtime", "-d"])
+            .arg("-d")
             .arg(&jar),
         "kotlinc AppFiles",
     );
     let stdout = run_checked(
-        Command::new("java")
+        jdk.command("java")
             .arg("-cp")
-            .arg(&jar)
+            .arg(std::env::join_paths([&jar, &stdlib]).unwrap())
             .arg("exact.android.images.AppFilesTest")
             .args(seeds.map(|(name, ..)| name)),
         "java AppFilesTest",
     );
-    assert!(stdout.contains("AppFilesTest passed"), "{stdout}");
+    let receipt = format!("AppFilesTest passed; refused {} seeds", seeds.len());
+    assert!(stdout.lines().any(|line| line == receipt), "{stdout}");
 }
