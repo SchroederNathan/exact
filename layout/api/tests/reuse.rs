@@ -74,6 +74,75 @@ fn removing_dependencies_and_reparenting_updates_only_the_ancestor_counts() {
     assert!(!tree.contains(b));
 }
 #[test]
+fn intrinsic_content_and_preferred_sizes_have_distinct_keys() {
+    for (solver, display) in [(Solver::Flex, Display::Flex), (Solver::Grid, Display::Grid)] {
+        let style = BoxStyle {
+            position: Position::Absolute,
+            display,
+            size: [
+                LengthValue::Keyword(SizeKeyword::MaxContent),
+                LengthValue::Px(40.),
+            ],
+            aspect_ratio: Some(AspectRatio::new(2., 1.)),
+            ..Default::default()
+        };
+        let key = |style: &BoxStyle, ignore_preferred_inline_size| {
+            IntrinsicInput {
+                ignore_preferred_inline_size,
+                ignore_inline_bounds: true,
+                ..Default::default()
+            }
+            .normalize_for(
+                solver,
+                &SubtreeDeps::default(),
+                SubtreeHints::default(),
+                style,
+                false,
+            )
+        };
+        let in_flow = BoxStyle {
+            display,
+            size: style.size,
+            ..Default::default()
+        };
+        for child in [style, in_flow] {
+            assert_ne!(key(&child, true), key(&child, false));
+        }
+    }
+}
+
+#[test]
+fn block_measurements_keep_the_offer_that_can_stretch_a_line_or_track() {
+    let key = |height, measure| {
+        ConstraintSpace {
+            available: [Available::MaxContent, Available::Definite(u(height))],
+            ignore_own_size: [false, measure],
+            ..Default::default()
+        }
+        .normalize(&SubtreeDeps::default())
+    };
+    assert_ne!(key(80, true), key(130, true));
+    assert_eq!(key(80, false), key(130, false));
+}
+
+#[test]
+fn positioned_padding_keeps_the_containing_inline_basis_in_the_key() {
+    let mut space = ConstraintSpace {
+        orthogonal_flow: true,
+        percent_basis: [Some(u(200)), Some(u(300))],
+        ..Default::default()
+    };
+    let deps = SubtreeDeps {
+        percentage: [1, 0],
+        ..Default::default()
+    };
+    let a = space.normalize(&deps);
+    assert_eq!(a.padding_basis(), Some(u(300)));
+    space.percent_basis[1] = Some(u(400));
+    assert_ne!(a, space.normalize(&deps));
+}
+
+#[test]
 fn ordinary_sibling_insertion_normalizes_origin_but_active_exclusions_keep_it() {
     let mut spaces = SpaceInterner::default();
     let mut space = ConstraintSpace {

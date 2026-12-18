@@ -22,6 +22,7 @@ pub(crate) fn intrinsic_input(
     IntrinsicInput {
         writing: s.writing,
         epoch: tree.epoch(node),
+        stretch_fit: space.stretch_fit,
         env: space.env,
         percent_basis: [0, 1].map(|a| {
             space.percent_basis[a].filter(|_| deps.percentage[a] != 0 || deps.calc[a] != 0)

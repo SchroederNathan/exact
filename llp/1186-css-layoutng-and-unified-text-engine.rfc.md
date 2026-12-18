@@ -195,7 +195,10 @@ The interface crate holds these and nothing else (W3). It extends the trial's in
 pub struct ConstraintSpace {
     pub available: [Available; 2],                 // inline, block
     pub fixed: [Option<(LayoutUnit, Definite)>; 2], // a size the parent fixed: a stretched or flexed item
-    pub percent_basis: [Option<LayoutUnit>; 2],    // inline, block (percentage margins and padding use [0]); normalized away when unread
+    pub percent_basis: [Option<LayoutUnit>; 2],    // inline, block, normalized away when unread
+    pub stretch_fit: [Option<LayoutUnit>; 2],      // border-box room after the parent accounts for insets and margins
+    pub orthogonal_flow: bool,                    // the child's inline axis is the parent's block axis
+    pub auto_inline: AutoInline,                   // normal sizing, fit-content or explicit stretch
     pub ignore_own_size: [bool; 2],                // per axis: size from content, ignoring the node's own size
     pub ignore_own_bounds: [bool; 2],              // per axis: measure before applying the node's min/max size
     pub layout_root: bool,                        // the job supplies a containing block when no caller does
@@ -252,7 +255,9 @@ Two grid rules are settled against the pinned browser's geometry. Where a row gi
 
 A flex item can receive an intrinsic preferred size on either logical axis or an intrinsic flex basis. `BoxStyle::flex_item_keywords` carries the computed min-content, max-content or fit-content keyword in place of its numeric declaration. A layout root with an unconsumed keyword is refused as `MisplacedFlexItemKeywords`. The tree sums uses through boxless wrappers so an in-flow child of a flex formatting context can consume its keyword. A block or grid receiver can ignore that field before flex ever runs, so the shared job checks the root before a cache hit. Updating the counts on tree edits keeps this check independent of the size of the submitted subtree. The item resolves the keyword from its content question before distribution or cross-axis alignment. In an intrinsic row, fit-content contributes the minimum to a min-content query and the maximum to a max-content query. An intrinsic flex basis leaves the child’s contribution content-based. The container’s own inline bounds constrain its intrinsic contribution unless the question explicitly ignores them. When a wrapping column measures its max-content width, each line uses the ratio item’s intrinsic inline contribution before the final flexed height supplies its cross size.
 
-An intrinsic inline question carries `ignore_inline_bounds` in its key. Flex asks for a content-based flex base without the item's own main-axis bounds, and applies those bounds when forming the hypothetical main size (CSS Flexbox 1 §§9.2 and 9.7).
+An intrinsic measurement can use the same percentage basis with different room for `stretch`. A grid with a 200 px basis and 40 px tracks fits three tracks in 140 px and four in 180 px. The cache and the questions retained for revalidation keep both axes of that offer. The 32-byte key stores ordinary inputs inline. With a separate stretch offer it owns the full input. A lookup compares either form without allocating.
+
+An intrinsic inline question carries `ignore_inline_bounds` in its key. When a box has a preferred inline size or ratio, distinguish its content from its preferred contribution in the key. A positioned box transfers its ratio after resolving the insets. An in-flow flex contribution retains its transferred minimum. Flex asks for a content-based flex base without the item's own main-axis bounds, and applies those bounds when forming the hypothetical main size (CSS Flexbox 1 §§9.2 and 9.7).
 
 A flex item with a preferred cross size of `stretch` can contribute a container-based size when measuring the line. The final size follows that line (LLP 1186.000 S5.5). A 150 px sibling on a line in a 100 px tall wrapping container gives the item 144 px between two 3 px margins. On a line of its own the same item takes 94 px.
 

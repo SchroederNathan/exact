@@ -76,6 +76,7 @@ impl GridFrame {
                     epoch: ctx.tree.epoch(node),
                     env: sp.env,
                     percent_basis: sp.percent_basis,
+                    stretch_fit: sp.stretch_fit,
                     definite_block: sp.fixed[1].map(|(size, _)| size),
                     ignore_preferred_inline_size: false,
                     ignore_inline_bounds: false,

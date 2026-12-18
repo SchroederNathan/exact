@@ -404,6 +404,7 @@ impl GridFrame {
                 || style.max_size[0].is_intrinsic_keyword();
             let kind = QuestionKind::Intrinsic(IntrinsicInput {
                 writing: space.writing,
+                stretch_fit: space.stretch_fit,
                 epoch: ctx.tree.epoch(node),
                 env: space.env,
                 percent_basis: space.percent_basis,
@@ -485,6 +486,7 @@ impl GridFrame {
                 let kind = QuestionKind::Intrinsic(IntrinsicInput {
                     writing: child.writing,
                     epoch: ctx.tree.epoch(item.node),
+                    stretch_fit: geometry.space.stretch_fit,
                     env: parent.env,
                     percent_basis: [parent.basis[1], geometry.space.percent_basis[1]],
                     definite_block: geometry.space.fixed[1].map(|(v, _)| v),
@@ -601,6 +603,7 @@ impl GridFrame {
             epoch: ctx.tree.epoch(item.node),
             env: parent.env,
             percent_basis: [None, parent.basis[1]],
+            stretch_fit: [None; 2],
             definite_block: None,
             ignore_preferred_inline_size: false,
             ignore_inline_bounds: false,
