@@ -13,6 +13,18 @@ const COLD_TRANSPORT_MIN_VIEW_ROWS: usize = 1200;
 pub(crate) const BIND_STYLE: &str =
     "if(name==='style'){hostBindStyle(node,row.attrs['data-site'],value);continue;}";
 
+pub(crate) fn large_view(shell: &Plan) -> bool {
+    shell.nodes.len()
+        + shell.regions.len()
+        + shell.arms.len()
+        + shell
+            .bindings
+            .iter()
+            .filter(|b| !crate::projection::props::hatch(b))
+            .count()
+        >= COLD_TRANSPORT_MIN_VIEW_ROWS
+}
+
 pub(crate) fn script(
     plan: &Plan,
     page: &mut Page,
@@ -190,18 +202,7 @@ pub(crate) fn script(
     };
     // Count the authored view before launch sharing and mode-specific lowering.
     let shell = authored.unwrap_or(plan);
-    let startup = routed
-        && page.initial_read
-        && !platform
-        && shell.nodes.len()
-            + shell.regions.len()
-            + shell.arms.len()
-            + shell
-                .bindings
-                .iter()
-                .filter(|b| !crate::projection::props::hatch(b))
-                .count()
-            >= COLD_TRANSPORT_MIN_VIEW_ROWS;
+    let startup = routed && page.initial_read && !platform && large_view(shell);
     page.startup_boundary = startup;
     if launch {
         js.push_str(&crate::routes::requests::attach_launch(startup));
@@ -448,14 +449,15 @@ pub(crate) fn script(
     let mut head = std::mem::take(&mut js);
     let transport = crate::routes::requests::Transport {
         startup,
+        eager: page.request_head.eager,
         development,
         keyed: crate::resource::sources::keyed(plan),
-        read_only: crate::resource::sources::read_only(plan),
+        mutations: !plan.mutations.is_empty(),
         direct,
         app_mutations,
         modules: !plan.modules.is_empty(),
     };
-    if !transport.read_only {
+    if transport.mutations {
         js.push_str(&format!(
             "const sourceNames=[{}],origins=[{}];",
             plan.fetches
@@ -489,7 +491,8 @@ pub(crate) fn script(
     };
     let has_kept = !kept_indices.is_empty();
     let delivery = !cold && !local;
-    let writes = delivery && !transport.read_only;
+    let read_only = crate::resource::sources::read_only(plan);
+    let writes = delivery && !read_only;
     let runtime = if cold {
         include_str!("region-turn.js").to_owned()
     } else {
@@ -1167,7 +1170,7 @@ pub(crate) fn script(
         js.push_str(&crate::routes::select_template(
             include_str!("mutation-dev.js"),
             "writes",
-            !transport.read_only,
+            !read_only,
         ));
     }
     if routed && development {
@@ -1279,7 +1282,14 @@ pub(crate) fn script(
                 exact_kernel_style::row_json::row_json(id, defaults.get(id), &mut value);
                 let value: serde_json::Value =
                     serde_json::from_str(&value).expect("the schema default prints JSON");
-                let css = css_names.get(id.name());
+                // A true entry tells the inspector to use the hyphenated schema name.
+                let css = css_names.get(id.name()).map(|&css| {
+                    if id.name().replace('_', "-") == css {
+                        serde_json::Value::Bool(true)
+                    } else {
+                        css.into()
+                    }
+                });
                 let schema = match (css, id.inherited()) {
                     (None, false) => serde_json::json!([value]),
                     (Some(css), false) => serde_json::json!([value, css]),
