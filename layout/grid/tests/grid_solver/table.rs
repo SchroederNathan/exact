@@ -179,3 +179,66 @@ fn outer_border_spacing_uses_room_inside_the_table_content_box() {
         assert_eq!([size.width, size.height], [px(78), px(34)]);
     }
 }
+
+#[test]
+fn automatic_table_columns_interpolate_then_share_excess_by_max_content() {
+    for (width, expected) in [
+        (55, [1280, 640, 1920]),
+        (85, [2240, 1280, 1920]),
+        (101, [2854, 1689, 1921]),
+        (130, [3781, 2269, 2270]),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut style = source(vec![GridTrackSize::Auto; 3], vec![]);
+            style.display = Display::Table;
+            style.size[0] = LengthValue::Px(width as f32);
+            let (mut tree, root, cells) = fixture(style, 3);
+            for (cell, text) in cells.into_iter().zip(["XX XX", "X X", "XXX"]) {
+                tree.set_text(cell, text.into());
+            }
+            let mut solvers = registry();
+            solvers.table = solvers.grid;
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+            job.start(root, ConstraintSpace::default(), Solver::Table)
+                .unwrap();
+            let (id, _, _) = finish(&mut job, budget);
+            let columns: Vec<_> = geometry(&job, id)
+                .into_iter()
+                .map(|(_, size)| size.width.raw())
+                .collect();
+            assert_eq!(columns, expected, "table width {width}");
+        }
+    }
+}
+
+#[test]
+fn extra_table_height_follows_the_row_minimums() {
+    for budget in [1, u32::MAX] {
+        let mut style = source(vec![GridTrackSize::Auto], vec![]);
+        style.display = Display::Table;
+        style.gap = [LengthValue::Px(2.); 2];
+        style.size[1] = LengthValue::Px(80.);
+        let (mut tree, root, cells) = fixture(style, 2);
+        for (cell, height) in cells.into_iter().zip([14., 32.]) {
+            tree.set_style(
+                cell,
+                BoxStyle {
+                    min_size: [LengthValue::Auto, LengthValue::Px(height)],
+                    ..Default::default()
+                },
+            );
+        }
+        let mut solvers = registry();
+        solvers.table = solvers.grid;
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        job.start(root, ConstraintSpace::default(), Solver::Table)
+            .unwrap();
+        let (id, _, _) = finish(&mut job, budget);
+        let rows = geometry(&job, id);
+        assert_eq!(
+            [rows[0].1.height.raw(), rows[1].1.height.raw()],
+            [1441, 3295]
+        );
+        assert_eq!(rows[1].0.y, px(4) + rows[0].1.height);
+    }
+}

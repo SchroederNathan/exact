@@ -233,6 +233,7 @@ pub(crate) struct TrackFit {
     fr_remainder: FrRemainder,
     index: usize,
     base_sum: LayoutSum,
+    pub table_max: Option<LayoutSum>,
     growth_count: usize,
     next_growth_count: usize,
     auto_count: usize,
@@ -777,6 +778,10 @@ impl TrackFit {
             }
             self.active_count += usize::from(!t.collapsed);
             self.base_sum = self.base_sum.add_unit(t.base);
+            if let Some(total) = self.table_max {
+                self.table_max = (t.min == Breadth::Auto && t.max == Breadth::Auto)
+                    .then(|| total.add_unit(t.limit()));
+            }
             self.growth_count += usize::from(t.limit() > t.base);
             self.auto_count += usize::from(t.max == Breadth::Auto);
             if t.weight() > 0 {
@@ -788,6 +793,12 @@ impl TrackFit {
                 ));
             }
             self.index += 1;
+            return;
+        }
+        if self.table_max.is_some() {
+            // Automatic table tracks interpolate once during positioning.
+            self.align = ContentAlign::Stretch;
+            self.phase = FitPhase::Expand;
             return;
         }
         self.free = self
@@ -934,7 +945,13 @@ impl TrackFit {
         track.start = self.offset + spacing;
         if self.align == ContentAlign::Stretch && track.max == Breadth::Auto && positive > 0 {
             let remaining = (self.auto_count as i128 - self.prefix) as i64;
-            let increase = (positive - self.distributed) / remaining;
+            let increase = match self.table_max {
+                Some(max) if remaining > 1 => {
+                    table_growth(track, positive, self.base_sum, max, count)
+                }
+                // The last track receives the rounding remainder.
+                _ => (positive - self.distributed) / remaining,
+            };
             track.base = track.base + unit(increase);
             self.distributed += increase;
             self.prefix += 1;
@@ -942,6 +959,20 @@ impl TrackFit {
         self.offset += i64::from(track.base.raw());
         self.active_index += usize::from(active);
         self.index += 1;
+    }
+}
+
+// Up to max-content, weight by how much each column can grow. Distribute
+// excess width or height by the resulting track sizes (CSS Tables 3 §3.9–10).
+fn table_growth(track: &Track, free: i64, min: LayoutSum, max: LayoutSum, count: i64) -> i64 {
+    let room = max.raw() - min.raw();
+    let growth = i64::from((track.limit() - track.base).raw());
+    if free < room {
+        share(free, growth.into(), room.into())
+    } else if max == LayoutSum::ZERO {
+        free / count
+    } else {
+        growth + share(free - room, track.limit().raw().into(), max.raw().into())
     }
 }
 
