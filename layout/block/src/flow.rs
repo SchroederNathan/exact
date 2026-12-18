@@ -204,12 +204,7 @@ fn resolved_alignment(child: &BoxStyle, parent: &BoxStyle) -> GridAlignment {
 /// Read only by a development frame that leaves out the rule that such a
 /// block's margins adjoin as any block's do.
 fn aligned(s: &BoxStyle, text: &TextStyle, justify: Option<(SelfPosition, bool)>) -> bool {
-    justify.is_some()
-        || !matches!(
-            s.grid_item.align_self,
-            GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-        )
-        || text.text_align != TextAlign::Start
+    justify.is_some() || !plain_align(s.grid_item.align_self) || text.text_align != TextAlign::Start
 }
 impl Child {
     pub fn new(

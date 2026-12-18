@@ -29,6 +29,17 @@ pub(super) fn plain_align(a: GridAlignment) -> bool {
     )
 }
 
+/// Placement inputs shared by cold block layout and incremental row reuse.
+#[inline]
+pub(super) fn plain_placement(s: &BoxStyle) -> bool {
+    !s.rendered_legend
+        && s.float == FloatSide::None
+        && s.clear == ClearSide::None
+        && s.writing == Writing::default()
+        && !s.margin.contains(&LengthValue::Auto)
+        && plain_align(s.grid_item.justify_self)
+}
+
 pub(crate) fn join(a: MarginStrut, b: MarginStrut) -> MarginStrut {
     MarginStrut {
         positive: a.positive.max(b.positive),
