@@ -2,6 +2,7 @@ use super::*;
 
 mod block;
 mod flex;
+mod grid;
 mod replay;
 
 #[test]
