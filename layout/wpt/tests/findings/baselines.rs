@@ -437,6 +437,24 @@ fn alphanumeric_ahem_lines_share_their_first_baseline_with_an_orthogonal_item() 
 }
 
 #[test]
+fn vertical_atomic_inlines_use_the_line_or_the_middle_of_the_margin_box() {
+    for (parent, child, text, width, x) in [
+        ("vertical-lr", "vertical-lr", "", 20, 4),
+        ("vertical-rl", "horizontal-tb", "X", 20, 4),
+        ("vertical-lr", "vertical-rl", "X", 20, 4),
+        ("vertical-lr", "vertical-lr", "X", 20, 5),
+        ("vertical-rl", "vertical-rl", "X", 21, 7),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;writing-mode:{parent};font:20px/1 Ahem;height:150px"
+            data-expected-width="{width}">X<span style="display:inline-block;writing-mode:{child};font:10px/1 Ahem;
+            width:8px;height:32px;margin-left:2px;margin-right:6px" data-offset-x="{x}">{text}</span>Y</div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn vertical_text_rounds_face_metrics_before_splitting_the_leading() {
     for (font, width, x) in [
         ("13px/1", 26, 12),
