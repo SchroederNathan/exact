@@ -4,6 +4,27 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 
+impl GridBaselines {
+    fn export(&self, rows: &AxisSizing, start: LayoutUnit) -> Baselines {
+        let line = |row, last, fallback| {
+            let first = self.shared[1].get(&row);
+            let end = self.shared_last[1].get(&row);
+            if first.is_none() && end.is_none() {
+                return fallback;
+            }
+            let (origin, size) = rows.area(row..row + 1);
+            let row_start = i64::from(start.raw()) + origin;
+            let first = first.map(|distance| unit(row_start + distance));
+            let end = end.map(|distance| unit(row_start + i64::from(size.raw()) - distance));
+            if last { end.or(first) } else { first.or(end) }.unwrap_or(fallback)
+        };
+        Baselines {
+            first: self.first.map(|((row, _), b)| line(row, false, b)),
+            last: self.last.map(|((end, _), b)| line(end - 1, true, b)),
+        }
+    }
+}
+
 impl GridFrame {
     #[cold]
     #[inline(never)]
@@ -230,10 +251,9 @@ impl GridFrame {
                 size,
                 children: core::mem::take(&mut self.children),
                 out_of_flow: core::mem::take(&mut self.out_of_flow).into_boxed_slice(),
-                baselines: Baselines {
-                    first: self.baselines.first.map(|(_, value)| value),
-                    last: self.baselines.last.map(|(_, value)| value),
-                },
+                baselines: self
+                    .baselines
+                    .export(self.axes[1].as_ref().unwrap(), geometry.start[1]),
                 padding: geometry.padding,
                 border: style.border,
                 overflow: scroll

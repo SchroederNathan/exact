@@ -728,31 +728,35 @@ impl Layout {
         } else {
             self.placed.push(ctx.arena, placed);
         }
-        let aligned = item.baseline.is_some() && item.align == AlignItems::Baseline;
-        let block_start = match c.writing.mode {
-            WritingMode::HorizontalTb => flow_offset.y,
-            WritingMode::VerticalLr | WritingMode::SidewaysLr => flow_offset.x,
+        let from_start = |point: LayoutPoint, width: U| match c.writing.mode {
+            WritingMode::HorizontalTb => point.y,
+            WritingMode::VerticalLr | WritingMode::SidewaysLr => point.x,
             WritingMode::VerticalRl | WritingMode::SidewaysRl => {
-                self.border_size().width - flow_offset.x - f_size.width
+                self.border_size().width - point.x - width
             }
         };
         let reverse_lines = a == 0 && c.flex_reverse[1];
         let last = self.lines.len() - 1;
         let (first_line, last_line) = if reverse_lines { (last, 0) } else { (0, last) };
-        if a == 0 && !vertical(c.writing) && l.has_baseline {
+        if a == 0 && l.has_baseline {
             // The opposite group supplies the baseline if the edge's own group is absent.
             let export = |end: bool| {
                 let line = l.baseline(end).or(l.baseline(!end))?;
-                let y = self.line_offset + i64::from(line.raw());
-                Some(c.point([0, y], [ZERO; 2], [self.main, self.cross]).y)
+                let cross = self.line_offset + i64::from(line.raw());
+                let point = c.point([0, cross], [ZERO; 2], self.inner());
+                Some(from_start(point, ZERO))
             };
+            let mut baselines = self.baselines;
             if self.i == l.start && self.line == first_line {
-                self.baselines.first = export(reverse_lines);
+                baselines.first = export(reverse_lines);
             }
             if self.i == l.start && self.line == last_line {
-                self.baselines.last = export(!reverse_lines);
+                baselines.last = export(!reverse_lines);
             }
+            self.baselines = baselines;
         } else {
+            let block_start = from_start(flow_offset, f_size.width);
+            let aligned = item.baseline.is_some() && item.align == AlignItems::Baseline;
             let [first, last] = f_baselines.for_export(c.writing.mode, item.mode, size[1]);
             // A reversed row visits the item at its inline start last.
             let reverse_row = a == 0 && c.flex_reverse[0];
@@ -763,7 +767,7 @@ impl Layout {
                 self.baselines.first = Some(block_start + first);
                 self.first_aligned = aligned;
             }
-            let last_fallback = if reverse_row && !vertical(c.writing) {
+            let last_fallback = if reverse_row {
                 self.baselines.last.is_none()
             } else {
                 !self.last_aligned
