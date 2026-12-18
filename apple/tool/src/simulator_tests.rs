@@ -13,6 +13,22 @@ fn a_failed_probe_keeps_its_status_and_separate_streams() {
 
 #[cfg(unix)]
 #[test]
+fn a_stalled_probe_reports_its_last_progress_on_both_streams() {
+    let mut probe = Command::new("/bin/sh");
+    probe.args([
+        "-c",
+        "printf launched; printf 'waiting for tab' >&2; kill -STOP $$",
+    ]);
+    let error = simctl_until(probe, "launch --console", Duration::from_secs(1)).unwrap_err();
+    assert!(
+        matches!(error, Failure::Environment(ref message)
+        if message == "simctl launch --console exceeded its 1s deadline\nstdout:\nlaunched\nstderr:\nwaiting for tab"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_stopped_simctl_wait_is_killed_and_reaped_at_the_deadline() {
     let mut child = Command::new("/bin/sh")
         .args([
