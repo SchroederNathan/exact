@@ -65,6 +65,7 @@ pub(crate) fn scroll_container(
 #[inline]
 pub(crate) fn child_style_ok(s: &BoxStyle) -> bool {
     matches!(s.display, Display::Block | Display::Flex | Display::Grid)
+        && !s.rendered_legend
         && s.position == Position::Static
         && s.float == FloatSide::None
         && s.clear == ClearSide::None

@@ -238,7 +238,10 @@ impl Child {
         let adjoins = f.adjoins && !float;
         let base = f.cursor();
         let y = if adjoins { base } else { base + sum(strut) };
-        let justify = f.justify.and_then(|rules| (rules.block)(s, parent_style));
+        let justify = f
+            .justify
+            .and_then(|rules| (rules.block)(s, parent_style))
+            .or_else(|| s.rendered_legend.then_some((SelfPosition::Start, false)));
         let orthogonal = space.orthogonal_flow;
         let block = usize::from(!orthogonal);
         if !float && !f.separate && s.uses_stretch(block) {
@@ -640,7 +643,17 @@ impl Child {
                 }
             }
         }
-        let p = point(x, offset);
+        // HTML §15.3.12 reserves the larger of the border and legend.
+        // The flow cursor already includes the border and padding.
+        let (block_offset, advance) = if style.rendered_legend {
+            let border = ctx.tree.style(ctx.node).border;
+            let start = logical::physical_axis_sides(parent_writing, border)[1][0];
+            let inset = U::from_raw((start - child_block).max(Z).raw() / 2);
+            (inset, (child_block - start).max(Z))
+        } else {
+            (offset, child_block)
+        };
+        let p = point(x, block_offset);
         let mut visual = p;
         if style.position == Position::Relative {
             let basis = f.child_percent_basis();
@@ -706,7 +719,7 @@ impl Child {
                 });
             }
             f.measured &= frag_proof != HeightProof::Unproved;
-            if parent_writing.mode == style.writing.mode {
+            if !style.rendered_legend && parent_writing.mode == style.writing.mode {
                 let last = super::alignment_baseline(style.display, frag_baselines);
                 f.baseline(frag_baselines.first, last, visual.y);
             }
@@ -736,7 +749,7 @@ impl Child {
                 f.cursor = f
                     .cursor
                     .add_unit(offset - self.base)
-                    .add_unit(child_block)
+                    .add_unit(advance)
                     .sub_unit(if f.cleared_end_margin {
                         sum(frag_end_margin_strut)
                     } else {

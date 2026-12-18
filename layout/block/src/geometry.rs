@@ -52,6 +52,7 @@ pub fn positioned(s: &BoxStyle) -> bool {
 }
 pub(crate) fn separate(s: &BoxStyle) -> bool {
     positioned(s)
+        || s.rendered_legend
         || s.float != FloatSide::None
         // CSS Box Alignment 3 §5.1: a block container with content
         // alignment establishes an independent formatting context.

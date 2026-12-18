@@ -13,13 +13,9 @@ use patch::try_patch_prev_block;
 const MAX_BLOCK_INLINE_DEPTH: u8 = 12;
 
 #[inline]
-fn simple_pos(s: &BoxStyle) -> bool {
-    s.position == Position::Static || s.position == Position::Relative
-}
-
-#[inline]
 fn reusable_child_style_ok(cs: &BoxStyle, info: &NodeInfo<'_>) -> bool {
-    simple_pos(cs)
+    matches!(cs.position, Position::Static | Position::Relative)
+        && !cs.rendered_legend
         && cs.float == FloatSide::None
         && cs.clear == ClearSide::None
         && cs.writing == Writing::default()
@@ -45,17 +41,7 @@ fn simple_child_ok(
     allow_leaf: bool,
 ) -> bool {
     let cs = info.style;
-    if !simple_pos(cs)
-        || cs.float != FloatSide::None
-        || cs.clear != ClearSide::None
-        || cs.writing != Writing::default()
-        || cs.columns.is_some()
-        || !plain_align(cs.grid_item.justify_self)
-        || info.has_text
-        || cs.margin.iter().any(|m| *m == LengthValue::Auto)
-        || cs.uses_intrinsic_keyword(0)
-        || info.deps.nan_lengths != 0
-    {
+    if !reusable_child_style_ok(cs, info) || cs.uses_intrinsic_keyword(0) {
         return false;
     }
     match cs.display {
