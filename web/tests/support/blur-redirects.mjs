@@ -75,6 +75,29 @@ export function blurRedirectTests(page,once){
    expect(lost).toEqual(['/','/','kept',null,0,[[false],0,'/',true],['Uncaught InvalidStateError: stamp refused']]);
   });
  }
+ for(const kind of ['change','blur']){
+  const name='blur-embed-'+kind;
+  test(name+' delivers only the mounted field on public navigation',async()=>{
+   const run=(shadow,inside,mutate)=>page(name,async(e,send)=>{
+    await e(`window.app=mountEmbed(host,{shadow:${shadow}});
+     const root=host.shadowRoot||host;
+     window.field=id=>root.querySelector('[data-testid="'+id+'"]');
+     ${inside?"field('field').focus();field('field').select()":"outside.focus()"}`);
+    if(inside)await send('Input.insertText',{text:'fresh'});
+    return e(`(()=>{app.navigate('/detail');
+     const result=[app.url,field('route').textContent,field('saved').textContent,
+      document.activeElement===outside,location.pathname,pageErrors];
+     app.destroy();return result})()`);
+   },mutate,'typeof window.mountEmbed==="function"');
+   for(const shadow of [false,true]){
+    expect(await run(shadow,false)).toEqual(['/detail','/detail','initial',true,'/',[]]);
+    expect(await run(shadow,true)).toEqual(['/detail','/detail',kind==='change'?'fresh':'blurred',false,'/',[]]);
+   }
+   const probe=kind==='change'?'_control':'_retireBlur';
+   const lost=await run(false,false,s=>once(s,'__activeEl()?.'+probe,'__activeEl().'+probe));
+   expect(lost).toEqual(['/','/','initial',true,'/',[]]);
+  });
+ }
  for(const name of ['blur-change-only','blur-change-only-release']){
   test(name+' commits a departing edit before history without a blur handler',async()=>{
    const accepted=[nativeEdit,'/detail','/detail','fresh','fresh',true,

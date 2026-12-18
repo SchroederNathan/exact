@@ -124,7 +124,62 @@ pub(super) fn change_before_blur(source: &str) -> String {
     )
 }
 
+fn publish_embedded_fields() {
+    let Some(dir) = std::env::var_os("EXACT_TURN_CASES").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let source = r#"routes nav:
+  home "/"
+  detail "/detail"
+  notfound
+component App:
+  state saved = "initial"
+  action commit(value: string):
+    saved = value
+  action leave:
+    saved = "blurred"
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigate=follow navigationKey=`${top(nav).id}`:
+      if top(nav).name == "home":
+        input value=saved change=commit aria-label="Draft" testId="field"
+      text saved testId="saved"
+      text top(nav).url testId="route"
+      link href="/detail":
+        text "Detail"
+"#;
+    let blur = replace_fixture(source, "change=commit", "blur=leave");
+    for (kind, app) in [("change", source), ("blur", &blur)] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join(super::MANIFEST.0), super::MANIFEST.1).unwrap();
+        std::fs::write(root.join("app.contract"), app).unwrap();
+        let build = exact_static_web::Build {
+            app: root.into(),
+            out: root.join("site"),
+            development: false,
+            fragment: None,
+        };
+        let result =
+            exact_static_web::build_embed(&build, &exact_static_web::EmbedBuild::default());
+        assert_eq!(result.exit_code, 0, "{kind}: {:?}", result.findings);
+        let module = std::fs::read_to_string(build.out.join("index.js")).unwrap();
+        assert!(!module.contains("</script"));
+        std::fs::write(
+            dir.join(format!("blur-embed-{kind}.html")),
+            format!(
+                r#"<!doctype html><input id="outside"><div id="host"></div>
+<script type="module">{module}
+window.mountEmbed=mount;</script>"#
+            ),
+        )
+        .unwrap();
+    }
+}
+
 pub(super) fn publish_redirects(source: &str, redirect: &str) {
+    publish_embedded_fields();
     let retired = replace_fixture(
         &change_before_blur(source),
         "      input value=saved change=commit blur=redirect",
