@@ -89,7 +89,7 @@ fn gesture_commit_core_parser_validates_domains_and_bounds() {
 }
 
 #[test]
-fn layout_pan_separates_positions_velocities_and_cancellation() {
+fn layout_pan_separates_distances_velocities_and_cancellation() {
     use exact_plan::EventKind;
     for (kind, event) in [
         (NativeEvent::Pan, EventKind::Pan),

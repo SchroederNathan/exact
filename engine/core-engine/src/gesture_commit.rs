@@ -101,7 +101,7 @@ pub(super) fn parse_core_gesture_commit(
         }
         Native::Pan | Native::PanRelease | Native::DetentRelease | Native::HeightRelease => {
             let [a, b] = numbers::<2>(value)?;
-            // Release velocities only need to be finite. Positions also need to fit the host.
+            // Release velocities must be finite. Pan distances must also fit in an f32.
             let event = match kind {
                 Native::Pan if pixel(a) && pixel(b) => Event::Pan,
                 Native::PanRelease => Event::Panrelease,
