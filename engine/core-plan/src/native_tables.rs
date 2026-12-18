@@ -205,6 +205,8 @@ macro_rules! native_readers {
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
+            /// Transitions can link the presentation reader without the UIKit interaction.
+            pub selection_groups: bool,
             #[cfg(any(not(exact_native), target_os = "linux"))]
             pub(crate) host: crate::AdmissionHost,
             #[cfg(exact_native)]
@@ -222,6 +224,7 @@ macro_rules! native_readers {
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
+                    selection_groups: false,
                     #[cfg(any(not(exact_native), target_os = "linux"))]
                     host: crate::AdmissionHost::CURRENT,
                     #[cfg(exact_native)]
@@ -270,6 +273,11 @@ native_readers! {
 }
 
 impl NativeTables {
+    pub const fn with_selection_groups(mut self) -> Self {
+        self.selection_groups = true;
+        self
+    }
+
     /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
     pub const GTK: Self = Self {
         #[cfg(any(not(exact_native), target_os = "linux"))]
@@ -288,6 +296,7 @@ impl NativeTables {
     #[cfg(not(exact_native))]
     pub const UIKIT_TEST: Self = Self {
         host: crate::AdmissionHost::UIKit,
+        selection_groups: true,
         ..Self::select::<{ u8::MAX }>()
     };
 

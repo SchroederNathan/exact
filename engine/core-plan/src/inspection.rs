@@ -1255,7 +1255,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
                 && !(uikit
-                    && links.property_mask & SELECTION_GROUPS != 0
+                    && links.native.is_some_and(|n| n.selection_groups)
                     && selectable_group(p, node_id, &b))
                 && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !(apple

@@ -17,6 +17,7 @@ mod authored_scroll;
 mod menus;
 mod named;
 mod offline_images;
+mod viewport;
 
 /// One turn's detail, beside the turn of the same index.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -81,6 +82,21 @@ type Declarations = BTreeMap<(Declaration, String), Place>;
 struct Locations {
     table: DevelopmentTable,
     uses: Option<ComponentLocations>,
+}
+
+impl Locations {
+    fn read(map: &SourceMap, bytes: &[u8]) -> Result<Self, String> {
+        let (table_bytes, uses) = if map.captures_callers() {
+            (
+                map.development_table_with_uses(bytes, false)?,
+                Some(map.component_locations()?),
+            )
+        } else {
+            (map.verification_table(bytes)?, None)
+        };
+        let table = SourceMap::read_development_table(&table_bytes, bytes)?;
+        Ok(Self { table, uses })
+    }
 }
 
 /// An app compiled once: its plan and its development source map, from which
@@ -156,16 +172,7 @@ impl Compiled {
     ) -> Result<Self, String> {
         let bytes = plan.encode();
         let declarations = parse_declarations(&map.declarations_json()?);
-        let (table_bytes, uses) = if map.captures_callers() {
-            (
-                map.development_table_with_uses(&bytes, false)?,
-                Some(map.component_locations()?),
-            )
-        } else {
-            (map.verification_table(&bytes)?, None)
-        };
-        let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
-        let mut dev = DevState::new(Locations { table, uses }, DEFAULT_VIEWPORT);
+        let mut dev = DevState::new(Locations::read(map, &bytes)?, DEFAULT_VIEWPORT);
         dev.directory = directory.into();
         dev.declarations = declarations.into();
         Ok(Self {
@@ -192,6 +199,7 @@ pub(super) struct DevState {
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
     offline_images: Option<Box<offline_images::Images>>,
+    sizes: Option<Box<viewport::Sizes>>,
     #[cfg(debug_assertions)]
     visits: core::cell::Cell<usize>,
 }
@@ -211,8 +219,24 @@ impl DevState {
             viewport,
             scroll_requests: None,
             offline_images: None,
+            sizes: None,
             #[cfg(debug_assertions)]
             visits: Default::default(),
+        }
+    }
+
+    pub(super) fn opened(&mut self) {
+        self.focused_field = None;
+        self.tracks_context = false;
+        self.open_menu = None;
+        if let Some(images) = self.offline_images.as_mut() {
+            **images = Default::default();
+        }
+        if let Some(sizes) = self.sizes.as_mut() {
+            **sizes = Default::default();
+        }
+        if let Some(requests) = self.scroll_requests.as_mut() {
+            requests.clear();
         }
     }
 
@@ -403,9 +427,16 @@ impl CoreEngine {
         };
         let mut dev = app.dev.clone();
         dev.authored = test;
-        dev.scroll_requests = (test && authored_scroll::bound(&app.plan)).then(BTreeMap::new);
         if test {
-            dev.offline_images = offline_images::configured(&app.plan);
+            dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);
+            if app
+                .plan
+                .handlers
+                .iter()
+                .any(|h| h.event == EventKind::Resize)
+            {
+                dev.sizes = Some(Box::default());
+            }
         }
         engine.inspect.dev = Some(Box::new(dev));
         Ok(engine)
@@ -515,7 +546,8 @@ where
     ) -> Verdict {
         use exact_core_plan::vocab::PropId;
         use exact_plan::Value;
-        if props.flag(PropId::Editable as u16) == Some(false) || self.visible_mount(id).is_none() {
+        if props.flag(PropId::Editable as u16) == Some(false) || self.focusable_mount(id).is_none()
+        {
             return Verdict::Dropped;
         }
         let (text, input_type) = if paste {
@@ -624,6 +656,7 @@ where
                 )
             }
             Event::Field { node, action } => (*node, crate::input::field_kind(action)),
+            Event::Enter { node } => (*node, EventKind::Submit),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
             Event::Text { node, .. } | Event::Paste { node, .. } => (*node, EventKind::Input),
@@ -632,28 +665,24 @@ where
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
             _ => (0, EventKind::Press),
         };
+        let old = Self::snapshot_slots(&self.plan, session);
         let reader = session.reader();
-        let (target, handler) = match self.view.numbers.resolve(&reader, node) {
-            Some(id) if node != 0 => {
-                let target = reader
-                    .get(id)
-                    .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
-                let kind = match event {
-                    Event::Text { .. } => self
-                        .edit_kind(id)
-                        .unwrap_or_else(|| self.authored_kind(id, kind)),
-                    Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
-                    Event::Press { .. } => self.authored_kind(id, kind),
-                    _ => kind,
-                };
-                let handler = session
-                    .handler(id, kind)
-                    .map(|action| self.plan.str(self.plan.action(action).name).to_string());
-                (target, handler)
-            }
-            _ => (None, None),
+        let Some(id) = reader.resolve(node) else {
+            return Some((None, None, old));
         };
-        Some((target, handler, Self::snapshot_slots(&self.plan, session)))
+        let target = reader
+            .get(id)
+            .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
+        let kind = match event {
+            Event::Text { .. } => self.authored_kind(id, self.edit_kind(id).unwrap_or(kind)),
+            Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
+            Event::Press { .. } => self.authored_kind(id, kind),
+            _ => kind,
+        };
+        let handler = session
+            .handler(id, kind)
+            .map(|action| self.plan.str(self.plan.action(action).name).to_string());
+        Some((target, handler, old))
     }
 
     pub(super) fn dev_snapshot_slots(&self) -> Option<Vec<(String, String)>> {
@@ -661,10 +690,7 @@ where
         Some(Self::snapshot_slots(&self.plan, self.session.as_ref()?))
     }
 
-    pub(super) fn snapshot_slots(
-        plan: &Plan,
-        session: &Session<DATA, SELECT>,
-    ) -> Vec<(String, String)> {
+    fn snapshot_slots(plan: &Plan, session: &Session<DATA, SELECT>) -> Vec<(String, String)> {
         (0..plan.slots.len())
             .filter_map(|i| {
                 let slot = SlotsId(i as u32);
@@ -674,15 +700,11 @@ where
             .collect()
     }
 
-    pub(super) fn record_dev_detail(&mut self, pos: usize) {
-        // Only the last turn of a clock batch owns the final projection.
-        if pos + 1 == self.log.turns.len() && self.log.turns[pos].verdict == Verdict::Accepted {
-            self.settle_offline_images();
-        }
+    pub(super) fn record_dev_detail(&mut self) {
         let Some(dev) = &mut self.inspect.dev else {
             return;
         };
-        let turn = &self.log.turns[pos];
+        let turn = self.log.turns.last().expect("recorded turn");
         let refusal = self.log.reason(turn.index).map(|reason| match reason {
             refusal::Reason::Named(key) => (*key).to_string(),
             refusal::Reason::Message(msg) => msg.clone(),
@@ -694,19 +716,16 @@ where
             ..Detail::default()
         };
         dev.details.insert(turn.index, detail);
-        self.apply_authored_offsets();
     }
 
-    pub(super) fn patch_dev_detail(
+    pub(super) fn describe_last_turn(
         &mut self,
-        pos: usize,
         target: Option<String>,
         handler: Option<String>,
         old_slots: Vec<(String, String)>,
         secure: bool,
     ) {
-        let turn = &self.log.turns[pos];
-        let Some(dev) = &mut self.inspect.dev else {
+        let (Some(turn), Some(dev)) = (self.log.turns.last(), &mut self.inspect.dev) else {
             return;
         };
         let Some(detail) = dev.details.get_mut(&turn.index) else {
@@ -1117,6 +1136,16 @@ where
         Ok(())
     }
 
+    fn publish_design(&mut self, plan: Plan, map: SourceMap) -> Result<(), String> {
+        let bytes = plan.encode();
+        let locations = Locations::read(&map, &bytes)?;
+        self.replace_design_plan(&bytes)?;
+        if let Some(dev) = self.inspect.dev.as_mut() {
+            dev.locations = Rc::new(locations);
+        }
+        Ok(())
+    }
+
     pub(super) fn edit_design_token(
         &mut self,
         name: String,
@@ -1127,23 +1156,7 @@ where
         };
         let entry = dev.directory.join("app.contract");
         let development = dev.locations.uses.is_some();
-        let publish = |plan: Plan, map: SourceMap| -> Result<(), String> {
-            let bytes = plan.encode();
-            let (table_bytes, uses) = if map.captures_callers() {
-                (
-                    map.development_table_with_uses(&bytes, false)?,
-                    Some(map.component_locations()?),
-                )
-            } else {
-                (map.verification_table(&bytes)?, None)
-            };
-            let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
-            self.replace_design_plan(&bytes)?;
-            if let Some(dev) = self.inspect.dev.as_mut() {
-                dev.locations = Rc::new(Locations { table, uses });
-            }
-            Ok(())
-        };
+        let publish = |plan, map| self.publish_design(plan, map);
         let edit = if development {
             contract::forma_params::edit_design_token(&entry, &name, &value, publish)
         } else {
@@ -1165,23 +1178,7 @@ where
             return Err(Verdict::AppRefused);
         };
         let entry = dev.directory.join("app.contract");
-        let publish = |plan: Plan, map: SourceMap| -> Result<(), String> {
-            let bytes = plan.encode();
-            let (table_bytes, uses) = if map.captures_callers() {
-                (
-                    map.development_table_with_uses(&bytes, false)?,
-                    Some(map.component_locations()?),
-                )
-            } else {
-                (map.verification_table(&bytes)?, None)
-            };
-            let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
-            self.replace_design_plan(&bytes)?;
-            if let Some(dev) = self.inspect.dev.as_mut() {
-                dev.locations = Rc::new(Locations { table, uses });
-            }
-            Ok(())
-        };
+        let publish = |plan, map| self.publish_design(plan, map);
         let edit = session
             .edit_design_token(&entry, name, value, publish)
             .map_err(|_| Verdict::AppRefused)?;

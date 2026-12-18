@@ -83,13 +83,15 @@ fn check_presenter<const SELECT: u32, const CONTROLS_SELECT: u32>(
     };
     let mut plan = Plan::decode(bytes).unwrap();
     assert_eq!(SELECT, passive.selection());
-    let presenter = if group {
-        exact_core_plan::SELECTION_GROUPS
-    } else {
-        exact_core_plan::SELECTABLE_PARAGRAPHS
-    };
-    assert_eq!(passive.property_mask & presenter, 0);
-    assert_eq!(passive.property_mask | presenter, selectable.property_mask);
+    let groups = |links: Links| links.native.is_some_and(|n| n.selection_groups);
+    assert!(!groups(passive));
+    assert_eq!(groups(selectable), group);
+    let paragraph = exact_core_plan::SELECTABLE_PARAGRAPHS;
+    assert_eq!(passive.property_mask & paragraph, 0);
+    assert_eq!(
+        passive.property_mask ^ selectable.property_mask,
+        if group { 0 } else { paragraph }
+    );
     for links in [passive, selectable] {
         let report = links.admit_linked::<false, SELECT>(&plan).unwrap();
         assert!(report.missing.is_empty(), "{:?}", report.missing);
@@ -139,7 +141,11 @@ fn check_presenter<const SELECT: u32, const CONTROLS_SELECT: u32>(
         controls,
     )
     .err();
-    for error in [refusal, controls_refusal] {
+    let images = Links {
+        property_mask: passive.property_mask | exact_core_plan::IMAGE_ERRORS,
+        ..passive
+    };
+    for error in [refusal, controls_refusal, product(&changed, images).err()] {
         let message = error.expect("a passive product has no text selection presenter");
         assert!(message.contains("value.style.user_select"), "{message}");
     }
