@@ -105,6 +105,45 @@ impl BoxGeometry {
         ))
     }
 
+    pub(super) fn intrinsic_widths(
+        &self,
+        style: &BoxStyle,
+        input: &IntrinsicInput,
+        raw: MinMaxSizes,
+        calc: &CalcTable,
+    ) -> Result<MinMaxSizes, UnitDiagnostic> {
+        let mut limits = self.limits[0].map(|v| v + self.edges[0]);
+        let mut specified = None;
+        if style.display == Display::Table {
+            let space = input.constraint_space();
+            if !input.ignore_inline_bounds {
+                limits = space.border_limits(style, 0, self.edges[0], calc)?;
+                // An unresolved percentage acts as auto in a cyclic contribution.
+                if style.size[0] == LengthValue::Auto
+                    || (input.percent_basis[0].is_none() && style.size[0].reads_basis(calc))
+                {
+                    if let Some(fit) = self.inline_transfer(style) {
+                        let floor = fit.size.unwrap_or(fit.limits[0]);
+                        limits[0] = limits[0].max(floor.min(limits[1]));
+                    }
+                }
+            }
+            specified = space.border_size(style, 0, style.size[0], self.edges[0], calc)?;
+            // A maximum can cap the transfer, but not the column minimums.
+            limits[0] = limits[0].max(raw.min_content);
+        }
+        let raw = if !input.ignore_preferred_inline_size
+            && !input.ignore_inline_bounds
+            && (style.uses_intrinsic_keyword(0) || style.flex_item_keywords.preferred(0).is_some())
+        {
+            self.inline_transfer(style)
+                .map_or(raw, |fit| fit.apply(raw))
+        } else {
+            raw
+        };
+        Ok(input.inline_contribution(style, raw, limits, specified))
+    }
+
     pub fn new(
         style: &BoxStyle,
         kind: &QuestionKind,
@@ -228,7 +267,8 @@ impl BoxGeometry {
                 geometry.available[0] = Available::MaxContent;
             }
         }
-        if let Some(inline) = geometry.basis[0] {
+        // Only a table's finished columns establish the width to transfer.
+        if let Some(inline) = geometry.basis[0].filter(|_| style.display != Display::Table) {
             geometry.fit_ratio_block(style, &space, inline, definite[0]);
         }
         Ok(geometry)
@@ -837,7 +877,9 @@ impl GridFrame {
         let inner = width - edges[0];
         geom.basis[0] = Some(inner);
         geom.limits[0] = [inner; 2];
-        geom.fit_ratio_block(style, space, inner, true);
+        if style.display != Display::Table {
+            geom.fit_ratio_block(style, space, inner, true);
+        }
         Ok(())
     }
 

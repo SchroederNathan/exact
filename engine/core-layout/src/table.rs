@@ -966,10 +966,6 @@ impl CoreLayoutDriver {
         out.gap = [LengthValue::Px(across), LengthValue::Px(down)];
         let count = columns.min(MAX_TABLE_COLUMNS) as usize;
         out.grid.columns = alloc::vec![GridTrackSize::Auto; count];
-        if let Some(floor) = self.floor_length(out.size[1], out.min_size[1]) {
-            out.min_size[1] = floor;
-            out.size[1] = LengthValue::Auto;
-        }
     }
 
     #[allow(clippy::too_many_arguments)]

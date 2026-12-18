@@ -55,3 +55,102 @@ fn table_columns_can_require_more_than_the_specified_width_and_maximum() {
         }
     }
 }
+
+#[test]
+fn a_table_can_report_its_content_range_before_or_after_width_constraints() {
+    let mut style = source(vec![GridTrackSize::Auto], vec![]);
+    style.display = Display::Table;
+    style.size[0] = LengthValue::Px(65.);
+    style.max_size[0] = LengthValue::Px(50.);
+    let (mut tree, root, cells) = fixture(style, 1);
+    tree.set_text(cells[0], "four six".into());
+    for (ignore_preferred_inline_size, ignore_inline_bounds, expected) in [
+        (false, false, [50, 50]),
+        (false, true, [65, 65]),
+        (true, false, [40, 50]),
+        (true, true, [40, 80]),
+    ] {
+        let intrinsic = QuestionKind::Intrinsic(IntrinsicInput {
+            ignore_preferred_inline_size,
+            ignore_inline_bounds,
+            ..Default::default()
+        });
+        let FrameAnswer::Intrinsic(sizes) =
+            run_frame(&tree, root, intrinsic, &FragmentArena::default())
+        else {
+            panic!("expected a table width range");
+        };
+        assert_eq!([sizes.min_content, sizes.max_content], expected.map(px));
+    }
+}
+
+#[test]
+fn a_table_transfers_its_block_minimum_to_both_intrinsic_widths() {
+    let mut style = source(vec![GridTrackSize::Auto], vec![]);
+    style.display = Display::Table;
+    style.aspect_ratio = Some(AspectRatio::new(2., 1.));
+    style.min_size[1] = LengthValue::Px(40.);
+    for budget in [1, u32::MAX] {
+        let (mut tree, root, cells) = fixture(style.clone(), 1);
+        tree.set_text(cells[0], "a bc".into());
+        let intrinsic = QuestionKind::Intrinsic(IntrinsicInput::default());
+        let sizes = run_frame(&tree, root, intrinsic, &FragmentArena::default());
+        let FrameAnswer::Intrinsic(sizes) = sizes else {
+            panic!("expected a table width range");
+        };
+        assert_eq!([sizes.min_content, sizes.max_content], [px(80); 2]);
+        let mut solvers = registry();
+        solvers.table = solvers.grid;
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        for (fixed, expected) in [(None, 80), (Some(50), 50)] {
+            let space = ConstraintSpace {
+                available: [Available::Definite(px(60)), Available::MaxContent],
+                fixed: [fixed.map(|width| (px(width), Definite(true))), None],
+                ..Default::default()
+            };
+            job.start(root, space, Solver::Table).unwrap();
+            let (id, _, _) = finish(&mut job, budget);
+            let size = job.arena().get(id).size;
+            assert_eq!([size.width, size.height], [px(expected), px(40)]);
+            assert_eq!(geometry(&job, id)[0].1, size);
+        }
+    }
+}
+
+#[test]
+fn a_table_sizes_the_rows_from_its_used_width_and_keeps_their_minimums() {
+    let auto = LengthValue::Auto;
+    let forty = LengthValue::Px(40.);
+    for (height, min, max, content, expected) in [
+        (auto, forty, auto, 10, 55),
+        (forty, auto, auto, 10, 40),
+        (forty, auto, auto, 90, 90),
+        (auto, auto, LengthValue::Px(4.), 10, 10),
+    ] {
+        for budget in [1, u32::MAX] {
+            let mut style = source(vec![GridTrackSize::Auto], vec![]);
+            style.display = Display::Table;
+            style.aspect_ratio = Some(AspectRatio::new(2., 1.));
+            style.size = [LengthValue::Px(60.), height];
+            style.min_size[1] = min;
+            style.max_size[1] = max;
+            let (mut tree, root, cells) = fixture(style, 1);
+            tree.set_text(cells[0], "abcdefghijk".into());
+            tree.set_style(
+                cells[0],
+                BoxStyle {
+                    size: [auto, LengthValue::Px(content as f32)],
+                    ..Default::default()
+                },
+            );
+            let mut solvers = registry();
+            solvers.table = solvers.grid;
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+            job.start(root, ConstraintSpace::default(), Solver::Table)
+                .unwrap();
+            let (id, _, _) = finish(&mut job, budget);
+            let size = job.arena().get(id).size;
+            assert_eq!([size.width, size.height], [px(110), px(expected)]);
+        }
+    }
+}

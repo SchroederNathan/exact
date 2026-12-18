@@ -922,18 +922,7 @@ impl GridFrame {
             };
             let geom = self.geometry.as_ref().unwrap();
             let style = ctx.tree.style(ctx.node);
-            let raw = if !input.ignore_preferred_inline_size
-                && !input.ignore_inline_bounds
-                && (style.uses_intrinsic_keyword(0)
-                    || style.flex_item_keywords.preferred(0).is_some())
-            {
-                geom.inline_transfer(style)
-                    .map_or(raw, |fit| fit.apply(raw))
-            } else {
-                raw
-            };
-            let limits = geom.limits[0].map(|v| v + geom.edges[0]);
-            let out = input.inline_contribution(style, raw, limits, None);
+            let out = geom.intrinsic_widths(style, input, raw, ctx.tree.calc_table())?;
             return Ok(Some(FrameAnswer::Intrinsic(out)));
         }
         self.intrinsic_min = Some(size);
