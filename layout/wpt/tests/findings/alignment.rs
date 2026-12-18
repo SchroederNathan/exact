@@ -387,6 +387,23 @@ fn overlay_scrollbars_leave_the_padding_box_available() {
 }
 
 #[test]
+fn fractional_offsets_do_not_change_the_client_size() {
+    let page = r#"<div style="padding:1px">
+        <div id="t" style="overflow:scroll;margin:0.25px 0.5px;width:200.5px;height:50.25px;border:1px solid"
+          data-expected-client-width="201" data-expected-client-height="50"></div>
+        </div>"#;
+    admit(page, CHECK);
+    for (metric, expected, stale) in [("width", "201", "200"), ("height", "50", "51")] {
+        let attr = format!("data-expected-client-{metric}");
+        let changed = page.replace(&format!("=\"{expected}\""), &format!("=\"{stale}\""));
+        assert!(matches!(
+            fixture(&changed, CHECK, crate::seeds::HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == attr && d.got == expected
+        ));
+    }
+}
+
+#[test]
 fn forced_overlay_scrollbars_leave_viewport_units_unchanged() {
     let page = r#"<style>html{overflow-y:scroll;scrollbar-gutter:stable both-edges}
         body{margin:0}</style><div id="t" style="width:100vw;height:100vh"
@@ -573,6 +590,10 @@ fn viewport_gutter_measurement_does_not_need_text_metrics() {
     let html = run.html.unwrap();
     assert!(html.contains(">Scrolling text</div>"));
     assert!(html.contains("probe.offsetWidth - probe.clientWidth"));
+    admit(
+        &page.replace("width:200px", "width:200.5px;margin-left:0.5px"),
+        script,
+    );
     let bordered = page.replace("width:200px", "width:200px;border-right:3px solid");
     assert!(matches!(
         fixture(&bordered, script, crate::seeds::HARNESS).outcome,

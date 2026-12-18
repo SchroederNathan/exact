@@ -319,18 +319,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   a block of text can move a sibling and its descendants together. Leave
   the text unshaped only if all expectations measure border-box sizes in
   sibling subtrees or offsets from relatively positioned ancestors inside
-  those subtrees. Client sizes can change with pixel rounding. No check
-  may measure the text block or its ancestors. Allow `visible`, `auto` or
-  `scroll` overflow and scrollbar properties on the root. When the root has
-  visible overflow on both axes, the body may use these declarations too.
+  those subtrees. No check may measure the text block or its ancestors.
+  Allow `visible`, `auto` or `scroll` overflow and scrollbar properties on
+  the root. When the root has visible overflow on both axes, the body
+  may use these declarations too.
   A stable gutter on the body still requires `scrollbar-width: none`.
   Follow horizontal blocks containing block-level boxes and collapsible
   whitespace. The body may also have zero padding and plain `br` separators.
   Along the path to the text allow margins and an automatic, fixed or
-  percentage width.
-  Floats must stay inside independent formatting contexts below the
-  body. A single fixed-width block after an unstyled text block can also
-  contain floats in the outer context. Allow only empty unstyled blocks
+  percentage width. Floats must stay inside independent formatting contexts
+  below the body. A single fixed-width block after an unstyled text block
+  can also contain floats in the outer context. Allow only empty unstyled blocks
   before the text, zero block margins on the group's children and no
   scripted edits. Each child must float or establish an independent
   formatting context. Check only border-box sizes inside that group.
@@ -560,6 +559,11 @@ containing block and the body's own offset is zero. For the body as offset
 parent, the reader uses the browser's canvas origin when it is static and its
 border-box origin when it is positioned.
 [Chromium's body offset handling](https://chromium.googlesource.com/chromium/src/+/9e85c2dcfd5346dc545992315b13e8cac5ce3155/third_party/blink/renderer/core/layout/layout_box_model_object.cc#1054)
+
+The pinned browser rounds each offset size from the border box and each
+client size from the padding box, independently of the box's origin. A
+200.5 px scrolling block with a 3 px right border at x = 0.5 px reports
+`offsetWidth` 204 and `clientWidth` 201. The measured gap is 3 px.
 
 For absolute and fixed boxes, the converter keeps the display before
 blockification for the static position (CSS 2.2 §10.3.7). The browser

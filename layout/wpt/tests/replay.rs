@@ -143,7 +143,7 @@ mod seeds {
             r#" style="overflow-y:scroll;scrollbar-gutter:stable both-edges""#,
             "<style>body{margin:0}</style>",
             r#"<div id="t" style="width:calc(100vw - 6px)"></div>
-               <div id="probe" style="overflow:scroll;width:200px;border-right:3px solid">
+               <div id="probe" style="overflow:scroll;width:200.5px;margin-left:0.5px;border-right:3px solid">
                  <div style="min-height:100px">Scrolling text</div></div>"#,
             "const gap = probe.offsetWidth - probe.clientWidth;
              let box = document.getElementById('t');
