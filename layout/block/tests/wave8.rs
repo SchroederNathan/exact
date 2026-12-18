@@ -267,6 +267,42 @@ fn the_fieldset_repositions_its_legend_when_only_text_alignment_changes() {
     }
 }
 
+#[test]
+fn a_fieldset_patch_never_exports_baselines_from_an_unchanged_legend() {
+    let build = |height| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let legend = tree.insert(
+            Some(root),
+            BoxStyle {
+                rendered_legend: true,
+                padding: [lpx(2.); 4],
+                ..common::sized(40., 30.)
+            },
+        );
+        tree.set_text(legend, "a".into());
+        // Sixteen siblings allow a patch to reuse the unchanged prefix.
+        let children: [_; 16] = std::array::from_fn(|i| {
+            let h = if i == 4 { height } else { 10. };
+            tree.insert(Some(root), common::sized(40., h))
+        });
+        (new_session(tree), root, children[4])
+    };
+    for budget in [1, u32::MAX] {
+        let (mut job, root, target) = build(10.);
+        let first = run(&mut job, root, 100, budget).root;
+        assert_eq!(job.arena().get(first).baselines, Baselines::default());
+        assert_eq!(
+            job.write(move |tree| tree.set_style(target, common::sized(40., 20.))),
+            WriteDisposition::Applied
+        );
+        let edited = run(&mut job, root, 100, budget).root;
+        let (mut fresh, root, _) = build(20.);
+        let cold = run(&mut fresh, root, 100, budget).root;
+        assert_same_geometry(job.arena(), edited, fresh.arena(), cold);
+    }
+}
+
 /// Wave 8A: Fixed-width resize firewall preserves the exact `FragmentId` of a
 /// `width: 240px` sidebar containing percentage children across viewport resizes.
 #[test]
