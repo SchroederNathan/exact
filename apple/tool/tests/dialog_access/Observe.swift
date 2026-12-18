@@ -26,10 +26,10 @@ final class Observe: XCTestCase {
     let draft = app.textFields["Draft"]
     let alternate = app.textFields["Alternate"]
     if restore != nil {
-      XCTAssertTrue(alternate.exists)
-      draft.tap()
-      draft.typeText("7")
-      XCTAssertEqual(draft.value as? String, "7")
+      XCTAssertTrue(draft.exists && alternate.exists)
+      alternate.tap()
+      alternate.typeText("7")
+      XCTAssertEqual(alternate.value as? String, "7")
     }
     show.tap()
     let close = app.buttons["Close details"]
@@ -49,14 +49,14 @@ final class Observe: XCTestCase {
     guard let restore else { return }
     XCTAssertTrue(app.staticTexts["Closed 1"].waitForExistence(timeout: 5))
     XCTAssertTrue(draft.exists && alternate.exists)
-    XCTAssertEqual(draft.value as? String, "7")
-    XCTAssertEqual(alternate.value as? String ?? "", "")
+    XCTAssertEqual(draft.value as? String ?? "", "")
+    XCTAssertEqual(alternate.value as? String, "7")
     // Type into the current responder without selecting either editor.
     app.typeText("7")
     let values = [draft.value as? String ?? "", alternate.value as? String ?? ""]
-    XCTAssertEqual(values, restore == .draft ? ["77", ""] : ["7", "7"])
+    XCTAssertEqual(values, restore == .draft ? ["7", "7"] : ["", "77"])
     print("Sheet editors after dismissal: \(values)")
-    if restore == .alternate && values == ["7", "7"] {
+    if restore == .alternate && values == ["", "77"] {
       print("Misdirected sheet recipient: \(alternate.label)")
     }
   }
