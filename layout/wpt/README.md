@@ -281,11 +281,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Both reads use the engine's physical width even in vertical writing modes.
   Refuse attribute selectors because assigning the expectation could change
   the cascade or the checked elements. Reserve the harness log and reject
-  styles that depend on later siblings.
+  styles that depend on later siblings. The live replay also checks
+  [named access on the window](https://html.spec.whatwg.org/multipage/nav-history-apis.html#named-access-on-the-window-object).
+  For example, a bare `screen` reads the browser's screen even when an
+  element has that ID. The resulting `NaN` expectation fails the original
+  checker and excludes the page.
 
   Text in a block inside the probe can change its height. Leave it unshaped
   only when the probe and the target are separate horizontal blocks directly
-  under the body. Require a fixed probe width without intrinsic limits or
+  under the body. Require a fixed probe width without width limits or
   a preferred ratio, static positioning throughout and no floats or generated
   content. Check only the target's border-box sizes. Both browser documents
   keep the text and run the original measurement and checker call.

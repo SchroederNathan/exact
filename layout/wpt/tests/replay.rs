@@ -294,6 +294,13 @@ mod seeds {
             },
             same("viewport-query", viewport_query, "pass"),
             Seed {
+                name: "window-property-before-element",
+                original: gutter.replace("probe", "screen"),
+                believed: gutter.clone(),
+                edit: None,
+                status: "fails",
+            },
+            Seed {
                 name: "both-edge-deduction",
                 original: gutter.clone(),
                 believed: gutter,
