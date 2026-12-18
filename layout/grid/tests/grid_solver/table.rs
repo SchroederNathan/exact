@@ -1,5 +1,57 @@
 use super::*;
 
+#[test]
+fn table_baselines_come_from_the_edge_rows_even_with_captions() {
+    for budget in [1, u32::MAX] {
+        let mut style = source(vec![length(30.)], vec![]);
+        style.display = Display::Table;
+        let (mut tree, root, items) = fixture(style, 4);
+        for (item, display, height, align_self) in [
+            (items[0], Display::Block, 16., AlignSelf::Auto),
+            (items[1], Display::TableCell, 10., AlignSelf::Baseline),
+            (items[2], Display::TableCell, 12., AlignSelf::Auto),
+            (items[3], Display::Block, 14., AlignSelf::Auto),
+        ] {
+            tree.set_style(
+                item,
+                BoxStyle {
+                    display,
+                    size: [LengthValue::Auto, LengthValue::Px(height)],
+                    align_self,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut solvers = registry();
+        solvers.table = solvers.grid;
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        job.start(root, ConstraintSpace::default(), Solver::Table)
+            .unwrap();
+        let (id, _, spent) = finish(&mut job, budget);
+        assert!(spent <= budget);
+        let table = job.arena().get(id);
+        assert_eq!(table.size.height, px(52));
+        assert_eq!(table.baselines.first, Some(px(23)));
+        assert_eq!(table.baselines.last, Some(px(38)));
+
+        let cell = items[2];
+        let mut updated = job.tree().style(cell).clone();
+        updated.align_self = AlignSelf::Baseline;
+        assert_eq!(
+            job.write(move |tree| tree.set_style(cell, updated)),
+            WriteDisposition::Applied
+        );
+        job.start(root, ConstraintSpace::default(), Solver::Table)
+            .unwrap();
+        let (id, _, spent) = finish(&mut job, budget);
+        assert!(spent <= budget);
+        let edited = job.arena().get(id);
+        assert_eq!(edited.size, table.size);
+        assert_eq!(edited.baselines.first, Some(px(23)));
+        assert_eq!(edited.baselines.last, Some(px(33)));
+    }
+}
+
 fn grid_with_table(
     grid: BoxStyle,
     table: BoxStyle,

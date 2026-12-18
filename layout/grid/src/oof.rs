@@ -8,7 +8,11 @@ impl GridBaselines {
     fn export(&self, rows: &AxisSizing, start: LayoutUnit) -> Baselines {
         let line = |row, last, fallback| {
             let first = self.shared[1][0].get(&row);
-            let end = self.shared[1][1].get(&(row + 1));
+            let end = if self.from_cells {
+                None
+            } else {
+                self.shared[1][1].get(&(row + 1))
+            };
             if first.is_none() && end.is_none() {
                 return fallback;
             }
@@ -32,13 +36,8 @@ impl GridFrame {
         &mut self,
         ctx: &StepContext<'_>,
     ) -> Result<Option<FrameStep>, UnitDiagnostic> {
-        let direct = self
-            .placement
-            .as_ref()
-            .unwrap()
-            .out_of_flow
-            .get(self.index)
-            .copied();
+        let placement = self.placement.as_ref().unwrap();
+        let direct = placement.out_of_flow.get(self.index).copied();
         let (node, inherited) = if let Some(node) = direct {
             self.index += 1;
             (node, None)
@@ -71,7 +70,6 @@ impl GridFrame {
             && style.position == Position::Absolute
             && inherited.is_none_or(|entry| entry.containing_block.is_none())
         {
-            let placement = self.placement.as_ref().unwrap();
             edges = core::array::from_fn(|axis| {
                 let sizing = self.axes[axis].as_ref().unwrap();
                 let lines = placement.positioned_lines(axis, style.grid_item.placement[axis]);
@@ -146,21 +144,47 @@ impl GridFrame {
             };
             offset[axis] = geometry.origin[axis] + shared - i64::from(b.raw());
         }
+        let lines = &mut self.baselines;
         let first = (row.start, column);
         let last = (row.end, column);
-        let [start, end] = f_baselines
-            .for_export(
-                writing.mode,
-                parent.text_orientation,
-                style.writing.mode,
-                size[1],
-            )
-            .map(|b| unit(offset[1] + i64::from(b.raw())));
-        if self.baselines.first.is_none_or(|(key, _)| first < key) {
-            self.baselines.first = Some((first, start));
-        }
-        if self.baselines.last.is_none_or(|(key, _)| last >= key) {
-            self.baselines.last = Some((last, end));
+        if lines.from_cells {
+            // Each row without a shared baseline uses the furthest cell
+            // content edge, regardless of column order (CSS 2 §17.5.3).
+            if style.display == Display::TableCell {
+                let end = ctx.arena.with(id, |f| {
+                    size[1]
+                        - logical_sides(writing, f.padding)[1][1]
+                        - logical_sides(writing, f.border)[1][1]
+                });
+                let edge = unit(offset[1] + i64::from(end.raw()));
+                if lines
+                    .first
+                    .is_none_or(|((r, _), b)| row.start < r || row.start == r && edge > b)
+                {
+                    lines.first = Some((first, edge));
+                }
+                if lines
+                    .last
+                    .is_none_or(|((r, _), b)| (row.end, edge) > (r, b))
+                {
+                    lines.last = Some((last, edge));
+                }
+            }
+        } else {
+            let [start, end] = f_baselines
+                .for_export(
+                    writing.mode,
+                    parent.text_orientation,
+                    style.writing.mode,
+                    size[1],
+                )
+                .map(|b| unit(offset[1] + i64::from(b.raw())));
+            if lines.first.is_none_or(|(key, _)| first < key) {
+                lines.first = Some((first, start));
+            }
+            if lines.last.is_none_or(|(key, _)| last >= key) {
+                lines.last = Some((last, end));
+            }
         }
         let flow = physical_offset(writing, self.logical_size(), size, offset);
         let mut offset = flow;
