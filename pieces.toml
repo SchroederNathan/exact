@@ -378,7 +378,7 @@ grow = [
   [19, "Scope local edge reads and requested region aliases to positioned route sheets (LLP 1263.000 D2)."],
   [10, "Observe the CSS bottom band for selected viewport reads without a window resize (LLP 1263.000 D2)."],
   [34, "Share one observer across selected document edges and preserve fractional CSS insets (LLP 1263.000 D2)."],
-  [112, "Cover explicitly visible descendants of covered route and split panes, keep them out of focus, and cancel interactivity transitions on inert flips (LLP 1172.007.000 D6)."],
+  [99, "Clip covered route panes and restore focus and pointer input on traversal (LLP 1172.007.000 D6)."],
 ]
 
 [[piece]]

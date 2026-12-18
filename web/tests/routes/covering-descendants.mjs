@@ -1,14 +1,7 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import { decodePng } from '../../../tools/browser/png.mjs';
-import { tool } from '../../../tools/browser/paths.mjs';
 import { fixtureReady } from '../support/browser.mjs';
-
 import { coveringDescendantEdgeFixtures, coveringDescendantEdgeTests } from './covering-descendants-edge.mjs';
-
-const REPO_ROOT = resolve(import.meta.dir, '../../..');
 
 export function countMagentaPixels(pngBase64) {
   const { data } = decodePng(Buffer.from(pngBase64, 'base64'));

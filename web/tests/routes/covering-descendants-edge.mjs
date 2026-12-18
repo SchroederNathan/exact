@@ -293,9 +293,9 @@ export function coveringDescendantEdgeTests({
       );
       assert.equal(helloBuilt.exitCode, 0, helloBuilt.stdout.toString() + helloBuilt.stderr.toString());
       assert.equal(
-        readFileSync(join(helloOut, 'index.js'), 'utf8').includes('__injectStyle'),
+        readFileSync(join(helloOut, 'index.js'), 'utf8').includes('[data-route-pane'),
         false,
-        'non-routed embedded hello must omit unused __injectStyle helper',
+        'non-routed embedded hello must omit the cover rule',
       );
 
       const tabbedJs = buildEmbed('tabbed', visibleDescendantTabpanelSource);
@@ -374,7 +374,7 @@ component App:
 `);
       const leakedTabJs = tabbedJs.replace(
         'styleHost.prepend(st)',
-        'r.prepend(st)',
+        'styleHost.appendChild(st)',
       );
       assert.notEqual(leakedTabJs, tabbedJs, 'expected styleHost.prepend(st) in routed embed module');
 
@@ -436,7 +436,8 @@ component App:
             homeClip: getComputedStyle(home).clipPath,
             panelHomePE: getComputedStyle(panelHome).pointerEvents,
             hitInsideOther: btn.contains(hit),
-            dedupCount: ${shadow ? "(root.firstElementChild?.tagName === 'STYLE' && root.firstElementChild.textContent.startsWith('@layer{') ? [...root.querySelectorAll('style')].filter(s => s.textContent.includes('[data-route-pane=\"\"][inert]')).length : 0)" : "document.head.querySelectorAll('style[data-exact-cover]').length"},
+            dedupCount: [...(${shadow ? 'root' : 'document.head'}).querySelectorAll('style')]
+              .filter(s => s.textContent.includes('[data-route-pane=""][inert]')).length,
             x, y,
           };
         })()`);
@@ -452,14 +453,14 @@ component App:
         await fixtureReady(page, `${label} active tab click`, `${rootExpr}.querySelector('[data-testid="other-hits"]').textContent==='1'`);
       }
 
-      // W1 seed: reverting styleHost.prepend to r.prepend wipes the covering style on initial patch and leaks magenta.
-      await page.navigate(`${server.url.origin}/?mod=tabbed-leaked&shadow=true`);
-      await fixtureReady(page, 'leaked embed mounted', "Boolean(document.getElementById('host').shadowRoot?.querySelector('[data-testid=\"tab-other\"]'))");
-      await page.evaluate("document.getElementById('host').shadowRoot.querySelector('[data-testid=\"tab-other\"]').click()");
-      await fixtureReady(page, 'leaked embed switched', "document.getElementById('host').shadowRoot.querySelector('[data-testid=\"visit-home\"]').hasAttribute('inert')");
+      // Appending the scoped sheet lets an earlier host layer override the clip.
+      await page.navigate(`${server.url.origin}/?mod=tabbed-leaked&shadow=false`);
+      await fixtureReady(page, 'leaked embed mounted', "Boolean(document.getElementById('host').querySelector('[data-testid=\"tab-other\"]'))");
+      await page.evaluate("document.getElementById('host').querySelector('[data-testid=\"tab-other\"]').click()");
+      await fixtureReady(page, 'leaked embed switched', "document.getElementById('host').querySelector('[data-testid=\"visit-home\"]').hasAttribute('inert')");
       await page.evaluate(settle);
       const leakedShot = await page.call('Page.captureScreenshot', { format: 'png' });
-      assert.ok(countMagentaPixels(leakedShot.data) > 1000, 'seed r.prepend(st) leaks covered magenta pixels');
+      assert.ok(countMagentaPixels(leakedShot.data) > 1000, 'appending the sheet leaks covered pixels');
 
       // Light-DOM embed with 2-tbody table preserves host @layer visibility:collapse.
       await page.navigate(`${server.url.origin}/?mod=tbody&shadow=false`);

@@ -264,20 +264,11 @@ fn is_ancestor_route(plan: &Plan, anc: usize, mut cur: usize) -> bool {
     false
 }
 
-/// Split leading anonymous `@layer{...}` covering rules from unlayered split layout CSS.
-pub(crate) fn split_cover_and_layout(style: &str) -> (&str, &str) {
-    let Some(rest) = style.strip_prefix("@layer{") else {
-        return ("", style);
-    };
-    let mut depth = 1usize;
-    for (i, b) in rest.bytes().enumerate() {
-        depth = depth + usize::from(b == b'{') - usize::from(b == b'}');
-        if depth == 0 {
-            return style.split_at("@layer{".len() + i + 1);
-        }
-    }
-    ("", style)
-}
+// A cold list cannot carry HTML inert because it may open wide. Where CSS
+// interactivity is unavailable, hide focus targets without expanding rows
+// or columns that the table layout has collapsed.
+const LIST_COVER: &str = "clip-path:polygon(0 0)!important;interactivity:inert!important;\
+@supports not (interactivity:inert){:is(&,& *):not(thead,tbody,tfoot,tr,col,colgroup){visibility:hidden!important}}";
 
 pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
     if !selected(plan) {
@@ -311,7 +302,7 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         );
         for min_w in by_min.keys() {
             let rule = format!(
-                "@container exact-split (width<{min_w}px){{[data-route-list][data-route-min=\"{min_w}\"][data-route-top=false]{sheet_not}{{clip-path:polygon(0 0)!important;interactivity:inert!important}}}}"
+                "@container exact-split (width<{min_w}px){{[data-route-list][data-route-min=\"{min_w}\"][data-route-top=false]{sheet_not}{{{LIST_COVER}}}}}"
             );
             if embed {
                 style.push_str(&rule);
@@ -427,7 +418,7 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
     let mut style = format!(
         "@layer{{[data-route-top]{{transition-behavior:normal!important}}\
 [data-route-top=false]:not({width_ex}[data-route-list]{modal_ex}){{clip-path:polygon(0 0)!important;interactivity:inert!important}}\
-@media (width<{SPLIT_MINIMUM_PX}px){{:where({covered}){{visibility:hidden}}{covered}{{clip-path:polygon(0 0)!important;interactivity:inert!important}}}}}}\
+@media (width<{SPLIT_MINIMUM_PX}px){{{covered}{{{LIST_COVER}}}}}}}\
 [data-route-top=false]{{visibility:hidden}}"
     );
     let mut widths: Vec<_> = (0..plan.nodes.len())
@@ -457,7 +448,6 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
     style.push('}');
     if bound(plan) {
         style.push_str(concat!(
-            "[data-route-top=false]:not([data-route-width],[data-route-list],:has(+[data-route-top=true][navigationpresentation=modal])){visibility:hidden!important;& *{visibility:hidden!important}}",
             "[data-route-width]{visibility:visible;position:absolute!important;box-sizing:border-box;inline-size:var(--route-width)!important;inset-inline-end:auto!important}",
             "[data-route-width]~[data-route-top=true]:not([data-route-modal]){position:absolute!important;inset-inline-start:var(--route-width)!important}",
             "[data-route-split-empty]{display:none!important}",
@@ -683,10 +673,7 @@ pub(crate) fn runtime_for(
             .routes
             .iter()
             .any(|r| r.presentation != exact_plan::RoutePresentation::Push);
-    let authored_inert = plan
-        .bindings
-        .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Inert as u16);
+    js.push_str(&crate::output::split_input_js(plan));
     let mut source = include_str!("route-split.js").to_owned();
     // Inner markers (`split-fold`, `split-resize`) MUST expand before enclosing `split-decl`.
     for (choice, selected) in [
@@ -696,8 +683,7 @@ pub(crate) fn runtime_for(
         ("split-decl", decl_split),
         ("split-modal", has_modal),
         ("split-scopes", crate::bindings::scoped(plan)),
-        ("split-inert", authored_inert),
-        ("split-tabpanel", crate::output::plan_has_tabpanel(plan)),
+        ("split-inert", crate::output::plan_has_inert(plan)),
         ("split-embed", embed),
         ("split-control", controls),
         (

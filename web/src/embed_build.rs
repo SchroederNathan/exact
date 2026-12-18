@@ -116,12 +116,7 @@ fn sanitize_embed_body(raw_js: &str, shape_data: &str, history: HistoryMode) -> 
     js = js.replace("document.currentScript.previousSibling", "r.firstChild");
     js = js.replace("document.currentScript", "null");
 
-    // 2. Route `document.head` / `document.body` / `document.documentElement` mutations into `r`.
-    js = js.replace(
-        "document.head.insertAdjacentHTML('afterbegin','<style>",
-        "__injectStyle('",
-    );
-    js = js.replace("</style>');", "');");
+    // 2. Route `document.body` and `document.documentElement` mutations into `r`.
     js = js.replace("document.body.dataset.exactMode=", "r.dataset.exactMode=");
     js = js.replace("const r=document.body", "const _rb=r");
     js = js.replace(
@@ -213,7 +208,6 @@ pub(crate) fn bundle_module(
     plan: &Plan,
     page: &Page,
     root_css: &str,
-    cover_css: &str,
     embed: &EmbedBuild,
     app_id: Option<&str>,
 ) -> String {
@@ -258,37 +252,11 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
         "return '/';"
     };
 
-    let has_cover = !cover_css.is_empty();
-    let needs_inject = has_cover || sanitized_body.contains("__injectStyle(");
-    let container_decl = if needs_inject {
-        "let container,styleHost;"
+    // The first layer wins for important declarations, including those in the host page.
+    let install = if page.covered || !page.split_style.is_empty() || crate::routes::joined(plan) {
+        "prepend"
     } else {
-        "let container;"
-    };
-    let shadow_host_assign = if needs_inject {
-        "\n    styleHost=sr;"
-    } else {
-        ""
-    };
-    let light_host_decl = if needs_inject {
-        "styleHost="
-    } else {
-        "const styleHost="
-    };
-    let cover_call = if has_cover {
-        format!(
-            "__injectStyle({});",
-            serde_json::to_string(cover_css).unwrap_or_else(|_| "\"\"".into())
-        )
-    } else {
-        String::new()
-    };
-    let inject_style_decl = if needs_inject {
-        format!(
-            "\n  const __injectStyle=css=>{{if(!styleHost)return;if(shadow){{const st=document.createElement('style');st.textContent=css;styleHost.prepend(st);}}else if(!styleHost.querySelector?.('style[data-exact-cover=\"'+__APP_HASH+'\"]')){{const st=document.createElement('style');st.setAttribute('data-exact-cover',__APP_HASH);st.textContent='@scope ([data-exact-app=\"'+__APP_HASH+'\"]) to ([data-exact-app]){{'+css+'}}';styleHost.prepend(st);}}}};\n  {cover_call}"
-        )
-    } else {
-        String::new()
+        "appendChild"
     };
     let mut out = format!(
         "// Exact3 embedded Web module (LLP 1212.002 D4)\n\
@@ -304,25 +272,25 @@ export function mount(host,opts={{}}){{\n\
   const routeEmbedStorageKey=typeof storageKey==='string'?storageKey:'';\n\
   const instId='ex'+(++__exactInstSeq);\n\
   const instPrefix=id=>shadow?id:(id?instId+'-'+id:id);\n\
-  {container_decl}\n\
+  let container;\n\
   if(shadow){{\n\
     const sr=host.shadowRoot||host.attachShadow({{mode:'open'}});\n\
     sr.textContent='';\n\
     const st=document.createElement('style');\n\
     st.textContent=__SHADOW_CSS;\n\
-    sr.appendChild(st);{shadow_host_assign}\n\
+    sr.appendChild(st);\n\
     container=document.createElement('div');\n\
     container.dataset.exactApp=__APP_HASH;\n\
     container.dataset.exactInst=instId;\n\
     sr.appendChild(container);\n\
   }}else{{\n\
     const rootNode=host.getRootNode();\n\
-    {light_host_decl}rootNode instanceof ShadowRoot?rootNode:(rootNode.querySelector?.('head')||host);\n\
+    const styleHost=rootNode instanceof ShadowRoot?rootNode:(rootNode.querySelector?.('head')||host);\n\
     if(styleHost&&!styleHost.querySelector?.('style[data-exact-scope=\"'+__APP_HASH+'\"]')){{\n\
       const st=document.createElement('style');\n\
       st.setAttribute('data-exact-scope',__APP_HASH);\n\
       st.textContent=__LIGHT_CSS;\n\
-      styleHost.appendChild(st);\n\
+      styleHost.{install}(st);\n\
     }}\n\
     container=document.createElement('div');\n\
     container.dataset.exactApp=__APP_HASH;\n\
@@ -350,7 +318,7 @@ export function mount(host,opts={{}}){{\n\
   const doc=r.getRootNode();\n\
   const __activeEl=()=>{{const a=doc.activeElement;return a&&r.contains(a)?a:null;}};\n\
   const __byId=id=>{{const pid=instPrefix(id);return (typeof doc.getElementById==='function'?doc.getElementById(pid):null)||r.querySelector('[id=\"'+String(pid).replace(/\\\\/g,'\\\\\\\\').replace(/\"/g,'\\\\\"')+'\"]');}};\n\
-  const __noop=()=>{{}};{inject_style_decl}\n\
+  const __noop=()=>{{}};\n\
   {adapter}\n\
   if(signal){{\n\
     if(signal.aborted)routeEmbedAc.abort(signal.reason);\n\

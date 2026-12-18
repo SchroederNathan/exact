@@ -271,9 +271,7 @@ pub(crate) fn script(
     if routed {
         let split_active = crate::routes::split::active(plan, census);
         let cover = crate::output::covering_script_if(
-            crate::routes::joined(plan)
-                && (!page.covered || census.embed.is_some())
-                && !split_active,
+            crate::routes::joined(plan) && !page.covered && census.embed.is_none() && !split_active,
             crate::output::plan_has_tabpanel(plan),
         );
         if census.split_regions && !cover.is_empty() {
@@ -795,7 +793,6 @@ pub(crate) fn script(
         (true, true) => "if(row.pins||row.mode)pinChildren(node,row);",
         (true, false) => "if(row.pins)pinChildren(node,row);",
     };
-    let inert = crate::output::inert_patch_js(plan, controls.change);
     // Retained hover targets keep their listener table when the full session takes over.
     let multi = if cold && !plan_hover {
         census.events_multiple
@@ -900,6 +897,7 @@ pub(crate) fn script(
             }
         }
     }
+    let inert = crate::output::inert_patch_js(plan, controls.change, split);
     let split_inert;
     let inert = if split {
         row_hooks.record.push_str("routeSplitRemember(node,row);");
@@ -936,7 +934,7 @@ pub(crate) fn script(
         .insert_str(0, crate::bindings::data_attr_step(plan));
     row_hooks
         .attrs
-        .insert_str(0, crate::output::inert_attr_guard(plan));
+        .insert_str(0, crate::output::inert_attr_guard(plan, split));
     row_hooks.settle_cancelled_input = !routed;
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));

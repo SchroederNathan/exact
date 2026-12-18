@@ -1060,18 +1060,25 @@ fn emit_checked(
                         split::append_cold_split_attrs(covered, decl_info, list, &mut attrs);
                     }
                     split::append_cold_modal_attrs(plan, site.0 as usize, &node, &mut attrs);
-                    let cover_pane = covered
-                        && ((list.is_none() && decl_list.is_none())
-                            || split::cold_modal(plan, &node, runner));
                     if covered {
                         page.covered = true;
                         collect_links = false;
-                    }
-                    if !covered || cover_pane {
-                        let authored_inert = node.props.bool(PropId::Inert) == Some(true);
-                        let flags = (*split, list.is_some(), cover_pane, authored_inert);
-                        interactive &=
-                            crate::output::append_cold_pane_attrs(plan, flags, &mut attrs);
+                        if (list.is_none() && decl_list.is_none())
+                            || split::cold_modal(plan, &node, runner)
+                        {
+                            if !*split && list.is_none() {
+                                attrs.push_str(" data-route-pane");
+                            }
+                            if node.props.bool(PropId::Inert) != Some(true) {
+                                interactive = false;
+                                attrs.push_str(" inert");
+                            }
+                        }
+                    } else if !*split
+                        && crate::routes::joined(plan)
+                        && crate::output::plan_has_tabpanel(plan)
+                    {
+                        attrs.push_str(" data-route-pane=\"0\"");
                     }
                 }
                 PropId::NavigationKey => {}
