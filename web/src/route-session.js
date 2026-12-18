@@ -205,15 +205,14 @@ function writeRecord(fields/*retry-stamp{*/,arrived/*}else{*//*}retry-stamp*//*c
   if(arrival?.redirected)return;/*}else{*//*}commit-blur*/
   /*embed{*/const a=doc.activeElement;if(!a||!r.contains(a))return;/*}else{*/const a=document.activeElement;/*}embed*/
   routeBlur.field=a;
-  /*retry-blur{*/try{
+  try{/*split-blur{*/
     const retry=routeBlur.retry;
     routeBlur.retry=null;
     routeBlur.steps=[];
     for(const again of retry||[])routeFieldEvent({target:a},again);
-    if(!routeBlur.pending)a?.blur();
-    if(routeBlur.pending)throw routeBlur.pending;
-  }finally{routeBlur.field=routeBlur.steps=routeBlur.pending=null}
-  /*}else{*/try{a?.blur()}finally{routeBlur.field=null}/*}retry-blur*//*commit-blur{*/
+    if(!routeBlur.pending)/*}else{*//*}split-blur*/a?.blur()/*split-blur{*/;
+    if(routeBlur.pending)throw routeBlur.pending;/*}else{*//*}split-blur*/
+  }finally{routeBlur.field=/*split-blur{*/routeBlur.steps=routeBlur.pending=/*}else{*//*}split-blur*/null}/*commit-blur{*/
   if(arrival)arrival.redirected=nav!==before;/*}else{*//*}commit-blur*/
 /*}else{*//*embed{*/const a=doc.activeElement;if(a&&r.contains(a))a.blur();/*}else{*/document.activeElement?.blur();/*}embed*//*}field-blur*/}
 /*route.path*/

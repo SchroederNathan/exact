@@ -975,7 +975,12 @@ pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
     crate::active::events::replace_once(source, anchor, &format!("{anchor}cacheRefuse();"))
 }
 
-pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<String, String> {
+pub(crate) fn cache_turn(
+    plan: &Plan,
+    source: &str,
+    instances: bool,
+    data_module: bool,
+) -> Result<String, String> {
     let route_blur = plan.facts.route_blur.get();
     let journal = plan.facts.cache_journal.get();
     // A journal defers other input from the start of preparation. Without one,
@@ -986,11 +991,7 @@ pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<S
         (false, false) => "",
     }.to_owned();
     if plan.facts.blur_redirects() {
-        let turn = crate::routes::select_template(
-            include_str!("route-turn-entry.js"),
-            "retry-blur",
-            false,
-        );
+        let turn = crate::routes::split_hooks(include_str!("route-turn-entry.js"), data_module);
         entry.extend(turn.lines().map(str::trim));
     }
     if instances && plan.facts.cold_region.is_none() && (journal || plan.facts.binding_graph.get())

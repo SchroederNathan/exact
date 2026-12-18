@@ -1011,6 +1011,16 @@ pub(crate) struct Session {
     pub(crate) kept_windows: (bool, bool),
 }
 
+// Only the data split knows which views moved. Leave its hooks intact,
+// removing the empty alternatives before selecting surrounding branches.
+pub(crate) fn split_hooks(source: &str, deferred: bool) -> String {
+    if deferred {
+        source.replace("/*}else{*//*}split-blur*/", "/*}split-blur*/")
+    } else {
+        select_template(source, "split-blur", false)
+    }
+}
+
 pub(crate) fn defers_until_stamp(plan: &Plan, data_module: bool) -> bool {
     plan.facts.blur_redirects()
         || !plan.route_guards.is_empty() && operations(plan).reset
@@ -1097,29 +1107,15 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
         source = checked_route_hooks(source, &[(HEADING_CHILD, recurse)])?;
     }
     let continuation = crate::regions::eligible(plan);
-    // A data split selects the other branch only after it moves a view.
-    let source = select_template(&source, "retry-blur", false);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let redirects = plan.facts.blur_redirects();
-    // Only the data split knows whether any view actually moved. Remove the
-    // empty alternative now so it cannot end a surrounding guard branch.
-    let source = if options.data_module && (redirects || !plan.route_guards.is_empty()) {
-        source.replace("/*}else{*//*}split-blur*/", "/*}split-blur*/")
-    } else {
-        select_template(&source, "split-blur", false)
-    };
-    let source = select_template(
-        &source,
-        "link-scroll",
-        redirects && routed_input && !kinds.is_empty(),
-    );
-    let keep_arrival = options.has_continuation || redirects;
-    let source = select_template(&source, "keep-arrival", keep_arrival);
-    let source = select_template(
-        &source,
-        "redirect-link",
-        !redirects && crate::regions::redirects(plan),
-    );
+    let waits = options.data_module && (redirects || !plan.route_guards.is_empty());
+    let source = split_hooks(&source, waits);
+    let reset_scroll = redirects && routed_input && !kinds.is_empty();
+    let source = select_template(&source, "link-scroll", reset_scroll);
+    let source = select_template(&source, "keep-arrival", options.has_continuation);
+    let authored = !redirects && crate::regions::redirects(plan);
+    let source = select_template(&source, "redirect-link", authored);
     let source = select_template(&source, "commit-blur", redirects);
     let retry_stamp = blurs || defers_until_stamp(plan, options.data_module);
     let timed = retry_stamp && !plan.timers.is_empty();

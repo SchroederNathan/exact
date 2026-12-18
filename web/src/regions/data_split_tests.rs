@@ -40,25 +40,20 @@ fn only_a_moved_view_needs_the_arrival_guard() {
 }
 
 #[test]
-fn retrying_a_field_requires_one_inline_hook_in_its_function() {
-    use super::super::data_arms::retry_blur;
-    for template in [
-        include_str!("../route-turn-entry.js"),
-        include_str!("../route-commit.js"),
-        include_str!("../route-session.js"),
-    ] {
-        let selected = |retry| {
-            crate::routes::select_template(template, "retry-blur", retry)
-                .lines()
-                .map(str::trim)
-                .collect::<String>()
-        };
-        let body = selected(false);
-        assert_eq!(retry_blur(&body, template).unwrap(), selected(true));
-        assert!(retry_blur("", template).is_err());
-        assert!(retry_blur(&body.repeat(2), template).is_err());
-        assert!(retry_blur(&body, "").is_err());
-        assert!(retry_blur(&body, &template.repeat(2)).is_err());
+fn field_retries_survive_only_in_the_shared_runtime_of_a_moved_view() {
+    let entry = include_str!("../route-turn-entry.js");
+    let body = format!("function turn(){{{entry}}}");
+    let plain = crate::routes::split_hooks(&body, false);
+    let deferred = crate::routes::split_hooks(&body, true);
+    let inline = super::select_waits(&deferred, false).unwrap();
+    assert_eq!(inline, plain);
+    assert!(!inline.contains("routeBlur.pending"));
+    let moved = super::select_waits(&deferred, true).unwrap();
+    assert!(moved.contains("routeBlur.pending"));
+    assert!(moved.contains("routeBlur.steps.push"));
+    for source in [inline, moved] {
+        assert_eq!(source.matches("return routeReceive(arguments)").count(), 1);
+        assert!(!source.contains("split-blur"));
     }
 }
 

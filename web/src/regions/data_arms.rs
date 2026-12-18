@@ -277,27 +277,6 @@ pub(super) fn split(
         return Ok(None);
     }
     let blur = declares.contains_key("routeBlur");
-    // Only the generated functions own the hooks. A field label can contain
-    // any of the same text, and a command queue can wrap the turn.
-    let mut retry = BTreeMap::new();
-    if blur {
-        let entry = declares.get("commitBrowserTurn").unwrap_or(&turn);
-        for (at, template) in [
-            // A native blur can follow a suspended change before its edit is replayed.
-            (Some(entry), include_str!("../route-turn-entry.js")),
-            (
-                declares.get("routeCommit"),
-                include_str!("../route-commit.js"),
-            ),
-            (
-                declares.get("routeFocus"),
-                include_str!("../route-session.js"),
-            ),
-        ] {
-            let &i = at.ok_or("The data split needs the route commit and focus functions")?;
-            retry.insert(i, retry_blur(a.text(&a.statements[i]), template)?);
-        }
-    }
     let fields = a.context_fields(&declares, &context);
     let mut out = HEAD.to_owned();
     for (i, s) in a.statements.iter().enumerate() {
@@ -341,7 +320,7 @@ pub(super) fn split(
                 "regionArms.set(name,f=m.regionArm(regionScope??={{{fields}}}));}}return f}}"
             ));
         }
-        let text = retry.get(&i).map_or_else(|| a.text(s), String::as_str);
+        let text = a.text(s);
         if i == turn {
             let rest = text
                 .strip_prefix("function turn(")
@@ -358,21 +337,6 @@ pub(super) fn split(
     out.push('}');
     parses(&out)?;
     Ok(Some(out))
-}
-
-/// A view can move only after the library is shared. Select the retry branch
-/// at that point, using the inline branch from the same template as its hook.
-pub(super) fn retry_blur(body: &str, template: &str) -> Result<String, String> {
-    fn one<'a>(source: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
-        source
-            .split_once(marker)
-            .filter(|(_, tail)| !tail.contains(marker))
-    }
-    let (_, tail) = one(template, "/*retry-blur{*/").ok_or("Expected one retry-blur start")?;
-    let (site, _) = one(tail, "/*}retry-blur*/").ok_or("Expected one retry-blur end")?;
-    let (retry, inline) = one(site, "/*}else{*/").ok_or("Expected two retry-blur variants")?;
-    let compact = |s: &str| s.lines().map(str::trim).collect::<String>();
-    crate::active::events::replace_once(body, &compact(inline), &compact(retry))
 }
 
 /// The routes whose module holds their view, in a publication's runtime.
