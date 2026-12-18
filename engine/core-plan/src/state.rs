@@ -31,7 +31,7 @@ pub use list::{PLACEMENT_PIXEL, PLACES};
 mod mount;
 mod root_font;
 mod selection;
-pub use selection::{direct, needs_session};
+pub use selection::{direct, needs_session, plain_text_root};
 mod terminal_reload;
 pub use terminal_reload::{is_carryable_root_slot, types_compatible, CarryReport, TerminalCarry};
 
@@ -46,16 +46,17 @@ enum Alias {
     Slot,
     Projection,
 }
+struct StyleTarget(
+    SlotId,
+    Field,
+    Box<dyn crate::BoundStyle>,
+    u32,
+    exact_plan::BindingsId,
+);
 enum Destination {
     Resource(usize),
     Property(SlotId, Field, exact_plan::BindingsId),
-    Style(
-        SlotId,
-        Field,
-        Box<dyn crate::BoundStyle>,
-        u32,
-        exact_plan::BindingsId,
-    ),
+    Style(Box<StyleTarget>),
     Derive(SlotsId, exact_plan::TypesId, DerivesId),
 }
 struct MountedRegion {
@@ -72,6 +73,7 @@ struct MountedRegion {
 }
 /// A turn's change to the mounted region, installed when the turn commits.
 enum RegionChange {
+    Unread(LocalWrites<Value>),
     Whole {
         reads: Subscriptions,
         live: Instances<Value>,
@@ -104,19 +106,20 @@ struct State {
     now_ms: f64,
     settled_ms: f64,
     change_key: Option<f64>,
-    graph: Bindings<Value, Vec<Step>, Destination>,
+    plan: Option<crate::PlanRef>,
+    graph: Bindings<Value, (), Destination>,
     derives: Vec<Option<Derived>>,
     #[cfg(test)]
     alias_cells: Vec<exact_core::demand::CellId>,
-    executable: BTreeMap<u32, alloc::rc::Rc<[Step]>>,
-    actions: Bodies,
+    bodies: Bodies,
+    patched_bodies: BTreeMap<usize, alloc::rc::Rc<[Step]>>,
     route_guards: Vec<guards::RouteGuardSpec>,
     settled_guard_resources: BTreeSet<usize>,
     open_modals: Vec<String>,
     commands: Vec<(String, Vec<Value>)>,
     validate_dialog_commands: bool,
     last_turn_reset: bool,
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, exact_key_routes))]
     stopped_key: bool,
     timers: Vec<timers::TimerSlot>,
     split_geometry: Option<exact_core_eval::routes::ViewportGeometry>,
@@ -192,7 +195,7 @@ pub(crate) mod geometry;
 mod guards;
 #[cfg(not(exact_core_no_std))]
 pub mod hooks;
-pub use guards::TabGuardVerdict;
+pub use guards::{RouteOps, TabGuardVerdict};
 pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
@@ -326,7 +329,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(&self.state.as_ref()?.open_modals)
     }
     /// Belongs to the last committed action, never to the host command queue.
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, exact_key_routes))]
     pub fn stopped_key(&self) -> bool {
         self.state.as_ref().is_some_and(|state| state.stopped_key)
     }
@@ -527,7 +530,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     fn occurrence(&self, id: SlotId) -> Option<&(u32, Context<Value>)> {
         let r = self.state.as_ref()?.region.as_ref()?;
-        let key = self.core.repeated_row(id)?.fields().first()?;
+        let key = self.core.repeated_row(id)?.key(0)?;
         let exact_core::keyed::Scalar::Utf8(key) = key else {
             return None;
         };
@@ -723,8 +726,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             snapshot.context = caller_context;
             let mut combined = Vec::with_capacity(ua.curried.len as usize + args.len());
             for arg_id in ua.curried.iter() {
-                let code = self.plan.code(self.plan.arg(arg_id).expr);
-                let steps = exact_core_eval::lower(code).map_err(|_| {
+                let expr = self.plan.arg(arg_id).expr;
+                let steps = state.bodies.resolve(&self.plan, expr).map_err(|_| {
                     ActionError::Event(EventError::Argument(Trap::Malformed { pc: 0 }))
                 })?;
                 let val = eval(state.run, &steps, &self.plan, &mut snapshot)
@@ -876,7 +879,6 @@ impl MountedRegion {
         sites: Option<&core::cell::RefCell<list::forest::Sites<'_>>>,
         publish: &crate::Repeated<'_>,
     ) -> Result<(RegionChange, usize), rows::Failure> {
-        use exact_core_regions::template::Sole;
         let sites = if const { SELECT & crate::WINDOWS != 0 } {
             sites
         } else {
@@ -886,7 +888,7 @@ impl MountedRegion {
             let mut sites = sites
                 .filter(|_| self.rows.is_none())
                 .map(|sites| sites.borrow_mut());
-            let mut hook = sites.as_deref_mut().map(|sites| sites as &mut dyn Sole);
+            let mut hook = list::forest::sole::<SELECT>(sites.as_deref_mut());
             self.whole::<DATA, SELECT>(plan, program, theme, image, writes, &mut hook)?
         };
         turn.table_work().count(|count| {
@@ -977,6 +979,7 @@ impl MountedRegion {
 
     fn install_region(&mut self, change: RegionChange) {
         match change {
+            RegionChange::Unread(writes) => self.live.install_unread(writes),
             RegionChange::Whole { reads, live, rows } => {
                 self.reads = reads;
                 self.live = live;
@@ -1034,12 +1037,12 @@ fn install<const DATA: bool, const SELECT: u32>(
         Some(effects) => (effects.commands, effects.timer_updates, effects.live_times),
         None => (Vec::new(), Vec::new(), None),
     };
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, exact_key_routes))]
     {
         state.stopped_key = false;
     }
     for (name, args) in commands {
-        #[cfg(exact_host_appkit)]
+        #[cfg(any(exact_host_appkit, exact_key_routes))]
         if name == "stopPropagation" {
             state.stopped_key = true;
             continue;
@@ -1305,6 +1308,8 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         let graph = &self.state.graph;
         let index = id.0 as usize;
         if graph.slots.get(index).is_some_and(|s| s.cell.is_none()) {
+            // The image holds a context for actions and their arguments.
+            // Render scopes record their local reads before delegating here.
             return self
                 .context
                 .owner_slot(id.0)
@@ -1347,7 +1352,9 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             .ok_or(Trap::BadScope { pc, depth })
     }
     fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.state.executable.get(&id).cloned()
+        let plan = self.state.plan.as_deref()?;
+        let row = plan.unsettled_body(id)?;
+        self.state.bodies.resolve(plan, row.body).ok()
     }
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         self.context.cut(region)
@@ -1447,18 +1454,6 @@ mod data_work_tests;
 #[path = "state/door_tests.rs"]
 mod door_tests;
 
-/// Whether the route link admits the router among a turn's folded writes, when there is
-/// one: the router the turn commits, its last assignment. It is one call outside the
-/// staging loop, so a product without a router pays for no check in that loop.
-#[inline(never)]
-fn admits(state: &State, plan: &Plan, writes: &BTreeMap<SlotsId, Value>) -> bool {
-    let Some(value) = plan.router.and_then(|router| writes.get(&router)) else {
-        return true;
-    };
-    (state.routes.as_ref().zip(state.router))
-        .is_some_and(|(routes, link)| link.admits(plan, routes, value))
-}
-
 pub(crate) mod delivered;
 pub use delivered::{
     delivered_interval, delivered_regions, delivered_rows, delivered_tabs, delivering, delivers,
@@ -1470,6 +1465,8 @@ mod budget_tests;
 mod component_work_tests;
 #[cfg(test)]
 mod landed_tests;
+#[cfg(test)]
+mod local_write_tests;
 #[cfg(test)]
 mod remount_tests;
 #[cfg(test)]

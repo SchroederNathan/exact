@@ -168,7 +168,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         .iter()
         .filter_map(|r| r.launch_refusal().map(String::from))
         .collect();
-    let lower = links.body;
+    let lower = links.body.lower;
     let evaluator = links.run.ok_or("link the evaluator for a stateful plan")?;
     let failure_readers = if DATA && used.contains_key("opcode.FailureResource") {
         data::failure_readers(p)
@@ -194,12 +194,18 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     // Owned slots live in their instances. A settled derive defines one cell
     // even when it aliases a slot, while an at-read body defines none.
     let roots = p.slots.iter().filter(|s| s.owner.is_none()).count();
-    let settled = p.derives.iter().filter(|d| !d.unsettled).count();
+    let (settled, settled_len) = p
+        .derives
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| !d.unsettled)
+        .fold((0, 0), |(n, _), (i, _)| (n + 1, i + 1));
     core.reserve_cells(roots + settled + resource_slots + mutations * 2)
         .map_err(|e| format!("{e:?}"))?;
     let mut state = State {
         #[cfg(not(exact_core_no_std))]
         settings: admitted.settings.clone(),
+        plan: Some(plan.clone()),
         settled_ms: now_ms,
         now_ms,
         routes,
@@ -208,9 +214,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         run: Some(evaluator),
         theme: links.theme,
         columns: links.selected_columns::<SELECT>(),
-        derives: vec![None; p.derives.len()],
+        derives: vec![None; settled_len],
         mutation_start: p.slots.len() + resource_slots,
-        graph: Bindings::new(p.slots.len() + p.derives.len() + resource_slots + mutations * 2),
+        graph: Bindings::new(p.slots.len() + settled + resource_slots + mutations * 2),
+        bodies: Bodies::new(lower),
         order_members: !dependent_joins.is_empty(),
         schedule: DATA && SELECT & crate::SCHEDULED != 0 && links.data.is_some_and(|d| d.schedule),
         geometry: geometry::Samples::new(p, links.data.and_then(|d| d.geometry))?,
@@ -271,53 +278,30 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         }
     }
     let changes = BTreeMap::new();
-    for (i, row) in p.derives.iter().enumerate().filter(|(_, r)| r.unsettled) {
-        state
-            .executable
-            .insert(i as u32, lower(p.code(row.body))?.into());
-    }
-    for g in &p.route_guards {
-        let steps = lower(p.code(g.predicate))?;
-        let resources: Vec<usize> = p
-            .route_guard_resources(g)
-            .into_iter()
-            .map(|r| r as usize)
-            .collect();
-        state.route_guards.push(guards::RouteGuardSpec {
-            route: g.route.0 as usize,
-            steps,
-            redirect_to: g.redirect_to.0 as usize,
-            resources,
-            hold_slot: g.hold_slot,
-        });
-    }
+    let guard_res = match state.router {
+        Some(link) => (link.operations.lower)(p, &mut state, lower)?,
+        None => BTreeSet::new(),
+    };
     for (i, row) in p.slots.iter().enumerate() {
-        if row.owner.is_some() {
-            if CARRY {
-                if let Some(seed) = carry.as_deref_mut() {
-                    seed.boot_inits.push(None);
-                }
+        if row.owner.is_some() || row.late {
+            if let Some(seed) = carry.as_deref_mut().filter(|_| CARRY) {
+                seed.boot_inits.push(None);
             }
-            state.graph.slots.push(Source {
-                cell: None,
-                value: Value::Unit,
-            });
-            continue;
-        }
-        if row.late {
-            if CARRY {
-                if let Some(seed) = carry.as_deref_mut() {
-                    seed.boot_inits.push(None);
-                }
+            if row.owner.is_some() {
+                state.graph.slots.push(Source {
+                    cell: None,
+                    value: Value::Unit,
+                });
+            } else {
+                state
+                    .graph
+                    .source(core, Value::Unit)
+                    .map_err(|e| format!("{e:?}"))?;
             }
-            state
-                .graph
-                .source(core, Value::Unit)
-                .map_err(|e| format!("{e:?}"))?;
             continue;
         }
         let mut scope = Image::<DATA>::new(&state, &changes);
-        let init_value = if Some(SlotsId(i as u32)) == p.router {
+        let mut value = if Some(SlotsId(i as u32)) == p.router {
             router.clone().ok_or("missing route table")?
         } else if let Some(value) = restored_setting(p, &state, i) {
             value
@@ -326,8 +310,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
         journal.append(&mut scope.journal);
-        if !init_value.conforms(p, row.ty) {
-            if init_value.typed(p, row.ty) {
+        if !value.conforms(p, row.ty) {
+            if value.typed(p, row.ty) {
                 let name = p.str(row.name);
                 return Err(format!(
                     "slot `{name}` initialized with a number that is not finite"
@@ -335,41 +319,25 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
             return Err(format!("slot {i} initializer violates its declared type"));
         }
-        let value = if CARRY {
-            let slot_id = SlotsId(i as u32);
-            let carryable = terminal_reload::is_carryable_root_slot(p, slot_id);
-            if let Some(seed) = carry.as_deref_mut() {
-                seed.boot_inits.push(carryable.then(|| init_value.clone()));
-                if carryable {
-                    let name = p.str(row.name);
-                    if let Some((_, old_ty, live_val)) =
-                        seed.carry.root_slots.iter().find(|(n, _, _)| n == name)
+        if let Some(seed) = carry.as_deref_mut().filter(|_| CARRY) {
+            let carryable = terminal_reload::is_carryable_root_slot(p, SlotsId(i as u32));
+            seed.boot_inits.push(carryable.then(|| value.clone()));
+            if carryable {
+                let name = p.str(row.name);
+                if let Some((_, old_ty, live_val)) =
+                    seed.carry.root_slots.iter().find(|(n, _, _)| n == name)
+                {
+                    if terminal_reload::types_compatible(&seed.carry.old_plan, *old_ty, p, row.ty)
+                        && live_val.conforms(p, row.ty)
                     {
-                        if terminal_reload::types_compatible(
-                            &seed.carry.old_plan,
-                            *old_ty,
-                            p,
-                            row.ty,
-                        ) && live_val.conforms(p, row.ty)
-                        {
-                            seed.report.carried_slots.push(name.to_owned());
-                            live_val.clone()
-                        } else {
-                            seed.report.reset_slots.push(name.to_owned());
-                            init_value
-                        }
+                        seed.report.carried_slots.push(name.to_owned());
+                        value = live_val.clone();
                     } else {
-                        init_value
+                        seed.report.reset_slots.push(name.to_owned());
                     }
-                } else {
-                    init_value
                 }
-            } else {
-                init_value
             }
-        } else {
-            init_value
-        };
+        }
         state
             .graph
             .source(core, value)
@@ -424,9 +392,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             if state.order_members {
                 image.deriving = index as u32;
             }
-            if const { DATA && SELECT & crate::PAGINATED != 0 } {
-                append::lengths(p, p.code(row.body), &mut body, image.deriving);
-            }
+            let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
+                && append::lengths(p, p.code(row.body), &mut body, image.deriving);
             let value =
                 evaluator(&body, p, &mut image).map_err(|e| format!("derive {name}: {e:?}"))?;
             if !value.conforms(p, row.ty) {
@@ -443,51 +410,57 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     .source(core, value)
                     .map_err(|e| format!("{e:?}"))?,
             );
-            state.graph.subscribe(Binding {
-                target: Destination::Derive(slot, row.ty, DerivesId(index as u32)),
-                body,
-                reads,
-            });
+            if !reads.is_empty() {
+                if patched {
+                    state
+                        .patched_bodies
+                        .insert(state.graph.bindings.len(), body.into());
+                }
+                state.graph.subscribe(Binding {
+                    target: Destination::Derive(slot, row.ty, DerivesId(index as u32)),
+                    body: (),
+                    reads,
+                });
+            }
             Derived { slot, alias: None }
         };
         state.derives[index] = Some(derived);
+        Ok(())
+    };
+    let seed_resource = |state: &mut State,
+                         questions: &mut BTreeMap<usize, exact_core_data::Question>,
+                         res: usize|
+     -> Result<(), String> {
+        data::boot_question::<SELECT>(p, state, &changes, questions, res)?;
+        if let (Some(kept), Some(exact_core_data::Question::Ask { args, .. })) =
+            (kept_seed, questions.get(&res))
+        {
+            if let Some(val) = kept.match_resource(p, res, args) {
+                let v_idx = exact_core_data::cell(p, res, exact_core_eval::ResourcePart::Value);
+                state.graph.slots[v_idx].value = val;
+            }
+        }
         Ok(())
     };
     if state.route_guards.is_empty() {
         for index in root_order {
             if DATA && index >= p.derives.len() {
                 let res_idx = index - p.derives.len();
-                data::boot_question::<SELECT>(p, &mut state, &changes, &mut questions, res_idx)?;
-                if let Some(kept) = kept_seed {
-                    if let Some(exact_core_data::Question::Ask { args, .. }) =
-                        questions.get(&res_idx)
+                seed_resource(&mut state, &mut questions, res_idx)?;
+                if CARRY {
+                    if let (Some(seed), Some(exact_core_data::Question::Ask { args, .. })) =
+                        (carry.as_deref_mut(), questions.get(&res_idx))
                     {
-                        if let Some(val) = kept.match_resource(p, res_idx, args) {
+                        if let Some(val) =
+                            terminal_reload::match_carried_resource(seed.carry, p, res_idx, args)
+                        {
                             let v_idx = exact_core_data::cell(
                                 p,
                                 res_idx,
                                 exact_core_eval::ResourcePart::Value,
                             );
-                            state.graph.slots[v_idx].value = val;
-                        }
-                    }
-                }
-                if CARRY {
-                    if let Some(seed) = carry.as_deref_mut() {
-                        if let Some(exact_core_data::Question::Ask { args, .. }) =
-                            questions.get(&res_idx)
-                        {
-                            if let Some(val) = terminal_reload::match_carried_resource(
-                                seed.carry, p, res_idx, args,
-                            ) {
-                                let v_idx = exact_core_data::cell(
-                                    p,
-                                    res_idx,
-                                    exact_core_eval::ResourcePart::Value,
-                                );
-                                state.graph.slots[v_idx].value = val.clone();
-                                seed.report.carried_resources += 1;
-                            }
+                            state.graph.slots[v_idx].value = val.clone();
+                            seed.report.carried_resources += 1;
                         }
                     }
                 }
@@ -498,30 +471,15 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     } else {
         // 3-phase guarded boot (`LLP 1212.001` D1/D2):
         // Phase 1: evaluate R(guard) boot questions and non-router root derives.
-        let guard_res = guards::guard_resources_set(&state.route_guards);
         let router_slot_idx = p.router.map(|s| s.0);
-        let hold_slot_idx = guards::hold_slot(&state.route_guards).map(|s| s.0);
+        let hold_slot_idx = p.route_hold_slot().map(|s| s.0);
         let mut deferred_derives = BTreeSet::new();
         let mut deferred_order = Vec::new();
         for index in root_order {
             if DATA && index >= p.derives.len() {
                 let res = index - p.derives.len();
                 if guard_res.contains(&res) {
-                    data::boot_question::<SELECT>(p, &mut state, &changes, &mut questions, res)?;
-                    if let Some(kept) = kept_seed {
-                        if let Some(exact_core_data::Question::Ask { args, .. }) =
-                            questions.get(&res)
-                        {
-                            if let Some(val) = kept.match_resource(p, res, args) {
-                                let v_idx = exact_core_data::cell(
-                                    p,
-                                    res,
-                                    exact_core_eval::ResourcePart::Value,
-                                );
-                                state.graph.slots[v_idx].value = val;
-                            }
-                        }
-                    }
+                    seed_resource(&mut state, &mut questions, res)?;
                 } else {
                     deferred_order.push(index);
                 }
@@ -564,21 +522,22 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
         }
         // Phase 2: enforce route guards (Allow / Hold / Redirect) before router-dependent work.
-        guards::enforce_boot::<DATA>(p, &mut state)?;
+        let link = state.router.ok_or("link the guarded router")?;
+        let writes =
+            (link.operations.guards)(p, &state, &changes, &state.settled_guard_resources, true)
+                .ok_or("route guard redirect refused at boot")?;
+        for (index, value) in writes.slots.into_iter().flatten() {
+            state
+                .graph
+                .slots
+                .get_mut(index)
+                .ok_or("missing guard slot")?
+                .value = value;
+        }
         // Phase 3: evaluate remaining router-dependent derives and lifted `each` resources.
         for index in deferred_order {
             if DATA && index >= p.derives.len() {
-                let res = index - p.derives.len();
-                data::boot_question::<SELECT>(p, &mut state, &changes, &mut questions, res)?;
-                if let Some(kept) = kept_seed {
-                    if let Some(exact_core_data::Question::Ask { args, .. }) = questions.get(&res) {
-                        if let Some(val) = kept.match_resource(p, res, args) {
-                            let v_idx =
-                                exact_core_data::cell(p, res, exact_core_eval::ResourcePart::Value);
-                            state.graph.slots[v_idx].value = val;
-                        }
-                    }
-                }
+                seed_resource(&mut state, &mut questions, index - p.derives.len())?;
                 continue;
             }
             eval_root_derive(index, &mut state, &questions)?;
@@ -602,7 +561,6 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         }
         state.graph.slots[i].value = value;
     }
-    state.actions = Bodies::lower(p.actions.iter().map(|a| p.code(a.body)), lower)?;
     if const { SELECT & crate::TIMERS != 0 } {
         timers::init::<DATA>(p, lower, &mut state, &questions)?;
     }
@@ -687,7 +645,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             Some((kept_links, index)) => {
                 let mut live = Instances::default();
                 let mut program = base.expect("kept rows link");
-                program.hook = sites.as_ref().map(|sites| sites as &dyn rows::WindowHook);
+                program.hook = list::forest::row_hook::<SELECT>(sites.as_ref());
                 let (rows, kept) = (kept_links.fns.whole)(
                     &program,
                     p,
@@ -702,9 +660,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
             None => {
                 let mut borrowed = sites.as_ref().map(|sites| sites.borrow_mut());
-                let mut hook = borrowed
-                    .as_deref_mut()
-                    .map(|sites| sites as &mut dyn exact_core_regions::template::Sole);
+                let mut hook = list::forest::sole::<SELECT>(borrowed.as_deref_mut());
                 image.siblings = Some(Box::default());
                 let (mut rows, live) = (link.render)(
                     program.as_ref(),
@@ -721,10 +677,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 (rows, live, None)
             }
         };
-        let landed = sites.map(|sites| sites.into_inner().into_landing());
-        let windows = windows
-            .zip(landed)
-            .map(|pending| Box::new(pending) as Box<dyn core::any::Any>);
+        let windows = if const { SELECT & crate::WINDOWS != 0 } {
+            let landed = sites.map(|sites| sites.into_inner().into_landing());
+            windows
+                .zip(landed)
+                .map(|pending| Box::new(pending) as Box<dyn core::any::Any>)
+        } else {
+            None
+        };
         journal.append(&mut image.journal);
         Some((
             parent,
@@ -777,14 +737,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
             let mut body = lower(p.code(b.expr))?;
             let mut image = Image::<DATA>::new(&state, &changes);
-            if const { DATA && SELECT & crate::PAGINATED != 0 } {
-                append::lengths(p, p.code(b.expr), &mut body, image.deriving);
-            }
+            let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
+                && append::lengths(p, p.code(b.expr), &mut body, image.deriving);
             image.questions = Some(&questions);
             let value = match evaluator(&body, p, &mut image) {
                 Err(e) if e.refused() && field.unsets_on_refusal() => None,
                 v => Some(v.map_err(|e| format!("binding {}: {e:?}", index.0))?),
             };
+            let patched_body = patched.then(|| alloc::rc::Rc::<[Step]>::from(body));
             journal.append(&mut image.journal);
             let forms = if SELECT & crate::BOUND_STYLE != 0
                 && (paint || matches!(field, Field::Style(..)))
@@ -809,7 +769,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             };
             field.push_binding(
                 &mut bindings,
-                (field, value, body, image.reads, forms, index),
+                (field, value, patched_body, image.reads, forms, index),
             );
         }
         fields.push(bindings);
@@ -827,7 +787,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 .then(|| crate::sites::literal_prop(p, &node, crate::vocab::PropId::Type))
                 .flatten();
             mounted.mount(p, site, id, control)?;
-            for (field, value, body, reads, forms, binding) in bindings.drain(..) {
+            for (field, value, patched_body, reads, forms, binding) in bindings.drain(..) {
                 let target = if let Some(forms) = forms {
                     let view = index as u32 + 1;
                     forms.publish(
@@ -840,7 +800,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                         &mut journal,
                         view,
                     )?;
-                    Destination::Style(site, field, forms, view, binding)
+                    Destination::Style(Box::new(StyleTarget(site, field, forms, view, binding)))
                 } else {
                     let value = match links.theme {
                         Some(t) => value.map(|v| (t.themed)(p, field, v)),
@@ -865,9 +825,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     Destination::Property(site, field, binding)
                 };
                 if !reads.is_empty() {
+                    if let Some(body) = patched_body {
+                        state
+                            .patched_bodies
+                            .insert(state.graph.bindings.len(), body);
+                    }
                     state.graph.subscribe(Binding {
                         target,
-                        body,
+                        body: (),
                         reads,
                     });
                 }

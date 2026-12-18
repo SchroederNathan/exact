@@ -41,8 +41,11 @@ fn closed_input(event: exact_engine_api::Event) {
         Event::Press { node } | Event::ContextMenu { node } => {
             let _ = node;
         }
-        Event::Text { node, text } => {
+        Event::Text { node, text } | Event::Paste { node, text } => {
             let _ = (node, text);
+        }
+        Event::Field { node, action } => {
+            let _ = (node, action);
         }
         Event::Back => {}
         Event::DismissModal { modal_root_visit } => {
