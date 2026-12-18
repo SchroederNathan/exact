@@ -100,6 +100,8 @@ pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize)
     )
 }
 
+// The size predicate covers only the border box. CSSOM View §6 gives
+// client sizes separate rules for inline boxes and scrollbars.
 fn local_metrics(node: &DomNode, size: impl Fn(usize) -> bool, offset: impl Fn() -> bool) -> bool {
     ATTRIBUTES.iter().all(|&(name, metric)| {
         !node.attrs.contains_key(name)

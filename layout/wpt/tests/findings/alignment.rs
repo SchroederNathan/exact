@@ -649,7 +649,7 @@ fn preformatted_labels_do_not_move_items_within_their_offset_parent() {
         matches!(fixture(&wider, READY, crate::seeds::HARNESS).outcome,
         Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "30")
     );
-    for dependent in [
+    for unsupported in [
         page.replace("position:relative", "position:static"),
         page.replace("position:relative", "position:sticky"),
         page.replace("30px 40px", "30px 40px;float:left"),
@@ -662,7 +662,7 @@ fn preformatted_labels_do_not_move_items_within_their_offset_parent() {
         page.replace("overflow:scroll", "overflow:clip"),
         page.replace("body {", "html { overflow:auto } body {"),
     ] {
-        refuse(&dependent, READY, "font");
+        refuse(&unsupported, READY, "font");
     }
 }
 
