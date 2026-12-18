@@ -16,6 +16,7 @@ use crate::{
 use exact_layout::*;
 use std::{collections::BTreeMap, rc::Rc};
 
+mod controls;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
@@ -169,6 +170,10 @@ fn compute(
             });
         let writing = Writing { mode, direction };
         let rules = cascade.physical(writing);
+        let control = crate::document::form_control(name);
+        if control {
+            controls::declarations(&rules)?;
+        }
         let br_clear_attr = if name == "br" {
             element
                 .attrs
@@ -324,8 +329,14 @@ fn compute(
             display
         };
         emit("display", display_name(adapter_display));
-        emit("font-size", &size.to_string());
-        emit("line-height", &font.line_height.css(font.size)?);
+        if control {
+            if name == "button" && get("box-sizing").is_none() {
+                emit("box-sizing", "border-box");
+            }
+        } else {
+            emit("font-size", &size.to_string());
+            emit("line-height", &font.line_height.css(font.size)?);
+        }
         emit(
             "direction",
             if direction == Direction::Ltr {
@@ -373,7 +384,11 @@ fn compute(
             None
         };
         let authored_aspect_ratio = get("aspect-ratio").map(str::to_owned);
-        let mut overflow = [Overflow::Visible; 2];
+        let mut overflow = match name {
+            "input" => [Overflow::Clip; 2],
+            "textarea" => [Overflow::Auto; 2],
+            _ => [Overflow::Visible; 2],
+        };
         if let Some(ref rep) = replaced {
             // UA default overflow for replaced elements: clip for img/canvas, hidden for svg.
             overflow = if name == "svg" {
@@ -717,16 +732,18 @@ fn compute(
             reading.push(';');
         }
         reading.push_str(&reading_extras);
-        // An unverified Ahem face can change the line strut around vertical inline grids.
-        let reading_font = if font.ready(doc) { "Ahem" } else { "serif" };
-        reading.push_str(&format!(
-            "font-family:{reading_font};font-weight:{};float:{};clear:{};text-align:{};unicode-bidi:{};",
-            font.weight,
-            float_name(float),
-            clear_name(clear),
-            align_name(text_align),
-            bidi_name(bidi),
-        ));
+        if !control {
+            // An unverified Ahem face can change the line strut around vertical inline grids.
+            let reading_font = if font.ready(doc) { "Ahem" } else { "serif" };
+            reading.push_str(&format!(
+                "font-family:{reading_font};font-weight:{};float:{};clear:{};text-align:{};unicode-bidi:{};",
+                font.weight,
+                float_name(float),
+                clear_name(clear),
+                align_name(text_align),
+                bidi_name(bidi),
+            ));
+        }
         styles.push(Resolved {
             css,
             reading,
@@ -906,6 +923,12 @@ pub fn convert_with_overrides(
             &mut tree.calc,
         )?;
     }
+    controls::validate(
+        doc,
+        &styles,
+        &computed,
+        before_boxes.iter().any(Option::is_some),
+    )?;
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
     let mut add = Build {
@@ -931,6 +954,23 @@ pub fn convert_with_overrides(
         fixed_grids: vec![false; styles.len()],
     };
     add.node(0, None, false)?;
+    // The harness appends an in-flow log during the first check. It can
+    // grow the body and any box that uses the body as its containing block.
+    if doc.actions.iter().any(|action| {
+        matches!(action, crate::mutations::ScriptAction::SetStyle { prop, .. } if prop == "box-sizing")
+    }) {
+        let body = doc
+            .elements
+            .iter()
+            .position(|e| e.name == "body")
+            .ok_or("script")?;
+        if !styles[0].unstyled
+            || !styles[body].unstyled
+            || !crate::compare::only_later_sizes(doc, body)
+        {
+            return Err("script".into());
+        }
+    }
     trim::apply(doc, &styles, &nodes, &mut tree)?;
     let before_reading = before_boxes
         .into_iter()
