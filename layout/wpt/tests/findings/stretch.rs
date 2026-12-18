@@ -1,6 +1,7 @@
 use super::*;
 
 mod block;
+mod flex;
 mod replay;
 
 #[test]
