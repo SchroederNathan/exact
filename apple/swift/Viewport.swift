@@ -344,18 +344,23 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       if let port = scroll as? ViewportScroll, port.insetOwner !== self { port.insetOwner = self }
       scrollInsets.locate(id, route: route)
     }
-    // UIKit can clamp an inspector while setting its frame even when the
-    // document extent did not change. Keep any earlier pre-growth sample.
-    func recordInspectorFrame(
+    // Setting the frame can shift a list as it leaves a bar or clamp an
+    // inspector with unchanged rows. Keep any sample from before growth.
+    func recordScrollFrame(
       _ id: UInt32, _ scroll: UIScrollView,
       _ positions: inout [UInt32: ViewportScrollInsets.Position]
     ) {
-      #if NAV_CHROME
-        guard let route = scrollInsets.routes[id] ?? nil, entryByNode[route]?.column == 3,
-          chrome(route)?.scroll == id, positions[id] == nil
-        else { return }
-        positions[id] = .init(scroll)
-      #endif
+      guard positions[id] == nil else { return }
+      if (scrollInsets.applied[id]?.content ?? .zero) == .zero {
+        #if NAV_CHROME
+          guard let route = scrollInsets.routes[id] ?? nil, entryByNode[route]?.column == 3,
+            chrome(route)?.scroll == id
+          else { return }
+        #else
+          return
+        #endif
+      }
+      positions[id] = .init(scroll)
     }
     #if NAV_CHROME
       private func scrollRoute(_ parent: UIView?, detached: UInt32? = nil) -> UInt32? {
@@ -696,12 +701,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           if shift.x == 0 && followsNative(old.content.left, content.left, padding.left) {
             shift.x = position.leading.x - before.left
           }
-          // When a list extends under a bar, UIKit can move its origin
-          // in the same pass that the document gains top padding.
-          let followTop =
-            shift.y == 0
-            ? followsNative(old.content.top, content.top, padding.top)
-            : scroll.contentInsetAdjustmentBehavior == .automatic
+          // UIKit can move the origin before a bar change switches adjustment
+          // off. Account for that move as padding enters or leaves the document.
+          let followTop = shift.y != 0 || followsNative(old.content.top, content.top, padding.top)
           if followTop {
             shift.y += position.leading.y - before.top
           }

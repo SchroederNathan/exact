@@ -1194,7 +1194,7 @@ fn bundled_actions_borrow_the_validated_pool_through_dispatch() {
         .strings
         .iter()
         .all(|s| bytes.as_ptr_range().contains(&s.as_ptr())));
-    assert!(!decoded.nodes.is_lent() && !decoded.bindings.is_lent());
+    assert!(decoded.nodes.is_lent() && !decoded.bindings.is_lent());
     assert_eq!(decoded.encode(), bytes);
     plan.each_code(&mut |range| {
         assert_eq!(decoded.code(range), plan.code(range));

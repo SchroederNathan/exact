@@ -546,6 +546,18 @@ extension FoldHostProbeMain {
     list.contentSize.height += 80
     host.restoreBarReader(list, last)
     check(list.contentOffset.y == 680, "the returning bar followed an append")
+
+    // The frame changes while the old padding and inset still apply. By
+    // the time the host removes the padding, the bar has gone away.
+    list.contentOffset.y = 240
+    let leaving = ViewportScrollInsets.Position(list)
+    list.contentInsetAdjustmentBehavior = .never
+    list.contentInset.top = 0
+    list.contentOffset.y = 320
+    host.padding.top = 0
+    list.contentSize.height -= 80
+    host.applyReportedInsets([11: leaving])
+    check(list.contentOffset.y == 240, "removing padding counted the departing bar twice")
   }
 
   private static func returningList() {
@@ -647,7 +659,7 @@ extension FoldHostProbeMain {
     resize(280, 489, 597)
     func changeHeight(_ height: CGFloat, _ expected: CGFloat) {
       var positions: [UInt32: ViewportScrollInsets.Position] = [:]
-      host.recordInspectorFrame(11, list, &positions)
+      host.recordScrollFrame(11, list, &positions)
       list.frame.size.height = height
       host.applyReportedInsets(positions)
       check(
@@ -667,7 +679,7 @@ extension FoldHostProbeMain {
     // Growing the document can precede setting the frame in the same revision.
     var positions = [UInt32(11): ViewportScrollInsets.Position(list)]
     list.contentSize.height += 40
-    host.recordInspectorFrame(11, list, &positions)
+    host.recordScrollFrame(11, list, &positions)
     list.frame.size.height = 620
     host.applyReportedInsets(positions)
     check(list.contentOffset.y == 17, "UIKit did not clamp the new document")
