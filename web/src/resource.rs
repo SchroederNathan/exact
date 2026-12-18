@@ -844,9 +844,7 @@ fn nested(
             ));
         }
         let shell = !outlet.is_empty() && navigation_shell(plan, NodesId(id as u32));
-        let window = (!shell && split_key.is_none())
-            .then(|| crate::list_window::pitch(plan, node_id))
-            .flatten();
+        let window = crate::list_window::pitch(plan, node_id);
         if let Some(window) = window {
             census.list_windows.include(window);
             if !props::has_prop(plan, id, PropId::AccessibilityRole) {

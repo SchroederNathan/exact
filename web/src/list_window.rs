@@ -420,7 +420,13 @@ fn windows<'a>(plan: &'a Plan) -> &'a BTreeMap<usize, Window> {
                 if node.node_type != NodeType::List as u8 || crate::routes::split::pane(plan, i) {
                     return None;
                 }
-                admit(plan, NodesId(i as u32), &node).map(|window| (i, window))
+                let id = NodesId(i as u32);
+                if crate::resource::outlet_key(plan).is_some()
+                    && crate::resource::navigation_shell(plan, id)
+                {
+                    return None;
+                }
+                admit(plan, id, &node).map(|window| (i, window))
             })
             .collect()
     })
@@ -542,8 +548,6 @@ pub(crate) fn kept_ports(plan: &Plan, qualified_keys: bool) -> Option<(bool, boo
         let node = plan.node(id);
         if !crate::regions::included(plan, node.parent, node.arm)
             || crate::bindings::dead_length_site(plan, &node)
-            || (crate::resource::outlet_key(plan).is_some()
-                && crate::resource::navigation_shell(plan, id))
         {
             continue;
         }

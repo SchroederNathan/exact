@@ -251,6 +251,43 @@ fn a_flat_list_omits_virtualization_styles() {
 }
 
 #[test]
+fn a_tab_panel_list_styles_its_navigation_rows_alongside_a_flat_list() {
+    let app = r#"routes nav:
+  tab home "/"
+  tab other "/other"
+  notfound
+
+type Window = { width: number }
+component App:
+  resource viewport = exactViewport() as shape Window
+  action pick(tab: string):
+    nav = select(nav, tab)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      row role="tablist":
+        button role="tab" aria-controls="panel-home" press=pick("home") testId="home":
+          text "Home"
+        button role="tab" aria-controls="panel-other" press=pick("other") testId="other":
+          text "Other"
+      text top(nav).url testId="route"
+      for tab in nav.tabs key=tab.name:
+        list virtualized=true height="96px" listStyle="none" role="tabpanel" id=`panel-${tab.name}`:
+          for visit in tab.stack key=visit.id:
+            column navigationKey=`${visit.id}` height=32:
+              text visit.name testId=`visit-${tab.name}`
+      list virtualized=false height="64px" listStyle="none":
+        for row in [0, 1] key=row:
+          box width=(viewport.width > 350 ? "60px" : "30px") height=32 min-height=24
+"#;
+    for development in [false, true] {
+        let (_, _, html) = build_source(app, development);
+        let script = extract_script(&html);
+        assert!(script.contains("viewportStyleRows(children,"));
+        assert!(script.contains("function viewportStyleRows("));
+    }
+}
+
+#[test]
 fn long_list_hints_respect_all_four_conditions() {
     let header = "type Row = {\n  id: string,\n  title: string,\n}\n\nsource loadRows() -> Row[]:\n  url \"https://example.test/rows\"\n";
 
