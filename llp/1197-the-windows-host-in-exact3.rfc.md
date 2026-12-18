@@ -592,6 +592,33 @@ the first saved view, if any. Keep an earlier undo group in preference
 to a keystroke. Backspace can then recover the preceding layout if it
 restores the full text.
 
+During a composition, the same spare slot can hold the last candidate
+the field painted. A return to that text can reuse its layout. Keep the
+view from before composition for Undo. Discard the spare view when the
+composition ends if its revision is newer than that starting view.
+
+[Alternate 冬季 and 登記](../host/windows/tests/multiline/reflow/composition.rs)
+in 65,536 UTF-16 units of Latin, Hebrew and Arabic. The original and
+one candidate exactly fill the budget. Returning to とうき requires a
+new layout because the extra unit puts it over. At 8,192 units all
+three candidates can use the spare slot in turn. Repeat after an
+earlier edit. Both Undo steps must restore their original views without
+measuring the paragraph again. Compare text service hits, selection,
+rectangles and pixels, including the removal of the underline.
+
+On Windows 11 x64, replace the last two units of 4,096 copies of
+`Latin עברית كتب ` with 冬季, then 登記. In a 406 × 110 field at
+96 DPI, switch between them 22 more times. Measure from the TSF
+edit request through GDI flush. Compare four pairs of optimized
+processes, with reuse first in the middle two pairs. Omit two
+warmups per process. Across 80 switches per build the median fell
+from 88.88 to 1.25 ms. Median process private commit after the last
+switch rose from 13.8 to 17.5 MiB. After commit and Undo it was
+14.2 and 14.4 MiB respectively. Append Z to the initial paragraph
+and repeat at the same offset. All 80 returns required full layout
+with both builds. These timings exclude input delivery, candidate
+window updates and display refresh.
+
 Typing can start before a paste has a layout. In the
 [mounted form](../host/windows/form/tests/desktop/reflow.rs), paste
 65,536 units of mixed Latin, Hebrew and Arabic. Type W at the end
@@ -2027,6 +2054,15 @@ On Windows 11 at 100% scale, press Space twice after か. Find the candidate
 Move the field 190 pixels right and 51 down. Require the frame to follow exactly.
 Down changes the candidate, Up restores it and commit closes the frame.
 Allow updates after key release and compare text independently of order.
+
+[Repeat the conversion](../host/windows/tests/japanese.rs) at the start
+of a single-line input containing 512 copies of `Latin עברית كتب `
+(8,192 UTF-16 units). Wait for the layout worker to request a repaint
+when the text is pending. Up must restore the first candidate and its
+TSF glyph rectangle. Press F7 and Enter to commit カ, then undo and
+redo the edit. On Windows 11 x64 at 96 DPI, Up measured the full
+input before candidate reuse. Require zero new layouts on Up, Enter,
+Undo and Redo.
 
 Read the [display attributes](https://learn.microsoft.com/en-us/windows/win32/api/msctf/ns-msctf-tf_displayattribute)
 in [OnEndEdit](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itftexteditsink-onendedit).

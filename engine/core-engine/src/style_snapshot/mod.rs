@@ -832,12 +832,15 @@ impl DevStyleSnapshot {
             .unwrap_or(false)
     }
 
+    fn route(&self) -> Option<(&Routes, exact_route::Router)> {
+        let routes = self.eval.routes.as_deref()?;
+        let value = self.eval.slots.get(self.plan.router?.0 as usize)?;
+        Some((routes, routes.router(value)?))
+    }
+
     /// The positional `Entry` value from this snapshot's router top.
     pub fn route_top_value(&self) -> Option<Value> {
-        let router_slot = self.plan.router?;
-        let routes = self.eval.routes.as_deref()?;
-        let val = self.eval.slots.get(router_slot.0 as usize)?;
-        let router = routes.router(val)?;
+        let (routes, router) = self.route()?;
         let entry = exact_route::top(&router)?;
         Some(routes.entry_value(entry))
     }
@@ -852,10 +855,7 @@ impl DevStyleSnapshot {
 
     /// Canonical location of a retained visit by id (without fragment).
     pub fn visit_location(&self, id: u64) -> Option<String> {
-        let router_slot = self.plan.router?;
-        let routes = self.eval.routes.as_deref()?;
-        let val = self.eval.slots.get(router_slot.0 as usize)?;
-        let router = routes.router(val)?;
+        let (_, router) = self.route()?;
         router
             .tabs
             .iter()
@@ -866,10 +866,7 @@ impl DevStyleSnapshot {
 
     /// Location of the visit beneath visit `id` on the stack that holds it.
     pub fn location_beneath(&self, id: u64) -> Option<String> {
-        let router_slot = self.plan.router?;
-        let routes = self.eval.routes.as_deref()?;
-        let val = self.eval.slots.get(router_slot.0 as usize)?;
-        let router = routes.router(val)?;
+        let (_, router) = self.route()?;
         router.tabs.iter().find_map(|tab| {
             let at = tab.stack.iter().position(|e| e.id == id)?;
             at.checked_sub(1).map(|below| tab.stack[below].url.clone())
@@ -959,28 +956,8 @@ where
             .ok_or("open a URL before reading development facts")?;
         let authored = self.plan().clone();
 
-        // Map committed root slots by name from the runtime session into authored slot indices.
-        let mut runtime_slots: HashMap<&str, Value> = HashMap::new();
-        for (i, slot) in self.plan.slots.iter().enumerate() {
-            if slot.owner.is_none() {
-                if let Some(v) = session.slot(SlotsId(i as u32)) {
-                    runtime_slots.insert(self.plan.str(slot.name), v.clone());
-                }
-            }
-        }
-        let slots: Vec<Value> = authored
-            .slots
-            .iter()
-            .map(|s| {
-                if s.owner.is_none() {
-                    runtime_slots
-                        .get(authored.str(s.name))
-                        .cloned()
-                        .unwrap_or(Value::Unit)
-                } else {
-                    Value::Unit
-                }
-            })
+        let slots = (0..authored.slots.len())
+            .map(|i| session.slot(SlotsId(i as u32)).cloned().unwrap_or_default())
             .collect();
 
         let mut resources = Vec::with_capacity(authored.resources.len());
@@ -1041,7 +1018,7 @@ where
         let routes = authored
             .router
             .is_some()
-            .then(|| Routes::new(&authored).map(Rc::new))
+            .then(|| Routes::for_window(&authored, self.window.rooted).map(Rc::new))
             .transpose()?;
         let tail = authored
             .resource_pages
@@ -1077,25 +1054,12 @@ where
                 }
             }
         }
-        // Also populate local slots inside expanded component uses or regions from
-        // their live session slots if available by name.
-        for (i, slot) in self.plan.slots.iter().enumerate() {
-            if slot.owner.is_some() {
-                if let Some(v) = session.slot(SlotsId(i as u32)) {
-                    let name = self.plan.str(slot.name);
-                    for (ai, aslot) in authored_arc.slots.iter().enumerate() {
-                        if aslot.owner.is_some() && authored_arc.str(aslot.name) == name {
-                            eval.slots[ai] = v.clone();
-                        }
-                    }
-                }
-            }
-        }
 
         let mut builder = Builder::new(&authored_arc, &index, &eval);
         builder.build_roots();
 
         let mut tree = StyleTree::new();
+        tree.set_root_font_size(session.core().body_font().points())?;
         if !builder.ops.is_empty() {
             tree.apply(&builder.ops)
                 .map_err(|e| format!("dev style snapshot apply failed: {e}"))?;

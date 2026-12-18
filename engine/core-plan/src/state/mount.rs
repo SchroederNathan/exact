@@ -155,6 +155,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let link = links.routes.ok_or("link the declared router")?;
         let launch = launch_rooted.unwrap_or(link.launch);
         let (routes, initial) = launch(p, location)?;
+        #[cfg(not(exact_core_product))]
+        let initial = admitted
+            .reload_router
+            .as_deref()
+            .map_or(initial, |r| routes.value(r));
         // The launch router is installed by the check every later router passes.
         if !link.admits(p, &routes, &initial) {
             return Err("the route link refuses the launch router".into());
