@@ -727,6 +727,7 @@ fn run_probe() -> std::result::Result<(), &'static str> {
     });
     let api = emulator.api;
     let abi = &emulator.abi;
+    eprintln!();
     eprintln!(
         "seed refused: android-verifier-fail-open :: verifier accepted a modified APK rejected by PackageManager on Android API {api} ({abi}): {refusal}"
     );
