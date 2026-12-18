@@ -36,6 +36,22 @@ fn published_top_matches(entries: &[EntryDeltaRow], live: Option<u64>) -> bool {
     }
 }
 
+fn revealed_visit(
+    entries: &[EntryDeltaRow],
+    incoming: &[u32],
+    live: Option<u64>,
+) -> Option<(u32, u64)> {
+    let &[id] = incoming else { return None };
+    let mut matching = entries.iter().filter(|row| row.node_id == id);
+    let row = matching.next()?;
+    // A root is visible again but cannot start another pop.
+    (row.selected
+        && !row.is_placeholder()
+        && matching.next().is_none()
+        && live == (row.order != 0).then_some(row.visit))
+    .then_some((id, row.visit))
+}
+
 /// Drive a real `Session` to a pushed state, capture every wire `delta_buf`, execute `session.back()`,
 /// and derive the exact expected outgoing/incoming target from the engine's real Back transition.
 fn capture_parity(
@@ -139,36 +155,23 @@ fn capture_parity(
         wire_incoming_ids, incoming_ids,
         "{name}: raw ENTR bit 4 (is_back_incoming) must exactly match entries revealed by Event::Back"
     );
-    if guarded {
+    let expected_incoming = if guarded {
         assert!(
             incoming_ids.is_empty(),
             "{name}: guarded Back revealed a visit"
         );
-    }
-    // The next swipe is fenced to the visit that actually survived Back.
-    let mut expected_incoming = Vec::new();
-    if !guarded {
+        Vec::new()
+    } else {
         let after = decode_entr_from_delta(delta.as_deref().expect("Back must publish a delta"));
         assert!(
             published_top_matches(&after, after_top),
             "{name}: published Back top and live Back fence disagree"
         );
-        for &id in &incoming_ids {
-            let row = after
-                .iter()
-                .find(|row| row.node_id == id)
-                .unwrap_or_else(|| panic!("{name}: revealed node {id} has no surviving entry"));
-            if incoming_ids.len() == 1 {
-                // A root is visible again but cannot start another pop.
-                assert_eq!(
-                    after_top,
-                    (row.order != 0).then_some(row.visit),
-                    "{name}: revealed visit and live Back fence disagree"
-                );
-            }
-            expected_incoming.push((id, row.visit));
-        }
-    }
+        let revealed = revealed_visit(&after, &incoming_ids, after_top).unwrap_or_else(|| {
+            panic!("{name}: Back must reveal one selected entry matching the live fence")
+        });
+        vec![revealed]
+    };
     ParityCase {
         name: name.to_string(),
         deltas,
@@ -882,6 +885,29 @@ fn engine_back_transitions_run_without_the_android_toolchain() {
     rows[top].is_back_top = true;
     rows[top].selected = false;
     assert!(!published_top_matches(&rows, visit));
+
+    let roots = decode_entr_from_delta(&detail.deltas[0]);
+    let [root] = roots.as_slice() else {
+        panic!("expected one root before the push")
+    };
+    let ids = [root.node_id];
+    assert_eq!(
+        revealed_visit(&roots, &ids, None),
+        Some(detail.expected_incoming[0])
+    );
+    let mut stale = *root;
+    stale.selected = false;
+    assert_eq!(
+        revealed_visit(&[stale], &ids, None),
+        None,
+        "unselected root after Back"
+    );
+    let mut placeholder = *root;
+    placeholder.visit |= exact_route::PLACEHOLDER_VISIT_BIT;
+    assert_eq!(revealed_visit(&[placeholder], &ids, None), None);
+    assert_eq!(revealed_visit(&roots, &[], None), None);
+    assert_eq!(revealed_visit(&[*root, *root], &ids, None), None);
+    assert_eq!(revealed_visit(&roots, &ids, Some(root.visit)), None);
 }
 
 #[test]
