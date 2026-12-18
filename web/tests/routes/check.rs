@@ -507,17 +507,17 @@ fn routes_check_stays_under_its_line_ceiling() {
         "apps/web-fixture/routes/gates/app.contract",
         "apps/web-fixture/tabs/app.contract",
     ];
-    let lines: usize = files
-        .iter()
-        .map(|p| {
-            std::fs::read_to_string(generate::root().join(p))
-                .unwrap()
-                .lines()
-                .count()
-        })
-        .sum();
+    let lines = source_lines("", &files);
     ceiling(lines);
     println!("routes check: {lines}/{ROUTES_CHECK_CEILING}");
+}
+fn source_lines(directory: &str, files: &[&str]) -> usize {
+    let root = generate::root().join(directory);
+    files
+        .iter()
+        .map(|file| std::fs::read_to_string(root.join(file)).unwrap())
+        .map(|text| text.lines().count())
+        .sum()
 }
 #[test]
 fn seeded_routes_source_rows_cannot_disappear() {

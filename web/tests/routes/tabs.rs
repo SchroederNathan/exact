@@ -373,7 +373,7 @@ fn routes_tabs_script_cost() {
         vec!["script"],
         "a shipped byte over the ceiling is refused"
     );
-    let source: usize = [
+    let files = [
         "routes.rs",
         "routes_tests.rs",
         "route-session.js",
@@ -383,6 +383,8 @@ fn routes_tabs_script_cost() {
         "region-capture.js",
         "route-recorded-paths.js",
         "route-commit.js",
+        "route-turn-entry.js",
+        "regions/blur-retry.js",
         "route-focus.js",
         "route-receipt.js",
         "route_codec.rs",
@@ -402,15 +404,8 @@ fn routes_tabs_script_cost() {
         "address_check.rs",
         "address_payloads.rs",
         "expr_alternatives.rs",
-    ]
-    .iter()
-    .map(|p| {
-        std::fs::read_to_string(generate::root().join("web/src").join(p))
-            .unwrap()
-            .lines()
-            .count()
-    })
-    .sum();
+    ];
+    let source = super::source_lines("web/src", &files);
     println!("routes source: {source} lines");
     assert!(source <= limits["routes_source"]["lines"].as_integer().unwrap() as usize);
 }
