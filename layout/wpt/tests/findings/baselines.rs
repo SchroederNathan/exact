@@ -91,6 +91,29 @@ fn rendered_legend_alignment_uses_its_text_alignment() {
 }
 
 #[test]
+fn a_legend_wider_than_the_fieldset_content_keeps_its_inline_start_edge() {
+    for (direction, align, x) in [
+        ("ltr", "center", 0),
+        ("ltr", "right", 0),
+        ("rtl", "center", -24),
+        ("rtl", "left", -24),
+    ] {
+        let page = format!(
+            r#"<style>
+            #t {{display:flex;position:relative;width:40px;direction:{direction};
+                 align-items:baseline;line-height:0}}
+            fieldset {{margin:0;padding:0;border:0;min-inline-size:0;flex:auto}}
+            legend {{font-size:60px;text-align:{align}}}
+            span {{display:inline-block;width:1em;height:1em}}
+            </style><div id="t"><fieldset data-expected-width="40">
+            <legend data-expected-width="64" data-offset-x="{x}"><span></span></legend>
+            <span data-offset-y="60"></span></fieldset></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn fieldset_admission_requires_a_single_in_flow_legend_and_independent_lines() {
     let page = r#"<style>
         #t {display:flex;align-items:baseline;line-height:0}

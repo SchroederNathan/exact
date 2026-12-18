@@ -229,8 +229,8 @@ impl Child {
         let base = f.cursor();
         let y = if adjoins { base } else { base + sum(strut) };
         let justify = if s.rendered_legend {
-            // The pinned browser uses the legend's text alignment even
-            // when the fieldset supplies a different justify-items.
+            // Chrome uses the legend's text-align, ignoring justify-self
+            // and the fieldset's justify-items. Overflow keeps inline-start.
             let rtl = parent_writing.direction == Direction::Rtl;
             let edge = match ctx.tree.text_style(node).text_align {
                 TextAlign::Center => SelfPosition::Center,
@@ -238,7 +238,7 @@ impl Child {
                 TextAlign::Left if rtl => SelfPosition::End,
                 _ => SelfPosition::Start,
             };
-            Some((edge, false))
+            Some((edge, true))
         } else {
             f.justify.and_then(|rules| (rules.block)(s, parent_style))
         };
