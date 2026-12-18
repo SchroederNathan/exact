@@ -388,6 +388,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "Field.swift",
         "FieldCommands.swift",
         "FieldFocus.swift",
+        "ReplaceText.swift",
         "SelectEditorText.swift",
         "TextArea.swift",
         "InsetTextField.swift",
@@ -397,6 +398,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     ]
     .map(|file| swift.join(file))
     .to_vec();
+    sources.push(manifest.join("../selection/TextReplacement.swift"));
     sources.push(dir.join("Scene.swift"));
     sources.push(links);
     sources.push(material_source(dir));

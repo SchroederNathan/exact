@@ -133,17 +133,21 @@ final class Snapshot {
   }
 }
 
+final class TestWindow: UIWindow {
+  override var isKeyWindow: Bool { true }
+}
+
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
-  var selection: (target: UInt32, acknowledged: Bool)?
+  var commands: (words: [(UInt32, UInt32)], acknowledged: Bool)?
 
-  func drainSelection(_ buffer: UnsafeMutableRawPointer, _ receive: Receive, acknowledged: Bool)
+  func drainCommands(_ buffer: UnsafeMutableRawPointer, _ receive: Receive, acknowledged: Bool)
     -> UInt32
   {
-    guard let selection, selection.acknowledged == acknowledged else { return 0 }
-    self.selection = nil
-    receive(buffer, 60, selection.target)
-    return 1
+    guard let commands, commands.acknowledged == acknowledged else { return 0 }
+    self.commands = nil
+    for (kind, argument) in commands.words { receive(buffer, kind, argument) }
+    return UInt32(commands.words.count)
   }
 
   var pending: (ExactSceneTarget, String)?
@@ -224,7 +228,7 @@ func takeFieldCommands(
   _ owner: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer, _ receive: Receive
 ) -> UInt32 {
   let host = Unmanaged<SessionView>.fromOpaque(owner).takeUnretainedValue()
-  return host.drainSelection(buffer, receive, acknowledged: false)
+  return host.drainCommands(buffer, receive, acknowledged: false)
 }
 
 @MainActor
@@ -234,7 +238,7 @@ func acknowledgeFieldCommands(
 ) -> UInt32 {
   let host = Unmanaged<SessionView>.fromOpaque(owner).takeUnretainedValue()
   precondition(host.snapshot?.header.revision == ack.revision)
-  return host.drainSelection(buffer, receive, acknowledged: true)
+  return host.drainCommands(buffer, receive, acknowledged: true)
 }
 
 @MainActor enum KeyboardHost {
@@ -259,7 +263,7 @@ struct TextAreaProbeMain {
   }
 
   static func main() {
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let window = TestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let host = SessionView(frame: window.bounds)
     window.addSubview(host)
     window.makeKeyAndVisible()
@@ -374,16 +378,19 @@ struct TextAreaProbeMain {
     check(placeholderLabel?.isHidden == true, "placeholder must hide when textarea has text")
 
     let owner = host.session!
-    func select(_ id: UInt32) {
+    func apply(_ words: [(UInt32, UInt32)], acknowledged: Bool = true) -> Bool {
       let ack =
-        id == 1
-        ? nil
-        : ExactSceneAcknowledgement(
+        acknowledged
+        ? ExactSceneAcknowledgement(
           session: s.header.session, revision: s.header.revision, generation: s.header.generation)
-      host.selection = (id, ack != nil)
+        : nil
+      host.commands = (words, acknowledged)
+      return host.applyFieldCommands(owner, ack)
+    }
+    func select(_ id: UInt32) {
       check(
-        host.applyFieldCommands(owner, ack),
-        ack == nil ? "missing direct selection command" : "missing acknowledged selection command")
+        apply([(60, id)], acknowledged: id != 1),
+        id == 1 ? "missing direct selection command" : "missing acknowledged selection command")
     }
     func covers(_ editor: any TextInputView) -> Bool {
       guard editor.isFirstResponder, let range = editor.selectedTextRange else { return false }
@@ -420,6 +427,12 @@ struct TextAreaProbeMain {
     select(2)
     check(
       single.isFirstResponder && single.markedTextRange != nil, "selection interrupted composition")
+    for id: UInt32 in [1, 2] {
+      let edit: [(UInt32, UInt32)] = [(61, id), (64, 120), (65, 0)]
+      check(!apply(edit), "replacement interrupted composition")
+    }
+    check(
+      single.isFirstResponder && single.markedTextRange != nil, "replacement committed marked text")
     single.unmarkText()
     s.nodes[2]!.flags |= SceneFlag.disabled
     select(2)
@@ -631,6 +644,58 @@ struct TextAreaProbeMain {
       host.fieldValues[3] == nil && host.dirtyFields[3] == nil,
       "resetRecycledInput must clear session field maps")
 
+    // Restore the editor disabled by the policy test.
+    s.nodes[2]!.flags =
+      SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
+      | SceneFlag.fieldComputed | SceneFlag.fieldInput
+    area.textInputApplyEnabled(true, editable: true, readonly: false)
+    for id: UInt32 in [1, 2] {
+      let field = host.views[id] as! any TextInputView
+      field.textInputText = "a🌊z"
+      let words: [(UInt32, UInt32)] = [(61, id), (62, 1), (63, 3), (64, 120), (65, 3)]
+      let before = host.posts.count
+      check(
+        apply(words),
+        "replacement must reach the focused field")
+      let caret = field.selectedTextRange.map {
+        field.offset(from: field.beginningOfDocument, to: $0.end)
+      }
+      check(
+        caret == 2 && field.textInputText == "axz", "replace a UTF-16 range and move to its end")
+      check(
+        host.posts.count == before + 1 && host.posts.last?.0.node == id
+          && host.posts.last?.1 == "axz",
+        "each replacement must publish the result once")
+    }
+    area.undoManager?.undo()
+    check(area.text == "a🌊z", "undo the multiline replacement in one step")
+    area.selectedRange = NSRange(location: 1, length: 2)
+    let live: [(UInt32, UInt32)] = [(61, 2), (64, 0x1F334), (64, 97), (65, 0)]
+    let beforeLive = host.posts.count
+    for flag in [SceneFlag.disabled, SceneFlag.fieldReadonly] {
+      s.nodes[2]!.flags |= flag
+      check(!host.replaceTextCommand(live[...]), "protected field accepted a replacement")
+      s.nodes[2]!.flags &= ~flag
+    }
+    s.inertIds.insert(2)
+    check(!host.replaceTextCommand(live[...]), "inert editor accepted a replacement")
+    s.inertIds.remove(2)
+    check(!host.replaceTextCommand(live.dropLast()), "unfinished edit took focus")
+    let partial: [(UInt32, UInt32)] = [(61, 2), (62, 0), (65, 3)]
+    check(!host.replaceTextCommand(partial[...]), "partial range took focus")
+    var pending: TextReplacement?
+    for (kind, word) in live {
+      TextReplacement.consume(&pending, kind, word) { edit in
+        for invalid in [NSRange(location: -1, length: 1), NSRange(location: 0, length: -1)] {
+          check(edit.ranges(in: area.text, selected: invalid) == nil, "accepted negative range")
+        }
+      }
+    }
+    check(host.replaceTextCommand(live[...]), "live replacement lost focus")
+    check(
+      area.text == "a🌴az" && area.selectedRange == NSRange(location: 1, length: 3),
+      "live replacement must preserve the selection over the new text")
+    check(host.posts.count == beforeLive + 1, "refused replacements must not post")
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
