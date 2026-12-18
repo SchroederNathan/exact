@@ -714,7 +714,6 @@ impl GridFrame {
         let min_content = clamp(min_content);
         let max_content = clamp(max_content).max(min_content);
         let span = self.range(item, axis);
-        let horizontal = axis == usize::from(!parent.writing.mode.is_vertical());
         let mut baseline = None;
         if span.len() == 1 {
             let align = item_alignment(ctx.tree.style(ctx.node), style, axis).0;
@@ -722,7 +721,7 @@ impl GridFrame {
             let lines = measured_baseline.unwrap_or_default();
             if (last || align == AlignSelf::Baseline)
                 && !logical_edges(parent.writing, style.margin)[axis].contains(&LengthValue::Auto)
-                && !(horizontal && cyclic_baseline(style, lines, last, calc))
+                && !cyclic_baseline(style, child_axis, lines, last, calc)
             {
                 let group =
                     |size| lines.in_axis(parent.writing, axis, style.writing.mode, size, last);
@@ -950,33 +949,32 @@ impl GridFrame {
         let (size, lines) = ctx
             .arena
             .with(id, |f| (logical_size(parent.writing, f.size), f.baselines));
-        let axis = usize::from(!parent.writing.mode.is_vertical());
-        let align = geometry.align[axis];
-        let last = align == AlignSelf::LastBaseline;
-        if (last || align == AlignSelf::Baseline)
-            && cyclic_baseline(
-                ctx.tree.style(item.node),
-                lines,
-                last,
-                ctx.tree.calc_table(),
-            )
-            && self.axes[axis]
-                .as_ref()
-                .unwrap()
-                .intrinsic_or_flexible(&self.range(item, axis))
-        {
-            geometry.align[axis] = if last ^ parent.writing.reversed_physical_axes()[1] {
-                AlignSelf::End
-            } else {
-                AlignSelf::Start
-            };
-            geometry.safe[axis] = true;
-        }
         for (axis, sz) in size.into_iter().enumerate() {
             let Some((b, use_end)) = geometry.baseline(parent.writing, axis, sz, lines) else {
                 continue;
             };
             let track = self.range(item, axis);
+            let style = ctx.tree.style(item.node);
+            let orthogonal = parent.writing.mode.is_vertical() != style.writing.mode.is_vertical();
+            if cyclic_baseline(
+                style,
+                axis ^ usize::from(orthogonal),
+                lines,
+                geometry.align[axis] == AlignSelf::LastBaseline,
+                ctx.tree.calc_table(),
+            ) && self.axes[axis]
+                .as_ref()
+                .unwrap()
+                .intrinsic_or_flexible(&track)
+            {
+                geometry.align[axis] = if use_end {
+                    AlignSelf::End
+                } else {
+                    AlignSelf::Start
+                };
+                geometry.safe[axis] = true;
+                continue;
+            }
             if !use_end {
                 let ascent = i64::from(b.raw())
                     + i64::from(geometry.margin[axis][0].unwrap_or_default().raw());

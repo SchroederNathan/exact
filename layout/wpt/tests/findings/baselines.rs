@@ -484,6 +484,18 @@ fn vertical_text_shares_the_center_of_its_first_or_last_line() {
 }
 
 #[test]
+fn a_cyclic_vertical_baseline_falls_back_to_its_sharing_edge() {
+    for (align, first, second) in [("baseline", 160, 130), ("last baseline", 10, 0)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:grid;justify-items:{align};width:200px;height:160px">
+            <div style="writing-mode:vertical-rl;font:10px/1 Ahem;width:40px;margin-left:10px" data-offset-x="{first}">X</div>
+            <div style="writing-mode:vertical-rl;width:25%;margin-right:20px" data-offset-x="{second}"></div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn vertical_baseline_distances_size_intrinsic_columns_and_rows() {
     let page = format!(
         r#"{AHEM}<div id="t" style="position:relative;display:grid;justify-items:baseline;width:max-content;height:160px" data-expected-width="65">
