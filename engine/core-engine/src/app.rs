@@ -630,6 +630,10 @@ where
         // `self.view.generation` stays bound to `self.view.scene`'s immutable consumer generation;
         // `apply_local_fence_reset` mints disjoint VisitIds and fresh mounted node ids.
         self.queue.clear();
+        #[cfg(all(exact_native, exact_canvas_pans))]
+        {
+            self.receiver.pan = None;
+        }
         #[cfg(exact_back_fence_active)]
         self.back_fences.1.clear();
         #[cfg(exact_dispatch_receipt)]

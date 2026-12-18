@@ -834,6 +834,15 @@ where
                 let Some(id) = slot else {
                     return Verdict::Dropped;
                 };
+                // A gesture program can commit a release on its own. A layout
+                // listener can only finish a contact whose movement was accepted.
+                #[cfg(exact_canvas_pans)]
+                if *kind == exact_scene::NativeEvent::PanCancel
+                    || (*kind == exact_scene::NativeEvent::PanRelease
+                        && session.handler(id, exact_plan::EventKind::Pan).is_some())
+                {
+                    return Verdict::Dropped;
+                }
                 if session.handler(id, event_kind).is_none()
                     || (*kind == exact_scene::NativeEvent::HeightRelease
                         && !gesture_commit::height_release_allowed(session, id))

@@ -641,16 +641,19 @@ fn check_sheet_pan(closing: bool) {
             let mut app = App::open(&format!(
                 r#"component App:
   state x = 0
+  state cancels = 0
   action move(dx: number, dy: number):
     x = x + dx{close}
   action fling(vx: number, vy: number):
     x = vx
   action abort:
     x = -1
+    cancels = cancels + 1
   view:
     column:
       button commandfor="sheet" command="show-modal" testId="open":
         text "Open"
+      text `Cancels ${{cancels}}` testId="count"
       text `Offset ${{x}}` testId="offset"
       button appearance="none" pan=move panrelease=fling {listener} testId="page":
         text "Page"
@@ -706,6 +709,18 @@ fn check_sheet_pan(closing: bool) {
                 app.scene.dialogs.as_ref().unwrap().open_stack.is_empty(),
                 closing
             );
+            let rev = app.scene.revision;
+            let again = app
+                .session
+                .native_event(rev, node, mount, 37, String::new(), 6);
+            app.publish();
+            let count = if listener.is_empty() {
+                "Cancels 0"
+            } else {
+                "Cancels 1"
+            };
+            assert_eq!(app.text("count"), count, "{publication}");
+            assert!(!again);
             let (other, generation) = app.target(app.node(if closing { "page" } else { "inside" }));
             let rev = app.scene.revision;
             assert!(app
@@ -789,5 +804,63 @@ fn sheet_pan_checks_which_surface_the_timer_closes_before_the_lift() {
             app.scene.dialogs.as_ref().unwrap().open_stack.is_empty(),
             target == "sheet"
         );
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_only_finishes_an_accepted_layout_contact() {
+    for (kind, value) in [(37, ""), (16, "50,0")] {
+        let mut app = App::open(
+            r#"component App:
+  state x = 0
+  action move(dx: number, dy: number):
+    x = x + dx
+  action settle(vx: number, vy: number):
+    x = vx
+  action abort:
+    x = -1
+  view:
+    column:
+      button commandfor="sheet" command="show-modal" testId="open":
+        text "Open"
+      text `Offset ${x}` testId="offset"
+      button appearance="none" pan=move panrelease=settle pancancel=abort testId="page":
+        text "Page"
+      view gesture="pan" panrelease=settle testId="recognizer" height=36
+      dialog id="sheet" closedby="any" testId="modal":
+        text "Sheet"
+"#,
+        );
+        assert!(app.press(app.target(app.node("open")), 1));
+        let (page, mount) = app.target(app.node("page"));
+        let rev = app.scene.revision;
+        assert!(!app
+            .session
+            .native_event(rev, page, mount, 29, "5,0".into(), 2));
+        if kind == 16 {
+            assert!(app.session.close_dialog_and_notify(app.node("modal"), 3));
+            app.publish();
+        }
+        let ended =
+            app.session
+                .native_event(app.scene.revision, page, mount, kind, value.into(), 4);
+        app.publish();
+        assert_eq!(app.text("offset"), "Offset 0", "{kind}");
+        assert!(!ended);
+        if kind == 16 {
+            // A gesture program commits a velocity without layout movement events.
+            let (id, generation) = app.target(app.node("recognizer"));
+            assert!(app.session.native_event(
+                app.scene.revision,
+                id,
+                generation,
+                kind,
+                value.into(),
+                5
+            ));
+            app.publish();
+            assert_eq!(app.text("offset"), "Offset 50");
+        }
     }
 }
