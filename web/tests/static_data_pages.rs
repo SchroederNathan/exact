@@ -348,6 +348,9 @@ routes nav:
 
 component App:
   state count = 0
+  state draft = ""
+  action edit(value: string):
+    draft = value
   action inc:
     count = count + 1
   derive currentArticle = articles.find(a => a.slug == top(nav).params.slug)
@@ -372,6 +375,7 @@ component App:
         h1("Counter")
         text(`${count}`)
         button("Add", press=inc)
+        textarea id="draft" aria-label="Draft" value=draft markup="markdown" input=edit
       else:
         h1("Not found")
 "#,
@@ -398,9 +402,12 @@ component App:
         );
     }
 
-    // Counter stays interactive (has script).
     let counter = fs::read_to_string(out.join("counter/index.html")).unwrap();
     assert!(counter.contains("<script"), "counter must stay interactive");
+    assert!(
+        counter.contains("data-exact-editor"),
+        "missing Markdown editor"
+    );
 
     // `routes.json` omits wildcard `/articles/:slug` and includes concrete exact URLs!
     let routes_json: Vec<serde_json::Value> =
@@ -709,8 +716,10 @@ component App:
     assert_eq!(tab_env.exit_code, 0, "{:?}", tab_env.findings);
     let tab_html = fs::read_to_string(tab_out.join("index.html")).unwrap();
     assert!(
-        tab_html.contains("[role=tabpanel]:has(>[data-route-pane][inert])"),
-        "tabpanel page must emit inactive tabpanel pointer-events:none covering CSS: {tab_html}"
+        tab_html.contains(
+            r#"[role=tabpanel]:has(>[data-route-pane=""][inert]):not(:has(>[data-route-pane]:not([data-route-pane=""][inert]))){pointer-events:none!important}"#
+        ),
+        "tabpanel page must emit the pointer rule for a fully covered tab panel: {tab_html}"
     );
 }
 
@@ -951,9 +960,22 @@ let s0 = false, s1 = [];
 const read = () => [s0, s1];
 {helper_js}
 if (persistHydrate(0, false) !== false) throw Error('default false');
+persistHydrate(1, []);
+persistSave();
+if (store.size) throw Error('untouched defaults written');
 s0 = true; s1 = ['night']; persistSave();
 if (persistHydrate(0, false) !== true) throw Error('hydrated true');
 if (JSON.stringify(persistHydrate(1, [])) !== '["night"]') throw Error('hydrated list');
+store.set(PERSIST_PRE + 'tags', '["peer"]');
+s1 = ['night'];
+s0 = false;
+const write = localStorage.setItem;
+localStorage.setItem = () => {{ throw Error('quota'); }};
+persistSave();
+localStorage.setItem = write;
+persistSave();
+if (store.get(PERSIST_PRE + 'darkMode') !== 'false') throw Error('failed write not retried');
+if (store.get(PERSIST_PRE + 'tags') !== '["peer"]') throw Error('unchanged list overwrote peer');
 // Corrupt / wrong-type values must fail closed to defaults:
 store.set(PERSIST_PRE + 'darkMode', '"not-a-bool"');
 store.set(PERSIST_PRE + 'tags', '[123]');

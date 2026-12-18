@@ -19,6 +19,7 @@ struct Probe {
     case 9: config = .glass()
     case 10: config = .prominentGlass()
     case 11: config = .clearGlass()
+    case 12: config = .prominentClearGlass()
     default: fatalError("unexpected style")
     }
     config.titleLineBreakMode = .byWordWrapping
@@ -47,10 +48,26 @@ struct Probe {
   }
 
   static func main() async {
+    let toggle = UIButton(type: .system)
+    toggle.setTitle("Indicators automatic", for: .normal)
+    var face = UIButton.Configuration.bordered()
+    face.title = "Indicators automatic"
+    toggle.applySceneConfiguration(face)
+    toggle.layoutIfNeeded()
+    toggle.isHighlighted = true
+    toggle.layoutIfNeeded()
+    face = .filled()
+    face.title = "Indicators fixed"
+    toggle.applySceneConfiguration(face)
+    toggle.layoutIfNeeded()
+    toggle.isHighlighted = false
+    toggle.layoutIfNeeded()
+    precondition(toggle.titleLabel?.text == "Indicators fixed", "stale title after a tap")
+
     checkButtonStartup()
     let scale = UIScreen.main.scale
     let faces = Set(
-      [UInt32(1), 6, 8, 9, 10, 11].flatMap { style in
+      [UInt32(1), 6, 8, 9, 10, 11, 12].flatMap { style in
         [UInt32(1), 2, 3].map { ButtonFace(style: style, size: $0) }
       })
     let captions = [

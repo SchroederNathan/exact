@@ -122,7 +122,11 @@ pub(super) fn passive(plan: &Plan, expr: exact_plan::Code) -> Option<()> {
 }
 
 pub fn check_dataset(data: &str, gesture: bool) -> Result<(), String> {
-    if gesture && gesture_spec(data).is_some() {
+    check_dataset_for::<true>(data, gesture)
+}
+
+pub fn check_dataset_for<const MOTION: bool>(data: &str, gesture: bool) -> Result<(), String> {
+    if MOTION && gesture && gesture_spec(data).is_some() {
         return Ok(());
     }
     if !gesture
@@ -156,4 +160,26 @@ fn seeded_key_position_survives_both_paths_or_neither() {
         let expr = builder.code(asm);
         assert_eq!(passive(builder.plan(), expr).is_some(), !key);
     }
+}
+
+pub(super) fn has_page(_payload: Option<&Payload>) -> bool {
+    #[cfg(feature = "page-activities")]
+    if let Some(Payload::ActivityQueries(_, receipt)) = _payload {
+        return receipt.page.is_some();
+    }
+    false
+}
+
+// The page policy validates these two bindings on every iframe.
+// Other properties and styles still need normal desktop admission.
+pub(super) fn page_bindings(
+    p: &Plan,
+    node: exact_plan::NodesRow,
+) -> impl Iterator<Item = u32> + '_ {
+    node.bindings.iter().filter_map(|id| {
+        let b = p.binding(id);
+        (b.kind == BindingKind::Prop
+            && matches!(PropId::from_wire(b.id), Some(PropId::Src | PropId::Sandbox)))
+        .then_some(id.0)
+    })
 }

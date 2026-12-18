@@ -1,4 +1,10 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Build an app-owned module
+
+Check the [standard packages](PACKAGES.md) and the [built-in
+features](BUILTINS.md) first. Build an app-owned module for a platform
+feature that they do not cover.
 
 Start in an app directory with an `app.json` and an `app.contract`. Run
 `exact module new meter`. This adds `local/meter` to `packages` and writes
@@ -116,7 +122,7 @@ replaced separately.
 | Web | Export operations from one `web/index.mjs`, `index.js` or `index.ts`. Each receives an options object and a context with an abort signal. Export `implementation(context)` for per-session state. | Use statically resolvable imports within the app. The publisher bundles lazy imports into the same content-addressed module. A second output such as an extracted CSS file requires separate packaging. |
 | iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. Keep the shared lock at `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. |
 | Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. |
-| Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number` or `string` values, and view events take no payload or one of those types. A result can also be `unit` or a record of such fields. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` and needs a view). Streams, published values and view commands are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
+| Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number` or `string` values, and view events take no payload or one of those types. A result can also be `unit` or a record of such fields. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` and needs a view). A view command must use `once` and take only required `bool`, `number` or `string` arguments, none named `target`. Streams and published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
 
 For a dynamic Apple framework, select the platform directory
 `iphoneos`, `iphonesimulator` or `macosx` inside `Frameworks/`. Supply the
@@ -214,9 +220,12 @@ and exported view `item-entry`.
 
 For a command, implement `command(name, args)` on web,
 `override fun command(name: String, arguments: Map<String, Any?>)` on
-Android, and `override func perform(_ command: Command) throws` on Apple.
-Switch on the generated Swift cases. A `command shutter(delay: boolean) once`
-declaration produces `case .shutter(let delay)`.
+Android, `override func perform(_ command: Command) throws` on Apple and
+`fn command(&mut self, command: Command)` on Linux. Switch on the
+generated Swift cases or Rust `Command` variants. A
+`command shutter(delay: boolean) once` declaration produces
+`case .shutter(let delay)` in Swift and `Command::Shutter { delay }` in
+Rust.
 
 For a presented Swift operation, give the awaited result an explicit type.
 A Boolean result uses `let accepted: Bool = try await self.context.present(context) { presenter, reply in … }`.
@@ -268,13 +277,18 @@ Authorize the same capability in the app's `grants`. A declaration and a
 platform prompt serve different purposes. The person using the device
 can still deny access.
 
-For camera capture, supply a localized, nonempty purpose in
+For camera capture, supply a localized, nonblank purpose in
 `apple.permissions.NSCameraUsageDescription`. On Android, declare
 `android.permission.CAMERA` as a literal `uses-permission` in the package's
 `android/AndroidManifest.xml` and approve it in `android.permissions`.
 Ask for access from the foreground request. For example, call
 `try await self.context.request(.camera, for: call)` in Swift or
 `context.requestPermission("android.permission.CAMERA")` in Kotlin.
+
+On Apple, `media.microphone` needs a nonblank purpose in
+`apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
+needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
+Changing any of these purposes requires a new native release.
 
 On Apple, use `self.context.present(call)` to receive the presenter and
 a single-use reply. Use `withSDKResult` for a dedicated callback channel.
@@ -342,10 +356,10 @@ Android host classes. Apple release builds and some host combinations
 retain the full build. See [LLP 1172.008.002](../llp/1172.008.002-reusing-the-native-host.rfc.md)
 for the measured scope.
 
-The [Stocktake example](../apps/stocktake/) uses one shared Swift provider
-per module and two Android modules with the same external library. Change
-a file in `apple/` to rebuild both Apple targets. Put resources, frameworks
-and package dependencies under the appropriate platform directory.
+The [Stocktake example](../apps/stocktake/README.md) uses one shared Swift
+provider per module and two Android modules with the same external library.
+Change a file in `apple/` to rebuild both Apple targets. Put resources,
+frameworks and package dependencies under the appropriate platform directory.
 
 ## Check an update
 

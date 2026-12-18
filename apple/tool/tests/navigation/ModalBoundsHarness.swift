@@ -79,19 +79,23 @@ func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {
 func scheduleModalBoundsSyncHook(_ view: SessionView) {
   view.scheduleModalBoundsSync()
 }
-
-@MainActor func engineSplitColumnFrames(_ host: SessionView, activeCols: [UInt32], height: CGFloat)
-  -> [CGRect]
-{
-  host.reportedColumns
+@MainActor @inline(__always)
+func isRefreshControlHook(_: SessionView, _ view: UIView) -> Bool {
+  view is UIRefreshControl
 }
+@MainActor
+func routeInitialDetent(_: SessionView, _ route: UInt32)
+  -> UISheetPresentationController.Detent.Identifier?
+{ route == 5 ? .large : nil }
 
 final class SessionView: UIView {
   var reportedColumns: [CGRect] = []
-  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { [:] }
+  var splitSpecs: [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] = [:]
+  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { splitSpecs }
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
+  var layers: [UInt32: CALayer] = [:]
   var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
   let modals = ModalChain()
@@ -124,7 +128,7 @@ final class SessionView: UIView {
   func accessibleContent(_ root: UInt32?) -> [Any] { [] }
   func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController
     .Detent]?
-  { nil }
+  { route == 5 ? [.medium(), .large()] : nil }
   func publishWindowActivity() {}
   func drainWindowIntents() {}
   func syncSplitColumns(
@@ -142,48 +146,6 @@ final class SessionView: UIView {
   }
   func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? { nil }
   func teardownSplitColumns(_ outlet: UInt32) {}
-}
-
-final class InteractivePopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
-  func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?)
-    -> TimeInterval
-  { 0.25 }
-  func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
-    guard let fromView = transitionContext.view(forKey: .from),
-      let toView = transitionContext.view(forKey: .to)
-    else {
-      transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
-      return
-    }
-    let container = transitionContext.containerView
-    container.insertSubview(toView, belowSubview: fromView)
-    let width = container.bounds.width
-    UIView.animate(
-      withDuration: transitionDuration(using: transitionContext),
-      animations: { fromView.frame.origin.x = width },
-      completion: { _ in
-        let completed = !transitionContext.transitionWasCancelled
-        if !completed { fromView.frame.origin.x = 0 }
-        transitionContext.completeTransition(completed)
-      })
-  }
-}
-
-extension SessionView {
-  func navigationController(
-    _ navigationController: UINavigationController,
-    animationControllerFor operation: UINavigationController.Operation,
-    from fromVC: UIViewController,
-    to toVC: UIViewController
-  ) -> UIViewControllerAnimatedTransitioning? {
-    operation == .pop ? interactiveAnimator : nil
-  }
-  func navigationController(
-    _ navigationController: UINavigationController,
-    interactionControllerFor animationController: UIViewControllerAnimatedTransitioning
-  ) -> UIViewControllerInteractiveTransitioning? {
-    interactiveDriver
-  }
 }
 
 @main
@@ -243,6 +205,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var failures: [String] = []
     func check(_ cond: Bool, _ msg: String) {
       if !cond { failures.append(msg) }
+    }
+    func present(_ step: String) {
+      do {
+        try host.presentEntries()
+      } catch {
+        check(false, "\(step) presentEntries threw: \(error)")
+      }
     }
     func waitUntil(timeoutMs: UInt64 = 2000, _ predicate: () -> Bool) async -> Bool {
       let deadline = Date(timeIntervalSinceNow: Double(timeoutMs) / 1000.0)
@@ -508,6 +477,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         collapse([home, compactDetail])
         check(!editor.isFirstResponder && ended == 2, "teardown control did not end editing")
         columns.teardownSecondaryColumns(outlet: 100)
+
+        sidebar.setViewControllers([pages[0]], animated: false)
+        host.checkEmptyDetail(home, detail, leading, trailing, check)
       } else {
         failures.append("requires iOS 26")
       }
@@ -1211,25 +1183,51 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
           "modal pop failed to settle"
         )
 
+        let posts = host.posts
+        modalNav.presentingViewController?.dismiss(animated: true)
+        let detached = await waitUntil { modalNav.view.window == nil }
+        check(detached, "UIKit did not detach the sheet")
+        await drainPendingMainTurns()
+        check(
+          host.modals.navigation[2] == nil && host.posts == posts + 1,
+          "a sheet detached without a delegate callback must deliver one dismissal")
         applyStack([home], removed: [sheet.visit])
         _ = await waitUntil(timeoutMs: 1000) { host.modals.navigation[2] == nil }
       }
       writeReport(failures: failures)
       return
     }
+    if shouldRun("bar_refresh") {
+      await Self.runBarRefresh(
+        host: host, home: home, check: check,
+        waitUntil: { timeoutMs, pred in await waitUntil(timeoutMs: timeoutMs, pred) })
+      if CommandLine.arguments.contains("--only=bar_refresh") {
+        writeReport(failures: failures)
+        return
+      }
+    }
+    if shouldRun("detent_order") {
+      await Self.checkLargeFirstDetents(
+        host: host, home: home, check: check,
+        waitUntil: { timeoutMs, pred in await waitUntil(timeoutMs: timeoutMs, pred) })
+      await drainPendingMainTurns()
+      if CommandLine.arguments.contains("--only=detent_order") {
+        writeReport(failures: failures)
+        return
+      }
+    }
     if shouldRun("present") || shouldRun("detent_layout") {
+      recorder.calls.removeAll()
+      host.takeCount = 0
       let snap = Snapshot()
       snap.all = [100, 10, 20]
       snap.entries = [home, sheet]
       host.snapshot = snap
       host.entryByNode = [10: home, 20: sheet]
-      do {
-        try host.presentEntries()
-      } catch {
-        check(false, "presentEntries threw: \(error)")
-      }
+      present("sheet")
       _ = await waitUntil(timeoutMs: 1200) {
-        host.modals.navigation[2]?.viewIfLoaded?.window != nil && !recorder.calls.isEmpty
+        host.modals.navigation[2]?.viewIfLoaded?.window != nil
+          && recorder.calls.contains { $0.group == 2 }
       }
       await drainPendingMainTurns()
 
@@ -1309,11 +1307,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // Dismiss sheet and verify reportedBounds cleared.
         snap.entries = [home]
         host.entryByNode = [10: home]
-        do {
-          try host.presentEntries()
-        } catch {
-          check(false, "dismiss presentEntries threw: \(error)")
-        }
+        present("dismiss")
         _ = await waitUntil(timeoutMs: 2500) {
           host.modals.navigation[2] == nil
             && window.rootViewController?.presentedViewController == nil
@@ -1332,11 +1326,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       snap.entries = [home, full]
       host.snapshot = snap
       host.entryByNode = [10: home, 30: full]
-      do {
-        try host.presentEntries()
-      } catch {
-        check(false, "fullscreen presentEntries threw: \(error)")
-      }
+      present("fullscreen")
       let presented = await waitUntil(timeoutMs: 1500) {
         host.modals.navigation[3]?.viewIfLoaded?.window != nil
       }
@@ -1398,11 +1388,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       snap.entries = [home]
       host.snapshot = snap
       host.entryByNode = [10: home]
-      do {
-        try host.presentEntries()
-      } catch {
-        check(false, "animated_modal home presentEntries threw: \(error)")
-      }
+      present("animated modal home")
       _ = await waitUntil(timeoutMs: 1200) { host.navigation[100]?.viewIfLoaded?.window != nil }
       await drainPendingMainTurns()
 

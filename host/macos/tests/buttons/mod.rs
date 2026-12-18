@@ -54,6 +54,135 @@ fn repainting_a_mounted_container_leaves_its_children_in_place() {
 }
 
 #[test]
+#[ignore = "checks a moving document in an AppKit window"]
+fn a_scroll_column_moves_its_rows_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.contract"),
+        r##"component Document:
+  state shifted = false
+  state count = 100
+  state extra = false
+  state hit = false
+  action point(over: bool):
+    hit = over
+  action shift:
+    shifted = !shifted
+  action expand:
+    count = 800
+  action toggle:
+    extra = !extra
+  view:
+    column width=390 height=620:
+      button testId="expand" press=expand:
+        text "More"
+      button testId="shift" press=shift:
+        text (shifted ? "Moved" : "Move")
+      button testId="toggle" press=toggle:
+        text (hit ? "Hit" : "Toggle")
+      scroll width=390 height=420 box-sizing="border-box" padding-top=(shifted ? 98 : 106):
+        column width=390:
+          button testId="first" width=120 height=44 hover=point press=toggle:
+            text "First"
+          for i in range(count) key=i:
+            box width=120 height=44 background-color="#555555"
+        if extra:
+          box height=20
+"##,
+    )
+    .unwrap();
+    let output = workspace_root().join("target/macos-scroll-column");
+    let app = build_app(root, &release_in(output)).unwrap();
+    for (steps, rows) in [
+        ("press:shift", 100),
+        ("press:expand;press:shift", 800),
+        ("press:toggle;press:toggle;press:shift", 100),
+    ] {
+        let report =
+            run_with_probe_and_script(&app.executable, &root.join("column.json"), Some(steps));
+        assert!(probe_texts(&report).contains(&"Moved"));
+        assert!(report["view_count"].as_u64().unwrap() >= rows);
+        assert_eq!(report["last_apply_placements"], 3, "{steps}");
+    }
+    let mut views = vec![];
+    for steps in [
+        "press:shift;hover:first",
+        "press:toggle;press:shift;hover:first",
+        "press:toggle;press:toggle;press:shift;hover:first",
+    ] {
+        let report =
+            run_with_probe_and_script(&app.executable, &root.join("hit.json"), Some(steps));
+        assert!(probe_texts(&report).contains(&"Hit"), "{steps}");
+        views.push(report["view_count"].as_u64().unwrap());
+    }
+    assert_eq!(views[0], views[1] + 1);
+    assert_eq!(views[0], views[2]);
+}
+
+#[test]
+#[ignore = "checks direct rows against the native clip in AppKit"]
+fn flat_rows_share_the_document_translation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.contract"),
+        r##"component Rows:
+  state shifted = false
+  state count = 100
+  state hit = false
+  action point(over: bool):
+    hit = over
+  action shift:
+    shifted = !shifted
+  action expand:
+    count = 800
+  view:
+    column width=390 height=620:
+      button testId="expand" press=expand:
+        text (hit ? "Hit" : "More")
+      button testId="shift" press=shift:
+        text (shifted ? "Moved" : "Move")
+      scroll testId="rows" width=390 height=420 box-sizing="border-box" padding-top=(shifted ? 98 : 106):
+        button testId="first" width=120 height=44 hover=point press=shift:
+          text "First"
+        text "Measured row"
+        for i in range(count) key=i:
+          box width=120 height=44 background-color="#555555"
+"##,
+    )
+    .unwrap();
+    let output = workspace_root().join("target/macos-flat-rows");
+    let app = build_app(root, &release_in(output)).unwrap();
+    let run =
+        |steps| run_with_probe_and_script(&app.executable, &root.join("rows.json"), Some(steps));
+    for (steps, rows) in [("press:shift", 100), ("press:expand;press:shift", 800)] {
+        let report = run(steps);
+        assert!(probe_texts(&report).contains(&"Moved"));
+        assert!(report["view_count"].as_u64().unwrap() >= rows);
+        assert_eq!(report["last_apply_placements"], 2, "{steps}");
+    }
+    // The first button's centre moves from 128 to 120, across the clip edge.
+    for (steps, hit) in [
+        ("scroll:rows:124;scroll-settle:rows;hover:first", true),
+        (
+            "scroll:rows:124;scroll-settle:rows;press:shift;hover:first",
+            false,
+        ),
+        (
+            "press:shift;press:expand;scroll:rows:116;scroll-settle:rows;hover:first",
+            true,
+        ),
+        (
+            "press:shift;press:expand;press:shift;scroll:rows:124;scroll-settle:rows;hover:first",
+            true,
+        ),
+    ] {
+        assert_eq!(probe_texts(&run(steps)).contains(&"Hit"), hit, "{steps}");
+    }
+}
+
+#[test]
 #[ignore = "builds a wrapping row and hit-tests its buttons in AppKit"]
 fn nested_buttons_survive_row_background_changes() {
     let dir = tempfile::tempdir().unwrap();
@@ -341,6 +470,107 @@ fn direct_jump_survives_another_scrollers_completion() {
   }
 }
 "#,
+        false,
+    );
+}
+
+#[test]
+#[ignore = "builds ARIA landmarks and widgets and reads their AppKit roles offscreen"]
+fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
+    let app = tempfile::tempdir().unwrap();
+    let mut view = String::from("component App:\n  view:\n    column width=\"100%\":\n");
+    let roles = [
+        "main",
+        "navigation",
+        "complementary",
+        "search",
+        "toolbar",
+        "searchbox",
+        "meter",
+        "article",
+        "note",
+        "tooltip",
+        "application",
+        "code",
+    ];
+    // A painted box keeps its own AppKit view, so each role has one to read.
+    let node = |indent: usize, kind: &str, role: &str, tail: &str| {
+        let pad = " ".repeat(indent);
+        format!("{pad}{kind} role=\"{role}\" aria-label=\"{role}\" testId=\"{role}\" background-color=\"#eee\"{tail}\n")
+    };
+    for role in roles {
+        view.push_str(&node(6, "box", role, " height=4"));
+    }
+    view.push_str(&node(6, "column", "tree", ":"));
+    view.push_str(&node(8, "box", "treeitem", " height=4"));
+    view.push_str(&node(6, "column", "table", ":"));
+    view.push_str(&node(8, "row", "row", ":"));
+    view.push_str(&node(10, "box", "columnheader", " height=4"));
+    view.push_str(&node(10, "box", "cell", " height=4"));
+    fs::write(app.path().join("app.contract"), view).unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-desktop-roles"),
+        "Roles",
+        r#"extension ExactMacAppDelegate {
+  @MainActor func exerciseWindow() {
+    applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    guard let window, let host = sessionView else { fatalError("no window") }
+    window.layoutIfNeeded()
+    var reads = 0
+    func named() -> Bool {
+      reads += 1
+      return false
+    }
+    precondition(mapAppKitRole(.button, pressable: true, named: named).0 == .button)
+    precondition(reads == 0, "a button role must not request its caption")
+    precondition(mapAppKitRole(.region, pressable: false, named: named).1 == nil && reads == 1)
+    precondition(mapAppKitRole(.region, pressable: false).1?.rawValue == "AXLandmarkRegion")
+    let expected: [(String, NSAccessibility.Role, String?)] = [
+      ("main", .group, "AXLandmarkMain"), ("navigation", .group, "AXLandmarkNavigation"),
+      ("complementary", .group, "AXLandmarkComplementary"), ("search", .group, "AXLandmarkSearch"),
+      ("toolbar", .toolbar, nil), ("searchbox", .textField, "AXSearchField"),
+      ("meter", .levelIndicator, "AXMeter"), ("article", .group, "AXDocumentArticle"),
+      ("note", .group, "AXDocumentNote"), ("tooltip", .group, "AXUserInterfaceTooltip"),
+      ("application", .group, "AXWebApplication"), ("code", .group, "AXCodeStyleGroup"),
+      ("tree", .outline, nil), ("treeitem", .row, "AXOutlineRow"), ("table", .table, nil),
+      ("row", .row, nil), ("columnheader", .cell, nil), ("cell", .cell, nil),
+    ]
+    for (name, role, subrole) in expected {
+      guard let id = host.testIds.first(where: { $0.value == name })?.key, let view = host.views[id]
+      else { fatalError("no view for \(name) \(host.sessionError())") }
+      guard view.accessibilityRole() == role, view.accessibilitySubrole()?.rawValue == subrole,
+        view.isAccessibilityElement(), view.accessibilityLabel() == name
+      else {
+        fatalError("\(name): \(String(describing: view.accessibilityRole())) \(String(describing: view.accessibilitySubrole()))")
+      }
+    }
+  }
+}
+"#,
+        false,
+    );
+}
+
+#[test]
+#[ignore = "mounts and retires native views in a release AppKit window"]
+fn retired_scene_leaves_reuse_only_clean_views() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Leaves","id":"org.example.leaves"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        include_str!("Leaves.contract"),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-leaves"),
+        "Leaves",
+        include_str!("Leaves.swift"),
         false,
     );
 }
