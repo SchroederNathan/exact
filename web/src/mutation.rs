@@ -596,15 +596,15 @@ pub(crate) fn script(
     };
     let settled = guards && plan.route_hold_slot().is_some();
     let fence = guards && crate::routes::operations(plan).reset;
-    // A reset evaluated for another slot must not invalidate this session.
-    // Check the router after applying the edits, before its guards read the fence.
+    // A field can cancel an outer reset. Compare each tentative router
+    // with the last published one before guards read its generation.
     let enforce = if fence {
         let retained = if crate::routes::expanded(plan) {
             "nav.tabs.some(([,stack])=>stack.some(e=>e[0]<next))"
         } else {
             "nav.stack.some(e=>e[0]<next)"
         };
-        format!("if(routeFenceNext&&routeFenceNext!==saved.fence){{const {{fence,navigation:{{next}}}}=saved;if(nav.next<=next||{retained})routeFenceNext=fence;}}routeGuardEnforce();")
+        format!("if(routeFenceNext){{const {{next}}=published||saved.navigation;if(nav.next<=next||{retained})routeFenceNext=null;}}routeGuardEnforce();")
     } else {
         "routeGuardEnforce();".to_owned()
     };

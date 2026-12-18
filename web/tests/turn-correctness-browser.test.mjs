@@ -524,6 +524,24 @@ for(const suffix of ['','-release']){
  });
 }
 for(const name of ['blur-guard-save','blur-guard-save-release']){
+ test(name+' publishes a guarded reset only if it survives the departing field',async()=>{
+  const run=(field,mutate)=>page(name,e=>e(`(()=>{
+   get('${field}').focus();
+   click('sign-out');
+   const {authGen,router}=navigation.currentEntry.getState();
+   return [location.pathname,router.stack.at(-1)[2],get('decision').textContent,
+    get('allowed').textContent,Number(authGen)>0,fences.map(([kind,path,p])=>[kind,path,p.u,p.g===authGen]),pageErrors];
+  })()`),mutate,"document.querySelector('[data-testid=allowed]')?.textContent==='true'",
+   `(${trackResets})();window.fetch=async()=>Response.json({ok:true})`);
+  const published=path=>[['store',path,path,true],['message',path,path,true]];
+  expect(await run('cancel')).toEqual(['/','/','restored','true',false,[],[]]);
+  expect(await run('keep')).toEqual(['/login','/login','kept','false',true,published('/login'),[]]);
+  const missed=await run('cancel',s=>once(s,'if(routeFenceNext){const {next}=',
+   'if(routeFenceNext&&routeFenceNext!==saved.fence){const {next}='));
+  expect(missed).toEqual(['/','/','restored','true',true,published('/'),[]]);
+  const lost=await run('keep',s=>once(s,'published||saved.navigation','saved.navigation'));
+  expect(lost).toEqual(['/login','/login','kept','false',false,[],[]]);
+ });
  test(name+' advances the generation only for a reset of the live router',async()=>{
   const run=(button,mutate)=>page(name,e=>e(`(()=>{
    const read=()=>{
@@ -549,7 +567,7 @@ for(const name of ['blur-guard-save','blur-guard-save-release']){
   expect(signedOut).toEqual(['/login','/login','/',['login'],'false',true,published('/login'),[]]);
   const [wrong]=await run('reset-save',s=>once(s,'n:routeTabNonce,u:routeTop()[2]',"n:routeTabNonce,u:'/'"));
   expect(wrong[6]).toEqual([['store','/login','/',true],['message','/login','/',true]]);
-  const [advanced]=await run('prepare',s=>once(s,'!==saved.fence','===saved.fence'));
+  const [advanced]=await run('prepare',s=>once(s,'routeFenceNext=null;}routeGuardEnforce();','void 0;}routeGuardEnforce();'));
   expect(advanced).toEqual(['/','/','/login',['home'],'true',true,published('/'),[]]);
   const [retained]=await run('prepare-visit',s=>once(s,'nav.next<=next||','nav.next<=next||false&&'));
   expect(retained[5]).toBe(true);

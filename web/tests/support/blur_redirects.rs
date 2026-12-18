@@ -248,6 +248,10 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         &sign_out,
         "  action signOut:",
         r#"  state saved = nav
+  action cancelReset:
+    draft = "restored"
+    blocked = false
+    nav = saved
   action prepare:
     saved = reset(nav, "/login")
   action prepareVisit:
@@ -262,7 +266,10 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     let saved = replace_fixture(
         &saved,
         "      button press=visit",
-        r#"      text top(saved).url testId="saved"
+        r#"      input blur=cancelReset aria-label="Restore route" testId="cancel"
+      input blur=edit("kept") aria-label="Keep route" testId="keep"
+      text draft testId="decision"
+      text top(saved).url testId="saved"
       button press=prepare testId="prepare":
         text "Prepare"
       button press=prepareVisit testId="prepare-visit":
