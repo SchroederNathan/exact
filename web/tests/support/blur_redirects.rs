@@ -44,6 +44,17 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     let warm = replace_fixture(&window, r#"nav = push(nav, "/redirect")"#, redirect.trim());
     publish("blur-window", &warm, true);
     let key = replace_fixture(&cold, "    showModal(\"notice\")\n", "");
+    let scroll = replace_fixture(
+        &key,
+        "      text top(nav).url",
+        r#"      link href="/detail" testId="link":
+        text "Open"
+      column height=76 overflow-y="auto" testId="shared":
+        column height=610 flex-shrink=0:
+          text "Scrollable"
+      text top(nav).url"#,
+    );
+    super::covered_publications("blur-scroll", &scroll);
     let key = replace_fixture(
         &key,
         "  action pushDetail:",

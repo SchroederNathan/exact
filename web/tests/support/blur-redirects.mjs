@@ -53,6 +53,27 @@ export function blurRedirectTests(page,once){
   window.readStamp=()=>[attempts,reports,navigation.currentEntry.getState()?.router?.stack.at(-1)[2]??null,
    navigation.canGoForward];
  }
+ const frame=e=>e('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
+ for(const name of ['blur-scroll','blur-scroll-release']){
+  test(name+' restores the draft, focus and scroll after a refused authored Back stamp',async()=>{
+   const run=mutate=>page(name,async(e,send)=>{
+    await e("get('draft-0').focus();get('shared').scrollTop=230");
+    await send('Input.insertText',{text:'kept'});
+    await frame(e);
+    await e("click('push')");
+    await frame(e);
+    expect(await e("[location.pathname,get('shared').scrollTop]")).toEqual(['/detail',0]);
+    await e(`(${refuseStamp})(1,'/');click('back')`);
+    await fixtureReady({evaluate:e},name,"location.pathname==='/'");
+    await frame(e);
+    return e(`[location.pathname,get('route').textContent,get('draft-0').value,
+     document.activeElement.dataset.testid??null,get('shared').scrollTop,readStamp(),pageErrors]`);
+   },mutate,"!!navigation.currentEntry?.getState()?.router");
+   expect(await run()).toEqual(['/','/','kept','draft-0',230,[[false,false],1,'/',true],[]]);
+   const lost=await run(s=>once(s,'||received)',')'));
+   expect(lost).toEqual(['/','/','kept',null,0,[[false],0,'/',true],['Uncaught InvalidStateError: stamp refused']]);
+  });
+ }
  for(const name of ['blur-edit','blur-edit-release','blur-plain-edit','blur-plain-edit-release']){
   const accepted=method=>[nativeEdit,'/other','/other','fresh','fresh',true,[[method,'/other','fresh',false]],[['/other','fresh']],[]];
   test(name+' delivers the native change before the departing field saves its edit',async()=>{

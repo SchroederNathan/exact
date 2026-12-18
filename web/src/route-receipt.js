@@ -81,7 +81,7 @@ else if(changed)routeBlur.restore=null;
       const {focus,focusVisit,focusFrame,scroll}=/*private-rows{*/entryPaths/*}else{*/current/*}private-rows*/();
       stamp(url);
       /*private-rows{*/savePaths/*}else{*/writeRecord/*}private-rows*/({focus,focusVisit,focusFrame,scroll});
-    }else /*}else{*//*}shell-travel*/stamp(url);
+    }else /*}else{*//*}shell-travel*/stamp(url/*retry-receipt{*/,false,true/*}else{*//*}retry-receipt*/);
   }else/*}else{*//*}native-pop*/{/*native-pop{*/requests.clear();pending=null;/*}else{*//*}native-pop*/
 /*continuation{*/    /*route-scroll{*/previous=routeTop();/*}else{*//*}route-scroll*/
 /*}else{*//*}continuation*/    /*tx-split{*/const txRaw=routeAddress(),txTarget=routeURL(txRaw).row.name;

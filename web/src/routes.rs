@@ -1219,6 +1219,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "keep-arrival", keep_arrival);
     let source = select_template(&source, "commit-blur", redirects);
     let retry_stamp = blurs || defers_until_stamp(plan, options.data_module);
+    let native = ops.shorten || plan.facts.development;
+    let source = select_template(&source, "retry-receipt", native && retry_stamp);
     let source = select_template(&source, "retry-stamp", retry_stamp);
     let source = select_template(&source, "field-blur", blurs);
     let source = select_template(&source, "tx-split", plan.facts.tx_split);
@@ -1290,7 +1292,6 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "redo", redo);
     let source = select_template(&source, "saved-router", redo && ops.saved);
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
-    let native = ops.shorten || plan.facts.development;
     let source = select_template(&source, "native-pop", native);
     let source = select_template(&source, "stack-prefix", native);
     // Boot opens an empty stack. Later live writes on a single stack preserve its root.
