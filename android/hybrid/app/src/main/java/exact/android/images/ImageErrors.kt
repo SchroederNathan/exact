@@ -16,11 +16,10 @@ data class ImageDemandSpec(
     val node: Int,
     val generation: Int,
     val mountedAt: Long,
-)
-
-internal fun imageDemandSpec(
-    url: String, widthPx: Int, heightPx: Int, fit: Int, priority: Int, node: SceneNode,
-) = ImageDemandSpec(url, widthPx, heightPx, fit, priority, node.id, node.generation, node.mountedAt)
+) {
+    internal constructor(url: String, widthPx: Int, heightPx: Int, priority: Int, node: SceneNode) :
+        this(url, widthPx, heightPx, node.objectFit, priority, node.id, node.generation, node.mountedAt)
+}
 
 open class ImageErrorState {
     internal lateinit var errors: ImageErrors

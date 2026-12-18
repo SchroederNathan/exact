@@ -2,7 +2,6 @@ package exact.android
 
 import exact.android.images.ImageDemandSpec
 import exact.android.images.ImageStore
-import exact.android.images.imageDemandSpec
 import kotlin.math.ceil
 
 internal const val IMAGE_ERROR = 38
@@ -75,11 +74,10 @@ internal fun syncSceneImageDemands(
             val visible = absX + n.width >= -40f && absX <= boundW + 40f &&
                 absY + n.height >= -40f && absY <= boundH + 40f
             specs.add(
-                imageDemandSpec(
+                ImageDemandSpec(
                     url = url,
                     widthPx = ceil(n.width * density).toInt(),
                     heightPx = ceil(n.height * density).toInt(),
-                    fit = n.objectFit,
                     priority = if (visible) HTTP_PRIORITY_HIGH else HTTP_PRIORITY_NORMAL,
                     node = n,
                 ),

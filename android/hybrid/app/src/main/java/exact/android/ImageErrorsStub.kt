@@ -13,11 +13,10 @@ data class ImageDemandSpec(
     val heightPx: Int,
     val fit: Int,
     val priority: Int,
-)
-
-internal inline fun imageDemandSpec(
-    url: String, widthPx: Int, heightPx: Int, fit: Int, priority: Int, node: SceneNode,
-) = ImageDemandSpec(url, widthPx, heightPx, fit, priority)
+) {
+    internal constructor(url: String, widthPx: Int, heightPx: Int, priority: Int, node: SceneNode) :
+        this(url, widthPx, heightPx, node.objectFit, priority)
+}
 
 // The build discards these signatures after Kotlin folds the HAS_IMAGE_ERRORS guards.
 internal var ImageStore.errors: ImageErrors
