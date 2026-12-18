@@ -1,22 +1,21 @@
-let regionScope,regionVisit={};
+let regionScope;
 function turn(...a){
-  const before=regionVisit,o=routeTop();
   const v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;
-  if(!routeBlur.field&&v==='Accepted'&&routeTop()!==o&&regionVisit===before)regionVisit={};
   if(routeBlur.field&&(p||v==='Accepted'))routeBlur.steps.push(()=>turn(...a));
   if(!p)return v;
   if(routeBlur.field){routeBlur.pending={regionPending:p,again:routeBlur.steps};return v;}
   const slot=traversing?'arrival':'action',token=Symbol();
-  regionVisit={...regionVisit,[slot]:{token,a,again:turn.error.again??routeBlur.retry,href:location.href,tr:traversing}};
+  routeBlur.waits={...routeBlur.waits,[slot]:{token,a,again:turn.error.again??routeBlur.retry,href:location.href,tr:traversing}};
   delete turn.error.again;
   regionWait(p,slot,token);
   return 'Deferred';
 }
 function regionWait(p,slot,token){
   function resume(loaded){
-    if(regionVisit[slot]?.token!==token)return;
-    const {a,again,href,tr}=regionVisit[slot];
-    delete regionVisit[slot];
+    const wait=routeBlur.waits?.[slot];
+    if(wait?.token!==token)return;
+    const {a,again,href,tr}=wait;
+    delete routeBlur.waits[slot];
     if(href!==location.href||!loaded&&!(tr&&again))return;
     routeBlur.retry=loaded?again:[];
     if(tr)traversing=tr;
@@ -26,12 +25,12 @@ function regionWait(p,slot,token){
   p.then(()=>resume(true),e=>{resume(false);console.error(e)});
 }
 if(globalThis.navigation)globalThis.navigation.addEventListener('currententrychange',e=>{
-  if(e.navigationType)regionVisit={};
+  if(e.navigationType)routeBlur.waits=null;
 },true);
-else addEventListener('popstate',()=>{regionVisit={}},true);
+else addEventListener('popstate',()=>{routeBlur.waits=null},true);
 addEventListener('pagehide',({persisted})=>{
-  const resume=persisted&&!!regionVisit.arrival;
-  regionVisit={};
+  const resume=persisted&&!!routeBlur.waits?.arrival;
+  routeBlur.waits=null;
   if(resume)addEventListener('pageshow',event=>{
     if(event.persisted)routeBlur.receive({navigationType:'traverse'});
   },{once:true});

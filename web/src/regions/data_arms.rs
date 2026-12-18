@@ -315,7 +315,7 @@ pub(super) fn split(
             out.push_str(if blur {
                 // An import can outlive many visits. Its callbacks may retain a
                 // token, but only the live visit may hold the captured edits.
-                // Capture retires the old visit before the entry listener can defer its successor.
+                // Run the capture listener before the new entry can start its own wait.
                 include_str!("blur-retry.js")
             } else {
                 concat!(

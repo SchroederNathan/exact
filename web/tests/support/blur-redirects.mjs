@@ -428,7 +428,7 @@ export function blurRedirectTests(page,once){
   const live=[true,true],gone=[false,false];
   expect(await run(s=>s)).toEqual([[gone,gone,live],[gone,gone,gone]]);
   const retained=await run(s=>once(s,'p.then(()=>resume(true)',
-   'const held=regionVisit;p.then(()=>held&&resume(true)'));
+   'const held=routeBlur.waits;p.then(()=>held&&resume(true)'));
   expect(retained).toEqual([[live,live,live],[live,live,live]]);
  });
  for(const [name,title,posts] of [
@@ -484,6 +484,55 @@ export function blurRedirectTests(page,once){
    const lost=await run(s=>once(s,'again:turn.error.again??routeBlur.retry','again:turn.error.again'));
    expect(lost).toEqual([pending,['/second','/second','0',['/second'],[],field,[]]]);
   });
+  test(name+' leaves the arrived record alone while another visit at the same address is visible',async()=>{
+   const run=mutate=>heldRoutes(name,async(e,release,send)=>{
+    await e(`click('push');get('push').focus();
+     window.earlier=navigation.currentEntry;
+     click('middle');click('push');get('modal-blur').focus();
+     window.lastVisit=get('visit').textContent;window.lastEntry=navigation.currentEntry;
+     navigation.traverseTo(earlier.key).finished`);
+    expect(await e('waiting')).toBe('redirected');
+    const arrived=await e('earlier.getState()');
+    expect(String(arrived.router.stack.at(-1)[0])).not.toBe(await e('lastVisit'));
+    await e("get('destination').focus()");
+    await send('Input.insertText',{text:'next'});
+    const held=await e("click('same');earlier.getState()");
+    await release('redirected');
+    const settled=await e(`[readState(),navigation.currentEntry.getState().router.stack.map(v=>v[2]),
+     document.activeElement.dataset.testid,navigation.canGoForward]`);
+    await e('navigation.forward().finished');
+    const middle=await e("[location.pathname,get('route').textContent]");
+    await e('navigation.forward().finished');
+    const final=await e(`[location.pathname,get('route').textContent,navigation.currentEntry.key===lastEntry.key,
+     get('visit').textContent===String(navigation.currentEntry.getState().router.stack.at(-1)[0]),readState()[4],pageErrors]`);
+    return [Bun.deepEquals(arrived,held),settled,middle,final];
+   },mutate);
+   const posts=[['/redirect','redirect']];
+   const settled=['/redirect','/redirect','1',['/detail','/','/detail','/redirect'],posts,['modal-blur'],[]];
+   const expected=focus=>[settled,['/','/detail','/redirect'],focus,true];
+   const forward=saved=>[['/','/'],['/detail','/detail',true,true,saved,[]]];
+   expect(await run()).toEqual([true,expected('push'),...forward(posts)]);
+   const stolen=await run(s=>once(s,'||routeBlur.waits?.arrival',''));
+   expect(stolen).toEqual([false,expected('destination'),...forward(posts)]);
+   const lost=await run(s=>once(s,'routeBlur.waits?.arrival||routeTop()', 'routeTop()'));
+   const departure=['/detail','/detail','0',['/detail','/','/detail'],[],['modal-blur'],[]];
+   expect(lost).toEqual([false,[departure,['/','/detail','/','/detail'],'push',true],...forward([])]);
+  });
+  test(name+' keeps Back pending across a replacement of the same visit',async()=>{
+   const run=mutate=>heldRoutes(name,async(e,release)=>{
+    await e("click('push');get('modal-blur').focus();navigation.back().finished");
+    expect(await e('waiting')).toBe('redirected');
+    await e("click('same')");
+    const held=await e('readState()');
+    await release('redirected');
+    return [held,await e('[readState(),navigation.canGoForward]')];
+   },mutate);
+   const field=['modal-blur'],held=['/','/detail','0',['/detail'],[],field,[]];
+   const settled=['/redirect','/redirect','1',['/detail','/redirect'],[['/redirect','redirect']],field,[]];
+   expect(await run()).toEqual([held,[settled,true]]);
+   const lost=await run(s=>once(s,'if(changed)routeBlur.waits=null;', 'if(prev!==top)routeBlur.waits=null;'));
+   expect(lost).toEqual([held,[held,true]]);
+  });
   test(name+' keeps the arrived Back until one of two suspended redirects commits',async()=>{
    const run=(order,mutate)=>heldRoutes(name,async(e,release)=>{
     await e("click('push');get('modal-blur').focus();navigation.back().finished");
@@ -512,7 +561,7 @@ export function blurRedirectTests(page,once){
     expect(await run(order)).toEqual(settled('/redirect','1','redirect'));
    }
    expect(await run('second')).toEqual(settled('/second','10','again'));
-   const lost=await run('reject',s=>once(s,'regionVisit={...regionVisit,[slot]:','regionVisit={[slot]:'));
+   const lost=await run('reject',s=>once(s,'routeBlur.waits={...routeBlur.waits,[slot]:','routeBlur.waits={[slot]:'));
    expect(lost).toEqual([['/','/detail','0',['/detail'],[],fields,[]],'/',true]);
   });
   test(name+' keeps a pending Back when a competing redirect is refused',async()=>{
@@ -536,7 +585,8 @@ export function blurRedirectTests(page,once){
     saved?[['/redirect','redirect']]:[],['modal-blur'],[]];
    const pending=state('/','/detail',false),refused=['/other',pending];
    expect(await run()).toEqual([refused,[state('/redirect','/redirect',true),true],state('/detail','/detail',true)]);
-   const canceled=await run(s=>once(s,"!routeBlur.field&&v==='Accepted'&&routeTop()!==o","routeTop()!==o"));
+   const canceled=await run(s=>once(s,"if(routeBlur.field&&(p||v==='Accepted'))",
+    "if(routeBlur.field&&v==='Accepted')routeBlur.waits=null;$&"));
    expect(canceled).toEqual([refused,[pending,true],state('/detail','/detail',false)]);
   });
   test(name+' keeps both field edits when each redirect loads a different module',async()=>{
@@ -663,7 +713,7 @@ export function blurRedirectTests(page,once){
    const state=route=>['/',route,'0',['/detail'],[],['modal-blur'],[],false,'/'];
    const pending=state('/detail'),home=state('/');
    expect(await run()).toEqual([pending,home,home]);
-   const stale=await run(s=>once(s,'persisted&&!!regionVisit.arrival','false'));
+   const stale=await run(s=>once(s,'persisted&&!!routeBlur.waits?.arrival','false'));
    expect(stale).toEqual([pending,pending,pending]);
   });
   test(name+' blurs a field focused while a redirect loads',async()=>{

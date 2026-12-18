@@ -210,6 +210,10 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     destination = value
   action follow:
     nav = push(nav, destination == "next" ? "/second" : "/detail")
+  action repeatDetail:
+    nav = replace(nav, "/detail")
+  action middle:
+    nav = push(nav, "/")
   action pushDetail:"#,
         );
         let two = replace_fixture(
@@ -218,6 +222,11 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
             r#"      input value=destination input=choose aria-label="Destination" testId="destination"
       button press=follow testId="follow":
         text "Follow"
+      button press=repeatDetail testId="same":
+        text "Replace"
+      button press=middle testId="middle":
+        text "Middle"
+      text `${top(nav).id}` testId="visit"
       text top(nav).url"#,
         );
         publish(&format!("blur-two-{layout}-release"), &two, false);
