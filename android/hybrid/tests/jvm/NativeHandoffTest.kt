@@ -111,6 +111,27 @@ internal object NativeHandoffTest {
             scene.roots = intArrayOf(1)
             check(drag(afterDown = { child.parentId = 3 }) == retained)
         }
+        with(Fixture(Context())) {
+            val wrapper = SceneNode(3).apply {
+                parentId = pane.id
+                children = intArrayOf(child.id)
+                width = pane.width
+                height = pane.height
+                scene.nodes[id] = this
+            }
+            child.parentId = wrapper.id
+            pane.children = intArrayOf(wrapper.id)
+            check(drag(afterDown = { wrapper.gestureSpec = "pan" }) == retained)
+            check(drag(afterDown = { wrapper.gestureSpec = "" }) == retained)
+            val handle = CanvasMotion(HEIGHT_HANDLE, 1, 0, 0f, 0f, 1f, null)
+            check(drag(afterDown = { wrapper.motion = handle }) == retained)
+            check(drag(afterDown = { wrapper.motion = handle.copy(kind = PHOTO_HANDLE) }) == retained)
+            wrapper.motion = null
+            check(drag(afterDown = { wrapper.isReorderHandle = true }) == retained)
+            check(drag(afterDown = { wrapper.reorderHandleDisabled = true }) == retained)
+            check(drag(afterDown = { wrapper.reorderRowNode = 4 }) == retained)
+            check(drag(afterDown = { wrapper.reorderListNode = 5 }) == retained)
+        }
         splitStreams()
         wholeSnapshotDuringContact()
         failedPublicationDuringContact()

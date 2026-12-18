@@ -49,6 +49,13 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
         private val generation = node.generation
         private val mountedAt = node.mountedAt
         private val policy = node.motion?.policy ?: 0
+        private val gesture = node.gestureSpec
+        private val kind = node.motion?.kind ?: 0
+        private val depth = node.motion?.depth ?: 0
+        private val reorder = node.isReorderHandle
+        private val reorderDisabled = node.reorderHandleDisabled
+        private val row = node.reorderRowNode
+        private val list = node.reorderListNode
         private val disabled = node.isDisabled
         private val pointerNone = node.isPointerNone
         private val inert = node.inert
@@ -58,6 +65,9 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
         fun matches(node: SceneNode) =
             node.id == id && node.generation == generation && node.mountedAt == mountedAt &&
                 node.isDisabled == disabled && node.isPointerNone == pointerNone && node.inert == inert &&
+                node.gestureSpec == gesture && (node.motion?.kind ?: 0) == kind && (node.motion?.depth ?: 0) == depth &&
+                node.isReorderHandle == reorder && node.reorderHandleDisabled == reorderDisabled &&
+                node.reorderRowNode == row && node.reorderListNode == list &&
                 (node.motion?.policy ?: 0) == policy && node.canScrollX == horizontal && node.canScrollY == vertical
     }
 
