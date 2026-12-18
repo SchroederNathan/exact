@@ -27,6 +27,37 @@ fn text_blocks_between_containers_preserve_local_offsets() {
 }
 
 #[test]
+fn local_offsets_can_still_depend_on_the_parent_font() {
+    let row = r#"<p>Row</p><div id="t" style="position:relative;width:80px">
+        <div style="display:inline-block;width:40px;height:50px"></div><div
+            style="display:inline-flex;width:40px;height:50px" data-offset-y="0"></div>
+        </div>"#;
+    admit(row, CHECK);
+    admit(&row.replace("50px", "16px"), CHECK);
+    let sizes = row
+        .replace("80px", "79px")
+        .replace("data-offset-y=\"0\"", "data-expected-height=\"50\"");
+    admit(&sizes, CHECK);
+    // The default line strut sets the ascent beside a short image, and
+    // its descent moves the next line even beside a tall inline block.
+    for dependent in [
+        r#"<p>Row</p><div id="t" style="position:relative"><img width="12" height="1"
+            data-offset-y="13"></div>"#
+            .to_owned(),
+        row.replace("50px", "1px"),
+        row.replace("80px", "79px"),
+        row.replace("80px", "80px;line-height:160px"),
+        row.replace("id=\"t\"", "id=\"t\" data-expected-height=\"54\""),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+    let resize =
+        "<script>document.body.offsetTop; t.style.width = '79px'; checkLayout('#t')</script>";
+    refuse(row, resize, "font");
+    admit(row, &resize.replace("79px", "81px"));
+}
+
+#[test]
 fn a_text_block_cannot_hide_a_position_dependency() {
     let page = r#"<p>Introduction</p>
         <div id="t" style="position:relative;display:grid;height:60px">

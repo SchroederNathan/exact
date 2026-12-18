@@ -263,6 +263,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   containing widths at every layout read.
   Both browser replays retain the text and check viewport overflow.
 
+  An offset inside a sibling can still depend on that sibling's font.
+  For a row of fixed-size inline containers in a block directly under the
+  body, require baseline alignment and the default serif font. Check the
+  published layout for a single line with at least 1 em of ascent. This
+  puts the baseline beyond the default font's ascent. Its descent can
+  still change the row's height, so exclude that measurement. Checks
+  limited to the sizes of the fixed containers and their children can
+  span several lines under the spacing rules below.
+
   A horizontal `inline-block`, `inline-flex` or `inline-grid` directly under
   the body may contain one replaced element with pixel dimensions. Check
   the container's width and the element's size. The line strut beside an

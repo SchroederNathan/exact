@@ -372,6 +372,25 @@ impl Checks {
         select: impl Fn(&str) -> bool,
     ) -> Result<Reading, String> {
         let mut frames = frames(laid);
+        // A baseline at least one em below the top clears the default
+        // serif ascent. Its descent can still change the row's height
+        // and the position of every later line.
+        for &i in &laid.unverified_rows {
+            let key = nodes[i];
+            let em = crate::parity::unit(laid.job.tree().text_style(key).font.size);
+            let lines = frames
+                .get(&key)
+                .and_then(|f| f.fragment.lines)
+                .ok_or("font")?;
+            if !local_metrics(&doc.elements[i], |axis| axis == 0, || true)
+                || !laid
+                    .job
+                    .arena()
+                    .with_lines(lines, |rows| matches!(rows, [row] if row.baseline >= em))
+            {
+                return Err("font".into());
+            }
+        }
         if unsupported_overflow(laid, &frames, rtl) {
             return Err("scrollbar geometry".into());
         }

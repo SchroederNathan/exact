@@ -1,6 +1,7 @@
 use super::{
     atomic, css_whitespace, inline, parity, BoxStyle, Build, Child, ClearSide, Display, Document,
-    FloatSide, LengthValue, Position, Resolved, WhiteSpace, Writing,
+    FloatSide, FontStyle, LengthValue, LineHeight, Position, Resolved, VerticalAlign, WhiteSpace,
+    Writing,
 };
 
 fn plain_block(s: &Resolved) -> bool {
@@ -56,6 +57,46 @@ pub(super) fn group_sizes_only(
 }
 
 impl Build<'_, '_, '_> {
+    pub(super) fn check_unverified_row(&mut self, index: usize) -> Result<(), String> {
+        let node = &self.doc.elements[index];
+        let style = &self.styles[index];
+        // independent_text already limits measurements in the body and
+        // its inline containers to geometry unaffected by line placement.
+        if node.name == "body"
+            || (inline(style.display)
+                && node
+                    .parent
+                    .is_some_and(|p| self.doc.elements[p].name == "body"))
+        {
+            return Ok(());
+        }
+        if !group(self.doc, self.styles, index) {
+            return Err("font".into());
+        }
+        if self.group_sizes_only {
+            return Ok(());
+        }
+        let font = style.font;
+        let default = FontStyle::default();
+        if font.family != default.family
+            || font.weight != default.weight
+            || font.size != default.size
+            || !matches!(font.line_height, LineHeight::Normal)
+            || self.computed[index].style.align_content != exact_layout::AlignContent::Normal
+            || !node.children.iter().all(|child| match child {
+                Child::Text(t) => css_whitespace(t),
+                Child::Element(id) => {
+                    fixed_inline(&self.computed[*id].style)
+                        && self.styles[*id].vertical_align == VerticalAlign::Baseline
+                }
+            })
+        {
+            return Err("font".into());
+        }
+        self.unverified_rows.push(index);
+        Ok(())
+    }
+
     // A label on its own line moves each inline block with its children.
     // The browser still lays out the labels when checking viewport overflow.
     pub(super) fn independent_label_lines(&self, body: usize) -> bool {

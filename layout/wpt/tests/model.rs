@@ -102,6 +102,7 @@ mod trim;
 
 pub struct Case {
     tree: SimpleTree,
+    pub unverified_rows: Vec<usize>,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
     pub verified_font: Vec<bool>,
@@ -976,6 +977,7 @@ pub fn convert_with_overrides(
             before_boxes.iter().any(Option::is_some),
         )
         .unwrap_or_default(),
+        unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,
         before_boxes: &before_boxes,
@@ -991,6 +993,7 @@ pub fn convert_with_overrides(
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
     add.node(0, None, false)?;
+    let unverified_rows = add.unverified_rows;
     // The harness appends an in-flow log during the first check. It can
     // grow the body and any box that uses the body as its containing block.
     if doc.actions.iter().any(|action| {
@@ -1034,6 +1037,7 @@ pub fn convert_with_overrides(
     });
     Ok(Case {
         tree,
+        unverified_rows,
         nodes,
         hidden,
         verified_font,
@@ -1051,6 +1055,7 @@ struct Build<'a, 'doc, 'font> {
     doc: &'a Document<'doc>,
     checks_sticky_offset: bool,
     independent_text: BTreeSet<usize>,
+    unverified_rows: Vec<usize>,
     styles: &'a [Resolved],
     computed: &'a [parity::Computed],
     before_boxes: &'a [Option<(parity::Computed, String)>],
@@ -1202,6 +1207,9 @@ impl Build<'_, '_, '_> {
             // Floats and wrapping can turn its height into a horizontal shift.
             if has_inline_box || (has_inline_atom && self.checks_sticky_offset) {
                 return Err("font".into());
+            }
+            if has_inline_atom && !self.independent_text.is_empty() {
+                self.check_unverified_row(index)?;
             }
             if has_inline_atom && !line_height_zero && !local_scroll {
                 let has_visible_text = node.children.iter().any(|child| {
@@ -1384,6 +1392,7 @@ impl Build<'_, '_, '_> {
 pub struct LaidOut {
     pub job: LayoutSession,
     pub root: FragmentId,
+    pub unverified_rows: Vec<usize>,
 }
 
 impl Case {
@@ -1414,6 +1423,7 @@ impl Case {
         Ok(LaidOut {
             job,
             root: root_frag,
+            unverified_rows: self.unverified_rows,
         })
     }
 }
