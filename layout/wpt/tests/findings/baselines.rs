@@ -437,6 +437,22 @@ fn alphanumeric_ahem_lines_share_their_first_baseline_with_an_orthogonal_item() 
 }
 
 #[test]
+fn vertical_text_rounds_face_metrics_before_splitting_the_leading() {
+    for (font, width, x) in [
+        ("13px/1", 26, 12),
+        ("12.5px/normal", 24, 12),
+        ("13.2px/normal", 28, 11),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="display:grid;justify-items:baseline;position:relative;width:200px;height:160px">
+            <div style="writing-mode:vertical-lr;font:{font} Ahem" data-expected-width="{width}" data-offset-x="{x}">AA<br>BB</div>
+            <div style="writing-mode:vertical-lr;font:36px/1 Ahem" data-offset-x="0">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn reversing_a_vertical_row_preserves_its_last_baseline_participant() {
     admit(
         r#"<div id="t" style="display:flex;position:relative;writing-mode:vertical-rl;align-items:last baseline">

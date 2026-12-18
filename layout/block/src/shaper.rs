@@ -427,11 +427,15 @@ impl Shaper for BatchShaper {
             self.deterministic(font).metrics(font)
         };
         if self.vertical {
-            // CSS Writing Modes 4 §4.2 uses the central baseline. The odd
-            // pixel goes above it before the line adds half-leading.
-            let height = metrics.ascent + metrics.descent;
-            metrics.ascent = ((height + 0.5) as u32).div_ceil(2) as f32;
-            metrics.descent = height - metrics.ascent;
+            // Chrome rounds each face metric down at half pixels before
+            // computing the central baseline (CSS Writing Modes 4 §4.2).
+            let pixels = |n: f32| {
+                let whole = n as u32;
+                whole.saturating_add(u32::from(n - whole as f32 > 0.5))
+            };
+            let height = pixels(metrics.ascent).saturating_add(pixels(metrics.descent));
+            metrics.ascent = height.div_ceil(2) as f32;
+            metrics.descent = (height / 2) as f32;
         }
         self.metrics.insert(font, metrics);
         metrics
