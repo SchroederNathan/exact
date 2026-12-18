@@ -279,7 +279,7 @@ A self-collapsing in-flow block contributes its settled border position to the p
 
 A flex `OutOfFlow` entry carries its content rectangle and, in each physical axis, a start side or an alignment the containing block resolves in the space it leaves around the static position (CSS Flexbox 1 §4.1): the centre for `center`, `space-around` and `space-evenly`, the end for a packing on the side the container's writing ends on. A grid's entry carries its static rectangle and, in an axis its child centres or ends in, an alignment the containing block resolves in the space it leaves around the rectangle. Other entries may carry a single logical-start corner. Forwarding either form translates its origin by the fragment's placement.
 
-Block and flex ask `exact_layout_block::positioned::PositionedBox` for a descendant's intrinsic size or final layout in its containing padding box (CSS Position 3 §4). The resumable step is solver support, not interface: the interface crate keeps the records (`OutOfFlow`, `PositioningContainer`, the static rectangle) and the pure rules (`relative_offset`, `OutOfFlow::static_offset` and `static_offer`), and the step lives in the block crate, which holds absolute positioning and is always linked, so flex links no code it would not already. The solver that owns the containing block places the resolved fragment and includes its overflow before publication. A flex layout with no caller supplies the root containing box. The job assigns `layout_root` before cache lookup, so the same flex node can also answer a nested question that forwards its positioned descendants.
+Block, flex and grid use `PositionedFit` to size a positioned descendant in its containing padding box (CSS Position 3 §4). The containing solver can ask once for inline content and once for a natural block size before it requests the final layout. A positioned grid resolves its own block limits during row sizing. Block and flex share `exact_layout_block::positioned::PositionedBox` for placement. The solver that owns the containing block places the resolved fragment and includes its overflow before publication. A flex layout with no caller supplies the root containing box. The job assigns `layout_root` before cache lookup, so the same flex node can also answer a nested question that forwards its positioned descendants.
 
 ### Host-measured content
 
@@ -453,33 +453,29 @@ without reserving that width; the host draws the indicator. Comparisons
 use the recording alone when removing that paragraph’s limit restores lines and the disputed box is the paragraph or its geometry changes. A measured departure keeps its browser attribution. A clamp on the anonymous paragraph of a flex text box keeps the owner’s flex alignment even when the limit removes no lines. The standard paragraph commits at most the requested number of lines per layout and commits none on a cache hit. The legacy clamp lays each of its lines at most twice; an edit below the clamp lays
 only the lines it changes, at most twice.
 
-**Inline alignment in block flow** (CSS Box Alignment 3 §6.1). The rules
-are linked by `BlockFrame::with_block_alignment`, which the style writer
-calls for a tree that aligns; a frame without them refuses a block-level or
-positioned child whose `justify-self`, or whose parent's `justify-items`, is
-a position, as `UnlinkedSolver("block alignment")`. A block
-container's `justify-items` (`BoxStyle::grid_container.justify_items`) is the
-default for its children's `justify-self` (`grid_item.justify_self`). An
-in-flow block-level box whose resolved alignment is a position (`start`,
-`end`, `center`, `flex-start`, `flex-end`, `self-start`, `self-end`, `left`,
-`right`; `baseline` falls back to `start`) fits its content like a float and
-places its margin box at that position in the band the floats leave; the
-default overflow is unsafe and `safe` holds an overflowing box at the start.
-Auto inline margins place the fitted box instead of the alignment. `normal`
-and `stretch` keep the box's width. An absolutely positioned box with both
-inline insets automatic is aligned the same way in its static parent's
-content box, with `left` and `right` read as that parent's start and end,
-and held at the start on overflow only by a `safe` in its own
-`justify-self`, not by one the parent's `justify-items` supplies, as the
-recorded captures and the pinned browser's controls show; an inline inset
-that is not automatic places it as before, unless the box's own
-`justify-self` is a position: the browser aligns it in its inset-modified
-containing block, which the rules refuse as `UnlinkedSolver("positioned
-alignment between insets")`. A positioned box's own `align-self` position,
-which the browser applies in the block axis, is refused by every block frame
-as `UnlinkedSolver("positioned block alignment")`. The
-writer refuses `legacy` as `justify-items-legacy`, and an aligned fixed box as
-`justify-self-positioned`.
+**Self-alignment in block flow** (CSS Box Alignment 3 §6). The style
+writer calls `BlockFrame::with_block_alignment` for trees that use these
+rules. Without them, the frame returns `UnlinkedSolver("block alignment")`
+for a child that requests inline alignment or a positioned child that
+requests block alignment.
+
+A block container's `justify-items` (`BoxStyle::grid_container.justify_items`)
+is the default for its children's `justify-self` (`grid_item.justify_self`).
+An in-flow block-level box with a positional alignment fits its content
+like a float and places its margin box in the band the floats leave.
+`baseline` falls back to `start`. The default overflow is unsafe and `safe`
+holds an overflowing box at the start. Auto inline margins take precedence
+over alignment. `normal` and `stretch` keep the box's width.
+
+With two automatic insets in an axis, an absolutely positioned box uses
+its static rectangle (LLP 1186.000 S8.2). In block flow, `justify-self`
+aligns the box in its static parent's content box, with `left` and `right`
+read as that parent's start and end. The parent exports the block position
+and `align-self` together so the containing block can resolve the available
+space around that position. Only the child's own alignment supplies
+overflow safety. Between definite insets the child's own alignment applies
+in the inset-modified containing block. The writer refuses `legacy` as
+`justify-items-legacy` and an aligned fixed box as `justify-self-positioned`.
 
 For an explicit grid template without repetition, the style writer
 can use `exact_layout_grid::GridLineNames` to split out bracketed line names,

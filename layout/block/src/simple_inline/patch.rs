@@ -221,7 +221,6 @@ fn try_patch_prev_block_inner(
                     ch,
                     &cinfo,
                     &child_space,
-                    basis,
                     child_bfc,
                     child_prev,
                     ctx,

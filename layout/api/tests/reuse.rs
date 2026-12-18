@@ -329,3 +329,50 @@ fn persistent_chunks_and_bounded_release_protect_shared_children() {
     while q.drain(RELEASE_PER_CHARGE) > 0 {}
     assert!(!a.contains(child));
 }
+
+#[test]
+fn intrinsic_grid_keys_keep_stretch_room_separate_from_percentage_padding() {
+    let style = BoxStyle {
+        display: Display::Grid,
+        max_size: [
+            LengthValue::Keyword(SizeKeyword::Stretch),
+            LengthValue::Auto,
+        ],
+        ..Default::default()
+    };
+    let key = |room| {
+        let space = ConstraintSpace {
+            percent_basis: [Some(u(200)), None],
+            ..Default::default()
+        };
+        let axes = [room, 50].map(|v| {
+            PositionedAxis::new(
+                u(v),
+                [u(0); 2],
+                false,
+                GridAlignment::Standard(AlignSelf::Auto),
+            )
+        });
+        let fit = space
+            .size_positioned(&style, axes, &CalcTable::default())
+            .unwrap();
+        let QuestionKind::Intrinsic(input) = fit.question(Epoch::default(), false) else {
+            panic!("a shrink-to-fit grid needs its intrinsic sizes")
+        };
+        input.normalize_for(
+            Solver::Grid,
+            &SubtreeDeps {
+                percentage: [1, 0],
+                ..Default::default()
+            },
+            SubtreeHints::default(),
+            &style,
+            false,
+        )
+    };
+    let narrow = key(140);
+    assert_ne!(narrow, key(180));
+    let measured = narrow.content_space();
+    assert_eq!(measured.stretch_fit[0], Some(u(140)));
+    assert_eq!(measured.padding_basis(), Some(u(200)));
+}
