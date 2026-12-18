@@ -610,26 +610,6 @@ impl ItemGeometry {
     }
 }
 
-pub(crate) fn box_edges(
-    style: &BoxStyle,
-    inline: Option<LayoutUnit>,
-    calc: &CalcTable,
-) -> Result<[LayoutUnit; 2], UnitDiagnostic> {
-    let border = style.padding_edge_inset();
-    let padding = resolve_nonneg_edges(&style.padding, inline, calc)?;
-    if style.writing.mode == WritingMode::HorizontalTb {
-        return Ok([
-            border.left + border.right + padding[3] + padding[1],
-            border.top + border.bottom + padding[0] + padding[2],
-        ]);
-    }
-    let border = logical_sides(style.writing, border);
-    let padding = logical_edges(style.writing, padding);
-    Ok(core::array::from_fn(|axis| {
-        border[axis][0] + border[axis][1] + padding[axis][0] + padding[axis][1]
-    }))
-}
-
 /// Resolve a grid item's inline border-box width from its intrinsic sizes and area offer.
 pub(crate) fn resolve_fit_inline_width(
     style: &BoxStyle,
