@@ -844,6 +844,9 @@ impl Paragraph {
                     Ok(pair) => pair,
                     Err(reason) => return InlineStep::Work(FrameStep::Refuse(reason)),
                 };
+                if shaper.undefined_metrics {
+                    return InlineStep::Work(UnitDiagnostic::NanInput.into());
+                }
                 self.shaper = shaper;
                 self.shaper.preparation = None;
                 self.piece_indices.reserve(

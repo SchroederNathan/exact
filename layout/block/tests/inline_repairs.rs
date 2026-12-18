@@ -14,18 +14,11 @@ fn all_solvers() -> SolverRegistry {
 
 /// Runs to completion within `steps` slices, or fails: a layout that never
 /// finishes is a failure, not a hang.
-fn bounded(
-    job: &mut LayoutJob,
-    root: NodeKey,
-    w: i32,
-    solver: Solver,
-    steps: u32,
-) -> AcceptedLayout {
-    job.start(root, space(w), solver).unwrap();
+fn bounded(job: &mut LayoutJob, budget: u32, steps: u32) -> Result<AcceptedLayout, LayoutRefusal> {
     for _ in 0..steps {
-        match job.step(&mut Budget::new(64)) {
-            Poll::Done(a) => return a,
-            Poll::Refused(error) => panic!("unexpected layout refusal: {error:?}"),
+        match job.step(&mut Budget::new(budget)) {
+            Poll::Done(a) => return Ok(a),
+            Poll::Refused(error) => return Err(error),
             Poll::Yielded => (),
             Poll::NeedsShaping(batch) => {
                 for (ticket, input) in batch.requests {
@@ -36,6 +29,33 @@ fn bounded(
         }
     }
     panic!("the layout did not finish in {steps} slices")
+}
+
+#[test]
+fn an_undefined_central_baseline_refuses_the_paragraph() {
+    let writing = Writing {
+        mode: WritingMode::VerticalRl,
+        ..Writing::default()
+    };
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, BoxStyle { writing, ..block() });
+    tree.set_text(root, "A".into());
+    let mut solvers = registry();
+    solvers.block = |_, kind| {
+        Ok(Box::new(
+            exact_layout_block::BlockFrame::new(kind)
+                .with_font_services(Box::new(DeterministicShaper { em: f32::NAN })),
+        ))
+    };
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+    let mut offer = space(100);
+    offer.writing = writing;
+    job.start(root, offer, Solver::Block).unwrap();
+    assert_eq!(
+        bounded(&mut job, 1, 10_000).unwrap_err(),
+        LayoutRefusal::InvalidLength(UnitDiagnostic::NanInput)
+    );
+    assert!(job.accepted_root().is_none());
 }
 
 #[test]
@@ -98,7 +118,8 @@ fn a_zero_width_paragraph_beside_a_float_finishes_with_shapes_on_and_off() {
         t.set_text(paragraph, "ab cd".into());
         let releases = LayoutReleases::default();
         let mut job = releases.job(1, 1, t, all_solvers());
-        let a = bounded(&mut job, root, 100, solver, 10_000);
+        job.start(root, space(100), solver).unwrap();
+        let a = bounded(&mut job, 64, 10_000).unwrap();
         let root_fragment = job.arena().get(a.root);
         let p = job
             .arena()
