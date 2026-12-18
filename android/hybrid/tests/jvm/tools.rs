@@ -1,4 +1,4 @@
-//! Resolve the tools the three Android JVM probes run.
+//! Resolve only the toolchains each JVM probe needs.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
