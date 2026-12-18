@@ -45,6 +45,11 @@ where
     /// projection may complete without a visible change or a new revision.
     #[cfg(exact_canvas_image_errors)]
     pub fn image_scene_pending(&self) -> bool {
+        // Closing a sheet can remove image demand without changing the core scene.
+        #[cfg(exact_dialogs)]
+        if self.has_pending_dialog_commands() {
+            return true;
+        }
         self.session
             .as_ref()
             .is_some_and(|session| self.view.status.has_scene(session.core()))

@@ -515,3 +515,44 @@ fn image_error_can_retry_after_invisible_timer_work() {
     app.publish();
     assert_eq!(app.text("count"), "Errors: 1");
 }
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs, exact_canvas_images))]
+#[test]
+fn an_image_error_waits_for_a_timer_that_only_closes_the_sheet() {
+    let mut app = App::open(
+        r#"component App:
+  state count = 0
+  action present:
+    showModal("sheet")
+  action dismiss:
+    close("sheet")
+  action failed(message: string):
+    count = count + 1
+  task expiry mount:
+    after(100, dismiss)
+  view:
+    column:
+      button press=present testId="open":
+        text "Open"
+      text `Errors: ${count}` testId="count"
+      dialog id="sheet" closedby="any" testId="sheet":
+        image "https://example.com/a.png" width=40 height=40 error=failed testId="image"
+"#,
+    );
+    app.session.set_test_clock_ms(0.);
+    assert!(app.press(app.target(app.node("open")), 1));
+    assert_eq!(
+        app.scene.dialogs.as_ref().unwrap().open_stack,
+        [app.node("sheet")]
+    );
+    let (node, generation) = app.target(app.node("image"));
+    let deadline = app.session.next_deadline().expect("expiry armed");
+    app.session.set_test_clock_ms(deadline.at_ms);
+    let accepted =
+        app.session
+            .native_event(app.scene.revision, node, generation, 38, String::new(), 100);
+    app.publish();
+    assert!(app.scene.dialogs.as_ref().unwrap().open_stack.is_empty());
+    assert_eq!(app.text("count"), "Errors: 0");
+    assert!(!accepted);
+}
