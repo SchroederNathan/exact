@@ -220,6 +220,7 @@ final class ChromeBarCache {
   var backByNode: [UInt32: BackBinding] = [:]
 
   var releasedReadouts: [UInt32] = []
+  var restoredBars: Set<UINavigationController>?
 
   fileprivate func updateSignature(_ next: ChromeBarSignature?, for controller: UIViewController)
     -> Bool
@@ -253,26 +254,25 @@ final class ChromeBarCache {
     }
     let trackReadouts = chromeReadoutCacheEnabled(self)
     entries = entries.filter { key, e in
-      let keep = e.controller != nil && routes[key] == e.signature.route
-      if trackReadouts, !keep {
-        for item in e.signature.leading + e.signature.trailing
-        where (item.flags & chromeReadoutFlag) != 0 {
-          releasedReadouts.append(item.id)
-        }
-      }
-      return keep
+      e.controller != nil && routes[key] == e.signature.route
     }
     itemsByNode = itemsByNode.filter { id, item in
-      guard scene.node(id) != nil, let owner = (item as? ProjectedBarButton)?.owner,
-        let row: ExactSceneChromeItem = scene.row(id, .chromeitem)
-      else { return false }
-      return entries[ObjectIdentifier(owner)]?.signature.route == row.route
+      if scene.node(id) != nil, let owner = (item as? ProjectedBarButton)?.owner,
+        let row: ExactSceneChromeItem = scene.row(id, .chromeitem),
+        entries[ObjectIdentifier(owner)]?.signature.route == row.route
+      {
+        return true
+      }
+      // An inactive tab can lose a readout without projecting its controller again.
+      if trackReadouts, item.customView != nil { releasedReadouts.append(id) }
+      return false
     }
     titles = titles.filter { $0.value.controller != nil && routes[$0.key] != nil }
     backByNode = backByNode.filter { id, back in
       guard scene.node(id) != nil else { return false }
       let route = back.controller.flatMap { routes[ObjectIdentifier($0)] }
-      let keep = route == back.routeNode && ui.chrome(back.routeNode)?.back == id
+      let chrome = ui.chrome(back.routeNode)
+      let keep = route == back.routeNode && chrome?.bar != 2 && chrome?.back == id
       if !keep { ui.projectBackTestIdentifier(id, native: false) }
       return keep
     }
@@ -458,18 +458,7 @@ extension SessionView {
       }
     #endif
     let hasHeader = chrome.map { $0.bar != 2 && $0.header != 0 } ?? false
-    guard hasHeader || backKey != nil else {
-      _ = cache.updateSignature(nil, for: controller)
-      if bar.hidesBackButton
-        || bar.leftBarButtonItems?.contains(where: { $0 is ProjectedBarButton }) == true
-      {
-        bar.installLeadingItems(replacingProjectedButtons(bar.leftBarButtonItems, with: []) ?? [])
-      }
-      if bar.rightBarButtonItems?.contains(where: { $0 is ProjectedBarButton }) == true {
-        bar.rightBarButtonItems = replacingProjectedButtons(bar.rightBarButtonItems, with: [])
-      }
-      return
-    }
+    let projecting = hasHeader || backKey != nil
     var rows: [(UInt32, ChromeBarItemKey)] = []
     if let chrome, hasHeader {
       var stack = s.children(chrome.header).reversed().map { ($0, UInt32?.none) }
@@ -485,6 +474,7 @@ extension SessionView {
         }
         guard let node = s.node(id), node.kind != SceneKind.field.rawValue else { continue }
         let readout = (row.flags & chromeReadoutFlag) != 0
+        if readout && views[id] == nil { continue }
         let raw = chromeSideText(.chromeitem, id)
         let key = ChromeBarItemKey(
           group: group, id: id, generation: node.generation, flags: row.flags,
@@ -499,22 +489,20 @@ extension SessionView {
       route: routeNode, back: backKey,
       leading: rows.compactMap { $0.1.flags & 1 == 0 ? $0.1 : nil },
       trailing: rows.compactMap { $0.1.flags & 1 != 0 ? $0.1 : nil })
-    guard cache.updateSignature(sig, for: controller) else { return }
+    guard cache.updateSignature(projecting ? sig : nil, for: controller) else { return }
     func makeBarItem(_ item: ChromeBarItemKey) -> UIBarButtonItem? {
       let (id, generation) = (item.id, item.generation)
       let barButton: ProjectedBarButton
       if (item.flags & chromeReadoutFlag) != 0 {
         guard let view = item.readout?.view else { return nil }
-        view.isUserInteractionEnabled = false
         barButton = ProjectedBarButton(customView: view)
+        view.isUserInteractionEnabled = false
         if #available(iOS 26, *) { barButton.hidesSharedBackground = true }
         if !item.spec.isEmpty { barButton.accessibilityLabel = item.spec }
       } else {
         barButton = ProjectedBarButton()
         let (title, symbol, label) = decodeChromeItemSpec(item.spec)
         let image = symbolImage(symbol, points: 22)
-        barButton.title = image == nil ? title : nil
-        barButton.image = image
         barButton.menu = barMenu(self, id, barButton)
         if barButton.menu == nil {
           barButton.primaryAction = UIAction { [weak self, weak barButton] _ in
@@ -525,6 +513,9 @@ extension SessionView {
             self.dispatchPress(id, generation: generation, snapshot: snap)
           }
         }
+        barButton.toolbarGroup = item.group
+        barButton.title = image == nil ? title : nil
+        barButton.image = image
         barButton.isEnabled = (item.flags & (1 << 1)) == 0
         let a11yLabel = !label.isEmpty ? label : title
         if !a11yLabel.isEmpty {
@@ -539,7 +530,6 @@ extension SessionView {
       }
       barButton.accessibilityIdentifier = item.testId
       barButton.owner = controller
-      barButton.toolbarGroup = item.group
       cache.itemsByNode[id] = barButton
       return barButton
     }
@@ -565,12 +555,18 @@ extension SessionView {
       leftItems.append(backButton)
     }
     leftItems.append(contentsOf: sig.leading.compactMap { makeBarItem($0) })
-    bar.installLeadingItems(
-      replacingProjectedButtons(bar.leftBarButtonItems, with: leftItems) ?? [])
-    // UIKit places rightBarButtonItems right-to-left (index 0 at the trailing edge),
-    // so reverse authored left-to-right trailing order to preserve visual order.
-    bar.rightBarButtonItems = replacingProjectedButtons(
-      bar.rightBarButtonItems, with: sig.trailing.reversed().compactMap { makeBarItem($0) })
+    if projecting || bar.hidesBackButton
+      || bar.leftBarButtonItems?.contains(where: { $0 is ProjectedBarButton }) == true
+    {
+      bar.installLeadingItems(
+        replacingProjectedButtons(bar.leftBarButtonItems, with: leftItems) ?? [])
+    }
+    if projecting || bar.rightBarButtonItems?.contains(where: { $0 is ProjectedBarButton }) == true
+    {
+      // UIKit puts the first trailing item at the outside edge.
+      bar.rightBarButtonItems = replacingProjectedButtons(
+        bar.rightBarButtonItems, with: sig.trailing.reversed().compactMap { makeBarItem($0) })
+    }
   }
 
   func pushWithChrome(
@@ -613,6 +609,7 @@ extension SessionView {
 
   func refreshChromeTitles(_ touched: Set<UInt32>?, restored nav: UINavigationController? = nil) {
     guard let cache = ChromeBarCache.attached(to: self), let scene = snapshot else { return }
+    if let nav, cache.restoredBars?.insert(nav) != nil { return }
     for title in cache.titles.values {
       guard let controller = title.controller else { continue }
       if let nav, !title.needsAppearance || controller.navigationController !== nav { continue }

@@ -52,6 +52,7 @@ enum SceneRole: UInt32 {
   case separator = 6
   case button = 7
   case group = 8
+  case image = 9
   var control: Bool { self == .button }
   var traits: UIAccessibilityTraits {
     switch self {
@@ -420,7 +421,8 @@ final class SessionView: UIView {
   }
 
   var objectIDs: [UInt32] { Array(views.keys) }
-  func entryGroups() -> [UInt32: [ExactSceneEntry]] { [1: snapshot?.entries ?? []] }
+  var active = true
+  func entryGroups() -> [UInt32: [ExactSceneEntry]] { active ? [1: snapshot?.entries ?? []] : [:] }
   func modalEntryGroups() -> [(group: UInt32, entries: [ExactSceneEntry])] { [] }
   func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? { nil }
   func entryContent(_ entry: ExactSceneEntry) -> CGRect { .zero }
@@ -581,6 +583,7 @@ struct ReadoutApplierProbeMain {
     r2.texts = [ExactSceneText(node: 28)]
     r2.nextText = [28: "Synced"]
     _ = try! host.apply(r2)
+    check(!spinner.isUserInteractionEnabled, "updating a readout enabled touch input")
     check(
       spinner.superview !== headerView && chromeOwnsReadoutView(host, 27, spinner),
       "subsequent mount reparented bar-owned readout into header")
@@ -677,6 +680,7 @@ struct ReadoutApplierProbeMain {
     r4b.removals = [ExactSceneRemoval(table: SceneTable.entry.rawValue, key: 2)]
     r4b.nextCoveredRoutes = []
     _ = try! host.apply(r4b)
+    check(!progressView.isUserInteractionEnabled, "uncovered readout took touch input")
     check(
       !progressView.accessibilityElementsHidden && !statusLabel.accessibilityElementsHidden,
       "uncovering route must restore passive readout accessibility")
@@ -731,7 +735,12 @@ struct ReadoutApplierProbeMain {
     r5.header = ExactSceneHeader(revision: 6, whole: 0, roots: 1)
     r5.children = [20]
     r5.removals = [ExactSceneRemoval(table: SceneTable.chromeitem.rawValue, key: 27)]
+    // The controller stays live while another tab owns the presentation.
+    host.active = false
     _ = try! host.apply(r5)
+    check(progressView.superview === headerView, "inactive tab retained a removed readout")
+    host.active = true
+    host.applyNavigationChrome(changed: true, coverage: [])
     check(
       bar.rightBarButtonItems?.contains(where: { $0.customView === progressView }) != true,
       "dropping readout ChromeItem must remove customView from navigation bar")

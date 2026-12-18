@@ -154,8 +154,8 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "prune-skips-readout-release",
             1,
             0,
-            "if trackReadouts, !keep {",
-            "if false && trackReadouts, !keep {",
+            "if trackReadouts, item.customView != nil {",
+            "if false && trackReadouts, item.customView != nil {",
             "controller pruning must remount surviving readout into headerView at its scene frame",
         ),
         (

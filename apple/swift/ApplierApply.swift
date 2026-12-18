@@ -156,8 +156,7 @@ extension SessionView {
       }
     }
     func container(_ id: UInt32) -> Int64? {
-      guard let parent = placement(id)?.0 else { return nil }
-      return parent === self ? -1 : Int64(parent.tag)
+      placement(id).map { $0.0 === self ? -1 : Int64($0.0.tag) }
     }
     #if NAVIGATION
       let removedEntries = Set(
@@ -173,10 +172,9 @@ extension SessionView {
         let navChanged = whole || !entryChanges.isEmpty || !removedEntries.isEmpty
       #endif
       let oldEntries = navChanged ? snapshot.entries : []
-      let changedVisits = Set(entryChanges.map(\.visit)).union(removedEntries)
-      let outlets = Set(
-        entryChanges.map(\.outlet)
-          + oldEntries.filter { changedVisits.contains($0.visit) }.map(\.outlet))
+      let changedVisits = removedEntries.union(entryChanges.map(\.visit))
+      let outlets = Set(entryChanges.map(\.outlet)).union(
+        oldEntries.compactMap { changedVisits.contains($0.visit) ? $0.outlet : nil })
       #if NATIVE_HINTS
         let (oldStack, newStack) = (
           oldEntries.first { $0.presented_stack != 0 }?.presented_stack,
@@ -230,6 +228,14 @@ extension SessionView {
     #endif
     let watchReadouts = chromeReadoutsEnabled(self)
     #if NAV_CHROME
+      // Search can restore a page during layout. Its observers need the completed revision.
+      let chromeCache = ChromeBarCache.attached(to: self)
+      chromeCache?.restoredBars = []
+      defer {
+        let bars = chromeCache?.restoredBars
+        chromeCache?.restoredBars = nil
+        for nav in bars ?? [] { refreshChromeTitles(nil, restored: nav) }
+      }
       let nativeScrollRemoved =
         nativeViewType(self) != nil
         && removed.contains {
@@ -608,6 +614,7 @@ extension SessionView {
             guard let p = $0.view.superview else { return true }
             return containers.contains(p === self ? -1 : Int64(p.tag))
           }
+        let layout = navChanged || navContainer || !frameSet.isDisjoint(with: navigation.keys)
         #if ROUTED_PAINT
           let changed = Set(geometry + removed + reordered + fillChanges)
           let affected =
@@ -615,20 +622,14 @@ extension SessionView {
             ? outlets
             : outlets.union(
               navigationAncestors.compactMap { $0.value.isDisjoint(with: changed) ? nil : $0.key })
-          if navChanged || navContainer || !affected.isEmpty
-            || !frameSet.isDisjoint(with: navigation.keys)
-          {
-            if whole {
-              navigationAncestors.removeAll()
-            } else {
-              affected.forEach { navigationAncestors[$0] = nil }
-            }
-            layoutEntries()
+          if whole {
+            navigationAncestors.removeAll()
+          } else {
+            affected.forEach { navigationAncestors[$0] = nil }
           }
+          if layout || !affected.isEmpty { layoutEntries() }
         #else
-          if navChanged || navContainer || !frameSet.isDisjoint(with: navigation.keys) {
-            layoutEntries()
-          }
+          if layout { layoutEntries() }
         #endif
       }
     #endif

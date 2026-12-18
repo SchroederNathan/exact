@@ -36,8 +36,8 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "scoped update lost a trailing menu",
         ),
         (
-            "replacingProjectedButtons(bar.leftBarButtonItems, with: [])",
-            "nil",
+            "replacingProjectedButtons(bar.leftBarButtonItems, with: leftItems)",
+            "(projecting ? replacingProjectedButtons(bar.leftBarButtonItems, with: leftItems) : nil)",
             "withdrawing a header must leave module items in place",
         ),
         (

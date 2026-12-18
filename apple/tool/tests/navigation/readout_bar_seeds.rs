@@ -23,8 +23,8 @@ pub(crate) const READOUT_BAR_SEEDS: &[(&str, &str, &str)] = &[
         "pruning dead controller must evict readout ownership",
     ),
     (
-        "releasedReadouts.append(item.id)\n        }",
-        "releasedReadouts.append(item.id)\n          itemsByNode[item.id] = nil\n        }",
+        "e.controller != nil && routes[key] == e.signature.route",
+        "if routes[key] != e.signature.route { for item in e.signature.leading + e.signature.trailing { itemsByNode[item.id] = nil } }; return e.controller != nil && routes[key] == e.signature.route",
         "pruning dead controller must preserve replacement controller readout ownership",
     ),
 ];
