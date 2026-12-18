@@ -145,7 +145,7 @@ fn wait_for_simctl(child: &mut Child, stage: &str, limit: Duration) -> Result<Ex
                     }
                 }
                 return Err(Failure::environment(format!(
-                    "simctl {stage} exceeded its {limit:?} deadline"
+                    "simctl {stage} exceeded its {limit:?} deadline. Check the command and CoreSimulator logs."
                 )));
             }
         }
