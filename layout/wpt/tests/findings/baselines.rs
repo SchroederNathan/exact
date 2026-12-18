@@ -25,6 +25,19 @@ fn sideways_lines_size_the_shared_column_from_the_alphabetic_baseline() {
 }
 
 #[test]
+fn anonymous_items_supply_the_sideways_baseline_in_grid_and_flex() {
+    for display in ["grid", "flex"] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:{display};writing-mode:vertical-lr;
+            text-orientation:sideways;align-items:baseline;place-content:start;
+            grid-auto-flow:column;width:120px;height:100px;font:40px/1 Ahem">A<div
+            style="font:20px/1 Ahem" data-offset-x="4">B</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn sideways_alignment_rounds_the_face_before_adding_leading() {
     for (mode, a, b) in [("vertical-lr", 1, 0), ("vertical-rl", 101, 100)] {
         for display in ["grid", "flex"] {
@@ -41,17 +54,23 @@ fn sideways_alignment_rounds_the_face_before_adding_leading() {
 }
 
 #[test]
-fn a_sideways_line_includes_the_inline_containers_preferred_size() {
+fn a_sideways_line_includes_the_inline_containers_outer_size() {
     for display in ["inline-block", "inline-flex", "inline-grid"] {
-        let page = format!(
-            r#"{AHEM}<div id="t" style="display:grid;position:relative;writing-mode:vertical-rl;
-            text-orientation:sideways;align-items:baseline;place-content:start;
-            grid-auto-flow:column;width:220px;height:max-content" data-expected-height="100">
-            <div style="font:17px/19px Ahem" data-expected-width="28" data-offset-x="185">A<span
-                style="display:{display};width:24px;height:13px" data-offset-y="17"></span></div>
-            <div style="font:35px/41px Ahem" data-offset-y="30">AB</div></div>"#
-        );
-        admit(&page, READY);
+        for size in [
+            "height:13px",
+            "height:6px;min-height:13px",
+            "height:20px;max-height:8px;margin-bottom:5px",
+        ] {
+            let page = format!(
+                r#"{AHEM}<div id="t" style="display:grid;position:relative;writing-mode:vertical-rl;
+                text-orientation:sideways;align-items:baseline;place-content:start;
+                grid-auto-flow:column;width:220px;height:max-content" data-expected-height="100">
+                <div style="font:17px/19px Ahem" data-expected-width="28" data-offset-x="185">A<span
+                    style="display:{display};width:24px;{size}" data-offset-y="17"></span></div>
+                <div style="font:35px/41px Ahem" data-offset-y="30">AB</div></div>"#
+            );
+            admit(&page, READY);
+        }
     }
 }
 
