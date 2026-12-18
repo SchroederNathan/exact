@@ -22,11 +22,6 @@ pub(super) fn independent_text(
             && styles[i].writing == Writing::default()
             && styles[i].display == Display::Block
     };
-    let isolates_floats = |i: usize| {
-        i > body
-            && styles[i].display != Display::Inline
-            && exact_layout_block::isolates_floats(&computed[i].style)
-    };
     if has_generated_boxes
         || !styles[0].unstyled
         || !plain_block(0)
@@ -38,20 +33,6 @@ pub(super) fn independent_text(
         })
     {
         return None;
-    }
-    for (i, item) in computed.iter().enumerate() {
-        let independent = match item.style.position {
-            Position::Static | Position::Relative => {
-                item.style.float == FloatSide::None || doc.ancestors(i).any(isolates_floats)
-            }
-            Position::Absolute => {
-                doc.elements[i].parent == Some(body) && grid_labels::fixed_empty_grid(doc, i, item)
-            }
-            Position::Sticky | Position::Fixed => false,
-        };
-        if !independent {
-            return None;
-        }
     }
     // The DOM is in preorder. Descend only through blocks whose width
     // comes from their containing block or an explicit length.
@@ -87,6 +68,9 @@ pub(super) fn independent_text(
             }
         });
     }
+    if labels.is_empty() || !independent_positions(doc, styles, computed, body) {
+        return None;
+    }
     // A label can change the height of every block around it. An offset
     // parent in an unaffected subtree moves together with its descendants.
     let containers: BTreeSet<_> = labels.iter().flat_map(|&i| doc.ancestors(i)).collect();
@@ -97,9 +81,33 @@ pub(super) fn independent_text(
         local(i)
             && (axis == 0 || doc.elements[i].parent != Some(body) || !inline(styles[i].display))
     };
-    (!labels.is_empty()
-        && crate::compare::only_subtree_geometry(doc, size, |i| {
-            local(i) && computed[i].style.position == Position::Relative
-        }))
+    crate::compare::only_subtree_geometry(doc, size, |i| {
+        local(i) && computed[i].style.position == Position::Relative
+    })
     .then_some(labels)
+}
+
+fn independent_positions(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    body: usize,
+) -> bool {
+    let isolates_floats = |i: usize| {
+        i > body
+            && styles[i].display != Display::Inline
+            && exact_layout_block::isolates_floats(&computed[i].style)
+    };
+    computed
+        .iter()
+        .enumerate()
+        .all(|(i, item)| match item.style.position {
+            Position::Static | Position::Relative => {
+                item.style.float == FloatSide::None || doc.ancestors(i).any(isolates_floats)
+            }
+            Position::Absolute => {
+                doc.elements[i].parent == Some(body) && grid_labels::fixed_empty_grid(doc, i, item)
+            }
+            Position::Sticky | Position::Fixed => false,
+        })
 }
