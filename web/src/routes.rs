@@ -1060,12 +1060,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
             || props::has_prop(plan, id, PropId::Popover)
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
-    let blurs = has_blur_handler(plan);
-    let blur = if blurs {
-        crate::active::events::focused_blur(plan)
-    } else {
-        String::new()
-    };
+    let blur = crate::active::events::focused_field(plan);
+    let blurs = !blur.is_empty();
     let parameters = |r: &RoutesRow| plan.str(r.pattern).split('/').any(|p| p.starts_with(':'));
     let captured_parent = plan.routes.iter().any(|row| {
         row.parent
@@ -1293,14 +1289,6 @@ fn route_frame(view: String, id: usize) -> Result<String, String> {
     let anchor = format!("key:'n{id}'+k,attrs:{{");
     let replacement = format!("{anchor}'data-route-frame':k,");
     checked_route_hooks(view, &[(&anchor, &replacement)])
-}
-
-/// Whether any field needs the `events::focused_blur` check. Deferred navigation
-/// reads this from the authored plan before the document selects its hooks.
-pub(crate) fn has_blur_handler(plan: &Plan) -> bool {
-    plan.handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Blur)
 }
 
 #[cfg(test)]

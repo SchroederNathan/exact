@@ -75,6 +75,18 @@ export function blurRedirectTests(page,once){
    expect(lost).toEqual(['/','/','kept',null,0,[[false],0,'/',true],['Uncaught InvalidStateError: stamp refused']]);
   });
  }
+ for(const name of ['blur-change-only','blur-change-only-release']){
+  test(name+' commits a departing edit before history without a blur handler',async()=>{
+   const accepted=[nativeEdit,'/detail','/detail','fresh','fresh',true,
+    [['pushState','/detail','fresh',false]],[['/detail','fresh']],[]];
+   expect(await sendEdit(name,'push')).toEqual(accepted);
+   expect(await sendEdit(name,'refuse')).toEqual([nativeEdit,'/','/','initial','initial',false,
+    [['pushState','/detail','fresh',false]],[],[]]);
+   const lost=await sendEdit(name,'push',s=>once(s,
+    '||document.activeElement._control===2&&document.activeElement._change',''));
+   expect([lost[3],lost[5],lost[7],lost[8]]).toEqual(['initial',false,[],[]]);
+  });
+ }
  for(const name of ['blur-retired','blur-retired-release']){
   test(name+' keeps the departing field mounted until change and blur have run',async()=>{
    const run=(kind,mutate)=>sendEdit(name,kind,mutate,'fresh',

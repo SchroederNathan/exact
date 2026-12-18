@@ -382,20 +382,47 @@ pub(crate) fn key_record(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool
 pub(crate) fn hover(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Hover)
 }
-/// The route commit's read of whether the focused node listens for `blur`, from what the
-/// listener's attachment writes: its `_events` entry where rows can carry several handlers,
-/// otherwise the `_retireBlur` mark (`runtime_for`). A document with an element always has an
-/// active element (the body when nothing else is focused), so the read does not guard it.
-pub(crate) fn focused_blur(plan: &Plan) -> String {
-    if multiple(plan) {
-        let row = admit_for(EventKind::Blur, true).expect("blur is admitted");
-        format!(
-            "||document.activeElement._events?.['{}:{:?}']",
-            row.dom, row.attachment
-        )
-    } else {
-        "||document.activeElement._retireBlur".into()
+fn handles_blur(plan: &Plan) -> bool {
+    plan.handlers.iter().any(|h| h.event == EventKind::Blur)
+}
+
+fn change_without_blur(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let listens = |event| {
+            node.handlers
+                .iter()
+                .any(|id| plan.handler(id).event == event)
+        };
+        node.node_type == exact_kernel_style::NodeType::TextInput as u8
+            && listens(EventKind::Change)
+            && !listens(EventKind::Blur)
+    })
+}
+
+/// Both the document and deferred navigation select the same field delivery code.
+pub(crate) fn departing_field(plan: &Plan) -> bool {
+    handles_blur(plan) || change_without_blur(plan)
+}
+
+/// Read the marks left by listener attachment. Only a text editor can deliver a
+/// pending change on blur. Discrete controls also have `_change`.
+pub(crate) fn focused_field(plan: &Plan) -> String {
+    let mut test = String::new();
+    if handles_blur(plan) {
+        if multiple(plan) {
+            let row = admit_for(EventKind::Blur, true).expect("blur is admitted");
+            test = format!(
+                "||document.activeElement._events?.['{}:{:?}']",
+                row.dom, row.attachment
+            );
+        } else {
+            test.push_str("||document.activeElement._retireBlur");
+        }
     }
+    if change_without_blur(plan) {
+        test.push_str("||document.activeElement._control===2&&document.activeElement._change");
+    }
+    test
 }
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     runtime_for_plan(plan, multiple(plan), input)

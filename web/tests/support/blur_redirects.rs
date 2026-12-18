@@ -61,6 +61,14 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         ),
     );
     super::covered_publications("blur-retired", &retired);
+    let change = replace_fixture(&retired, " blur=redirect", "");
+    let change = replace_fixture(&change, " blur=refuseBlur", "");
+    let change = replace_fixture(
+        &change,
+        "    saved = value",
+        "    saved = value\n    send reply = storeDraft(value)",
+    );
+    super::covered_publications("blur-change-only", &change);
     let deferred = super::publish_files(
         "blur-continuation",
         include_str!("../fixtures/turn-blur-continuation.contract"),

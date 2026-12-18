@@ -192,7 +192,7 @@ pub(crate) fn script(
         js.push_str(&crate::routes::opening_address());
     }
     let routed = routed && !standalone;
-    let route_blur = routed && crate::routes::has_blur_handler(plan);
+    let route_blur = routed && crate::active::events::departing_field(plan);
     plan.facts.route_blur.set(route_blur);
     controls.route_blur = route_blur;
     let kept_windows = if routed {

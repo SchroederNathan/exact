@@ -144,7 +144,7 @@ pub(crate) struct Facts {
     pub(crate) range_prior: Cell<bool>,
     pub(crate) filtered_text: Cell<bool>,
     pub(crate) covered_regions: Cell<bool>,
-    /// The emitted document has a live route session and a field that handles blur.
+    /// A live route session owns the change or blur of a departing field.
     pub(crate) route_blur: Cell<bool>,
     /// View emission found cached rows or mounted scopes that need rollback.
     pub(crate) cache_journal: Cell<bool>,
