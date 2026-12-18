@@ -285,13 +285,15 @@ fn observe_products(
     let mut recipient = None;
     match run("xcodebuild", &command) {
         Ok(report) => {
-            let mut targets = report
+            let targets = report
                 .lines()
-                .filter_map(|line| line.strip_prefix("Misdirected sheet recipient: "));
-            recipient = targets.next().map(String::from);
-            if recipient.as_deref() != Some("Alternate") || targets.next().is_some() {
+                .filter_map(|line| line.strip_prefix("Misdirected sheet recipient: "))
+                .collect::<Vec<_>>();
+            if targets == ["Alternate"] {
+                recipient = Some(targets[0].to_owned());
+            } else {
                 failures.push(format!(
-                    "expected a single digit in Alternate, got {recipient:?}"
+                    "expected one report naming Alternate as the recipient, got {targets:?}"
                 ));
             }
             for visit in visits {
