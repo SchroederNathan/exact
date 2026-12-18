@@ -434,7 +434,46 @@ export function blurRedirectTests(page,once){
    },send);
   },s=>once(mutate(s),'load=import(regionPaths[name])',
    "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
-  "!!navigation.currentEntry?.getState()?.router",init,options);
+  "globalThis.navigation ? !!navigation.currentEntry?.getState()?.router : !!history.state?.router",init,options);
+ }
+ for(const kind of ['back','link','link-replace','fallback']){
+  const link=kind.startsWith('link'),api=kind!=='fallback',classic=kind!=='link';
+  const name=link?'blur-scroll-release':'blur-two-view-release';
+  test(kind+' preserves the host record while a field redirect loads',async()=>{
+   const run=mutate=>heldRoutes(name,async(e,release)=>{
+    if(link)await e("get('modal-blur').focus();click('link')");
+    else await e("click('push');get('modal-blur').focus();"+(api?'navigation.back().finished':'history.back()'));
+    await fixtureReady({evaluate:e},name,"window.waiting==='redirected'");
+    const arrived=link?'/detail':'/';
+    expect(await e("location.pathname")).toBe(arrived);
+    await e(classic?"history.replaceState({...history.state,host:'keep'},'',location.href)"
+     :"navigation.updateCurrentEntry({state:{...navigation.currentEntry.getState(),host:'keep'}})");
+    await fixtureReady({evaluate:e},name,"!globalThis.navigation?.transition");
+    await release('redirected');
+    return e(`(()=>{
+     const [path,view,count,,posts,blurs,errors]=readState();
+     const record=globalThis.navigation?navigation.currentEntry.getState():history.state;
+     return [path,view,count,posts,blurs,errors,record?.router?.stack.at(-1)[2]??null,
+      record?.host??null,history.state?.host??null,globalThis.navigation?.canGoForward??null];
+    })()`);
+   },mutate,api?'':"Object.defineProperty(window,'navigation',{value:undefined})");
+   const moved=['/redirect','/redirect','1',[['/redirect','redirect']],['modal-blur'],[],'/redirect'];
+   const expected=[...moved,classic&&api?null:'keep',classic?'keep':null,api?!link:null];
+   expect(await run()).toEqual(expected);
+   if(kind==='back'){
+    const lost=await run(s=>once(s,"e.navigationType==='replace'&&e.from?.key","false&&e.from?.key"));
+    expect(lost).toEqual(['/','/detail','0',[],['modal-blur'],[],null,null,'keep',true]);
+    const removed=await run(s=>once(s,'arrival&&globalThis.navigation?history.state:null','null'));
+    expect(removed).toEqual([...moved,null,null,true]);
+   }else if(kind==='link-replace'){
+    const stolen=await run(s=>once(s,"if(traversing==='link'&&turn.waits?.arrival)return 'Deferred';",""));
+    expect(stolen.slice(0,6)).toEqual(['/detail','/detail','0',[],['modal-blur'],[]]);
+   }else{
+    const stale=await run(s=>once(s,"url&&(traversing===true||traversing==='link')?readRecord()",
+     "traversing===true&&url?current()"));
+    expect(stale).toEqual([...moved,null,null,api?false:null]);
+   }
+  });
  }
  function observeFence(){
   const read=Storage.prototype.getItem;

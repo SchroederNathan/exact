@@ -1,5 +1,6 @@
 let regionScope;
 function turn(...a){
+  if(traversing==='link'&&turn.waits?.arrival)return 'Deferred';
   const v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;
   /*field-retry{*/if(routeBlur.field&&(p||v==='Accepted'))routeBlur.steps.push(()=>turn(...a));/*}else{*//*}field-retry*/
   if(!p)return v;
@@ -25,7 +26,7 @@ function regionWait(p,slot,token){
   p.then(()=>resume(true),e=>{resume(false);console.error(e)});
 }
 if(globalThis.navigation)globalThis.navigation.addEventListener('currententrychange',e=>{
-  if(e.navigationType)turn.waits=null;
+  if(e.navigationType&&!(e.navigationType==='replace'&&e.from?.key===historyEntry().key&&e.from.url===location.href))turn.waits=null;
 },true);
 else addEventListener('popstate',()=>{turn.waits=null},true);
 addEventListener('pagehide',({persisted})=>{
