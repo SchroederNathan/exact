@@ -117,10 +117,12 @@ export function blurRedirectTests(page,once){
  for(const name of ['blur-follow','blur-follow-release']){
   test(name+' delivers the navigate window once when a refused blur retries the link',async()=>{
    const run=mutate=>page(name,async e=>{
-    await e(`const replace=history.replaceState;
+    await e(`const replace=history.replaceState,log=console.error;
+     const refusal=new DOMException('refused','SecurityError');
+     console.error=error=>{if(error===refusal)effects.push(['reported']);else log(error)};
      history.replaceState=function(...args){
       effects.push(['replace',args[2]]);
-      if(args[2]==='/other')throw new DOMException('refused','SecurityError');
+      if(args[2]==='/other')throw refusal;
       return replace.apply(this,args);
      };
      get('modal-blur').focus();click('link');`);
@@ -131,9 +133,12 @@ export function blurRedirectTests(page,once){
    const opened=[['open','/other','/detail'],['focus','/detail'],['message','focus','/detail']];
    const refused=['replace','/other'];
    const visit=effects=>['/detail',false,'0',effects,[]];
-   expect(await run()).toEqual(visit([refused,...opened]));
+   const reported=['reported'];
+   expect(await run()).toEqual(visit([refused,reported,...opened]));
+   const silent=await run(s=>once(s,'console.error(turn.error);',''));
+   expect(silent).toEqual(visit([refused,...opened]));
    const early=await run(s=>once(s,'if(browserCommands)browserCommands.push([deliverWindow])','if(false)browserCommands.push([deliverWindow])'));
-   expect(early).toEqual(visit([...opened,refused,['focus','/detail'],['message','nav','/detail']]));
+   expect(early).toEqual(visit([...opened,refused,reported,['focus','/detail'],['message','nav','/detail']]));
   });
  }
  for(const [name,kind,path] of [['blur-window','push','/other'],['blur-window-release','cold','/redirect']]){

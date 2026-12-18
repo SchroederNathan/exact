@@ -189,7 +189,9 @@ function writeRecord(fields/*retry-stamp{*/,arrived/*}else{*//*}retry-stamp*/){
   routeBlur.restore=historyEntry().key;
   try{
     const result=turn(...args);
-    return result==='CommitRefused'&&arrival.redirected?turn(...args):result;
+    if(result!=='CommitRefused'||!arrival.redirected)return result;
+    console.error(turn.error);
+    return turn(...args);
   }finally{routeBlur.arrival=null}
 }
 /*}else{*//*}commit-blur*/function routeFocus(){/*field-blur{*//*commit-blur{*/
