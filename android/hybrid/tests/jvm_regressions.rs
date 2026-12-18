@@ -57,7 +57,7 @@ impl Drop for TempDir {
 #[test]
 #[ignore = "compiles Android hybrid Kotlin host against android-36/android.jar and runs AndroidHybridRegressionTest on the JVM"]
 fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
-    let jdk = tools::Jdk::resolve();
+    let jdk = tools::Jdk::resolve(&["java", "javac"]);
     let android_jar = tools::android_jar(36, false);
     let (kotlinc, stdlib) = tools::kotlin(&jdk);
 
@@ -443,7 +443,7 @@ object PlainStubParityTest {
 #[test]
 #[ignore = "compiles the Android app file reader with kotlinc and runs AppFilesTest on the JVM"]
 fn app_files_resolve_like_apple_and_refuse_each_seed() {
-    let jdk = tools::Jdk::resolve();
+    let jdk = tools::Jdk::resolve(&["java"]);
     let (kotlinc, stdlib) = tools::kotlin(&jdk);
     let root = repo_root().join("android/hybrid");
     let reader = root.join("app/src/main/java/exact/android/images/AppFiles.kt");

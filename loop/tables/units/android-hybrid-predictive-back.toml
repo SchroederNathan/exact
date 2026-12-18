@@ -34,4 +34,4 @@ paths = [
     "scene/src",
 ]
 
-reason = "Exercise the native Back fence without the dialog host or the first-tab feature. Run every Rust configuration on hosts without the Android SDK or Kotlin."
+reason = "Exercise the native Back fence without the dialog host or the first-tab feature. This configuration runs without the Android SDK or Kotlin."

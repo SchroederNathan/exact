@@ -117,25 +117,26 @@ pub(super) fn missing_mac_runtime(path: &Path, code: Option<i32>, stderr: &[u8])
 pub struct Jdk(Option<PathBuf>);
 
 impl Jdk {
-    pub fn resolve() -> Self {
+    pub fn resolve(programs: &[&str]) -> Self {
+        let required = || format!("{} 17 or newer", programs.join(" and "));
         if let Some(home) = setting("JAVA_HOME") {
-            return Self::at(Some(home)).unwrap_or_else(|reason| {
-                panic!("JAVA_HOME requires Java and javac 17 or newer. {reason}")
-            });
+            return Self::at(Some(home), programs)
+                .unwrap_or_else(|reason| panic!("JAVA_HOME requires {}. {reason}", required()));
         }
         let studio = "/Applications/Android Studio.app/Contents/jbr/Contents/Home";
-        Self::at(Some(studio.into()))
-            .or_else(|_| Self::at(None))
-            .unwrap_or_else(|reason| {
+        Self::at(Some(studio.into()), programs).unwrap_or_else(|bundled| {
+            Self::at(None, programs).unwrap_or_else(|path| {
                 unavailable(&format!(
-                    "PATH requires Java and javac 17 or newer. {reason}"
+                    "Need {}. Android Studio reported {bundled}. PATH reported {path}.",
+                    required()
                 ))
             })
+        })
     }
 
-    pub(super) fn at(home: Option<PathBuf>) -> Result<Self, String> {
+    pub(super) fn at(home: Option<PathBuf>, programs: &[&str]) -> Result<Self, String> {
         let jdk = Self(home);
-        for name in ["java", "javac"] {
+        for &name in programs {
             let mut cmd = jdk.command(name);
             let path = Path::new(cmd.get_program()).display().to_string();
             let out = match cmd.arg("-version").output() {
@@ -345,7 +346,7 @@ pub fn kotlin(jdk: &Jdk) -> (impl Fn() -> Command + '_, PathBuf) {
     let cache = setting("HOME").map(|home| home.join(".gradle/caches/modules-2/files-2.1"));
     let (program, args, stdlib) =
         kotlin_from(candidates, library, selected.is_some(), cache.as_deref()).unwrap_or_else(
-            || unavailable("no Kotlin compiler and matching standard library installed or cached"),
+            || unavailable("no Kotlin compiler and matching library in Android Studio, ~/.local/kotlinc, PATH or the Gradle cache"),
         );
     let command = move || {
         let mut cmd = jdk.command(&program);
@@ -422,18 +423,20 @@ fn cached_command(
     let (version, compiler, stdlib) = cached_kotlin(cache, library)?;
     let mut jars = vec![compiler, stdlib.clone()];
     let jar = |module, release| cached_jar(cache, module, release);
-    // Script runtime follows the compiler version. Reflection can be an older dependency.
-    let reflect = "org.jetbrains.kotlin/kotlin-reflect";
+    // Reflection can be an older dependency of the compiler.
     jars.extend(jar(
         "org.jetbrains.kotlin/kotlin-script-runtime",
-        Some(&version),
+        Release::Exact(&version),
     ));
-    jars.extend(jar(reflect, Some(&version)).or_else(|| jar(reflect, None)));
+    jars.extend(jar(
+        "org.jetbrains.kotlin/kotlin-reflect",
+        Release::Prefer(&version),
+    ));
     jars.extend(jar(
         "org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm",
-        None,
+        Release::Latest,
     ));
-    jars.extend(jar("org.jetbrains/annotations", None));
+    jars.extend(jar("org.jetbrains/annotations", Release::Latest));
     let args = vec![
         "-cp".into(),
         env::join_paths(jars).unwrap(),
@@ -488,16 +491,25 @@ impl Search {
     }
 }
 
-pub(super) fn cached_jar(cache: &Path, module: &str, release: Option<&str>) -> Option<PathBuf> {
+pub(super) enum Release<'a> {
+    Latest,
+    Exact(&'a str),
+    Prefer(&'a str),
+}
+
+pub(super) fn cached_jar(cache: &Path, module: &str, release: Release<'_>) -> Option<PathBuf> {
     let mut search = Search::default();
-    let result = search
-        .jars(cache, module)
-        .into_iter()
-        .find(|(v, _)| release.is_none_or(|r| v == r));
+    let jars = search.jars(cache, module);
+    let exact = |version: &str| jars.iter().find(|(v, _)| v == version);
+    let result = match release {
+        Release::Latest => jars.first(),
+        Release::Exact(v) => exact(v),
+        Release::Prefer(v) => exact(v).or_else(|| jars.first()),
+    };
     if result.is_none() {
         search.check();
     }
-    result.map(|(_, path)| path)
+    result.map(|(_, path)| path.clone())
 }
 
 pub(super) fn cached_kotlin(

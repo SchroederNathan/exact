@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 #[path = "../jvm/tools.rs"]
 mod tools;
-use tools::{cached_jar, cached_kotlin};
+use tools::{cached_jar, cached_kotlin, Release};
 
 #[derive(Clone)]
 struct ParityCase {
@@ -484,7 +484,7 @@ fn a_broken_launcher_is_distinct_from_a_missing_compiler() {
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let java = bin.join("java");
-    let find = || tools::Jdk::at(Some(dir.path().into()));
+    let find = || tools::Jdk::at(Some(dir.path().into()), &["java", "javac"]);
     assert!(matches!(find(), Err(e) if e.ends_with("not found")));
     for (script, expected) in [
         ("#!/missing/interpreter\n", "cannot run"),
@@ -543,15 +543,21 @@ fn gradle_fallback_selects_the_newest_primary_jar() {
     };
     jar("2.5.0", "-sources");
     jar("2.4.20", "-javadoc");
-    assert_eq!(cached_jar(cache.path(), module, None), None);
+    assert_eq!(cached_jar(cache.path(), module, Release::Latest), None);
     jar("2.4.9", "");
     let expected = jar("2.4.10", "");
     assert_eq!(
-        cached_jar(cache.path(), module, Some("2.4.9")),
+        cached_jar(cache.path(), module, Release::Exact("2.4.9")),
         Some(jar("2.4.9", ""))
     );
-    assert_eq!(cached_jar(cache.path(), module, Some("2.3.0")), None);
-    assert_eq!(cached_jar(cache.path(), module, None), Some(expected));
+    assert_eq!(
+        cached_jar(cache.path(), module, Release::Exact("2.3.0")),
+        None
+    );
+    assert_eq!(
+        cached_jar(cache.path(), module, Release::Latest),
+        Some(expected)
+    );
 }
 
 #[cfg(unix)]
@@ -672,10 +678,20 @@ fn gradle_kotlin_uses_the_newest_complete_release() {
             .downcast_ref::<String>()
             .unwrap()
             .starts_with("cannot resolve"));
+        let older = jar("kotlin-reflect", "2.3.0");
+        let matching = jar("kotlin-reflect", "2.4.10");
+        fs::remove_file(&matching).unwrap();
+        std::os::unix::fs::symlink(cache.join("absent"), &matching).unwrap();
         let (program, args, library) = find(Some(cache)).expect("a complete cached compiler");
         assert_eq!(program, Path::new("java"));
         assert_eq!(library, expected.2);
-        assert!(std::env::split_paths(&args[1]).any(|jar| jar == expected.1));
+        let paths: Vec<_> = std::env::split_paths(&args[1]).collect();
+        assert!(paths.contains(&expected.1) && paths.contains(&older));
+        fs::remove_file(&matching).unwrap();
+        fs::write(&matching, []).unwrap();
+        let (_, args, _) = find(Some(cache)).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&args[1]).collect();
+        assert!(paths.contains(&matching) && !paths.contains(&older));
     }
     let directory =
         cache.join("org.jetbrains.kotlin/kotlin-stdlib/2.5.0/hash/kotlin-stdlib-2.5.0.jar");
@@ -698,7 +714,7 @@ fn an_unreadable_gradle_jar_is_a_probe_error() {
     fs::create_dir_all(&hash).unwrap();
     let jar = hash.join("kotlin-stdlib-2.4.0.jar");
     let reject = |prefix: &str| {
-        let error = std::panic::catch_unwind(|| cached_jar(cache.path(), module, None))
+        let error = std::panic::catch_unwind(|| cached_jar(cache.path(), module, Release::Latest))
             .expect_err("a broken cache entry must fail");
         let reason = error.downcast_ref::<String>().unwrap();
         assert!(
@@ -721,7 +737,10 @@ fn an_unreadable_gradle_jar_is_a_probe_error() {
         .join("2.3.0/hash/kotlin-stdlib-2.3.0.jar");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
     fs::write(&other, []).unwrap();
-    assert_eq!(cached_jar(cache.path(), module, None), Some(other));
+    assert_eq!(
+        cached_jar(cache.path(), module, Release::Latest),
+        Some(other)
+    );
 }
 
 #[test]
@@ -758,7 +777,13 @@ fn probe_children_ignore_option_and_launcher_overrides() {
         fs::write(file, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
         fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let jdk = tools::Jdk::at(Some(home.into())).unwrap();
+    let jdk = tools::Jdk::at(Some(home.into()), &["java", "javac"]).unwrap();
+    fs::remove_file(&javac).unwrap();
+    assert!(tools::Jdk::at(Some(home.into()), &["java"]).is_ok());
+    assert!(matches!(
+        tools::Jdk::at(Some(home.into()), &["java", "javac"]),
+        Err(e) if e.ends_with("javac not found")
+    ));
     for program in ["java", "javac", "kotlinc", "bash"] {
         let command = jdk.command(program);
         for key in [
@@ -918,7 +943,7 @@ fn android_predictive_back_jvm_compile_and_regressions() {
         "run with RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' so CoreEngine back-guard and fence enforcement are compiled"
     );
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let jdk = tools::Jdk::resolve();
+    let jdk = tools::Jdk::resolve(&["java", "javac"]);
     let android_jar = tools::android_jar(36, true);
     let (kotlinc, kotlin_stdlib) = tools::kotlin(&jdk);
     let stage = TempDir::new("exact-pb-jvm");

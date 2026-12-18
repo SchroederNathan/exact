@@ -946,7 +946,7 @@ component NotFound:
     #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
     fn jvm_native_view_host_suite_runs() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let jdk = tools::Jdk::resolve();
+        let jdk = tools::Jdk::resolve(&["java", "javac"]);
         let android_jar = tools::android_jar(36, true);
         let (kotlinc, kotlin_stdlib) = tools::kotlin(&jdk);
 
