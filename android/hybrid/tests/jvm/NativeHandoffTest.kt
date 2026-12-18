@@ -121,6 +121,7 @@ internal object NativeHandoffTest {
             }
             child.parentId = wrapper.id
             pane.children = intArrayOf(wrapper.id)
+            check(drag() == transferred)
             check(drag(afterDown = { wrapper.gestureSpec = "pan" }) == retained)
             check(drag(afterDown = { wrapper.gestureSpec = "" }) == retained)
             val handle = CanvasMotion(HEIGHT_HANDLE, 1, 0, 0f, 0f, 1f, null)
