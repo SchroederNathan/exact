@@ -584,6 +584,63 @@ fn unmeasured_vertical_text_requires_independent_offsets() {
 }
 
 #[test]
+fn a_shared_ascent_cancels_in_vertical_flex_columns() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for (display, second) in [("block", 11), ("flex", 21), ("grid", 21)] {
+            let (edges, words) = if display == "block" {
+                ("", "One<br>Two")
+            } else {
+                ("border:5px solid;padding:5px;", "<div>One<br>Two</div>")
+            };
+            let page = format!(
+                r#"<div id="t" style="display:flex;flex-direction:column;align-items:baseline;
+                     writing-mode:{mode};font:10px/10px monospace;border:3px solid">
+                   <div style="writing-mode:horizontal-tb;display:{display};{edges}padding-left:30px;margin-left:10px"
+                        data-offset-y="11">{words}</div>
+                   <div style="writing-mode:horizontal-tb" data-offset-y="{second}">Next</div></div>"#
+            );
+            admit(&page, CHECK);
+            admit(&page.replace("10px/10px", "20px/20px"), CHECK);
+            let wrong = page.replace("data-offset-y=\"11\"", "data-offset-y=\"0\"");
+            let result = fixture(&wrong, CHECK, crate::seeds::HARNESS);
+            assert!(matches!(result.outcome, Outcome::Differs(_)));
+        }
+    }
+}
+
+#[test]
+fn a_common_ascent_requires_one_group_and_one_face() {
+    let page = r#"<div id="t" style="position:relative;display:flex;flex-direction:column;
+        align-items:baseline;writing-mode:vertical-lr;width:200px;font:10px/10px monospace">
+        <div style="writing-mode:horizontal-tb;padding-top:10px;margin-top:5px" data-offset-y="5">One<br>Two</div>
+        <div style="writing-mode:horizontal-tb;border:2px solid" data-offset-y="13">Next</div></div>"#;
+    admit(page, CHECK);
+    for alteration in [
+        "font-size:12px",
+        "font-weight:bold",
+        "font-family:serif",
+        "line-height:12px",
+        "align-self:last baseline",
+        "align-self:center",
+        "margin-top:auto",
+        "height:20px",
+        "writing-mode:vertical-rl",
+        "font-family:Ahem",
+    ] {
+        refuse(&page.replace("border:2px solid", alteration), CHECK, "font");
+    }
+    for unsafe_page in [
+        page.replace("Next", ""),
+        page.replace("Next", "Two words"),
+        page.replace("width:200px", "width:200px;flex-wrap:wrap"),
+        page.replace("data-offset-y", "data-offset-x"),
+        page.replace("data-offset-y", "data-expected-height"),
+    ] {
+        refuse(&unsafe_page, CHECK, "font");
+    }
+}
+
+#[test]
 fn vertical_rows_export_the_shared_baseline_before_the_edge_item() {
     for (layout, x) in [
         ("display:flex", 36),

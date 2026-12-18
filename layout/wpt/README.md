@@ -241,10 +241,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
   The unstyled body must contain one flex or grid container with a fixed
   width and automatic height. The items must occupy a single flex line
-  or a grid with only automatic and fixed tracks. All items must be baseline-aligned with automatic
-  sizes. A nested flex row or grid may wrap a single unstyled text block.
+  or a grid with only automatic and fixed tracks. All items must be
+  baseline-aligned with automatic sizes. A nested flex row or grid may
+  contain a single unstyled text block.
   Refuse aspect ratios, percentage edges, bounds, generated boxes and
   scripted changes. Only the direct items' horizontal offsets may be checked.
+
+  In a vertical flex column, the items may instead share the first
+  baseline of horizontal words. Require `nowrap`, a fixed or automatic
+  width and the same regular monospace size and line height throughout
+  the group. Only vertical offsets qualify. Subtracting the common
+  ascent shifts the group's baseline and every item's baseline by the
+  same amount, so each offset stays the same.
+
   Both browser documents retain the words, line breaks and font families
   and must fit the viewport.
   [CSS Align 3 §9](https://www.w3.org/TR/css-align-3/#baseline-rules) ·
@@ -308,8 +317,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Forced breaks.** An unstyled, non-clearing `br` emits a forced break
   in a block or inline-block with normal white space. In a measured text
   run, each line contains ASCII letters or digits in verified Ahem, with
-  optional internal spaces. The vertical baseline case above uses the
-  line height alone.
+  optional internal spaces. The baseline cases above need no glyph advances.
   In an atomic run, each line contains one empty, in-flow inline-block
   with the parent’s writing mode, nonnegative pixel margins, a definite
   block size of at least one parent em and no maximum block size. The

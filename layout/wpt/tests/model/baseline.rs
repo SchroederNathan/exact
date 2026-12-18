@@ -47,7 +47,33 @@ fn simple_tracks(style: &BoxStyle) -> bool {
         })
 }
 
-fn shares_baseline(container: &BoxStyle, item: &BoxStyle) -> bool {
+fn offset_axis(container: &BoxStyle) -> Option<usize> {
+    let vertical = container.writing.mode.is_vertical();
+    let width = container.size[usize::from(vertical)];
+    let height = container.size[usize::from(!vertical)];
+    if height != LengthValue::Auto {
+        return None;
+    }
+    let column = container.flex_direction == FlexDirection::Column;
+    let nowrap = container.flex_wrap == FlexWrap::Nowrap;
+    if container.display == Display::Flex && vertical && column && nowrap {
+        return (width == LengthValue::Auto || width.is_nonneg_finite_px()).then_some(1);
+    }
+    if !width.is_nonneg_finite_px() {
+        return None;
+    }
+    match container.display {
+        // A column with no height limit has one line even with wrap-reverse.
+        Display::Flex if !vertical && column => Some(0),
+        Display::Flex if vertical && container.flex_direction == FlexDirection::Row && nowrap => {
+            Some(0)
+        }
+        Display::Grid if simple_tracks(container) => Some(0),
+        _ => None,
+    }
+}
+
+fn shares_vertical_baseline(container: &BoxStyle, item: &BoxStyle) -> bool {
     if container.display == Display::Flex {
         return matches!(
             item.alignment_in(container),
@@ -147,7 +173,7 @@ impl Build<'_, '_, '_> {
 
     // A single flex line or grid with no axis coupling cannot use the
     // words' inline advances to place an item along its block axis.
-    pub(super) fn baseline_lines(&self) -> Option<BTreeMap<usize, LayoutUnit>> {
+    pub(super) fn baseline_lines(&self) -> Option<BTreeMap<usize, LeafMetrics>> {
         let body = self.doc.elements.iter().position(|e| e.name == "body")?;
         if [0, body]
             .iter()
@@ -161,36 +187,43 @@ impl Build<'_, '_, '_> {
             return None;
         };
         let container = &self.computed[parent].style;
-        let vertical = container.writing.mode.is_vertical();
-        if !crate::compare::only_item_offsets(self.doc, parent, 0)
+        let axis = offset_axis(container)?;
+        if !crate::compare::only_item_offsets(self.doc, parent, axis)
             || !independent_axes(container)
             || !matches!(container.position, Position::Static | Position::Relative)
-            || !container.size[usize::from(vertical)].is_nonneg_finite_px()
-            || container.size[usize::from(!vertical)] != LengthValue::Auto
             || self.computed[parent].text.white_space != WhiteSpace::Normal
         {
             return None;
         }
-        match container.display {
-            Display::Flex if !vertical && container.flex_direction == FlexDirection::Column => (),
-            Display::Flex
-                if vertical
-                    && container.flex_direction == FlexDirection::Row
-                    && container.flex_wrap == FlexWrap::Nowrap =>
-            {
-                ()
-            }
-            Display::Grid if simple_tracks(container) => (),
-            _ => return None,
-        }
         let mut lines = BTreeMap::new();
+        let mut common = None;
         for item in self.blocks(parent)? {
             let style = &self.computed[item].style;
-            if !style.writing.mode.is_vertical() || !shares_baseline(container, style) {
-                return None;
-            }
             let block = self.text_block(item)?;
-            lines.insert(block, self.fixed_height(block)?);
+            let height = self.fixed_height(block)?;
+            let mut line = LeafMetrics::fixed([LayoutUnit::ZERO, height]);
+            line.baseline = Some(if axis == 0 {
+                if !style.writing.mode.is_vertical() || !shares_vertical_baseline(container, style)
+                {
+                    return None;
+                }
+                // An even line height puts the central baseline at its midpoint.
+                LayoutUnit::from_raw(height.raw() / 2)
+            } else {
+                let font = self.styles[block].font;
+                let metrics = (font.size, height);
+                if style.writing.mode != WritingMode::HorizontalTb
+                    || style.alignment_in(container) != AlignItems::Baseline
+                    || !font.monospace()
+                    || *common.get_or_insert(metrics) != metrics
+                {
+                    return None;
+                }
+                // All first baselines contain the same ascent. Subtract it
+                // from every baseline and the group maximum shifts equally.
+                LayoutUnit::ZERO
+            });
+            lines.insert(block, line);
         }
         Some(lines)
     }
@@ -200,12 +233,8 @@ impl Build<'_, '_, '_> {
         key: NodeKey,
         writing: Writing,
         text: &str,
-        height: LayoutUnit,
+        line: LeafMetrics,
     ) -> Result<(), String> {
-        // Even line heights put the central baseline exactly halfway
-        // across the line regardless of the face's ascent and descent.
-        let mut line = LeafMetrics::fixed([LayoutUnit::ZERO, height]);
-        line.baseline = Some(LayoutUnit::from_raw(height.raw() / 2));
         for word in text.split('\u{2028}') {
             if word.is_empty() || !word.bytes().all(|c| c.is_ascii_alphanumeric()) {
                 return Err("font".into());

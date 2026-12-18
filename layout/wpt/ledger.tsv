@@ -3,7 +3,7 @@ css/CSS2	18	13	0	5	0	0	3fc1a34dcbc5f5af880ead3de4f7d774f8ecb9feaafcc160a6c09cb35
 css/css-align	107	66	0	41	0	0	fc6b8518584a21126a6d587276a5b464a2c816e04d95b5270af51a5892222bbb
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	112	0	123	0	0	6b7bc40c9303be4f0cd55da8abee207c21246a08d1d9a8c7c915b4872093328f
+css/css-flexbox	235	118	0	117	0	0	85fdc92ae8b9948f7687f6f1e4079e5e333ca42f3fe65819f25ac995aea17e43
 css/css-grid	574	230	0	344	0	0	347448b09f25b072c53e05379876367fc14fc3062ff024722e580f61fc638d19
 css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-sizing	100	33	0	67	0	0	2d0abda0d00aa96670cfc62737651a5181ab3776c752f2b68518239a43c6336e
@@ -141,6 +141,12 @@ css/css-flexbox/align-items-baseline-column-vert-rl-flexbox-item.html
 css/css-flexbox/align-items-baseline-column-vert-rl-grid-item.html
 css/css-flexbox/align-items-baseline-column-vert-rl-items.html
 css/css-flexbox/align-items-baseline-row-horz.html
+css/css-flexbox/align-items-baseline-vert-lr-column-horz-flexbox-item.html
+css/css-flexbox/align-items-baseline-vert-lr-column-horz-grid-item.html
+css/css-flexbox/align-items-baseline-vert-lr-column-horz-items.html
+css/css-flexbox/align-items-baseline-vert-rl-column-horz-flexbox-item.html
+css/css-flexbox/align-items-baseline-vert-rl-column-horz-grid-item.html
+css/css-flexbox/align-items-baseline-vert-rl-column-horz-items.html
 css/css-flexbox/alignment/flex-align-baseline-001.html
 css/css-flexbox/alignment/flex-align-baseline-002.html
 css/css-flexbox/alignment/flex-align-baseline-003.html

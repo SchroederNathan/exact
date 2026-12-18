@@ -1008,7 +1008,7 @@ struct Build<'a, 'doc, 'font> {
     tree: &'a mut SimpleTree,
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
-    fixed_lines: BTreeMap<usize, LayoutUnit>,
+    fixed_lines: BTreeMap<usize, LeafMetrics>,
 }
 
 fn css_whitespace(text: &str) -> bool {
@@ -1273,8 +1273,8 @@ impl Build<'_, '_, '_> {
                         continue;
                     }
                     if !verified_font {
-                        if let Some(&height) = self.fixed_lines.get(&index) {
-                            self.add_lines(key, style.writing, text, height)?;
+                        if let Some(&line) = self.fixed_lines.get(&index) {
+                            self.add_lines(key, style.writing, text, line)?;
                             continue;
                         }
                         if unmeasured_text || node.parent.is_some_and(|p| self.fixed_grids[p]) {
