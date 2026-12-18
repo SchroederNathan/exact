@@ -2,7 +2,18 @@
 
 #[test]
 fn android_selects_pan_and_image_error_delivery_independently() {
-    let path = std::env::temp_dir().join(format!("android-events-{}.plan", std::process::id()));
+    use std::io::Write;
+    struct PlanFile(std::path::PathBuf);
+    impl Drop for PlanFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let name = format!("android-events-{}-{stamp}.plan", std::process::id());
     for (body, expected) in [
         ("text \"Hello\"", "0 0 0"),
         ("image \"photo\"", "1 0 0"),
@@ -26,10 +37,14 @@ fn android_selects_pan_and_image_error_delivery_independently() {
 "#
         ))
         .unwrap();
-        std::fs::write(&path, plan.encode()).unwrap();
+        let path = std::env::temp_dir().join(&name);
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        let scratch = PlanFile(path);
+        file.write_all(&plan.encode()).unwrap();
+        drop(file);
         let run = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
             .args(["--has-images", "--has-pan", "--has-image-errors"])
-            .arg(&path)
+            .arg(&scratch.0)
             .output()
             .unwrap();
         assert!(run.status.success(), "{run:?}");
@@ -39,7 +54,6 @@ fn android_selects_pan_and_image_error_delivery_independently() {
             "{body}"
         );
     }
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
