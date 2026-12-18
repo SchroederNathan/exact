@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "support/blur_redirects.rs"]
 mod blur_redirects;
+use blur_redirects::change_before_blur;
 #[path = "support/script_bytes.rs"]
 mod script_bytes;
 use script_bytes::{inline_script_sizes, script_failures};
@@ -218,27 +219,6 @@ component Trigger(onExit: action(), keyName: string):
     column:
       input blur=onExit aria-label="Redirect" testId=keyName
 "#;
-
-fn change_before_blur(source: &str) -> String {
-    let edit = replace_fixture(source, "    showModal(\"notice\")\n", "");
-    let edit = replace_fixture(
-        &edit,
-        "  state divisor = 0",
-        r#"  state saved = "initial"
-  action commit(value: string):
-    saved = value
-    showModal("notice")
-  state divisor = 0"#,
-    );
-    let edit = replace_fixture(&edit, "storeDraft(\"redirect\")", "storeDraft(saved)");
-    replace_fixture(
-        &edit,
-        "      input blur=redirect",
-        r#"      text saved testId="saved"
-      text (match failure(reply) { case some(f) => f.code, case none => "none" }) testId="failure"
-      input value=saved change=commit blur=redirect"#,
-    )
-}
 
 #[test]
 fn route_blur_fixtures_publish() {
@@ -1107,12 +1087,31 @@ impl RedoScriptRatchet {
             .or_else(|| limits.release_ceilings.remove(name))
             .unwrap_or_else(|| base.iter().map(|bytes| bytes + 130).collect());
         let sizes = inline_script_sizes(document);
+        if matches!(
+            name,
+            "member-selector-12-release" | "member-selector-distinct-16-release"
+        ) {
+            let html = std::fs::read_to_string(document).unwrap();
+            assert!(
+                split_boot(&html),
+                "{name} needs one import map and one boot"
+            );
+        }
         script_failures(name, &sizes, &ceiling)
     }
 }
 
+fn split_boot(html: &str) -> bool {
+    let tags = html
+        .split("<script")
+        .skip(1)
+        .map(|tag| tag.split('>').next().unwrap());
+    tags.eq([r#" type="importmap""#, ""])
+}
+
 #[test]
 fn seeded_covered_member_script_ceiling_refuses_growth() {
+    assert!(!split_boot("<script>a()</script><script>b()</script>"));
     assert!(script_failures("member", &[25, 39], &[25, 40]).is_empty());
     assert!(script_failures("member", &[25], &[25, 40]).is_empty());
     assert_eq!(

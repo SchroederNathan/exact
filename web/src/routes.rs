@@ -608,14 +608,12 @@ pub(crate) fn prelude(plan: &Plan, covered_in_head: bool, split: bool) -> String
 mod route_walk;
 
 pub(crate) fn url_prelude(plan: &Plan) -> String {
-    emit_url_prelude(plan, || full_codec(plan))
-}
-
-fn full_codec(plan: &Plan) -> String {
-    plan.facts
-        .url_prelude
-        .get_or_init(|| codec::emit_for_plan(plan))
-        .clone()
+    emit_url_prelude(plan, || {
+        plan.facts
+            .url_prelude
+            .get_or_init(|| codec::emit_for_plan(plan))
+            .clone()
+    })
 }
 
 fn emit_url_prelude(_plan: &Plan, write: impl FnOnce() -> String) -> String {

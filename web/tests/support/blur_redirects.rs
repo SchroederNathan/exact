@@ -1,4 +1,25 @@
-use super::{change_before_blur, publish, replace_fixture};
+use super::{publish, replace_fixture};
+
+pub(super) fn change_before_blur(source: &str) -> String {
+    let edit = replace_fixture(source, "    showModal(\"notice\")\n", "");
+    let edit = replace_fixture(
+        &edit,
+        "  state divisor = 0",
+        r#"  state saved = "initial"
+  action commit(value: string):
+    saved = value
+    showModal("notice")
+  state divisor = 0"#,
+    );
+    let edit = replace_fixture(&edit, "storeDraft(\"redirect\")", "storeDraft(saved)");
+    replace_fixture(
+        &edit,
+        "      input blur=redirect",
+        r#"      text saved testId="saved"
+      text (match failure(reply) { case some(f) => f.code, case none => "none" }) testId="failure"
+      input value=saved change=commit blur=redirect"#,
+    )
+}
 
 pub(super) fn publish_redirects(source: &str, redirect: &str) {
     let deferred = super::publish_files(

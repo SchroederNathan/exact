@@ -531,7 +531,6 @@ fn rich_codec_spec() -> CodecSpec {
         reserve_literals: false,
         has_splits: false,
         has_open_window: false,
-        parameter_comparisons: Default::default(),
     }
 }
 

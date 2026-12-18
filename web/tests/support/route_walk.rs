@@ -1,22 +1,11 @@
-use super::{
-    codec::{emit_codec, CodecSpec},
-    emit_url_prelude, Plan,
-};
-use std::{
-    cell::Cell,
-    collections::HashSet,
-    fmt::Write,
-    hash::{BuildHasherDefault, DefaultHasher},
-    time::Instant,
-};
+use super::{codec, emit_url_prelude, Plan};
+use std::{cell::Cell, fmt::Write, time::Instant};
 
-// A fixed hash seed keeps the collision count reproducible.
-pub(super) type ParameterSet<'a> = HashSet<ParameterName<'a>, BuildHasherDefault<DefaultHasher>>;
+const SIZES: [usize; 3] = [8, 64, 512];
 
-#[derive(Clone, Copy)]
-pub(super) struct ParameterName<'a> {
-    pub(super) text: &'a str,
-    pub(super) comparisons: &'a Cell<usize>,
+struct ParameterName<'a> {
+    text: &'a str,
+    comparisons: &'a Cell<usize>,
 }
 
 impl std::hash::Hash for ParameterName<'_> {
@@ -33,8 +22,6 @@ impl PartialEq for ParameterName<'_> {
 }
 
 impl Eq for ParameterName<'_> {}
-
-const SIZES: [usize; 3] = [8, 64, 512];
 
 fn tables() -> impl Iterator<Item = (usize, exact_plan::Plan)> {
     SIZES.into_iter().map(|count| {
@@ -63,14 +50,15 @@ fn law(comparisons: [usize; 3]) -> Result<(), String> {
     Ok(())
 }
 
-fn measure(select: impl Fn(&CodecSpec) -> Vec<String>) -> [usize; 3] {
+fn measure(select: impl Fn(&codec::CodecSpec, &Cell<usize>) -> Vec<String>) -> [usize; 3] {
     let mut counts = [0; 3];
     for (i, (count, plan)) in tables().enumerate() {
         let plan = Plan::new(&plan);
-        let spec = CodecSpec::from_plan(&plan);
+        let spec = codec::CodecSpec::from_plan(&plan);
+        let comparisons = Cell::new(0);
         let start = Instant::now();
-        let actual = select(&spec);
-        counts[i] = spec.parameter_comparisons.get();
+        let selected = select(&spec, &comparisons);
+        counts[i] = comparisons.get();
         println!(
             "{count} routes: {} comparisons in {:?}",
             counts[i],
@@ -78,8 +66,8 @@ fn measure(select: impl Fn(&CodecSpec) -> Vec<String>) -> [usize; 3] {
         );
         let mut expected = vec!["value1".into(), "shared".into()];
         expected.extend((2..count).map(|n| format!("value{n}")));
-        assert_eq!(actual, expected);
-        let prelude = emit_codec(&spec);
+        assert_eq!(selected, expected);
+        let prelude = super::url_prelude(&plan);
         let names = format!(
             "\"paramNames\":{}",
             serde_json::to_string(&expected).unwrap()
@@ -94,17 +82,20 @@ fn measure(select: impl Fn(&CodecSpec) -> Vec<String>) -> [usize; 3] {
 
 #[test]
 fn route_parameter_walk_is_linear() {
-    law(measure(CodecSpec::param_names)).unwrap();
+    law(measure(|spec, comparisons| {
+        spec.param_names_by(|text| ParameterName { text, comparisons })
+    }))
+    .unwrap();
 }
 
 #[test]
 fn seeded_quadratic_route_parameter_walk_is_refused() {
-    let comparisons = measure(|spec| {
+    let comparisons = measure(|spec, comparisons| {
         let mut seen = Vec::new();
-        for text in spec.path_parameters() {
+        for param in spec.routes.iter().flat_map(|r| &r.path_params) {
             let name = ParameterName {
-                text,
-                comparisons: &spec.parameter_comparisons,
+                text: &param.name,
+                comparisons,
             };
             if !seen.contains(&name) {
                 seen.push(name);
