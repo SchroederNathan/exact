@@ -464,6 +464,12 @@ describe('resource delivery', () => {
           // Complete even after abort. The covered pane repaints when Back reveals it.
           await page.evaluate("requests[0].reply('Stale', false)");
           await fixtureReady(page, 'late home delivery', 'deliveryReceipts.length === 2');
+          expect(await page.evaluate('deliveryReceipts[0]')).toBe('CommitRefused');
+          if (mode === 'development') {
+            // Only the delivery log records a cancelled ticket's own verdict.
+            expect(await page.evaluate('document.body.exact.deliveries.map(d => [d.ticket, d.verdict])'))
+              .toEqual([[2, 'CommitRefused'], [1, seed ? 'Accepted' : 'Cancelled']]);
+          }
           await page.evaluate(`${get('previous')}.click()`);
           await fixtureReady(page, 'revealed home', "location.pathname==='/' && !navigation.transition");
           const home = await page.evaluate(`[${get('home-value')}.textContent, ${get('home-pending')}.textContent, requests.length, errors]`);
