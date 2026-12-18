@@ -1022,15 +1022,15 @@ fn bar_identifiers() -> Probe {
         ],
         Some(Mutation {
             file: "TabBarHost.swift",
-            anchor: "      adoptedNav = nav",
-            replacement: r#"      adoptedNav = nav
-      if $active, container === slotControllers[1] {
+            anchor: "      return enteredFromOutside",
+            replacement: r#"      if $active, container === slotControllers[1] {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
         fade.toValue = 0
         fade.duration = 60
         nav.view.layer.add(fade, forKey: "hidden-stack")
-      }"#,
+      }
+      return enteredFromOutside"#,
             failure: "the navigation stack must be visible when the tab transition finishes",
         }),
     )
