@@ -411,6 +411,20 @@ fn can_pin(plan: &Plan, node: &NodesRow) -> bool {
         )
 }
 
+fn visit_list(plan: &Plan, id: NodesId) -> bool {
+    crate::resource::outlet_key(plan).is_some() && crate::resource::navigation_shell(plan, id)
+}
+
+/// A navigation shell can bake rows at their declared height. After activation
+/// the outlet keeps all visits mounted, so it never registers a live window.
+pub(crate) fn initial_pitch(plan: &Plan, id: NodesId) -> Option<Window> {
+    if visit_list(plan, id) {
+        admit(plan, id, &plan.node(id))
+    } else {
+        pitch(plan, id)
+    }
+}
+
 fn windows<'a>(plan: &'a Plan) -> &'a BTreeMap<usize, Window> {
     plan.facts.list_windows.get_or_init(|| {
         plan.nodes
@@ -421,9 +435,7 @@ fn windows<'a>(plan: &'a Plan) -> &'a BTreeMap<usize, Window> {
                     return None;
                 }
                 let id = NodesId(i as u32);
-                if crate::resource::outlet_key(plan).is_some()
-                    && crate::resource::navigation_shell(plan, id)
-                {
+                if visit_list(plan, id) {
                     return None;
                 }
                 admit(plan, id, &node).map(|window| (i, window))

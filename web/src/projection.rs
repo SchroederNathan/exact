@@ -751,7 +751,7 @@ fn emit_checked(
         && node.node_type == NodeType::List
         && node.props.bool(PropId::Virtualized) == Some(true);
     let window = cold_mount
-        .then(|| crate::list_window::pitch(plan, site))
+        .then(|| crate::list_window::initial_pitch(plan, site))
         .flatten();
     if cold_mount
         && window.is_none()

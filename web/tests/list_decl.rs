@@ -282,6 +282,18 @@ component App:
     for development in [false, true] {
         let (_, _, html) = build_source(app, development);
         let script = extract_script(&html);
+        let (_, body) = html.split_once("<main ").unwrap();
+        let (initial, _) = body.split_once("</main>").unwrap();
+        assert_eq!(initial.matches("role=\"tabpanel\"").count(), 2);
+        for tab in ["home", "other"] {
+            assert!(initial.contains(&format!("id=\"panel-{tab}\"")));
+        }
+        let shows_home = |s: &str| s.contains("data-testid=\"visit-home\">home<");
+        assert!(
+            shows_home(initial),
+            "missing initial visit, dev={development}"
+        );
+        assert!(!shows_home(&initial.replace(">home<", "><")));
         assert!(script.contains("viewportStyleRows(children,"));
         assert!(script.contains("function viewportStyleRows("));
     }
