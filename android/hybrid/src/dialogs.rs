@@ -578,21 +578,48 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
 
 impl crate::Session {
     #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
-    pub(crate) fn invoker_changes_stack(&self) -> bool {
-        let d = &self.dialogs;
-        d.deferred_invokers.iter().any(|p| match p.command {
-            6 if d.is_open(p.target) => true,
-            1 | 4 | 6 => {
-                !d.closed_in_pending_turn.contains(&p.target)
-                    && self
-                        .snapshot
-                        .item(p.target)
-                        .is_some_and(|item| !d.open.contains(&(p.target, item.node.generation)))
-                    && self.engine.dialog_can_open(p.target)
+    pub(crate) fn invoker_changes_stack(&mut self, now_ms: u64) -> bool {
+        loop {
+            let d = &self.dialogs;
+            let Some((index, pending)) =
+                d.deferred_invokers
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .find(|(_, p)| match p.command {
+                        6 if d.is_open(p.target) => true,
+                        1 | 4 | 6 => {
+                            !d.closed_in_pending_turn.contains(&p.target)
+                                && self.snapshot.item(p.target).is_some_and(|item| {
+                                    !d.open.contains(&(p.target, item.node.generation))
+                                })
+                                && self.engine.dialog_can_open(
+                                    p.target,
+                                    matches!(
+                                        self.flight,
+                                        crate::FlightState::InFlight {
+                                            theme_only: false,
+                                            ..
+                                        }
+                                    ),
+                                )
+                        }
+                        2 | 3 | 5 => d.is_open(p.target),
+                        _ => false,
+                    })
+            else {
+                return false;
+            };
+            if pending.command != 3 || self.engine.dialog_transition_pending() {
+                return true;
             }
-            2 | 3 | 5 => d.is_open(p.target),
-            _ => false,
-        })
+            // Settle this request and its preceding no-ops before the next pan sample.
+            // A prevented request must neither interrupt the drag nor run again at ack.
+            self.dialogs.deferred_invokers.drain(..=index);
+            if self.request_close_dialog(pending.target, None, false, now_ms) {
+                return true;
+            }
+        }
     }
 
     pub(crate) fn sync_presented_dialogs_to_engine(&mut self) {

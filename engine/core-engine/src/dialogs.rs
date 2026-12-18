@@ -183,33 +183,57 @@ where
         self.view.dialogs.pan_interrupted = self.receiver.pan.is_some();
     }
 
-    /// A deferred show sees the press handler's live inertness before the host sees the revision.
+    /// The host applies a projected show to the frozen snapshot, even when
+    /// a later input has already changed the live target.
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
-    pub fn dialog_can_open(&self, target: Node) -> bool {
+    pub fn dialog_can_open(&self, target: Node, projected: bool) -> bool {
+        let scene = self.view.scene.snapshot();
+        if projected {
+            return scene
+                .row::<exact_scene::Dialog>(target)
+                .is_some_and(|(row, _)| row.commanded != 0)
+                && !scene.inert(target);
+        }
         self.session.as_ref().is_some_and(|session| {
             let reader = session.reader();
-            reader
-                .resolve(target)
-                .is_some_and(|slot| !self.view.slot_inert(&reader, slot))
-                && !self.view.scene.snapshot().navigation_covered(target)
+            reader.resolve(target).is_some_and(|slot| {
+                !self.view.slot_inert(&reader, slot)
+                    && reader
+                        .get(slot)
+                        .is_some_and(|row| native::dialog_kind(&row.properties).0)
+            }) && !scene.navigation_covered(target)
         })
     }
 
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
     pub(super) fn dialog_interrupts_pan(&self, target: Target) -> bool {
-        use exact_scene::NativeEvent::PanRelease;
+        self.view.dialogs.pan_interrupted
+            && self
+                .finishing_pan(target, exact_scene::NativeEvent::PanRelease)
+                .is_some()
+            || self.dialog_transition_pending()
+    }
+
+    /// The first effective transition interrupts even if later commands restore the stack.
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub fn dialog_transition_pending(&self) -> bool {
         let d = &self.view.dialogs;
-        if d.pan_interrupted && self.finishing_pan(target, PanRelease).is_some() {
-            return true;
-        }
-        // The first effective transition interrupts even when later commands restore the stack.
-        let commands = self.named_dialogs(&d.pending_ids, &self.view.numbers);
-        d.resolved().chain(commands).any(|c| match c.action {
-            DialogAction::ShowModal => {
-                !d.presented.contains(&c.target) && self.dialog_can_open(c.target)
+        let changes = |c: DialogCommand, projected| {
+            let open = d.presented.contains(&c.target);
+            match c.action {
+                DialogAction::ShowModal => !open && self.dialog_can_open(c.target, projected),
+                _ => open,
             }
-            _ => d.presented.contains(&c.target),
-        })
+        };
+        d.in_flight
+            .iter()
+            .flat_map(|(_, batch)| batch)
+            .any(|&c| changes(c, true))
+            || d.pending
+                .iter()
+                .copied()
+                .chain(self.named_dialogs(&d.pending_ids, &self.view.numbers))
+                .any(|c| changes(c, false))
     }
 
     /// True when an imperative `showModal` command is staged or in flight to the host.

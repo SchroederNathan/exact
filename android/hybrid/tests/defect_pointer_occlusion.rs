@@ -867,6 +867,11 @@ fn sheet_pan_only_finishes_an_accepted_layout_contact() {
 
 #[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
 fn nested_pan(command: &str, listener: &str) -> App {
+    sheet_contact(command, listener, "closedby=\"any\"", "")
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+fn sheet_contact(command: &str, listener: &str, top: &str, on_move: &str) -> App {
     let timer = if command.is_empty() {
         String::new()
     } else {
@@ -877,12 +882,18 @@ fn nested_pan(command: &str, listener: &str) -> App {
   state x = 0
   state moves = 0
   state ends = 0
+  state notices = 0
   state blocked = false
+  action notify:
+    notices = notices + 1
+  action refuse:
+    notices = notices + 1
+    preventDefault()
   action disable:
     blocked = true
 {timer}  action move(dx: number, dy: number):
     x = x + dx
-    moves = moves + 1
+    moves = moves + 1{on_move}
   action settle(vx: number, vy: number):
     x = vx
     ends = ends + 1
@@ -904,7 +915,12 @@ fn nested_pan(command: &str, listener: &str) -> App {
       dialog id="lower" closedby="any" testId="lower":
         button commandfor="top" command="show-modal" testId="next":
           text "Open next"
-      dialog id="top" closedby="any" testId="top":
+      text `Notices ${{notices}}` testId="notices"
+      dialog id="top" {top} testId="top":
+        button commandfor="top" command="request-close" press=notify testId="request":
+          text "Request"
+        button press=disable testId="disable-only":
+          text "Change"
         button commandfor="dynamic" command="show-modal" press=disable testId="disable":
           text "Disable"
         button commandfor="other" command="show-modal" testId="blocked":
@@ -1132,5 +1148,116 @@ fn sheet_pan_ignores_a_repeated_show_before_the_next_ack() {
                 [app.node("modal")]
             );
         }
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_respects_the_close_request_decision_before_and_during_flight() {
+    for (attrs, closes, notices) in [
+        (r#"closedby="none""#, false, 1),
+        (r#"closedby="any" cancel=refuse"#, false, 2),
+        (r#"closedby="any" cancel=notify"#, true, 2),
+    ] {
+        for phase in ["pending", "projected", "in flight", "shown"] {
+            let mut app = sheet_contact("", "pancancel=abort", attrs, "");
+            let (id, mount) = app.target(app.node("inside"));
+            let mut pending = None;
+            if phase == "in flight" {
+                let (button, gen) = app.target(app.node("disable-only"));
+                assert!(app.session.press(app.scene.revision, button, gen, 4));
+                pending = Some(app.session.take_delta().unwrap().to_vec());
+            }
+            let (button, gen) = app.target(app.node("request"));
+            assert!(app.session.press(app.scene.revision, button, gen, 5));
+            if phase == "projected" {
+                pending = Some(app.session.take_delta().unwrap().to_vec());
+            } else if phase == "shown" {
+                app.publish();
+            }
+            let moved =
+                app.session
+                    .native_event(app.scene.revision, id, mount, 29, "1,0".into(), 6);
+            assert!(app
+                .session
+                .native_event(app.scene.revision, id, mount, 16, "50,0".into(), 7));
+            if let Some(delta) = pending {
+                app.scene.apply(&delta);
+                assert!(app.session.acknowledge_in_flight());
+            }
+            app.publish();
+            let case = format!("{attrs}, {phase}");
+            assert_eq!(app.text("notices"), format!("Notices {notices}"), "{case}");
+            assert_eq!(
+                app.scene.dialogs.as_ref().unwrap().open_stack.len(),
+                if closes { 1 } else { 2 },
+                "{case}"
+            );
+            assert_eq!(
+                app.text("offset"),
+                if closes { "Offset -1" } else { "Offset 50" },
+                "{case}"
+            );
+            assert_ne!(moved, closes, "{case}");
+            assert_eq!(
+                app.text("counts"),
+                if closes {
+                    "Moves 1, ends 1"
+                } else {
+                    "Moves 2, ends 1"
+                },
+                "{case}"
+            );
+        }
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_uses_the_published_eligibility_of_an_in_flight_show() {
+    for blocked in [true, false] {
+        let command = format!("blocked = {blocked}\n    showModal(\"dynamic\")");
+        let mut app = sheet_contact(
+            &command,
+            "pancancel=abort",
+            r#"closedby="any""#,
+            "\n    blocked = false",
+        );
+        let (id, mount) = app.target(app.node("inside"));
+        let due = app.session.next_deadline().unwrap();
+        app.session.set_test_clock_ms(due.at_ms);
+        assert_eq!(
+            app.session.wake_deadline(due.token, due.at_ms as u64),
+            exact_android::WakeOutcome::Ran
+        );
+        let delta = app.session.take_delta().unwrap().to_vec();
+        assert_eq!(app.session.snapshot().inert(app.node("dynamic")), blocked);
+        if !blocked {
+            let (button, gen) = app.target(app.node("disable-only"));
+            assert!(app.session.press(app.scene.revision, button, gen, 101));
+        }
+        let moved = app
+            .session
+            .native_event(app.scene.revision, id, mount, 29, "1,0".into(), 102);
+        assert!(app
+            .session
+            .native_event(app.scene.revision, id, mount, 16, "50,0".into(), 103));
+        app.scene.apply(&delta);
+        assert!(app.session.acknowledge_in_flight());
+        app.publish();
+        assert_eq!(
+            app.text("offset"),
+            if blocked { "Offset 50" } else { "Offset -1" },
+            "blocked={blocked}"
+        );
+        assert_eq!(moved, blocked);
+        assert_eq!(
+            app.text("counts"),
+            if blocked {
+                "Moves 2, ends 1"
+            } else {
+                "Moves 1, ends 1"
+            }
+        );
     }
 }
