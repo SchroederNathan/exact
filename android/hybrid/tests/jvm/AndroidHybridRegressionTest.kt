@@ -88,6 +88,7 @@ object AndroidHybridRegressionTest {
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
         testScrollReportAxis()
+        testScrollSnap()
         testQuietScrollWakeSuppression()
         testBidiUtf16SelectionPreservation()
         testTextareaViewport()

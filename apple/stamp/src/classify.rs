@@ -643,12 +643,18 @@ fn classify_plan(
     template: &HostTemplate,
     reasons: &mut Vec<NativeReason>,
 ) -> Result<(), StampError> {
-    for (kind, unsupported) in [
+    let mut unsupported = |kind: &str, message: &str| {
+        push(reasons, kind, message, Some("app.contract"), None);
+    };
+    if let Some(message) = crate::popovers::inspect(plan, |_, _| false).message() {
+        unsupported("uikit_popover_unsupported", &message);
+    }
+    for (kind, check) in [
         ("list_placement_unlinked", unlinked_list_placement(plan)),
         ("wakelock_unlinked", unlinked_wakelock(plan)),
     ] {
-        if let Some((_, message)) = unsupported {
-            push(reasons, kind, message, Some("app.contract"), None);
+        if let Some((_, message)) = check {
+            unsupported(kind, message);
         }
     }
     if plan.bindings.iter().any(|b| {
@@ -657,12 +663,9 @@ fn classify_plan(
                 .iter()
                 .any(|&prop| prop as u16 == b.id)
     }) {
-        push(
-            reasons,
+        unsupported(
             "scroll_policy_unlinked",
             "Authored scroll insets require a per-app UIKit link.",
-            Some("app.contract"),
-            None,
         );
     }
     if plan.bindings.iter().any(|b| {
@@ -672,21 +675,15 @@ fn classify_plan(
                     .iter()
                     .any(|&p| p as u16 == b.id))
     }) {
-        push(
-            reasons,
+        unsupported(
             "view_margins_unlinked",
             "View margins require a per-app UIKit link.",
-            Some("app.contract"),
-            None,
         );
     }
     if system_bars(plan) {
-        push(
-            reasons,
+        unsupported(
             "system_bars_unlinked",
             "Status bar style and system bar visibility require a per-app UIKit link.",
-            Some("app.contract"),
-            None,
         );
     }
     if crate::gesture::needs_gesture_bridge(plan) {

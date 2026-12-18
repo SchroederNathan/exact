@@ -845,36 +845,56 @@ extension FoldHostProbeMain {
     window.layoutIfNeeded()
     let height = host.bounds.height
     let base = list.adjustedContentInset
-    for start: CGFloat in [69, 7] {
-      resize(374, height, height + 108)
+    // Make the sheet's travel independent of the window's own safe area.
+    let sheetHeight = height + 108 - base.top - base.bottom
+    let fittingHeight = height - 14 - base.top - base.bottom
+    let pixel = 1 / window.traitCollection.displayScale
+    for start: CGFloat in [69, 108, 0, 7] {
+      resize(374, height, sheetHeight)
       list.contentOffset.y = start - list.adjustedContentInset.top
-      resize(280, height, height - base.top - base.bottom - 14)
-      for depth: CGFloat in [34, 15, 34, 0, 34, 0] {
-        root.additionalSafeAreaInsets.bottom = depth
+      resize(280, height, fittingHeight)
+      for (top, bottom): (CGFloat, CGFloat) in [
+        (0, 34), (0, 15), (0, 34), (0, 0), (0, 34), (0, 0),
+        (34, 0), (15, 0), (34, 0), (90, 90), (7, 8), (0, 0),
+        (0, 14 + pixel), (14 + pixel, 0), (34 + 2 * pixel, 0), (90 + pixel, 90 - pixel), (0, 0),
+      ] {
+        root.additionalSafeAreaInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
         window.layoutIfNeeded()
+        host.terms.overlap.top = Float(list.safeAreaInsets.top)
         host.terms.overlap.bottom = Float(list.safeAreaInsets.bottom)
         refreshOwner()
         window.layoutIfNeeded()
-        check(list.adjustedContentInset.bottom == base.bottom + depth, "lost native bottom inset")
-        check(list.contentInset == .zero, "double counted native clearance")
-        let distance = list.contentOffset.y + list.adjustedContentInset.top
+        let inset = list.adjustedContentInset
         check(
-          abs(distance - min(start, max(0, depth - 14))) < 0.5,
-          "native clearance \(depth) left \(distance)")
+          abs(inset.top - base.top - top) < 0.001
+            && abs(inset.bottom - base.bottom - bottom) < 0.001,
+          "lost native inset")
+        check(
+          list.verticalScrollIndicatorInsets == .zero
+            && list.horizontalScrollIndicatorInsets == .zero,
+          "duplicated UIKit indicator clearance")
+        check(list.contentInset == .zero, "double counted native clearance")
+        let distance = list.contentOffset.y + inset.top
+        let depth = top + bottom
+        let travel = max(0, depth - 14)
+        let expected = start == 108 ? travel : min(start, travel)
+        check(
+          abs(distance - expected) < 0.001,
+          "native clearance \(depth) left \(distance) from \(start), expected \(expected)")
       }
-      resize(374, height, height + 108)
+      resize(374, height, sheetHeight)
       check(
         abs(list.contentOffset.y + list.adjustedContentInset.top - start) < 0.5,
         "native clearance lost the sheet position")
     }
-    resize(280, height, height - base.top - base.bottom - 14)
+    resize(280, height, fittingHeight)
     for depth: CGFloat in [34, 15, 34, 0] {
       let paid = min(20, depth)
       host.padding.bottom = Float(paid)
       root.additionalSafeAreaInsets.bottom = depth
       window.layoutIfNeeded()
       host.terms.overlap.bottom = Float(list.safeAreaInsets.bottom)
-      resize(280, height, height - base.top - base.bottom - 14 + paid)
+      resize(280, height, fittingHeight + paid)
       let distance = list.contentOffset.y + list.adjustedContentInset.top
       check(
         abs(distance - min(7, max(0, depth - 14))) < 0.5,
