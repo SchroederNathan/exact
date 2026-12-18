@@ -71,7 +71,7 @@ fn back_starts_with_an_opaque_entering_controller() -> Result<()> {
 fn visits(record: &Value) -> Vec<(&str, usize)> {
     record["walk"]
         .as_array()
-        .unwrap()
+        .expect("history checkpoints")
         .iter()
         .map(|state| {
             let url = state["url"].as_str().expect("session URL");
@@ -83,21 +83,22 @@ fn visits(record: &Value) -> Vec<(&str, usize)> {
         .collect()
 }
 
-fn check_history(states: &[(&str, usize)]) -> std::result::Result<(), String> {
+fn history_errors(states: &[(&str, usize)]) -> Vec<String> {
     let expected = [
         ("launch", "/", 1),
         ("Show detail", "/detail", 2),
         ("Back", "/", 1),
     ];
     assert_eq!(states.len(), expected.len());
+    let mut errors = Vec::new();
     for ((step, url, depth), &(actual, count)) in expected.into_iter().zip(states) {
         if (actual, count) != (url, depth) {
-            return Err(format!(
+            errors.push(format!(
                 "after {step} expected {url} at depth {depth}, saw {actual} at depth {count}"
             ));
         }
     }
-    Ok(())
+    errors
 }
 
 #[test]
@@ -136,20 +137,23 @@ fn one_push_and_back_visit_exactly_two_screens() -> Result<()> {
     for (mode, record) in ["release", "development"].into_iter().zip(&records) {
         let states = visits(record);
         eprintln!("history {mode} {states:?}");
-        check_history(&states).map_err(|e| format!("{mode} history failed {e}"))?;
+        let errors = history_errors(&states);
+        assert!(
+            errors.is_empty(),
+            "{mode} history diverged {}",
+            errors.join(", ")
+        );
     }
     let states = visits(&records[2]);
     eprintln!("history detour {states:?}");
-    let reason = check_history(&states).unwrap_err();
+    let errors = history_errors(&states);
     assert_eq!(
-        reason,
-        "after Show detail expected /detail at depth 2, saw /detail at depth 3"
+        errors,
+        [
+            "after Show detail expected /detail at depth 2, saw /detail at depth 3",
+            "after Back expected / at depth 1, saw /detour at depth 2",
+        ]
     );
-    assert_eq!(
-        states[2],
-        ("/detour", 2),
-        "Back must expose the extra visit"
-    );
-    eprintln!("seed refused: ios-extra-native-visit :: {reason}");
+    eprintln!("seed refused: ios-extra-native-visit :: {}", errors[0]);
     Ok(())
 }
