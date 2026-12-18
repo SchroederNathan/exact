@@ -1109,6 +1109,10 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
     class ScrollAxisLock(val nodeId: Int, val axis: Int)
     class ScrollStepResult(val nextX: Float, val nextY: Float)
     var renderRootOverride: Int = 0
+    val touchSlop = 16
+    internal var fieldTouch: (android.view.MotionEvent, CanvasHitResult?) -> Boolean = { _, _ -> false }
+    internal fun handleTouch(event: android.view.MotionEvent, hit: CanvasHitResult?) = fieldTouch(event, hit)
+    override fun onTouchEvent(event: android.view.MotionEvent) = fieldTouch(event, null)
     var isAnnouncementSurfaceActive: () -> Boolean = { true }
     var videoLiveSpecCheck: ((Int) -> Boolean)? = null
     var nativeViewAncestorCheck: ((Int) -> Boolean)? = null
@@ -1165,6 +1169,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/SceneMetadata.kt"))
             .arg(root.join("app/src/main/java/exact/android/SceneOcclusion.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasTouchMath.kt"))
+            .arg(root.join("app/src/main/java/exact/android/FieldScrollLayout.kt"))
             .arg(root.join("app/src/main/java/exact/android/pan/LayoutPan.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasHitTest.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasMotion.kt"))

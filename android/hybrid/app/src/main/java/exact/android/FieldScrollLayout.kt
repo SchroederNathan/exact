@@ -56,9 +56,12 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
         val id: Int,
         val generation: Int,
         val hit: CanvasHitResult,
-        val x: Float,
-        val y: Float,
+        down: MotionEvent,
     ) {
+        val rawX = down.rawX
+        val rawY = down.rawY
+        val x = down.x + edit.left - canvas.left
+        val y = down.y + edit.top - canvas.top
         var scrolling = false
 
         fun canHandOff(dx: Float, dy: Float): Boolean {
@@ -85,7 +88,7 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
                     node = scene.nodes[node.parentId] ?: break
                 }
                 if (hit.scrollId != 0) {
-                    contact = Contact(edit, scene, canvas, id, field.generation, hit, event.x + edit.left, event.y + edit.top)
+                    contact = Contact(edit, scene, canvas, id, field.generation, hit, event)
                 }
             }
             false
@@ -105,8 +108,8 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
                 contact = null
                 return super.dispatchTouchEvent(event)
             }
-            val dx = abs(event.x - c.x)
-            val dy = event.y - c.y
+            val dx = abs(event.rawX - c.rawX)
+            val dy = event.rawY - c.rawY
             if (maxOf(dx, abs(dy)) <= canvas.touchSlop) return super.dispatchTouchEvent(event)
             if (!c.canHandOff(dx, dy)) {
                 contact = null
@@ -122,9 +125,11 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
             c.scrolling = true
             val down = MotionEvent.obtain(
                 event.downTime, event.downTime, MotionEvent.ACTION_DOWN,
-                c.x - canvas.left, c.y - canvas.top, event.metaState,
+                c.rawX, c.rawY, event.metaState,
             )
             try {
+                // Keep the original screen sample when mapping the field down into a moving sheet.
+                down.setLocation(c.x, c.y)
                 down.source = event.source
                 canvas.handleTouch(down, c.hit)
             } finally {

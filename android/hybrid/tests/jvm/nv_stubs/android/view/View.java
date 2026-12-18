@@ -162,7 +162,14 @@ public class View {
     public void draw(Canvas canvas) { onDraw(canvas); }
     protected void onDraw(Canvas canvas) {}
     protected void onDetachedFromWindow() {}
-    public boolean dispatchTouchEvent(MotionEvent ev) { return onTouchEvent(ev); }
+    public interface OnTouchListener {
+        boolean onTouch(View view, MotionEvent event);
+    }
+    private OnTouchListener touchListener;
+    public void setOnTouchListener(OnTouchListener listener) { touchListener = listener; }
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        return (touchListener != null && touchListener.onTouch(this, ev)) || onTouchEvent(ev);
+    }
     public boolean onTouchEvent(MotionEvent ev) { return false; }
     public boolean dispatchHoverEvent(MotionEvent ev) { return false; }
     public boolean dispatchGenericMotionEvent(MotionEvent ev) {

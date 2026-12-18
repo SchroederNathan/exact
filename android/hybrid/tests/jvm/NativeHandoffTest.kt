@@ -3,6 +3,7 @@ package exact.android
 import android.content.Context
 import android.view.MotionEvent
 import android.view.View
+import android.widget.EditText
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -137,6 +138,7 @@ internal object NativeHandoffTest {
         wholeSnapshotDuringContact()
         failedPublicationDuringContact()
         stationaryReleaseAfterRelocation()
+        fieldInOffsetSheet()
     }
 
     private fun splitStreams() {
@@ -245,6 +247,48 @@ internal object NativeHandoffTest {
                 val tail = if (change == "none" || change == "lift") listOf(expected) else emptyList()
                 check(events.drop(1) == tail) { "Recovery ($change, $policy) sent $events" }
             }
+        }
+    }
+
+    private fun fieldInOffsetSheet() {
+        for (dy in listOf(40f, -40f)) with(Fixture(Context())) {
+            pane.motion = CanvasMotion(0, 0, 12, 0f, 0f, 1f, null)
+            child.kind = KIND_FIELD
+            scene.scrollableIds.add(pane.id)
+            val sheet = FieldScrollLayout(context)
+            val field = EditText(context)
+            sheet.addView(field)
+            sheet.watch(field, child.id, scene, canvas)
+            val controller = GestureController()
+            controller.scene = scene
+            val sent = ArrayList<Pair<Int, String>>()
+            controller.onCommit = { id, kind, payload ->
+                check(id == pane.id)
+                sent.add(kind to payload)
+            }
+            var hit: CanvasHitResult? = null
+            canvas.fieldTouch = { event, initial ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    hit = checkNotNull(initial)
+                    check(event.x == 20f && event.y == 50f)
+                    controller.rememberPanOrigin(event)
+                } else {
+                    check(event.actionMasked == MotionEvent.ACTION_MOVE)
+                    controller.beginLayoutPan(hit, event, 20f, 50f) {}
+                }
+                true
+            }
+            fun send(action: Int, y: Float, elapsed: Long) {
+                val event = MotionEvent.obtain(1L, 1L + elapsed, action, 20f, y, 0)
+                event.setRawForTest(120f, 600f + y)
+                check(sheet.dispatchTouchEvent(event))
+                event.recycle()
+            }
+            send(MotionEvent.ACTION_DOWN, 50f, 0)
+            send(MotionEvent.ACTION_MOVE, 50f + dy, 20)
+            check(hit != null)
+            val expected = if (dy > 0) listOf(29 to "0.0,40.0") else emptyList()
+            check(sent == expected) { "Field drag $dy sent $sent" }
         }
     }
 

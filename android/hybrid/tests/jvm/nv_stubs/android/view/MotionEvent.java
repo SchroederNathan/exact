@@ -41,6 +41,8 @@ public final class MotionEvent {
     }
 
     public void recycle() { recycled = true; }
+    public void setAction(int action) { this.action = action; }
+    public int getMetaState() { return 0; }
     public int getAction() { return action; }
     public int getPointerCount() { return 1; }
     public int getActionMasked() { return action & 0xff; }
