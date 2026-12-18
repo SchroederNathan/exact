@@ -48,7 +48,7 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
         val id = node.id
         private val generation = node.generation
         private val mountedAt = node.mountedAt
-        private val policy = node.motion?.policy
+        private val policy = node.motion?.policy ?: 0
         private val disabled = node.isDisabled
         private val pointerNone = node.isPointerNone
         private val inert = node.inert
@@ -58,7 +58,7 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
         fun matches(node: SceneNode) =
             node.id == id && node.generation == generation && node.mountedAt == mountedAt &&
                 node.isDisabled == disabled && node.isPointerNone == pointerNone && node.inert == inert &&
-                node.motion?.policy == policy && node.canScrollX == horizontal && node.canScrollY == vertical
+                (node.motion?.policy ?: 0) == policy && node.canScrollX == horizontal && node.canScrollY == vertical
     }
 
     private val path = ArrayList<Mount>(4)

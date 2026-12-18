@@ -70,7 +70,17 @@ internal object NativeHandoffTest {
         val retained = listOf("child:0", "child:2", "child:1")
         val transferred = listOf("child:0", "child:2", "canvas:0", "child:3", "canvas:2", "canvas:1")
         check(Fixture(Context()).drag() == transferred)
-        check(Fixture(Context()).drag(0f, -45f) == listOf("child:0", "canvas:0", "child:3", "canvas:2", "canvas:1"))
+        val scrolled = listOf("child:0", "canvas:0", "child:3", "canvas:2", "canvas:1")
+        check(Fixture(Context()).drag(0f, -45f) == scrolled)
+        // Identity transforms are omitted from the scene. Their presence alone must never
+        // change which mounted ancestor can take the original contact.
+        with(Fixture(Context())) {
+            val shifted = CanvasMotion(0, 0, 0, 1f, 0f, 1f, null)
+            check(drag(afterDown = { child.motion = shifted }) == transferred)
+            check(drag(afterDown = { child.motion = null }) == transferred)
+            check(drag(0f, -45f, afterDown = { child.motion = shifted }) == scrolled)
+            check(drag(0f, -45f, afterDown = { child.motion = null }) == scrolled)
+        }
         check(Fixture(Context()).drag(3f) == retained)
         check(Fixture(Context()).drag { it.requestDisallowInterceptTouchEvent(true) } == retained)
         with(Fixture(Context())) {
