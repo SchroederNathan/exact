@@ -184,9 +184,7 @@ fn compute(
             });
         let writing = Writing { mode, direction };
         let mut rules = cascade.physical(writing);
-        if matches!(name, "fieldset" | "legend") {
-            fieldset::defaults(name, writing, &mut rules)?;
-        }
+        fieldset::defaults(name, writing, &mut rules)?;
         let control = crate::document::form_control(name);
         if control {
             controls::declarations(&rules)?;
@@ -864,12 +862,6 @@ pub fn convert_with_overrides(
             style.style.display = Display::FlowRoot;
         }
         style.style.hypothetical_inline = styles[index].hypothetical_inline;
-        if doc.elements[index].name == "legend" {
-            if !parent_id.is_some_and(|id| doc.elements[id].name == "fieldset") {
-                return Err("legend parent".into());
-            }
-            style.style.rendered_legend = true;
-        }
         style.style.float = styles[index].float;
         style.style.clear = styles[index].clear;
         style.style.flex_item_keywords = styles[index].flex_item_keywords;
@@ -958,6 +950,7 @@ pub fn convert_with_overrides(
             &mut tree.calc,
         )?;
     }
+    fieldset::prepare(doc, &styles, &mut computed)?;
     controls::validate(
         doc,
         &styles,
