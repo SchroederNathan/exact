@@ -64,7 +64,7 @@ impl Receiver {
     #[cfg(exact_native)]
     pub fn hold_text<const DATA: bool, const SELECT: u32>(
         &mut self,
-        tables: &mut exact_scene::Tables,
+        tables: &mut alloc::borrow::Cow<'_, exact_scene::Tables>,
         numbers: &exact_core::scene_names::NodeNumbers,
         session: &Session<DATA, SELECT>,
     ) -> Vec<u32> {
@@ -77,9 +77,9 @@ impl Receiver {
             if session.shown_target(numbers, node, *generation).is_none() {
                 retired.push(node);
             } else if let Some(text) = text {
-                publication::insert(&mut tables.sides, Text::new(node), text.clone());
+                publication::insert(&mut tables.to_mut().sides, Text::new(node), text.clone());
             } else {
-                tables.sides.texts.remove(&u64::from(node));
+                tables.to_mut().sides.texts.remove(&u64::from(node));
             }
         }
         retired
@@ -489,10 +489,8 @@ where
             return Verdict::Dropped;
         };
         let accepts = self.session.as_ref().is_some_and(|s| {
-            self.view
-                .sites
-                .site(s.core(), id)
-                .is_some_and(|(k, _)| k == Kind::Scroll)
+            let site = self.view.sites.site(s.core(), id);
+            site.is_some_and(|(kind, _)| kind == Kind::Scroll)
                 && s.handler(id, exact_plan::EventKind::Refresh).is_some()
         });
         if !accepts {

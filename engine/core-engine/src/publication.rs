@@ -35,6 +35,7 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(feature = "development")]
     unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
+    uikit: bool,
     #[cfg(exact_canvas_images)]
     pub portable_symbols: bool,
     #[cfg(exact_native)]
@@ -168,6 +169,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(feature = "development")]
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
+            uikit: links.uikit_scene(),
             #[cfg(exact_canvas_images)]
             portable_symbols: false,
             #[cfg(exact_native)]
@@ -262,9 +264,6 @@ impl<const SELECT: u32> Sites<SELECT> {
     /// A site's literal control type, read from the plan these sites were made from.
     pub(super) fn control(&self, site: Site) -> Option<&str> {
         site.control(&self.plan)
-    }
-    fn has_press(&self, core: &exact_core::CoreSession, slot: SlotId) -> bool {
-        self.site(core, slot).is_some_and(|(_, site)| site.press)
     }
     #[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
     pub(super) fn button_caption(&self, core: &exact_core::CoreSession, row: &TextNode) -> bool {
@@ -414,7 +413,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             structure::apply_back_guards(
                 &reader,
                 |n| numbers.id(n),
-                |slot| self.has_press(core, slot),
+                |slot, allow_pop| self.guards_back(core, slot, allow_pop),
                 &mut tables.sides.entries,
             );
         }
@@ -1058,17 +1057,12 @@ impl<const SELECT: u32> Sites<SELECT> {
                 flags
             };
         #[cfg(exact_native)]
-        let (flags, preview) = crate::submit::native_flags(self, site, &row.properties, flags);
+        let (mut flags, preview) = crate::submit::native_flags(self, site, &row.properties, flags);
         #[cfg(exact_native)]
         crate::native::publish_drop(node, &row.properties, sides, preview);
         #[cfg(exact_native)]
-        let (flags, implicit_role) = match row
-            .properties
-            .owned(StringProperty::Href)
-            .map_err(fault)?
-            .filter(|s| !s.is_empty())
-        {
-            Some(href) => {
+        let implicit_role = match row.properties.owned(StringProperty::Href).map_err(fault)? {
+            Some(href) if !href.is_empty() => {
                 crate::native::publish_drag_offer(node, &row.properties, sides, &self.plan, site)?;
                 let external = !href.starts_with('/') || href.starts_with("//");
                 if external
@@ -1084,24 +1078,29 @@ impl<const SELECT: u32> Sites<SELECT> {
                         "href `{href}` needs an absolute app path or URL; write a path starting / or include the URL scheme"
                     ));
                 }
-                insert(
-                    sides,
-                    exact_scene::Href::new(
-                        node,
-                        u32::from(external),
-                        u32::from(
-                            !external
-                                && row.properties.flag(PropId::Springload as u16) == Some(true),
-                        ),
-                    ),
-                    href,
-                );
-                (
-                    flags | exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE,
-                    Some(exact_scene::Role::Link as u32),
-                )
+                let springload =
+                    !external && row.properties.flag(PropId::Springload as u16) == Some(true);
+                let link = exact_scene::Href::new(node, external.into(), springload.into());
+                insert(sides, link, href);
+                flags |= exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE;
+                Some(exact_scene::Role::Link as u32)
             }
-            None => (flags, crate::carried::separator_role(kind, &row.properties)),
+            // An inline button retains its text kind for shaping. The shown
+            // target still needs to accept presses on the run itself.
+            #[cfg(target_os = "ios")]
+            _ if SELECT & exact_core_plan::PROPERTY_WORDS != 0
+                && kind == Kind::Text
+                && site.press
+                && row.properties.role() == Some(exact_scene::Role::Button as u32)
+                && row
+                    .layout
+                    .and_then(|l| self.site(core, l.parent?))
+                    .is_some_and(|(k, _)| k == Kind::Text) =>
+            {
+                flags |= exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE;
+                None
+            }
+            _ => crate::carried::separator_role(kind, &row.properties),
         };
         // A carried `focusable` or `disabled` is the node's flag, as the current engine's
         // walk reads the property, and a carried accessibility state is a bit of its

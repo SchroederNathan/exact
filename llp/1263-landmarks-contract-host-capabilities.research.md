@@ -466,6 +466,32 @@ With the app source unchanged, the magnifying glass returned on the Duo and the 
 
 Back from Info returned to the gallery. Choosing Activities on one landmark and opening the next retained the selection. The 44-point control puts the list at 81 points instead of 71⅓ under the reference's 31-point control (LLP 1263.001 D1). These simulator interactions exercise the native controls. The isolated Contract test can find the shared Activities control but cannot address its native replacement.
 
+### R69. A visible insertion point needs two scroll views
+
+On the 390 by 844 phone simulator, open collection 1002, edit Description and rotate with the keyboard up. The keyboard finished moving while the page still had 20 points of bottom clearance. The new 208-point inset left 104 points between the navigation bar and keyboard. The field started at 244, below the keyboard at 182. Typing changed the text without bringing it into view.
+
+Use the adjusted bounds after the owning scroll view receives its keyboard clearance. A caret alone exposed 45 points of the editor. Asking UIKit to show as much of the field as fits around the caret exposed all 104. Unchanged clearance must leave a subsequent manual scroll alone (LLP 1263.002 D2).
+
+With seven lines, the text view scrolled but the visible lines did not change. The material had moved the native text container into its stationary content view. Remount only scene children. During rotation the backdrop moved 21 points sideways while the frame guide stayed at zero. Follow the editor's visible bounds after native layout (LLP 1053.000).
+
+### R70. A Back identifier can outlive an edit
+
+Open collection 1002 on a 390 by 844 phone. In Edit, drag from x = 2 and x = 123 at y = 409. Both gestures must leave the editor and its text in place. Tap Done, then repeat each drag in a fresh run. Both should return to the menu. A short drag that ends at x = 75 should cancel and leave a subsequent swipe usable.
+
+The enabled control still had a press handler, but its whole body popped the router. Clearing the guard alone left the collection on screen. The identified item hid the system Back button. On the 375 by 667 simulator, setting the identifier on the preceding navigation item's back bar button exposed only `BackButton` to automation. Keep the identified item and let the existing gesture delegates handle the hidden system button (LLP 1172.007 E7). The edge drag, content drag, cancellation followed by retry, and a direct tap on `collection-back` each returned to the menu on the 390 point phone simulator.
+
+### R71. A clear bar releases one edge
+
+On a 390 by 844 phone simulator the gallery’s transparent bar gave the page the full height of the controller. The featured photo measured 398⅔ points and the badge button ended 16 points above the screen edge. Keeping the bottom safe area in the default fit gave the page 810 points. The photo measured 381⅔ points, the first card measured 162 points high and the button cleared the bottom by 50 points. The same app plan produced both sets of measurements. The map still filled all 844 points through its explicit container exclusion (LLP 1245.000 S3).
+
+On the open Duo, keeping the safe sides restored the 547-point link at x = 320. A screenshot still showed blank bands. The scroll view clipped the photo’s background at the same edges as the link. To reproduce the gallery and detail, give each route `-exact-safe-area-ignore="container left right"` and its vertical scroll view border-box padding from the two local side insets. Keep the badge overlay inside the local right inset. The 951-point scroll view can now paint behind the sidebar and the controls while the link keeps its original frame (LLP 1263.001 D2). In landscape on the phone, check the 750-point link at x = 47 and inspect the image on both sides.
+
+### R72. A gallery row keeps its place through a fold
+
+On the Duo simulator, scroll the 658-point row to its end, fold the display, swipe to the end again, reopen, then fold and reopen once more. The visible width changes between 547 and 382 points. In the port the offset followed the end from 111 to 276 points and back on both cycles. The last card stayed 14 points from the trailing edge. The earlier app kept 111 points on the first fold, hiding 151 points of the last card. After the second swipe it returned to 27 points on reopening and zero on the next fold.
+
+Repeat from 58 points inside the row without another swipe. The port held 58 points throughout. The earlier app returned to 27 on reopening. Check both cases. Always aligning to the last card would break the second one.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.
