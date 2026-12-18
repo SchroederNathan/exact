@@ -264,18 +264,21 @@ fn outer_border_spacing_uses_room_inside_the_table_content_box() {
 
 #[test]
 fn automatic_table_columns_interpolate_then_share_excess_by_max_content() {
-    for (width, expected) in [
-        (55, [1280, 640, 1920]),
-        (85, [2240, 1280, 1920]),
-        (101, [2854, 1689, 1921]),
-        (130, [3781, 2269, 2270]),
+    let words = ["XX XX", "X X", "XXX"];
+    for (width, content, expected) in [
+        (55, words, [1280, 640, 1920]),
+        (85, words, [2240, 1280, 1920]),
+        (101, words, [2854, 1689, 1921]),
+        (130, words, [3781, 2269, 2270]),
+        (110, ["XX", "X", ""], [4693, 2346, 1]),
+        (101, [""; 3], [2154, 2154, 2156]),
     ] {
         for budget in [1, u32::MAX] {
             let mut style = source(vec![GridTrackSize::Auto; 3], vec![]);
             style.display = Display::Table;
             style.size[0] = LengthValue::Px(width as f32);
             let (mut tree, root, cells) = fixture(style, 3);
-            for (cell, text) in cells.into_iter().zip(["XX XX", "X X", "XXX"]) {
+            for (cell, text) in cells.into_iter().zip(content) {
                 tree.set_text(cell, text.into());
             }
             let mut solvers = registry();
@@ -288,7 +291,7 @@ fn automatic_table_columns_interpolate_then_share_excess_by_max_content() {
                 .into_iter()
                 .map(|(_, size)| size.width.raw())
                 .collect();
-            assert_eq!(columns, expected, "table width {width}");
+            assert_eq!(columns, expected, "table width {width}, cells {content:?}");
         }
     }
 }
