@@ -1,6 +1,6 @@
 check = "cargo test -p exact-apple-tool --test native_bar_identifiers -- --ignored --nocapture --test-threads=1"
 exclusive = ["simulator"]
-hourly_seconds = 97.0
+hourly_seconds = 215.0
 
 gate = false
 daily = true
@@ -9,4 +9,4 @@ package = "exact-apple-tool"
 paths = ["apple/tool", "apple/swift", "apple/tabs"]
 requires = ["xcrun --find simctl", "xcrun --find swiftc", "xcrun --sdk iphonesimulator --show-sdk-path"]
 
-reason = "Run Back and tab identifier changes, search font restoration and link menu actions on the pinned simulator. Refuse missing bindings and stale updates."
+reason = "Check Back and tab identifiers, visible tab transitions, search font restoration and link menu updates on the pinned simulator. Reject stale menu completions and misplaced tab stacks."
