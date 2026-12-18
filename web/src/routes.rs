@@ -625,17 +625,6 @@ fn emit_url_prelude(_plan: &Plan, write: impl FnOnce() -> String) -> String {
     source
 }
 
-pub(crate) fn timer_prelude(plan: &Plan, name: &str) -> String {
-    if plan.routes.len() == 1 {
-        return full_codec(plan);
-    }
-    let mut spec = codec::CodecSpec::from_plan(plan);
-    spec.routes.retain(|route| route.name == name);
-    spec.redirects.clear();
-    spec.guards.clear();
-    codec::emit_codec(&spec)
-}
-
 const ROUTE_ENCODER: &str = include_str!("route-url-encode.js");
 
 pub(crate) fn prelude_encodes(plan: &Plan) -> bool {

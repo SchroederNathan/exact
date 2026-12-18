@@ -1,11 +1,12 @@
 //! The cold activation and its handoff to the continuation.
 use super::{codes, handlers, top};
 use super::{literal, Document};
+use crate::routes::codec::{emit_codec, CodecSpec, RouteSpec};
 use crate::{active, census::Census, plan::Plan, projection, resource};
 use exact_core_engine::DevStyleSnapshot;
 use exact_plan::Opcode;
 use std::collections::BTreeSet;
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{cell::OnceCell, collections::HashMap};
 
 const URL_BINDINGS: &str = "routeRows,paramNames,routePathname,routeURL,urlEncode";
 
@@ -308,37 +309,58 @@ pub(super) fn cold_entry(press: bool) -> &'static str {
 #[derive(Default)]
 pub(super) struct Prelude {
     full: OnceCell<String>,
-    parameters: OnceCell<BTreeMap<String, usize>>,
+    timers: OnceCell<TimerRoutes>,
+}
+
+struct TimerRoutes {
+    positions: HashMap<String, usize>,
+    rows: Vec<RouteSpec>,
+    shared: CodecSpec,
+}
+
+impl TimerRoutes {
+    fn new(plan: &Plan) -> Self {
+        let mut shared = CodecSpec::from_plan(plan);
+        let positions = shared
+            .param_names()
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| (name, i))
+            .collect();
+        let rows = std::mem::take(&mut shared.routes);
+        shared.redirects.clear();
+        shared.guards.clear();
+        Self {
+            positions,
+            rows,
+            shared,
+        }
+    }
 }
 
 impl Prelude {
-    fn timer_route(&self, plan: &Plan, index: usize) -> String {
-        let row = &plan.routes[index];
-        let names = plan
-            .str(row.pattern)
-            .split('/')
-            .filter_map(|p| p.strip_prefix(':'))
-            .collect::<Vec<_>>();
-        let parameters = self.parameters.get_or_init(|| {
-            let mut positions = BTreeMap::new();
-            for route in &plan.routes {
-                let parts = plan.str(route.pattern).split('/');
-                for name in parts.filter_map(|part| part.strip_prefix(':')) {
-                    let next = positions.len();
-                    positions.entry(name.to_owned()).or_insert(next);
-                }
-            }
-            positions
-        });
-        let mut entry = format!("const coldParams=Array({}).fill('');", parameters.len());
-        for name in &names {
+    pub(super) fn timer_route(&self, plan: &Plan, index: usize) -> String {
+        let timers = self.timers.get_or_init(|| TimerRoutes::new(plan));
+        let row = &timers.rows[index];
+        let codec = if timers.rows.len() == 1 {
+            crate::routes::url_prelude(plan)
+        } else {
+            let mut local = timers.shared.clone();
+            local.routes.push(row.clone());
+            emit_codec(&local)
+        };
+        let mut entry = format!(
+            "const coldParams=Array({}).fill('');",
+            timers.positions.len()
+        );
+        for param in &row.path_params {
             entry.push_str(&format!(
                 "coldParams[{}]=d.params[{}];",
-                parameters[*name],
-                resource::quote(name)
+                timers.positions[&param.name],
+                resource::quote(&param.name)
             ));
         }
-        crate::routes::timer_prelude(plan, plan.str(row.name))
+        codec
             + OPEN_URL
             + &entry
             + "const routeTop=()=>[0,d.row.name,d.url,'',coldParams,''];let nav;"
