@@ -194,6 +194,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the calculation table, and sequences over 256 expanded actions.
   [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition) ·
   [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
+
+  A named load handler that waits for fonts may iterate pairs of literal
+  track limits with nested `forEach` calls. The minimum list extends the
+  maximum list. Entries are `auto`, `min-content`, `max-content` or
+  nonnegative integer pixel lengths. At each pair, the handler appends the
+  limits to each original ID, writes a single `minmax()` track on rows or
+  columns, then checks each generated ID. Count all three operations per
+  target toward the 256-action limit. Preserve the order of writes and
+  checks and require a unique ID for every check. Refuse ID and attribute
+  selectors, later-sibling dependencies and a preexisting harness log.
+  The original scripts run in both browser documents.
 - **Intrinsic flex sizes.** A script may iterate one literal class
   with `for (const item of document.querySelectorAll(".class"))` and finish
   with `checkLayout` on that class. The loop may read `offsetWidth` or
