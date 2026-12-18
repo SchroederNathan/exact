@@ -1247,7 +1247,7 @@ for(const name of ['blur-link','blur-link-release']){
    mutate,"!!navigation.currentEntry?.getState()?.router");
   expect(await run(false)).toEqual(['/','/','/','1',['/'],['/'],true,[]]);
   expect(await run(true)).toEqual(['/detail','/detail','/detail','0',['/'],[],false,[]]);
-  const stale=await run(false,s=>once(s,"||routeBlur.arrival?.redirected",""));
+  const stale=await run(false,s=>once(s,"||routeBlur.arrival)&&",")&&"));
   expect(stale).toEqual(['/detail','/',null,'1',[],['/detail'],true,[]]);
  });
 }
@@ -1288,7 +1288,7 @@ for(const name of ['blur','blur-release','blur-instance','blur-instance-release'
   const back=mutate=>runBlur(name,'redirect',mutate,'other');
   const expected={...visit,writes:[['replaceState','/other','/other',0]],journey:[stopAt(visit.route,1,1),stopAt(visit.route,1,1)]};
   expect(await back()).toEqual(expected);
-  const stale=await back(s=>once(s,"||routeBlur.arrival?.redirected",""));
+  const stale=await back(s=>once(s,"||routeBlur.arrival)&&",")&&"));
   const wrong=['/','/other','/'];
   expect(stale).toEqual({...expected,route:wrong,writes:[],requests:[['POST','/',0]],journey:[stopAt(visit.route,1,1,0),stopAt(wrong,2,2,0)]});
  });

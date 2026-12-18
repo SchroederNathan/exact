@@ -22,7 +22,7 @@ function routeCommit(){publishing++;try{/*commit-blur{*//*}else{*/if(publishing>
   }else /*}else{*//*}native-pop*/{/*continuation{*/
     if(traversing==='install')traversing='stamp';
     /*}else{*//*}continuation*/stamp(
-    (changed/*native-pop{*/||pending&&prev!==top/*}else{*//*}native-pop*//*continuation{*/||traversing===true/*}else{*//*}continuation*//*commit-blur{*/||routeBlur.arrival?.redirected/*}else{*//*}commit-blur*/)&&(published&&!traversing||routeAddress()!==url/*commit-blur{*//*stack-hash{*/||routeBlur.arrival?.redirected&&top[5]!==location.hash.slice(1)/*}else{*//*}stack-hash*//*}else{*//*}commit-blur*/)&&url,
+    (changed/*native-pop{*/||pending&&prev!==top/*}else{*//*}native-pop*//*continuation{*/||traversing===true/*}else{*//*}continuation*//*commit-blur{*/||routeBlur.arrival/*}else{*//*redirect-link{*/||traversing/*}else{*//*}redirect-link*//*}commit-blur*/)&&(published&&!traversing||routeAddress()!==url/*commit-blur{*//*stack-hash{*/||routeBlur.arrival?.redirected&&top[5]!==location.hash.slice(1)/*}else{*//*}stack-hash*//*}else{*//*}commit-blur*/)&&url,
     published&&!traversing&&/*shell-travel{*/(routeOpened.has(now)||/*}else{*//*}shell-travel*//*tabs{*/(tabChanged||/*}else{*//*}tabs*//*stack-prefix{*/(now.length>old.length&&old.every((e,i)=>e[0]===now[i][0])/*split-push{*/||routeSplitPush/*}else{*//*}split-push*/)/*}else{*/(old.length<now.length/*split-push{*/||routeSplitPush/*}else{*//*}split-push*/)/*}stack-prefix*//*tabs{*/)/*}else{*//*}tabs*//*shell-travel{*/)/*}else{*//*}shell-travel*/);/*split-push{*/routeSplitPush=false;/*}else{*//*}split-push*//*native-pop{*/pending=null;/*}else{*//*}native-pop*/}
 /*continuation{*/if(traversing==='stamp'){
   traversing='install';

@@ -320,7 +320,7 @@ fn navigation_helpers(
         // A field edit can finish while the module loads. Only the link's
         // own turn can claim the arrival and release it before dialog focus.
         let link = "traversing='link';";
-        let (start, ready) = if plan.facts.blur_redirects() {
+        let (start, ready) = if plan.facts.blur_redirects() || prepare {
             ("", link)
         } else {
             (link, "")
@@ -1115,6 +1115,11 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     );
     let keep_arrival = options.has_continuation || redirects;
     let source = select_template(&source, "keep-arrival", keep_arrival);
+    let source = select_template(
+        &source,
+        "redirect-link",
+        !redirects && crate::regions::redirects(plan),
+    );
     let source = select_template(&source, "commit-blur", redirects);
     let retry_stamp = blurs || defers_until_stamp(plan, options.data_module);
     let timed = retry_stamp && !plan.timers.is_empty();

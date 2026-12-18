@@ -150,6 +150,24 @@ export function blurRedirectTests(page,once){
  }
  const windowProbe=`window.effects=(${trackWindows})();
   window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
+ for(const variant of ['blur-follow-home','blur-plain-home']){
+  for(const name of [variant,variant+'-release']){
+   test(name+' replaces an intercepted address when navigate stays on the current visit',async()=>{
+    const run=mutate=>page(name,async e=>{
+     await e(`window.initial=navigation.currentEntry.key;
+      const replace=history.replaceState;
+      history.replaceState=function(...args){effects.push(['replace',args[2]]);return replace.apply(this,args)};
+      click('link')`);
+     await fixtureReady({evaluate:e},name,"navigation.currentEntry.key!==initial&&!navigation.transition");
+     return e("[location.pathname,get('route').textContent,navigation.currentEntry.getState()?.router?.stack.at(-1)[2]??null,get('blurred').textContent,effects,pageErrors]");
+    },mutate,"!!navigation.currentEntry?.getState()?.router",windowProbe);
+    const opened=path=>[['open','/other',path],['focus',path],['message','focus',path]];
+    expect(await run()).toEqual(['/','/','/','0',[['replace','/'],...opened('/')],[]]);
+    const lost=await run(s=>once(s,variant==='blur-follow-home'?'||routeBlur.arrival)&&':'||traversing)&&',')&&'));
+    expect(lost).toEqual(['/detail','/',null,'0',opened('/detail'),[]]);
+   });
+  }
+ }
  for(const name of ['blur-follow','blur-follow-release']){
   test(name+' delivers the navigate window once when a refused blur retries the link',async()=>{
    const run=mutate=>page(name,async e=>{
