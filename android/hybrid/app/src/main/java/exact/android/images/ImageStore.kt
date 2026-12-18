@@ -66,6 +66,9 @@ class ImageStore(
         override fun sizeOf(key: ImageCacheKey, value: Bitmap): Int = value.allocationByteCount
     }
     private val diskCache = ImageDiskCache(context.cacheDir)
+    private val appImages = AppImages<ImageCacheKey, Bitmap>(
+        AppFiles.forApp(context.filesDir, context.cacheDir),
+    ) { it.url }
     private val deliveredInSession = ConcurrentHashMap.newKeySet<String>()
     private val failures = FailureHistory()
     private val pendingUrls = ConcurrentLinkedQueue<String>()
@@ -155,7 +158,7 @@ class ImageStore(
     init {
         if (HAS_IMAGE_ERRORS) {
             errors = ImageErrors { key ->
-                cache.get(key) == null && flights[key.url]?.awaiting(key) != true
+                cache.get(key) == null && appImages[key] == null && flights[key.url]?.awaiting(key) != true
             }
         }
     }
@@ -233,6 +236,7 @@ class ImageStore(
             liveUrls.add(spec.url)
             requestIfNeeded(spec.key(), spec.priority, spec)
         }
+        appImages.sync(liveUrls)
         val it = flights.entries.iterator()
         while (it.hasNext()) {
             val (url, flight) = it.next()
@@ -245,7 +249,7 @@ class ImageStore(
     /** Non-blocking draw-time lookup (falls back to triggering a load only on dynamic size changes). */
     fun getOrFetch(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int = 0): Bitmap? {
         val key = cacheKey(url, reqWidthPx, reqHeightPx, fit)
-        cache.get(key)?.let { return it }
+        (if (url.startsWith("app:/")) appImages[key] else cache.get(key))?.let { return it }
         if (!shutdown.get()) {
             requestIfNeeded(key, HTTP_PRIORITY_HIGH)
         }
@@ -255,11 +259,12 @@ class ImageStore(
     private fun requestIfNeeded(key: ImageCacheKey, priority: Int, target: ImageDemandSpec? = null) {
         val url = key.url
         val isHttp = url.startsWith("http://") || url.startsWith("https://")
-        val assetPath = if (isHttp) null else bundledAssetPath(url)
+        val appFile = url.startsWith("app:/")
+        val assetPath = if (isHttp || appFile) null else bundledAssetPath(url)
         var candidate: Flight
         while (true) {
-            if (shutdown.get() || cache.get(key) != null) return
-            if ((!isHttp && assetPath == null) || failures.suppressed(key, SystemClock.uptimeMillis())) {
+            if (shutdown.get() || cache.get(key) != null || (appFile && !appImages.wanted(key))) return
+            if (!appFile && ((!isHttp && assetPath == null) || failures.suppressed(key, SystemClock.uptimeMillis()))) {
                 if (HAS_IMAGE_ERRORS && target != null && errors.offer(target)) notifyBatch()
                 return
             }
@@ -272,15 +277,19 @@ class ImageStore(
             candidate = Flight(url)
             candidate.addDemand(key, priority)
             val reserved = candidate.reserve(flights) {
-                !shutdown.get() && cache.get(key) == null && !failures.suppressed(key, SystemClock.uptimeMillis())
+                !shutdown.get() && if (appFile) appImages.wanted(key) else {
+                    cache.get(key) == null && !failures.suppressed(key, SystemClock.uptimeMillis())
+                }
             }
             if (reserved) break
         }
         val flight = candidate
-        if (assetPath != null) {
+        if (appFile || assetPath != null) {
             if (!enqueueDecode(priority) {
                     try {
-                        if (!flight.cancelled && !shutdown.get()) {
+                        if (appFile) {
+                            loadAppImages(flight)
+                        } else if (!flight.cancelled && !shutdown.get()) {
                             decodeAndDeliverAll(flight, null, assetPath, null, null)
                         }
                     } finally {
@@ -493,6 +502,31 @@ class ImageStore(
                 }
             }
         }
+    }
+
+    /** Reads an app file afresh for each demanded size. */
+    private fun loadAppImages(flight: Flight) {
+        val processed = HashSet<ImageCacheKey>(4)
+        var missed: HashSet<ImageCacheKey>? = null
+        while (true) {
+            val key = flight.nextUnprocessedOrComplete(processed) {
+                if (shutdown.get() || flights[flight.url] !== flight) return
+                if (HAS_IMAGE_ERRORS) errors.decoded(processed, missed)
+            } ?: break
+            processed.add(key)
+            if (flight.cancelled || shutdown.get()) return
+            val loaded = appImages.load(key, IMAGE_BODY_CEILING_BYTES) { bytes ->
+                decodeBitmap(bytes, null, key.bucketW, key.bucketH, key.fit)?.also { it.prepareToDraw() }
+            }
+            if (!loaded) {
+                if (missed == null) missed = HashSet()
+                missed.add(key)
+            }
+        }
+        if (flight.cancelled || shutdown.get()) return
+        val loaded = processed.size > (missed?.size ?: 0)
+        if (loaded) pendingUrls.add(flight.url)
+        if (loaded || HAS_IMAGE_ERRORS && missed != null) notifyBatch()
     }
 
     private fun decodeAndDeliverAll(
