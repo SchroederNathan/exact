@@ -65,10 +65,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
 ## Admission
 
-- **Documents.** Standards-mode HTML must parse without errors. A single
-  redundant `<body>` start tag is allowed if removing it yields an error-free
-  parse with the identical node tree and document mode. The converter uses
-  the original tree and the browser receives the original source.
+- **Documents.** Standards-mode HTML must parse without errors. The reader
+  can verify three forms of HTML parser recovery by parsing a second copy.
+  It can remove one redundant `<body>` start tag, make implied rows explicit
+  before the first `td` in a table or row group, or move the three verified
+  harness scripts from between `</head>` and `<body>` into the head.
+  The second parse must be error-free and reproduce the same ordered node
+  tree and document mode. The converter uses the original tree and the
+  browser receives the original source.
   ASCII is admitted without an
   encoding declaration. Non-ASCII bytes require UTF-8 with a BOM or a UTF-8
   `meta charset` in the head within the first 1,024 bytes. Other declarations and

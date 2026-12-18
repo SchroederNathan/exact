@@ -389,3 +389,63 @@ fn an_automatic_table_and_its_float_share_the_transferred_minimum() {
         refuse(&other, CHECK, "table ratio");
     }
 }
+
+#[test]
+fn an_implied_row_keeps_its_cells_and_selector_matches() {
+    let page = r#"<style>table > tbody > tr > td { padding:3px }</style>
+        <div id="t">
+            <table data-expected-width="10">
+                <td data-expected-width="6"></td>
+            </table>
+            <table data-expected-width="18">
+                <td></td><td data-offset-x="10"></td>
+            </table>
+        </div>"#;
+    let result = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(
+        matches!(result.outcome, Outcome::Matched),
+        "{:?}",
+        result.outcome
+    );
+    let reading = result.html.unwrap();
+    assert_eq!(reading.matches("<tbody ").count(), 2);
+    assert_eq!(reading.matches("<tr ").count(), 2);
+    refuse(
+        &page.replace("</div>", "</div></span>"),
+        CHECK,
+        "HTML parse error",
+    );
+    refuse(
+        &page.replace("<table ", "<table class=a class=b "),
+        CHECK,
+        "HTML parse error",
+    );
+}
+
+#[test]
+fn only_the_verified_harness_can_follow_the_head_end_tag() {
+    let harness = crate::seeds::HARNESS.replace("></script><", "></script>\n<");
+    let source = format!(
+        r#"<html><head><title>Table</title></head>
+        {harness}
+        <body onload="checkLayout('#t')"><table id="t" data-expected-height="6">
+            <tr><td></td></tr>
+        </table></body></html>"#
+    );
+    let result = fixture(&source, "", "");
+    assert!(
+        matches!(result.outcome, Outcome::Matched),
+        "{:?}",
+        result.outcome
+    );
+    for bad in [
+        source.replace("</head>", "</head><style>td { padding: 4px }</style>"),
+        source.replace("</table>", "</table></span>"),
+        source.replace("</head>", "</head><!--after-->"),
+    ] {
+        assert!(matches!(
+            fixture(&bad, "", "").outcome,
+            Outcome::Unsupported(reason) if reason == "HTML parse error"
+        ));
+    }
+}
