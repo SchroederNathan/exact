@@ -233,6 +233,28 @@ fn the_cell_minimum_can_move_the_whole_table_below_a_float() {
 }
 
 #[test]
+fn local_float_and_table_sizes_move_together_after_a_paragraph() {
+    let page = r#"<p>Check the two boxes below.</p>
+        <div id="t" style="width:120px">
+            <div style="float:right;width:50px;height:20px"></div>
+            <div style="display:table;width:10px;min-width:50%;height:12px"
+                 data-expected-width="60"></div>
+        </div>"#;
+    admit(page, CHECK);
+    let wrong = fixture(&page.replace("50%", "25%"), CHECK, crate::seeds::HARNESS);
+    assert!(matches!(wrong.outcome, Outcome::Differs(d) if d.got == "30"));
+    assert!(wrong.html.unwrap().contains("Check the two boxes below."));
+    for dependent in [
+        page.replace("data-expected-width", "data-offset-y"),
+        page.replace("data-expected-width", "data-expected-client-height"),
+        page.replace("width:120px", "width:max-content"),
+        page.replace("float:right", "margin-top:-10px;float:right"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
 fn a_flex_line_includes_table_cell_padding_and_outer_spacing() {
     admit(
         r#"<div id="t" style="display:flex;width:160px" data-expected-height="28">
@@ -279,6 +301,32 @@ fn a_table_uses_the_distributed_flex_height_for_its_percentage_floor() {
             </div>
         </div>"#,
         CHECK,
+    );
+}
+
+#[test]
+fn an_empty_block_before_the_label_preserves_later_table_sizes() {
+    let page = r#"<div></div><p>Check the box below.</p>
+        <div id="t" style="display:flex;flex-direction:column;width:96px">
+            <div style="flex-basis:50px;height:150px" data-expected-height="50">
+                <table style="height:100%;width:100%" data-expected-height="50">
+                    <tr><td><div style="height:14px"></div></td></tr>
+                </table>
+            </div>
+        </div>"#;
+    admit(page, CHECK);
+    for dependent in [
+        page.replace("<div></div>", r#"<div style="height:10px"></div>"#),
+        page.replace("<div></div>", r#"<div data-expected-height="0"></div>"#),
+        page.replace("data-expected-height", "data-offset-y"),
+        page.replace("width:96px", "width:fit-content"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+    refuse(
+        page,
+        "<script>t.style.width='80px'; checkLayout('#t')</script>",
+        "font",
     );
 }
 

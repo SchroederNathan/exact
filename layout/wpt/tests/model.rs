@@ -985,6 +985,7 @@ pub fn convert_with_overrides(
         independent_text: flow::independent_leading_text(
             doc,
             &styles,
+            &computed,
             before_boxes.iter().any(Option::is_some),
         ),
         styles: &styles,

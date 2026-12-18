@@ -3,7 +3,7 @@ use super::{
     FloatSide, LengthValue, Position, Resolved, WhiteSpace, Writing,
 };
 
-fn plain_block(s: &Resolved) -> bool {
+pub(super) fn plain_block(s: &Resolved) -> bool {
     s.unstyled && s.display == Display::Block && s.writing == Writing::default()
 }
 
