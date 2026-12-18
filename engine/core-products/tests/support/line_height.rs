@@ -14,6 +14,19 @@ pub(super) fn host() -> HostInputs {
     }
 }
 
+macro_rules! product {
+    ($plan:ident, $links:expr) => {{
+        const PRODUCT: Links = $links;
+        CoreEngine::<
+            { PRODUCT.data.is_some() },
+            { edits(&PRODUCT) },
+            { routes(&PRODUCT) },
+            { PRODUCT.selection() },
+        >::product(&$plan, 7, host(), PRODUCT)
+        .unwrap()
+    }};
+}
+
 fn check<const N: usize>(mut engine: impl Engine, initial: Option<f32>, updates: [(f32, f32); N]) {
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -21,7 +34,7 @@ fn check<const N: usize>(mut engine: impl Engine, initial: Option<f32>, updates:
     let mut first = None;
     if let Some(height) = initial {
         let letter = find(&mut engine, "letter");
-        assert_eq!(*first.get_or_insert(letter), letter);
+        first = Some(letter);
         assert_eq!(scene.item(letter).unwrap().node.height, height);
     } else {
         assert!(matches!(
@@ -56,17 +69,7 @@ fn pixel_line_height_mounts_without_other_style_tables() {
     .unwrap();
     let sizes = [(40., 20.), (40.5, 20.25)];
     check(CoreEngine::new(&plan, 7, host()).unwrap(), None, sizes);
-    check(
-        CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, host(), LINKS)
-        .unwrap(),
-        None,
-        sizes,
-    );
+    check(product!(plan, LINKS), None, sizes);
     assert_ne!(LINKS.selection() & MOUNTED_STYLE, 0);
     assert_eq!(WITHOUT.selection() & MOUNTED_STYLE, 0);
     const MISSING_READER: Links = Links {
@@ -131,17 +134,7 @@ fn a_baked_factor_cannot_supply_the_live_line_height_reader() {
         "/factor-leading.plan"
     )))
     .unwrap();
-    check(
-        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
-            &plan,
-            7,
-            host(),
-            LINKS,
-        )
-        .unwrap(),
-        None,
-        [(40., 20.)],
-    );
+    check(product!(plan, LINKS), None, [(40., 20.)]);
     assert_eq!(LINKS.selection(), WIDTH.selection());
     refuses_incomplete::<{ WIDTH.selection() }>(&plan, WIDTH);
 }
@@ -172,15 +165,7 @@ fn literal_rem_line_height_also_subscribes_under_a_fixed_font() {
         assert_eq!(scene.item(letter).unwrap().node.height, 36.);
     }
     check(CoreEngine::new(&plan, 7, host()).unwrap());
-    check(
-        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
-            &plan,
-            7,
-            host(),
-            LINKS,
-        )
-        .unwrap(),
-    );
+    check(product!(plan, LINKS));
     assert!(LINKS.styles.unwrap().line_height.is_none());
     assert!(PX.styles.unwrap().named.is_none());
     assert!(!PX
@@ -248,17 +233,7 @@ fn a_calculated_line_height_from_a_fixed_helper_mounts() {
     .unwrap();
     let sizes = [(38., 20.)];
     check(CoreEngine::new(&plan, 7, host()).unwrap(), None, sizes);
-    check(
-        CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, host(), LINKS)
-        .unwrap(),
-        None,
-        sizes,
-    );
+    check(product!(plan, LINKS), None, sizes);
 }
 
 #[test]
@@ -304,15 +279,7 @@ fn fixed_and_live_line_heights_share_a_mounted_property() {
         }
     }
     check(CoreEngine::new(&plan, 7, host()).unwrap());
-    check(
-        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
-            &plan,
-            7,
-            host(),
-            LINKS,
-        )
-        .unwrap(),
-    );
+    check(product!(plan, LINKS));
     refuses_incomplete::<{ LINKS.selection() }>(&plan, FIXED);
     const NO_BODY: Links = Links {
         styles: Some(&exact_core_plan::StyleUnit {
@@ -364,15 +331,7 @@ fn cleared_pixel_line_height_inherits_until_the_next_update() {
         }
     }
     check(CoreEngine::new(&plan, 7, host()).unwrap());
-    check(
-        CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, host(), LINKS)
-        .unwrap(),
-    );
+    check(product!(plan, LINKS));
 }
 
 #[test]
@@ -385,17 +344,7 @@ fn keyed_line_height_follows_the_numeric_factor() {
     .unwrap();
     let sizes = [(40., 20.), (50., 20.)];
     check(CoreEngine::new(&plan, 7, host()).unwrap(), Some(30.), sizes);
-    check(
-        CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, host(), LINKS)
-        .unwrap(),
-        Some(30.),
-        sizes,
-    );
+    check(product!(plan, LINKS), Some(30.), sizes);
 }
 
 #[test]
@@ -436,15 +385,7 @@ fn live_rem_line_height_tracks_the_body_under_a_fixed_font() {
         }
     }
     check(CoreEngine::new(&plan, 7, host()).unwrap());
-    check(
-        CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, host(), LINKS)
-        .unwrap(),
-    );
+    check(product!(plan, LINKS));
 }
 
 #[test]
@@ -493,16 +434,7 @@ fn live_line_height_keeps_linked_calculations_and_theme_tokens() {
         }
     }
     check(CoreEngine::new(&plan, 7, host()).unwrap(), false);
-    check(
-        CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, host(), LINKS)
-        .unwrap(),
-        true,
-    );
+    check(product!(plan, LINKS), true);
 }
 
 #[test]
@@ -527,16 +459,7 @@ fn a_line_height_template_can_name_a_relative_theme_length() {
     };
     refuses_incomplete::<{ LINKS.selection() }>(&plan, WRONG_READER);
     check_theme_length(CoreEngine::new(&plan, 7, host()).unwrap(), 2.);
-    check_theme_length(
-        CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, host(), LINKS)
-        .unwrap(),
-        2.,
-    );
+    check_theme_length(product!(plan, LINKS), 2.);
 }
 
 #[test]
@@ -552,16 +475,7 @@ fn a_padded_line_height_token_suffix_retains_the_body_reader() {
     assert!(PX.styles.unwrap().named.is_none());
     refuses_incomplete::<{ PX.selection() }>(&plan, PX);
     check_theme_length(CoreEngine::new(&plan, 7, host()).unwrap(), 1.5);
-    check_theme_length(
-        CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, host(), LINKS)
-        .unwrap(),
-        1.5,
-    );
+    check_theme_length(product!(plan, LINKS), 1.5);
 }
 
 fn check_theme_length(mut engine: impl Engine, changed: f32) {
@@ -619,15 +533,7 @@ fn line_height_number_tokens_preserve_their_type_on_live_rows() {
         }
     }
     check(CoreEngine::new(&plan, 7, host()).unwrap());
-    check(
-        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
-            &plan,
-            7,
-            host(),
-            LINKS,
-        )
-        .unwrap(),
-    );
+    check(product!(plan, LINKS));
     assert_eq!(PLAIN.selection(), LINKS.selection());
     refuses_incomplete::<{ PLAIN.selection() }>(&plan, PLAIN);
 }
@@ -668,15 +574,7 @@ fn a_line_height_calculation_requires_the_theme_it_read() {
         }
     }
     check(CoreEngine::new(&plan, 7, host()).unwrap());
-    check(
-        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
-            &plan,
-            7,
-            host(),
-            LINKS,
-        )
-        .unwrap(),
-    );
+    check(product!(plan, LINKS));
     const STALE: Links = Links {
         styles: Some(&exact_core_plan::StyleUnit {
             parse: OLD.styles.unwrap().parse,
@@ -715,15 +613,7 @@ fn mounted_line_height_keeps_the_number_from_a_closed_choice_or_helper() {
         }
     }
     verify(CoreEngine::new(&plan, 7, host()).unwrap());
-    verify(
-        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
-            &plan,
-            7,
-            host(),
-            LINKS,
-        )
-        .unwrap(),
-    );
+    verify(product!(plan, LINKS));
     const OLD: Links = include!(concat!(env!("OUT_DIR"), "/number-choices.without.rs"));
     const STALE: Links = Links {
         styles: Some(&exact_core_plan::StyleUnit {
@@ -767,15 +657,7 @@ fn linked_line_height_reads_the_current_column_and_theme() {
         }
     }
     verify(CoreEngine::new(&plan, 7, host()).unwrap());
-    verify(
-        CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
-            &plan,
-            7,
-            host(),
-            LINKS.in_column(StyleColumn::Ios),
-        )
-        .unwrap(),
-    );
+    verify(product!(plan, LINKS.in_column(StyleColumn::Ios)));
     const STALE: Links = Links {
         styles: Some(&exact_core_plan::StyleUnit {
             metric: OLD.styles.unwrap().metric,
