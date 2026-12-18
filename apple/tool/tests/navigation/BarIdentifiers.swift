@@ -59,6 +59,7 @@ struct ExactSceneTabBar {
   var accessory: UInt32
   var hidden: UInt32
   var selected_index: UInt32
+  var minimize: UInt32 = 0
   var count: UInt32
 }
 
@@ -272,6 +273,16 @@ final class TabFrames: NSObject {
     let point = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
     let rgba = colour(at: point)
     return rgba[1] > max(rgba[0], rgba[2])
+  }
+
+  // The first display ticks can precede the scene's first committed page.
+  func waitForInitialPage() async {
+    let deadline = CACurrentMediaTime() + 5
+    repeat {
+      await presented()
+      if pageVisible() { return }
+    } while CACurrentMediaTime() < deadline
+    fail("the outgoing tab must be visible before selection")
   }
 
   @objc func sample() {
@@ -532,6 +543,21 @@ enum Main {
       "UITabBarItem[0] must bind home-tab; got \(String(describing: initialTabBar!.items?[0].accessibilityIdentifier))"
     )
 
+    if #available(iOS 26.0, *), let tabs = initialTbc {
+      check(tabs.tabBarMinimizeBehavior == .automatic, "omitted policy uses UIKit default")
+      let policies: [UITabBarController.MinimizeBehavior] = [
+        .automatic, .never, .onScrollDown, .onScrollUp,
+      ]
+      for index in [1, 2, 3, 0] {
+        snap.tabBars[40]?.minimize = UInt32(index)
+        session.syncTabBarHost()
+        check(tabs.tabBarMinimizeBehavior == policies[index], "tab minimization must follow state")
+      }
+      tabs.tabBarMinimizeBehavior = .never
+      session.syncTabBarHost()
+      check(tabs.tabBarMinimizeBehavior == .never, "unchanged policy must preserve native override")
+    }
+
     session.testIdentifiers.names[30] = (slot: 1, value: "renamed-back")
     session.updateTestIdentifier(30)
     session.testIdentifiers.names[41] = (slot: 2, value: "renamed-home-tab")
@@ -650,8 +676,7 @@ enum Main {
         root.view.backgroundColor = .green
         if hosted {
           window.layoutIfNeeded()
-          await frames.presented()
-          check(frames.pageVisible(), "the outgoing tab must be visible")
+          await frames.waitForInitialPage()
         }
         var animated: Bool?
         let selection = controller.observe(\.selectedTab, options: [.prior]) { _, change in
