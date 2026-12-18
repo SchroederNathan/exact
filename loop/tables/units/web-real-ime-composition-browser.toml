@@ -20,6 +20,7 @@ paths = [
     "plan",
     "web/src",
     "web/tests/real-ime-composition-browser.test.mjs",
+    "web/tests/support/browser.mjs",
     "tools/browser",
     "package.json",
     "bun.lock",
