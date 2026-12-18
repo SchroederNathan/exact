@@ -513,7 +513,12 @@ fn emit_for_with_sites(
     } else {
         driver(p, flex, grid, buttons, tier2)
     };
-    let routes = selected(p.router.is_some(), "Some(exact_core_plan::ROUTES)");
+    let uses_data = exact_core_plan::uses_data(p, used);
+    let routes = match (p.router.is_some(), uses_data) {
+        (false, _) => "None",
+        (true, true) => "Some(exact_core_plan::ROUTES)",
+        (true, false) => "Some(exact_core_plan::RouteLinks::selected::<false>())",
+    };
     let run = selected(session, "Some(exact_core_eval::run)");
     let (used_overflows, list_port) = exact_core_plan::bound_overflows(p);
     let clips = if !used_overflows.is_empty() {
@@ -616,7 +621,6 @@ fn emit_for_with_sites(
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
     }
-    let uses_data = exact_core_plan::uses_data(p, used);
     let mut data = "None".to_owned();
     if uses_data {
         let local = p
