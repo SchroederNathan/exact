@@ -501,6 +501,47 @@ fn gated_route_reads_use_the_selected_source() {
 }
 
 #[test]
+fn a_reenabled_route_read_reloads_even_without_an_authored_refresh() {
+    let gated = include_str!("fixtures/delivery-covered.contract")
+        .replace("read(\"home\") as", "read(\"home\") when askedA as");
+    let observe = |html: &str| {
+        let start = html.find("function routeGates(){").unwrap();
+        let (gates, _) = html[start..].split_once("function routePop(").unwrap();
+        let script = format!(
+            r#"
+            {gates}
+            let enabled = false;
+            const row = {{gate:()=>enabled, request:()=>"/rows"}}, resources = [row];
+            function read(on) {{
+                enabled=on;
+                routeGates();
+                const result=row.active?.forced;
+                row.active=null;
+                return result;
+            }}
+            const results=[read(false),read(true),read(true),read(false),read(true)];
+            console.log(JSON.stringify(results));
+        "#
+        );
+        let run = bun::run(&script);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        serde_json::from_slice::<Value>(&run.stdout).unwrap()
+    };
+    for development in [false, true] {
+        let read = build_mode(&gated, development);
+        assert!(!read.contains("forced=new Set()"));
+        assert!(!read.contains("row.force"));
+        assert_eq!(observe(&read), json!([null, true, null, null, true]));
+        let stale = read.replacen("forced:row.enabled===false", "forced:false", 1);
+        assert_eq!(observe(&stale), json!([null, false, null, null, false]));
+    }
+}
+
+#[test]
 fn resource_reads_keep_authored_timers_without_mutation_scheduling() {
     let mixed = source().replace("text f.message", "text f.code").replace(
         "  view:\n    column:",

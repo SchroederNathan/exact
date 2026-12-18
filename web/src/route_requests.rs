@@ -458,6 +458,19 @@ pub(crate) fn scalar_reads(plan: &Plan) -> bool {
         && !plan.resources.iter().any(|row| row.keep)
 }
 
+pub(crate) fn refreshable(plan: &Plan) -> bool {
+    !scalar_reads(plan) || has_refresh(plan)
+}
+
+/// Once the recovery path uses the same route gates as a normal turn,
+/// no second gate loop reads the set on success or clears it on refusal.
+pub(crate) fn omit_refresh(mut runtime: String) -> Result<String, String> {
+    for site in ["forced=new Set(),", "forced=new Set();", "forced.clear();"] {
+        runtime = active::events::replace_once(&runtime, site, "")?;
+    }
+    Ok(runtime)
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Transport {
     pub startup: bool,

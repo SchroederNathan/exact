@@ -1258,6 +1258,7 @@ pub(crate) fn session(
     let source = select_template(&source, "continuation", has_continuation);
     let source = select_template(&source, "startup", startup);
     let viewport = crate::resource::sources::platforms(plan);
+    let source = select_template(&source, "refresh", requests::refreshable(plan));
     let source = select_template(&source, "gate-sweep", repeat_page_gates(plan));
     let source = select_template(&source, "platform-gates", viewport);
     let source = select_template(&source, "page-gates", !plan.resource_pages.is_empty());

@@ -552,11 +552,16 @@ pub(crate) fn wire(
     if development {
         runtime = wire_unhandled_failure_log(plan, runtime)?;
     }
-    if !extended(plan) {
-        return spent(plan, runtime, true, instances, late);
-    }
-    let reuse = request_helpers(plan) || keyed(plan) || !plan.resource_pages.is_empty();
+    let extended = extended(plan);
+    let reuse =
+        !extended || request_helpers(plan) || keyed(plan) || !plan.resource_pages.is_empty();
     runtime = spent(plan, runtime, reuse, instances, late)?;
+    if routed_reads && !crate::routes::requests::refreshable(plan) {
+        runtime = crate::routes::requests::omit_refresh(runtime)?;
+    }
+    if !extended {
+        return Ok(runtime);
+    }
     replace_section(&mut runtime, "function scalar(", "function snapshot(", "")?;
     if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
         let pointers = plan
