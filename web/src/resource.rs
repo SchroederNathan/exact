@@ -905,19 +905,16 @@ fn nested(
                 } else {
                     children
                 };
-                let property = |prop: PropId| {
-                    node.bindings
-                        .iter()
-                        .map(|b| plan.binding(b))
-                        .find(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
-                        .map(|b| lower(plan, b.expr, scope))
-                        .transpose()
-                };
-                match property(PropId::Virtualized)? {
-                    Some(enabled) if window.is_some() || enabled == "false" => children,
-                    Some(enabled) => {
-                        let estimate =
-                            property(PropId::EstimatedItemHeight)?.unwrap_or("32".into());
+                match props::binding(plan, id, PropId::Virtualized) {
+                    Some(b) if window.is_some() || !crate::list_window::styles_rows(plan, b) => {
+                        children
+                    }
+                    Some(b) => {
+                        let enabled = lower(plan, b.expr, scope)?;
+                        let estimate = props::binding(plan, id, PropId::EstimatedItemHeight)
+                            .map(|b| lower(plan, b.expr, scope))
+                            .transpose()?
+                            .unwrap_or("32".into());
                         if crate::viewport_list::enabled(plan) {
                             format!(
                                 "viewportStyleRows({children},({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')"

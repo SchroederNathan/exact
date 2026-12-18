@@ -219,16 +219,33 @@ fn a_flat_list_omits_virtualization_styles() {
         for row in [0, 1] key=row:
           box width=(selected ? "60px" : "30px") height=32 min-height=24
 "#;
+    let viewport = flat
+        .replace(
+            "component App:",
+            "type Window = { width: number }\ncomponent App:\n  resource viewport = exactViewport() as shape Window",
+        )
+        .replace("      button", "      text `${viewport.width}`\n      button");
     for development in [false, true] {
         for enabled in [false, true] {
-            let source = flat.replace("virtualized=false", &format!("virtualized={enabled}"));
-            let (_, _, html) = build_source(&source, development);
-            let script = extract_script(&html);
-            assert_eq!(
-                script.contains("contain-intrinsic-size:auto "),
-                enabled,
-                "virtualized={enabled}, development={development}"
-            );
+            for (fixture, retained) in [(flat, false), (viewport.as_str(), true)] {
+                let source =
+                    fixture.replace("virtualized=false", &format!("virtualized={enabled}"));
+                let (_, _, html) = build_source(&source, development);
+                let script = extract_script(&html);
+                let case = format!(
+                    "virtualized={enabled}, viewport={retained}, development={development}"
+                );
+                assert_eq!(
+                    script.contains("contain-intrinsic-size:auto "),
+                    enabled,
+                    "row styles for {case}"
+                );
+                assert_eq!(
+                    script.contains("function viewportStyleRows("),
+                    retained && enabled,
+                    "style helper for {case}"
+                );
+            }
         }
     }
 }
