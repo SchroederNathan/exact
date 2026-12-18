@@ -584,6 +584,46 @@ fn unmeasured_vertical_text_requires_independent_offsets() {
 }
 
 #[test]
+fn wrapping_columns_size_with_border_boxes_and_place_with_text_baselines() {
+    for (parent, item, main, cross, start, end, axis) in [
+        (
+            "horizontal-tb",
+            "vertical-lr",
+            "height",
+            "width",
+            "left",
+            "right",
+            "x",
+        ),
+        (
+            "vertical-lr",
+            "horizontal-tb",
+            "width",
+            "height",
+            "top",
+            "bottom",
+            "y",
+        ),
+    ] {
+        // The three intrinsic contributions are 20, 50 and 25 px. The
+        // padded words need 30 px to share a baseline during placement.
+        let page = format!(
+            r#"{AHEM}<style>
+            #t {{position:relative;display:flex;writing-mode:{parent};flex-flow:column wrap;
+                align-items:baseline;{cross}:max-content;{main}:60px;font:10px/1 Ahem;gap:3px}}
+            #t > div {{flex:0 0 25px;writing-mode:{item}}}
+            </style><div id="t" data-expected-{cross}="101">
+            <div style="padding-{start}:10px" data-offset-{axis}="0">X</div>
+            <div style="padding-{end}:10px" data-offset-{axis}="10">X</div>
+            <div style="margin-{start}:20px" data-offset-{axis}="53">X</div>
+            <div style="margin-{end}:20px" data-offset-{axis}="53">X</div>
+            <div style="margin-{start}:15px" data-offset-{axis}="101">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn a_single_column_can_overflow_its_intrinsic_cross_size_for_baseline_alignment() {
     for mode in ["vertical-lr", "vertical-rl"] {
         for (align, empty, word) in [("baseline", 3, 0), ("last baseline", 0, -3)] {

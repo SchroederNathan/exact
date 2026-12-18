@@ -20,7 +20,7 @@ struct Line {
     extras: i64,
     bases: Bases,
     cross: U,
-    groups: [Option<[U; 2]>; 2],
+    groups: BaselineGroups,
     main_used: i64,
     auto_margins: usize,
     has_baseline: bool,
@@ -28,8 +28,7 @@ struct Line {
 
 impl Line {
     fn baseline(&self, end: bool) -> Option<U> {
-        let [above, below] = self.groups[usize::from(end)]?;
-        Some(if end { self.cross - below } else { above })
+        self.groups.baseline(end, self.cross)
     }
 }
 
@@ -129,6 +128,8 @@ enum Lengths {
 
 #[derive(Default)]
 struct FlexExtras {
+    column_baselines: Option<BaselineGroups>,
+    column_adjustment: i64,
     ordered: BTreeMap<(i32, usize), NodeKey>,
     positioned: Vec<NodeKey>,
     pending_oof: VecDeque<OutOfFlow>,
@@ -539,24 +540,20 @@ impl Layout {
             {
                 budget.layout_work.flex_baseline_items += 1;
             }
-            let (offset, end) = f_baselines.in_axis(
-                c.writing,
-                b,
-                item.mode,
-                item.natural,
-                item.align == AlignItems::LastBaseline,
-            );
-            let baseline = if c.flex_reverse[b] {
-                item.natural - offset
-            } else {
-                offset
-            };
-            item.baseline = Some((baseline, end));
-            let ascent = baseline + item.margin[before];
-            let descent = item.natural - baseline + item.margin[after];
-            let [above, below] = l.groups[usize::from(end)].get_or_insert([ascent, descent]);
-            *above = (*above).max(ascent);
-            *below = (*below).max(descent);
+            item.baseline = Some(l.groups.include(c, item, f_baselines));
+            if b == 0
+                && c.inner[0].is_none()
+                && ctx.tree.style(ctx.node).flex_wrap != FlexWrap::Nowrap
+            {
+                // Intrinsic column sizing synthesizes from the border box.
+                // Placement still needs the actual lines of text.
+                let extras = self.extras.get_or_insert_with(Box::default);
+                extras.column_baselines.get_or_insert_default().include(
+                    c,
+                    item,
+                    Baselines::default(),
+                );
+            }
         }
         l.main_used += i64::from(self.targets[self.i].size.raw());
         if keep_new {
@@ -1136,7 +1133,8 @@ impl Layout {
             if matches!(self.phase, Phase::Line) {
                 charge!();
                 if self.line == self.lines.len() {
-                    self.cross = self.used_inner(b, unit(self.cross_sum));
+                    let adjustment = self.extras.as_deref().map_or(0, |e| e.column_adjustment);
+                    self.cross = self.used_inner(b, unit(self.cross_sum + adjustment));
                     self.line = 0;
                     self.i = 0;
                     let has_pos = self
@@ -1236,8 +1234,14 @@ impl Layout {
                         // A single column takes its intrinsic inline size
                         // from the largest outer contribution (Flexbox §9.9.2).
                         if a == 0 || parent.flex_wrap != FlexWrap::Nowrap {
-                            for [above, below] in l.groups.into_iter().flatten() {
-                                l.cross = l.cross.max(above + below);
+                            let outer = l.cross;
+                            l.cross = l.groups.extent(outer);
+                            if let Some(extras) = &mut self.extras {
+                                if let Some(groups) = extras.column_baselines.take() {
+                                    extras.column_adjustment +=
+                                        i64::from(groups.extent(outer).raw())
+                                            - i64::from(l.cross.raw());
+                                }
                             }
                         }
                         self.cross_sum += i64::from(l.cross.raw());
