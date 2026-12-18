@@ -497,6 +497,27 @@ for(const name of ['blur-guard','blur-guard-release','blur-guard-cold-release'])
  });
 }
 
+test('a guarded release without reset receives another tab’s generation without preparing its own',async()=>{
+ const name='blur-guard-reader-release';
+ const run=mutate=>page(name,e=>e(`(()=>{
+  const before=navigation.currentEntry.getState().authGen;
+  dispatchEvent(new StorageEvent('storage',{key:null}));
+  click('visit');
+  const {authGen,router}=navigation.currentEntry.getState();
+  return [Number(authGen)>Number(before),location.pathname,router.stack.at(-1)[2],
+   ['waiting','detail','login'].filter(get),fences,pageErrors];
+ })()`),mutate,"document.querySelector('[data-testid=allowed]')?.textContent==='true'",
+  `(${trackResets})();window.fetch=async()=>Response.json({ok:true})`);
+ const result=await run(s=>{
+  expect(s).toContain('routeHolding=saved.holding;');
+  expect(s.match(/routeFence(?:Next|Bump|Commit)/)?.[0]).toBeUndefined();
+  return s;
+ });
+ expect(result).toEqual([true,'/detail','/detail',['waiting'],[],[]]);
+ const stale=await run(s=>once(s,"if(e.key===null){routeFenceSync(null,'/',true);return;}","if(e.key===null)return;"));
+ expect(stale).toEqual([false,'/detail','/detail',['detail'],[],[]]);
+});
+
 test('a refused reset keeps the settled guard and the next redirect depth',async()=>{
  function visit(after){
   const {pushState,replaceState}=history;

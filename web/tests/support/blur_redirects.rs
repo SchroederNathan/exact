@@ -80,11 +80,16 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     super::covered_publications("blur-guard", &guarded(source, redirect, "/other"));
     let guard = guarded(&cold, "    nav = push(nav, \"/redirect\")\n", "/redirect");
     publish("blur-guard-cold-release", &guard, false);
-    publish(
-        "blur-guard-session",
-        include_str!("../fixtures/turn-blur-guard.contract"),
-        true,
+    let session = include_str!("../fixtures/turn-blur-guard.contract");
+    publish("blur-guard-session", session, true);
+    let reader = replace_fixture(session, r#"nav = reset(nav, "/detail")"#, "blocked = true");
+    let reader = replace_fixture(
+        &reader,
+        "  action signOut:",
+        "  state draft = \"\"\n  action edit(value: string):\n    draft = value\n  action signOut:",
     );
+    let reader = replace_fixture(&reader, "input blur=", "input value=draft input=edit blur=");
+    publish("blur-guard-reader-release", &reader, false);
     for (layout, first, indent, condition) in [
         ("flat", &flat, "      ", "top(nav)"),
         ("view", &cold, "            ", "e"),

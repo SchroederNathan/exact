@@ -391,7 +391,8 @@ pub(crate) fn script(
     } else {
         js.push_str("];const k='';");
     }
-    if routed && !plan.route_guards.is_empty() {
+    let guards = routed && !plan.route_guards.is_empty();
+    if guards {
         js.push_str(&crate::routes::emit_guards(plan, &reached)?);
         if !startup {
             js.push_str("routeGuardEnforce();");
@@ -596,35 +597,25 @@ pub(crate) fn script(
     } else {
         runtime
     };
-    let has_guards = routed && !plan.route_guards.is_empty();
-    let has_settled_guards = has_guards && plan.route_hold_slot().is_some();
-    let has_split_push = routed && !plan.route_splits.is_empty();
-    let (save_guard, restore_guard) = if has_settled_guards {
-        (
-            "fence:routeFenceNext,holding:routeHolding,",
-            "routeFenceNext=saved.fence;routeHolding=saved.holding;",
-        )
-    } else {
-        ("fence:routeFenceNext,", "routeFenceNext=saved.fence;")
-    };
+    let settled = guards && plan.route_hold_slot().is_some();
+    let fence = guards && crate::routes::operations(plan).reset;
+    let split = routed && !plan.route_splits.is_empty();
     let mut runtime = runtime;
     for (marker, enabled, body) in [
-        ("/*guard.enforce*/", has_guards, "routeGuardEnforce();"),
+        ("/*guard.enforce*/", guards, "routeGuardEnforce();"),
         (
             "/*guard.settled*/",
-            has_settled_guards,
+            settled,
             "routeSettled.add(entry.resource);",
         ),
-        ("/*guard.save*/", has_guards, save_guard),
-        ("/*guard.restore*/", has_guards, restore_guard),
-        (
-            "/*split-push.save*/",
-            has_split_push,
-            "splitPush:routeSplitPush,",
-        ),
+        ("/*guard.save*/", fence, "fence:routeFenceNext,"),
+        ("/*guard.restore*/", fence, "routeFenceNext=saved.fence;"),
+        ("/*hold.save*/", settled, "holding:routeHolding,"),
+        ("/*hold.restore*/", settled, "routeHolding=saved.holding;"),
+        ("/*split-push.save*/", split, "splitPush:routeSplitPush,"),
         (
             "/*split-push.restore*/",
-            has_split_push,
+            split,
             "routeSplitPush=saved.splitPush;",
         ),
     ] {

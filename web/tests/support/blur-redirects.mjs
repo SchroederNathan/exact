@@ -194,7 +194,11 @@ export function blurRedirectTests(page,once){
      targets.slice(targets.indexOf('modal-blur')),pageErrors]`);
    },mutate,"!!navigation.currentEntry?.getState()?.router");
    const outcome=(...targets)=>['/redirect','/redirect',targets.at(-1),['modal-blur',...targets],[]];
-   expect(await run()).toEqual(outcome('next'));
+   expect(await run(s=>{
+    expect(s).toContain('routeFenceSync');
+    expect(s.match(/routeFence(?:Next|Bump|Commit)/)?.[0]).toBeUndefined();
+    return s;
+   })).toEqual(outcome('next'));
    const stale=await run(s=>once(s,'if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();','if(tr)routeRestore();'));
    expect(stale).toEqual(outcome('next',kind==='link'?'head-redirected':'push'));
   });

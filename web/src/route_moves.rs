@@ -1,5 +1,64 @@
 use crate::plan::Plan;
 
+#[derive(Default)]
+pub(crate) struct Operations {
+    pub(super) back: bool,
+    pub(super) replace: bool,
+    pub(super) select: bool,
+    pub(crate) reset: bool,
+    pub(super) shorten: bool,
+    pub(super) saved: bool,
+    pub(super) store: bool,
+}
+
+pub(crate) fn operations<'a>(plan: &'a Plan) -> &'a Operations {
+    use exact_plan::{
+        Opcode,
+        Stdlib::{self, Back, Go, Open, Replace, Reset, Select},
+    };
+    plan.facts.route_ops.get_or_init(|| {
+        // The development route door can invoke these operations without an authored call.
+        let dev = plan.facts.development;
+        let mut ops = Operations {
+            back: dev,
+            replace: dev,
+            select: dev,
+            reset: dev,
+            ..Default::default()
+        };
+        let router = plan.router.map(|id| u64::from(id.0));
+        plan.each_code(&mut |code| {
+            if ops.back && ops.replace && ops.select && ops.reset && ops.shorten && ops.saved {
+                return;
+            }
+            let instructions = exact_plan::bytecode::instructions(plan.code(code))
+                .flatten()
+                .collect::<Vec<_>>();
+            for op in &instructions {
+                if op.op == Opcode::Call {
+                    let call = Stdlib::from_wire(op.args[0] as u8);
+                    ops.back |= call == Some(Back);
+                    ops.replace |= call == Some(Replace);
+                    ops.select |= call == Some(Select);
+                    ops.reset |= call == Some(Reset);
+                    ops.shorten |= matches!(call, Some(Back | Go | Open | Select | Reset));
+                }
+            }
+            if let Some(router) = router.filter(|router| {
+                instructions
+                    .iter()
+                    .any(|op| op.op == Opcode::StoreSlot && op.args[0] == *router)
+            }) {
+                ops.store = true;
+                ops.shorten |=
+                    !ops.shorten && stores_live(plan, &instructions, router, false).is_none();
+                ops.saved |= !ops.saved && stores_live(plan, &instructions, router, true).is_none();
+            }
+        });
+        ops
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RouterOperand {
     Other,

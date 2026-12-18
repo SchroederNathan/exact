@@ -25,6 +25,7 @@ mod fragments;
 mod moves;
 use fragments::fragment_href;
 pub(crate) use fragments::fragment_link;
+pub(crate) use moves::{operations, Operations};
 #[path = "route_requests.rs"]
 pub(crate) mod requests;
 #[path = "route_split.rs"]
@@ -1129,7 +1130,7 @@ pub(crate) struct Session {
 
 pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     use exact_kernel_style::PropId;
-    use exact_plan::{BindingKind, Opcode, RoutesRow, Stdlib};
+    use exact_plan::{BindingKind, Opcode, RoutesRow};
     let (root, _) = plan
         .nodes_at(None, None)
         .next()
@@ -1179,57 +1180,17 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let parameterized = plan.routes.iter().any(parameters);
     let fallback = plan.routes.iter().any(|r| r.notfound);
     let redo = plan.routes.len() > 1 || fallback || parameterized || !plan.query_params.is_empty();
-    // The development route door can invoke these operations without an authored call.
-    let [mut back, mut replace, mut select, mut reset] = [plan.facts.development; 4];
-    let mut authored_shorten = false;
-    let shrinking = [
-        Stdlib::Back,
-        Stdlib::Go,
-        Stdlib::Open,
-        Stdlib::Select,
-        Stdlib::Reset,
-    ]
-    .map(|op| op as u64);
-    let router = plan.router.map(|id| u64::from(id.0));
-    let (mut saved_router, mut router_store) = (false, false);
-    plan.each_code(&mut |code| {
-        if back && replace && select && reset && authored_shorten && saved_router && router_store {
-            return;
-        }
-        let instructions = exact_plan::bytecode::instructions(plan.code(code))
-            .flatten()
-            .collect::<Vec<_>>();
-        for op in &instructions {
-            if op.op == Opcode::Call {
-                back |= op.args[0] == Stdlib::Back as u64;
-                replace |= op.args[0] == Stdlib::Replace as u64;
-                select |= op.args[0] == Stdlib::Select as u64;
-                reset |= op.args[0] == Stdlib::Reset as u64;
-                authored_shorten |= shrinking.contains(&op.args[0]);
-            }
-        }
-        if let Some(router) = router.filter(|router| {
-            instructions
-                .iter()
-                .any(|op| op.op == Opcode::StoreSlot && op.args[0] == *router)
-        }) {
-            router_store = true;
-            authored_shorten |= !authored_shorten
-                && moves::stores_live(plan, &instructions, router, false).is_none();
-            saved_router |=
-                !saved_router && moves::stores_live(plan, &instructions, router, true).is_none();
-        }
-    });
+    let ops = operations(plan);
     let kinds = scroll_kinds(plan);
     let routed_input = input(plan);
-    let place_scroll_in_task = redo || routed_input || router_store;
+    let place_scroll_in_task = redo || routed_input || ops.store;
     let private = private_paths(plan);
     let mut source = scroll_session(
         plan,
         &kinds,
         crate::route_scroll::enabled(plan),
         place_scroll_in_task,
-        routed_input || router_store && authored_shorten,
+        routed_input || ops.store && ops.shorten,
         private,
         options.kept_windows,
     )?;
@@ -1283,11 +1244,12 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "visit-params", visit_params);
     let source = select_template(&source, "ancestor", captured_parent || captured_root);
     let source = select_template(&source, "fallback", fallback);
-    let source = select_template(&source, "back", back || split::has_route_modal(plan));
+    let source = select_template(&source, "back", ops.back || split::has_route_modal(plan));
     let has_id_queries = plan.route_params.iter().any(|p| p.is_query && p.identity);
     let source = select_template(&source, "id-queries", has_id_queries);
     let has_guards = !plan.route_guards.is_empty();
     let source = select_template(&source, "guards", has_guards);
+    let source = select_template(&source, "local-fence", has_guards && ops.reset);
     let source = select_template(&source, "auth-fence", has_guards);
     let has_modal = plan
         .routes
@@ -1296,9 +1258,9 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "modal", has_modal);
     let has_tab_contexts = plan.routes.iter().filter(|r| !r.notfound && r.tab).count() >= 2;
     let source = select_template(&source, "tab-contexts", has_tab_contexts);
-    let source = select_template(&source, "replace", replace);
-    let source = select_template(&source, "reset", reset);
-    let source = select_template(&source, "select", select);
+    let source = select_template(&source, "replace", ops.replace);
+    let source = select_template(&source, "reset", ops.reset);
+    let source = select_template(&source, "select", ops.select);
     let expanded = expanded(plan);
     let source = select_template(&source, "tabs", expanded);
     let other_tabs = multiple_roots(plan);
@@ -1322,9 +1284,9 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = kept::session(plan, &source, plan.facts.development)?;
     let source = select_template(&source, "split-push", !plan.route_splits.is_empty());
     let source = select_template(&source, "redo", redo);
-    let source = select_template(&source, "saved-router", redo && saved_router);
+    let source = select_template(&source, "saved-router", redo && ops.saved);
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
-    let native = authored_shorten || plan.facts.development;
+    let native = ops.shorten || plan.facts.development;
     let source = select_template(&source, "native-pop", native);
     let source = select_template(&source, "stack-prefix", native);
     // Boot opens an empty stack. Later live writes on a single stack preserve its root.

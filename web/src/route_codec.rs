@@ -473,10 +473,12 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
         js.push_str(&format!("{}:[{}]", quote(rname), rules.join(",")));
     }
     js.push_str("};");
-    let hold_check = if has_settled {
+    let hold_check = if !has_settled {
+        ""
+    } else if super::operations(plan).reset {
         "if(g[3].length&&(routeFenceNext||!g[3].every(r=>routeSettled.has(r))))return {...cur,held:true};"
     } else {
-        ""
+        "if(g[3].length&&!g[3].every(r=>routeSettled.has(r)))return {...cur,held:true};"
     };
     // The session opens the initial URL before the slots and guard table exist.
     // Hoist only the binding so routeMove's typeof check waits for this assignment.
