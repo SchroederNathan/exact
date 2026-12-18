@@ -733,6 +733,11 @@ fn extract_scope_key(full_session: &str) -> Result<&str, String> {
 /// deferring `routeURL`, `routeMove`, `route-scroll`, and `route-focus` to `regions/nav-<hash>.js`.
 pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, String> {
     let scope_key = extract_scope_key(full_session)?;
+    let paint = if plan.facts.route_blur.get() {
+        "routePaint();"
+    } else {
+        ""
+    };
     let expanded = crate::routes::expanded(plan);
     let tabs_helpers = if expanded {
         let mut idx_entries = Vec::new();
@@ -783,7 +788,7 @@ let nav={TX_COLD_NAV_MARK};\
 if(start.router?.stack?.at(-1)?.[2]===routeAddress())nav={restore_router};\
 if(start.scope){{const at=historyEntry().index;for(const e of navigation.entries()){{const s=e.index===at?start:e.getState();const next=s?.router?.next;if(s?.scope===routeScope&&next>nav.next)nav.next=next;}}}}\
 const routeTop=()=>nav.stack.at(-1);\
-function routeCommit(){{if(routeCommitFn)return routeCommitFn();publishing++;try{{if(publishing>1)return;if(!published){{const old=current(),state={{...old,scope:routeScope,router:nav}};delete state.kept;delete state.visitState;writing=true;try{{navigation.updateCurrentEntry({{state}});if(record===old)record=state;}}finally{{writing=false;}}}}published=nav;}}finally{{publishing--;}}}}"
+function routeCommit(){{if(routeCommitFn)return routeCommitFn();publishing++;try{{if(publishing>1)return;{paint}if(!published){{const old=current(),state={{...old,scope:routeScope,router:nav}};delete state.kept;delete state.visitState;writing=true;try{{navigation.updateCurrentEntry({{state}});if(record===old)record=state;}}finally{{writing=false;}}}}published=nav;}}finally{{publishing--;}}}}"
     ))
 }
 

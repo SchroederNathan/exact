@@ -1117,8 +1117,9 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let authored = !redirects && crate::regions::redirects(plan);
     let source = select_template(&source, "redirect-link", authored);
     let source = select_template(&source, "commit-blur", redirects);
-    let retry_stamp = blurs || defers_until_stamp(plan, options.data_module);
-    let timed = retry_stamp && !plan.timers.is_empty();
+    let after_history = defers_until_stamp(plan, options.data_module);
+    let retry_stamp = blurs || after_history;
+    let timed = after_history && !plan.timers.is_empty();
     let source = select_template(&source, "timed-commit", timed);
     let native = ops.shorten || plan.facts.development;
     let source = select_template(&source, "retry-receipt", native && retry_stamp);
@@ -1262,7 +1263,7 @@ pub(crate) fn entry_frame(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 }
 
 pub(crate) fn commit_body(plan: &Plan, routed: bool) -> &'static str {
-    if routed && plan.facts.blur_redirects() {
+    if routed && plan.facts.route_blur.get() {
         "routeCommit();"
     } else if routed {
         "patch(r,prepared);routeCommit();"

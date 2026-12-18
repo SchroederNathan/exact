@@ -508,11 +508,14 @@ fn split_routes_follow_field_action_arguments() {
 #[test]
 fn deferred_navigation_blur_fixture_publishes() {
     let source = include_str!("fixtures/storefront/app.contract");
-    // Keep the field mounted while the deferred router commits the new page.
+    // The local field leaves with its page. The shared field survives the same link.
     let start = source.find(r#"            input type="email""#).unwrap();
     let end = source.find("            button press=submitVip").unwrap();
     let field = &source[start..end];
-    let shared = replace_fixture(field, "submit=submitVip", "submit=submitVip blur=submitVip");
+    let edit = "submit=submitVip";
+    let submit = "submit=submitVip blur=submitVip";
+    let local = replace_fixture(source, edit, submit);
+    let shared = replace_fixture(field, edit, submit);
     let shared = shared
         .lines()
         .map(|line| line.strip_prefix("      ").unwrap())
@@ -524,19 +527,33 @@ fn deferred_navigation_blur_fixture_publishes() {
         home,
         &format!("{shared}\n{home}"),
     );
-    publish_with("blur-store", &source, false, |out| {
-        let mut navigation = false;
-        for file in std::fs::read_dir(out.join("regions")).unwrap() {
-            let body = std::fs::read_to_string(file.unwrap().path()).unwrap();
-            if body.contains("function _routeCommit(") {
-                navigation = true;
-                assert!(body.contains("routeBlur.field=a"));
+    let timed = replace_fixture(
+        &source,
+        "  action toggleFaq:",
+        r#"  task later when vipEmail != "":
+    after(300, toggleFaq)
+  action toggleFaq:"#,
+    );
+    for (name, app) in [
+        ("blur-store", &source),
+        ("blur-store-local", &local),
+        ("blur-store-timed", &timed),
+    ] {
+        publish_with(name, app, false, |out| {
+            let mut navigation = false;
+            for file in std::fs::read_dir(out.join("regions")).unwrap() {
+                let body = std::fs::read_to_string(file.unwrap().path()).unwrap();
+                if body.contains("function _routeCommit(") {
+                    navigation = true;
+                    assert!(body.contains("routeBlur.field=a"));
+                    assert!(!body.contains("routeRevision"));
+                }
+                assert!(!body.contains("routeBlur.arrival"));
+                assert!(!body.contains("routeReceive("));
             }
-            assert!(!body.contains("routeBlur.arrival"));
-            assert!(!body.contains("routeReceive("));
-        }
-        assert!(navigation);
-    });
+            assert!(navigation);
+        });
+    }
 }
 
 #[test]

@@ -29,7 +29,7 @@ function serveCase(name,mutate){
   const path=source.match(/<script src="(\/assets\/session\.[a-f0-9]+\.js)">/)[1];
   boot={path,body:mutate(readFileSync(resolve(site,path.slice(1)),'utf8'))};
   html=source;
- }else if(name==='blur-store'){
+ }else if(name.startsWith('blur-store')&&!source.includes('const loadNav=')){
   const map=JSON.parse(source.match(/<script type="importmap">([^<]+)<\/script>/)[1]);
   const paths=Object.keys(map.integrity);
   expect(paths).toHaveLength(1);
@@ -205,28 +205,37 @@ async function signup(evaluate){
  await ready("pageErrors.length||get('vip-status')?.textContent==='Joined 1'");
  if(!await evaluate('pageErrors.length')){
   await evaluate("join(true)");
-  await ready("location.pathname==='/order'&&!!get('menu-card')&&!navigation.transition");
+  await ready("pageErrors.length||location.pathname==='/order'&&!!get('menu-card')&&!navigation.transition");
  }
- if(await evaluate('posts.length===2')){
+ if(await evaluate('!pageErrors.length&&posts.length===2')){
   await evaluate("click('nav-home')");
-  await ready("location.pathname==='/'&&get('vip-status')?.textContent==='Joined 2'");
-  await evaluate('join()');
+  await ready("pageErrors.length||location.pathname==='/'&&get('vip-status')?.textContent==='Joined 2'");
+  if(!await evaluate('pageErrors.length'))await evaluate('join()');
   await ready("pageErrors.length||get('vip-status')?.textContent==='Joined 3'");
  }
  return evaluate('[posts,get("vip-status")?.textContent??null,[...new Set(pageErrors)]]');
 }
-test('a focused field submits on blur through the deferred navigation module',async()=>{
- const run=mutate=>page('blur-store',signup,source=>{
-  expect(source).toContain('const loadNav=');
-  expect(source).not.toContain('function routeFocus(');
-  return once(mutate(source),'turn.error=error;', 'turn.error=error;pageErrors.push(error.message);');
- },"!!document.querySelector('[data-testid=vip-input]')");
- const submissions=afterBlur=>[[['POST','/',false],['POST','/order',afterBlur],['POST','/',true]],'Joined 3',[]];
- expect(await run(s=>s)).toEqual(submissions(true));
- expect(await run(s=>once(s,'if(!routeBlur.field){','if(true){'))).toEqual(submissions(false));
- const dropped=await run(s=>once(s,'try{return run(e)}finally{','try{}finally{'));
- expect(dropped).toEqual([[['POST','/',false]],null,[]]);
-});
+for(const variant of ['shared','local','timed']){
+ test('a focused '+variant+' field submits on blur through the deferred navigation module',async()=>{
+  const name=variant==='shared'?'blur-store':'blur-store-'+variant;
+  const run=mutate=>page(name,signup,source=>{
+   expect(source).toContain('const loadNav=');
+   expect(source).not.toContain('function routeFocus(');
+   const checked=once(mutate(source),'location.assign(event.destination.url);','pageErrors.push(error.message);');
+   return once(checked,'turn.error=error;', 'turn.error=error;pageErrors.push(error.message);');
+  },"!!document.querySelector('[data-testid=vip-input]')");
+  const submissions=afterBlur=>[[['POST','/',false],['POST','/order',afterBlur],['POST','/',true]],'Joined 3',[]];
+  expect(await run(s=>s)).toEqual(submissions(true));
+  const missing=[[['POST','/',false]],null,[]];
+  if(variant==='local'){
+   const early=await run(s=>once(s,'function commitView(){routeCommit();','function commitView(){patch(r,prepared);routeCommit();'));
+   expect(early).toEqual(missing);
+  }else if(variant==='shared'){
+   expect(await run(s=>once(s,'if(!routeBlur.field){','if(true){'))).toEqual(submissions(false));
+   expect(await run(s=>once(s,'try{return run(e)}finally{','try{}finally{'))).toEqual(missing);
+  }
+ });
+}
 
 for(const [variant,path,visible] of [['control','/order','menu-card'],['redir','/','home-page'],['nested','/catering','catering-page']]){
  test('a forwarded field action keeps the storefront and intercepted link in sync on '+variant,async()=>{

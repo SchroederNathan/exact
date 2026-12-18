@@ -361,13 +361,13 @@ pub(super) fn route_turn(
         (SYNC, "sync();routeGates();")
     };
     let commit = crate::routes::commit_body(plan, true);
-    let paint = if plan.facts.blur_redirects() {
+    let blur = plan.facts.route_blur.get();
+    let paint = if blur {
         "function routePaint(){patch(r,prepared);}"
     } else {
         ""
     };
     runtime = hook(&runtime, prepare_hook, gates)?;
-    let blur = plan.facts.route_blur.get();
     if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
     {
         // Only the enclosing turn can release requests, timers and persisted writes.
@@ -405,7 +405,7 @@ pub(super) fn route_turn(
             && !crate::resource::sources::platforms(plan)
     {
         // A refused change must leave the field mounted for the following blur.
-        let restore_rows = if plan.facts.blur_redirects() {
+        let restore_rows = if blur {
             "if(saved?.rows&&prepared!==saved.rows){prepared=saved.rows;if(!routeBlur.field)patch(r,saved.rows);}"
         } else {
             "if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);"
