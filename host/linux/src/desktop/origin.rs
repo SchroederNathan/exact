@@ -20,6 +20,19 @@ use std::time::{Duration, Instant};
 pub(super) mod links;
 pub(super) mod startup;
 
+impl Options {
+    pub(super) fn collection(_commands: bool, _plan: &exact_plan::Plan, dev: bool) -> Self {
+        Self {
+            dev,
+            collection: Some(opening::Collection::Device),
+            drain_on_close: true,
+            #[cfg(feature = "commands")]
+            commands: _commands.then(|| commands::Policy::read(_plan)),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
     let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
