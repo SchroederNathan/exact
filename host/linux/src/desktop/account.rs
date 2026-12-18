@@ -207,6 +207,10 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         origin::timed(self.zero, || self.pump())?
     }
 
+    fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
+        self.view.take_change(target, serial)
+    }
+
     fn input(&mut self, action: Action) -> Result<(), String> {
         if let Some(engine) = self.door.engine() {
             self.view.input(engine, &mut self.size, action)?;
@@ -243,7 +247,7 @@ fn present(
     store: SharedStore<exact_secrets::LinuxStore>,
     browser: Browser,
     name: String,
-    dev: bool,
+    options: Options,
 ) -> Result<(), String> {
     let Browser {
         route,
@@ -255,10 +259,8 @@ fn present(
     let result = window(
         name,
         Options {
-            dev,
-            drain_on_close: true,
             account_window: Some(target),
-            ..Default::default()
+            ..options
         },
         move |font, channels| {
             let input = channels.input.clone();

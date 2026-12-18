@@ -385,6 +385,7 @@ pub(crate) fn script(
     plan.facts.view_each.set(false);
     plan.facts.range_selection.set(false);
     plan.facts.fixed_text_range.set(false);
+    plan.facts.fixed_buttons.set(false);
     plan.facts.range_prior.set(false);
     plan.facts.filtered_text.set(false);
     plan.facts.compared_rows.borrow_mut().clear();
@@ -407,6 +408,7 @@ pub(crate) fn script(
     let mut view = view?;
     let direct_ranges = plan.facts.range_selection.get()
         || plan.facts.fixed_text_range.get()
+        || plan.facts.fixed_buttons.get()
         || plan.facts.filtered_text.get();
     let root_only = direct_ranges
         && (no_requests || crate::resource::sources::subscription_only(plan))
@@ -1024,6 +1026,7 @@ pub(crate) fn script(
     };
     let dom = crate::viewport_list::dom(plan, dom, &range_retire)?;
     let ordered = root_only
+        && !plan.facts.fixed_buttons.get()
         && !mode_sheet
         && (!platform || plan.regions.len() == 1 && plan.facts.fixed_text_range.get());
     let mut dom = if ordered {
@@ -1053,6 +1056,7 @@ pub(crate) fn script(
             dom,
             crate::head::enabled(authored.unwrap_or(plan)),
             routed && !omit_dead_each,
+            plan.facts.fixed_buttons.get(),
             row_hooks.mount,
             row_hooks.placement(),
             &row_hooks.remove(),
