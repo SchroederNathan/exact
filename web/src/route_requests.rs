@@ -428,6 +428,16 @@ fn launch_template(template: &str, development: bool, compares: bool) -> Result<
         .collect())
 }
 
+/// Timers and action props can refresh a read without a direct press handler.
+pub(crate) fn has_refresh(plan: &Plan) -> bool {
+    !plan.resources.is_empty()
+        && plan.actions.iter().any(|action| {
+            exact_plan::bytecode::instructions(plan.code(action.body))
+                .flatten()
+                .any(|step| step.op == exact_plan::Opcode::Refresh)
+        })
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Transport {
     pub startup: bool,

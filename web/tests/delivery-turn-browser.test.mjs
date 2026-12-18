@@ -319,7 +319,8 @@ describe('resource delivery', () => {
           EXACT_DELIVERY_MOUNT_SIBLING_OUTPUT: join(temp, 'mount-sibling'),
           EXACT_DELIVERY_SCROLL_MEMBERSHIP_OUTPUT: join(temp, 'membership'),
           EXACT_DELIVERY_VIRTUAL_SCROLL_OUTPUT: join(temp, 'virtual'),
-          EXACT_DELIVERY_COVERED_OUTPUT: join(temp, 'covered')},
+          EXACT_DELIVERY_COVERED_OUTPUT: join(temp, 'covered'),
+          EXACT_DELIVERY_REFRESH_OUTPUT: join(temp, 'refresh')},
         stdout: 'inherit', stderr: 'inherit',
       });
       expect(await cargo.exited).toBe(0);
@@ -350,6 +351,36 @@ describe('resource delivery', () => {
 
     test(mode + ' refuses an omitted input for the pane outlet', async () => {
       await delivery({mode, size: 0, counted: false, directory: join('outlet', mode), outlet: true, seed: 'outlet'});
+    }, 30000);
+
+    test(mode + ' refreshes only the named read and retains its value until delivery', async () => {
+      for (const seed of [false, true]) {
+        await withDeliveryPage(join('refresh', mode), async ({page, held, reply}) => {
+          await page.load();
+          await page.evaluate(`${get('open-a')}.click()`);
+          await reply(await held('/a'), 'First');
+          const detail = `${get('detail-a')}?.textContent`;
+          await fixtureReady(page, 'first detail reply', `${detail}==='First'`);
+          const requests = await page.evaluate(`{
+            const send = fetch, calls = [];
+            window.fetch = (url, options) => {
+              calls.push([url, options.cache]);
+              return send(url, options);
+            };
+            ${get('reload')}.click();
+            calls;
+          }`);
+          expect(requests).toEqual([[replyURL + (seed ? '/home' : '/a'), 'reload']]);
+          expect(await page.evaluate(detail)).toBe('First');
+          if (seed) return;
+          await reply(await held('/a', 1), 'Fresh');
+          await fixtureReady(page, 'refreshed detail', `${detail}==='Fresh'`);
+          expect(await page.evaluate('errors')).toEqual([]);
+        }, seed ? html => {
+          expect(html.split('forced.add(1);')).toHaveLength(2);
+          return html.replace('forced.add(1);', 'forced.add(0);');
+        } : undefined);
+      }
     }, 30000);
 
     for (const journey of coveredCases) {

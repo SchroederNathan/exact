@@ -868,7 +868,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         #[cfg(test)]
         census.observe_routes(&mut selected);
         crate::control::admission::hand(plan, &selected);
-        if crate::route_scroll::scalar_session(plan) || crate::static_pages::is_scalar_session(plan)
+        if scalar_session(plan)
+            || crate::static_pages::is_scalar_session(plan)
+            || requests::has_refresh(plan)
         {
             selected.facts.transactional.get_or_init(|| true);
         }

@@ -423,10 +423,23 @@ fn delivery_outlet_publications() {
 
 #[test]
 fn delivery_covered_publications() {
-    delivery_variant(
-        include_str!("fixtures/delivery-covered.contract"),
-        "EXACT_DELIVERY_COVERED_OUTPUT",
+    let source = include_str!("fixtures/delivery-covered.contract");
+    delivery_variant(source, "EXACT_DELIVERY_COVERED_OUTPUT");
+    let refresh = edit(
+        source,
+        &[
+            ("read(\"home\") as", "read(\"home\") when askedA as"),
+            ("  view:", "  action reload:\n    refresh a\n  view:"),
+            (
+                "      button press=previous",
+                concat!(
+                    "      button press=reload testId=\"reload\":\n        text \"Reload\"\n",
+                    "      button press=previous",
+                ),
+            ),
+        ],
     );
+    delivery_variant(&refresh, "EXACT_DELIVERY_REFRESH_OUTPUT");
 }
 
 fn delivery_variant(source: &str, output: &str) {
