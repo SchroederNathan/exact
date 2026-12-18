@@ -1440,6 +1440,7 @@ impl Layout {
             item.stretch && (growing_ratio_cross || (stretch.is_none() && !self.fast));
         let natural_cross = measure
             && b == 1
+            && item.axis == 0
             && !growing_ratio_cross
             && stretch.is_none()
             && self.space.fragmentainer.is_none()

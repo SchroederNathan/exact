@@ -584,6 +584,26 @@ fn unmeasured_vertical_text_requires_independent_offsets() {
 }
 
 #[test]
+fn a_vertical_row_stretches_the_orthogonal_item_to_the_line_width() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for display in ["block", "flex", "grid"] {
+            for width in [39, 40, 41] {
+                let page = format!(
+                    r#"{AHEM}<div id="t" style="position:relative;display:flex;align-items:baseline;
+                         writing-mode:{mode};font:10px/1 Ahem;height:160px" data-expected-width="{width}">
+                       <div style="writing-mode:horizontal-tb;display:{display};align-self:stretch"
+                            data-expected-width="{width}" data-expected-height="40" data-offset-x="0">
+                         <div style="width:10px;height:40px" data-expected-width="10"></div>
+                       </div>
+                       <div style="width:{width}px;height:20px" data-offset-y="40">X</div></div>"#
+                );
+                admit(&page, READY);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_shared_ascent_cancels_in_vertical_flex_columns() {
     for mode in ["vertical-lr", "vertical-rl"] {
         for (display, second) in [("block", 11), ("flex", 21), ("grid", 21)] {
