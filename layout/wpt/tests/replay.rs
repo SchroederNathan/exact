@@ -218,6 +218,17 @@ mod seeds {
                 "fails",
             ),
             same(
+                "preformatted-viewport-overflow",
+                simple(
+                    "<style>body{overflow:scroll}</style>",
+                    &format!(
+                        r#"<pre>{}</pre><div id="t" style="position:relative"><div data-offset-y="0"></div></div>"#,
+                        "W".repeat(200)
+                    ),
+                ),
+                "fails",
+            ),
+            same(
                 "preceding-block-overflow",
                 simple(
                     "",

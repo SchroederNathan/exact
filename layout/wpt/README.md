@@ -325,6 +325,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   containing widths at every layout read.
   Both browser replays retain the text and check viewport overflow.
 
+  An unstyled `pre` directly under the body can separate relatively
+  positioned blocks. Leave its text unshaped only in static documents
+  without floats or out-of-flow boxes. Every checked box must be inside
+  a positioned sibling. Keep the original spacing and monospace font in
+  both browser documents so a long line can fail the viewport check.
+
   An offset inside a sibling can still depend on that sibling's font.
   For a row of fixed-size inline containers in a block directly under the
   body, require baseline alignment and the default serif font. Check the

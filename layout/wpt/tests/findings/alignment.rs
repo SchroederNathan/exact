@@ -535,6 +535,51 @@ fn viewport_gutter_measurement_does_not_need_text_metrics() {
 }
 
 #[test]
+fn preformatted_labels_do_not_move_items_within_their_offset_parent() {
+    let page = format!(
+        r#"{AHEM}<style>body {{ overflow:scroll }}</style>
+        <pre>First  label</pre>
+        <div id="t" style="position:relative;display:grid;grid:20px / 30px 40px;font:10px/1 Ahem">
+          <div style="grid-column:2;width:max-content"
+            data-offset-x="30" data-offset-y="0" data-expected-width="20">XX</div>
+        </div><pre>Second label</pre>"#
+    );
+    let run = fixture(&page, READY, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.elements, run.reading.expectations), (1, 3));
+    let html = run.html.unwrap();
+    assert!(html.contains(">First  label</pre>") && html.contains(">Second label</pre>"));
+    assert!(html.contains("font-family:monospace;") && html.contains("white-space:pre;"));
+    admit(
+        &page.replace("body { overflow:scroll", "html { overflow-y:scroll"),
+        READY,
+    );
+    let moved = page.replace("30px", "45px");
+    assert!(
+        matches!(fixture(&moved, READY, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == "45")
+    );
+    let wider = page.replace(">XX<", ">XXX<");
+    assert!(
+        matches!(fixture(&wider, READY, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "30")
+    );
+    for dependent in [
+        page.replace("position:relative", "position:static"),
+        page.replace("position:relative", "position:sticky"),
+        page.replace("30px 40px", "30px 40px;float:left"),
+        page.replace("id=\"t\"", "id=\"t\" data-offset-y=\"0\""),
+        page.replace("<pre>", "<pre data-expected-height='20'>"),
+        page.replace("<pre>", "<pre style='width:50%'>"),
+        page.replace("First  label", "<span>Label</span>"),
+        page.replace("data-expected-width", "data-expected-client-width"),
+        page.replace("body {", "html { overflow:auto } body {"),
+    ] {
+        refuse(&dependent, READY, "font");
+    }
+}
+
+#[test]
 fn floated_grid_sizes_are_independent_of_the_preceding_paragraph() {
     let page = r#"<div></div><p>Introduction</p>
         <div id="t" style="float:left;display:grid;grid:20px / minmax(10px,1fr) minmax(10px,4fr);column-gap:33px;max-width:70px"

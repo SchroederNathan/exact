@@ -83,7 +83,12 @@ pub(super) fn independent_text(
         if i != body && (!node.parent.is_some_and(|p| groups[p]) || !plain_block(i)) {
             continue;
         }
-        if i != body && !styles[i].font.monospace() && text_only(&node.children) {
+        if i != body && text_only(&node.children) {
+            if styles[i].font.monospace()
+                && !(node.name == "pre" && node.parent == Some(body) && styles[i].unstyled)
+            {
+                continue;
+            }
             labels.insert(i);
             continue;
         }
@@ -103,6 +108,9 @@ pub(super) fn independent_text(
         });
     }
     let &first = labels.first()?;
+    if labels.iter().any(|&i| styles[i].font.monospace()) {
+        return local_to_positioned_siblings(doc, computed, body).then_some(labels);
+    }
     if !independent_positions(doc, styles, computed, body) {
         return (labels.len() == 1 && leading_float_group(doc, styles, computed, body, first))
             .then_some(labels);
@@ -121,6 +129,31 @@ pub(super) fn independent_text(
         local(i) && computed[i].style.position == Position::Relative
     })
     .then_some(labels)
+}
+
+// A preformatted line can move an entire sibling. Its size and origin
+// stay outside the checks when a sibling supplies the offset parent.
+fn local_to_positioned_siblings(
+    doc: &Document<'_>,
+    computed: &[parity::Computed],
+    body: usize,
+) -> bool {
+    let sibling = |i: usize| {
+        let s = &computed[i].style;
+        doc.elements[i].parent == Some(body)
+            && s.position == Position::Relative
+            && matches!(
+                s.display,
+                Display::Block | Display::FlowRoot | Display::Flex | Display::Grid
+            )
+    };
+    doc.actions.is_empty()
+        && doc.stable_when_logging()
+        && computed.iter().all(|c| {
+            matches!(c.style.position, Position::Static | Position::Relative)
+                && c.style.float == FloatSide::None
+        })
+        && crate::compare::only_subtree_geometry(doc, |i, _| doc.ancestors(i).any(sibling), sibling)
 }
 
 // The script reads only horizontal dimensions of the scrolling box.
