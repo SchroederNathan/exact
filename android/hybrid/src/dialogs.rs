@@ -701,15 +701,7 @@ impl crate::Session {
             request,
             value: String::new(),
         };
-        let identity = self.shown_identity;
-        if exact_engine_api::ShownInputs::post_shown(
-            &mut self.engine,
-            identity,
-            target.revision,
-            target.generation,
-            exact_engine_api::ShownInput::from(ev),
-        ) != exact_engine_api::Verdict::Queued
-        {
+        if !self.queue_displayed(target.revision, target.generation, ev) {
             return false;
         }
         if fence_pending_dialog {

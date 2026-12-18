@@ -273,6 +273,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Android settles pending scene work before it retries an image callback. A
+    /// projection may complete without a visible change or a new revision.
+    #[cfg(exact_canvas_image_errors)]
+    pub fn image_scene_pending(&self) -> bool {
+        // Closing a sheet can remove image demand without changing the core scene.
+        #[cfg(all(exact_native, exact_dialogs, not(exact_core_no_std)))]
+        if self.has_pending_dialog_commands() {
+            return true;
+        }
+        self.session
+            .as_ref()
+            .is_some_and(|session| self.view.status.has_scene(session.core()))
+    }
+
     // A disabled or covered native view still contributes to layout. Its
     // measurement belongs to this mount, independently of input eligibility.
     #[cfg(exact_native)]
@@ -664,6 +678,9 @@ where
         event: Event,
         captured: bool,
     ) -> Result<Event, Verdict> {
+        if matches!(event, Event::Field { .. }) {
+            return Err(Verdict::AppRefused);
+        }
         let is_shown = matches!(event, Event::Shown { .. });
         #[cfg(exact_native)]
         let is_shown = is_shown || matches!(event, Event::Native { .. });
@@ -746,6 +763,7 @@ where
                 }
                 Err(Verdict::Dropped)
             }
+            Event::Field { .. } if !captured => Err(Verdict::Dropped),
             _ => Ok(Event::Shown {
                 revision,
                 generation,

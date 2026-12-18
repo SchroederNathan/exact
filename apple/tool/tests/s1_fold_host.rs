@@ -451,6 +451,8 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
 typealias ViewportScrollBase = UIScrollView
 struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 final class SessionView: UIView {
+  weak var pendingPushOwner: UIViewController?
+  func isPushing(_: UIViewController) -> Bool { false }
   var observed: CGRect?
   var scrollInsets = ViewportScrollInsets()
   var policy: ViewportScrollInsets.Policy?
@@ -464,6 +466,7 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   var snapshot: ProbeSnapshot? = ProbeSnapshot()
   var entryByNode: [UInt32: ProbeEntry] = [7: ProbeEntry()]
+  var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
   var top: CGFloat = 106
   func accessibleContent(_ id: UInt32?) -> [Any] { [] }
@@ -474,6 +477,7 @@ final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
   var viewport = CGSize.zero
   var font: Float = 16
+  var rotatingFrom: CGSize?
   var viewportInsets = UIEdgeInsets.zero
   var viewportUpdatePending = false
   var contentRect: CGRect { bounds }
@@ -1248,6 +1252,7 @@ struct FoldHostProbeMain {
       && port.contentOffset.y == 900, "guarded pop changed the outgoing list before detachment")
     check(view.scrollInsets.applied.isEmpty && view.scrollInsets.routes.isEmpty,
       "outgoing list left a contribution on a reusable id")
+    rotatingOwner()
     movingScrollGroup()
     movingUnreportedGroup()
     headerSearchOrigin()
@@ -1400,11 +1405,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         "if followTop {",
         "if followTop && shift.y == 0 {",
     );
-    let inspector_bin = viewport_seed(
-        "lost_inspector",
-        "target.offset.y = held.y - prior.leading.y",
-        "target.offset.y = prior.offset.y",
-    );
+    let viewport_seeds = fold_seeds::viewport_seeds(&viewport_seed);
     let end_bin = viewport_seed(
         "lost_end",
         "prior.bottom ? !live.bottom",
@@ -1425,11 +1426,11 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         &owner_path,
         &compile,
     );
+    seeds.extend(viewport_seeds);
     let extra_seeds = [
         (stale_bin, "trailing clearance undid the native adjustment"),
         (doubled_bin, "top padding counted the bar twice"),
         (end_bin, "the returning bar lost the end"),
-        (inspector_bin, "the returning list lost"),
         (follow_bin, "clearance followed appended rows"),
         (band_bin, "an interim owner band undid UIKit's move"),
         (paid_bin, "accessibility entered covered space"),

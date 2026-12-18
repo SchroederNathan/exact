@@ -4,6 +4,18 @@ use super::*;
 use crate::no_std_prelude::*;
 use exact_plan::Value;
 
+#[cfg(not(exact_core_no_std))]
+pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
+    use exact_engine_api::FieldAction::*;
+    use exact_plan::EventKind;
+    match action {
+        Focus => EventKind::Focus,
+        Change(_) => EventKind::Change,
+        Blur => EventKind::Blur,
+        Submit => EventKind::Submit,
+    }
+}
+
 /// What a secure field's typed value is recorded as.
 const MASKED: &str = "•••";
 
@@ -41,20 +53,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// Android settles pending scene work before it retries an image callback. A
-    /// projection may complete without a visible change or a new revision.
-    #[cfg(exact_canvas_image_errors)]
-    pub fn image_scene_pending(&self) -> bool {
-        // Closing a sheet can remove image demand without changing the core scene.
-        #[cfg(all(exact_native, exact_dialogs, not(exact_core_no_std)))]
-        if self.has_pending_dialog_commands() {
-            return true;
-        }
-        self.session
-            .as_ref()
-            .is_some_and(|session| self.view.status.has_scene(session.core()))
-    }
-
     pub(super) fn refuse_posted(&self, event: &Event) -> Option<Verdict> {
         #[cfg(not(exact_core_no_std))]
         if self.receiver.captured {
@@ -78,6 +76,7 @@ where
 
     fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {
         match event {
+            Event::Field { .. } => Some(Verdict::AppRefused),
             Event::Shown { input, .. } => self.refused_at_posting(input),
             #[cfg(exact_native)]
             Event::Native {
@@ -296,6 +295,9 @@ where
         if self.view.status.recovering() || !accepts(&self.view.scene.snapshot(), &target) {
             return None;
         }
+        if self.view.last.is_some() && self.view.status.offset_only(s.core()) {
+            return Some(id);
+        }
         if self.view.status.dirty() && self.plan.router.is_some() {
             // A design replacement discards the base and requires a fresh walk.
             if self.view.last.is_some() {
@@ -345,6 +347,35 @@ where
             };
         };
         match event {
+            #[cfg(any(exact_core_no_std, exact_native, exact_core_product))]
+            Event::Field { .. } => Verdict::AppRefused,
+            #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
+            Event::Field { node, action } => {
+                let Some(id) = self.view.numbers.resolve(&session.reader(), *node) else {
+                    return Verdict::Dropped;
+                };
+                {
+                    let reader = session.reader();
+                    if self.view.slot_inert(&reader, id)
+                        || self.view.slot_disabled(&reader, id)
+                        || !matches!(
+                            self.view.sites.site(session.core(), id),
+                            Some((Kind::Field, _))
+                        )
+                    {
+                        return Verdict::Dropped;
+                    }
+                }
+                let kind = field_kind(action);
+                if session.handler(id, kind).is_none() {
+                    return Verdict::Dropped;
+                }
+                let value = match action {
+                    exact_engine_api::FieldAction::Change(text) => Some(Value::str(text)),
+                    _ => None,
+                };
+                self.deliver_action(id, kind, value, writes)
+            }
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {
@@ -1058,6 +1089,9 @@ where
                 return Verdict::CommitRefused;
             }
         };
+        let offset_only = kind == exact_plan::EventKind::Scroll
+            && changed.is_empty()
+            && session.commands().is_empty();
         let mut did_route_change = false;
         #[cfg(all(
             feature = "development",
@@ -1098,7 +1132,11 @@ where
         }
         let (did_reset, opened_windows) =
             Self::collect_window_commit(session, &mut self.view, &self.window);
-        self.view.status.changed(false);
+        if offset_only {
+            self.view.status.scrolled(session.core());
+        } else {
+            self.view.status.changed(false);
+        }
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
         #[cfg(all(

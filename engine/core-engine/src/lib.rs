@@ -1025,6 +1025,7 @@ where
         {
             let node = match **input {
                 Event::Press { node } | Event::Text { node, .. } => node,
+                Event::Field { node, .. } => node,
                 _ => {
                     #[cfg(not(exact_core_no_std))]
                     self.finish_timed_arrival(false);

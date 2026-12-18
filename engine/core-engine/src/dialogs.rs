@@ -155,7 +155,7 @@ where
     }
 
     pub(super) fn bind_dialog_revision(&mut self, revision: Option<&Revision>) {
-        if let (true, Some(rev)) = (self.view.dialogs.selected, revision) {
+        if let Some(rev) = revision.filter(|_| self.view.dialogs.selected) {
             let h = rev.header;
             let ack = Acknowledgement::new(h.session, h.revision, h.generation);
             let commands = core::mem::take(&mut self.view.dialogs.pending);
@@ -163,18 +163,22 @@ where
         }
     }
 
+    /// Does the host need to acknowledge this revision to receive a dialog command?
+    pub fn has_in_flight_dialog_commands(&self) -> bool {
+        matches!(&self.view.dialogs.in_flight, Some((_, commands)) if !commands.is_empty())
+    }
+
     #[cfg(exact_canvas_pans)]
     pub(super) fn dialog_transition_pending(&self, reader: &ReaderProjection) -> bool {
         let d = &self.view.dialogs;
         // Resolved closes already exclude closed roots. A timer can still have
         // unresolved names, and closing any presented ancestor dismisses the top.
-        let flight = d.in_flight.as_ref().map_or(&[][..], |(_, c)| c);
         let name_of = |&node| {
             let slot = self.view.numbers.id(node)?;
             reader.get(slot)?.properties.string(StringProperty::Id)
         };
         !d.pending.is_empty()
-            || !flight.is_empty()
+            || self.has_in_flight_dialog_commands()
             || d.pending_ids.iter().any(|(action, name)| {
                 *action == DialogAction::ShowModal
                     || d.presented

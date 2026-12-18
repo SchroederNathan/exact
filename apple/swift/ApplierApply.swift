@@ -30,6 +30,7 @@ extension SessionView {
       }
     #endif
     let prevAnim = UIView.areAnimationsEnabled
+    let inheritResize = prevAnim && resizingWindowOwner(self)
     UIView.setAnimationsEnabled(false)
     defer { UIView.setAnimationsEnabled(prevAnim) }
     #if NOTES && DEVELOPMENT && !RESIDENT
@@ -203,6 +204,7 @@ extension SessionView {
       var containers = Set<Int64>()
       let (entryNodes, navChanged) = (Set<UInt32>(), false)
     #endif
+    let writes = ScrollPositionWrites(revision, snapshot, replacing: replaced)
     let removed = revision.removals.filter { $0.table == SceneTable.node.rawValue }.map {
       UInt32(truncatingIfNeeded: $0.key)
     }
@@ -493,20 +495,24 @@ extension SessionView {
         var shortened: [UIScrollView] = []
       #endif
       func resizeScroll(_ scroll: UIScrollView, _ id: UInt32, _ size: CGSize) {
-        if scroll.contentSize != size {
-          #if VIEWPORT && SCROLL
-            if positions[id] == nil {
-              if scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }
-            }
-          #endif
-          scroll.contentSize = size
-        }
+        guard scroll.contentSize != size else { return }
+        #if VIEWPORT && SCROLL
+          if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) {
+            positions[id] = .init(scroll)
+          }
+        #endif
+        scroll.contentSize = size
       }
       preGrowScrollExtents(
         revision.scroll_extents, frameSet: frameSet, scrolls: &scrolls, resize: resizeScroll)
     #endif
     var nativeParentChanged = false
     applyFoldLayout(self, enabled: prevAnim && !whole, frames: frames, replaced: replacedSet) {
+      // Only the retained frames join UIKit’s resize. Keep configuration
+      // and navigation changes out of the surrounding animation.
+      let animateFrames = inheritResize && !whole && !navChanged
+      if animateFrames { UIView.setAnimationsEnabled(true) }
+      defer { if animateFrames { UIView.setAnimationsEnabled(false) } }
       orderIndex = [:]
       orderKeeps.removeAll(keepingCapacity: true)
       var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
@@ -693,6 +699,7 @@ extension SessionView {
         for scroll in shortened { revealResizedEditor(scroll, in: self) }
       #endif
     #endif
+    writes.apply(to: views)
     #if NAV_CHROME
       let coverage =
         whole
@@ -1477,3 +1484,5 @@ private func foldInstantFrame<T: UIView>(_: T, _: UInt32, _: UIView, _: UIView) 
 private func applyFoldLayout<T: UIView>(
   _: T, enabled: Bool, frames: [UInt32], replaced: Set<UInt32>, layout: () -> Void
 ) { layout() }
+
+@inline(__always) private func resizingWindowOwner<T: UIView>(_: T) -> Bool { false }

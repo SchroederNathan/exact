@@ -131,7 +131,7 @@ use offscreen textures and leave the desktop alone.
 ```powershell
 cargo test -p exact-windows --test quads
 cargo test -p exact-windows --features quads --test shaders
-cargo test -p exact-windows --features quads --test shaders seeded_bitmap_labels_match_hardware_readback -- --ignored --nocapture
+cargo test -p exact-windows --features quads --test shaders -- --ignored --exact seeded_labels_match_hardware_readback --nocapture
 ```
 
 Repeat the pointer and keyboard steps at each scale. Resize, minimize
@@ -211,7 +211,7 @@ or right edge. Move back inside or release the button to stop scrolling.
 Try a long paragraph of color emoji in Notes. Scroll, select across
 a wrap and type at the end. Windows still lays out the entire paragraph.
 The editor can skip [drawing offscreen runs](editor/src/tsf/line/visible.rs)
-in a paragraph taller than twice the field or a single line scrolled
+in a paragraph taller than the field or a single line scrolled
 by more than the field width. Try alternating letters and emoji in
 Note, then select back across the left edge. Marks that reach the
 field should stay visible.
@@ -219,10 +219,17 @@ field should stay visible.
 In a wrapped paragraph with color emoji, the editor can keep pixels
 above and beside an edit. Type after Hebrew and English text on the
 same line until the text wraps and the field scrolls up. The editor
-can move unchanged rows up in the bitmap. Undo the last word and
-check the top and bottom edges for missing or duplicated text. Try
+can move unchanged rows in either direction. Delete the last word.
+Scroll up two rows and back down. Check the top and bottom edges for
+missing or duplicated text, especially the skin tones of emoji. Try
 resizing and changing scale. On Windows builds without the color
 drawing API, the editor uses the full layout.
+
+In Notes, repeat `👍👍🏾👍🏻❤️🎶🤝` until the text wraps. Place the caret after
+the first thumb, type Z and resize the field. Check that the other
+thumbs keep their skin tones and the heart stays beside the musical
+notes. The [redraw tests](form/tests/desktop/device.rs) compare the
+caret, selection bounds and every pixel at four scales.
 
 In Notes, try a long Japanese or Khmer paragraph. Type in the
 middle, resize the window and undo. Check that the original characters
@@ -918,9 +925,19 @@ cargo test --profile host-dev -p exact-windows --features directwrite --test mul
 
 The [resize tests](tests/multiline/reflow.rs) restore a wrapped note
 after several widths and two scales. Check the caret, text service hit
-and sampled ink on each return. Then type, resize, restore and undo.
-The previous size can use the spare layout only while Undo and Redo
-leave it free.
+and sampled ink on each return. Reverse the drag by one step, then go
+back to the starting width. The field can remember both sizes when
+they fit and Undo and Redo leave both slots free. Then type, resize,
+restore and undo.
+
+For [color text](tests/multiline/reflow/jumps.rs), check the whole
+field after resize, Undo and Redo. A return can reuse pixels until
+a selection needs the same memory. A palette change, a new scroll
+position or a replacement hardware target requires fresh pixels.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_color_views -- --ignored
+```
 
 The decorated text measurement uses a 704 × 440 pixel area at 96 DPI with two decorated
 spans per paragraph. With history enabled, it times 200 local edits
