@@ -15,10 +15,24 @@ struct ExactSceneDragOffer {
   var lift_radius: Float = 0
   var lift_ground: UInt32 = 0
 }
-enum SceneTable: UInt32 { case dragoffer }
+enum SceneTable: UInt32 { case dragoffer, droptarget }
+typealias ExactSceneHeader = (session: UInt64, generation: UInt32, revision: UInt64)
+struct ExactSceneDropTarget {
+  let node: UInt32
+  let type_end: UInt32 = 12
+  let drag_enter = 0
+  var drag_leave = 0
+  var drag_over = 0
+}
+struct ExactSceneEffect { let interactive = 1 }
+enum Effect { case effect }
 func exact_snapshot_side_text(_ scene: Snapshot, _ table: UInt32, _ id: UInt64, _ count: inout Int)
   -> UnsafePointer<UInt8>?
 {
+  if table == SceneTable.droptarget.rawValue {
+    count = scene.dropBytes.length
+    return scene.dropBytes.bytes.assumingMemoryBound(to: UInt8.self)
+  }
   precondition(table == SceneTable.dragoffer.rawValue && id == 9)
   count = scene.bytes.length
   return scene.bytes.bytes.assumingMemoryBound(to: UInt8.self)
@@ -35,7 +49,9 @@ struct ExactSceneHref {
   var springload: UInt32 = 1
   var external: UInt32 = 0
 }
-enum SceneNativeEvent: UInt32 { case dragstart, dragend }
+enum SceneNativeEvent: UInt32 {
+  case dragstart, dragend, localenter, localover, localleave, localdrop, localdroppreviewed
+}
 struct ExactSceneTarget {
   let revision: UInt64
   let node: UInt32
@@ -48,6 +64,14 @@ final class Snapshot {
   var bytes = Data("山<b>A</b>type42".utf8) as NSData
   var offer: ExactSceneDragOffer? = ExactSceneDragOffer()
   func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneDragOffer? { offer }
+  var observeDrops = false
+  var dropBytes = Data("x-exact/test".utf8) as NSData
+  func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneDropTarget? {
+    id == 9
+      ? ExactSceneDropTarget(
+        node: id, drag_leave: observeDrops ? 1 : 0, drag_over: observeDrops ? 1 : 0) : nil
+  }
+  func row(_ id: UInt32, _ table: Effect) -> ExactSceneEffect? { nil }
   var link = ExactSceneHref()
   var published = ExactSceneNode()
   var path = "/first"
@@ -61,11 +85,19 @@ final class Snapshot {
   func hrefValue(_ id: UInt32) -> String { path }
 }
 final class SessionView: UIView {
+  var pendingScroll: (() -> Void)?
+  func flushReports() {
+    let send = pendingScroll
+    pendingScroll = nil
+    send?()
+  }
   var refuseStart = false
   var actions: [SceneNativeEvent] = []
-  func nativeInput(_ id: UInt32, _ kind: SceneNativeEvent) -> Bool {
+  var lastValue = ""
+  func nativeInput(_ id: UInt32, _ kind: SceneNativeEvent, value: String = "") -> Bool {
     precondition(id == 9)
     if refuseStart && kind == .dragstart { return false }
+    lastValue = value
     actions.append(kind)
     return true
   }
@@ -79,8 +111,129 @@ final class SessionView: UIView {
   }
 }
 
+final class HeldDrop: NSObject, UIDropSession, UIDragSession {
+  var localContext: Any?
+  var localDragSession: UIDragSession? { self }
+  var progressIndicatorStyle = UIDropSessionProgressIndicatorStyle.none
+  let progress = Progress(totalUnitCount: 1)
+  let allowsMoveOperation = false
+  let isRestrictedToDraggingApplication = true
+  let items = [UIDragItem(itemProvider: NSItemProvider())]
+  var point = CGPoint(x: 70, y: 140)
+  func location(in view: UIView) -> CGPoint { point }
+  func hasItemsConforming(toTypeIdentifiers: [String]) -> Bool { false }
+  func canLoadObjects(ofClass: NSItemProviderReading.Type) -> Bool { false }
+  func loadObjects(
+    ofClass: NSItemProviderReading.Type, completion: @escaping ([NSItemProviderReading]) -> Void
+  ) -> Progress {
+    fatalError("local release requested provider data")
+  }
+}
+
 @main
 enum Probe {
+  @MainActor static func checkReceivingViewport(_ host: SessionView, _ window: UIWindow) {
+    let page = UIViewController()
+    let content = page.view!
+    let destination = UIDropInteraction(delegate: host)
+    content.addInteraction(destination)
+    let card = UIControl()
+    card.tag = 9
+    content.addSubview(card)
+    let saved = host.views[9]
+    host.views[9] = card
+    host.snapshot?.observeDrops = true
+    defer {
+      content.removeFromSuperview()
+      host.snapshot?.observeDrops = false
+      host.views[9] = saved
+      host.actions.removeAll()
+    }
+    let drop = HeldDrop()
+    func check(_ client: CGPoint, _ action: SceneNativeEvent) {
+      let numbers = host.lastValue.split(separator: "\n").dropFirst().prefix(4).compactMap {
+        Double($0)
+      }
+      let expected = [Double(client.x), Double(client.y), 35, 18]
+      precondition(
+        host.actions.last == action && numbers == expected,
+        "drop coordinates \(numbers), expected \(expected)")
+    }
+    func place(_ frame: CGRect, _ inset: CGPoint) {
+      content.frame = frame
+      card.frame = CGRect(origin: inset, size: CGSize(width: 180, height: 54))
+      drop.point = card.convert(CGPoint(x: 35, y: 18), to: window)
+    }
+    func preview(_ expected: CGPoint) {
+      precondition(host.dropInteraction(destination, sessionDidUpdate: drop).operation == .copy)
+      check(expected, .localover)
+    }
+
+    // A split column and the other columns share one viewport.
+    host.addSubview(content)
+    place(CGRect(x: 100, y: 0, width: 230, height: 500), CGPoint(x: 17, y: 29))
+    drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "42")
+    preview(CGPoint(x: 152, y: 47))
+    // A sheet can take the hit before the previous interaction sends exit.
+    let sheet = UIViewController()
+    let cover = sheet.view!
+    cover.frame = content.frame
+    let blank = UIDropInteraction(delegate: host)
+    cover.addInteraction(blank)
+    let field = UITextField(frame: cover.bounds)
+    cover.addSubview(field)
+    defer { cover.removeFromSuperview() }
+    for hidden in [true, false] {
+      field.isHidden = hidden
+      window.addSubview(cover)
+      let hit = window.hitTest(drop.point, with: nil)
+      precondition(hidden ? hit === cover : hit?.isDescendant(of: field) == true)
+      host.actions.removeAll()
+      for _ in 0..<2 {
+        precondition(host.dropInteraction(blank, sessionDidUpdate: drop).operation == .forbidden)
+      }
+      precondition(host.actions == [.localleave], "sheet must close the page preview once")
+      window.sendSubviewToBack(cover)
+      preview(CGPoint(x: 152, y: 47))
+      host.dropInteraction(blank, sessionDidExit: drop)
+      precondition(host.dropInteraction(blank, sessionDidUpdate: drop).operation == .forbidden)
+      precondition(host.actions == [.localleave, .localover], "stale sheet lost the page preview")
+    }
+    host.dropInteraction(destination, performDrop: drop)
+    check(CGPoint(x: 152, y: 47), .localdroppreviewed)
+
+    // A presented controller has its own viewport. Its origin and safe edges
+    // can both move between the last hover and the release.
+    window.addSubview(content)
+    place(CGRect(x: 30, y: 300, width: 290, height: 280), CGPoint(x: 17, y: 29))
+    drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "42")
+    preview(CGPoint(x: 52, y: 47))
+    place(CGRect(x: 30, y: 128, width: 290, height: 452), CGPoint(x: 8, y: 61))
+    host.dropInteraction(destination, performDrop: drop)
+    check(CGPoint(x: 43, y: 79), .localdroppreviewed)
+
+    // A scroll can publish a new exclusion list before the sheet receives the drop.
+    let scene = host.snapshot!
+    let original = scene.dropBytes
+    defer { scene.dropBytes = original }
+    host.actions.removeAll()
+    drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "42")
+    preview(CGPoint(x: 43, y: 79))
+    host.pendingScroll = {
+      scene.dropBytes = Data("x-exact/test41\n42\n".utf8) as NSData
+    }
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(host.actions == [.localover, .localleave], "sheet accepted a newly excluded item")
+    drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "42")
+    precondition(host.dropInteraction(destination, sessionDidUpdate: drop).operation == .forbidden)
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(host.actions == [.localover, .localleave], "duplicate reopened the preview")
+    drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "420")
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(host.actions == [.localover, .localleave, .localdrop])
+    check(CGPoint(x: 43, y: 79), .localdrop)
+  }
+
   @MainActor static func main() {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 350, height: 600))
     let host = SessionView(frame: window.bounds)
@@ -96,6 +249,32 @@ enum Probe {
     host.snapshot = scene
     host.views[9] = control
     scroll.addSubview(control)
+    control.tag = 9
+    let destination = UIDropInteraction(delegate: host)
+    host.addInteraction(destination)
+    let drop = HeldDrop()
+    func offer() {
+      drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "42")
+    }
+    offer()
+    host.pendingScroll = { scroll.contentOffset.y = 120 }
+    precondition(host.dropInteraction(destination, sessionDidUpdate: drop).operation == .copy)
+    precondition(host.pendingScroll != nil)
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(host.actions.isEmpty, "a pending scroll moved the receiver before release")
+    offer()
+    host.pendingScroll = { scroll.contentOffset.y = 0 }
+    host.dropInteraction(destination, performDrop: drop)
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(host.actions == [.localdrop])
+    offer()
+    let oldItem = drop.items[0].localObject as! LocalLinkTransfer
+    host.pendingScroll = { offer() }
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(oldItem.ended && host.actions == [.localdrop])
+    host.actions.removeAll()
+    host.removeInteraction(destination)
+    checkReceivingViewport(host, window)
     let unrelated = UISpringLoadedInteraction { _, _ in }
     control.addInteraction(unrelated)
     func bind() { bindSpringLink(host, control, scene.published) }

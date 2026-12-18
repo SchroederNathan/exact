@@ -13,12 +13,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// Stable mounted Canvas identity `(host_node, mount_generation)`.
 pub(super) type CanvasKey = (u32, u32);
 
+/// Arguments evaluated for one mounted canvas in the session that owns it.
 #[derive(Clone, PartialEq)]
-pub(super) struct SurfaceInputs {
-    pub(super) node: u32,
-    pub(super) name: String,
-    pub(super) names: Vec<String>,
-    pub(super) values: Vec<Value>,
+pub struct CanvasBinding {
+    pub node: u32,
+    pub generation: u32,
+    pub name: String,
+    pub names: Vec<String>,
+    pub values: Vec<Value>,
+}
+
+impl CanvasBinding {
+    fn key(&self) -> CanvasKey {
+        (self.node, self.generation)
+    }
 }
 
 #[derive(Default)]
@@ -30,6 +38,7 @@ pub(super) struct DrawRecords {
     room: usize,
     ready: BTreeSet<CanvasKey>,
     cleared: BTreeSet<CanvasKey>,
+    rescaling: bool,
     retirements: Vec<u64>,
     #[cfg(exact_canvas_images)]
     mounting: BTreeSet<CanvasKey>,
@@ -46,7 +55,7 @@ pub(super) struct DrawRecords {
 }
 
 struct Record {
-    inputs: SurfaceInputs,
+    inputs: CanvasBinding,
     content: Option<DrawBox>,
     environment: DrawEnvironment,
     mounted: f64,
@@ -67,7 +76,7 @@ struct Record {
 }
 
 impl Record {
-    fn new(inputs: SurfaceInputs, mounted: f64) -> Self {
+    fn new(inputs: CanvasBinding, mounted: f64) -> Self {
         Self {
             inputs,
             mounted,
@@ -121,8 +130,8 @@ impl Record {
 }
 
 impl DrawRecords {
-    pub(super) fn observe(&mut self, live: Vec<(CanvasKey, SurfaceInputs)>, now_ms: f64) {
-        let live_keys: BTreeSet<CanvasKey> = live.iter().map(|(k, _)| *k).collect();
+    pub(super) fn observe(&mut self, live: Vec<CanvasBinding>, now_ms: f64) {
+        let live_keys: BTreeSet<CanvasKey> = live.iter().map(CanvasBinding::key).collect();
         let gone: Vec<CanvasKey> = self
             .records
             .keys()
@@ -132,7 +141,8 @@ impl DrawRecords {
         for key in gone {
             self.remove(key);
         }
-        for (key, update) in live {
+        for update in live {
+            let key = update.key();
             #[cfg(debug_assertions)]
             {
                 self.counts[1] += 1;
@@ -469,6 +479,7 @@ impl DrawRecords {
         let mut drawings = Vec::new();
         let mut changed = std::mem::take(&mut self.ready);
         changed.append(&mut self.cleared);
+        self.rescaling = false;
         for key in changed {
             let Some(record) = self.records.get_mut(&key) else {
                 continue;
@@ -492,6 +503,20 @@ impl DrawRecords {
             self.counts[6] += drawings.len();
         }
         drawings
+    }
+
+    pub(super) fn rescale(&mut self) {
+        self.repaint();
+        self.rescaling = !self.cleared.is_empty();
+    }
+
+    // Keep the previous frame visible until all runnable replacements can
+    // be published together. A drawer waiting on a resource has no work yet.
+    pub(super) fn waiting_for_scale(&self) -> bool {
+        self.rescaling
+            && self.cleared.iter().any(|key| {
+                self.due.contains(key) || self.retry.contains(key) || self.records[key].pending
+            })
     }
 
     pub(super) fn repaint(&mut self) {

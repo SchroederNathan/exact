@@ -33,6 +33,7 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
   var generation: UInt32 = 0
 
   weak var editor: UISearchTextField?
+  var nativeTraits: (keyboard: UIKeyboardType, correction: UITextAutocorrectionType)?
   var origin: SearchListOrigin?
   private var cancellation: UInt64 = 0
   private var cancelled = false
@@ -81,6 +82,7 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
     clear.original = delegate
     next.delegate = clear
     editor = next
+    nativeTraits = (next.keyboardType, next.autocorrectionType)
     host.views[id] = next
     next.tag = Int(id)
     next.accessibilityIdentifier = host.testIdentifier(id)
@@ -223,6 +225,22 @@ private final class HeaderSearch: UISearchController {
   let events = SearchEvents()
 }
 
+// A search bar can exchange its editor when the sidebar moves. Restore
+// that editor's own traits when an authored override goes away.
+@MainActor
+func searchKeyboardDefaults(
+  _ field: UITextField, _ keyboard: inout UIKeyboardType,
+  _ correction: inout UITextAutocorrectionType
+) {
+  guard field is UISearchTextField,
+    let owner = objc_getAssociatedObject(field, SearchEvents.key) as? SearchEvents,
+    owner.editor === field, let native = owner.nativeTraits,
+    let item: ExactSceneChromeItem = owner.host?.snapshot?.row(owner.id, .chromeitem)
+  else { return }
+  if item.flags & 8 == 0 { keyboard = native.keyboard }
+  if item.flags & 16 == 0 && correction == .default { correction = native.correction }
+}
+
 // A search field placed outside the navigation bar needs its own accessibility entry.
 @MainActor
 func floatingSearchEditor(_ nav: UINavigationController) -> UIView? {
@@ -256,6 +274,46 @@ func searchFieldOwner(_ field: UITextField) -> SessionView? {
     owner.editor === field, let host = owner.host, host.views[owner.id] === field
   else { return nil }
   return host
+}
+
+// Moving the navigation controller can end editing without closing search.
+// Give UIKit the first chance to retain its responder and marked text.
+@MainActor
+func preserveSidebarEdit(_ primary: UINavigationController) {
+  guard let search = primary.topViewController?.navigationItem.searchController as? HeaderSearch,
+    search.isActive, let field = search.events.editor, field.isFirstResponder,
+    let window = field.window, window.isKeyWindow,
+    window.windowScene?.activationState != .background,
+    let host = searchFieldOwner(field)
+  else { return }
+  let text = field.text
+  // UIKit can replace the toolbar field. Positions belong to their original input.
+  let selection =
+    field.markedTextRange == nil
+    ? field.selectedTextRange.map { range in
+      (
+        field.offset(from: field.beginningOfDocument, to: range.start),
+        field.offset(from: field.beginningOfDocument, to: range.end)
+      )
+    } : nil
+  DispatchQueue.main.async { [weak primary, weak search, weak host, weak window] in
+    guard let window, window.isKeyWindow, !window.isHidden,
+      window.windowScene?.activationState != .background,
+      let search, search.isActive,
+      primary?.topViewController?.navigationItem.searchController === search,
+      let host, search.events.current(search.searchBar) === host, let field = search.events.editor,
+      field.window === window, !field.isFirstResponder, field.text == text,
+      host.textInputPermitsEdit(field), KeyboardHost.firstResponder(in: window) == nil,
+      field.becomeFirstResponder()
+    else { return }
+    if let (start, end) = selection, field.markedTextRange == nil, field.text == text,
+      let from = field.position(from: field.beginningOfDocument, offset: start),
+      let to = field.position(from: field.beginningOfDocument, offset: end),
+      let range = field.textRange(from: from, to: to)
+    {
+      field.selectedTextRange = range
+    }
+  }
 }
 
 @MainActor
@@ -334,8 +392,28 @@ func prepareHeaderSearch(
     if host.views[id] != nil { host.remove(id) }
     search.events.bind(editor, host, scene)
     // The initial toolbar placement can finish after this scene application.
-    DispatchQueue.main.async { [weak search] in
-      if let search { _ = search.events.current(search.searchBar) }
+    let route = entry.node
+    DispatchQueue.main.async { [weak controller, weak search] in
+      guard let search, let host = search.events.current(search.searchBar),
+        let controller, let nav = controller.navigationController,
+        nav.topViewController === controller, !nav.isNavigationBarHidden,
+        controller.navigationItem.searchController === search, !search.isActive,
+        let chrome: ExactSceneChrome = host.snapshot?.row(route, .chrome),
+        chrome.large == 1, chrome.scroll != 0,
+        let scroll = host.views[chrome.scroll] as? UIScrollView,
+        !scroll.isTracking, !scroll.isDecelerating,
+        abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) < 0.5
+      else { return }
+      // UIKit can retain the previous inline title until a pull crosses the
+      // top edge. Recompute the resting offset after the bar expands.
+      UIView.performWithoutAnimation {
+        scroll.contentOffset.y = -scroll.adjustedContentInset.top - nav.navigationBar.frame.height
+        nav.navigationBar.setNeedsLayout()
+        nav.view.setNeedsLayout()
+        nav.navigationBar.layoutIfNeeded()
+        nav.view.layoutIfNeeded()
+        scroll.contentOffset.y = -scroll.adjustedContentInset.top
+      }
     }
     touched.insert(id)
     gates.insert(id)

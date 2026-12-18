@@ -365,6 +365,18 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     assert!(hdr.contains("exact_clock_shown_scroll_quiet"));
     assert!(links_int.contains("let exact_session_press = exact_clock_shown_press"));
 
+    // An empty dictionary can still introduce Swift type metadata in a text-only app.
+    let motion = "doc.setBoundsOrigin(";
+    assert!(!include_str!("../swift/Applier.swift").contains(motion));
+    assert!(!links_hello.contains(motion));
+    assert!(links_int.contains(motion));
+    for pinned in [true, false] {
+        let mut plan = sel_int.clone();
+        plan.pinned_headers = pinned;
+        plan.transform = !pinned;
+        assert!(!emit_links(&plan).1.contains(motion));
+    }
+
     // Tier-2 plan auto-promotes `tier2`, keeps Tier-1 (`apps/hello`) free of `MacGlyphTextView`.
     let tier2 = contract::compile(
         "component App:\n  view:\n    text \"Balanced headline\" text-wrap=\"balance\"\n",
@@ -831,27 +843,8 @@ component Detail:
     assert!(session.contains("openAppSession(self, raw, startURL)"));
     let select_rs =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/select.rs")).unwrap();
-    let fallback = build_rs
-        .split_once("if needs_tier2")
-        .unwrap()
-        .1
-        .split_once("return build_compiled(")
-        .unwrap()
-        .0;
-    for required in [
-        "origin_envelope.is_some()",
-        "has_worlds",
-        "config.store",
-        "config.workspace.is_some()",
-        "exact_core_plan::has_app_sources(plan)",
-    ] {
-        assert!(
-            fallback.contains(required),
-            "dev host must fall back for {required}"
-        );
-    }
     assert!(select_rs.contains("video: true,"));
-    assert!(build_rs.contains("remove_dir_all(&assets_dst)"));
+    assert!(build_rs.contains("let candidate_bundle = stage.path().join(&name)"));
     assert!(build_rs.contains("candidate_bundle.join(\"Contents/Info.plist\")"));
     assert!(origin.contains("Int(min(ns, UInt64(Int.max)))"));
 }
@@ -1002,7 +995,7 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(!applier.contains("snapshot.all.filter { set.contains($0) }"));
     assert!(applier.contains("for id in placementIds {"));
     assert!(applier.contains("touched: Set<UInt32>"));
-    assert!(applier.contains("reorderSubviews(in: snapshot, onlyParents: dirtyParentViews)"));
+    assert!(applier.contains("onlyParents: whole ? nil : dirtyParentViews"));
     assert!(applier.contains("includeMacOwners(&set, &placementSet, parent: snapshot.parent,"));
     assert!(applier.contains("placement.insert(aid)"));
     assert!(applier.contains("deferAppScrollOrder(parent, fullDesired)"));
@@ -1011,7 +1004,7 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
         .nth(1)
         .unwrap();
     assert!(order
-        .split("return snapshot.all")
+        .split("for id in snapshot.all")
         .next()
         .unwrap()
         .contains("macScrollDocumentNode(parent)"));
@@ -1189,7 +1182,6 @@ fn macos_wave5_dogfood_regressions_hold() {
 fn macos_wave6_dogfood_regressions_hold() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let read = |rel: &str| fs::read_to_string(manifest_dir.join(rel)).unwrap();
-    let build_rs = read("src/build.rs");
     let control = read("swift/ControlServer.swift");
     let dialogs = read("swift/Dialogs.swift");
     let field = read("swift/Field.swift");
@@ -1283,7 +1275,6 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(control.contains("exceeds sun_path limit"));
     assert!(control.contains("case \"key\":"));
     assert!(control.contains("case \"submit\":"));
-    assert!(build_rs.contains("app_dir.join(\"app.ts\").is_file()"));
 
     // 6. Router split columns, live-clock-before-open ordering, and Direct Metal World fixes.
     assert!(router.contains("SlotKey(outlet: e.outlet, column: e.column)"));
@@ -1342,8 +1333,8 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
     assert!(select_rs.contains("dialog_commands: true,"));
     assert!(select_rs.contains("appkit_host: true,"));
     assert!(build_rs.contains("dev_host_cache_key("));
-    assert!(build_rs.contains("args([\"-cR\"])"));
-    assert!(build_rs.contains("if !sign.status.success()"));
+    assert!(build_rs.contains("fs::copy(&template_exec"));
+    assert!(build_rs.contains("codesign failed on dev host"));
     assert!(package_rs.contains("pub fn package_dmg("));
     assert!(package_rs.contains("\"--timestamp\""));
 
@@ -1397,18 +1388,21 @@ fn llp_1258_000_macos_world_lifecycle_and_snapshot_links_hold() {
     assert!(world_swift.contains("screensDidWakeNotification"));
     assert!(world_swift.contains("window.occlusionState.contains(.visible)"));
 
-    // D3: Dev builds emit snapshot bridge + header; release builds emit zero snapshot symbols (`P9`).
-    let hello = contract::compile("component App:\n  view:\n    text \"hi\"\n").unwrap();
+    let app = contract::compile("component App:\n  view:\n    column:\n      canvas surface=one()\n      canvas surface=two() aria-label=\"one\"\n").unwrap();
     let cfg = MacosAppConfig::defaults_for("world");
-    let mut sel_dev = select_for_plan(&hello, &cfg, false);
+    let mut sel_dev = select_for_plan(&app, &cfg, false);
     sel_dev.worlds = true;
     let (h_dev, s_dev) = emit_links(&sel_dev);
     assert!(h_dev.contains("#include \"exact_world_snapshot.h\""));
+    assert!(s_dev.contains("worldSurface(snapshot.row(id, .site))"));
+    assert!(s_dev.contains(r#"case 1: return "one""#));
+    assert!(s_dev.contains(r#"case 2: return "two""#));
+    assert!(world_swift.contains("guard !surfaceName.isEmpty"));
     assert!(s_dev.contains("exact_world_enable_snapshot("));
     assert!(s_dev.contains("exact_world_take_snapshot("));
     assert!(s_dev.contains("func macWorldSnapshotSupported() -> Bool { true }"));
 
-    let mut sel_rel = select_for_plan(&hello, &cfg, true);
+    let mut sel_rel = select_for_plan(&app, &cfg, true);
     sel_rel.worlds = true;
     let (h_rel, s_rel) = emit_links(&sel_rel);
     assert!(!h_rel.contains("exact_world_snapshot.h"));

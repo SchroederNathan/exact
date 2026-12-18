@@ -28,15 +28,32 @@ pub(super) fn emit_effect_hooks(out: &mut String, hooks: &SwiftHooks) {
     }
     if hooks.scroll_edge {
         out.push_str(super::swift_hooks::window_hooks::SCROLL_EDGE_HOOKS);
+        if hooks.appearance {
+            out.push_str(
+                r#"@MainActor func restoreBarEdge(_ nav: UINavigationController) {
+  guard #available(iOS 26.0, *), let page = nav.topViewController,
+    let scroll = page.contentScrollView(for: .top) as? SceneScroll,
+    scroll.topEdgeEffect.style == .soft else { return }
+  DispatchQueue.main.async { [weak page, weak scroll] in
+    guard let page, let scroll, scroll.window != nil, let nav = page.navigationController,
+      nav.topViewController === page, !nav.isNavigationBarHidden,
+      page.contentScrollView(for: .top) === scroll, scroll.topEdgeEffect.style == .soft,
+      !scroll.topEdgeEffect.isHidden else { return }
+    scroll.lowerBarContent()
+  }
+}
+"#,
+            );
+        }
     }
     if hooks.refresh {
         out.push_str(super::swift_link::REFRESH_HOOKS);
     }
     if hooks.motion {
         out.push_str(MOTION_HOOKS);
-        if hooks.box_shadow {
-            out.push_str("@MainActor @inline(__always) func pressShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] { BoxShadowHost.attached(to: view)?.outerLayers(for: id) ?? [] }\n");
-        }
+    }
+    if hooks.box_shadow {
+        out.push_str("@MainActor @inline(__always) func outerShadowLayers(_ view: SessionView, _ id: UInt32) -> [CALayer] { BoxShadowHost.attached(to: view)?.outerLayers(for: id) ?? [] }\n");
     }
     match (hooks.motion, hooks.gestures) {
         (true, true) => out.push_str(include_str!("../../../motion/GestureMotion.swift")),

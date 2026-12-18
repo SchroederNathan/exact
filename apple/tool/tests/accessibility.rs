@@ -14,6 +14,46 @@ use exact_apple_tool::{
 };
 use std::fs;
 
+#[path = "navigation_forms/observer.rs"]
+mod inline_observer;
+
+#[test]
+#[ignore = "activates inline controls in UIKit and taps the displayed words through XCTest"]
+fn inline_controls_follow_their_words_across_reflow() -> Result<()> {
+    let fixture = root().join("apple/tool/tests/accessibility/inline.contract");
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "inline-access",
+        &fixture,
+    )?;
+    let out = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut device =
+        Simulator::named_for_automation(&format!("inline-access-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        inline_observer::install(&device.id, &product.bundle)?;
+        let path = device.documents(&product)?.join("accessibility.json");
+        let _ = fs::remove_file(path);
+        let pid = device.start(&product, &["--accessibility-suite", "--inline-controls"])?;
+        let report = device.tree(&product, "accessibility.json", pid);
+        device.stop(pid)?;
+        let report = report?;
+        eprintln!("{report}");
+        assert_eq!(report["failures"], serde_json::json!([]), "{report}");
+        assert_eq!(report["steps"].as_array().unwrap().len(), 2, "{report}");
+        let observe = include_str!("accessibility/InlineSnapshot.swift")
+            .replace("BUNDLE_ID", &product.identifier);
+        inline_observer::observe(&device.id, out.path(), &observe, "Inline")?;
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
 #[test]
 #[ignore = "builds the product screen and presents it on a dedicated simulator"]
 fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_change() -> Result<()> {
@@ -626,6 +666,31 @@ func runChecks(_ rootView: UIView) -> [String] {
         }
     }
 
+    // A text heading keeps the label trait and the heading rotor entry.
+    do {
+        let host = SessionView(frame: rootView.bounds)
+        rootView.addSubview(host)
+        let s = Snapshot()
+        s.add(1, parent: -1, role: .none)
+        s.add(2, parent: 1, role: .heading, name: "Asia", text: "Asia", kind: .text)
+        s.add(3, parent: 1, role: .heading, name: "Region")
+        host.snapshot = s
+        let label = UILabel()
+        let expected: UIAccessibilityTraits = [.staticText, .header]
+        host.presentAccess(label, 2)
+        check(label.accessibilityTraits == expected, "mounted heading lost its text trait")
+        _ = host.accessibleTree(nil)
+        check(host.accessObjects[2]?.1.accessibilityTraits == expected,
+              "viewless heading lost its text trait")
+        check(host.accessObjects[3]?.1.accessibilityTraits == .header, "group became static text")
+        s.rolesMap[2] = .button
+        host.presentAccess(label, 2)
+        _ = host.accessibleTree(nil, forAutomation: true)
+        check(label.accessibilityTraits == .button && host.accessObjects[2]?.1.accessibilityTraits == .button,
+              "button retained heading traits on reuse")
+        host.removeFromSuperview()
+    }
+
     // --- Case A: Reused UIView across role transitions ---
     do {
         let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 600))
@@ -955,6 +1020,17 @@ func runChecks(_ rootView: UIView) -> [String] {
         host.presentAccess(pressable, 4)
         check(pressable.accessibilityTraits.contains(.button) && pressable.accessibilityTraits.contains(.selected),
               "D6: checked pressable switch traits")
+
+        s.rolesMap[4] = .checkbox
+        for checked in [false, true, false] {
+            s.authoredMap[4] = ExactSceneAuthored(node: 4, role: SceneRole.checkbox.rawValue,
+                state: checked ? SceneState.checked : 0, value: 0)
+            host.presentAccess(pressable, 4)
+            check(pressable.accessibilityTraits.contains(.selected) == checked, "Checkbox selection went stale")
+            if #available(iOS 17.0, *) {
+                check(pressable.accessibilityTraits.contains(.toggleButton), "Checkbox missing toggle trait")
+            }
+        }
 
         _ = host.accessibleTree(nil)
         if let elem = host.accessObjects[3]?.1 {

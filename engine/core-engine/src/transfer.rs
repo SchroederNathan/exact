@@ -1,7 +1,9 @@
 //! Shared drag representations and drop event values (LLP 1263.003).
+#![cfg(any(exact_native, feature = "typed-drag", feature = "development"))]
 use exact_core::scene_delta::{columns::Value, Properties};
 use exact_schema::PropId;
 
+#[cfg(any(exact_native, feature = "typed-drag"))]
 pub(super) fn drop_policy(props: &Properties) -> Option<(String, String)> {
     let columns = props.carried()?;
     let Some(Value::Str(kind)) = columns.get(PropId::DropAccept as u16) else {
@@ -31,6 +33,7 @@ pub(super) fn local_drop(
     payload(props, kind, data, [x, y, dx, dy], event)
 }
 
+#[cfg(any(exact_native, feature = "typed-drag"))]
 pub(super) fn accepts(accepted: &str, rejected: &str, kind: &str, data: &str) -> bool {
     if kind != accepted {
         return false;
@@ -42,6 +45,7 @@ pub(super) fn accepts(accepted: &str, rejected: &str, kind: &str, data: &str) ->
     !rejected.split_terminator('\n').any(|item| item == id)
 }
 
+#[cfg(any(exact_native, feature = "typed-drag"))]
 pub(super) fn payload(
     props: &Properties,
     kind: &str,
@@ -86,6 +90,33 @@ pub(super) fn payload(
         Value::list(vec![Value::str(kind)]),
         Value::list(items),
     ]))
+}
+
+#[cfg(any(exact_native, feature = "typed-drag"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LiftStyle {
+    pub shape: Option<(f32, f32)>,
+    pub background: exact_core_plan::native_tables::LiftBackground,
+}
+
+#[cfg(any(exact_native, feature = "typed-drag"))]
+pub(super) fn lift(props: &Properties) -> Option<LiftStyle> {
+    use exact_core_plan::native_tables::LiftBackground;
+    let columns = props.carried()?;
+    let pixels = |key: PropId| match columns.get(key as u16) {
+        Some(Value::Float(bits)) => Some(f64::from_bits(*bits) as f32),
+        Some(Value::Int(value)) => Some(*value as f32),
+        _ => None,
+    };
+    let shape = match (pixels(PropId::LiftInset), pixels(PropId::LiftRadius)) {
+        (Some(i), Some(r)) if i.is_finite() && r.is_finite() && r >= 0. => Some((i, r)),
+        _ => None,
+    };
+    let background = match columns.get(PropId::LiftBackground as u16) {
+        Some(Value::Str(text)) => text.with_str(LiftBackground::parse).unwrap_or_default(),
+        _ => LiftBackground::Auto,
+    };
+    Some(LiftStyle { shape, background })
 }
 
 #[derive(Clone, PartialEq, Eq)]

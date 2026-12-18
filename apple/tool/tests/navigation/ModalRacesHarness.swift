@@ -253,6 +253,79 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     install([home], animate: false)
     _ = await waitUntil { host.navigation[100]?.viewIfLoaded?.window != nil }
 
+    if #available(iOS 26.0, *), shouldRun("strip_back") {
+      final class ForwardPan: UIPanGestureRecognizer {
+        override func location(in view: UIView?) -> CGPoint {
+          guard let view else { return .zero }
+          return CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        }
+        override func velocity(in view: UIView?) -> CGPoint { CGPoint(x: 200, y: 0) }
+      }
+
+      let nav = host.makeNavigationController(outlet: 100)
+      let detail = UIViewController()
+      detail.additionalSafeAreaInsets.left = 100
+      nav.setViewControllers([UIViewController(), detail], animated: false)
+      nav.setNavigationBarHidden(true, animated: false)
+      nav.view.semanticContentAttribute = .forceLeftToRight
+      nav.view.frame = host.bounds
+      rootVC.addChild(nav)
+      host.addSubview(nav.view)
+      nav.didMove(toParent: rootVC)
+      nav.view.layoutIfNeeded()
+      let strip = UIScrollView(frame: detail.view.bounds)
+      strip.contentInsetAdjustmentBehavior = .always
+      detail.view.addSubview(strip)
+      strip.layoutIfNeeded()
+      let pan = ForwardPan()
+      nav.view.addGestureRecognizer(pan)
+      func canPop() -> Bool? {
+        nav.interactiveContentPopGestureRecognizer?.delegate?.gestureRecognizerShouldBegin?(pan)
+      }
+      let width = strip.bounds.width
+      strip.contentSize = CGSize(width: width - 40, height: 100)
+      check(strip.adjustedContentInset.left >= 100, "strip missing controller clearance")
+      check(canPop() == false, "content Back took a drag inside the inset strip")
+      strip.isScrollEnabled = false
+      check(canPop() == true, "disabled strip blocked content Back")
+      strip.isScrollEnabled = true
+      strip.contentInsetAdjustmentBehavior = .never
+      check(canPop() == true, "a fitting document blocked content Back")
+      strip.alwaysBounceHorizontal = true
+      check(canPop() == false, "content Back took a horizontal bounce")
+      strip.bounces = false
+      check(canPop() == true, "disabled bounce blocked content Back")
+      let back = UIBarButtonItem(title: "Back", style: .plain, target: nil, action: nil)
+      detail.navigationItem.hidesBackButton = true
+      detail.navigationItem.leftBarButtonItem = back
+      nav.setNavigationBarHidden(false, animated: false)
+      func refresh() {
+        nav.view.setNeedsLayout()
+        nav.view.layoutIfNeeded()
+      }
+      func edgePop() -> Bool? {
+        guard let edge = nav.interactivePopGestureRecognizer else { return nil }
+        return edge.delegate?.gestureRecognizerShouldBegin?(edge)
+      }
+      detail.navigationItem.backAction = UIAction { _ in }
+      refresh()
+      check(edgePop() == false && canPop() == false, "guarded replacement allowed a swipe")
+      detail.navigationItem.backAction = nil
+      refresh()
+      check(edgePop() == true && canPop() == true, "replacement blocked the unguarded swipe")
+      back.isEnabled = false
+      check(edgePop() == false && canPop() == false, "a disabled replacement allowed a swipe")
+      back.isEnabled = true
+      strip.bounces = true
+      check(canPop() == false, "replacement took a drag from the horizontal strip")
+      detail.navigationItem.backAction = UIAction { _ in }
+      refresh()
+      check(edgePop() == false, "rearming Back allowed a swipe")
+      nav.willMove(toParent: nil)
+      nav.view.removeFromSuperview()
+      nav.removeFromParent()
+    }
+
     if shouldRun("gating") {
       let detached = UIView()
       let hidden = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
