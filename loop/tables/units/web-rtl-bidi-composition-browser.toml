@@ -24,4 +24,4 @@ paths = [
     "bun.lock",
 ]
 
-reason = "Drive Chrome CDP IME composition and reactive BiDi rewrites on RTL inputs and textareas in development and release publications, and refuse seeded composition-overwrite, duplicate-delivery, stuck-composing, and selection-clobber regressions."
+reason = "Use Chrome to check that RTL inputs and textareas preserve marked text, deliver each edit once and carry the selection across rewrites in both builds."
