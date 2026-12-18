@@ -302,11 +302,13 @@ impl LineOutput {
         }
         offset.x = offset.x + inline_shift;
         if !phantom {
-            f.baseline(
-                Some(line.baseline),
-                Some(line.baseline),
-                offset.y + line.block,
-            );
+            // Line-over is on the right in both vertical writing modes.
+            let baseline = if f.space.writing.mode == WritingMode::VerticalLr {
+                line.height - line.baseline
+            } else {
+                line.baseline
+            };
+            f.baseline(Some(baseline), Some(baseline), offset.y + line.block);
         }
         f.lines
             .get_or_insert_with(|| Box::<Pending>::default())

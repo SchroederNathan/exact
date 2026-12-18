@@ -450,6 +450,24 @@ fn reversing_a_vertical_row_preserves_its_last_baseline_participant() {
 }
 
 #[test]
+fn vertical_text_shares_the_center_of_its_first_or_last_line() {
+    for (mode, align, x, other) in [
+        ("vertical-lr", "baseline", 10, 35),
+        ("vertical-rl", "baseline", 145, 180),
+        ("vertical-lr", "last baseline", 145, 180),
+        ("vertical-rl", "last baseline", 10, 35),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="display:grid;position:relative;justify-items:{align};width:200px;height:160px">
+            <div style="writing-mode:{mode};font:10px/1 Ahem;padding-left:30px;margin-left:10px"
+                data-offset-x="{x}" data-expected-width="50">AA<br>BB</div>
+            <div style="writing-mode:{mode};font:20px/1 Ahem" data-offset-x="{other}">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn a_forced_text_break_cannot_replace_float_clearance() {
     let page = format!(
         r#"{AHEM}<div style="float:left;height:100px;width:10px"></div>

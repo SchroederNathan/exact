@@ -707,6 +707,7 @@ impl Paragraph {
         }
         if self.configured < self.styles.len() {
             if self.configured == 0 {
+                self.shaper.vertical = ctx.tree.style(ctx.node).writing.mode.is_vertical();
                 self.shaper.services = f.font_services.take();
                 self.shaper.releases = Some(ctx.arena.clone());
             }

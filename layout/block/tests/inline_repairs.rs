@@ -38,6 +38,40 @@ fn bounded(
     panic!("the layout did not finish in {steps} slices")
 }
 
+#[test]
+fn vertical_line_centers_split_odd_leading_from_the_right() {
+    for (mode, height, first) in [
+        (WritingMode::VerticalLr, 17, 9),
+        (WritingMode::VerticalRl, 17, 8),
+        (WritingMode::VerticalLr, 15, 8),
+        (WritingMode::VerticalRl, 15, 7),
+    ] {
+        let mut tree = SimpleTree::default();
+        let writing = Writing {
+            mode,
+            ..Writing::default()
+        };
+        let root = tree.insert(None, BoxStyle { writing, ..block() });
+        tree.set_text(root, "A\u{2028}B".into());
+        tree.set_text_style(
+            root,
+            TextStyle {
+                line_height: Some(px(height)),
+                ..TextStyle::default()
+            },
+        );
+        let mut job = session(tree);
+        let mut offer = space(100);
+        offer.writing = writing;
+        job.start(root, offer, Solver::Block).unwrap();
+        let id = finish(&mut job, 1).root;
+        let fragment = job.arena().get(id);
+        assert_eq!(fragment.size.width, px(2 * height));
+        assert_eq!(fragment.baselines.first, Some(px(first)));
+        assert_eq!(fragment.baselines.last, Some(px(height + first)));
+    }
+}
+
 /// A paragraph of zero width beside a float finishes, with shape
 /// exclusions enabled and disabled, and both give the same lines.
 #[test]

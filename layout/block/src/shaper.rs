@@ -203,6 +203,7 @@ pub(crate) struct BatchShaper {
     pub preparation: Option<Rc<PreparationReply>>,
     ready: BTreeMap<ShapeInput, Option<ShapeResult>>,
     pub services: Option<Box<dyn Shaper>>,
+    pub vertical: bool,
     pub releases: Option<FragmentArena>,
     em: HashMap<FontId, f32>,
     metrics: HashMap<FontId, FontMetrics>,
@@ -420,11 +421,18 @@ impl Shaper for BatchShaper {
         if let Some(&metrics) = self.metrics.get(&font) {
             return metrics;
         }
-        let metrics = if let Some(host) = &mut self.services {
+        let mut metrics = if let Some(host) = &mut self.services {
             host.metrics(font)
         } else {
             self.deterministic(font).metrics(font)
         };
+        if self.vertical {
+            // CSS Writing Modes 4 §4.2 uses the central baseline. The odd
+            // pixel goes above it before the line adds half-leading.
+            let height = metrics.ascent + metrics.descent;
+            metrics.ascent = ((height + 0.5) as u32).div_ceil(2) as f32;
+            metrics.descent = height - metrics.ascent;
+        }
         self.metrics.insert(font, metrics);
         metrics
     }
