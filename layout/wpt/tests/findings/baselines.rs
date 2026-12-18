@@ -496,6 +496,94 @@ fn a_cyclic_vertical_baseline_falls_back_to_its_sharing_edge() {
 }
 
 #[test]
+fn vertical_offsets_use_fixed_lines_without_measuring_glyphs() {
+    for (layout, second) in [
+        (
+            "display:flex;flex-direction:column;align-items:baseline",
+            35,
+        ),
+        ("display:grid;justify-items:baseline", 35),
+        ("display:grid;justify-items:last baseline", 180),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;{layout};width:200px">
+            <div style="writing-mode:vertical-lr;font:10px/10px monospace;margin-left:10px;padding-left:30px">One<br>Two</div>
+            <div style="writing-mode:vertical-lr;font:20px/20px serif" data-offset-x="{second}">Next</div></div>"#
+        );
+        admit(&page, CHECK);
+        let wrong = page.replace(
+            &format!("data-offset-x=\"{second}\""),
+            "data-offset-x=\"0\"",
+        );
+        let result = fixture(&wrong, CHECK, crate::seeds::HARNESS);
+        assert!(matches!(result.outcome, Outcome::Differs(_)));
+    }
+}
+
+#[test]
+fn right_to_left_lines_take_one_block_extent_per_word() {
+    for (display, first, second) in [("block", 150, 190), ("flex", 135, 180), ("grid", 135, 180)] {
+        let (edges, words) = if display == "block" {
+            ("", "One<br>Two")
+        } else {
+            ("border:5px solid;padding:5px;", "<div>One<br>Two</div>")
+        };
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:flex;flex-direction:column;
+            align-items:baseline;width:200px;font:10px/10px monospace">
+            <div style="writing-mode:vertical-rl;display:{display};{edges}padding-left:30px;margin-left:10px"
+                 data-offset-x="{first}">{words}</div>
+            <div style="writing-mode:vertical-rl" data-offset-x="{second}">Next</div></div>"#
+        );
+        admit(&page, CHECK);
+        if display != "block" {
+            refuse(
+                &page.replace("<div>One", "<div style=\"padding:1px\">One"),
+                CHECK,
+                "font",
+            );
+            refuse(
+                &page.replace("Two</div>", "Two</div><div>A</div>"),
+                CHECK,
+                "font",
+            );
+        }
+    }
+}
+
+#[test]
+fn unmeasured_vertical_text_requires_independent_offsets() {
+    let page = r#"<div id="t" style="display:flex;flex-direction:column;align-items:baseline;width:200px">
+        <div style="writing-mode:vertical-lr;font:10px/10px monospace" data-offset-x="8">One<br>Two</div></div>"#;
+    admit(page, CHECK);
+    for unsafe_page in [
+        page.replace("One", "One more"),
+        page.replace("One<br>Two", "One&#x2028;Two"),
+        page.replace("10px/10px", "10px/11px"),
+        page.replace("10px/10px", "10px/normal"),
+        page.replace("monospace", "Ahem"),
+        page.replace("monospace", "serif, monospace"),
+        page.replace("monospace", "sans-serif"),
+        page.replace("monospace", "monospace;font-weight:bold"),
+        page.replace("monospace", "monospace;flex-basis:0"),
+        page.replace("monospace", "monospace;overflow-wrap:anywhere"),
+        page.replace("monospace", "monospace;aspect-ratio:1"),
+        page.replace("monospace", "monospace;margin-left:10%"),
+        page.replace("monospace", "monospace;position:absolute"),
+        page.replace("width:200px", "height:20px;flex-wrap:wrap"),
+        page.replace("data-offset-x", "data-offset-y"),
+        page.replace("data-offset-x", "data-expected-height"),
+        page.replace("data-offset-x", "data-expected-width"),
+        page.replace("data-offset-x", "data-expected-scroll-height"),
+        page.replace("data-offset-x", "data-total-x"),
+        page.replace("id=\"t\"", "id=\"t\" data-offset-x=\"8\""),
+        format!("<style>#t::before {{content:'';display:block}}</style>{page}"),
+    ] {
+        refuse(&unsafe_page, CHECK, "font");
+    }
+}
+
+#[test]
 fn vertical_rows_export_the_shared_baseline_before_the_edge_item() {
     for (layout, x) in [
         ("display:flex", 36),

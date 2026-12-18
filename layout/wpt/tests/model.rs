@@ -16,16 +16,24 @@ use crate::{
 use exact_layout::*;
 use std::{collections::BTreeMap, rc::Rc};
 
+mod baseline;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
 mod inline_spacing;
 mod replaced_flow;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Ahem,
+    Monospace,
+    Serif,
+    Other,
+}
+
 #[derive(Clone, Copy)]
 struct FontStyle {
-    ahem: bool,
-    monospace: bool,
+    family: Family,
     absolute_size: bool,
     size: f32,
     weight: u16,
@@ -34,15 +42,18 @@ struct FontStyle {
 
 impl FontStyle {
     fn ready(self, doc: &Document<'_>) -> bool {
-        self.ahem && self.weight == 400 && doc.loads_ahem
+        self.family == Family::Ahem && self.weight == 400 && doc.loads_ahem
+    }
+
+    fn monospace(self) -> bool {
+        self.family == Family::Monospace
     }
 }
 
 impl Default for FontStyle {
     fn default() -> Self {
         Self {
-            ahem: false,
-            monospace: false,
+            family: Family::Serif,
             absolute_size: false,
             size: 16.,
             weight: 400,
@@ -191,8 +202,14 @@ fn compute(
         let get = |key: &str| rules.get(key).map(String::as_str);
         let inherited = parent.map_or(FontStyle::default(), |style| style.font);
         let family = get("font-family").or(matches!(name, "pre" | "code").then_some("monospace"));
-        let ahem = family.map_or(inherited.ahem, values::ahem_family);
-        let monospace = family.map_or(inherited.monospace, |value| value == "monospace");
+        let family = match family {
+            None => inherited.family,
+            Some("monospace") => Family::Monospace,
+            Some("serif") => Family::Serif,
+            Some(value) if values::ahem_family(value) => Family::Ahem,
+            _ => Family::Other,
+        };
+        let monospace = family == Family::Monospace;
         let heading = heading(name);
         let weight = match get("font-weight") {
             Some("bold" | "700") => 700,
@@ -216,7 +233,7 @@ fn compute(
             None => inherited.size * heading.map_or(1., |(size, _)| size),
         };
         // The browser profile uses 16px proportional and 13px fixed defaults.
-        let size = match (absolute_size, inherited.monospace, monospace) {
+        let size = match (absolute_size, inherited.monospace(), monospace) {
             (false, false, true) => size * (13. / 16.),
             (false, true, false) => size * (16. / 13.),
             _ => size,
@@ -224,15 +241,14 @@ fn compute(
         let units = Units {
             em: size,
             rem: if index == 0 { size } else { initial_rem },
-            ahem: ahem && weight == 400 && doc.loads_ahem,
+            ahem: family == Family::Ahem && weight == 400 && doc.loads_ahem,
         };
         let line_height = get("line-height")
             .map(|v| LineHeight::compute(v, units))
             .transpose()?
             .unwrap_or(inherited.line_height);
         let font = FontStyle {
-            ahem,
-            monospace,
+            family,
             absolute_size,
             size,
             weight,
@@ -696,7 +712,7 @@ fn compute(
         let inherits_size = authored_size.is_none()
             && heading.is_none()
             && parent.is_some()
-            && monospace == inherited.monospace;
+            && monospace == inherited.monospace();
         let mut reading = browser_css(&css, inherits_size);
         if viewport {
             // The viewport takes this overflow; the browser propagates it the same way.
@@ -718,7 +734,13 @@ fn compute(
         }
         reading.push_str(&reading_extras);
         // An unverified Ahem face can change the line strut around vertical inline grids.
-        let reading_font = if font.ready(doc) { "Ahem" } else { "serif" };
+        let reading_font = if font.ready(doc) {
+            "Ahem"
+        } else if monospace {
+            "monospace"
+        } else {
+            "serif"
+        };
         reading.push_str(&format!(
             "font-family:{reading_font};font-weight:{};float:{};clear:{};text-align:{};unicode-bidi:{};",
             font.weight,
@@ -929,7 +951,9 @@ pub fn convert_with_overrides(
         tree: &mut tree,
         nodes: &mut nodes,
         fixed_grids: vec![false; styles.len()],
+        fixed_lines: BTreeMap::new(),
     };
+    add.fixed_lines = add.baseline_lines().unwrap_or_default();
     add.node(0, None, false)?;
     trim::apply(doc, &styles, &nodes, &mut tree)?;
     let before_reading = before_boxes
@@ -984,6 +1008,7 @@ struct Build<'a, 'doc, 'font> {
     tree: &'a mut SimpleTree,
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
+    fixed_lines: BTreeMap<usize, LayoutUnit>,
 }
 
 fn css_whitespace(text: &str) -> bool {
@@ -1248,6 +1273,10 @@ impl Build<'_, '_, '_> {
                         continue;
                     }
                     if !verified_font {
+                        if let Some(&height) = self.fixed_lines.get(&index) {
+                            self.add_lines(key, style.writing, text, height)?;
+                            continue;
+                        }
                         if unmeasured_text || node.parent.is_some_and(|p| self.fixed_grids[p]) {
                             continue;
                         }
