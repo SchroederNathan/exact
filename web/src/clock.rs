@@ -138,15 +138,19 @@ pub(crate) fn wire(
     };
     let keys = format!("[{}]", keys.join(","));
     let timing = if handoff { "clockKeys()" } else { &keys };
+    let arm = if reads_clock {
+        "armClock(timing);"
+    } else {
+        "tick(timing);"
+    };
+    // History has already accepted the new route. A later turn can arm its deadline.
+    let release = if plan.facts.blur_redirects() {
+        format!("try{{{arm}}}catch(error){{if(saved.navigation===nav)throw error;console.error(error);}}")
+    } else {
+        arm.to_owned()
+    };
     let runtime = runtime
-        .replace(
-            HOOKS[2],
-            if reads_clock {
-                "armClock(timing);"
-            } else {
-                "tick(timing);"
-            },
-        )
+        .replace(HOOKS[2], &release)
         .replace(HOOKS[3], retire(frames))
         .replace(HOOKS[1], &format!("const timing={timing};"));
     let mut helper = if plan.timers.iter().any(|t| !t.once && !t.change && !t.frame) {

@@ -343,7 +343,27 @@ function timerBlur(refuse){
  fire();
  return [location.pathname,armed,before,get('ticks').textContent,pageErrors];
 }
+function rejectTimer(){
+ const refused=new TypeError('timer refused'),set=exactClock.set,log=console.error;
+ window.reports=0;
+ console.error=error=>{if(error===refused)reports++;else log(error)};
+ exactClock.set=()=>{exactClock.set=set;throw refused};
+ get('modal-blur').focus();
+}
 for(const name of ['blur-timer','blur-timer-release']){
+ test(name+' keeps an accepted redirect when the clock refuses its first deadline',async()=>{
+  const run=mutate=>page(name,async e=>{
+   await e(`click('push');(${rejectTimer})();navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e})`);
+   const saved=await e(`[location.pathname,get('route').textContent,get('blurred').textContent,
+    navigation.currentEntry.getState().router.stack.at(-1)[2],navigation.canGoForward,reports]`);
+   await e("click('list');fire()");
+   return [saved,await e("[location.pathname,get('ticks').textContent,armed,pageErrors]")];
+  },mutate,"!!navigation.currentEntry?.getState()?.router",`(${singleTimer})();`);
+  const arrival=count=>['/other','/other',count,'/other',true,1];
+  expect(await run()).toEqual([arrival('1'),['/','1',[[300,'/']],[]]]);
+  const lost=await run(s=>once(s,'if(saved.navigation===','if(true||saved.navigation==='));
+  expect(lost).toEqual([arrival('0'),['/detail','0',[],[]]]);
+ });
  test(name+' arms the final timer only after the browser accepts the redirect',async()=>{
   const run=(refuse,mutate=s=>s)=>page(name,evaluate=>evaluate(`(${timerBlur})(${refuse})`),
    mutate,"!!navigation.currentEntry?.getState()?.router",`(${singleTimer})();`);
