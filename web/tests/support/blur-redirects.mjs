@@ -125,7 +125,7 @@ export function blurRedirectTests(page,once){
    const pending=await e("get('modal-blur').focus();click('push');Object.hasOwn(window.suspension,'again')");
    await fixtureReady({evaluate:e},name,"__exactLoaded.has('redirected')");
    return [pending,await e("Object.hasOwn(window.suspension,'again')")];
-  },s=>once(mutate(s),'regionWait(p,regionVisit.token);','window.suspension=turn.error;regionWait(p,regionVisit.token);'),
+  },s=>once(mutate(s),'regionWait(p,slot,token);','window.suspension=turn.error;regionWait(p,slot,token);'),
   "!!navigation.currentEntry?.getState()?.router","window.fetch=()=>new Promise(()=>{})");
   expect(await retained(s=>s)).toEqual([false,false]);
   expect(await retained(s=>once(s,'delete turn.error.again;',''))).toEqual([true,true]);
@@ -364,6 +364,37 @@ export function blurRedirectTests(page,once){
   });
  }
  for(const name of ['blur-two-flat-release','blur-two-view-release']){
+  test(name+' keeps the arrived Back until one of two suspended redirects commits',async()=>{
+   const run=(order,mutate)=>heldRoutes(name,async(e,release)=>{
+    await e("click('push');get('modal-blur').focus();navigation.back().finished");
+    expect(await e('waiting')).toBe('redirected');
+    await e("get('refuse-blur').focus();click('back')");
+    expect(await e('waiting')).toBe('second');
+    if(order==='refuse')await e(`for(const method of ['pushState','replaceState']){
+     const write=history[method];
+     history[method]=function(...args){
+      if(args[2]==='/second')throw new DOMException('refused','SecurityError');
+      return write.apply(this,args);
+     };
+    }`);
+    if(order==='reject')await e(`new Promise(done=>{
+     const failed=Error('second import failed'),log=console.error;
+     console.error=e=>{if(e===failed){console.error=log;done()}else log(e)};
+     holds.second.reject(failed);
+    })`);
+    else await release(order==='first'?'redirected':'second');
+    await release(order==='first'?'second':'redirected');
+    return e('[readState(),navigation.currentEntry.getState().router.stack.at(-1)[2],navigation.canGoForward]');
+   },mutate);
+   const fields=['modal-blur','refuse-blur'];
+   const settled=(path,count,value)=>[[path,path,count,['/detail',path],[[path,value]],fields,[]],path,true];
+   for(const order of ['reject','refuse','first']){
+    expect(await run(order)).toEqual(settled('/redirect','1','redirect'));
+   }
+   expect(await run('second')).toEqual(settled('/second','10','again'));
+   const lost=await run('reject',s=>once(s,'regionVisit={...regionVisit,[slot]:','regionVisit={[slot]:'));
+   expect(lost).toEqual([['/','/detail','0',['/detail'],[],fields,[]],'/',true]);
+  });
   test(name+' keeps a pending Back when a competing redirect is refused',async()=>{
    const run=mutate=>heldRoutes(name,async(e,release)=>{
     await e("click('push');get('modal-blur').focus();navigation.back().finished");
@@ -417,7 +448,7 @@ export function blurRedirectTests(page,once){
    },mutate);
    const first=['/redirect','redirect'],both=['modal-blur','refuse-blur'];
    expect(await run()).toEqual([null,['/second','/second','11',['/redirect','/second'],[first,['/second','again']],both,[]]]);
-   const early=await run(s=>once(s,"regionWait(p,regionVisit.token);\n  return 'Deferred';","regionWait(p,regionVisit.token);"));
+   const early=await run(s=>once(s,"regionWait(p,slot,token);\n  return 'Deferred';","regionWait(p,slot,token);"));
    expect(early).toEqual(['modal-blur',['/redirect','/redirect','12',['/redirect','/redirect'],
     [first,['/redirect','again'],first],[...both,'modal-blur'],[]]]);
   });

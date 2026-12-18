@@ -1,21 +1,22 @@
-let regionScope,regionVisit;
+let regionScope,regionVisit={};
 function turn(...a){
-  const token=regionVisit?.token,o=routeTop();
+  const before=regionVisit,o=routeTop();
   const v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;
-  if(!routeBlur.field&&v==='Accepted'&&routeTop()!==o&&regionVisit?.token===token)regionVisit=null;
+  if(!routeBlur.field&&v==='Accepted'&&routeTop()!==o&&regionVisit===before)regionVisit={};
   if(routeBlur.field&&(p||v==='Accepted'))routeBlur.steps.push(()=>turn(...a));
   if(!p)return v;
   if(routeBlur.field){routeBlur.pending={regionPending:p,again:routeBlur.steps};return v;}
-  regionVisit={token:Symbol(),a,again:turn.error.again,href:location.href,tr:traversing};
+  const slot=traversing?'arrival':'action',token=Symbol();
+  regionVisit={...regionVisit,[slot]:{token,a,again:turn.error.again,href:location.href,tr:traversing}};
   delete turn.error.again;
-  regionWait(p,regionVisit.token);
+  regionWait(p,slot,token);
   return 'Deferred';
 }
-function regionWait(p,token){
+function regionWait(p,slot,token){
   function resume(loaded){
-    if(regionVisit?.token!==token)return;
-    const {a,again,href,tr}=regionVisit;
-    regionVisit=null;
+    if(regionVisit[slot]?.token!==token)return;
+    const {a,again,href,tr}=regionVisit[slot];
+    delete regionVisit[slot];
     if(href!==location.href||!loaded&&!(tr&&again))return;
     routeBlur.retry=loaded?again:[];
     if(tr)traversing=tr;
@@ -25,7 +26,7 @@ function regionWait(p,token){
   p.then(()=>resume(true),e=>{resume(false);console.error(e)});
 }
 if(globalThis.navigation)globalThis.navigation.addEventListener('currententrychange',e=>{
-  if(e.navigationType)regionVisit=null;
+  if(e.navigationType)regionVisit={};
 },true);
-else addEventListener('popstate',()=>{regionVisit=null},true);
-addEventListener('pagehide',()=>{regionVisit=null});
+else addEventListener('popstate',()=>{regionVisit={}},true);
+addEventListener('pagehide',()=>{regionVisit={}});
