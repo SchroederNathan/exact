@@ -346,7 +346,12 @@ pub fn kotlin(jdk: &Jdk) -> (impl Fn() -> Command + '_, PathBuf) {
     let cache = setting("HOME").map(|home| home.join(".gradle/caches/modules-2/files-2.1"));
     let (program, args, stdlib) =
         kotlin_from(candidates, library, selected.is_some(), cache.as_deref()).unwrap_or_else(
-            || unavailable("no Kotlin compiler and matching library in Android Studio, ~/.local/kotlinc, PATH or the Gradle cache"),
+            || {
+                unavailable(
+                    "no matching Kotlin compiler and standard library in Android Studio, \
+                     the local installation, PATH or the Gradle cache",
+                )
+            },
         );
     let command = move || {
         let mut cmd = jdk.command(&program);
