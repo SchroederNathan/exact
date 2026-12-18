@@ -397,10 +397,14 @@ test('the MCP endpoint and its card reach the worker through Pages, and its tool
 test("sitemap.md gives each page its section's type and names what to read first", async () => {
   const sitemap = await Bun.file(resolve(site, 'dist.pages/sitemap.md')).text();
   const entry = (path: string) => sitemap.split('\n').find(line => line.includes(`](${siteConfig.origin}${path}.md) |`));
+  const start = latestPages.find(page => page.path === '/docs/start')!;
   const startSite = latestPages.find(page => page.path === '/docs/start-site')!;
   expect(entry('/docs/examples/notes')).toContain(' | Type: Example | ');
   expect(entry('/docs/updates')).toContain(' | Type: How-to | ');
-  for (const path of ['/docs/learn/data', '/docs/learn/interactions', '/docs/reference/elements', '/docs/reference/web']) {
+  for (const path of ['/docs/learn/data', '/docs/learn/interactions']) {
+    expect(entry(path)).toContain(` | Prerequisites: [${start.title}](${siteConfig.origin}/docs/start.md)`);
+  }
+  for (const path of ['/docs/learn/data-on-the-web', '/docs/learn/browser-interactions', '/docs/reference/elements', '/docs/reference/web']) {
     expect(entry(path)).toContain(` | Prerequisites: [${startSite.title}](${siteConfig.origin}/docs/start-site.md)`);
   }
   expect(() => checkSitemapSectionTypes(['Core', 'Modules', 'Games', 'CLI & config', 'Language & UI', 'Web & games'])).not.toThrow();

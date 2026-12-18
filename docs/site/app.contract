@@ -28,11 +28,14 @@ routes nav:
   docsLearnContractForHumansRoutesAndOverlays "/docs/learn/contract-for-humans/routes-and-overlays" render=build
   docsLearnContractForHumansResourcesAndMutations "/docs/learn/contract-for-humans/resources-and-mutations" render=build
   docsLearnContractForHumansTimeAndLocalization "/docs/learn/contract-for-humans/time-and-localization" render=build
-  webData "/docs/learn/data" render=build
-  webInteractions "/docs/learn/interactions" render=build
+  typescript "/docs/learn/typescript" render=build
+  data "/docs/learn/data" render=build
+  webData "/docs/learn/data-on-the-web" render=build
+  signIn "/docs/learn/sign-in" render=build
+  interactions "/docs/learn/interactions" render=build
+  webInteractions "/docs/learn/browser-interactions" render=build
   modules "/docs/modules" render=build
   game "/docs/learn/games" render=build
-  typescript "/docs/learn/typescript" render=build
   notes "/docs/examples/notes" render=build
   stocktake "/docs/examples/stocktake" render=build
   updates "/docs/updates" render=build
