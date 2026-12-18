@@ -251,22 +251,6 @@ pub(crate) fn script(
         });
     }
     let maximum_start = js.len();
-    let visit = routed && crate::routes::visit_state(plan);
-    let excluded = if visit {
-        crate::visit_writes::indices(authored.unwrap_or(plan), reached, &census.visit_excluded)?
-    } else {
-        Vec::new()
-    };
-    if visit {
-        plan.facts.visit_restored_slots.replace(
-            reached
-                .iter()
-                .copied()
-                .enumerate()
-                .filter_map(|(index, slot)| excluded.binary_search(&index).is_err().then_some(slot))
-                .collect(),
-        );
-    }
     if let Some(cold) = &plan.facts.cold_region {
         js.push_str(&cold.prelude);
     }
@@ -337,7 +321,7 @@ pub(crate) fn script(
             crate::resource::sources::initial(plan, *id, census),
         );
         let declaration = format!("let s{i}={init};");
-        if census.split_regions && excluded.binary_search(&i).is_err() {
+        if census.split_regions {
             page.region_edits.push(Edit::at(
                 js.len(),
                 &declaration,

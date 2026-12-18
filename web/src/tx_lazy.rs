@@ -180,7 +180,6 @@ fn eligible_plan(plan: &Plan, options: &crate::Build, census: &Census) -> bool {
         && census.embed.is_none()
         && !census.edit_only
         && !census.split_regions
-        && !crate::routes::visit_state(plan)
         && all_timers_cold_off(plan)
         && plan.module_events.is_empty()
         && plan.tools.is_empty()

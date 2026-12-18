@@ -1355,10 +1355,6 @@ pub(crate) fn entry_frame(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     })
 }
 
-// The shared publisher's scalar history hooks select no work under visit ownership.
-pub(crate) fn visit_state(_plan: &Plan) -> bool {
-    false
-}
 pub(crate) fn commit_body(routed: bool) -> &'static str {
     if routed {
         "patch(r,prepared);routeCommit();"

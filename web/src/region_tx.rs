@@ -245,7 +245,6 @@ pub(crate) fn eligible(
     };
     if plan.routes.len() < 2
         || routes::split::selected(plan)
-        || routes::visit_state(plan)
         || plan.facts.drawings.enabled()
         || crate::window_mode::enabled(plan)
         || !plan.route_guards.is_empty()

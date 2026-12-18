@@ -131,7 +131,6 @@ pub(crate) struct Facts {
     pub(crate) flat_view: Cell<bool>,
     pub(crate) outer_item_reads: RefCell<BTreeSet<(exact_plan::RegionsId, exact_plan::RegionsId)>>,
     pub(crate) route_inputs: BTreeSet<usize>,
-    pub(crate) visit_restored_slots: RefCell<Vec<u32>>,
     pub(crate) view_each: Cell<bool>,
     pub(crate) row_labels:
         OnceCell<BTreeMap<exact_plan::NodesId, crate::resource::range_rows::ButtonLabel>>,

@@ -15,7 +15,6 @@ pub(crate) fn release_single_session(
         && census.embed.is_none()
         && !census.edit_only
         && !census.split_regions
-        && !crate::routes::visit_state(plan)
         && !crate::resource::sources::platforms(plan)
         && !crate::window_mode::enabled(plan)
         && (tx_split || plan.nodes.len() >= 48)
@@ -89,10 +88,7 @@ pub(crate) fn prune_dead_mutation_runtime(
         runtime = runtime.replace("putBack(saved);", "if(saved)putBack(saved);");
     }
     if !delivery || !no_resources(plan, development) {
-        if !development
-            && (plan.facts.tx_split
-                || (!crate::routes::visit_state(plan) && plan.nodes.len() >= 48))
-        {
+        if !development && (plan.facts.tx_split || plan.nodes.len() >= 48) {
             runtime = runtime.replace(
                 "function each(rows,key,emit,site){const counts=new Map();return rows.flatMap(v=>{const id=JSON.stringify(key(v,site)),ordinal=counts.get(id)||0;counts.set(id,ordinal+1);return emit(v,id+':'+ordinal,site);});}",
                 "function each(rows,key,emit,site){const counts=new Map(),out=[];for(let i=0;i<rows.length;i++){const v=rows[i],id=JSON.stringify(key(v,site)),o=counts.get(id)||0;counts.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++)out.push(r[j]);}return out;}",
@@ -240,9 +236,7 @@ pub(crate) fn prune_dead_mutation_runtime(
 
     // 4. Specialize `each` (flat loop without per-row flatMap closure) on release
     // non-tabbed single-session builds.
-    if !development
-        && (plan.facts.tx_split || (!crate::routes::visit_state(plan) && plan.nodes.len() >= 48))
-    {
+    if !development && (plan.facts.tx_split || plan.nodes.len() >= 48) {
         runtime = runtime.replace(
             "function each(rows,key,emit,site){const counts=new Map();return rows.flatMap(v=>{const id=JSON.stringify(key(v,site)),ordinal=counts.get(id)||0;counts.set(id,ordinal+1);return emit(v,id+':'+ordinal,site);});}",
             "function each(rows,key,emit,site){const counts=new Map(),out=[];for(let i=0;i<rows.length;i++){const v=rows[i],id=JSON.stringify(key(v,site)),o=counts.get(id)||0;counts.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++)out.push(r[j]);}return out;}",
@@ -382,8 +376,7 @@ pub(crate) fn cold_patch_eligible(
     mode_sheet: bool,
     viewport_lists: bool,
 ) -> bool {
-    let scope_ok = plan.facts.tx_split
-        || (!census.split_regions && !crate::routes::visit_state(plan) && plan.nodes.len() >= 48);
+    let scope_ok = plan.facts.tx_split || (!census.split_regions && plan.nodes.len() >= 48);
     // A parameter shell or a path shared by several queries can open
     // with different row values from the ones in its static markup.
     let reads_url = !census.literal_regions
@@ -702,7 +695,6 @@ pub(crate) fn defer_nav_eligible(
         && !plan.facts.route_options.stack_hash
         && !census.development
         && !startup
-        && !crate::routes::visit_state(plan)
         && census.embed.is_none()
         && !crate::routes::split::active(plan, census)
         && plan.resources.is_empty()

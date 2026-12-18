@@ -1,5 +1,41 @@
 use super::*;
 
+fn excluded(plan: &Plan) -> Result<Vec<bool>, String> {
+    let probe = Plan::new(plan);
+    let mut private = vec![false; plan.actions.len()];
+    for (site, node) in plan.nodes.iter().enumerate() {
+        if !node.handlers.is_empty() && sensitive(&probe, site, &node) {
+            for handler in node.handlers.iter() {
+                private[plan.handler(handler).action.0 as usize] = true;
+            }
+        }
+    }
+    if !private.iter().any(|&value| value) {
+        return Ok(Vec::new());
+    }
+
+    let mut graph = Graph::new(plan, false)?;
+    let secret = graph.value([]);
+    for (id, action) in plan
+        .actions
+        .iter()
+        .enumerate()
+        .filter(|(id, _)| private[*id])
+    {
+        for write in action.writes.iter() {
+            graph.edge(secret, plan.write(write).slot.0 as usize);
+        }
+        let Action { params, frame, .. } = graph.actions[id];
+        for param in params..frame {
+            graph.edge(secret, param);
+        }
+    }
+    graph.walk(plan)?;
+    let mut marked = graph.close(&[secret]);
+    marked.truncate(plan.slots.len());
+    Ok(marked)
+}
+
 #[test]
 fn credential_classification_bounds_eighteen_choices() {
     let mut source = String::from("component App\n  state draft = \"\"\n");

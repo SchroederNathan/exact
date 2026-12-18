@@ -4,22 +4,7 @@ use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{Opcode, StrId, TypeKind};
 use std::collections::BTreeSet;
 
-pub(crate) fn payload<'a>(plan: &'a Plan, id: u32) -> Result<Option<&'a str>, String> {
-    let payload = literal_payload(plan, id);
-    if payload.is_some()
-        && plan
-            .facts
-            .visit_restored_slots
-            .borrow()
-            .binary_search(&id)
-            .is_ok()
-    {
-        return Err("root background option can be restored by a browser visit; use explicit literal color alternatives".into());
-    }
-    Ok(payload)
-}
-
-fn literal_payload<'a>(plan: &'a Plan, id: u32) -> Option<&'a str> {
+pub(crate) fn payload<'a>(plan: &'a Plan, id: u32) -> Option<&'a str> {
     let slot = plan.slots.get(id as usize)?;
     let ty = plan.type_(slot.ty);
     if ty.kind != TypeKind::Option

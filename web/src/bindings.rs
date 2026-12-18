@@ -1303,9 +1303,7 @@ pub(crate) fn scope_runtime(
 }
 
 fn scope_header(plan: &Plan, locals: bool) -> Result<String, String> {
-    let fast = locals
-        && !plan.facts.development
-        && (plan.facts.tx_split || !crate::routes::visit_state(plan) && plan.nodes.len() >= 48);
+    let fast = locals && !plan.facts.development && (plan.facts.tx_split || plan.nodes.len() >= 48);
     let (retire, key) = if fast {
         (include_str!("scope-retire-fast.js"), "k")
     } else {
