@@ -261,7 +261,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Anonymous flex and grid items group contiguous text across comments and elements that generate no box. A box,
   including an out-of-flow box, separates runs. Runs made entirely of document
   whitespace are suppressed.
-- **Vertical baseline alignment.** A vertical line with a positive, even
+- **Vertical baseline alignment.** The inherited `text-orientation: sideways`
+  uses the alphabetic baseline without changing the writing mode or direction.
+  Verify Ahem before measuring the ascent. In a vertical grid, a missing
+  horizontal baseline then comes from the bottom border edge.
+  [CSS Writing Modes 4 §4.2](https://www.w3.org/TR/css-writing-modes-4/#text-baselines)
+
+  With `text-orientation: mixed`, a vertical line with a positive, even
   integer pixel line height has a central baseline halfway across the line.
   The converter can pass that height and baseline to the solver without
   measuring the word's advance. Each line must contain a single word of

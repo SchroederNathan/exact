@@ -124,13 +124,14 @@ impl GridFrame {
                 !f.out_of_flow.is_empty(),
             )
         });
-        let writing = self.geometry.as_ref().unwrap().writing;
+        let parent = self.geometry.as_ref().unwrap();
+        let writing = parent.writing;
         let size = logical_size(writing, f_size);
         let row = self.range(item, 1);
         let column = self.range(item, 0).start;
         let mut offset = core::array::from_fn(|axis| geometry.offset(axis, size[axis]));
         for axis in 0..2 {
-            let Some((b, use_end)) = geometry.baseline(writing, axis, size[axis], f_baselines)
+            let Some((b, use_end)) = geometry.baseline(parent, axis, size[axis], f_baselines)
             else {
                 continue;
             };
@@ -151,7 +152,12 @@ impl GridFrame {
         let first = (row.start, column);
         let last = (row.end, column);
         let [start, end] = f_baselines
-            .for_export(writing.mode, style.writing.mode, size[1])
+            .for_export(
+                writing.mode,
+                parent.text_orientation,
+                style.writing.mode,
+                size[1],
+            )
             .map(|b| unit(offset[1] + i64::from(b.raw())));
         if self.baselines.first.is_none_or(|(key, _)| first < key) {
             self.baselines.first = Some((first, start));

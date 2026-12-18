@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn sideways_lines_size_the_shared_column_from_the_alphabetic_baseline() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:grid;height:120px;
+            justify-items:baseline;align-items:baseline;place-content:start;
+            text-orientation:sideways;width:max-content" data-expected-width="40">
+            <div style="writing-mode:{mode};font:20px/1 Ahem" data-offset-x="4">X</div>
+            <div style="writing-mode:{mode};font:40px/1 Ahem" data-offset-x="0">X</div></div>"#
+        );
+        admit(&page, READY);
+        let central = page.replace("sideways", "mixed");
+        let run = fixture(&central, READY, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(d)
+            if d.attribute == "data-offset-x" && d.got == "10"));
+        refuse(
+            &page.replace("sideways", "upright"),
+            READY,
+            "value text-orientation",
+        );
+        refuse(&page, CHECK, "font");
+    }
+}
+
+#[test]
+fn a_sideways_grid_synthesizes_the_perpendicular_baseline_at_the_bottom() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:grid;width:120px;
+            writing-mode:{mode};justify-items:baseline;align-items:baseline;place-content:start;
+            text-orientation:sideways;height:max-content" data-expected-height="44">
+            <div style="writing-mode:horizontal-tb;font:20px/1 Ahem" data-offset-y="24">X</div>
+            <div style="font:40px/1 Ahem" data-offset-y="0">X</div></div>"#
+        );
+        admit(&page, READY);
+        let central = page.replace("sideways", "mixed");
+        let run = fixture(&central, READY, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(d)
+            if d.attribute == "data-expected-height" && d.got == "40"));
+    }
+}
+
+#[test]
+fn changing_the_inherited_orientation_realigns_the_column() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="position:relative;display:grid;justify-items:baseline;
+        grid-template-rows:50px 50px;width:max-content" data-expected-width="40">
+        <div id="small" style="writing-mode:vertical-lr;font:20px/1 Ahem" data-offset-x="10">X</div>
+        <div style="writing-mode:vertical-lr;font:40px/1 Ahem" data-offset-x="0">X</div></div>"#
+    );
+    let script = r#"<script>setup({explicit_done:true});
+        document.fonts.ready.then(() => {
+            checkLayout('#t', false);
+            t.style.textOrientation = 'sideways';
+            small.setAttribute('data-offset-x', '4');
+            checkLayout('#t', true);
+        });</script>"#;
+    let run = fixture(&page, script, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.expectations), (2, 6));
+}
+
+#[test]
 fn seeded_revealed_atomic_lines_keep_the_forced_break() {
     let page = r#"<style>
         #t {display:none;position:relative;font-size:20px;line-height:0}
@@ -583,6 +645,7 @@ fn unmeasured_vertical_text_requires_independent_offsets() {
         page.replace("monospace", "serif, monospace"),
         page.replace("monospace", "sans-serif"),
         page.replace("monospace", "monospace;font-weight:bold"),
+        page.replace("monospace", "monospace;text-orientation:sideways"),
         page.replace("monospace", "monospace;flex-basis:0"),
         page.replace("monospace", "monospace;overflow-wrap:anywhere"),
         page.replace("monospace", "monospace;aspect-ratio:1"),

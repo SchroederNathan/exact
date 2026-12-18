@@ -76,6 +76,7 @@ pub(crate) fn border_box(size: LayoutSize) -> LayoutRect {
 
 pub(crate) struct BoxGeometry {
     pub writing: Writing,
+    pub text_orientation: TextOrientation,
     pub padding: LayoutSides,
     pub border: LayoutSides,
     pub start: [LayoutUnit; 2],
@@ -174,6 +175,7 @@ impl BoxGeometry {
         };
         let mut geometry = Self {
             writing,
+            text_orientation: style.text_orientation,
             padding,
             border,
             start,
@@ -710,13 +712,20 @@ impl ItemGeometry {
     /// sharing group is keyed by the last spanned track (CSS Align 3 §9).
     pub fn baseline(
         &self,
-        parent: Writing,
+        parent: &BoxGeometry,
         axis: usize,
         size: LayoutUnit,
         lines: Baselines,
     ) -> Option<(LayoutUnit, bool)> {
         let last = self.baseline_preference(axis)?;
-        Some(lines.in_axis(parent, axis, self.space.writing.mode, size, last))
+        Some(lines.in_axis(
+            parent.writing,
+            parent.text_orientation,
+            axis,
+            self.space.writing.mode,
+            size,
+            last,
+        ))
     }
 
     pub fn offset(&self, axis: usize, child_size: LayoutUnit) -> i64 {
@@ -1001,7 +1010,7 @@ impl GridFrame {
             || block_reads_percentage(style, calc);
         let area = self.item_geometry(ctx, item, Some(0))?;
         let edges = box_edges(style, area.space.padding_basis(), calc)?;
-        let parent = self.geometry.as_ref().unwrap().writing;
+        let parent = self.geometry.as_ref().unwrap();
         let margins = area.margin[0].map(Option::unwrap_or_default);
         let initial = self.inline_contributions[self.index].1.initial;
         let mut contribution = initial;

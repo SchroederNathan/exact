@@ -782,8 +782,16 @@ impl GridFrame {
                 && !logical_edges(parent.writing, style.margin)[axis].contains(&LengthValue::Auto)
                 && !cyclic_baseline(style, child_axis, lines, last, calc)
             {
-                let group =
-                    |size| lines.in_axis(parent.writing, axis, style.writing.mode, size, last);
+                let group = |size| {
+                    lines.in_axis(
+                        parent.writing,
+                        parent.text_orientation,
+                        axis,
+                        style.writing.mode,
+                        size,
+                        last,
+                    )
+                };
                 let (min, end) = group(min_content);
                 let (max, _) = group(max_content);
                 let distances = if end {
@@ -1021,7 +1029,7 @@ impl GridFrame {
             .arena
             .with(id, |f| (logical_size(parent.writing, f.size), f.baselines));
         for (axis, sz) in size.into_iter().enumerate() {
-            let Some((b, use_end)) = geometry.baseline(parent.writing, axis, sz, lines) else {
+            let Some((b, use_end)) = geometry.baseline(parent, axis, sz, lines) else {
                 continue;
             };
             let track = self.range(item, axis);

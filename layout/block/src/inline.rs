@@ -413,7 +413,8 @@ impl Paragraph {
         }
         if let Some((n, style)) = self.atomic.take() {
             let s = ctx.tree.style(n);
-            let parent_writing = ctx.tree.style(ctx.node).writing;
+            let parent = ctx.tree.style(ctx.node);
+            let parent_writing = parent.writing;
             let m = sides(s.margin, f.metrics.inner(0), ctx.tree.calc_table())?;
             let lm = logical::LogicalMargins::from_physical(parent_writing, m);
             let (w, h, base, min) = match ctx.child.unwrap().expect("completed atomic child answer")
@@ -433,7 +434,9 @@ impl Paragraph {
                     };
                     let base = match baseline {
                         Some(v) => logical::line_offset(mode, h, lm.block_start + v),
-                        None if mode.is_vertical() => U::from_raw(h.raw() / 2),
+                        None if parent.text_orientation.uses_central_baseline(mode) => {
+                            U::from_raw(h.raw() / 2)
+                        }
                         None => h,
                     };
                     (width, h, base, width)
@@ -710,7 +713,10 @@ impl Paragraph {
         }
         if self.configured < self.styles.len() {
             if self.configured == 0 {
-                self.shaper.vertical = ctx.tree.style(ctx.node).writing.mode.is_vertical();
+                let style = ctx.tree.style(ctx.node);
+                self.shaper.central_baseline = style
+                    .text_orientation
+                    .uses_central_baseline(style.writing.mode);
                 self.shaper.services = f.font_services.take();
                 self.shaper.releases = Some(ctx.arena.clone());
             }
