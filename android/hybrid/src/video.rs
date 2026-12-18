@@ -111,53 +111,18 @@ pub(crate) fn encode_video_tail(
 
 /// Decode an `EXVD` tail block starting at `slice[0..]` (for hostless tests and wire checks).
 pub fn decode_video_tail(slice: &[u8]) -> Option<VideoTail> {
-    if slice.len() < 13 {
-        return None;
-    }
-    let magic = u32::from_le_bytes(slice[0..4].try_into().ok()?);
-    if magic != VIDEO_TAIL_MAGIC {
-        return None;
-    }
-    let whole = slice[4] != 0;
-    let mut off = 5usize;
-    let rem_count =
-        u32::from_le_bytes(slice.get(off..off.checked_add(4)?)?.try_into().ok()?) as usize;
-    off = off.checked_add(4)?;
-    let mut removals = Vec::with_capacity(rem_count.min(1024));
-    for _ in 0..rem_count {
-        let next = off.checked_add(4)?;
-        removals.push(u32::from_le_bytes(slice.get(off..next)?.try_into().ok()?));
-        off = next;
-    }
-    let upsert_count =
-        u32::from_le_bytes(slice.get(off..off.checked_add(4)?)?.try_into().ok()?) as usize;
-    off = off.checked_add(4)?;
-    let mut upserts = Vec::with_capacity(upsert_count.min(1024));
-    for _ in 0..upsert_count {
-        let node = u32::from_le_bytes(slice.get(off..off.checked_add(4)?)?.try_into().ok()?);
-        off = off.checked_add(4)?;
-        let flags = u32::from_le_bytes(slice.get(off..off.checked_add(4)?)?.try_into().ok()?);
-        off = off.checked_add(4)?;
-        let fit = *slice.get(off)?;
-        off = off.checked_add(1)?;
-        let slen =
-            u32::from_le_bytes(slice.get(off..off.checked_add(4)?)?.try_into().ok()?) as usize;
-        off = off.checked_add(4)?;
-        let end = off.checked_add(slen)?;
-        let sbytes = slice.get(off..end)?;
-        off = end;
-        let src = std::str::from_utf8(sbytes).ok()?.to_owned();
-        upserts.push(VideoTailRow {
-            node,
-            flags,
-            fit,
-            src,
-        });
-    }
-    if off != slice.len() {
-        return None;
-    }
-    Some(VideoTail {
+    let mut r = crate::wire::Reader::block(slice, VIDEO_TAIL_MAGIC)?;
+    let whole = r.byte()? != 0;
+    let removals = r.rows(4, |r| r.word())?;
+    let upserts = r.rows(13, |r| {
+        Some(VideoTailRow {
+            node: r.word()?,
+            flags: r.word()?,
+            fit: r.byte()?,
+            src: r.text()?,
+        })
+    })?;
+    (r.remaining() == 0).then_some(VideoTail {
         whole,
         upserts,
         removals,
