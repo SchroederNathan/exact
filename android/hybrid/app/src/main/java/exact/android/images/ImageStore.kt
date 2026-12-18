@@ -81,6 +81,16 @@ class ImageStore(
         @Volatile var cancelled: Boolean = false,
         var completed: Boolean = false,
     ) {
+        // A previous flight may have populated the cache or backoff after our first
+        // lookup. Recheck before opening this flight to any other demand.
+        fun reserve(flights: ConcurrentHashMap<String, Flight>, needed: () -> Boolean): Boolean = synchronized(this) {
+            if (flights.putIfAbsent(url, this) != null) return false
+            if (needed()) return true
+            cancelled = true
+            flights.remove(url, this)
+            false
+        }
+
         /** Attach a demand if this flight is still open; returns false once cancelled or completed. */
         fun addDemand(key: ImageCacheKey, priority: Int): Boolean = synchronized(this) {
             if (cancelled || completed) return false
@@ -261,7 +271,10 @@ class ImageStore(
             }
             candidate = Flight(url)
             candidate.addDemand(key, priority)
-            if (flights.putIfAbsent(url, candidate) == null) break
+            val reserved = candidate.reserve(flights) {
+                !shutdown.get() && cache.get(key) == null && !failures.suppressed(key, SystemClock.uptimeMillis())
+            }
+            if (reserved) break
         }
         val flight = candidate
         if (assetPath != null) {

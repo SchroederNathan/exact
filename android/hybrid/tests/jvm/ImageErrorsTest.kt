@@ -7,6 +7,7 @@ import exact.android.images.ImageStore
 import exact.android.images.key
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -19,6 +20,7 @@ object ImageErrorsTest {
     fun main(args: Array<String>) {
         testImageErrorDelivery()
         onlyTransportFailuresSuppressTheWholeSource()
+        recheckPriorCompletionBeforeLoading()
         recoveryOutlivesBitmapEviction()
         resizeDuringSettlement()
         recoveryDuringValidation()
@@ -100,6 +102,23 @@ object ImageErrorsTest {
         errors.clear()
         posts.flush()
         check(posts.settle == null) { "shutdown discards pending results" }
+    }
+
+    private fun recheckPriorCompletionBeforeLoading() {
+        val url = "https://cdn.example/avatar.png"
+        val key = avatar.copy(url = url).key()
+        val history = ImageStore.FailureHistory()
+        val flights = ConcurrentHashMap<String, ImageStore.Flight>()
+        val stale = ImageStore.Flight(url)
+        check(!history.suppressed(key, 0))
+        history.transport(url, 404, 1)
+        check(!stale.reserve(flights) { !history.suppressed(key, 2) })
+        check(flights.isEmpty() && !stale.addDemand(key, HTTP_PRIORITY_HIGH))
+
+        val replacement = ImageStore.Flight(url)
+        check(replacement.reserve(flights) { true })
+        check(!ImageStore.Flight(url).reserve(flights) { error("Revalidated a losing reservation") })
+        check(flights[url] === replacement && replacement.addDemand(key, HTTP_PRIORITY_HIGH))
     }
 
     private fun onlyTransportFailuresSuppressTheWholeSource() {
