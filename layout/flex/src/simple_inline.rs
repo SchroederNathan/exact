@@ -469,7 +469,7 @@ fn solve_simple_flex_items(
         if cs.display == Display::None || cs.position == Position::Absolute {
             continue;
         }
-        if cs.flex_outset.is_some() || cs.size[b].is_stretch() {
+        if cs.flex_outset.is_some() {
             return None;
         }
         let item_align = cs.alignment_in(s);

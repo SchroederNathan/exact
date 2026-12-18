@@ -866,8 +866,8 @@ pub(super) fn resolve_border_axis(
     edge: U,
     calc: &CalcTable,
 ) -> Option<Option<U>> {
-    if value == LengthValue::Auto {
-        return Some(None);
+    if matches!(value, LengthValue::Keyword(_)) {
+        return None;
     }
     let resolved = resolve_length(value, basis, calc).ok()?;
     Some(resolved.map(|n| box_sizing.border_size(n, edge).max(edge)))
