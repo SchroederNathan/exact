@@ -158,6 +158,18 @@ impl Metrics {
     pub(crate) fn block_bounds(&self) -> [U; 2] {
         [self.min[1], self.max[1]]
     }
+    /// HTML §15.3.12. The legend extends the block-start edge. Even a
+    /// stretched fieldset must fit that edge, and only the remaining room
+    /// supplies a percentage basis for the content.
+    pub(super) fn reserve_legend(&mut self, border: U, legend: U) -> (U, U) {
+        let inset = U::from_raw((border - legend).max(Z).raw() / 2);
+        let excess = (legend - border).max(Z);
+        self.start.y = self.start.y + excess;
+        self.edges[1] = self.edges[1] + excess;
+        self.min[1] = self.min[1].max(self.edges[1]);
+        self.size[1] = self.size[1].map(|size| size.max(self.edges[1]));
+        (inset, excess)
+    }
     pub(crate) fn column_content(width: U) -> Self {
         Self {
             size: [Some(width), None],

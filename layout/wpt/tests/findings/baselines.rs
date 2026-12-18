@@ -187,6 +187,33 @@ fn a_short_legend_is_centered_in_the_border_without_adding_a_line() {
 }
 
 #[test]
+fn stretched_fieldsets_reserve_the_legend_before_sizing_the_content() {
+    for layout in ["flex", "grid"] {
+        for (mode, size, axis, room, outer, offset, inner) in [
+            ("horizontal-tb", "height", "y", 10, 50, 0, 16),
+            ("horizontal-tb", "height", "y", 82, 82, 0, 32),
+            ("vertical-rl", "width", "x", 10, 50, -40, 16),
+            ("vertical-rl", "width", "x", 82, 82, 0, 32),
+        ] {
+            let page = format!(
+                r#"<style>
+                #t {{position:relative;display:{layout};line-height:0;align-items:stretch;
+                     writing-mode:{mode};inline-size:200px;block-size:{room}px;grid-template-rows:{room}px}}
+                fieldset {{font-size:16px;margin:0;padding:5px;border:8px solid}}
+                legend {{font-size:32px}}
+                span {{display:inline-block;width:1em;height:1em}}
+                fieldset > span {{min-block-size:100%}}
+                </style><div id="t">
+                <fieldset data-expected-{size}="{outer}" data-offset-{axis}="{offset}">
+                    <legend><span></span></legend><span data-expected-{size}="{inner}"></span>
+                </fieldset></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
 fn a_legend_keeps_its_selector_position_and_logical_padding() {
     let page = r#"<style>
         #t {display:flex;align-items:baseline;position:relative;line-height:0;writing-mode:vertical-rl}

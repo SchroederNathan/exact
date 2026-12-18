@@ -643,13 +643,10 @@ impl Child {
                 }
             }
         }
-        // HTML §15.3.12 reserves the larger of the border and legend.
-        // The flow cursor already includes the border and padding.
         let (block_offset, advance) = if style.rendered_legend {
             let border = ctx.tree.style(ctx.node).border;
             let start = logical::physical_axis_sides(parent_writing, border)[1][0];
-            let inset = U::from_raw((start - child_block).max(Z).raw() / 2);
-            (inset, (child_block - start).max(Z))
+            f.metrics.reserve_legend(start, child_block)
         } else {
             (offset, child_block)
         };
