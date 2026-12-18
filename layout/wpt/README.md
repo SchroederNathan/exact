@@ -262,11 +262,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   including an out-of-flow box, separates runs. Runs made entirely of document
   whitespace are suppressed.
 - **Fieldset baselines.** A flex or grid item can be a `fieldset` with
-  one in-flow block `legend`. Both boxes must have automatic sizes, static
-  positioning and the container's writing mode and direction. The legend
-  has zero margins. Both boxes contain only the empty inline-block lines
-  described under forced breaks. These checks require a stable document
-  with no script edits.
+  one in-flow block `legend`. Both boxes have automatic preferred sizes,
+  static positioning and the container's writing mode and direction.
+  The fieldset can override its inline minimum. The legend has zero
+  margins. Both boxes contain only the empty inline-block lines described
+  under forced breaks, with each atom aligned to the baseline. These checks
+  require a stable document with no script edits.
 
   The fieldset defaults to a 2 px groove border, 2 px inline margins,
   0.75 em inline padding, 0.35 em and 0.625 em block padding and a
@@ -363,7 +364,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   in a block or inline-block with normal white space. In a measured text
   run, each line contains ASCII letters or digits in verified Ahem, with
   optional internal spaces. The baseline cases above need no glyph advances.
-  In an atomic run, each line contains one empty, baseline-aligned inline-block
+  In an atomic run, each line contains one empty, in-flow inline-block
   with the parent’s writing mode, nonnegative pixel margins, a definite
   block size of at least one parent em and no maximum block size. The
   parent has zero line height and its rounded strut contributes no

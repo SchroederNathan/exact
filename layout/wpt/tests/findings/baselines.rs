@@ -143,6 +143,11 @@ fn fieldset_admission_requires_a_single_in_flow_legend_and_independent_lines() {
             "</legend><span style='vertical-align:top'>",
             "fieldset content",
         ),
+        (
+            "<legend><span>",
+            "<legend><span style='vertical-align:bottom'>",
+            "rendered legend",
+        ),
         ("</legend>", "<br></legend>", "rendered legend"),
     ] {
         refuse(&page.replace(from, to), CHECK, reason);
@@ -208,6 +213,15 @@ fn seeded_forced_breaks_between_atomic_inlines_preserve_lines() {
         <span data-offset-y="0"></span><br><span data-offset-y="20"></span>
         </div>"#;
     admit(page, CHECK);
+    for alignment in ["top", "bottom"] {
+        admit(
+            &page.replace(
+                "width:20px",
+                &format!("width:20px;vertical-align:{alignment}"),
+            ),
+            CHECK,
+        );
+    }
     for replacement in ["<br><br>", "<br clear=both>", "X<br>"] {
         refuse(&page.replace("<br>", replacement), CHECK, "br context");
     }

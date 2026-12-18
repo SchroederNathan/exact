@@ -29,6 +29,14 @@ pub(super) fn defaults(
 }
 
 impl Build<'_, '_, '_> {
+    fn fieldset_lines(&self, index: usize, children: &[Child]) -> bool {
+        self.atomic_lines(index, children)
+            && children.iter().all(|child| match child {
+                Child::Element(id) => self.styles[*id].vertical_align == VerticalAlign::Baseline,
+                Child::Text(_) => true,
+            })
+    }
+
     pub(super) fn fieldset(
         &mut self,
         index: usize,
@@ -83,12 +91,12 @@ impl Build<'_, '_, '_> {
         let label = &self.computed[legend].style;
         if label.margin != [LengthValue::Px(0.); 4]
             || label.min_size != [LengthValue::Auto; 2]
-            || !self.atomic_lines(legend, &elements[legend].children)
+            || !self.fieldset_lines(legend, &elements[legend].children)
         {
             return Err("rendered legend".into());
         }
         children.retain(|child| !matches!(child, Child::Element(id) if *id == legend));
-        if !self.atomic_lines(index, children) {
+        if !self.fieldset_lines(index, children) {
             return Err("fieldset content".into());
         }
         self.node(legend, Some(key), false)
