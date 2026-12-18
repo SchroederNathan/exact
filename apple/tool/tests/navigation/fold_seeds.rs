@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 31] {
+) -> [(PathBuf, &'static str, bool); 34] {
     [
         (
             "clipped_title",
@@ -121,7 +121,7 @@ pub fn viewport_seeds(
         ),
         (
             "staged_inspector",
-            "guard let held = saved, resized || !prior.bottom || !held.followsEnd else",
+            "guard let held = saved else",
             "guard let held = saved, entry.column != 3 else",
             "the narrower inspector lost its recovered travel",
         ),
@@ -186,9 +186,27 @@ pub fn viewport_seeds(
             "the sheet overrode a move to the new end",
         ),
         (
+            "repeat_inspector",
+            "!sameLayoutLength(restored.x, current.x) || !sameLayoutLength(restored.y, current.y)",
+            "position.bottom || restored != current",
+            "repeated clearance rewrote the origin",
+        ),
+        (
+            "extra_native",
+            "if reported == Float(paid) { return 0 }",
+            "if reported == Float(paid) { return paid == 0 ? 0 : CGFloat(reported.ulp) }",
+            "withdrawal discarded another writer's contribution",
+        ),
+        (
+            "past_inspector_end",
+            "guard let held = saved else",
+            "guard let held = saved, resized || !prior.bottom || !held.followsEnd else",
+            "native clearance 15.0 left 20.0 from 108.0, expected 1.0",
+        ),
+        (
             "short_inspector",
-            "resized || !prior.bottom || !held.followsEnd",
-            "resized",
+            "guard let held = saved else",
+            "guard let held = saved, resized else",
             "an inset did not recover travel from a fitting list",
         ),
     ]

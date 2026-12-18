@@ -42,14 +42,15 @@ pub fn parse_literal_colours(plan: &Plan, b: &BindingsRow, value: &Value) -> Opt
     parse_with_roles(plan, b, value, false)
 }
 
-// A bound disabled state selects between implicit grouped button inks.
+// A bound disabled state can select a grouped colour metric as well as a role.
 pub(super) fn ios_literal(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
-    match (b.written, value.as_str()) {
-        (false, Some("-exact-grouped-action-color" | "-exact-grouped-symbol-tint")) => {
+    use exact_kernel_style::StyleId;
+    parse_literal_colours(plan, b, value).or_else(|| match StyleId::from_bit(b.id.into())? {
+        StyleId::TextColor | StyleId::TintColor if !b.written => {
             metric_literal_colours(plan, b, value, Column::Ios)
         }
-        _ => parse_literal_colours(plan, b, value),
-    }
+        _ => None,
+    })
 }
 
 pub(crate) fn parse_with_roles_and_themes(

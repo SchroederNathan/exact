@@ -866,19 +866,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let has_list_props = has_prop(vocab::PropId::Virtualized)
         || has_prop(vocab::PropId::InitialItemCount)
         || has_prop(vocab::PropId::ReachMargin);
-    for (index, n) in p.nodes.iter().enumerate() {
-        if SELECT & LISTS != 0
-            && links.property_mask & LISTS != 0
-            && (n.node_type == vocab::NodeType::List as u8
-                || !n.handlers.is_empty()
-                || has_list_props)
-        {
-            let id = exact_plan::NodesId(index as u32);
-            lists::inspect::<SELECT>(p, id, links, host, &mut |key, row| {
-                site(row, &key);
-                a.count_str(&key, 1, true);
-            });
-        }
+    for n in p.nodes.iter() {
         if let Some(parent) = n.parent {
             children[parent.0 as usize] += 1;
         }
@@ -923,6 +911,17 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let (mut arm_nodes, mut surface_nodes) = (0usize, 0usize);
     for (i, n) in p.nodes.iter().enumerate() {
         let node_id = exact_plan::NodesId(i as u32);
+        if SELECT & LISTS != 0
+            && links.property_mask & LISTS != 0
+            && (n.node_type == vocab::NodeType::List as u8
+                || !n.handlers.is_empty()
+                || has_list_props)
+        {
+            lists::inspect::<SELECT>(p, node_id, links, host, &fixed_children, &mut |key, row| {
+                site(row, &key);
+                a.count_str(&key, 1, true);
+            });
+        }
         if filters {
             for id in n.bindings.iter().filter(|id| {
                 let b = p.binding(*id);
@@ -1263,7 +1262,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
-                && !(uikit && selectable_group(p, node_id, &b))
+                && !(uikit && (uikit_inert(p, &n, &b) || selectable_group(p, node_id, &b)))
                 && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !((host == AdmissionHost::AppKit || uikit)
                     && selection_binding(p, &b)

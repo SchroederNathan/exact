@@ -394,6 +394,53 @@ fn eager_height_value(v: &Value, bases: &[i32]) -> bool {
     })
 }
 
+// With no other flex items or insets, the whole track is available to the fill.
+fn full_column_height<const COMPONENTS: bool>(
+    p: &Plan,
+    id: NodesId,
+    fixed_children: &impl Fn(usize, usize) -> bool,
+) -> bool {
+    use StyleId::*;
+    let Some(track) = p.node(id).parent else {
+        return false;
+    };
+    if !fixed_children(track.0 as usize, 1)
+        || !fixed_children(id.0 as usize, 0)
+        || !crate::sites::enclosing(p, track).is_some_and(|n| flow_block::<COMPONENTS>(p, n))
+        || style(p, track, Display).is_none()
+        || style(p, track, FlexDirection).is_none()
+        || style(p, track, Height).is_none()
+    {
+        return false;
+    }
+    [track, id].into_iter().all(|node| {
+        p.node(node).node_type == NodeType::View as u8
+            && bindings(p, node).all(|b| {
+                if b.kind == BindingKind::Prop {
+                    return block_binding::<COMPONENTS>(p, node, &b);
+                }
+                let keyword =
+                    |word| local_values::<COMPONENTS>(p, node, &b, |v| v.as_str() == Some(word));
+                match StyleId::from_bit(b.id.into()) {
+                    Some(Display) => keyword("flex"),
+                    Some(FlexDirection) => keyword("column"),
+                    Some(Height) if node == id => keyword("100%"),
+                    Some(Height) => {
+                        local_values::<COMPONENTS>(p, node, &b, |v| layout_units(v).is_some())
+                    }
+                    Some(PositionType) => keyword("static") || keyword("relative"),
+                    Some(
+                        SafeArea | MinHeight | MaxHeight | FlexBasis | MarginTop | MarginBottom
+                        | PaddingTop | PaddingBottom | PaddingLeft | PaddingRight | BorderWidthTop
+                        | BorderWidthBottom | BorderWidthLeft | BorderWidthRight | BorderStyleTop
+                        | BorderStyleBottom | BorderStyleLeft | BorderStyleRight,
+                    ) => false,
+                    _ => true,
+                }
+            })
+    })
+}
+
 fn exact_eager_height<const COMPONENTS: bool>(p: &Plan, id: NodesId) -> bool {
     use StyleId::*;
     if p.node(id).node_type != NodeType::View as u8 || !flow_block::<COMPONENTS>(p, id) {
@@ -827,6 +874,7 @@ fn row_geometry<const COMPONENTS: bool>(
     window: bool,
     images: bool,
     styles: Option<&crate::StyleUnit>,
+    fixed_children: &impl Fn(usize, usize) -> bool,
     count: &mut impl FnMut(String, AdmissionSite),
 ) {
     for i in 0..p.nodes.len() {
@@ -885,7 +933,9 @@ fn row_geometry<const COMPONENTS: bool>(
                                     && v.as_str() == Some("100%")
                                     && full_strip_height(p, port, id, styles)
                         })
-                        && (key != StyleId::Height || !exact_eager_height::<COMPONENTS>(p, id)) =>
+                        && (key != StyleId::Height
+                            || !exact_eager_height::<COMPONENTS>(p, id)
+                                && !full_column_height::<COMPONENTS>(p, id, fixed_children)) =>
                 {
                     "list.row-percentage-height"
                 }
@@ -964,6 +1014,7 @@ pub(super) fn inspect<const SELECT: u32>(
     id: NodesId,
     links: crate::Links,
     host: AdmissionHost,
+    fixed_children: &impl Fn(usize, usize) -> bool,
     count: &mut impl FnMut(String, AdmissionSite),
 ) {
     let n = p.node(id);
@@ -1004,13 +1055,14 @@ pub(super) fn inspect<const SELECT: u32>(
         return;
     }
     let images = crate::IMAGE_NODES || (SELECT & links.property_mask & crate::IMAGES != 0);
+    let styles = links.styles;
     let prove = if const { SELECT & crate::COMPONENTS != 0 } {
         box_shape::<true>(p, id, virtualized, count);
-        row_geometry::<true>(p, id, virtualized, images, links.styles, count);
+        row_geometry::<true>(p, id, virtualized, images, styles, fixed_children, count);
         crate::code::boolean_choice::<true>
     } else {
         box_shape::<false>(p, id, virtualized, count);
-        row_geometry::<false>(p, id, virtualized, images, links.styles, count);
+        row_geometry::<false>(p, id, virtualized, images, styles, fixed_children, count);
         crate::code::boolean_choice::<false>
     };
     if !virtualized {
@@ -1117,7 +1169,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ),
         (
             "list.row-percentage-height",
-            "Use fixed height bounds or height 100% through definite boxes in a horizontal flex strip. For a block view, choose a fixed parent height and a percentage that resolves exactly on the 1/64-point grid in every branch. Keep the parent in block flow without vertical padding, borders or height limits",
+            "Use fixed heights and limits. A single leaf can fill a fixed-height column in block flow with height 100% and no padding or borders. A horizontal flex strip allows 100% through definite boxes. For a block view, choose a fixed block parent without vertical padding, borders or height limits and a percentage that lands on the 1/64-point grid in every branch",
         ),
         (
             "list.row-percentage-inset",

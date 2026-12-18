@@ -424,21 +424,6 @@ fn authored_test_ids(app: &Path) -> Vec<String> {
     ids.into_iter().collect()
 }
 
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut curr = vec![0; b.len() + 1];
-    for (i, ca) in a.chars().enumerate() {
-        curr[0] = i + 1;
-        for (j, &cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b.len()]
-}
-
 fn did_you_mean(target: &str, known: &[String]) -> String {
     if let Some(id) = known
         .iter()
@@ -451,7 +436,7 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
     known
         .iter()
         .filter_map(|id| {
-            let d = edit_distance(&lower, &id.to_ascii_lowercase());
+            let d = contract_syntax::edit_distance(&lower, &id.to_ascii_lowercase());
             (d <= limit).then_some((d, id))
         })
         .min_by_key(|(d, _)| *d)
@@ -634,14 +619,24 @@ fn run_lines(
                     assertions.push(format!("expected tree to {verb} {target:?}"));
                 }
             }
+            Step::ExpectName { target, value, .. } => {
+                match call(client, Op::TestName(target.clone()))? {
+                    Answer::TestName(Ok(name)) if name == *value => {}
+                    Answer::TestName(Ok(name)) => assertions.push(format!(
+                        "expected name {target:?} to be {value:?}, got {name:?}"
+                    )),
+                    Answer::TestName(Err(why)) => assertions.push(why),
+                    _ => return Err(format!("could not read the name of {target:?}")),
+                }
+            }
             Step::ExpectFocused { target, .. } => {
-                let Answer::TestFocus(read) = call(client, Op::TestFocus(target.clone()))? else {
-                    return Err(format!("could not read focus for {target:?}"));
-                };
-                match read {
-                    Ok(true) => {}
-                    Ok(false) => assertions.push(format!("expected {target:?} to be focused")),
-                    Err(why) => assertions.push(why),
+                match call(client, Op::TestFocus(target.clone()))? {
+                    Answer::TestFocus(Ok(true)) => {}
+                    Answer::TestFocus(Ok(false)) => {
+                        assertions.push(format!("expected {target:?} to be focused"))
+                    }
+                    Answer::TestFocus(Err(why)) => assertions.push(why),
+                    _ => return Err(format!("could not read focus for {target:?}")),
                 }
             }
             Step::ExpectDrag {
@@ -767,22 +762,21 @@ fn run_lines(
                     assertions.push(format!("expected {left} {sign} {expected} within {within} points, measured {actual}"));
                 }
             }
-            Step::ExpectText { target, value, .. } => match find(client, target)? {
-                Some(node) => {
-                    let actual = read_text(client, node, target)?;
-                    if actual != *value {
-                        assertions.push(format!(
-                            "expected text {target:?} to be {value:?}, got Some({actual:?})"
-                        ));
-                    }
-                }
-                None => {
+            Step::ExpectText { target, value, .. } => {
+                let Some(node) = find(client, target)? else {
                     let hint = did_you_mean(target, &known_ids);
                     assertions.push(format!(
                         "expected text {target:?} to be {value:?}, but no node has testId {target:?}{hint}"
                     ));
+                    continue;
+                };
+                let actual = read_text(client, node, target)?;
+                if actual != *value {
+                    assertions.push(format!(
+                        "expected text {target:?} to be {value:?}, got Some({actual:?})"
+                    ));
                 }
-            },
+            }
             Step::ExpectWakelock { held, .. } => {
                 // The session's committed wake result, the one a UIKit host applies
                 // (LLP 1172.008.001 D2), not whether a platform granted it.

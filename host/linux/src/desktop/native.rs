@@ -685,6 +685,7 @@ pub(super) fn restack<'a>(
 }
 
 mod content;
+mod hints;
 use content::replace_entry;
 pub(super) use content::replace_text;
 #[cfg(feature = "commands")]
@@ -725,6 +726,7 @@ impl FieldEdit {
         field: &Widget,
         applying: Rc<Cell<bool>>,
     ) -> impl Fn(&str) + 'static {
+        let area = field.downcast_ref::<TextView>().map(|v| v.downgrade());
         let preedit = scroll::watch_caret(field, applying);
         let weak = Rc::downgrade(self);
         move |text| {
@@ -732,17 +734,30 @@ impl FieldEdit {
             preedit(!text.is_empty());
             #[cfg(feature = "commands")]
             history::invalidate(&edit);
-            let ended = edit.marked.replace(!text.is_empty()) && text.is_empty();
-            if !ended || edit.settling.replace(true) {
+            let active = !text.is_empty();
+            if edit.marked.replace(active) == active {
+                return;
+            }
+            if active {
+                if let Some(view) = area.as_ref().and_then(|v| v.upgrade()) {
+                    view.queue_draw();
+                }
+                return;
+            }
+            if edit.settling.replace(true) {
                 return;
             }
             // GTK can clear the preedit before delivering the committed text.
             // Let that edit enter the queue first. Never replay a saved string.
+            let area = area.clone();
             let weak = weak.clone();
             let input = input.clone();
             glib::idle_add_local_once(move || {
                 let Some(edit) = weak.upgrade() else { return };
                 edit.settling.set(false);
+                if let Some(view) = area.and_then(|v| v.upgrade()) {
+                    view.queue_draw();
+                }
                 if !edit.marked.get() && edit.deferred.take() {
                     let _ = input.send(Action::RefreshField(edit.target));
                 }
@@ -972,13 +987,7 @@ impl Native {
             }
             Kind::Scroll => scroll.as_ref().unwrap().window.clone().upcast(),
             Kind::Field if c.multiline => {
-                let field = TextView::builder()
-                    .wrap_mode(gtk4::WrapMode::WordChar)
-                    .accepts_tab(false)
-                    .top_margin(6)
-                    .left_margin(8)
-                    .right_margin(8)
-                    .build();
+                let field = hints::new();
                 let observe = edit.as_ref().unwrap().observe(
                     tx.clone(),
                     field.upcast_ref(),
@@ -1410,6 +1419,8 @@ impl Native {
             field.set_input_purpose(purpose);
             field.set_input_hints(hints);
             field.update_property(&[Property::Label(name), Property::MultiLine(true)]);
+            let edit = self.edit.as_ref().unwrap();
+            hints::apply(&field, c, edit);
             let buffer = field.buffer();
             let differs = || {
                 let (a, b) = buffer.bounds();
@@ -1419,12 +1430,7 @@ impl Native {
             let markdown = c.meta.markup_markdown || self.markdown.is_some();
             #[cfg(not(feature = "commands"))]
             let markdown = false;
-            if self
-                .edit
-                .as_ref()
-                .unwrap()
-                .ready(ack, || markdown || differs())
-            {
+            if edit.ready(ack, || markdown || differs()) {
                 self.applying.set(true);
                 if markdown {
                     #[cfg(feature = "commands")]

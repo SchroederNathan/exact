@@ -387,6 +387,14 @@ pub(super) fn check_source(
                 }
             }
         } else if host == "android" {
+            for issue in exact_core_link::android_style_refusals(&plan) {
+                refuse(
+                    issue.message,
+                    Some(issue.key),
+                    Some(issue.repair),
+                    issue.sites,
+                );
+            }
             if exact_core_plan::any_command(&plan, admit::element_reveal) {
                 refuse(
                     "Android does not support `scrollIntoView(id)` for elements.".into(),

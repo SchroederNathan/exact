@@ -64,6 +64,7 @@ fn main() {
         ),
         ("colour", "../core-link/tests/fixtures/colour.contract"),
         ("live-font", "fixtures/live-font.contract"),
+        ("grouped-button", "fixtures/grouped-button.contract"),
         ("list", "fixtures/list-product.contract"),
         (
             "display-fill",
@@ -79,7 +80,9 @@ fn main() {
         let plan = contract::compile(&fs::read_to_string(source).unwrap())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let links = match name {
-            "line-clamp" => exact_core_link::emit_uikit(&plan, false, false, true, false),
+            "line-clamp" | "grouped-button" => {
+                exact_core_link::emit_uikit(&plan, false, false, true, false)
+            }
             "live-font" => {
                 exact_core_link::emit_uikit_development(&plan, false, false, true, false)
             }

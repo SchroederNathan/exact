@@ -642,6 +642,7 @@ ceiling = 34750
 grow = [
   [10, "Match UIKit and layout edges at fractional insets and share list clearance across galleries in one update (LLP 1245.000 S3)."],
   [7, "Keep a clamped gallery reader distinct from the last card within the UIKit edge tolerance (LLP 1245.000 S3)."],
+  [-6, "Share the UIKit content and indicator remainder calculation and preserve the native inspector end (LLP 1245.000 S3)."],
   [19, "Apply UIKit list clearance before sizing nested galleries as the list gains or loses travel (LLP 1245.000 S3)."],
   [6, "Select both ordinary UIKit label classes for scroll row translations (LLP 1245.000 S3)."],
   [19, "Reuse unchanged UIKit row content when an inset moves direct scroll children (LLP 1245.000 S3)."],
@@ -3729,6 +3730,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [132, "Show multiline hints without affecting editing, layout or Undo (LLP 1231.000 D3)."],
   [272, "Keep focus on the editor, group native replacements and publish the final value on Undo and Redo (LLP 1231.000 D22)."],
   [406, "Apply text commands to mounted GTK fields and publish each changed value once (LLP 1231.000 D22)."],
   [61, "Share delayed opening status and paint checks across device and account collections, including explicit Retry (LLP 1231.000 D10)."],

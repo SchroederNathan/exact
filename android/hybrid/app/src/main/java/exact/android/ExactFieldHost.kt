@@ -206,10 +206,14 @@ internal class ExactFieldHost(
         var hasPredictiveBackClip: Boolean = false
     }
 
+    private var focus: FieldFocus? = null
+
     fun sync(darkMode: Boolean) {
         if (scene.editableIds.isEmpty() && bindings.isEmpty()) return
         val density = context.resources.displayMetrics.density
         val rootOverride = canvasView?.renderRootOverride ?: 0
+        // A reveal synchronizes all overlays at the new offsets before checking the footer.
+        focus?.let { if (canvasView?.revealField(it) == true) return }
         syncEditableIds(darkMode, density, rootOverride, promptOnly = false)
     }
 
@@ -634,6 +638,7 @@ internal class ExactFieldHost(
 
     private fun installListeners(id: Int, binding: FieldBinding) {
         val edit = binding.view
+        if (rootLayout is FieldScrollLayout && canvasView != null) rootLayout.watch(edit, id, scene, canvasView)
         edit.onCompositionChanged = {
             if (!isComposing(edit)) {
                 binding.deferredInputTypeHints?.let { deferred ->
@@ -655,6 +660,7 @@ internal class ExactFieldHost(
         edit.setOnFocusChangeListener { _, hasFocus ->
             val target = scene.nodes[id]
             if (!hasFocus) {
+                focus = null
                 if (binding.changeOnlyMode && binding.changeDraftDirty) {
                     flushChangeDraft(id, binding)
                 } else if (target != null && !target.inert && !target.isDisabled && !target.isReadonlyField) {
@@ -666,6 +672,11 @@ internal class ExactFieldHost(
                 maybeReleaseHeldEngineText(binding)
             } else {
                 binding.changeDraftOriginal = edit.text?.toString() ?: ""
+                if (canvasView != null) {
+                    val current = FieldFocus(id, binding.generation)
+                    focus = current
+                    canvasView.revealField(current)
+                }
             }
             if (target != null && !target.inert && !target.isDisabled) {
                 val shouldSend = !target.hasFieldPolicy ||

@@ -99,6 +99,7 @@ final class SessionView: UIView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
+  let radioGroups = RadioGroups()
   #if TEST_IDENTIFIERS
     var testIdentifiers = TestIdentifiers()
   #endif
@@ -267,6 +268,7 @@ final class SessionView: UIView {
     }
   #else
     @inline(__always) func clearDepartingLayers() {}
+    @inline(__always) func keepsDepartingAttachment(_ layer: CALayer) -> Bool { false }
   #endif
   #if VIEWPORT
     var rotatingFrom: CGSize?
@@ -713,6 +715,7 @@ final class SessionView: UIView {
     if let refusal { refuse(refusal) }
   }
   func refuse(_ message: String) {
+    settleBarSelection(self, false)
     NSLog("Exact refused: %@", message)
     let label = failure ?? UILabel()
     (label.text, label.textColor, label.font, label.numberOfLines, label.frame) = (
@@ -722,8 +725,10 @@ final class SessionView: UIView {
     failure = label
   }
   func dispose() {
+    radioGroups.dispose()
     acknowledgement.map(CFRunLoopObserverInvalidate)
     (acknowledgement, snapshot) = (nil, nil)
+    settleBarSelection(self, false)
     fieldCompletionAcknowledged(false)
     #if DIALOG_COMMANDS
       heldDialogPresses.removeAll()
@@ -997,6 +1002,7 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func closeRefreshHost<T: UIView>(_: T) {}
 @inline(__always) private func closeMotionHost<T: UIView>(_: T) {}
 @inline(__always) private func closeArrangements<T: UIView>(_: T) {}
+@inline(__always) func settleBarSelection<T: UIView>(_: T, _: Bool) {}
 @inline(__always) private func closeTabBarHost<T: UIView>(_: T) {}
 @inline(__always) private func attachTabBarControllerHook<T: UIView>(_: T, _: UIViewController) {}
 @inline(__always) private func prepareCustomFontsHook<T: UIView>(_: T) {}
