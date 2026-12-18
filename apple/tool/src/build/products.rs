@@ -1,5 +1,12 @@
 use super::*;
 
+pub(super) fn is_dialog_fixture(source: &Path) -> bool {
+    let fixtures = root().join("apple/tool/tests/dialog_access");
+    ["app.contract", "sheet.contract", "nested.contract"]
+        .iter()
+        .any(|file| source == fixtures.join(file))
+}
+
 /// The archive is prebuilt separately. This operation runs only the compiler and SDK tools.
 pub fn build(options: Options) -> Result<Product> {
     build_app(options, "hello")

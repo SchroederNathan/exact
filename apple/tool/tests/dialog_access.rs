@@ -8,6 +8,26 @@ use exact_apple_tool::{
 
 const SKIPPED_RETURN: &str = "the fixture recorded a skipped close focus call for Open details";
 
+#[test]
+fn a_sheet_fixture_name_does_not_require_a_dialog_host() -> Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let name = "sheet-access";
+    let app = tmp.path().join(name);
+    std::fs::create_dir(&app).unwrap();
+    for file in ["app.json", "app.contract"] {
+        std::fs::copy(root().join("apps/hello").join(file), app.join(file)).unwrap();
+    }
+    build::compile_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        name,
+        &app.join("app.contract"),
+    )
+}
+
 fn dismissal_focus(events: &[Vec<String>]) -> std::result::Result<(), &'static str> {
     let mut phases = events.iter().filter(|row| {
         row.first().is_some_and(|phase| {
@@ -208,7 +228,6 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
         "Observe",
         "-derivedDataPath",
         derived.to_str().unwrap(),
-        // Other simulator rows can build their test bundles at the same time.
         "-jobs",
         "1",
         "-parallel-testing-enabled",
