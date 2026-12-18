@@ -220,10 +220,12 @@ fn navigation_helpers(
     literal_regions: bool,
 ) -> Result<String, String> {
     let authored = has_navigate_handler(plan);
-    let (mode, reset) = if scroll {
-        ("scroll:'manual',", "routeScrollRestore(false);")
+    let mode = if scroll { "scroll:'manual'," } else { "" };
+    // A departing field can defer the turn beyond the intercept handler.
+    let reset = if scroll && !plan.facts.blur_redirects() {
+        "routeScrollRestore(false);"
     } else {
-        ("", "")
+        ""
     };
     let mut js = checked_route_hooks(
         include_str!("route-links.js").into(),
@@ -1215,6 +1217,11 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let redirects = plan.facts.blur_redirects();
+    let source = select_template(
+        &source,
+        "link-scroll",
+        redirects && routed_input && !kinds.is_empty(),
+    );
     let keep_arrival = options.has_continuation || redirects;
     let source = select_template(&source, "keep-arrival", keep_arrival);
     let source = select_template(&source, "commit-blur", redirects);

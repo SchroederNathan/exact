@@ -355,6 +355,31 @@ export function blurRedirectTests(page,once){
    "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
   "!!navigation.currentEntry?.getState()?.router",init);
  }
+ test('an intercepted link places the scroller only after a held redirect commits',async()=>{
+  const name='blur-scroll-release';
+  const run=mutate=>heldRoutes(name,async(e,release)=>{
+   await e(`get('modal-blur').focus();
+    get('shared').scrollTop=230;
+    const request=fetch;
+    window.fetch=(...args)=>{get('shared').scrollTop=180;return request(...args)};
+    window.placement=()=>[...readState(),get('shared').scrollTop];`);
+   await frame(e);
+   await e("click('link')");
+   await fixtureReady({evaluate:e},name,"window.waiting==='redirected'");
+   await frame(e);
+   const pending=await e('placement()');
+   await release('redirected');
+   await frame(e);
+   return [pending,await e('placement()')];
+  },mutate);
+  const before=top=>['/detail','/','0',[],[],['modal-blur'],[],top];
+  const after=top=>['/redirect','/redirect','1',['/redirect'],[['/redirect','redirect']],['modal-blur'],[],top];
+  expect(await run()).toEqual([before(230),after(0)]);
+  const early=await run(s=>once(s,"regionWait(p,slot,token);","regionWait(p,slot,token);routeScrollRestore(false);"));
+  expect(early).toEqual([before(0),after(0)]);
+  const stale=await run(s=>once(s,"if(changed&&traversing==='link')routeScrollRestore(false);",""));
+  expect(stale).toEqual([before(230),after(180)]);
+ });
  test('a stalled import releases each superseded field edit and its outer action',async()=>{
   const watch='delete turn.error.again;';
   const run=mutate=>heldRoutes('blur-cold-edit-release',async(e,release,send)=>{
