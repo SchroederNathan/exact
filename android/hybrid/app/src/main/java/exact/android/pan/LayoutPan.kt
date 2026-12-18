@@ -13,7 +13,7 @@ internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int)
     fun mounted(scene: SceneState, root: Int): Boolean {
         val node = scene.nodes[id] ?: return false
         return node.mountedAt == mountedAt &&
-            isCanvasTargetLiveInScene(scene, id, generation, root, captured = true)
+            isCanvasTargetLive(scene, id, generation, root, captured = true)
     }
 
     fun enabled(scene: SceneState): Boolean {
@@ -22,7 +22,7 @@ internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int)
     }
 
     fun live(scene: SceneState, root: Int) =
-        enabled(scene) && scene.nodes[id]?.mountedAt == mountedAt && isCanvasTargetLiveInScene(scene, id, generation, root)
+        enabled(scene) && scene.nodes[id]?.mountedAt == mountedAt && isCanvasTargetLive(scene, id, generation, root)
 }
 
 internal abstract class CanvasHitState {
@@ -84,7 +84,7 @@ private const val PAN_CANCEL = 37
 
 // A failed incremental update clears the pool. The owner can only settle a surviving
 // drag after the replacement snapshot has been acknowledged.
-abstract class CanvasPanState internal constructor() : ExactPickerHost() {
+abstract class CanvasPanState internal constructor() : ScrollSnapHost() {
     internal var activePan: LayoutPan? = null
     internal var interruptedPan: LayoutPan? = null
 
@@ -129,7 +129,7 @@ internal class LayoutPan(
 
     fun recover() {
         if (scene.generation == document &&
-            isCanvasTargetLiveInScene(scene, id, target.generation, root, captured = true)
+            isCanvasTargetLive(scene, id, target.generation, root, captured = true)
         ) sendEnd(true, 0f, 0f)
     }
 

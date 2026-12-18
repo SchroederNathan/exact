@@ -344,7 +344,9 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     );
     run_checked(
         Command::new("javac")
-            .args(["--release", "17", "-d"])
+            .args(["--release", "17", "-cp"])
+            .arg(&android_jar)
+            .arg("-d")
             .arg(&stub_android_classes)
             .args(&jvm_stubs),
         "javac jvm stubs",
@@ -361,6 +363,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("modules/packages/clipboard/android/ClipboardText.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ScrollSnapTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
@@ -424,7 +427,16 @@ object PlainStubParityTest {
         check(!ROOT_SETTINGS)
         check(!EXACT_NATIVE_VIEWS_ENABLED) { "stub build must compile with EXACT_NATIVE_VIEWS_ENABLED=false" }
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
+        check(!SCROLL_SNAP)
         val s = SceneState()
+        val rail = SceneNode(4).apply {
+            width = 240f
+            contentWidth = 720f
+            scrollX = 156f
+        }
+        val scroller = android.widget.OverScroller(null)
+        check(!scroller.releaseScroll(s, rail, true, 0f, 50, 1f))
+        check(scroller.releaseScroll(s, rail, true, 400f, 50, 1f) && scroller.finalX == 256)
         val p = SceneNode(1).apply {
             kind = KIND_BOX
             width = 200f
@@ -550,6 +562,7 @@ object PlainStubParityTest {
     let android = stub_classes.join("exact/android");
     assert!(!android.join("SettingsStubKt.class").exists());
     assert!(!android.join("ExactWallClockStubKt.class").exists());
+    assert!(!android.join("ScrollSnapStubKt.class").exists());
     assert!(!android.join("SettingsNative.class").exists());
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
         let app = fs::read(classes.join("exact/android/ExactApplication.class")).unwrap();

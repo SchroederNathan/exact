@@ -1,7 +1,6 @@
 //! Native dialog command carrier (`showModal` / `close`) on [`CoreEngine`].
 //! Compiled only under `#[cfg(all(exact_native, not(exact_core_no_std)))]`.
 use super::*;
-use exact_core::scene_delta::StringProperty;
 
 #[derive(Default)]
 pub(super) struct DialogState {
@@ -31,9 +30,8 @@ impl DialogState {
         self.selected
     }
 
-    fn resolved(&self) -> impl Iterator<Item = DialogCommand> + '_ {
-        let flight = self.in_flight.iter().flat_map(|(_, batch)| batch);
-        flight.chain(&self.pending).copied()
+    fn projected(&self) -> impl Iterator<Item = &DialogCommand> {
+        self.in_flight.iter().flat_map(|(_, batch)| batch)
     }
 
     fn clear_commands(&mut self) {
@@ -109,18 +107,8 @@ where
     ) -> impl Iterator<Item = DialogCommand> + 'a {
         let mut targets = std::collections::BTreeMap::new();
         if let Some(session) = self.session.as_ref().filter(|_| !names.is_empty()) {
-            let reader = session.reader();
-            let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-            while let Some(slot) = stack.pop() {
-                if let Some(row) = reader.get(slot) {
-                    if let Ok(Some(name)) = row.properties.owned(StringProperty::Id) {
-                        if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
-                            targets.insert(name, node);
-                        }
-                    }
-                }
-                let order = reader.child_order(slot);
-                stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
+            for (id, node, _) in self.command_targets(&session.reader(), numbers) {
+                targets.insert(id, node);
             }
         }
         names.iter().filter_map(move |&(action, ref name)| {
@@ -208,8 +196,7 @@ where
     /// The Android host supplies unprojected shows before a request or pan sample.
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
     pub fn set_pan_shows(&mut self, shows: &[Node]) {
-        self.view.dialogs.invoker_shows.clear();
-        self.view.dialogs.invoker_shows.extend_from_slice(shows);
+        shows.clone_into(&mut self.view.dialogs.invoker_shows);
     }
 
     /// The host applies a projected show to the frozen snapshot, even when
@@ -250,26 +237,28 @@ where
                 _ => open,
             }
         };
-        d.in_flight
+        if d.projected().any(|&c| changes(c, true)) {
+            return true;
+        }
+        if projected_only {
+            return false;
+        }
+        let named = self.named_dialogs(&d.pending_ids, &self.view.numbers);
+        d.pending
             .iter()
-            .flat_map(|(_, batch)| batch)
-            .any(|&c| changes(c, true))
-            || !projected_only
-                && (d
-                    .pending
-                    .iter()
-                    .copied()
-                    .chain(self.named_dialogs(&d.pending_ids, &self.view.numbers))
-                    .any(|c| changes(c, false))
-                    || d.invoker_shows
-                        .iter()
-                        .any(|&id| self.dialog_can_open(id, false)))
+            .copied()
+            .chain(named)
+            .any(|c| changes(c, false))
+            || d.invoker_shows
+                .iter()
+                .any(|&id| self.dialog_can_open(id, false))
     }
 
     /// True when an imperative `showModal` command is staged or in flight to the host.
     pub fn has_pending_dialog_show(&self) -> bool {
         let (d, s) = (&self.view.dialogs, DialogAction::ShowModal);
-        d.pending_ids.iter().any(|(a, _)| *a == s) || d.resolved().any(|c| c.action == s)
+        d.pending_ids.iter().any(|(a, _)| *a == s)
+            || d.projected().chain(&d.pending).any(|c| c.action == s)
     }
 
     /// True when `Event::Back` on the live stack top will intercept through an active back guard.
