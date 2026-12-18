@@ -584,6 +584,31 @@ fn unmeasured_vertical_text_requires_independent_offsets() {
 }
 
 #[test]
+fn a_single_column_can_overflow_its_intrinsic_cross_size_for_baseline_alignment() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for (align, empty, word) in [("baseline", 3, 0), ("last baseline", 0, -3)] {
+            let page = format!(
+                r#"{AHEM}<div id="t" style="position:relative;display:flex;flex-direction:column;
+                    align-items:{align};writing-mode:{mode};font:10px/1 Ahem"
+                    data-expected-width="20" data-expected-height="10">
+                <div style="display:grid;writing-mode:horizontal-tb;padding:5px" data-offset-y="{empty}"></div>
+                <div style="writing-mode:horizontal-tb" data-offset-y="{word}">X</div></div>"#
+            );
+            admit(&page, READY);
+        }
+        for (wrap, height) in [("nowrap", 30), ("wrap", 50), ("wrap-reverse", 50)] {
+            let page = format!(
+                r#"<div id="t" style="position:relative;display:flex;flex-flow:column {wrap};
+                    align-items:baseline;writing-mode:{mode}" data-expected-height="{height}">
+                <div style="flex:0 0 40px;height:10px;margin-top:20px" data-offset-y="20"></div>
+                <div style="flex:0 0 40px;height:10px;margin-bottom:20px" data-offset-y="20"></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
 fn a_vertical_row_stretches_the_orthogonal_item_to_the_line_width() {
     for mode in ["vertical-lr", "vertical-rl"] {
         for display in ["block", "flex", "grid"] {

@@ -1233,8 +1233,12 @@ impl Layout {
                     charge!();
                     let l = &mut self.lines[self.line];
                     if self.i == l.end {
-                        for [above, below] in l.groups.into_iter().flatten() {
-                            l.cross = l.cross.max(above + below);
+                        // A single column takes its intrinsic inline size
+                        // from the largest outer contribution (Flexbox §9.9.2).
+                        if a == 0 || parent.flex_wrap != FlexWrap::Nowrap {
+                            for [above, below] in l.groups.into_iter().flatten() {
+                                l.cross = l.cross.max(above + below);
+                            }
                         }
                         self.cross_sum += i64::from(l.cross.raw());
                         if self.line > 0 {
