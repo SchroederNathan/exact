@@ -318,6 +318,15 @@ fn mark_back_incoming_matches_scene_entry_index_and_inspector_dismiss_group() {
     encode_entries_tail(&mut buf, &inspector_group);
     let decoded = decode_entries_tail(&buf).expect("decode ENTR with bit 4");
     assert_eq!(decoded, inspector_group);
+    for end in 0..buf.len() {
+        assert_eq!(
+            decode_entries_tail(&buf[..end]),
+            None,
+            "prefix of {end} bytes"
+        );
+    }
+    buf[0] ^= 1;
+    assert_eq!(decode_entries_tail(&buf), None, "wrong ENTR tag");
 
     // Kotlin reads bit 2 while Rust identifies placeholders by visit.
     let mut detail = row(2, 20, 100, 320.0, 1, 0, 0, true);
