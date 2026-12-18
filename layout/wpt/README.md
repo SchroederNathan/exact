@@ -412,6 +412,15 @@ parent, the reader uses the browser's canvas origin when it is static and its
 border-box origin when it is positioned.
 [Chromium's body offset handling](https://chromium.googlesource.com/chromium/src/+/9e85c2dcfd5346dc545992315b13e8cac5ce3155/third_party/blink/renderer/core/layout/layout_box_model_object.cc#1054)
 
+For absolute and fixed boxes, the converter keeps the display before
+blockification for the static position (CSS 2.2 §10.3.7). The browser
+reading uses that display too. A check of `data-expected-display` still
+observes the computed display. Anonymous text shares the line’s bidi
+context and introduces no inline box edge around words. Either an extra
+isolate or a box edge can change which line holds the static position
+and how much space remains for `stretch` (CSS Writing Modes 4 §2.2 and
+CSS Text 3 §5.1).
+
 For `position: sticky`, each check uses the current layout's sticky constraints
 at zero scroll. The checker adds the box's shift before rounding its offset.
 A descendant and its offset parent move together. The shift leaves their

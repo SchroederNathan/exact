@@ -67,6 +67,7 @@ struct Resolved {
     bidi: UnicodeBidi,
     hidden: bool,
     positioned: bool,
+    hypothetical_inline: bool,
     margin_trim: Option<exact_layout_block::BlockMarginTrim>,
     flex_item_keywords: FlexItemKeywords,
     size_keywords: [Option<SizeKeyword>; 2],
@@ -130,6 +131,7 @@ fn compute(
                 bidi: UnicodeBidi::Normal,
                 hidden: true,
                 positioned: false,
+                hypothetical_inline: false,
                 margin_trim: None,
                 flex_item_keywords: FlexItemKeywords::default(),
                 size_keywords: [None; 2],
@@ -277,6 +279,8 @@ fn compute(
         } else {
             clear
         };
+        // CSS 2.2 §10.3.7 takes the static position from the display before blockification.
+        let hypothetical_inline = (positioned && inline(display)).then_some(display);
         if index == 0 || positioned || atomic_parent || float != FloatSide::None {
             display = blockify(display);
         }
@@ -420,9 +424,6 @@ fn compute(
         let mut abspos_justify_self: Option<String> = None;
         let mut reading_extras = String::new();
         let mut vertical_align = VerticalAlign::Baseline;
-        if display == Display::FlowRoot {
-            reading_extras.push_str("display:flow-root;");
-        }
         let viewport =
             name == "html" || (name == "body" && root_overflow == [Overflow::Visible; 2]);
         let flex_parent = formatting_parent.is_some_and(|id| flex(styles[id].display));
@@ -712,7 +713,7 @@ fn compute(
             && heading.is_none()
             && parent.is_some()
             && monospace == inherited.monospace;
-        let mut reading = browser_css(&css, inherits_size);
+        let mut reading = browser_css(&css, inherits_size, hypothetical_inline.unwrap_or(display));
         if viewport {
             // The viewport takes this overflow; the browser propagates it the same way.
             for (axis, value) in ["overflow-x", "overflow-y"].into_iter().zip(overflow) {
@@ -759,6 +760,7 @@ fn compute(
             bidi,
             hidden,
             positioned,
+            hypothetical_inline: hypothetical_inline.is_some(),
             margin_trim,
             flex_item_keywords,
             size_keywords,
@@ -835,6 +837,7 @@ pub fn convert_with_overrides(
         if styles[index].display == Display::FlowRoot {
             style.style.display = Display::FlowRoot;
         }
+        style.style.hypothetical_inline = styles[index].hypothetical_inline;
         style.style.float = styles[index].float;
         style.style.clear = styles[index].clear;
         style.style.flex_item_keywords = styles[index].flex_item_keywords;
@@ -1304,13 +1307,21 @@ impl Build<'_, '_, '_> {
                         self.glyphs.insert(ch, glyph);
                     }
                     let owner = if rendered_children || atomic(style.display) {
+                        // Only collapsible whitespace needs an inline owner to
+                        // survive the contents walk. An extra box edge changes
+                        // where a preserved space or a positioned child wraps.
                         let anon = self.tree.insert(
                             Some(key),
                             BoxStyle {
                                 display: if atomic(style.display) {
                                     Display::Block
-                                } else {
+                                } else if collapsible
+                                    || computed.text.white_space == WhiteSpace::PreLine
+                                        && css_whitespace(text)
+                                {
                                     Display::Inline
+                                } else {
+                                    Display::Contents
                                 },
                                 writing: computed.style.writing,
                                 ..Default::default()
@@ -1318,6 +1329,7 @@ impl Build<'_, '_, '_> {
                         );
                         let mut text = computed.text.clone();
                         text.vertical_align = VerticalAlign::Baseline;
+                        text.unicode_bidi = UnicodeBidi::Normal;
                         self.tree.set_text_style(anon, text);
                         anon
                     } else {
