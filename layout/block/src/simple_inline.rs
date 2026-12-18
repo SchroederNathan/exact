@@ -18,17 +18,6 @@ fn simple_pos(s: &BoxStyle) -> bool {
 }
 
 #[inline]
-fn child_solver_for(cs: &BoxStyle) -> Solver {
-    match cs.display {
-        Display::Flex | Display::InlineFlex => Solver::Flex,
-        Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes => {
-            Solver::Grid
-        }
-        _ => Solver::Block,
-    }
-}
-
-#[inline]
 fn reusable_child_style_ok(cs: &BoxStyle, info: &NodeInfo<'_>) -> bool {
     simple_pos(cs)
         && cs.float == FloatSide::None
@@ -369,7 +358,7 @@ fn try_answer_cold_block_inner(
                 )
             })
         };
-        let csolver = child_solver_for(cs);
+        let csolver = cs.display.child_solver();
         let reused_id = reused_prev.or_else(|| {
             cold.lookup_cached(
                 ctx.arena,
@@ -805,7 +794,7 @@ fn solve_abs_only_block(
             child_space.available[1] = Available::Definite(fill);
             child_space.fixed[1] = Some((fill.min(max).max(min), Definite(true)));
         }
-        let solver = child_solver_for(cs);
+        let solver = cs.display.child_solver();
         let reused_prev = if cold.has_patched(ch) {
             None
         } else {

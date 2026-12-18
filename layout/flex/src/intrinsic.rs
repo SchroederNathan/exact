@@ -124,7 +124,7 @@ impl Intrinsic {
             let sizes = match child_answer(ctx) {
                 FrameAnswer::Intrinsic(sizes) => sizes,
                 FrameAnswer::Layout(id) => {
-                    let inline_sz = dimensions(ctx.arena.with(id, |f| f.size), self.c.writing)[0];
+                    let inline_sz = logical_size(self.c.writing, ctx.arena.with(id, |f| f.size))[0];
                     MinMaxSizes {
                         min_content: inline_sz,
                         max_content: inline_sz,
@@ -215,7 +215,7 @@ impl Intrinsic {
             let FrameAnswer::Layout(id) = child_answer(ctx) else {
                 panic!("expected column measurement")
             };
-            max = dimensions(ctx.arena.with(id, |f| f.size), self.c.writing)[0];
+            max = logical_size(self.c.writing, ctx.arena.with(id, |f| f.size))[0];
         } else if self.c.main == 1
             && self.count > 1
             && parent.flex_wrap != FlexWrap::Nowrap
@@ -242,7 +242,7 @@ impl Intrinsic {
             let FrameAnswer::Layout(id) = child_answer(ctx) else {
                 panic!("expected column measurement")
             };
-            max = dimensions(ctx.arena.with(id, |f| f.size), self.c.writing)[0];
+            max = logical_size(self.c.writing, ctx.arena.with(id, |f| f.size))[0];
         }
         let has_kw = parent.size[0].is_intrinsic_keyword()
             || parent.min_size[0].is_intrinsic_keyword()

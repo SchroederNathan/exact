@@ -19,9 +19,8 @@ pub fn non_scrolling_overflow(style: &BoxStyle) -> bool {
         && style.gutter_extent(1) == LayoutUnit::ZERO
 }
 
-/// Resolve CSS Sizing 4 `stretch` keyword to a border-box size on logical `axis`.
-/// Returns `Ok(Some(border_box_size))` when `value` is `Stretch` and `basis` is definite,
-/// subtracting non-auto margins along `axis` (CSS Sizing 4 §4.1: auto margins count as 0).
+/// Fit the margin box to a definite size. Automatic margins count as
+/// zero and the content box cannot be negative.
 #[inline]
 pub fn resolve_stretch(
     style: &BoxStyle,
@@ -35,29 +34,7 @@ pub fn resolve_stretch(
         return Ok(None);
     };
     let m = resolve_margins(style, inline_basis, calc)?;
-    let [a, b] = match style.writing.mode {
-        WritingMode::HorizontalTb => {
-            if axis == 0 {
-                [3, 1]
-            } else {
-                [0, 2]
-            }
-        }
-        WritingMode::VerticalRl | WritingMode::SidewaysRl => {
-            if axis == 0 {
-                [0, 2]
-            } else {
-                [1, 3]
-            }
-        }
-        WritingMode::VerticalLr | WritingMode::SidewaysLr => {
-            if axis == 0 {
-                [0, 2]
-            } else {
-                [3, 1]
-            }
-        }
-    };
+    let [a, b] = style.writing.axis_sides(axis);
     Ok(Some((avail - m[a] - m[b]).max(edges)))
 }
 

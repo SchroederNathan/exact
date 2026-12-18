@@ -529,7 +529,7 @@ impl Layout {
         let item = &mut self.items[self.i];
         let l = &mut self.lines[self.line];
         self.proved &= b != 1 || f_proof != HeightProof::Unproved;
-        item.natural = dimensions(f_size, c.writing)[b];
+        item.natural = logical_size(c.writing, f_size)[b];
         let [before, after] = c.sides(b);
         let outer = item.natural + item.margin[before] + item.margin[after];
         l.cross = l.cross.max(outer);
@@ -595,7 +595,7 @@ impl Layout {
         self.bounds.include_flow(
             flow_offset,
             f_size,
-            outer(margin),
+            physical_sides(margin),
             self.c.metrics.padding,
             self.c.physical_reverse(),
         );
@@ -629,7 +629,7 @@ impl Layout {
                     f.provisional.is_none(),
                 )
             });
-        let size = dimensions(f_size, c.writing);
+        let size = logical_size(c.writing, f_size);
         let free = i64::from(self.main.raw()) - l.extras - l.main_used;
         let [before, after] = c.sides(a);
         self.main_cursor += i64::from(item.margin[before].raw());
@@ -797,7 +797,7 @@ impl Layout {
             }
             inner[a] + c.metrics.edges[a]
         });
-        physical_size(axes, c.writing)
+        physical_size(c.writing, axes)
     }
     /// A flex scroll container's reversed physical axes.
     fn scroll_axes(&self) -> [bool; 2] {
@@ -887,7 +887,8 @@ impl Layout {
                         let item = &mut self.items[last];
                         let node = item.node;
                         let s = ctx.tree.style(node);
-                        let size = dimensions(ctx.arena.with(id, |f| f.size), s.writing)[item.axis];
+                        let size =
+                            logical_size(s.writing, ctx.arena.with(id, |f| f.size))[item.axis];
                         item.base = Some((size - item.metrics.edges[item.axis]).max(ZERO));
                         if item.minimum.is_none() {
                             item.deferred = true;

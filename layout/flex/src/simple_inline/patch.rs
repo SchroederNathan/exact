@@ -9,17 +9,6 @@ use crate::geometry::*;
 use crate::no_std_prelude::*;
 use exact_layout::*;
 
-#[inline]
-pub(super) fn solver_for_display(d: Display) -> Solver {
-    match d {
-        Display::Flex | Display::InlineFlex => Solver::Flex,
-        Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes => {
-            Solver::Grid
-        }
-        _ => Solver::Block,
-    }
-}
-
 /// Resolve a nested container flex item: try `prev` verbatim reuse, then `TX` cache lookup,
 /// then synchronous cold-inline solve. Updates `it.obs_serial` and `it.obs_reused_prev`.
 #[inline]
@@ -51,7 +40,7 @@ pub(super) fn resolve_flex_child_container(
         }
     }
     it.set_obs_reused_prev(false);
-    let csolver = solver_for_display(it.child_display);
+    let csolver = it.child_display.child_solver();
     if let Some(cached) =
         cold.lookup_cached(ctx.arena, ch, csolver, child_space, deps, hints, epoch)
     {
@@ -216,7 +205,7 @@ pub(super) fn record_flex_child_obs(
         parent_solver: Solver::Flex,
         parent_run: my_serial,
         child: it.node,
-        child_solver: solver_for_display(it.child_display),
+        child_solver: it.child_display.child_solver(),
         child_run: (it.obs_serial != 0).then_some(it.obs_serial),
         fragment: child_id,
         space: child_space_id,
@@ -490,7 +479,7 @@ fn try_patch_prev_flex_inner(
         let ok = f.node == node
             && info.style_epoch <= f.key.1
             && f.children.len() == kids.len()
-            && f.padding == outer(m.c_pad)
+            && f.padding == physical_sides(m.c_pad)
             && f.border == m.c_border
             && f.size.width == target_w
             && f.proof == HeightProof::Measured
@@ -723,7 +712,7 @@ fn patch_column_flex(
             child_space.fixed[1] = Some((fixed_h, Definite(true)));
             child_space.available[1] = Available::Definite(fixed_h);
         }
-        let csolver = solver_for_display(cs.display);
+        let csolver = cs.display.child_solver();
         let (new_id, child_run) = if let Some(cid) = cold.lookup_cached(
             ctx.arena,
             ch,
@@ -875,7 +864,7 @@ fn patch_column_flex(
         size,
         overflow,
         proof: HeightProof::Measured,
-        padding: outer(m.c_pad),
+        padding: physical_sides(m.c_pad),
         border: m.c_border,
         baselines: Baselines {
             first: new_first_bl,
@@ -1048,7 +1037,7 @@ fn patch_row_wrap_flex(
     unstretched.fixed[0] = Some((old_w, old_sp.fixed[0].map_or(Definite(true), |(_, d)| d)));
     unstretched.available[0] = Available::Definite(old_w);
 
-    let csolver = solver_for_display(cs.display);
+    let csolver = cs.display.child_solver();
     let (new_id, child_run) = if let Some(cid) = cold.lookup_cached(
         ctx.arena,
         ch,
@@ -1122,7 +1111,7 @@ fn patch_row_wrap_flex(
             let mut j_un = jsp;
             j_un.fixed[1] = None;
             j_un.available[1] = Available::MaxContent;
-            let jsolver = solver_for_display(jst.display);
+            let jsolver = jst.display.child_solver();
             let (jid, jrun) = if let Some(cid) = cold.lookup_cached(
                 ctx.arena,
                 jk,
@@ -1313,7 +1302,7 @@ fn patch_row_wrap_flex(
                 }
                 continue;
             }
-            let jsolver = solver_for_display(jst.display);
+            let jsolver = jst.display.child_solver();
             let (jid, jrun) = if let Some(nid) =
                 nat_id.filter(|&nid| ctx.arena.with(nid, |f| f.size.height == j_target_h))
             {
@@ -1446,7 +1435,7 @@ fn patch_row_wrap_flex(
             ..Default::default()
         },
         proof: HeightProof::Measured,
-        padding: outer(m.c_pad),
+        padding: physical_sides(m.c_pad),
         border: m.c_border,
         baselines: Baselines {
             first: first_bl,

@@ -2,54 +2,15 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+pub(crate) use exact_layout::logical_size;
 use exact_layout::*;
 
 pub(crate) type U = LayoutUnit;
 
-/// Logical `[inline, block]` pairs `[start, end]` from physical `LayoutSides` (non-RTL-flipped for
-/// axis-aligned low/high indexing where inline-start is handled explicitly by `rtl`).
 #[inline]
 pub(crate) fn physical_axis_sides(writing: Writing, s: LayoutSides) -> [[U; 2]; 2] {
-    match writing.mode {
-        WritingMode::HorizontalTb => [[s.left, s.right], [s.top, s.bottom]],
-        WritingMode::VerticalRl | WritingMode::SidewaysRl => [[s.top, s.bottom], [s.right, s.left]],
-        WritingMode::VerticalLr | WritingMode::SidewaysLr => [[s.top, s.bottom], [s.left, s.right]],
-    }
-}
-
-/// Indices into `[top, right, bottom, left]` for `[inline_low, inline_high]` (unflipped by direction)
-/// and `[block_start, block_end]`.
-#[inline]
-pub(crate) fn axis_side_indices(writing: Writing) -> [[usize; 2]; 2] {
-    match writing.mode {
-        WritingMode::HorizontalTb => [[3, 1], [0, 2]],
-        WritingMode::VerticalRl | WritingMode::SidewaysRl => [[0, 2], [1, 3]],
-        WritingMode::VerticalLr | WritingMode::SidewaysLr => [[0, 2], [3, 1]],
-    }
-}
-
-#[inline]
-pub(crate) fn logical_size(writing: Writing, size: LayoutSize) -> [U; 2] {
-    if writing.mode.is_vertical() {
-        [size.height, size.width]
-    } else {
-        [size.width, size.height]
-    }
-}
-
-#[inline]
-pub(crate) fn physical_size(writing: Writing, [inline, block]: [U; 2]) -> LayoutSize {
-    if writing.mode.is_vertical() {
-        LayoutSize {
-            width: block,
-            height: inline,
-        }
-    } else {
-        LayoutSize {
-            width: inline,
-            height: block,
-        }
-    }
+    let edges = [s.top, s.right, s.bottom, s.left];
+    [writing.axis_sides(0), writing.logical_sides(1)].map(|pair| pair.map(|i| edges[i]))
 }
 
 /// Convert logical `(inline_from_low, block_from_block_start)` of a child box with physical `child_size`

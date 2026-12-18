@@ -222,7 +222,7 @@ pub(super) fn place_simple_abs_children(
             if size[0].is_none() && stretch_x.is_none() {
                 return None;
             }
-            let csolver = super::patch::solver_for_display(cs.display);
+            let csolver = cs.display.child_solver();
             let reused = if cold.has_patched(ch) {
                 None
             } else {
@@ -482,7 +482,7 @@ pub(super) fn place_simple_abs_children(
             cinfo.epoch,
             ch,
             child_size,
-            outer(pad),
+            physical_sides(pad),
             border,
             bls,
             (!is_leaf && cs.display == Display::Block).then_some(ZERO),
@@ -496,7 +496,7 @@ pub(super) fn place_simple_abs_children(
                 parent_solver: Solver::Flex,
                 parent_run,
                 child: ch,
-                child_solver: super::patch::solver_for_display(cs.display),
+                child_solver: cs.display.child_solver(),
                 child_run: Some(crun),
                 fragment: cid,
                 space: sp_id,

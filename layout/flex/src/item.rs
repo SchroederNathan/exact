@@ -504,7 +504,7 @@ impl Item {
                 );
             }
             FrameAnswer::Layout(id) => {
-                let size = dimensions(ctx.arena.with(id, |f| f.size), s.writing)[self.axis];
+                let size = logical_size(s.writing, ctx.arena.with(id, |f| f.size))[self.axis];
                 if s.leaf_sizing.is_replaced()
                     && (s.min_size[self.axis].is_intrinsic_keyword()
                         || s.max_size[self.axis].is_intrinsic_keyword())

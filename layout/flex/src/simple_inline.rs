@@ -555,7 +555,7 @@ fn solve_simple_flex_items(
         }
         let it = &mut items[n];
         it.node = ch;
-        it.padding = outer(pad);
+        it.padding = physical_sides(pad);
         it.border = border;
         it.edges = edges;
         it.margin = margin;
@@ -1378,8 +1378,8 @@ fn solve_simple_flex_items(
                         width: w,
                         height: h,
                     },
-                    outer(it.margin),
-                    outer(c_pad),
+                    physical_sides(it.margin),
+                    physical_sides(c_pad),
                     [false, false],
                 );
             } else {
@@ -1442,7 +1442,7 @@ fn solve_simple_flex_items(
         overflow,
         scroll,
         proof,
-        padding: outer(c_pad),
+        padding: physical_sides(c_pad),
         border: c_border,
         baselines,
         children: placed,

@@ -84,7 +84,7 @@ impl Layout {
             },
             static_writing: c.writing,
             static_rect: Some(StaticPositionRect {
-                size: physical_size(self.inner(), c.writing),
+                size: physical_size(c.writing, self.inner()),
                 align: sides,
             }),
             containing_block: None,

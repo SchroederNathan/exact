@@ -22,15 +22,6 @@ pub(crate) fn block_margins(
     resolve_margins(style, basis, calc).map(physical_sides)
 }
 #[inline]
-pub(super) fn physical_sides([top, right, bottom, left]: [U; 4]) -> LayoutSides {
-    LayoutSides {
-        top,
-        right,
-        bottom,
-        left,
-    }
-}
-#[inline]
 pub(super) fn plain_align(a: GridAlignment) -> bool {
     matches!(
         a,
@@ -82,14 +73,7 @@ pub(crate) fn separate(s: &BoxStyle) -> bool {
         || s.establishes_columns()
 }
 pub fn solver(s: &BoxStyle) -> Solver {
-    match s.display {
-        Display::Flex | Display::InlineFlex => Solver::Flex,
-        Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes => {
-            Solver::Grid
-        }
-        Display::Table => Solver::Table,
-        _ => Solver::Block,
-    }
+    s.display.child_solver()
 }
 pub fn is_inline(s: &BoxStyle) -> bool {
     !positioned(s)

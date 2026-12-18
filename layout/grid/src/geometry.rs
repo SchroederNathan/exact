@@ -17,44 +17,8 @@ pub(crate) fn logical_sides(writing: Writing, s: LayoutSides) -> [[LayoutUnit; 2
     logical_edges(writing, [s.top, s.right, s.bottom, s.left])
 }
 
-pub(crate) fn logical_edges<T: Copy>(
-    writing: Writing,
-    [top, right, bottom, left]: [T; 4],
-) -> [[T; 2]; 2] {
-    let [inline, block] = match writing.mode {
-        WritingMode::HorizontalTb => [[left, right], [top, bottom]],
-        WritingMode::VerticalRl | WritingMode::SidewaysRl => [[top, bottom], [right, left]],
-        WritingMode::VerticalLr => [[top, bottom], [left, right]],
-        WritingMode::SidewaysLr => [[bottom, top], [left, right]],
-    };
-    let inline = if writing.direction == Direction::Rtl {
-        [inline[1], inline[0]]
-    } else {
-        inline
-    };
-    [inline, block]
-}
-
-pub(crate) fn logical_size(writing: Writing, size: LayoutSize) -> [LayoutUnit; 2] {
-    if writing.mode == WritingMode::HorizontalTb {
-        [size.width, size.height]
-    } else {
-        [size.height, size.width]
-    }
-}
-
-pub(crate) fn physical_size(writing: Writing, [inline, block]: [LayoutUnit; 2]) -> LayoutSize {
-    if writing.mode == WritingMode::HorizontalTb {
-        LayoutSize {
-            width: inline,
-            height: block,
-        }
-    } else {
-        LayoutSize {
-            width: block,
-            height: inline,
-        }
-    }
+pub(crate) fn logical_edges<T: Copy>(writing: Writing, edges: [T; 4]) -> [[T; 2]; 2] {
+    [0, 1].map(|axis| writing.logical_sides(axis).map(|side| edges[side]))
 }
 
 pub(crate) fn physical_offset(

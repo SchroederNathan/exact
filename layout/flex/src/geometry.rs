@@ -19,29 +19,8 @@ pub(crate) fn physical(axis: usize, w: Writing) -> usize {
     axis ^ usize::from(vertical(w))
 }
 
-pub(crate) fn dimensions(size: LayoutSize, writing: Writing) -> [U; 2] {
-    let a = [size.width, size.height];
-    [a[physical(0, writing)], a[physical(1, writing)]]
-}
-
-pub(crate) fn physical_size(a: [U; 2], writing: Writing) -> LayoutSize {
-    LayoutSize {
-        width: a[physical(0, writing)],
-        height: a[physical(1, writing)],
-    }
-}
-
 pub(crate) fn side_array(s: LayoutSides) -> [U; 4] {
     [s.top, s.right, s.bottom, s.left]
-}
-
-pub(crate) fn outer(v: [U; 4]) -> LayoutSides {
-    LayoutSides {
-        top: v[0],
-        right: v[1],
-        bottom: v[2],
-        left: v[3],
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -167,7 +146,7 @@ impl BoxMetrics {
             (None, [ZERO; 2])
         };
         Ok(Self {
-            padding: outer(padding),
+            padding: physical_sides(padding),
             border: padding_edge,
             edges,
             ratio,
@@ -366,12 +345,8 @@ impl Container {
 
 pub(crate) fn solver(s: &BoxStyle) -> Solver {
     match s.display {
-        Display::Flex | Display::InlineFlex => Solver::Flex,
-        Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes => {
-            Solver::Grid
-        }
-        Display::Table | Display::TableRow | Display::TableCell => Solver::Table,
-        _ => Solver::Block,
+        Display::TableRow | Display::TableCell => Solver::Table,
+        display => display.child_solver(),
     }
 }
 

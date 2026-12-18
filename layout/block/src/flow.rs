@@ -283,7 +283,7 @@ impl Child {
         if f.metrics.inner(0).is_none() {
             return self.x;
         }
-        let [[lo_idx, hi_idx], _] = logical::axis_side_indices(parent_writing);
+        let [lo_idx, hi_idx] = parent_writing.axis_sides(0);
         let lm = logical::LogicalMargins::from_physical(parent_writing, self.m);
         let auto = |i: usize| s.margin[i] == LengthValue::Auto;
         let (start, end, start_auto, end_auto) = if rtl {
@@ -590,7 +590,7 @@ impl Child {
                         )
                         && s.size[1] == LengthValue::Auto
                     {
-                        let [[lo_idx, hi_idx], _] = logical::axis_side_indices(parent_writing);
+                        let [lo_idx, hi_idx] = parent_writing.axis_sides(0);
                         if s.margin[lo_idx] != LengthValue::Auto
                             && s.margin[hi_idx] != LengthValue::Auto
                         {
@@ -737,7 +737,7 @@ impl Child {
                     )
                     && s.size[1] == LengthValue::Auto
                 {
-                    let [[lo_idx, hi_idx], _] = logical::axis_side_indices(parent_writing);
+                    let [lo_idx, hi_idx] = parent_writing.axis_sides(0);
                     if s.margin[lo_idx] != LengthValue::Auto
                         && s.margin[hi_idx] != LengthValue::Auto
                     {
