@@ -806,8 +806,17 @@ fn seeded_an_account_wrapped_gate_puts_the_stand_in_back_on_remount() {
         let found = remounted(&seen["frames"]);
         assert_eq!(found, Vec::<String>::new(), "{development}: {seen}");
         assert_eq!(seen["cancellations"], 1, "{development}: {seen}");
-        // Seed: wrappers that call the gate without its row.
+        // Account reset reads the mutation table even when the page never sends.
         let mut seeded = page.clone();
+        assert_eq!(html.matches(",mutations=[]").count(), 1, "{development}");
+        seeded["html"] = json!(html.replacen(",mutations=[]", "", 1));
+        let error = hostless(&seeded).unwrap_err();
+        assert!(
+            error.contains("ReferenceError") && error.contains("mutations"),
+            "{error}"
+        );
+
+        // Seed: wrappers that call the gate without its row.
         seeded["html"] = json!(html.replace(ACCOUNT_GATE, "gate(p0)"));
         let found = remounted(&hostless(&seeded).unwrap()["frames"]);
         assert!(kept_the_old_answer(&found), "{development}: {found:?}");
