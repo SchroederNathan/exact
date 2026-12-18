@@ -70,7 +70,7 @@ struct Resolved {
     css: String,
     reading: String,
     unstyled: bool,
-    only_margins: bool,
+    only_width_and_margins: bool,
     font: FontStyle,
     display: Display,
     writing: Writing,
@@ -134,7 +134,7 @@ fn compute(
                 css: String::new(),
                 reading: String::new(),
                 unstyled: false,
-                only_margins: false,
+                only_width_and_margins: false,
                 font: parent.map_or(FontStyle::default(), |p| p.font),
                 display: Display::None,
                 writing: parent.map_or(Writing::default(), |p| p.writing),
@@ -774,7 +774,12 @@ fn compute(
             css,
             reading,
             unstyled: rules.is_empty(),
-            only_margins: rules.keys().all(|key| key.starts_with("margin-")),
+            only_width_and_margins: rules.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "width" | "margin-left" | "margin-right" | "margin-top" | "margin-bottom"
+                )
+            }),
             font,
             display,
             writing,

@@ -252,12 +252,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   a block of text can move a sibling and its descendants together. Leave
   the text unshaped only if all expectations measure border-box sizes in
   sibling subtrees or offsets from relatively positioned ancestors inside
-  those subtrees. Client sizes can change with pixel rounding. The horizontal
-  body may contain only block-level boxes and collapsible whitespace.
-  Require an unstyled root and allow only margins on the body and the
-  text-only blocks. Any floats must stay inside independent formatting
-  contexts below the body. Exclude sticky, out-of-flow or generated boxes,
-  scripted expectation changes and style changes other than width or height.
+  those subtrees. Client sizes can change with pixel rounding. No check
+  may measure the text block or its ancestors. Under an unstyled root,
+  follow horizontal blocks containing block-level boxes and collapsible
+  whitespace. The body may also have plain `br` separators. Along the path
+  to the text allow margins and an automatic, fixed or percentage width.
+  Any floats must stay inside independent formatting contexts below the
+  body. Exclude sticky, out-of-flow or generated boxes, scripted expectation
+  changes and style changes other than width or height. Recheck the
+  containing widths at every layout read.
   Both browser replays retain the text and check viewport overflow.
 
   Anonymous flex and grid items group contiguous text across comments and elements that generate no box. A box,

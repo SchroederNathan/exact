@@ -67,7 +67,8 @@ impl Build<'_, '_, '_> {
         };
         // An intrinsically sized body could pass the label's width to a percentage minimum.
         self.styles[0].unstyled
-            && style.only_margins
+            && style.only_width_and_margins
+            && self.computed[body].style.size[0] == LengthValue::Auto
             && style.writing == Writing::default()
             && !self.checks_sticky_offset
             && self.local_geometry_only(body)

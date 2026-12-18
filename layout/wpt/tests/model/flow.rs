@@ -1,5 +1,6 @@
 use super::{
-    css_whitespace, parity, Child, Display, Document, FloatSide, Position, Resolved, Writing,
+    css_whitespace, parity, Child, Display, Document, FloatSide, LengthValue, Position, Resolved,
+    Writing,
 };
 use crate::mutations::ScriptAction;
 use std::collections::BTreeSet;
@@ -15,7 +16,9 @@ pub(super) fn independent_text(
 ) -> Option<BTreeSet<usize>> {
     let body = doc.elements.iter().position(|node| node.name == "body")?;
     let plain_block = |i: usize| {
-        styles[i].only_margins
+        let width = computed[i].style.size[0];
+        styles[i].only_width_and_margins
+            && (matches!(width, LengthValue::Auto | LengthValue::Px(_)) || width.is_percentage())
             && styles[i].writing == Writing::default()
             && styles[i].display == Display::Block
     };
@@ -41,35 +44,43 @@ pub(super) fn independent_text(
     {
         return None;
     }
+    // The DOM is in preorder. Descend only through blocks whose width
+    // comes from their containing block or an explicit length.
+    let mut groups = vec![false; styles.len()];
     let mut labels = BTreeSet::new();
-    for child in &doc.elements[body].children {
-        match child {
-            Child::Text(text) if !css_whitespace(text) => return None,
-            Child::Element(id) if !styles[*id].hidden => {
-                let i = *id;
-                if !matches!(
-                    styles[i].display,
-                    Display::Block | Display::FlowRoot | Display::Flex | Display::Grid
-                ) {
-                    return None;
-                }
-                let contents = &doc.elements[i].children;
-                if plain_block(i)
-                    && !styles[i].font.monospace()
-                    && contents.iter().all(|c| matches!(c, Child::Text(_)))
-                    && contents
-                        .iter()
-                        .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
-                {
-                    labels.insert(i);
-                }
-            }
-            _ => (),
+    for (i, node) in doc.elements.iter().enumerate().skip(body) {
+        if i != body && (!node.parent.is_some_and(|p| groups[p]) || !plain_block(i)) {
+            continue;
         }
+        if i != body
+            && !styles[i].font.monospace()
+            && node.children.iter().all(|c| matches!(c, Child::Text(_)))
+            && node
+                .children
+                .iter()
+                .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+        {
+            labels.insert(i);
+            continue;
+        }
+        groups[i] = node.children.iter().all(|child| match *child {
+            Child::Text(ref text) => css_whitespace(text),
+            Child::Element(id) => {
+                styles[id].hidden
+                    || matches!(
+                        styles[id].display,
+                        Display::Block | Display::FlowRoot | Display::Flex | Display::Grid
+                    )
+                    || (i == body
+                        && doc.elements[id].name == "br"
+                        && doc.elements[id].attrs.is_empty())
+            }
+        });
     }
-    // Every relative ancestor below the body belongs to a sibling
-    // subtree. Subtracting its origin cancels the translation.
-    let local = |i| i > body && !labels.contains(&i);
+    // A label can change the height of every block around it. An offset
+    // parent in an unaffected subtree moves together with its descendants.
+    let containers: BTreeSet<_> = labels.iter().flat_map(|&i| doc.ancestors(i)).collect();
+    let local = |i| i > body && !labels.contains(&i) && !containers.contains(&i);
     (!labels.is_empty()
         && crate::compare::only_subtree_geometry(doc, local, |i| {
             local(i) && computed[i].style.position == Position::Relative
