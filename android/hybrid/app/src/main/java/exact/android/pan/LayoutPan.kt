@@ -12,8 +12,7 @@ internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int)
 
     fun mounted(scene: SceneState, root: Int): Boolean {
         val node = scene.nodes[id] ?: return false
-        val listeners = (node.motion?.policy ?: 0) and 28
-        return node.mountedAt == mountedAt && listeners == (policy and 28) &&
+        return node.mountedAt == mountedAt &&
             isCanvasTargetLiveInScene(scene, id, generation, root, captured = true)
     }
 
@@ -128,7 +127,7 @@ internal class LayoutPan(
     private fun finish(cancelled: Boolean, vx: Float, vy: Float) {
         if (ended) return
         ended = true
-        if (cancelled && target.policy and 16 != 0) {
+        if (cancelled && (scene.nodes[target.id]?.motion?.policy ?: 0) and 16 != 0) {
             send(target.id, PAN_CANCEL, "")
         } else {
             // The owner must retire the contact even without a release listener.

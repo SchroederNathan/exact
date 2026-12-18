@@ -740,7 +740,7 @@ object AndroidHybridRegressionTest {
         check(events == listOf(Triple(3, pan, "20.0,0.0"), Triple(3, cancel, "")))
         sheet.flags = 0
 
-        for (block in 0..4) {
+        for (block in 0..6) {
             events.clear()
             val active = begin(horizontal)
             active.move(50f, 20f)
@@ -750,10 +750,13 @@ object AndroidHybridRegressionTest {
                 2 -> chart.inert = true
                 3 -> chart.textFlags = 32
                 4 -> chart.motion = motion(30)
+                5 -> chart.motion = motion(23)
+                6 -> chart.motion = motion(15)
             }
             active.refresh()
             active.release(55f, 20f, 80f, 0f)
-            check(events == listOf(Triple(3, pan, "20.0,0.0"), Triple(3, cancel, "")))
+            val end = if (block == 6) Triple(3, release, "0,0") else Triple(3, cancel, "")
+            check(events == listOf(Triple(3, pan, "20.0,0.0"), end)) { "Interruption $block sent $events" }
             chart.flags = 0
             chart.inert = false
             chart.textFlags = 0
