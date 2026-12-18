@@ -524,9 +524,10 @@ fn w10_formatter_cache_zero_rebuilds_at_50_and_500_calls() {
 
     for n in [50usize, 500usize] {
         for i in 0..n {
-            let _ = cat
-                .format_number("en-US", &num_opts, 100.0 + i as f64)
-                .unwrap();
+            let value = 100.0 + i as f64;
+            let text = cat.format_number("en-US", &num_opts, value).unwrap();
+            let parts = cat.format_number_parts("en-US", &num_opts, value).unwrap();
+            assert_eq!(parts.into_iter().map(|p| p.value).collect::<String>(), text);
             let _ = cat
                 .format_datetime("en-US", &dt_opts, 1_736_962_200_000 + (i as i64) * 60_000)
                 .unwrap();
@@ -679,6 +680,13 @@ fn seeded_catalogue_ecma402_defaults_nonfinite_affixes_and_bounded_caches() {
     assert!(cat
         .format_number("en-US", &bad_currency, f64::INFINITY)
         .is_err());
+
+    // The percent pattern can use a different minus sign from the decimal pattern.
+    let parts = cat.format_number_parts("ps-AF", &pct, -0.125).unwrap();
+    assert_eq!(
+        parts.iter().map(|p| p.part_type).collect::<Vec<_>>(),
+        ["literal", "minusSign", "integer", "percentSign"]
+    );
 
     // 4. Private-use extensions collapse to one cache entry, and distinct locales/options
     //    never exceed MAX_FORMATTER_CACHE_ENTRIES in either IntlCatalogue or CollatorCatalogue.

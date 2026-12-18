@@ -661,7 +661,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         });
                     // The entry's own selection reads the guard, whatever binder its links name.
                     let unchecked_environment = style.zip(styles).filter(|(prop, unit)| {
-                        unit.insets.is_none() || (prop.font_math() && unit.font_math.is_none())
+                        unit.insets.is_none()
+                            || (prop.font_math() && unit.font_math.is_none())
+                            || (*prop == P::LINE_HEIGHT && unit.named.is_none())
                     });
                     let mut environment_gap = None;
                     // Explicit lines and spans can leave holes in an automatic row.

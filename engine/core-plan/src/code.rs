@@ -1262,6 +1262,61 @@ pub fn closed_values(
     domain::values::<0>(p, b, false, false, add)
 }
 
+/// A helper can construct a fixed CSS expression after lowering its arguments
+/// to locals. Evaluate only straight-line templates with the plan's own text
+/// conversions. The emitted guard still compares the entire runtime string.
+pub fn fixed_template(
+    p: &exact_plan::Plan,
+    b: &exact_plan::BindingsRow,
+) -> Option<exact_plan::Value> {
+    use exact_core_eval::{op, Scope, Step, Trap};
+    use exact_plan::{Opcode, Stdlib, Value};
+    struct Closed;
+    impl Scope for Closed {
+        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
+            Err(Trap::Malformed { pc })
+        }
+        fn executable(&self, _: u32) -> Option<alloc::rc::Rc<[Step]>> {
+            None
+        }
+        fn cut(&self, _: Option<u32>) -> Option<u16> {
+            None
+        }
+    }
+    let code = p.code(b.expr);
+    let mut reader = exact_plan::bytes::Reader::new(code);
+    let mut steps = Vec::new();
+    let mut joined = false;
+    while !reader.is_empty() {
+        let pc = reader.position();
+        let (opcode, [mut operand, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
+        // Select only the template instructions. A product never links the dynamic resolver.
+        let run: fn(&mut exact_core_eval::Frame<'_>, &Step) -> Result<(), Trap> = match opcode {
+            Opcode::Number => op::number,
+            Opcode::Str => op::string,
+            Opcode::BindLocal => op::bind,
+            Opcode::LoadLocal => op::local,
+            Opcode::DropLocal => op::drop_local,
+            Opcode::Neg => op::neg,
+            Opcode::Return => op::finish,
+            Opcode::Call if operand == Stdlib::ToString as u64 => {
+                operand = Stdlib::ToString.arity() as u64;
+                exact_core_eval::calls::to_string
+            }
+            Opcode::Concat => {
+                joined = true;
+                op::concat
+            }
+            _ => return None,
+        };
+        steps.push(Step { run, pc, operand });
+    }
+    if !joined {
+        return None;
+    }
+    exact_core_eval::run(&steps, p, &mut Closed).ok()
+}
+
 /// [`closed_values`] with the selected guard calls and display option matches.
 pub(crate) fn guarded_values<const SELECT: u32>(
     p: &exact_plan::Plan,

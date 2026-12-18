@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { marked } from 'marked';
 import { site as siteConfig } from '../constants/site.ts';
-import { archivedVersions, LATEST_VERSION } from '../constants/versions.ts';
+import { archivedVersions, CURRENT_DOCS_VERSION, LATEST_VERSION } from '../constants/versions.ts';
 import pages from '../content/pages.json';
 import { bySection, checkSitemapSectionTypes, SITEMAP_SECTION_TYPES } from '../tools/page-lists.ts';
 import { promptOf } from '../tools/prompts.ts';
+import { defaultVersionLabel } from '../tools/snapshot-version.ts';
 
 const latestPages = pages.filter(page => (page.version ?? LATEST_VERSION) === LATEST_VERSION);
 
@@ -408,7 +409,11 @@ test("sitemap.md gives each page its section's type and names what to read first
   const startSite = latestPages.find(page => page.path === '/docs/start-site')!;
   expect(entry('/docs/examples/notes')).toContain(' | Type: Example | ');
   expect(entry('/docs/updates')).toContain(' | Type: How-to | ');
-  for (const path of ['/docs/learn/data', '/docs/learn/interactions']) {
+  expect(entry('/docs/platforms')).toContain(' | Type: Guide | ');
+  for (const platform of ['ios', 'android', 'macos', 'linux', 'windows', 'terminal']) {
+    expect(entry(`/docs/platforms/${platform}`)).toContain(`](${siteConfig.origin}/docs/platforms.md)`);
+  }
+  for (const path of ['/docs/learn/data', '/docs/learn/interactions', '/docs/platforms']) {
     expect(entry(path)).toContain(` | Prerequisites: [${start.title}](${siteConfig.origin}/docs/start.md)`);
   }
   for (const path of ['/docs/learn/data-on-the-web', '/docs/learn/browser-interactions', '/docs/reference/elements', '/docs/reference/web']) {
@@ -429,8 +434,7 @@ test("sitemap.md gives each page its section's type and names what to read first
   expect(missingHtml).not.toContain('Website recipe');
 });
 
-test.if(archivedVersions.length > 0)('archived versions serve noindex HTML, archived Markdown frontmatter, per-version llms.txt, and stay out of sitemap.xml', async () => {
-  const archived = archivedVersions[0];
+for (const archived of archivedVersions) test(`${archived.label} serves the archive banner, noindex HTML, Markdown and llms.txt, and stays out of sitemap.xml`, async () => {
   const prefix = `/docs/${archived.id}`;
   expect(await get(prefix)).toMatchObject({ status: 301, location: `${prefix}/start` });
   expect(await get(`${prefix}/`)).toMatchObject({ status: 301, location: `${prefix}/start` });
@@ -443,6 +447,8 @@ test.if(archivedVersions.length > 0)('archived versions serve noindex HTML, arch
   const html = await htmlRes.text();
   expect([htmlRes.status, htmlRes.headers.get('X-Robots-Tag')]).toEqual([200, 'noindex']);
   expect(html).toContain('<meta name="robots" content="noindex, follow">');
+  expect(html).toContain(`You are viewing archived ${archived.label} docs.`);
+  expect(html).toContain(`Switch to ${defaultVersionLabel(CURRENT_DOCS_VERSION)}`);
 
   const mdRes = await fetch(`${origin}${prefix}/start.md`);
   const md = await mdRes.text();
