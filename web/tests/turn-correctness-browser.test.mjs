@@ -763,7 +763,15 @@ for(const name of ['blur-guard','blur-guard-release','blur-guard-cold-release'])
   expect(Number(after[3])).toBeGreaterThan(0);
   expect(after).toEqual([target,target,target,after[3],[['store',target,target,true],['message',target,target,true]],[]]);
   expect(before).toEqual(cold?home:after);
-  const stale=await run(true,s=>once(s,(s.includes('$c.routeFenceNext=saved.fence;')?'$c.':'')+'routeFenceNext=saved.fence;',''));
+  // A second check drops a stale generation before the next guard reads it.
+  // Disable each protection alone, then both, to expose an escaped reset.
+  const skipRestore=s=>once(s,(s.includes('$c.routeFenceNext=saved.fence;')?'$c.':'')+'routeFenceNext=saved.fence;','');
+  const skipCheck=s=>{
+   const next=(s.includes('if($c.routeFenceNext){const {next}=')?'$c.':'')+'routeFenceNext';
+   return once(s,'if('+next+'){const {next}=', 'if('+next+'&&'+next+'!==saved.fence){const {next}=');
+  };
+  for(const seed of [skipRestore,skipCheck])expect(await run(true,seed)).toEqual([home,home,clean('/detail')]);
+  const stale=await run(true,s=>skipCheck(skipRestore(s)));
   expect(stale[2][4]).toEqual([['store','/detail','/detail',true],['message','/detail','/detail',true]]);
   const early=await run(true,s=>once(s,'routeFenceBump();','routeFenceBump();routeFenceCommit();'));
   expect(early[1][4]).toHaveLength(cold?4:2);
