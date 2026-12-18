@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {registerMountTests} from './delivery-mount-probe.mjs';
 import {fixtureReady} from './support/browser.mjs';
+import {routeScripts} from './support/route-scripts.mjs';
 import {functionEntries, installProbes, readCounts} from './turn-journey-probe.mjs';
 import './delivery-startup-browser.mjs';
 
@@ -18,12 +19,15 @@ const profile = bar.profiles.mobile_lab;
 let browser, output, temp;
 
 async function withDeliveryPage(directory, run, mutate) {
+  const site = join(output, directory);
+  const scripts = routeScripts();
   const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path.startsWith('/regions/')) return scripts.region(site, path);
     const document = path.endsWith('/') ? path + 'index.html' : path + '/index.html';
-    const file = Bun.file(join(output, directory, document));
+    const file = Bun.file(join(site, document));
     if (!await file.exists()) return new Response(null, {status: 404});
-    return new Response(mutate ? mutate(await file.text()) : file, {headers: {'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8'}});
+    return new Response(mutate ? scripts.edit(site, await file.text(), mutate) : file, {headers: {'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8'}});
   }});
   const {targetId, sessionId} = await browser.page();
   const call = (method, params = {}) => browser.cdp.send(method, params, sessionId);
@@ -327,6 +331,8 @@ describe('resource delivery', () => {
           EXACT_DELIVERY_COVERED_OUTPUT: join(temp, 'covered'),
           EXACT_DELIVERY_REFRESH_OUTPUT: join(temp, 'refresh'),
           EXACT_DELIVERY_TIMED_OUTPUT: join(temp, 'timed'),
+          EXACT_DELIVERY_VIEWPORT_OUTPUT: join(temp, 'viewport'),
+          EXACT_DELIVERY_WRITES_OUTPUT: join(temp, 'writes'),
           EXACT_DELIVERY_REFUSAL_OUTPUT: join(temp, 'refusal')},
         stdout: 'inherit', stderr: 'inherit',
       });
@@ -390,37 +396,52 @@ describe('resource delivery', () => {
       }
     }, 30000);
 
-    test(mode + ' a timer refresh opens an earlier read gated by the pending reply', async () => {
-      await withDeliveryPage(join('timed', mode), async ({page, call, held, reply}) => {
-        await call('Page.addScriptToEvaluateOnNewDocument', {source: `
-          let now = 0, wake;
-          window.exactClock = {
-            now: () => now,
-            clear: () => wake = undefined,
-            set: (fire, delay) => wake = {fire, delay},
-          };
-          const send = fetch;
-          window.calls = [];
-          window.fetch = (url, options) => {
-            calls.push([url, options.cache]);
-            return send(url, options);
-          };
-        `});
-        await page.load();
-        await page.evaluate(`${get('open-a')}.click()`);
-        const batch = [[replyURL + '/home', 'reload'], [replyURL + '/item-a', 'reload']];
-        expect(await page.evaluate('calls.splice(0)')).toEqual(batch);
-        await reply(await held('/item-a'), 'First');
-        const detail = `${get('detail-a')}?.textContent`;
-        await fixtureReady(page, 'timer before refresh', `${detail}==='First'`);
-        expect(await page.evaluate('wake.delay')).toBe(300);
-        expect(await page.evaluate('now = 300; wake.fire(); calls.splice(0)')).toEqual(batch);
-        expect(await page.evaluate(detail)).toBe('First');
-        await reply(await held('/item-a', 1), 'Fresh');
-        await fixtureReady(page, 'timer after refresh', `${detail}==='Fresh'`);
-        expect(await page.evaluate('[calls, errors, !!wake]')).toEqual([[], [], false]);
-      });
-    }, 30000);
+    for (const variant of ['timed', 'viewport', 'writes']) {
+      test(mode + ' ' + variant + ' a timer refresh opens an earlier read gated by the pending reply', async () => {
+        const run = seed => withDeliveryPage(join(variant, mode), async ({page, call, held, reply}) => {
+          await call('Page.addScriptToEvaluateOnNewDocument', {source: `
+            let now = 0, wake;
+            window.exactClock = {
+              now: () => now,
+              clear: () => wake = undefined,
+              set: (fire, delay) => wake = {fire, delay},
+            };
+            const send = fetch;
+            window.calls = [];
+            window.fetch = (url, options) => {
+              calls.push([url, options.cache]);
+              return send(url, options);
+            };
+          `});
+          await page.load();
+          await page.evaluate(`${get('open-a')}.click()`);
+          const batch = [[replyURL + '/home', 'reload'], [replyURL + '/item-a', 'reload']];
+          if (variant === 'viewport') expect(await page.evaluate(`Number(${get('width')}.textContent)`)).toBeGreaterThan(0);
+          const first = await page.evaluate('calls.splice(0)');
+          if (seed) {
+            expect(first).toEqual(batch.slice(1));
+            return;
+          }
+          expect(first).toEqual(batch);
+          await reply(await held('/item-a'), 'First');
+          const detail = `${get('detail-a')}?.textContent`;
+          await fixtureReady(page, 'timer before refresh', `${detail}==='First'`);
+          expect(await page.evaluate('wake.delay')).toBe(300);
+          expect(await page.evaluate('now = 300; wake.fire(); calls.splice(0)')).toEqual(batch);
+          expect(await page.evaluate(detail)).toBe('First');
+          await reply(await held('/item-a', 1), 'Fresh');
+          await fixtureReady(page, 'timer after refresh', `${detail}==='Fresh'`);
+          expect(await page.evaluate('[calls, errors, !!wake]')).toEqual([[], [], false]);
+        }, seed ? html => {
+          const ordered = /for\(const index of (\[[\d, ]+\])\)\{const row=(?:\$c\.)?resources\[index\];/g;
+          expect(html.match(ordered)).toHaveLength(1);
+          return html.replace(ordered, (loop, order) =>
+            loop.replace(order, JSON.stringify(JSON.parse(order).map((_, index) => index))));
+        } : undefined);
+        await run(false);
+        await run(true);
+      }, 30000);
+    }
 
     test(mode + ' a refused detail cancels the home request before its late reply', async () => {
       for (const seed of [false, true]) {

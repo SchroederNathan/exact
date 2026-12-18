@@ -1019,10 +1019,13 @@ pub(crate) fn order_gate_rows(source: &mut String, order: &[usize]) -> Result<()
     Ok(())
 }
 
+fn dependent_route_gates(plan: &Plan) -> bool {
+    !crate::resource::sources::keyed(plan) && crate::mutation::can_cycle_gates(plan)
+}
+
 pub(crate) fn repeat_page_gates(plan: &Plan) -> bool {
     (!plan.resource_pages.is_empty() || plan.facts.app_module.has_owned_sources())
-        && !crate::resource::sources::keyed(plan)
-        && crate::mutation::can_cycle_gates(plan)
+        && dependent_route_gates(plan)
 }
 
 pub(crate) fn session(
@@ -1157,7 +1160,9 @@ pub(crate) fn session(
     let viewport = crate::resource::sources::platforms(plan);
     let mut source = select_template(&source, "refresh", requests::refreshable(plan));
     let mut sweep = repeat_page_gates(plan);
-    if !deferred_local && requests::scalar_reads(plan) && crate::mutation::can_cycle_gates(plan) {
+    // A viewport or a mutation changes request handling, not the order in
+    // which a scalar gate can observe another resource's pending flag.
+    if !deferred_local && !sweep && dependent_route_gates(plan) {
         match crate::derive::reply_order(plan, true) {
             Ok(order) => order_gate_rows(&mut source, &order)?,
             Err("derives.cycle") => sweep = true,

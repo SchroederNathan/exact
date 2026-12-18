@@ -462,6 +462,47 @@ fn delivery_covered_publications() {
         ],
     );
     delivery_variant(&timed, "EXACT_DELIVERY_TIMED_OUTPUT");
+    let viewport = edit(
+        &timed,
+        &[
+            (
+                "component App:",
+                "type Window = { width: number }\ncomponent App:",
+            ),
+            ("when pending(a)", "when waiting"),
+            (
+                "  view:",
+                concat!(
+                    "  resource viewport = exactViewport() as shape Window\n",
+                    "  derive waiting = pending(a)\n  view:",
+                ),
+            ),
+            (
+                "      button press=previous",
+                "      text `${viewport.width}` testId=\"width\"\n      button press=previous",
+            ),
+        ],
+    );
+    delivery_variant(&viewport, "EXACT_DELIVERY_VIEWPORT_OUTPUT");
+    let writes = edit(
+        &timed,
+        &[
+            (
+                "component App:",
+                concat!(
+                    "source save() -> Reply:\n",
+                    "  url \"https://delivery.example/save\"\n  method \"POST\"\n",
+                    "component App:\n  mutation saved as shape Reply\n",
+                    "  action saveDetail:\n    send saved = save()",
+                ),
+            ),
+            (
+                "      button press=previous",
+                "      button press=saveDetail:\n        text \"Save\"\n      button press=previous",
+            ),
+        ],
+    );
+    delivery_variant(&writes, "EXACT_DELIVERY_WRITES_OUTPUT");
     let refusal = edit(
         &timed,
         &[
