@@ -158,6 +158,22 @@ export function blurRedirectTests(page,once){
   });
  }
 
+ for(const [name,kind,path,method] of [
+  ['blur-window-reset','push','/other','pushState'],
+  ['blur-window-reset-release','cold','/redirect','replaceState'],
+ ]){
+  test(name+' discards the queued window when blur resets the guarded session',async()=>{
+   const init=`window.effects=(${trackWindows})();
+    BroadcastChannel.prototype.postMessage=({type})=>{if(type)effects.push(['message',type])}`;
+   const run=mutate=>sendEdit(name,kind,mutate,'/detail',init,
+    '[editState(),Number(navigation.currentEntry.getState().authGen)>0,effects]');
+   const edit=[nativeEdit,path,path,'/detail','/detail',false,[[method,path,'/detail',false]],[[path,'/detail']],[]];
+   expect(await run()).toEqual([edit,true,[]]);
+   const stale=await run(s=>once(s,'if(issued!==','if(false&&issued!=='));
+   expect(stale).toEqual([edit,true,[['open','/detail',path],['focus',path],['message','focus']]]);
+  });
+ }
+
  test('a cold redirect replays the edit captured before blur',async()=>{
   const read=await sendEdit('blur-cold-edit-release','cold');
   expect(read).toEqual([nativeEdit,'/redirect','/redirect','fresh','fresh',true,

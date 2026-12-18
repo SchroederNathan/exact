@@ -99,9 +99,22 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census, data_module: 
     // Loading a route view can replay the entire action. Validate each attempt
     // but open the window only on acceptance. Links can run outside a turn.
     let (deliver, end) = if crate::commands::selected(plan).queues_window(plan, data_module) {
-        ("if(browserCommands)browserCommands.push([deliverWindow]);else deliverWindow();function deliverWindow(){", "}")
+        let (issue, check) = if has_guards {
+            (
+                "const issued=routeAuthGen;",
+                "if(issued!==routeAuthGen)return;",
+            )
+        } else {
+            ("", "")
+        };
+        let queue =
+            "if(browserCommands)browserCommands.push([deliverWindow]);else deliverWindow();";
+        (
+            format!("{issue}{queue}function deliverWindow(){{{check}"),
+            "}",
+        )
     } else {
-        ("", "")
+        (String::new(), "")
     };
     let link_click = if has_link_window(plan) {
         "r.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=(e.composedPath?e.composedPath():[e.target]).find(n=>n&&n.nodeType===1&&n.tagName==='A'&&n.dataset&&n.dataset.routeWindow);if(!a)return;const m=a.dataset.routeWindow,h=a.getAttribute('href');if(!h)return;e.preventDefault();routeOpenWindow(h,m==='reuse'?true:m==='new'?false:undefined);});"

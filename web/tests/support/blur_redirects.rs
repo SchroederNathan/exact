@@ -43,6 +43,23 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     publish("blur-window-release", &window, false);
     let warm = replace_fixture(&window, r#"nav = push(nav, "/redirect")"#, redirect.trim());
     publish("blur-window", &warm, true);
+    for (name, source, action, target, dev) in [
+        ("blur-window-reset", &warm, redirect.trim(), "/other", true),
+        (
+            "blur-window-reset-release",
+            &window,
+            r#"nav = push(nav, "/redirect")"#,
+            "/redirect",
+            false,
+        ),
+    ] {
+        let reset = replace_fixture(
+            &guarded_detail(source),
+            action,
+            &format!("nav = reset(nav, \"{target}\")"),
+        );
+        publish(name, &reset, dev);
+    }
     let key = replace_fixture(&cold, "    showModal(\"notice\")\n", "");
     let scroll = replace_fixture(
         &key,
