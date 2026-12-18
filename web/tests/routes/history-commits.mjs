@@ -338,7 +338,7 @@ const blurOnPush = (id, url, blur) => async ({page}) => {
   await frame(page);
   const [state,blurs,calls] = await page.evaluate('[matrix.read(),matrix.blurs,matrix.calls]');
   assertFrame('blur settles before history',state,{url,view:url,blur});
-  assert.deepEqual(blurs,['/detail'],'blur sees the patched detail view before the history write');
+  assert.deepEqual(blurs,['/'],'blur runs while the departing view is still mounted');
   assert.deepEqual(calls,[['pushState',url,url,0]],'blur supplies one final history operation');
 };
 
