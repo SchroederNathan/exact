@@ -8,11 +8,7 @@ impl GridBaselines {
     fn export(&self, rows: &AxisSizing, start: LayoutUnit) -> Baselines {
         let line = |row, last, fallback| {
             let first = self.shared[1][0].get(&row);
-            let end = if self.from_cells {
-                None
-            } else {
-                self.shared[1][1].get(&(row + 1))
-            };
+            let end = self.shared[1][1].get(&(row + 1));
             if first.is_none() && end.is_none() {
                 return fallback;
             }

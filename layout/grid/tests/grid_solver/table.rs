@@ -35,20 +35,26 @@ fn table_baselines_come_from_the_edge_rows_even_with_captions() {
         assert_eq!(table.baselines.last, Some(px(38)));
 
         let cell = items[2];
-        let mut updated = job.tree().style(cell).clone();
-        updated.align_self = AlignSelf::Baseline;
-        assert_eq!(
-            job.write(move |tree| tree.set_style(cell, updated)),
-            WriteDisposition::Applied
-        );
-        job.start(root, ConstraintSpace::default(), Solver::Table)
-            .unwrap();
-        let (id, _, spent) = finish(&mut job, budget);
-        assert!(spent <= budget);
-        let edited = job.arena().get(id);
-        assert_eq!(edited.size, table.size);
-        assert_eq!(edited.baselines.first, Some(px(23)));
-        assert_eq!(edited.baselines.last, Some(px(33)));
+        for (alignment, last) in [
+            (AlignSelf::Baseline, 33),
+            (AlignSelf::Auto, 38),
+            (AlignSelf::LastBaseline, 33),
+        ] {
+            let mut updated = job.tree().style(cell).clone();
+            updated.align_self = alignment;
+            assert_eq!(
+                job.write(move |tree| tree.set_style(cell, updated)),
+                WriteDisposition::Applied
+            );
+            job.start(root, ConstraintSpace::default(), Solver::Table)
+                .unwrap();
+            let (id, _, spent) = finish(&mut job, budget);
+            assert!(spent <= budget);
+            let edited = job.arena().get(id);
+            assert_eq!(edited.size, table.size);
+            assert_eq!(edited.baselines.first, Some(px(23)));
+            assert_eq!(edited.baselines.last, Some(px(last)));
+        }
     }
 }
 
