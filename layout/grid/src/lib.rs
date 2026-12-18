@@ -702,9 +702,10 @@ impl GridFrame {
                 let measured = logical_size(parent.writing, f_size);
                 let mut size = measured[axis];
                 // A row-dependent height contributes the fitted width through
-                // the ratio, even if taller content overflows the item.
+                // the ratio. A table grows to fit taller cells instead.
                 if axis == 1
                     && !orthogonal
+                    && style.display != Display::Table
                     && !style.leaf_sizing.is_replaced()
                     && depends_on_area(style.size[1], calc)
                 {

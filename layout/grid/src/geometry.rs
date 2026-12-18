@@ -405,7 +405,10 @@ pub(super) fn ratio_column_sizes(
     let sizes = fit.apply(content);
     let preferred = indefinite.border_size(style, 0, style.size[0], edges[0], calc)?;
     let bounds = indefinite.border_limits(style, 0, edges[0], calc)?;
-    let bounds = sizes.inline_limits(style, bounds, None, false);
+    let mut bounds = sizes.inline_limits(style, bounds, None, false);
+    if style.display == Display::Table {
+        bounds[0] = bounds[0].max(content.min_content);
+    }
     Ok(sizes.constrained(bounds, style.size[0].intrinsic_keyword(), preferred))
 }
 
@@ -503,12 +506,12 @@ impl ItemGeometry {
             }
             // CSS Grid 2 §6.2 uses block sizing under normal alignment
             // for a ratio box. Flow solvers already size an automatic
-            // inline axis from its offer. A host leaf needs that used
-            // size as a constraint when there is no block preference.
-            let normal_inline = measured
-                && !orthogonal
+            // inline axis from its offer. Supply it to host leaves and
+            // to shrink-wrapping tables while the row is unresolved.
+            let normal_inline = !orthogonal
                 && grid_axis == 0
-                && align[1] != AlignSelf::Stretch
+                && (measured && align[1] != AlignSelf::Stretch
+                    || measure && style.display == Display::Table)
                 && resolve_length(style.size[1], child_basis[1], calc)?.is_none();
             // A replaced leaf fits intrinsic limits to an explicit stretch
             // target itself. Normal alignment keeps its natural dimensions.

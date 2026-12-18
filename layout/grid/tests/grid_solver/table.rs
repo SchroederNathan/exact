@@ -1,5 +1,38 @@
 use super::*;
 
+fn grid_with_table(
+    grid: BoxStyle,
+    table: BoxStyle,
+    cell: Option<[f32; 2]>,
+    budget: u32,
+) -> (LayoutSize, LayoutSize) {
+    let (mut tree, root, items) = fixture(grid, 1);
+    tree.set_style(items[0], table);
+    if let Some(size) = cell {
+        tree.insert(
+            Some(items[0]),
+            BoxStyle {
+                size: size.map(LengthValue::Px),
+                ..Default::default()
+            },
+        );
+    }
+    let mut solvers = registry();
+    solvers.table = solvers.grid;
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+    let (id, _, _) = run(&mut job, root, budget);
+    (job.arena().get(id).size, geometry(&job, id)[0].1)
+}
+
+fn check_grid_table(size: [f32; 2], row: GridTrackSize, table: BoxStyle, expected: [i32; 2]) {
+    for budget in [1, u32::MAX] {
+        let mut style = source(vec![GridTrackSize::Auto], vec![row.clone()]);
+        style.size = size.map(LengthValue::Px);
+        let (_, item) = grid_with_table(style, table.clone(), None, budget);
+        assert_eq!([item.width, item.height], expected.map(px));
+    }
+}
+
 #[test]
 fn a_table_fits_the_offer_between_intrinsic_limits() {
     for width in [
@@ -240,5 +273,102 @@ fn extra_table_height_follows_the_row_minimums() {
             [1441, 3295]
         );
         assert_eq!(rows[1].0.y, px(4) + rows[0].1.height);
+    }
+}
+
+#[test]
+fn a_ratio_table_accounts_for_the_row_during_column_review() {
+    for (size, align_self, expected) in [
+        ([20., 70.], AlignSelf::Normal, [35, 70]),
+        ([20., 70.], AlignSelf::Start, [20, 40]),
+        ([24., 32.], AlignSelf::Stretch, [24, 48]),
+    ] {
+        let table = BoxStyle {
+            display: Display::Table,
+            aspect_ratio: Some(AspectRatio::new(1., 2.)),
+            align_self,
+            ..Default::default()
+        };
+        check_grid_table(size, GridTrackSize::Auto, table, expected);
+    }
+}
+
+#[test]
+fn a_ratio_table_contributes_to_the_row_before_percent_height_resolves() {
+    let auto = GridTrackSize::Auto;
+    let definite = GridTrackSize::Length(LengthValue::Px(32.));
+    for (row, align, percent, expected) in [
+        (auto.clone(), AlignSelf::Normal, 1., [24, 48]),
+        (auto.clone(), AlignSelf::Normal, 0.5, [12, 24]),
+        (auto.clone(), AlignSelf::Stretch, 0.5, [24, 24]),
+        (auto, AlignSelf::Start, 1., [16, 32]),
+        (definite, AlignSelf::Normal, 1., [16, 32]),
+    ] {
+        let mut table = BoxStyle {
+            display: Display::Table,
+            aspect_ratio: Some(AspectRatio::new(1., 2.)),
+            size: [LengthValue::Auto, LengthValue::Percent(percent)],
+            ..Default::default()
+        };
+        table.grid_item.justify_self = GridAlignment::Standard(align);
+        check_grid_table([24., 32.], row.clone(), table.clone(), expected);
+        table.writing.mode = WritingMode::VerticalRl;
+        table.size.swap(0, 1);
+        check_grid_table([24., 32.], row, table, expected);
+    }
+}
+
+#[test]
+fn an_orthogonal_ratio_table_counts_its_margins_once_per_row_pass() {
+    let mut table = BoxStyle {
+        display: Display::Table,
+        aspect_ratio: Some(AspectRatio::new(1., 2.)),
+        size: [LengthValue::Percent(1.), LengthValue::Auto],
+        margin: [LengthValue::Px(3.); 4],
+        ..Default::default()
+    };
+    table.writing.mode = WritingMode::VerticalRl;
+    check_grid_table([20., 70.], GridTrackSize::Auto, table, [38, 76]);
+}
+
+#[test]
+fn a_ratio_table_uses_its_row_as_the_percentage_basis() {
+    let mut table = BoxStyle {
+        display: Display::Table,
+        aspect_ratio: Some(AspectRatio::new(2., 1.)),
+        size: [LengthValue::Auto, LengthValue::Percent(0.5)],
+        ..Default::default()
+    };
+    table.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Stretch);
+    let row = GridTrackSize::Length(LengthValue::Px(32.));
+    check_grid_table([17., 51.], row, table, [32, 16]);
+}
+
+#[test]
+fn a_tall_cell_sets_the_row_before_the_table_resolves_its_percentage_height() {
+    for budget in [1, u32::MAX] {
+        let mut grid = source(vec![GridTrackSize::Auto], vec![GridTrackSize::Auto]);
+        grid.size = [24., 32.].map(LengthValue::Px);
+        let mut table = source(vec![GridTrackSize::Auto], vec![]);
+        table.display = Display::Table;
+        table.aspect_ratio = Some(AspectRatio::new(2., 1.));
+        table.size[1] = LengthValue::Percent(1.);
+        let (_, item) = grid_with_table(grid, table, Some([15., 45.]), budget);
+        assert_eq!([item.width, item.height], [px(90), px(45)]);
+    }
+}
+
+#[test]
+fn the_column_review_keeps_the_cell_minimum_above_the_transferred_width() {
+    for budget in [1, u32::MAX] {
+        let mut grid = source(vec![GridTrackSize::Auto], vec![]);
+        grid.size[0] = LengthValue::Keyword(SizeKeyword::MaxContent);
+        let mut table = source(vec![GridTrackSize::Auto], vec![]);
+        table.display = Display::Table;
+        table.aspect_ratio = Some(AspectRatio::new(2., 1.));
+        table.size[1] = LengthValue::Px(35.);
+        table.max_size[0] = LengthValue::Px(50.);
+        let (parent, item) = grid_with_table(grid, table, Some([110., 10.]), budget);
+        assert_eq!([parent.width, item.width], [px(110); 2]);
     }
 }
