@@ -3,6 +3,7 @@ import UIKit
 // The card's background and its separator path share one coordinate system.
 // Moving the scroll view or its adjusted edge never moves individual lines.
 @MainActor final class GroupedLines {
+  let sidebars = SidebarLists()
   private var shapes: [UInt32: CAShapeLayer] = [:]
 
   func retire(_ id: UInt32, _ departing: Bool) {
@@ -39,7 +40,16 @@ import UIKit
     }
     for id in touched { changed(id) }
     for id in ancestors where !touched.contains(id) { changed(id) }
+    updateSidebars(host, touched, ancestors)
+    draw(host, snapshot, cards)
+  }
+
+  func draw(_ host: SessionView, _ snapshot: Snapshot, _ cards: Set<UInt32>) {
     for card in cards {
+      if sidebarCard(host, card) {
+        retire(card, false)
+        continue
+      }
       let path = CGMutablePath()
       var pending: CGRect?
       for id in snapshot.children(card) {
@@ -82,12 +92,9 @@ import UIKit
   // the current text size, the row's gap and any padding the author supplied.
   private func contentEdge(_ row: ExactSceneNode, _ snapshot: Snapshot, _ rtl: Bool) -> CGFloat {
     for id in snapshot.children(row.node) {
-      guard let child = snapshot.node(id), !child.frame.isEmpty else { continue }
-      if child.kind == SceneKind.image.rawValue,
-        let source: ExactSceneImageSource = snapshot.row(id, .imagesource), source.kind == 2
-      {
-        continue
-      }
+      guard let child = snapshot.node(id), !child.frame.isEmpty,
+        !groupedSymbol(snapshot, child)
+      else { continue }
       return rtl ? row.frame.width - child.frame.maxX : child.frame.minX
     }
     return groupedSeparatorEnd
@@ -97,3 +104,15 @@ import UIKit
 @MainActor func paintGroupedLines(_ host: SessionView, _ id: UInt32) {
   host.groupedLines.paint(host, id)
 }
+
+@MainActor func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage
+  .SymbolConfiguration?
+{
+  guard let site: ExactSceneSite = snapshot.row(id, .site), site.grouped_edges & 8 != 0 else {
+    return nil
+  }
+  return UIListContentConfiguration.cell().imageProperties.preferredSymbolConfiguration
+}
+
+@inline(__always) private func sidebarCard<T: UIView>(_: T, _: UInt32) -> Bool { false }
+@inline(__always) private func updateSidebars<T: UIView>(_: T, _: Set<UInt32>, _: Set<UInt32>) {}

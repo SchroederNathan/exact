@@ -403,6 +403,10 @@ enum Composition<'a> {
 }
 
 impl Packages {
+    pub(in crate::build) fn has_module(&self, name: &str) -> bool {
+        self.providers.iter().any(|p| p.module == name)
+    }
+
     /// Publish a fixed registration surface even when the sample app does not use every entry.
     pub(in crate::build) fn enable_installed_abi(&mut self) {
         self.installed_abi = true;
@@ -471,6 +475,11 @@ impl Packages {
         !self.providers.is_empty() && self.legacy.is_empty() && self.legacy_root.is_none()
     }
 
+    /// SwiftPM keeps its own checkout and build directory with the app.
+    pub fn shares_compiler_work(&self) -> bool {
+        self.legacy.is_empty() && self.legacy_root.is_none() && !self.graph.has_packages()
+    }
+
     pub fn attach_development(
         &self,
         ctx: &Build<'_>,
@@ -486,6 +495,22 @@ impl Packages {
         Ok(())
     }
 
+    // A provider can import an earlier provider from the same output
+    // directory. Preserve that order if a source names a sibling.
+    fn independent_providers(&self) -> bool {
+        self.shares_compiler_work()
+            && self.providers.len() > 1
+            && self.providers.iter().all(|p| {
+                p.sources.iter().all(|path| {
+                    fs::read_to_string(path).is_ok_and(|source| {
+                        self.providers.iter().all(|other| {
+                            p.module == other.module || !source.contains(&other.module)
+                        })
+                    })
+                })
+            })
+    }
+
     fn compile_providers(
         &self,
         ctx: &Build<'_>,
@@ -497,9 +522,12 @@ impl Packages {
         let mut args = Vec::new();
         let mut search = Vec::new();
         if let Some(root) = &self.legacy_root {
+            graph.select(root)?;
             graph.frameworks(root, ctx.sdk_name)?;
         }
         if self.providers.is_empty() {
+            search.extend(graph.build(ctx, &self.lock, &mut args)?);
+            args.extend_from_slice(&search);
             graph.link(ctx.resources, ctx.triple, &mut args)?;
             return Ok((args, search));
         }
@@ -532,22 +560,40 @@ impl Packages {
                 .flatten()
                 .cloned(),
         );
-        for provider in &self.providers {
+        let compile = |provider: &Provider| {
             let name = &provider.module;
-            if separate {
-                registry.push_str("internal ");
-            }
-            writeln!(registry, "import {name}").unwrap();
             let glue = ctx.out.join(format!("{name}Bindings.swift"));
             fs::write(&glue, &provider.bindings).map_err(|e| e.to_string())?;
             let mut files = provider.sources.clone();
             files.push(glue);
-            let output = ctx.compile(name, &files, &search, product, flags)?;
-            args.push(if matches!(product, Product::InstalledProvider) {
-                output.display().to_string()
+            ctx.compile(name, &files, &search, product, flags)
+        };
+        let parallel = matches!(mode, Composition::Development)
+            && ctx.sdk_name == "macosx"
+            && self.independent_providers();
+        for group in self.providers.chunks(if parallel { 4 } else { 1 }) {
+            let outputs = if let [only] = group {
+                vec![compile(only)?]
             } else {
-                format!("-l{name}")
-            });
+                std::thread::scope(|scope| {
+                    let jobs: Vec<_> = group.iter().map(|p| scope.spawn(|| compile(p))).collect();
+                    jobs.into_iter()
+                        .map(|job| job.join().map_err(|_| "Swift provider build panicked")?)
+                        .collect::<Result<Vec<_>, String>>()
+                })?
+            };
+            for (provider, output) in group.iter().zip(outputs) {
+                let name = &provider.module;
+                if separate {
+                    registry.push_str("internal ");
+                }
+                writeln!(registry, "import {name}").unwrap();
+                args.push(if matches!(product, Product::InstalledProvider) {
+                    output.display().to_string()
+                } else {
+                    format!("-l{name}")
+                });
+            }
         }
         args.extend(libs);
         args.extend(frameworks);
@@ -635,9 +681,11 @@ impl Packages {
                 args.push("-lExactRegistration".into());
             }
         }
-        // On AppKit scanning tiny app targets for replay costs more than compiling them.
         if separate && ctx.sdk_name == "macosx" {
-            flags = strings(&["-Onone"]);
+            flags[0] = "-Onone".into();
+            if self.providers.len() == 1 || self.graph.has_packages() {
+                flags.truncate(1);
+            }
         }
         if ctx.sdk_name == "iphoneos" && std::env::var_os("EXACT_DEVICE_DSYM").is_some() {
             flags.push("-gline-tables-only".into());
@@ -661,6 +709,9 @@ impl Packages {
         }
         self.emit_registration(&mut registry, mode);
         if separate {
+            if ctx.sdk_name == "macosx" {
+                flags.truncate(1);
+            }
             ctx.compile_registration(registry, &search, Product::PublicAPI, &flags)?;
             registry =
                 "@_exported import ExactAppModules\n@_exported import ExactRegistration\n".into();
@@ -675,156 +726,22 @@ impl Packages {
         Ok(args)
     }
 }
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn selects_a_live_provider_and_emits_an_ordered_subscription() {
-        let app = tempfile::tempdir().unwrap();
-        let root = app.path();
-        let dir = root.join("modules/first");
-        fs::create_dir_all(dir.join("ios")).unwrap();
-        fs::write(dir.join("ios/Provider.swift"), "").unwrap();
-        fs::write(
-            root.join("app.json"),
-            r#"{"app":{"id":"dev.exact.live","name":"Live"},"packages":["local/first"]}"#,
-        )
-        .unwrap();
-        fs::write(
-            dir.join("module.contract"),
-            "module:\n  stream samples: string lossless(10)\n",
-        )
-        .unwrap();
-        let entry = root.join("app.contract");
-        fs::write(
-            &entry,
-            r#"use samples from "local/first"
-component App:
-  resource latest = samples() as shape string
-  view:
-    text latest
-"#,
-        )
-        .unwrap();
-        let plan = contract::compile_path(&entry).unwrap();
-        let local = ios(&plan, root).unwrap();
-        assert!(local.providers[0].bindings.contains("AsyncStream<String>"));
-        assert!(local.calls);
-    }
-
-    #[test]
-    fn permission_requires_an_app_declared_purpose_for_the_selected_grant() {
-        let app = tempfile::tempdir().unwrap();
-        let root = app.path();
-        let dir = root.join("modules/camera");
-        fs::create_dir_all(dir.join("ios")).unwrap();
-        fs::write(dir.join("ios/Provider.swift"), "").unwrap();
-        fs::write(
-            dir.join("module.contract"),
-            "module:\n  requires media.camera\n  present scan() -> string\n",
-        )
-        .unwrap();
-        let entry = root.join("app.contract");
-        fs::write(
-            &entry,
-            r#"use scan from "local/camera"
-component App:
-  mutation answer as shape string
-  action capture:
-    send answer = scan()
-  view:
-    button "Scan" press=capture
-"#,
-        )
-        .unwrap();
-        let mut manifest = serde_json::json!({"app":{"name":"Scan","id":"test.scan"},"packages":["local/camera"],"grants":["media.camera"]});
-        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-        let plan = contract::compile_path(&entry).unwrap();
-        let refused = resolve(&plan, root, Target::Ios).err().unwrap();
-        assert!(refused.contains("NSCameraUsageDescription"), "{refused}");
-        manifest["apple"] =
-            serde_json::json!({"permissions":{"NSCameraUsageDescription":"Scan item codes."}});
-        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-        let package = resolve(&plan, root, Target::Ios).unwrap();
-        assert_eq!(
-            package.purposes["NSCameraUsageDescription"],
-            "Scan item codes."
-        );
-        fs::write(
-            dir.join("module.contract"),
-            "module:\n  requires auth.redirect\n  present scan() -> string\n",
-        )
-        .unwrap();
-        manifest["grants"] = serde_json::json!(["auth.redirect"]);
-        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-        let plan = contract::compile_path(&entry).unwrap();
-        let refused = resolve(&plan, root, Target::Ios).err().unwrap();
-        assert!(refused.contains("urlSchemes"), "{refused}");
-        manifest["host"] = serde_json::json!({"ios":{"urlSchemes":["appauth"]}});
-        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-        let package = resolve(&plan, root, Target::Ios).unwrap();
-        assert!(package.callbacks.contains("appauth") && package.purposes.is_empty());
-        manifest["protocol_handlers"] = serde_json::json!([
-            {"protocol":"sample","url":"/p/%s"},
-            {"protocol":"appauth","url":"/unexpected/%s"}
-        ]);
-        fs::create_dir_all(dir.join("macos")).unwrap();
-        fs::write(dir.join("macos/Provider.swift"), "").unwrap();
-        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-        let ios = resolve(&plan, root, Target::Ios).unwrap();
-        assert_eq!(ios.url_schemes(), ["sample", "appauth"]);
-        assert!(!ios.routes.contains_key("appauth"));
-        let fallback = resolve(&plan, root, Target::Macos).unwrap();
-        assert_eq!(fallback.callbacks.len(), 2);
-        assert!(fallback.routes.is_empty());
-        manifest["host"]["macos"] = serde_json::json!({"urlSchemes":["appauth"]});
-        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-        let mac = resolve(&plan, root, Target::Macos).unwrap();
-        assert_eq!(mac.url_schemes(), ios.url_schemes());
-        assert_eq!(mac.routes, ios.routes);
-    }
-
-    #[test]
-    fn only_reachable_providers_supply_views_on_the_selected_host() {
-        let app = tempfile::tempdir().unwrap();
-        let root = app.path();
-        let mut plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
-        fs::write(root.join("app.json"), r#"{"app":{"id":"dev.exact.providers"},"packages":["local/first","local/other","local/unused"]}"#).unwrap();
-        assert!(resolve(&plan, root, Target::Ios)
-            .unwrap()
-            .providers
-            .is_empty());
-        for slug in ["first", "other"] {
-            let dir = root.join("modules").join(slug);
-            let package = format!("local/{slug}");
-            let tag = format!("local-s5-{slug}-map-view");
-            plan.add_view(&tag, (&package, &package), false, &[], "");
-            fs::create_dir_all(dir.join("ios")).unwrap();
-            fs::write(
-                dir.join("module.contract"),
-                "module:\n  view map-view:\n    prop city: string\n",
-            )
-            .unwrap();
-            fs::write(dir.join("ios/Provider.swift"), "").unwrap();
-        }
-        let providers = resolve(&plan, root, Target::Ios).unwrap();
-        assert_eq!(providers.providers.len(), 2);
-        assert!(providers.providers[0].bindings.contains("FirstModule.self"));
-        assert!(providers.providers[1].bindings.contains("OtherModule.self"));
-        assert!(resolve(&plan, root, Target::Macos).is_err());
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(
-                root.join("app.json"),
-                root.join("modules/first/ios/Other.swift"),
-            )
-            .unwrap();
-            assert!(resolve(&plan, root, Target::Ios).is_err());
-        }
-    }
+const READING_TYPES: &str = "type Reading = { value: number? }
+type Report = {
+  id: string,
+  label: string?,
+  flag: bool?,
+  reading: Reading?,
+  samples: number[]?,
+  values: option<number>[],
 }
+";
+
+#[cfg(test)]
+#[path = "local_tests.rs"]
+mod tests;
 
 #[cfg(all(test, target_os = "macos"))]
 #[test]
@@ -899,7 +816,25 @@ let package = Package(name:"TwoReader", products:[.library(name:"TwoReader",targ
             format!("public func readLabel() -> String {{ \"{title}\" }}"),
         )
         .unwrap();
-        fs::write(dir.join("module.contract"),"module:\n  requires media.camera\n  requires auth.redirect\n  async read(label: string) -> string\n  async echo(value: bytes) -> bytes\n  stream progress: string latest-value\n  view tap-view:\n    prop label: string\n    event changed(value: string)\n    command focus() once\n").unwrap();
+        fs::write(
+            dir.join("module.contract"),
+            format!(
+                "{READING_TYPES}module:
+  requires media.camera
+  requires auth.redirect
+  async read(label: string) -> string
+  async echo(value: bytes) -> bytes
+  async reading(value: number?) -> Reading
+  async report(input: Report) -> Report
+  stream progress: string latest-value
+  view tap-view:
+    prop label: string
+    event changed(value: string)
+    command focus() once
+"
+            ),
+        )
+        .unwrap();
         fs::write(
             dir.join("macos/Provider.swift"),
             r#"import AppKit
@@ -925,6 +860,12 @@ final class NAMEModule: ExactModule {
         continuation.yield("last")
         continuation.finish()
       }
+    }
+    func reading(context: CallContext, args: LocalNAME_ReadingArgs) async throws -> Reading {
+      Reading(value: args.value)
+    }
+    func report(context: CallContext, args: LocalNAME_ReportArgs) async throws -> Report {
+      args.input
     }
     func echo(context: CallContext, args: LocalNAME_EchoArgs) async throws -> [UInt8] { args.value }
     func read(context: CallContext, args: LocalNAME_ReadArgs) async throws -> String {
@@ -992,6 +933,24 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     let module = manager.module(LocalOneProvider())!
     let bytes = try await LocalOneInvoke(module, "read", context, Data(#"{"label":"!"}"#.utf8))
     precondition(String(decoding: bytes, as: UTF8.self) == #""One!""#)
+    func checkRecord(_ reply: Data, _ expected: Data) throws {
+      let actual = try JSONSerialization.jsonObject(with: reply) as! NSDictionary
+      let record = try JSONSerialization.jsonObject(with: expected) as! NSDictionary
+      precondition(actual == record)
+    }
+    for reading in [#"{"value":42}"#, #"{"value":null}"#] {
+      let input = Data(reading.utf8)
+      let reply = try await LocalOneInvoke(module, "reading", context, input)
+      try checkRecord(reply, input)
+    }
+    for report in [
+      #"{"id":"a","label":null,"flag":null,"reading":null,"samples":null,"values":[1,null]}"#,
+      #"{"id":"b","label":"","flag":false,"reading":{"value":null},"samples":[0],"values":[]}"#
+    ] {
+      let input = Data(#"{"input":\#(report)}"#.utf8)
+      let reply = try await LocalOneInvoke(module, "report", context, input)
+      try checkRecord(reply, Data(report.utf8))
+    }
     let echo = try await LocalOneInvoke(module, "echo", context, Data(#"{"value":"YWJj"}"#.utf8))
     precondition(String(decoding: echo, as: UTF8.self) == #""YWJj""#)
     do {

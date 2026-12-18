@@ -1,7 +1,7 @@
 //! Plan bytes are untrusted. Every table operand of every opcode the evaluator
 //! lowers, one past and far past its table, traps as malformed at its own
 //! position when a body lowered without a plan runs against another plan.
-use exact_core_eval::{linked_body, lower, run, supported_opcode, Frame, Scope, Step, Trap};
+use exact_core_eval::{lower, run, supported_opcode, write_linked_body, Frame, Scope, Step, Trap};
 use exact_plan::{Opcode, Operand, Plan, SlotsId, Value};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -90,7 +90,7 @@ fn failures(lowering: impl Fn(&[u8]) -> Result<Vec<Step>, String>) -> (Vec<Strin
                 wire.push(Opcode::Return as u8);
                 let case = format!("{op:?} operand {at} = {index}");
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    let _ = linked_body(&wire);
+                    let _ = write_linked_body(&wire, &mut String::new());
                     lowering(&wire).map(|steps| run(&steps, &p, &mut Snapshot))
                 }));
                 match (outcome, len) {
@@ -300,12 +300,16 @@ fn lowered_steps_keep_only_execution_storage_and_resolve_forward_targets() {
     let steps = lower(&wire).unwrap();
     assert_eq!(steps.len(), 1029);
     assert_eq!(steps[1].operand, 1027);
-    assert!(linked_body(&wire).unwrap().contains("pc: 2, operand: 1027"));
+    let mut source = String::from("steps: ");
+    write_linked_body(&wire, &mut source).unwrap();
+    assert!(source.starts_with("steps: &[") && source.contains("pc: 2, operand: 1027"));
     assert_eq!(run(&steps, &plan(), &mut Snapshot), Ok(Value::Bool(true)));
     assert_eq!(steps.capacity(), steps.len());
     wire[3..7].copy_from_slice(&(target + 1).to_le_bytes());
     assert!(lower(&wire).is_err());
-    assert!(linked_body(&wire).is_err());
+    let len = source.len();
+    assert!(write_linked_body(&wire, &mut source).is_err());
+    assert_eq!(source.len(), len);
 }
 
 #[test]
@@ -331,4 +335,386 @@ fn seeded_short_and_mistyped_operands_trap_at_the_read() {
         eval(&[DropLocal as u8]),
         Err(Trap::StackUnderflow { pc: 0 })
     );
+}
+
+struct Row {
+    input: Value,
+    item: Value,
+    reads: usize,
+    copies: std::cell::Cell<usize>,
+}
+impl Scope for Row {
+    fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
+        None
+    }
+    fn cut(&self, _: Option<u32>) -> Option<u16> {
+        None
+    }
+    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
+        assert_eq!((id.0, pc), (0, 0));
+        self.reads += 1;
+        Ok(self.input.clone())
+    }
+    fn item(&self, depth: u16, _: usize) -> Result<Value, Trap> {
+        assert_eq!(depth, 0);
+        self.copies.set(self.copies.get() + 1);
+        Ok(self.item.clone())
+    }
+}
+
+#[test]
+fn seeded_projected_arithmetic_matches_the_selected_steps() {
+    use exact_core_eval::row_number;
+    use exact_plan::asm::{Arg, Asm};
+
+    let plan = plan();
+    let mut a = Asm::new();
+    let other = a.label();
+    let end = a.label();
+    a.load_slot(SlotsId(0))
+        .bind_local()
+        .load_item(0)
+        .op(Opcode::Field, &[Arg::U16(0)])
+        .bind_local()
+        .load_local(0)
+        .load_local(1)
+        .simple(Opcode::Lt)
+        .jump_if_false(other)
+        .load_local(0)
+        .load_local(1)
+        .simple(Opcode::Rem)
+        .call(exact_plan::Stdlib::Floor)
+        .jump(end)
+        .place(other)
+        .load_local(1)
+        .simple(Opcode::Neg)
+        .load_local(0)
+        .call(exact_plan::Stdlib::Max)
+        .place(end)
+        .drop_local()
+        .drop_local();
+    let wire = a.finish();
+    let steps = lower(&wire).unwrap();
+    let fast = row_number(&wire, &steps).expect("a numeric local and a forward join");
+    for n in [
+        -0.,
+        0.,
+        -31.7,
+        13.75,
+        f64::NAN,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+    ] {
+        for (input, item, numeric) in [
+            (
+                Value::Number(n),
+                Value::record(vec![Value::Number(2.)]),
+                true,
+            ),
+            (
+                Value::Number(n),
+                Value::record(vec![Value::Number(-0.)]),
+                true,
+            ),
+            (Value::Number(n), Value::record(vec![]), false),
+            (
+                Value::Number(n),
+                Value::record(vec![Value::str("x")]),
+                false,
+            ),
+            (Value::Number(n), Value::Unit, false),
+            (Value::str("x"), Value::record(vec![Value::str("y")]), false),
+        ] {
+            let mut scope = Row {
+                input,
+                item: item.clone(),
+                reads: 0,
+                copies: 0.into(),
+            };
+            let expected = run(&steps, &plan, &mut scope);
+            assert_eq!(scope.reads, 1);
+            scope.reads = 0;
+            scope.copies.set(0);
+            let observed = fast(&plan, &mut scope, &item);
+            assert_eq!(scope.reads, 1);
+            assert_eq!(scope.copies.get(), usize::from(!numeric));
+            match (expected, observed) {
+                (Ok(Value::Number(x)), Ok(Value::Number(y))) => {
+                    assert_eq!(x.to_bits(), y.to_bits())
+                }
+                (Err(x), Err(y)) => assert_eq!(x, y),
+                pair => panic!("{pair:?}"),
+            }
+        }
+    }
+    let mut changed = steps.clone();
+    changed[2].run = exact_core_eval::op::index;
+    assert!(row_number(&wire, &changed).is_none());
+    let mut changed = steps.clone();
+    changed[3].operand = 1;
+    assert!(row_number(&wire, &changed).is_none());
+    for (at, to) in [
+        (Opcode::Lt, Opcode::Div),
+        (Opcode::Rem, Opcode::Eq),
+        (Opcode::BindLocal, Opcode::DropLocal),
+    ] {
+        let mut broken = wire.clone();
+        let pc = steps.iter().find(|s| wire[s.pc] == at as u8).unwrap().pc;
+        broken[pc] = to as u8;
+        assert!(row_number(&broken, &lower(&broken).unwrap()).is_none());
+    }
+}
+
+#[test]
+fn projected_operators_keep_numeric_results_and_stack_limits() {
+    use exact_core_eval::{one_nan, row_number};
+    use exact_plan::{asm::Asm, Stdlib};
+
+    let plan = plan();
+    let samples = [
+        f64::NEG_INFINITY,
+        -5.25,
+        -1.,
+        -0.,
+        0.,
+        f64::from_bits(1),
+        1.,
+        3.75,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+    ];
+    for op in [
+        Opcode::Add,
+        Opcode::Sub,
+        Opcode::Mul,
+        Opcode::Div,
+        Opcode::Rem,
+        Opcode::Gt,
+        Opcode::Lt,
+        Opcode::Eq,
+        Opcode::Call,
+    ] {
+        for &right in &samples {
+            let mut a = Asm::new();
+            a.load_slot(SlotsId(0)).bind_local().load_local(0);
+            // Exercise each operator past the minimum body length without
+            // rounding the input or losing the sign of zero.
+            for _ in 0..6 {
+                a.simple(Opcode::Neg).simple(Opcode::Neg);
+            }
+            a.number(right);
+            if op == Opcode::Call {
+                a.call(Stdlib::Min).call(Stdlib::Ceil);
+            } else {
+                a.simple(op);
+            }
+            if matches!(op, Opcode::Lt | Opcode::Gt | Opcode::Eq) {
+                let other = a.label();
+                let done = a.label();
+                a.load_local(0)
+                    .number(right)
+                    .simple(Opcode::Gt)
+                    .simple(Opcode::Eq)
+                    .jump_if_false(other)
+                    .number(1.)
+                    .jump(done)
+                    .place(other)
+                    .number(-1.)
+                    .place(done);
+            }
+            a.drop_local();
+            let wire = a.finish();
+            let steps = lower(&wire).unwrap();
+            let fast = row_number(&wire, &steps).unwrap();
+            for &left in &samples {
+                let mut row = Row {
+                    input: Value::Number(left),
+                    item: Value::Unit,
+                    reads: 0,
+                    copies: 0.into(),
+                };
+                let bits = |v: Value| one_nan(v).as_number().unwrap().to_bits();
+                let expected = run(&steps, &plan, &mut row).unwrap();
+                let got = fast(&plan, &mut row, &Value::Unit).unwrap();
+                assert_eq!(bits(expected), bits(got), "{left:?} {op:?} {right:?}");
+                assert_eq!(row.reads, 2);
+            }
+        }
+    }
+    for depth in [32, 33] {
+        let mut a = Asm::new();
+        a.load_slot(SlotsId(0));
+        for _ in 1..depth {
+            a.number(1.);
+        }
+        for _ in 1..depth {
+            a.simple(Opcode::Add);
+        }
+        let wire = a.finish();
+        let steps = lower(&wire).unwrap();
+        assert_eq!(row_number(&wire, &steps).is_some(), depth == 32);
+    }
+}
+
+#[test]
+fn projected_operands_keep_the_value_selected_at_a_join() {
+    use exact_core_eval::{one_nan, row_number};
+    use exact_plan::asm::Asm;
+
+    let plan = plan();
+    for join_at_operator in [false, true] {
+        let mut a = Asm::new();
+        let other = a.label();
+        let join = a.label();
+        a.load_slot(SlotsId(0))
+            .bind_local()
+            .number(7.)
+            .bind_local()
+            .load_local(0)
+            .number(0.)
+            .simple(Opcode::Lt)
+            .jump_if_false(other)
+            .load_local(0);
+        if join_at_operator {
+            a.load_local(1);
+        }
+        a.jump(join).place(other).load_local(1);
+        if join_at_operator {
+            a.load_local(0).place(join);
+        } else {
+            a.place(join).load_local(0);
+        }
+        a.simple(Opcode::Sub)
+            .drop_local()
+            .simple(Opcode::Neg)
+            .drop_local();
+        let wire = a.finish();
+        let steps = lower(&wire).unwrap();
+        let fast = row_number(&wire, &steps).unwrap();
+        for n in [
+            -f64::MAX,
+            -3.,
+            -0.,
+            0.,
+            f64::from_bits(1),
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            let mut row = Row {
+                input: Value::Number(n),
+                item: Value::Unit,
+                reads: 0,
+                copies: 0.into(),
+            };
+            let bits = |v| one_nan(v).as_number().unwrap().to_bits();
+            let expected = run(&steps, &plan, &mut row).unwrap();
+            let got = fast(&plan, &mut row, &Value::Unit).unwrap();
+            assert_eq!(
+                bits(expected),
+                bits(got),
+                "{n:?} join_at_operator={join_at_operator}"
+            );
+            assert_eq!(row.reads, 2);
+        }
+    }
+}
+
+#[test]
+fn projected_literals_survive_full_stack_and_repeated_evaluation() {
+    use exact_core_eval::{one_nan, row_number};
+    use exact_plan::asm::{Arg, Asm};
+
+    let plan = plan();
+    let mut a = Asm::new();
+    a.load_slot(SlotsId(0));
+    for _ in 1..32 {
+        a.load_item(0).op(Opcode::Field, &[Arg::U16(0)]);
+    }
+    for _ in 1..32 {
+        a.simple(Opcode::Add);
+    }
+    for n in 1..=12 {
+        a.number(n as f64).simple(Opcode::Sub);
+    }
+    let wire = a.finish();
+    let steps = lower(&wire).unwrap();
+    let fast = row_number(&wire, &steps).unwrap();
+    let bits = |v| one_nan(v).as_number().unwrap().to_bits();
+    for n in [2., -0., f64::MAX, f64::NEG_INFINITY, f64::NAN, -3.75] {
+        let item = Value::record(vec![Value::Number(n)]);
+        let mut row = Row {
+            input: Value::Number(16.),
+            item: item.clone(),
+            reads: 0,
+            copies: 0.into(),
+        };
+        let expected = run(&steps, &plan, &mut row).unwrap();
+        row.copies.set(0);
+        let got = fast(&plan, &mut row, &item).unwrap();
+        assert_eq!(bits(expected), bits(got), "{n:?}");
+        assert_eq!(row.reads, 2);
+        assert_eq!(row.copies.get(), 0);
+    }
+}
+
+#[test]
+fn seeded_projected_drop_keeps_the_result_across_a_branch() {
+    use exact_core_eval::{one_nan, row_number};
+    use exact_plan::asm::Asm;
+
+    let plan = plan();
+    for branch_before_drop in [false, true] {
+        let mut a = Asm::new();
+        let other = a.label();
+        let join = a.label();
+        a.load_slot(SlotsId(0)).bind_local().number(7.).bind_local();
+        if branch_before_drop {
+            a.load_local(1).simple(Opcode::Neg);
+        }
+        a.load_local(0)
+            .number(0.)
+            .simple(Opcode::Lt)
+            .jump_if_false(other);
+        if branch_before_drop {
+            // The preceding instruction consumes the condition, leaving the result below it.
+            a.drop_local()
+                .jump(join)
+                .place(other)
+                .drop_local()
+                .place(join)
+                .simple(Opcode::Neg);
+        } else {
+            // Either producer can reach the first drop. The second can reuse its move.
+            a.load_local(0)
+                .simple(Opcode::Neg)
+                .jump(join)
+                .place(other)
+                .load_local(1)
+                .simple(Opcode::Neg)
+                .place(join)
+                .drop_local();
+        }
+        a.drop_local();
+        let wire = a.finish();
+        let steps = lower(&wire).unwrap();
+        let fast = row_number(&wire, &steps).unwrap();
+        for n in [-3., 2., -0., f64::NEG_INFINITY, f64::NAN] {
+            let mut row = Row {
+                input: Value::Number(n),
+                item: Value::Unit,
+                reads: 0,
+                copies: 0.into(),
+            };
+            let bits = |v| one_nan(v).as_number().unwrap().to_bits();
+            let expected = run(&steps, &plan, &mut row).unwrap();
+            let got = fast(&plan, &mut row, &Value::Unit).unwrap();
+            assert_eq!(
+                bits(expected),
+                bits(got),
+                "{n} branch_before_drop={branch_before_drop}"
+            );
+            assert_eq!(row.reads, 2);
+        }
+    }
 }

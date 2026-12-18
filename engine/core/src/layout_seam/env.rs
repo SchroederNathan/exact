@@ -271,6 +271,13 @@ pub struct LayoutEnv {
     pub keyboard_height: f32,
     /// Distance from the placed document bottom to the host bottom, in points.
     pub keyboard_gap: f32,
+    /// Independent document edges in top, right, bottom, left order.
+    pub window_content: Option<[f32; 4]>,
+    pub screen: Option<[f32; 4]>,
+    /// `[x, y, width, height]` of the title-bar area beside the window
+    /// controls, `None` where the host reports none and every
+    /// `env(titlebar-area-*)` is undefined.
+    pub titlebar_area: Option<[f32; 4]>,
 }
 
 impl Default for LayoutEnv {
@@ -282,6 +289,9 @@ impl Default for LayoutEnv {
             fold: ViewportFold::continuous(),
             keyboard_height: 0.0,
             keyboard_gap: 0.0,
+            window_content: None,
+            screen: None,
+            titlebar_area: None,
         }
     }
 }
@@ -321,6 +331,15 @@ impl LayoutEnv {
         }
         if !self.keyboard_height.is_finite() || self.keyboard_height < 0.0 {
             return Err("keyboard_height must be finite and non-negative");
+        }
+        let lengths = [self.window_content, self.screen, self.titlebar_area];
+        for edges in lengths.into_iter().flatten() {
+            if edges
+                .iter()
+                .any(|v| !v.is_finite() || *v < 0. || *v > i32::MAX as f32 / 64.)
+            {
+                return Err("window, screen and title-bar lengths must be finite and non-negative");
+            }
         }
         self.regions.validate()?;
         self.fold.validate()

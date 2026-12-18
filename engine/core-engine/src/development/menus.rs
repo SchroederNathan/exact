@@ -148,7 +148,7 @@ where
         from.active() && !dev.is_some_and(|dev| from.closed(dev))
     }
 
-    fn visible_mount(&self, id: SlotId) -> Option<u32> {
+    pub(super) fn visible_mount(&self, id: SlotId) -> Option<u32> {
         let session = self.session.as_ref()?;
         let reader = session.reader();
         let shown = crate::wake::Shown::new(session.open_modals().unwrap_or(&[]));
@@ -159,6 +159,18 @@ where
             && !self.view.slot_disabled(&reader, id)
             && !self.covers(id, reader.get(id)?.number))
         .then_some(row.mount)
+    }
+
+    /// A field mounted again in the same slot has a new focus lifetime.
+    pub fn authored_focus(&self) -> Option<u32> {
+        let (id, generation) = self.inspect.dev.as_ref()?.focused_field?;
+        if self.visible_mount(id) != Some(generation) {
+            return None;
+        }
+        self.view
+            .numbers
+            .held(id)
+            .or_else(|| self.session.as_ref()?.reader().number(id))
     }
 
     fn focus_field(&mut self, id: SlotId, writes: &mut Vec<Write>) -> Verdict {

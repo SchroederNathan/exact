@@ -7,6 +7,7 @@ fn synchronous_line_layout_shapes_without_waiting_for_a_reply() {
         shapes: usize,
         polls: usize,
         reply: bool,
+        known: Option<ShapeParagraph>,
     }
 
     impl Shaper for Waiting {
@@ -16,6 +17,15 @@ fn synchronous_line_layout_shapes_without_waiting_for_a_reply() {
             run.unsafe_to_break = None;
             run.unsafe_to_concat = None;
             run
+        }
+
+        fn poll_text(&mut self, text: &ShapeParagraph) -> Poll<Option<ShapeParagraph>> {
+            if let Some(known) = &self.known {
+                assert_eq!(known, text);
+                return Poll::Ready(Some(known.clone()));
+            }
+            self.known = Some(text.as_str().into());
+            Poll::Pending
         }
 
         fn poll_shape(
@@ -72,6 +82,7 @@ fn synchronous_line_layout_shapes_without_waiting_for_a_reply() {
     let before = shaper.shapes;
     let expected = p.layout(&mut shaper, None);
     assert_eq!(shaper.polls, 0);
+    assert!(shaper.known.is_none());
     assert!(shaper.shapes > before);
     assert_eq!(
         expected
@@ -80,6 +91,29 @@ fn synchronous_line_layout_shapes_without_waiting_for_a_reply() {
             .collect::<Vec<_>>(),
         [0..3, 3..5]
     );
+
+    let mut job = Preparation::new(
+        Items::plain("aa bb"),
+        std::rc::Rc::new(vec![TextStyle::default()]),
+        p.settings.clone(),
+        Waiting {
+            reply: true,
+            ..Default::default()
+        },
+        None,
+        &CalcTable::default(),
+        None,
+        exact_layout::FragmentArena::default(),
+    )
+    .unwrap();
+    assert!(job.step(&mut Budget::new(1)).is_pending());
+    let (ready, host) = loop {
+        if let Poll::Ready(result) = job.step(&mut Budget::new(1)) {
+            break result.unwrap();
+        }
+    };
+    assert!(ready.flow.text.ptr_eq(host.known.as_ref().unwrap()));
+    assert_eq!(ready.breaks, p.breaks);
 
     struct MeasureGreedy(Vec<usize>);
 
@@ -163,5 +197,117 @@ fn preparation_cancelled_before_poll_retires_item_chunks_in_steps() {
             "{marks} marks, {parts} release steps, {} ns",
             start.elapsed().as_nanos()
         );
+    }
+}
+
+#[test]
+fn an_intrinsic_scan_yields_while_skipping_soft_breaks() {
+    let text = "word ".repeat(512);
+    let mut shaper = DeterministicShaper { em: 1. };
+    let width = LayoutUnit::from_raw(4096 * 64);
+    let mut p = Prepared::new(
+        &Items::plain(&text),
+        &[TextStyle::default()],
+        Settings {
+            width,
+            ..Default::default()
+        },
+        &mut shaper,
+    )
+    .unwrap();
+    p.set_filter(BreakFilter::MaxContent);
+    assert!(p.breaks.len() >= 512);
+    let band = |y, _| {
+        if y == LayoutUnit::ZERO {
+            vec![]
+        } else {
+            vec![(LayoutUnit::ZERO, width)]
+        }
+    };
+    for bands in [None, Some(&band as &Exclusions<'_>)] {
+        let expected = p.layout(&mut shaper, bands);
+        assert_eq!(expected.len(), 1);
+        let mut job = p.job();
+        let mut spent = 0;
+        loop {
+            let mut budget = Budget::new(1);
+            let step = job.next(&p, &mut shaper, bands, &mut budget);
+            assert!(budget.spent > 0 || step.is_ready());
+            spent += budget.spent as usize;
+            if let Some(scan) = &job.scan {
+                assert!(
+                    scan.next <= spent,
+                    "visited {} breaks with budget {spent}",
+                    scan.next
+                );
+            }
+            if let Poll::Ready(line) = step {
+                assert!(
+                    line.as_ref() == expected.first(),
+                    "resuming changed the line"
+                );
+                assert!(spent >= p.breaks.len());
+                break;
+            }
+            assert!(spent < text.len() * 8, "the scan restarted after yielding");
+        }
+    }
+}
+
+#[test]
+fn one_break_reads_one_place_to_find_the_following_separator() {
+    for count in [1024, 8192] {
+        let mut items = Items::plain("XX ");
+        for index in 0..count {
+            items.push(
+                ItemKind::AtomicInline {
+                    node: NodeKey {
+                        index,
+                        generation: 0,
+                    },
+                    width: LayoutUnit::ZERO,
+                    height: LayoutUnit::ZERO,
+                    baseline: LayoutUnit::ZERO,
+                    vertical_align: VerticalAlign::Baseline,
+                    out_of_flow: true,
+                },
+                3..3,
+                0,
+            );
+        }
+        items.push_text("Y", 3, 0);
+        let mut shaper = DeterministicShaper { em: 10. };
+        let p = Prepared::new(
+            &items,
+            &[TextStyle::default()],
+            Settings {
+                width: LayoutUnit::from_raw(10 * 64),
+                ..Default::default()
+            },
+            &mut shaper,
+        )
+        .unwrap();
+        let mut job = p.job();
+        let mut reads = 0;
+        let line = loop {
+            let mut budget = Budget::new(1);
+            let result = job.next(&p, &mut shaper, None, &mut budget);
+            let step = p.separator_reads.replace(0);
+            assert!(step <= 1, "{count} positions cost {step} reads in one step");
+            reads += step;
+            if let Poll::Ready(line) = result {
+                break line.unwrap();
+            }
+        };
+        // The same bound must reject a scan to the next text cell.
+        let scan = p.flow.cells[3..]
+            .iter()
+            .take_while(|c| c.is_place())
+            .count();
+        assert_eq!(scan, count as usize);
+        assert_eq!(reads, 1);
+        assert!(scan > 1);
+        assert_eq!(line.bytes.end, 3);
+        assert_eq!(line, p.layout(&mut shaper, None)[0]);
     }
 }

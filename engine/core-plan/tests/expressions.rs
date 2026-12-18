@@ -37,7 +37,7 @@ fn uikit_rotation_needs_a_presenter_even_with_controls() {
 }
 
 #[test]
-fn appkit_and_android_rotation_keep_their_literal_boundaries() {
+fn appkit_and_android_rotation_keep_their_planar_boundaries() {
     use exact_core_plan::{AdmissionHost, StyleColumn, CONTROLS};
     use AdmissionHost::{AndroidCanvas, AppKit};
     fn check(plan: &Plan, node: &str, mac: bool, canvas: bool) {
@@ -96,7 +96,7 @@ fn appkit_and_android_rotation_keep_their_literal_boundaries() {
         (r#"view rotate="none""#, true, true),
         (r#"view rotate="x 45deg""#, false, false),
         (r#"view rotate="y 45deg""#, false, false),
-        (r#"view rotate=(on ? "45deg" : "none")"#, false, false),
+        (r#"view rotate=(on ? "x 45deg" : "none")"#, false, false),
         (full_turn, true, true),
         (
             "column rotate=\"30deg\":\n      text \"Child\"",
@@ -1225,6 +1225,10 @@ fn uikit_accepts_closed_rotation_choices_only() {
         );
         Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap()
     };
+    let tilt = plan(r#"(turned ? "-5deg" : "5deg") transition="rotate 250ms linear""#);
+    exact_core_link::admit_ios(&tilt, false).unwrap();
+    let spatial = plan(r#"(turned ? "x 5deg" : "5deg") transition="rotate 250ms linear""#);
+    assert!(exact_core_link::admit_ios(&spatial, false).is_err());
     let p = plan(r#"(turned ? "0.25turn 1 2 3" : "-45deg")"#);
     exact_core_link::admit_ios(&p, false).unwrap();
     assert!(uikit_with_controls(&p).missing.is_empty());
@@ -1490,3 +1494,6 @@ fn division_is_ieee_and_a_non_finite_quotient_refuses_the_turn() {
     s.action(ActionsId(1), &[]).unwrap();
     assert_eq!(text(&s), "1.75");
 }
+
+#[path = "expressions/keyed.rs"]
+mod keyed;

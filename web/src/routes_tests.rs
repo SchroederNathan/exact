@@ -1,6 +1,73 @@
 use super::*;
 
 #[test]
+fn seeded_scroller_mount_template_rejects_an_absent_or_duplicate_part() {
+    let source = include_str!("mutation-dom.js");
+    let part = "/*control.mount*/";
+    let values = [("mount", "routeScrollAdd(node);")];
+    assert!(crate::control_emission::parts(source, &values).is_ok());
+    for seed in ["".into(), part.repeat(2)] {
+        let changed = source.replace(part, &seed);
+        let refusal = crate::control_emission::parts(&changed, &values).unwrap_err();
+        assert!(refusal.contains(part), "{refusal}");
+    }
+}
+
+#[test]
+fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
+    let source = include_str!("../tests/workloads/routes.contract");
+    let scroll = "      scroll height=80\n        text \"Title\"\n";
+    for (extra, single) in [
+        (scroll.to_owned(), true),
+        (scroll.repeat(2), false),
+        (
+            "      for n in range(8) key=n\n        scroll height=80\n          text `${n}`\n"
+                .into(),
+            false,
+        ),
+        (
+            "      if count == 0\n        scroll height=80\n          text \"Child\"\n".into(),
+            false,
+        ),
+    ] {
+        let page = crate::expr_tests::build(&format!("{source}{extra}")).unwrap();
+        assert_eq!(page.contains("recentPush?.visit===id"), single, "{extra}");
+        assert!(
+            !page.contains("old.focusVisit===fields.focusVisit"),
+            "{extra}"
+        );
+        assert_eq!(
+            page.contains("routeScrollRestore(true,true);"),
+            single,
+            "{extra}"
+        );
+        if single {
+            assert!(!page.contains("node.scrollLeft=0;node.scrollTop=0;"));
+        }
+        // A recorded visible owner receives its saved pair without first
+        // scrolling to the origin. Missing records still reset the sole owner.
+        for step in [
+            "nodes:routeScrollers().map(n=>",
+            "let [owner]=routeScrollers();",
+            "if(routeShown(node)){if(owner===node)owner=null;node.scrollLeft=x;",
+            "if(owner)owner.scrollTop=owner.scrollLeft=0;",
+        ] {
+            assert_eq!(page.contains(step), single, "{extra}: {step}");
+        }
+        assert_eq!(
+            page.contains("r.querySelector(routeScrollQuery)"),
+            single,
+            "{extra}"
+        );
+        assert_eq!(
+            page.contains("r.querySelectorAll(routeScrollQuery)"),
+            !single,
+            "{extra}"
+        );
+    }
+}
+
+#[test]
 fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
     let original = include_str!("route-links.js");
     for anchor in [
