@@ -404,34 +404,12 @@ impl Prepared {
                 shaping::empty_run(font)
             })
         };
-        let mut run_cell_cursor = 0usize;
         let mut has_joining_runs = false;
-        let is_ascii_flow = flow.text.len() == cells;
         for run in &mut itemization.runs {
             charge!(work);
             has_joining_runs |= shaping::joining_run(run);
             let style = &styles[run.style];
-            let span_start = if is_ascii_flow {
-                run.bytes.start.min(cells)
-            } else {
-                while run_cell_cursor < cells
-                    && flow.cells[run_cell_cursor].byte() < run.bytes.start
-                {
-                    run_cell_cursor += 1;
-                }
-                run_cell_cursor
-            };
-            let span_end = if is_ascii_flow {
-                run.bytes.end.min(cells)
-            } else {
-                let mut e = span_start;
-                while e < cells && flow.cells[e].byte() < run.bytes.end {
-                    e += 1;
-                }
-                e
-            };
-            run_cell_cursor = span_end;
-            let span = span_start..span_end;
+            let span = flow.index(run.bytes.start)..flow.index(run.bytes.end);
             let mut shaped = if span.len() == 1 && flow.cells[span.start].is_empty_inline() {
                 shaping::empty_run(run.font)
             } else {
@@ -494,39 +472,9 @@ impl Prepared {
                     shaped.glyphs = Box::default();
                 }
             }
-            if is_ascii_flow {
-                for g in &shaped.glyphs {
-                    charge!(work);
-                    advances[(g.cluster as usize).min(cells)] += f64::from(g.advance);
-                }
-            } else if run.level.0 & 1 == 0 {
-                let mut ci = span_start;
-                for g in &shaped.glyphs {
-                    charge!(work);
-                    let gb = g.cluster as usize;
-                    while ci < span_end && flow.cells[ci].byte() < gb {
-                        ci += 1;
-                    }
-                    if ci < span_end && flow.cells[ci].byte() == gb {
-                        advances[ci] += f64::from(g.advance);
-                    } else {
-                        advances[flow.index(gb)] += f64::from(g.advance);
-                    }
-                }
-            } else {
-                let mut ci = span_end;
-                for g in &shaped.glyphs {
-                    charge!(work);
-                    let gb = g.cluster as usize;
-                    while ci > span_start && flow.cells[ci - 1].byte() >= gb {
-                        ci -= 1;
-                    }
-                    if ci < span_end && flow.cells[ci].byte() == gb {
-                        advances[ci] += f64::from(g.advance);
-                    } else {
-                        advances[flow.index(gb)] += f64::from(g.advance);
-                    }
-                }
+            for glyph in &shaped.glyphs {
+                charge!(work);
+                advances[flow.index(glyph.cluster as usize)] += f64::from(glyph.advance);
             }
             run.font = shaped.font;
             let m = shaper.metrics(shaped.font);
