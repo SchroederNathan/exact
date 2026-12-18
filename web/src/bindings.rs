@@ -1031,7 +1031,25 @@ pub(crate) fn field_runtime(plan: &Plan, scopes: bool) -> String {
     select_template(&source, "commit-blur", plan.facts.route_blur.get())
 }
 
-pub(crate) fn cache_runtime(plan: &Plan, runtime: String, scopes: bool) -> Result<String, String> {
+pub(crate) fn cache_runtime(
+    plan: &Plan,
+    mut runtime: String,
+    shared: bool,
+    scopes: bool,
+) -> Result<String, String> {
+    // A deferred view can supply the caller. Leaf updates also wire the region store.
+    if !plan.facts.covered_regions.get()
+        && !shared
+        && !plan.facts.development
+        && !crate::leaf_updates::enabled(plan)
+    {
+        if let Some(start) = runtime.find("\nfunction region(") {
+            let length = runtime[start..]
+                .find("\nfunction cacheRefuse(")
+                .ok_or("Expected cache rollback after region")?;
+            runtime.replace_range(start..start + length, "");
+        }
+    }
     if !plan.facts.cache_journal.get() {
         return Ok(runtime);
     }
