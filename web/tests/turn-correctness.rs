@@ -359,7 +359,22 @@ component App:
     let (plain, _) = source
         .split_once("      for t in nav.tabs key=t.name:")
         .unwrap();
-    covered_publications("blur-plain", plain);
+    publish("blur-plain", plain, true);
+    publish_with("blur-plain-release", plain, false, |out| {
+        let modules = std::fs::read_dir(out.join("regions")).unwrap();
+        for module in modules {
+            let path = module.unwrap().path();
+            let source = std::fs::read_to_string(&path).unwrap();
+            for unused in [
+                "routeBlur.receive=",
+                "routeBlur.waits",
+                "function regionWait(",
+                "/*split-blur{*/",
+            ] {
+                assert!(!source.contains(unused), "{unused} in {}", path.display());
+            }
+        }
+    });
     covered_publications("blur-edit", &change_before_blur(source));
     covered_publications("blur-plain-edit", &change_before_blur(plain));
     let (_, editor) = source.split_once("component Editor:").unwrap();

@@ -154,7 +154,7 @@ pub(super) fn split(
     library: &str,
     modules: &mut BTreeMap<&str, String>,
     selectors: &BTreeMap<(String, String), String>,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let body = library
         .strip_prefix(HEAD)
         .and_then(|rest| rest.strip_suffix('}'))
@@ -170,7 +170,7 @@ pub(super) fn split(
             && a.statements.iter().any(|s| s.names == ["routeTop"])
             && !NAMES.iter().chain([&ARMS]).any(|n| taken(n))
     }) else {
-        return Ok(library.to_owned());
+        return Ok(None);
     };
     let declares: BTreeMap<_, _> = a.declarations().collect();
     let references = a.references();
@@ -273,7 +273,7 @@ pub(super) fn split(
         stubs.extend(at.iter().map(|&i| (i, *route)));
     }
     if stubs.is_empty() {
-        return Ok(library.to_owned());
+        return Ok(None);
     }
     let blur = declares.contains_key("routeBlur");
     // Only the generated functions own the hooks. A field label can contain
@@ -353,7 +353,7 @@ pub(super) fn split(
     }
     out.push('}');
     parses(&out)?;
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// A view can move only after the library is shared. Select the retry branch

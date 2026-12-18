@@ -1105,7 +1105,12 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "retry-blur", false);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let redirects = plan.facts.blur_redirects();
-    let source = select_template(&source, "split-blur", redirects && options.data_module);
+    // Only the data split knows whether any view actually moved.
+    let source = if redirects && options.data_module {
+        source
+    } else {
+        select_template(&source, "split-blur", false)
+    };
     let source = select_template(
         &source,
         "link-scroll",

@@ -199,6 +199,43 @@ fn route_module(activation: &str, _census: &Census) -> Result<String, String> {
     Ok(format!("export default function(regionScript){{{body}}}"))
 }
 
+// The listener stays in each module and the capture and stamp functions can
+// move to the library. Match comments so a field's label can quote a hook.
+fn select_waits(source: &str, moved: bool) -> Result<std::borrow::Cow<'_, str>, String> {
+    const START: &str = "/*split-blur{*/";
+    const END: &str = "/*}else{*//*}split-blur*/";
+    if !source.contains(START) {
+        return Ok(source.into());
+    }
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::mjs())
+        .with_options(oxc_parser::ParseOptions {
+            allow_return_outside_function: true,
+            ..Default::default()
+        })
+        .parse();
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(format!("A route session does not parse: {error:?}"));
+    }
+    let mut cuts = Vec::new();
+    for comment in &parsed.program.comments {
+        let start = comment.span.start as usize;
+        let body = comment.span.end as usize;
+        if &source[start..body] == START {
+            let end = body
+                + source[body..]
+                    .find(END)
+                    .ok_or("Missing end of split-blur")?;
+            if moved {
+                cuts.extend([start..body, end..end + END.len()]);
+            } else {
+                cuts.push(start..end + END.len());
+            }
+        }
+    }
+    Ok(super::data_library::splice(source, 0..source.len(), &[], &cuts).into())
+}
+
 /// Splits every document whose activation was emitted in module form. A route whose
 /// documents emitted different activations keeps them inline, bound to their own script.
 pub(crate) fn split(
@@ -243,13 +280,16 @@ pub(crate) fn split(
         .into_iter()
         .filter_map(|(route, (module, agrees))| Some((route, module.filter(|_| agrees)?)))
         .collect();
+    let mut moved = false;
     let library = match super::data_library::share(&modules, &RUNTIME_NAMES)? {
         Some((library, split)) => {
             modules.extend(split);
             let selectors = &census.route_selectors;
             #[cfg(test)]
             let selectors = &seeded(selectors, &census.publication_work);
-            let library = super::data_arms::split(&library, &mut modules, selectors)?;
+            let split = super::data_arms::split(&library, &mut modules, selectors)?;
+            moved = split.is_some();
+            let library = split.unwrap_or(library);
             #[cfg(test)]
             if census.publication_work.duplicate_data_runtime {
                 modules.values_mut().for_each(|m| m.push_str(&library));
@@ -258,6 +298,10 @@ pub(crate) fn split(
         }
         None => None,
     };
+    let library = library
+        .as_deref()
+        .map(|text| select_waits(text, moved))
+        .transpose()?;
     let armed: BTreeSet<&str> = modules
         .iter()
         .filter(|(_, module)| module.contains(super::data_arms::ARM_EXPORT))
@@ -266,7 +310,10 @@ pub(crate) fn split(
     let mut region_files = Files::new();
     let mut templates = BTreeMap::new();
     for (route, module) in &modules {
-        templates.insert(*route, chunk(&mut region_files, module));
+        templates.insert(
+            *route,
+            chunk(&mut region_files, &select_waits(module, moved)?),
+        );
     }
     let manifest = serde_json::to_string(&templates).unwrap();
     let runtime = chunk(
@@ -295,14 +342,15 @@ pub(crate) fn split(
         let route = plan.str(plan.routes[index].name);
         let Some(template) = templates.get(route) else {
             // Its own script stands in for the boot the activation names.
+            let source = std::str::from_utf8(&html[range.clone()]).map_err(|e| e.to_string())?;
+            let body = &source[crate::expr::SCRIPT_START.len()..source.len() - SCRIPT_END.len()];
             let inline = format!(
-                "{}const regionScript=document.currentScript;",
-                crate::expr::SCRIPT_START
+                "{}const regionScript=document.currentScript;{}{}",
+                crate::expr::SCRIPT_START,
+                select_waits(body, false)?,
+                SCRIPT_END
             );
-            html.splice(
-                range.start..range.start + crate::expr::SCRIPT_START.len(),
-                inline.bytes(),
-            );
+            html.splice(range, inline.bytes());
             continue;
         };
         // Its own module, and the module of each route below it that holds a view of its own.
