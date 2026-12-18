@@ -426,6 +426,7 @@ impl Layout {
                 && parent.flex_wrap == FlexWrap::Nowrap
                 && self.space.fragmentainer.is_none();
             let natural_col = single_pass_column
+                && item.axis == 1
                 && (self.c.definite[0] && item.stretch || !self.c.definite[0])
                 && item.cross.is_none()
                 && !item.basis_definite
@@ -469,7 +470,7 @@ impl Layout {
                     item.content_question(style, &self.c, ctx, self.space.env, fitted_inline);
                 if natural_col {
                     let QuestionKind::Measure(mut space) = q.kind else {
-                        unreachable!()
+                        unreachable!("a block-axis flex basis needs a block measurement")
                     };
                     space.ignore_own_size[1] = false;
                     q.kind = QuestionKind::Layout(space);
