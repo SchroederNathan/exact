@@ -61,7 +61,9 @@ pub(crate) fn sum(s: MarginStrut) -> U {
 pub fn positioned(s: &BoxStyle) -> bool {
     matches!(s.position, Position::Absolute | Position::Fixed)
 }
-pub(crate) fn separate(s: &BoxStyle) -> bool {
+/// Whether a block-level box's own style isolates its contents from outer
+/// floats. The parent can also isolate it, for example as a flex item.
+pub fn separate(s: &BoxStyle) -> bool {
     positioned(s)
         || s.rendered_legend
         || s.float != FloatSide::None
