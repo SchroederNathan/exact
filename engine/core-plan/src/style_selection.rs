@@ -232,7 +232,7 @@ impl crate::Links {
         used: &crate::Counts,
     ) -> bool {
         SELECT & support::PLAIN_TEXT_NONE != 0
-            && self.property_mask & crate::SELECTABLE_PARAGRAPHS != 0
+            && self.native.is_some_and(|n| n.selectable_paragraphs)
             && used.contains_key("style.user_select")
             && uses_selectable_paragraph(p)
     }
@@ -278,6 +278,13 @@ pub fn selectable_text<const SELECT: u32>(p: &Plan, id: exact_plan::NodesId) -> 
 fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
     crate::direct(p.code(b.expr), exact_plan::Opcode::Str)
         .is_some_and(|id| p.str(exact_plan::StrId(id)) == "none")
+}
+
+/// Additional literal resets that match the UIKit control's own appearance.
+pub fn uikit_inert(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Style
+        && support::UIKIT_NONE.contains(&(node.node_type, b.id))
+        && literal_none(p, b)
 }
 
 pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {

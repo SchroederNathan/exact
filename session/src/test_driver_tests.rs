@@ -1211,6 +1211,10 @@ test "second"
             .unwrap()
             .bytes)
     }
+    let build = crate::cli::AppBuilder {
+        typescript: build,
+        rust: |_, _| Ok(None),
+    };
     let suite = crate::startup::SuitePlan::new(true, Some(build));
     let mode = CompileMode::Authored;
     let tests = parse(&dir.0, source, mode).unwrap();

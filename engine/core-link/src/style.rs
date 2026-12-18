@@ -42,14 +42,15 @@ pub fn parse_literal_colours(plan: &Plan, b: &BindingsRow, value: &Value) -> Opt
     parse_with_roles(plan, b, value, false)
 }
 
-// A bound disabled state selects between implicit grouped button inks.
+// A bound disabled state can select a grouped colour metric as well as a role.
 pub(super) fn ios_literal(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
-    match (b.written, value.as_str()) {
-        (false, Some("-exact-grouped-action-color" | "-exact-grouped-symbol-tint")) => {
+    use exact_kernel_style::StyleId;
+    parse_literal_colours(plan, b, value).or_else(|| match StyleId::from_bit(b.id.into())? {
+        StyleId::TextColor | StyleId::TintColor if !b.written => {
             metric_literal_colours(plan, b, value, Column::Ios)
         }
-        _ => parse_literal_colours(plan, b, value),
-    }
+        _ => None,
+    })
 }
 
 pub(crate) fn parse_with_roles_and_themes(
@@ -63,8 +64,8 @@ pub(crate) fn parse_with_roles_and_themes(
     if value.as_str().and_then(metrics::named).is_some() {
         return None;
     }
-    // The theme reader notes each base name before it reads the scale for it, in the
-    // process's column. The plans admitted define none of their own.
+    // Reject any fallback to the process scale. The column reader substitutes
+    // lengths before the setter runs.
     let (declaration, read) = theme::recorded(|| set(plan, binding, value, allow_roles));
     if read.iter().any(|name| scale::is_base(name)) {
         return None;
@@ -142,14 +143,16 @@ pub(super) fn in_column(
     }
     // A name the design defines is the design's in every column.
     let base = |word: &str| {
+        let value = scale::of(word, column)?;
         let own = plan.theme.iter().any(|row| plan.str(row.name) == word);
-        (!own)
-            .then(|| scale::of(word, column))
-            .flatten()
-            .map(scale::css)
+        (!own).then(|| scale::css(value))
     };
     let text = text.trim();
     base(text)
+        .or_else(|| match exact_core_plan::theme_fixed_scalar(plan, text) {
+            Some((1, name)) => base(name),
+            _ => None,
+        })
         .or_else(|| theme::math_with(text, base))
         .map(|text| Value::str(&text))
 }
@@ -1064,8 +1067,15 @@ pub(super) fn guards(
         s => {
             let raw = s.as_str()?;
             // Display consumes the keyword itself. A token's colour is never a display value.
-            alias = super::theme_fixed_literal(p, raw)
-                .filter(|&resolved| id != exact_kernel_style::StyleId::Display && resolved != raw)
+            let resolved = super::theme_fixed_literal(p, raw)
+                .filter(|_| id != exact_kernel_style::StyleId::Display);
+            // Both layout and paint pass the base name to the column reader.
+            // Share its arm with direct uses instead of emitting one per alias.
+            let raw = resolved
+                .filter(|name| exact_kernel_style::style::scale::is_base(name))
+                .unwrap_or(raw);
+            alias = resolved
+                .filter(|&s| s != raw)
                 .map(|resolved| (true, format!("v.as_str() == Some({resolved:?})")));
             format!("v.as_str() == Some({raw:?})")
         }

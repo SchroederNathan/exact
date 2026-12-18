@@ -25,9 +25,10 @@ pub use layout::layout_link;
 mod native;
 use exact_core_plan::{native_tables::NativeTables, AdmissionHost};
 pub use native::{
-    admit_ios, app_clipboard_writer, clipboard_writer, emit_appkit, emit_appkit_development,
-    emit_module_development, emit_native, emit_native_with_colours, emit_uikit,
-    emit_uikit_development, emit_uikit_with_sites, UIKIT_PAINT_REPAIR,
+    admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
+    emit_appkit, emit_appkit_development, emit_module_development, emit_native,
+    emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
+    AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
@@ -136,7 +137,6 @@ pub const DYNAMIC: Links = Links {
         | exact_core_plan::SCROLL_ACTIONS
         | exact_core_plan::DELIVERED
         | exact_core_plan::UNREAD_ROWS
-        | exact_core_plan::SELECTABLE_PARAGRAPHS
         | STYLE_CHOICES
         | exact_core_plan::NATIVE_BAR
         | exact_core_plan::TABS
@@ -181,7 +181,7 @@ pub const DYNAMIC: Links = Links {
     )),
     theme: Some(development::dynamic_theme(exact_core_plan::THEME)),
     columns: Some(&exact_core_plan::TAB_COLUMNS),
-    native: Some(const { &NativeTables::select::<{ u8::MAX }>().with_selection_groups() }),
+    native: Some(const { &NativeTables::select::<{ u8::MAX }>().with_selection(true, true) }),
 };
 
 /// Dynamic links rejecting platform colour roles for literal-colour product admission
@@ -471,33 +471,18 @@ fn emit_for_with_sites(
 ) -> Result<(String, bool), String> {
     let host = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     // Admission and product emission must ask the same metric reader.
-    let style_links = if terminal_surface {
-        terminal()
-    } else if literal_colours && host == AdmissionHost::AppKit {
-        APPKIT_LITERAL_COLOURS
-    } else if literal_colours {
-        DYNAMIC_LITERAL_COLOURS
-    } else {
-        DYNAMIC
+    let (style_links, column) = match (terminal_surface, literal_colours, host) {
+        (true, _, _) => (terminal(), StyleColumn::Terminal),
+        (_, false, _) => (DYNAMIC, exact_kernel_style::style::metrics::column()),
+        (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
+        _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
     };
-    let mut base_links = if terminal_surface {
-        style_links
-    } else if literal_colours {
-        style_links.in_column(StyleColumn::Web)
-    } else {
-        style_links.in_column(exact_kernel_style::style::metrics::column())
-    };
+    let mut base_links = style_links.in_column(column);
     if with_images {
         base_links.property_mask |= exact_core_plan::IMAGES;
     }
-    let native_host = matches!(
-        host,
-        AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
-    );
-    let clipboard_writer = native_host && exact_core_plan::clipboard_writer_required(p);
-    base_links = base_links.with_clipboard_writer(clipboard_writer);
-    let wakelock = native_host && exact_core_plan::wakelock_required(p);
-    base_links = base_links.with_wakelock(wakelock);
+    let providers = native::provider_mask(host, p);
+    base_links.property_mask |= providers;
     let admission = base_links.admit_on(host, p, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     native::require_presenters(p, native_target)?;
@@ -698,16 +683,17 @@ fn emit_for_with_sites(
         None => exact_core_plan::native_tables::selection(p),
     };
     let selection = has("style.user_select");
-    let groups = if selection && exact_core_plan::uses_selection_group(p) {
-        ".with_selection_groups()"
+    let paragraphs = selection && exact_core_plan::uses_selectable_paragraph(p);
+    let groups = selection && exact_core_plan::uses_selection_group(p);
+    let native = if native_mask == 0 && !paragraphs && !groups {
+        "None".to_owned()
     } else {
-        ""
-    };
-    let native = match native_mask {
-        0 => "None".to_owned(),
-        mask => format!(
-            "Some(const {{ &exact_core_plan::native_tables::NativeTables::select::<{mask}>(){groups} }})"
-        ),
+        let mut tables =
+            format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
+        if paragraphs || groups {
+            write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
+        }
+        format!("Some(const {{ &{tables} }})")
     };
     let columns = match (columns, panels) {
         (_, true) => "Some(&exact_core_plan::TAB_COLUMNS)",
@@ -722,19 +708,17 @@ fn emit_for_with_sites(
     let clipboard = native::clipboard_admission_link(p);
     use exact_core_plan as plan;
     use exact_plan::EventKind::{Scroll, Scrollend};
-    let mut property_mask =
-        layout_mask | (choices & DISPLAY_CHOICES) | rows | plan::native_bar(p) | plan::tabs(p);
+    let mut property_mask = layout_mask
+        | (choices & DISPLAY_CHOICES)
+        | providers
+        | rows
+        | plan::native_bar(p)
+        | plan::tabs(p);
     let mut select = |bit, needed| {
         if needed {
             property_mask |= bit;
         }
     };
-    select(
-        plan::SELECTABLE_PARAGRAPHS,
-        selection && plan::uses_selectable_paragraph(p),
-    );
-    select(plan::CLIPBOARD_WRITER, clipboard_writer);
-    select(plan::WAKELOCK, wakelock);
     select(plan::PROPERTY_WORDS, plan::needs_property_words(p));
     select(plan::LISTS, has("node.List"));
     select(plan::CENTERED_CAPTION, has("layout.button-text-direction"));

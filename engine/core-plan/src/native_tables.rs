@@ -149,6 +149,10 @@ pub(crate) fn handlers(plan: &Plan) -> u8 {
     0
 }
 
+pub fn uses_scroll_snap(plan: &Plan) -> bool {
+    selection_for_native(plan, false) & SNAP != 0
+}
+
 pub fn selection(plan: &Plan) -> u8 {
     if cfg!(exact_native) {
         selection_for_native(plan, cfg!(exact_scene_admission))
@@ -205,6 +209,7 @@ macro_rules! native_readers {
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
+            pub selectable_paragraphs: bool,
             /// Transitions can link the presentation reader without the UIKit interaction.
             pub selection_groups: bool,
             #[cfg(any(not(exact_native), target_os = "linux"))]
@@ -224,6 +229,7 @@ macro_rules! native_readers {
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
+                    selectable_paragraphs: false,
                     selection_groups: false,
                     #[cfg(any(not(exact_native), target_os = "linux"))]
                     host: crate::AdmissionHost::CURRENT,
@@ -273,8 +279,9 @@ native_readers! {
 }
 
 impl NativeTables {
-    pub const fn with_selection_groups(mut self) -> Self {
-        self.selection_groups = true;
+    pub const fn with_selection(mut self, paragraphs: bool, groups: bool) -> Self {
+        self.selectable_paragraphs = paragraphs;
+        self.selection_groups = groups;
         self
     }
 
@@ -296,6 +303,7 @@ impl NativeTables {
     #[cfg(not(exact_native))]
     pub const UIKIT_TEST: Self = Self {
         host: crate::AdmissionHost::UIKit,
+        selectable_paragraphs: true,
         selection_groups: true,
         ..Self::select::<{ u8::MAX }>()
     };

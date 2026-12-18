@@ -330,6 +330,8 @@ pub(crate) fn held(a: &exact_plan::Value, b: &exact_plan::Value) -> bool {
 pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS | HIDDEN_TEXT;
 
 pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
+    #[cfg(not(exact_core_product))]
+    hostless_lists: false,
     tree: &regions::RegionTree {
         attach: exact_core::keyed::tree::attach,
         reconcile: |turn, parent, rows, old, live, siblings, publish| {
@@ -432,8 +434,8 @@ pub const WAKELOCK: u32 = 8;
 pub const TEXT_ROOT: u32 = 16;
 /// The hostless test driver supplies image failures. MOUNTED_STYLE uses this bit at runtime.
 pub const IMAGE_ERRORS: u32 = 32;
-/// Apple paragraph admission only. The executable selects BORDERS through the style link.
-pub const SELECTABLE_PARAGRAPHS: u32 = 64;
+/// Admission only. The executable selection derives BORDERS independently.
+pub const ORIENTATIONLOCK: u32 = 64;
 /// A product whose plan executes compiled-once `component_defs`/`component_uses`.
 pub const COMPONENTS: u32 = 1 << 20;
 /// Opt-in hostless/SSR control admission (checkbox, switch, radio, range, select, date/time).
@@ -515,8 +517,9 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         | WAKELOCK
         | TEXT_ROOT
         | IMAGE_ERRORS
-        | SELECTABLE_PARAGRAPHS;
-    assert!(admission.count_ones() == 7 && mask & admission == 0);
+        | ORIENTATIONLOCK;
+    assert!(admission.count_ones() == 7);
+    assert!(mask & admission == 0);
     assert!(
         mask & (CARRIED | SCHEDULED | STATEFUL | STYLED | BOUND_STYLE | MOUNTED_STYLE | BORDERS)
             == 0

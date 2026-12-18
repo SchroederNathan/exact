@@ -437,12 +437,7 @@ pub(super) fn scene<const SELECT: u32>(
             }
         }
         if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-            crate::lists::cells::rules(
-                p,
-                id,
-                links.style_column.unwrap_or(crate::StyleColumn::Web),
-                &mut rules,
-            );
+            crate::lists::cells::rules(p, id, &links, &mut rules);
         }
         let kind = if let Some(progress) = crate::sites::progress(p, &n) {
             progress

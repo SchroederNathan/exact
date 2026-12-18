@@ -175,3 +175,74 @@ fn eager_percentage_height_updates_the_scene_and_scroll_range() {
         assert_eq!((pos.offset, pos.maximum), (maximum, maximum));
     }
 }
+
+#[test]
+fn eager_list_fills_its_flex_row_across_resize() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    row flex=1:
+      list id="food" listStyle="inset-grouped" flex=1 min-height=0 min-width=0:
+        section:
+          row:
+            text "Title"
+"#,
+    )
+    .unwrap();
+    exact_core_link::admit_ios(&plan, false).unwrap();
+    let mut inputs = host(VIEWPORT);
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, inputs).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for width in [320., 0.015625, 768.] {
+        if width != VIEWPORT.width {
+            assert_eq!(engine.resize(sample(width)), Verdict::Accepted);
+        }
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        let row = scene.item(scene.tables().roots[0]).unwrap();
+        let list = scene.item(row.children[0]).unwrap();
+        assert_eq!(list.node.width, width);
+        assert!(scene.item(list.children[0]).unwrap().node.width > 0.);
+    }
+}
+
+#[test]
+fn eager_flex_columns_keep_their_scroll_range_at_the_row_minimum() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    row min-width=80.03125:
+      view width=80
+      list listStyle="none" flex=1 min-width=0 height=40:
+        for i in range(3) key=i:
+          view height=24
+      view flex=1 min-width=0
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for (width, share) in [(320., 120.), (80., 0.015625), (768., 344.)] {
+        if width != VIEWPORT.width {
+            assert_eq!(engine.resize(sample(width)), Verdict::Accepted);
+        }
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        let row = scene.item(scene.tables().roots[0]).unwrap();
+        let list = scene.item(row.children[1]).unwrap();
+        assert_eq!(list.node.width, share);
+        assert_eq!(scene.item(row.children[2]).unwrap().node.width, share);
+        assert_eq!(list.children.len(), 3);
+        for &child in &list.children {
+            assert_eq!(scene.item(child).unwrap().node.width, share);
+        }
+        let extent = scene
+            .row::<exact_scene::ScrollExtent>(list.node.node)
+            .unwrap()
+            .0;
+        assert_eq!(extent.height - list.node.height, 32.);
+    }
+}
