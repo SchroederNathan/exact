@@ -422,10 +422,12 @@ pub const CLIPBOARD_WRITER: u32 = 4;
 /// test that asserts it (LLP 1172.008.001 D2). Admission-only; the style link selects
 /// STYLED at this position in the engine mask.
 pub const WAKELOCK: u32 = 8;
+/// Admission only. BOUND_STYLE takes this position in the executable selection.
+pub const TEXT_ROOT: u32 = 16;
 /// Apple text presenters selected in `Links::property_mask`. In the executable
-/// mask the style unit supplies BOUND_STYLE and MOUNTED_STYLE at these positions.
-pub const SELECTABLE_PARAGRAPHS: u32 = 16;
-pub const SELECTION_GROUPS: u32 = 32;
+/// mask the style unit supplies MOUNTED_STYLE and BORDERS at these positions.
+pub const SELECTABLE_PARAGRAPHS: u32 = 32;
+pub const SELECTION_GROUPS: u32 = 64;
 /// A product whose plan executes compiled-once `component_defs`/`component_uses`.
 pub const COMPONENTS: u32 = 1 << 20;
 /// Opt-in hostless/SSR control admission (checkbox, switch, radio, range, select, date/time).
@@ -505,9 +507,10 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         | DECODE_COMPONENTS
         | CLIPBOARD_WRITER
         | WAKELOCK
+        | TEXT_ROOT
         | SELECTABLE_PARAGRAPHS
         | SELECTION_GROUPS;
-    assert!(admission.count_ones() == 6 && mask & admission == 0);
+    assert!(admission.count_ones() == 7 && mask & admission == 0);
     assert!(
         mask & (CARRIED | SCHEDULED | STATEFUL | STYLED | BOUND_STYLE | MOUNTED_STYLE | BORDERS)
             == 0
