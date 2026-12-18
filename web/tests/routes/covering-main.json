@@ -32,7 +32,7 @@
     "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 52 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and -5 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, -12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 219 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. The fixture includes the covering rule as text. Cancelling input transitions and updating that text add 363 raw and 168 Brotli bytes."
   },
   "stack-0 release /": {
-    "digest": "6991d590b963895b1db6f128499ef8cfb215bced776dd56072f58341ae98be62",
+    "digest": "b06ec423b6c1527485066172c7beba3628891718a962739dd9ba35b2c263a92c",
     "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked concatenation and ordered staging move refusing visit labels into the turn that reads them. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. Activation installs the covering layer before author styles and restores input on traversal."
   },
   "stack-2 release /detail/a/more": {
@@ -108,7 +108,7 @@
     "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 13 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and +8 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, +5 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 196 Brotli bytes. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. The fixture includes the covering rule as text. Cancelling input transitions and updating that text add 363 raw and 140 Brotli bytes."
   },
   "stack-0 development /": {
-    "digest": "4605dc0e44120719ad9dc84e94133eabc2f30575d5e98902b39756856ff31eff",
+    "digest": "8bde51c4327ee149caf00fafda30e67101aeb7b94ea6f7e31c357c29d7ad0903",
     "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked concatenation and ordered staging move refusing visit labels into the turn that reads them. Replies check the connected mount before admission. The page uses a dialog transaction, a held text field with early activation, a select through the general writer, and retirement of removed controls. Activation installs the covering layer before author styles and restores input on traversal."
   },
   "stack-2 development /detail/a/more": {
@@ -155,9 +155,9 @@
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate release /detail": "d501b417b55b0534ecc7182e3cb06881aa488bb4fa45890c7d302d8f3e2fc1fc",
   "empty release /detail": "d9f677d2f96be221d31fe054cee14037c6c3bac48e965c3cd8a2b5ae0665dce5",
-  "scalar release /detail": "31d97dace21164678273364403ad4dc932d9c95a36acd5b4a8f1fb2ceb917792",
-  "literal development /detail": "33c1490042892f775e68a791405b9eb2d1020734f7ae2cb90d14f084d77e65aa",
-  "navigate development /detail": "d5fbed9ac369aa06f3e6b0495f7aaf9b15d9494c771241b38cfd1c6b5c2f8268",
+  "scalar release /detail": "9ce13d7f8f329567d4465379c7a4d41aaece3b9697894d99210daec2d50a2773",
+  "literal development /detail": "65abdbffcb4e2b7bd449a0449cfb1b99b55fc40ed601d9ab2d46fe6dfc38b2f1",
+  "navigate development /detail": "158cae72491d3a0935cde67ee89e97df3b66e855821ead5c98546a2a271743cb",
   "awaited release /detail/a/more": {
     "cold": {
       "inert": true,
