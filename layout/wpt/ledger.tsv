@@ -4,7 +4,7 @@ css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc059732
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	126	0	109	0	0	fe825623670a81476baec694ea564897e4a18295eda441626a6c4bf5518c1c43
-css/css-grid	574	236	0	338	0	0	69cab20f5b0c64d7248b7bd7abf034e955954afcd10a075bb9a234c98985ad99
+css/css-grid	574	244	0	330	0	0	5d33f4bcbce0e46b36fbd7aaf463615bd124cdffab20b92d6501e217301a6607
 css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-sizing	100	51	0	49	0	0	2286b8dd3439b8dd58da052183cb6e30c72133a9a66c4c1e99bdb1a79446b215
 css/css-values	10	5	0	5	0	0	d5d5b8d11b4eb3640e3e269bbe75a6ce034d70b965edea27dca035d5bec5bbfe
@@ -288,6 +288,8 @@ css/css-grid/alignment/grid-alignment-style-changes-003.html
 css/css-grid/alignment/grid-alignment-style-changes-004.html
 css/css-grid/alignment/grid-alignment-style-changes-005.html
 css/css-grid/alignment/grid-alignment-style-changes-006.html
+css/css-grid/alignment/grid-alignment-style-changes-007.html
+css/css-grid/alignment/grid-alignment-style-changes-008.html
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-001.html
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-002.html
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-003.html
@@ -432,6 +434,12 @@ css/css-grid/grid-model/grid-float-002.html
 css/css-grid/implicit-grids/grid-implicit-columns-auto-resolution-001.html
 css/css-grid/implicit-grids/grid-implicit-rows-auto-resolution-001.html
 css/css-grid/implicit-grids/grid-item-placed-in-trailing-implicit-column-001.html
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-001.html
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-002.html
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-003.html
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-004.html
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-005.html
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-006.html
 css/css-grid/layout-algorithm/flex-sizing-columns-min-max-width-001.html
 css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-001.html
 css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-border-box-001.html

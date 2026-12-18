@@ -922,6 +922,28 @@ pub fn status_role(plan: &exact_plan::Plan) -> bool {
     })
 }
 
+pub(crate) fn radio_segments(plan: &exact_plan::Plan) -> bool {
+    use exact_scene::Role;
+    let has = |role: Role| {
+        let roles = [role.name().to_owned()];
+        plan.nodes.iter().any(|node| {
+            crate::admit::last_prop(plan, &node, PropId::AccessibilityRole)
+                .is_some_and(|b| names_role(plan, b.expr, &roles))
+                && !node.bindings.iter().any(|id| {
+                    let b = plan.binding(id);
+                    b.kind == exact_plan::BindingKind::Style
+                        && b.id == StyleId::Appearance as u16
+                        && literal_string(plan, b.expr) == Some("none")
+                })
+                && (role == Role::Radiogroup
+                    || native_kind(plan, &node) == Some(exact_scene_images::Kind::Button))
+        })
+    };
+    native_property(plan, &[PropId::AccessibilityChecked])
+        && has(Role::Radiogroup)
+        && has(Role::Radio)
+}
+
 fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
     if flag.is_some() && !native_property(plan, &[PropId::AccessibilityRole]) {
         return false;
@@ -1181,14 +1203,7 @@ pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool)
 }
 
 pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
-    plan.resources.iter().any(|row| {
-        plan.str(row.source) == "exactGeometry"
-            && plan
-                .type_(row.ty)
-                .fields
-                .iter()
-                .any(|i| plan.str(plan.field(i).name) == "scroll")
-    })
+    reads_resource(plan, "exactGeometry", &["scroll"])
 }
 
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
@@ -1253,9 +1268,13 @@ pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
 }
 
 fn reads_viewport(plan: &exact_plan::Plan, names: &[&str]) -> bool {
+    reads_resource(plan, "exactViewport", names)
+}
+
+pub fn reads_resource(plan: &exact_plan::Plan, source: &str, names: &[&str]) -> bool {
     plan.resources.iter().any(|res| {
         let reads = |id| names.contains(&plan.str(plan.field(id).name));
-        plan.str(res.source) == "exactViewport" && plan.type_(res.ty).fields.iter().any(reads)
+        plan.str(res.source) == source && plan.type_(res.ty).fields.iter().any(reads)
     })
 }
 

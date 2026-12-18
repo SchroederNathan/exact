@@ -71,6 +71,7 @@ struct Resolved {
     css: String,
     reading: String,
     unstyled: bool,
+    only_margins: bool,
     only_width_and_margins: bool,
     font: FontStyle,
     display: Display,
@@ -135,6 +136,7 @@ fn compute(
                 css: String::new(),
                 reading: String::new(),
                 unstyled: false,
+                only_margins: false,
                 only_width_and_margins: false,
                 font: parent.map_or(FontStyle::default(), |p| p.font),
                 display: Display::None,
@@ -791,16 +793,18 @@ fn compute(
                 bidi_name(bidi),
             ));
         }
+        let only_width_and_margins = rules.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "width" | "margin-left" | "margin-right" | "margin-top" | "margin-bottom"
+            )
+        });
         styles.push(Resolved {
             css,
             reading,
             unstyled: rules.is_empty(),
-            only_width_and_margins: rules.keys().all(|key| {
-                matches!(
-                    key.as_str(),
-                    "width" | "margin-left" | "margin-right" | "margin-top" | "margin-bottom"
-                )
-            }),
+            only_margins: only_width_and_margins && !rules.contains_key("width"),
+            only_width_and_margins,
             font,
             display,
             border_spacing,
@@ -1375,6 +1379,7 @@ impl Build<'_, '_, '_> {
                                     Display::Contents
                                 },
                                 writing: computed.style.writing,
+                                text_orientation: computed.style.text_orientation,
                                 ..Default::default()
                             },
                         );
