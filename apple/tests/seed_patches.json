@@ -1895,8 +1895,8 @@
         "resets-tab-stack"
       ],
       "infrastructure": false,
-      "find": "    for (outlet, group) in groups {\n      prepareTabStack(self, outlet, group)\n      for entry in group {\n        stacks[outlet, default: []].append(modalEntryController(entry))\n      }\n    }\n",
-      "replace": "    for (outlet, group) in groups {\n      prepareTabStack(self, outlet, group)\n      #if DEVELOPMENT\n        let resets =\n          seeded(\"resets-tab-stack\") && group.count > 1\n          && group.last.flatMap { controllers[$0.visit] }.map { c in\n            navigation[outlet]?.viewControllers.contains(c) == false\n          } == true\n      #endif\n      for entry in group {\n        stacks[outlet, default: []].append(modalEntryController(entry, forcesBackTitle: true))\n      }\n      #if DEVELOPMENT\n        if resets { stacks[outlet]?.removeLast() }\n        if seeded(\"blank-tab-top\") { stacks[outlet, default: []].append(UIViewController()) }\n      #endif\n    }\n"
+      "find": "    for (outlet, group) in groups {\n      prepareTabStack(self, outlet, group)\n      stacks[outlet] = group.map(modalEntryController)\n    }\n",
+      "replace": "    for (outlet, group) in groups {\n      prepareTabStack(self, outlet, group)\n      #if DEVELOPMENT\n        let resets =\n          seeded(\"resets-tab-stack\") && group.count > 1\n          && group.last.flatMap { controllers[$0.visit] }.map { c in\n            navigation[outlet]?.viewControllers.contains(c) == false\n          } == true\n      #endif\n      stacks[outlet] = group.map { modalEntryController($0, forcesBackTitle: true) }\n      #if DEVELOPMENT\n        if resets { stacks[outlet]?.removeLast() }\n        if seeded(\"blank-tab-top\") { stacks[outlet, default: []].append(UIViewController()) }\n      #endif\n    }\n"
     },
     {
       "file": "Navigation.swift",

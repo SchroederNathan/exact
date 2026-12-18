@@ -317,6 +317,10 @@ extension ChromeBarItemsMain {
     check(pop(root, Array(entries.prefix(1))).isEmpty, "model pop hid the bar twice")
     check(pop(root, entries) == ["hidden true true"], "pop left the Back button over the root")
     check(pop(root, entries).isEmpty, "pop hid an already hidden bar")
+    nav.setNavigationBarHidden(false, animated: false)
+    nav.calls.removeAll()
+    session.preparePopChrome(nav, root, stack: (1, entries), animated: false)
+    check(nav.calls == ["hidden true false"], "reduced motion left the Back button over the root")
     snap.chromes[10] = ExactSceneChrome(node: 10, bar: 0, mode: 0, large: 0, scroll: 0, header: 0)
     check(pop(root, entries) == ["hidden false true"], "pop missed a visible root bar")
     let nested = entries + [ExactSceneEntry(visit: 3, node: 30, outlet: 1, column: 0)]

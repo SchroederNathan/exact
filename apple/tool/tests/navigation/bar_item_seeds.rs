@@ -1,7 +1,7 @@
 //! Single changes that the bar item walk must detect.
 pub(super) const SEEDS: &[(&str, &str, &str)] = &[
         (
-            "nav.setNavigationBarHidden(hidden, animated: true)",
+            "nav.setNavigationBarHidden(hidden, animated: animated)",
             "nav.setNavigationBarHidden(hidden, animated: false)",
             "pop left the Back button over the root",
         ),

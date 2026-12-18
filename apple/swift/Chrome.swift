@@ -364,7 +364,8 @@ extension SessionView {
   }
 
   func preparePopChrome(
-    _ nav: UINavigationController, _ page: UIViewController, stack: (UInt32, [ExactSceneEntry])?
+    _ nav: UINavigationController, _ page: UIViewController, stack: (UInt32, [ExactSceneEntry])?,
+    animated: Bool = true
   ) {
     // UIKit starts a native pop before didShow commits Back to the router.
     guard let (outlet, entries) = stack,
@@ -376,7 +377,7 @@ extension SessionView {
     // Reapply the current scene if the interactive transition is cancelled.
     _ = deferPendingNavigationBarHidden(
       self, outlet: outlet, column: 0, hidden: nav.isNavigationBarHidden)
-    nav.setNavigationBarHidden(hidden, animated: true)
+    nav.setNavigationBarHidden(hidden, animated: animated)
   }
 
   @discardableResult private func bindChromeBackItem(
