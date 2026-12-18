@@ -12,6 +12,10 @@ pub(super) struct DialogState {
     pub(super) presented: Vec<Node>,
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
     pub(super) pan_interrupted: bool,
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub(super) invoker_shows: Vec<Node>,
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub(super) live_request: Option<u64>,
 }
 
 impl DialogState {
@@ -36,6 +40,11 @@ impl DialogState {
         self.pending_ids.clear();
         self.pending.clear();
         self.in_flight = None;
+        #[cfg(all(exact_canvas_pans, exact_dialogs))]
+        {
+            self.invoker_shows.clear();
+            self.live_request = None;
+        }
     }
 }
 
@@ -183,6 +192,18 @@ where
         self.view.dialogs.pan_interrupted = self.receiver.pan.is_some();
     }
 
+    /// A pending invoker uses the policy that will be projected after due work.
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub fn check_live_request(&mut self, request: u64) {
+        self.view.dialogs.live_request = Some(request);
+    }
+
+    /// The Android host supplies unprojected shows before dispatching each pan sample.
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub fn set_pan_shows(&mut self, shows: Vec<Node>) {
+        self.view.dialogs.invoker_shows = shows;
+    }
+
     /// The host applies a projected show to the frozen snapshot, even when
     /// a later input has already changed the live target.
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
@@ -212,6 +233,12 @@ where
                 .finishing_pan(target, exact_scene::NativeEvent::PanRelease)
                 .is_some()
             || self.dialog_transition_pending()
+            || self
+                .view
+                .dialogs
+                .invoker_shows
+                .iter()
+                .any(|&id| self.dialog_can_open(id, false))
     }
 
     /// The first effective transition interrupts even if later commands restore the stack.

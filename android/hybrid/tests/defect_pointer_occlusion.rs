@@ -921,6 +921,8 @@ fn sheet_contact(command: &str, listener: &str, top: &str, on_move: &str) -> App
           text "Request"
         button press=disable testId="disable-only":
           text "Change"
+        button commandfor="dynamic" command="show-modal" testId="open-dynamic":
+          text "Open dynamic"
         button commandfor="dynamic" command="show-modal" press=disable testId="disable":
           text "Disable"
         button commandfor="other" command="show-modal" testId="blocked":
@@ -1310,5 +1312,93 @@ fn pan_reports_its_own_acceptance_after_a_refused_timer() {
             if kind == 37 { "Offset -1" } else { "Offset 50" }
         );
         assert!(accepted, "kind={kind}");
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+fn pan_after_invoker(mut app: App, button: &str, phase: &str, ends: i32, count: usize) {
+    let mut pending = match phase {
+        "theme" => {
+            assert!(app.session.set_dark(true));
+            Some(app.session.take_delta().unwrap().to_vec())
+        }
+        "frozen" => {
+            let (node, gen) = app.target(app.node("disable-only"));
+            assert!(app.session.press(app.scene.revision, node, gen, 4));
+            Some(app.session.take_delta().unwrap().to_vec())
+        }
+        _ => None,
+    };
+    let (id, mount) = app.target(app.node("inside"));
+    let (button, gen) = app.target(app.node(button));
+    assert!(app.session.press(app.scene.revision, button, gen, 5));
+    if phase == "projected" {
+        pending = Some(app.session.take_delta().unwrap().to_vec());
+    }
+    if let Some(due) = app.session.next_deadline() {
+        app.session.set_test_clock_ms(due.at_ms);
+    }
+    assert!(app
+        .session
+        .native_event(app.scene.revision, id, mount, 16, "50,0".into(), 100));
+    if let Some(delta) = pending {
+        app.scene.apply(&delta);
+        assert!(app.session.acknowledge_in_flight());
+    }
+    app.publish();
+    assert_eq!(
+        app.text("offset"),
+        format!("Offset {ends}"),
+        "phase={phase}"
+    );
+    assert_eq!(app.text("counts"), "Moves 1, ends 1");
+    assert_eq!(app.scene.dialogs.as_ref().unwrap().open_stack.len(), count);
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_reads_close_policy_after_the_invoking_press() {
+    for phase in ["pending", "theme", "frozen", "projected"] {
+        for (attrs, permits_now) in [
+            (r#"closedby=(notices == 0 ? "any" : "none")"#, false),
+            (r#"closedby=(notices == 0 ? "none" : "any")"#, true),
+        ] {
+            let closes = permits_now != (phase == "frozen");
+            let app = sheet_contact("", "pancancel=abort", attrs, "");
+            pan_after_invoker(
+                app,
+                "request",
+                phase,
+                if closes { -1 } else { 50 },
+                if closes { 1 } else { 2 },
+            );
+        }
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_checks_deferred_invokers_after_due_work_at_lift() {
+    for phase in ["pending", "theme"] {
+        for blocked in [false, true] {
+            let command = format!("blocked = {blocked}");
+            let movement = format!("\n    blocked = {}", !blocked);
+            let app = |attrs| sheet_contact(&command, "pancancel=abort", attrs, &movement);
+            let velocity = if blocked { 50 } else { -1 };
+            pan_after_invoker(
+                app(r#"closedby="any""#),
+                "open-dynamic",
+                phase,
+                velocity,
+                if blocked { 2 } else { 3 },
+            );
+            pan_after_invoker(
+                app(r#"closedby=(blocked ? "none" : "any")"#),
+                "request",
+                phase,
+                velocity,
+                if blocked { 2 } else { 1 },
+            );
+        }
     }
 }

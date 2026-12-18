@@ -794,6 +794,13 @@ where
                     reader.extended(id).and_then(|ext| ext.interactive) != Some(false)
                         && self.navigable(target, kind) == Some(id)
                 });
+                #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
+                if matches!(
+                    kind,
+                    NativeEvent::Pan | NativeEvent::PanCancel | NativeEvent::PanRelease
+                ) {
+                    self.view.dialogs.invoker_shows.clear();
+                }
                 #[cfg(exact_canvas_pans)]
                 if let Some(id) = self.finishing_pan(target, kind) {
                     use exact_plan::EventKind::{Pancancel, Panrelease};
@@ -982,6 +989,25 @@ where
             }
             exact_scene::NativeEvent::RequestClose => {
                 let session = self.session.as_mut().expect("displayed document");
+                #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
+                if self.view.dialogs.live_request == Some(request) {
+                    self.view.dialogs.live_request = None;
+                    let reader = session.reader();
+                    let Some(row) = reader.get(id) else {
+                        return Verdict::Dropped;
+                    };
+                    if !native::dialog_kind(&row.properties).0
+                        || self
+                            .links
+                            .native
+                            .and_then(|l| l.dialog)
+                            .is_some_and(|read| {
+                                !read(&row.properties).is_ok_and(|(closes, _, _)| closes != 0)
+                            })
+                    {
+                        return Verdict::Dropped;
+                    }
+                }
                 let event = exact_plan::EventKind::Cancel;
                 let has = session.handler(id, event).is_some();
                 let mut prior_commands = session.drain_commands();

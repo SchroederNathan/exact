@@ -523,47 +523,47 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
 impl crate::Session {
     #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
     pub(crate) fn invoker_changes_stack(&mut self, now_ms: u64) -> bool {
-        loop {
+        let projected = matches!(
+            self.flight,
+            crate::FlightState::InFlight {
+                theme_only: false,
+                ..
+            }
+        );
+        let mut shows = Vec::new();
+        let mut index = 0;
+        while let Some(p) = self.dialogs.deferred_invokers.get(index).copied() {
             let d = &self.dialogs;
-            let Some((index, pending)) =
-                d.deferred_invokers
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .find(|(_, p)| match p.command {
-                        6 if d.is_open(p.target) => true,
-                        1 | 4 | 6 => {
-                            !d.closed_in_pending_turn.contains(&p.target)
-                                && self.snapshot.item(p.target).is_some_and(|item| {
-                                    !d.open.contains(&(p.target, item.node.generation))
-                                })
-                                && self.engine.dialog_can_open(
-                                    p.target,
-                                    matches!(
-                                        self.flight,
-                                        crate::FlightState::InFlight {
-                                            theme_only: false,
-                                            ..
-                                        }
-                                    ),
-                                )
+            let id = p.target;
+            match (p.command, d.is_open(id)) {
+                (2 | 5 | 6, true) => return true,
+                (3, true) => {
+                    if self.engine.dialog_transition_pending() {
+                        return true;
+                    }
+                    // A prevented request must not run again on acknowledgement.
+                    self.dialogs.deferred_invokers.remove(index);
+                    if self.request_close(id, None, false, projected, now_ms) {
+                        return true;
+                    }
+                    continue;
+                }
+                (1 | 4 | 6, _) if !d.closed_in_pending_turn.contains(&id) => {
+                    let mounted = self.snapshot.item(id).map(|i| (id, i.node.generation));
+                    if mounted.is_some_and(|m| !d.open.contains(&m)) {
+                        if !projected {
+                            shows.push(id);
+                        } else if self.engine.dialog_can_open(id, true) {
+                            return true;
                         }
-                        2 | 3 | 5 => d.is_open(p.target),
-                        _ => false,
-                    })
-            else {
-                return false;
-            };
-            if pending.command != 3 || self.engine.dialog_transition_pending() {
-                return true;
+                    }
+                }
+                _ => {}
             }
-            // Settle this request and its preceding no-ops before the next pan sample.
-            // A prevented request must neither interrupt the drag nor run again at ack.
-            self.dialogs.deferred_invokers.drain(..=index);
-            if self.request_close_dialog(pending.target, None, false, now_ms) {
-                return true;
-            }
+            index += 1;
         }
+        self.engine.set_pan_shows(shows);
+        false
     }
 
     pub(crate) fn sync_presented_dialogs_to_engine(&mut self) {
@@ -771,23 +771,44 @@ impl crate::Session {
         fence_pending_dialog: bool,
         now_ms: u64,
     ) -> bool {
-        let Some(&(id, gen)) = self.dialogs.open.iter().find(|&&(id, _)| id == dialog_node) else {
+        self.request_close(
+            dialog_node,
+            expected_gen,
+            fence_pending_dialog,
+            true,
+            now_ms,
+        )
+    }
+
+    fn request_close(
+        &mut self,
+        id: u32,
+        expected_gen: Option<u32>,
+        fence_pending_dialog: bool,
+        projected: bool,
+        now_ms: u64,
+    ) -> bool {
+        let Some(&(_, gen)) = self.dialogs.open.iter().find(|&&(node, _)| node == id) else {
             return false;
         };
-        if let Some(want) = expected_gen {
-            if want != gen {
-                return false;
-            }
+        if expected_gen.is_some_and(|want| want != gen) {
+            return false;
         }
-        let Some((row, _)) = self.snapshot.row::<Dialog>(id) else {
-            return false;
-        };
-        if row.closedby == 0 {
+        if projected
+            && !self
+                .snapshot
+                .row::<Dialog>(id)
+                .is_some_and(|(row, _)| row.closedby != 0)
+        {
             self.dialogs.pending_tail_sync = true;
             return false;
         }
         self.dialogs.next_request += 1;
         let req_id = self.dialogs.next_request;
+        #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
+        if !projected {
+            self.engine.check_live_request(req_id);
+        }
         let rev = self.snapshot.header.revision;
         let _ = self.post_native_dialog_event(
             exact_scene::Target::new(rev, id, gen),
