@@ -426,6 +426,7 @@ final class SessionView: UIView {
   func entryContent(_ entry: ExactSceneEntry) -> CGRect { .zero }
   func finishPendingPops() {}
   func retireNavigationView(_ view: UIView) -> Bool { false }
+  func presentedEntries(_ entries: [ExactSceneEntry]) -> [ExactSceneEntry] { entries }
   func presentEntries(animatePush: Bool) throws {}
   func layoutEntries() {}
   func retainDepartingLayers(

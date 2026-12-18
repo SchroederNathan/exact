@@ -55,12 +55,8 @@ pub(super) fn layout(
                 layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
             }
         }
-        let plain = if interactive && effects.is_none() {
-            text
-        } else {
-            &[]
-        };
-        let metrics = super::fallback::measure(factory, &layout, plain, stop)?;
+        let sample = if interactive { text } else { &[] };
+        let metrics = super::fallback::measure(factory, &layout, sample, stop)?;
         (metrics.height > 0.)
             .then_some((layout, metrics.height, effects))
             .ok_or_else(|| E_INVALIDARG.into())
@@ -89,7 +85,8 @@ impl Request {
         fn styles(effects: &Effects) -> impl Iterator<Item = &Decoration> {
             effects.iter().flat_map(|list| list.iter().map(|e| &e.0))
         }
-        self.text == other.text && styles(&self.effects).eq(styles(&other.effects))
+        (self.text.is_instance(&other.text) || self.text == other.text)
+            && styles(&self.effects).eq(styles(&other.effects))
     }
 
     fn shape(&self, factory: &IDWriteFactory, stop: Option<&Arc<AtomicBool>>) -> Result<Shape> {

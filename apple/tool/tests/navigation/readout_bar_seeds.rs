@@ -13,8 +13,8 @@ pub(crate) const READOUT_BAR_SEEDS: &[(&str, &str, &str)] = &[
         "refreshChromeBadges must preserve passive readout hidesSharedBackground",
     ),
     (
-        "let spec = isReadout ? \"0:0:\\(label.utf8.count):\\(label)\" : rawSpec",
-        "let spec = rawSpec",
+        "spec: readout ? decodeChromeItemSpec(raw).2 : raw",
+        "spec: raw",
         "live text update on status readout must not rebuild UIBarButtonItem",
     ),
     (

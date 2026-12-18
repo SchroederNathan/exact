@@ -41,7 +41,7 @@ pub fn unsupported_field_type<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a st
     if b.kind != BindingKind::Prop || b.id != crate::vocab::PropId::Type as u16 {
         return None;
     }
-    let word = p.str(StrId(crate::direct(p.code(b.expr), Opcode::Str)?));
+    let word = p.str(StrId(crate::direct(&p.code_at(b.expr), Opcode::Str)?));
     (!word.eq_ignore_ascii_case("password")
         && !crate::catalog::KEYBOARDS
             .iter()
@@ -147,6 +147,10 @@ pub(crate) fn handlers(plan: &Plan) -> u8 {
     }
     let _ = plan;
     0
+}
+
+pub fn uses_scroll_snap(plan: &Plan) -> bool {
+    selection_for_native(plan, false) & SNAP != 0
 }
 
 pub fn selection(plan: &Plan) -> u8 {
@@ -319,9 +323,9 @@ impl NativeTables {
     }
 
     #[cfg(exact_native)]
-    pub(crate) fn admit(self, plan: &Plan, uikit: bool, admission: &mut crate::Admission) {
+    pub(crate) fn admit(self, plan: &Plan, apple: bool, admission: &mut crate::Admission) {
         if let Some(check) = self.check {
-            check(plan, uikit, admission);
+            check(plan, apple, admission);
         }
     }
 }
@@ -336,13 +340,13 @@ fn grabber(value: &str) -> Option<u32> {
     }
 }
 
-/// The build tool checks the same closed choices as the mounted UIKit reader.
+/// The build tool checks the same closed choices as the mounted Apple readers.
 #[cfg(not(exact_core_no_std))]
 pub(crate) fn check_sheet(
     plan: &Plan,
     node: &exact_plan::NodesRow,
     binding: &exact_plan::BindingsRow,
-    uikit: bool,
+    apple: bool,
     admission: &mut crate::Admission,
 ) {
     use exact_schema::PropId;
@@ -351,7 +355,7 @@ pub(crate) fn check_sheet(
         Some(PropId::NavigationGrabber) => |s| grabber(s).is_some(),
         _ => return,
     };
-    if !uikit
+    if !apple
         || !crate::sites::dialog_block(plan, node)
         || node.bindings.iter().any(|id| {
             let b = plan.binding(id);
@@ -416,7 +420,7 @@ mod rows {
 
     pub(super) fn check<const MASK: u8>(
         plan: &super::Plan,
-        uikit: bool,
+        apple: bool,
         admission: &mut crate::Admission,
     ) {
         let mut targets = None;
@@ -466,7 +470,7 @@ mod rows {
                     Some(PropId::NavigationDetent | PropId::NavigationGrabber)
                         if MASK & super::DIALOG != 0 =>
                     {
-                        super::check_sheet(plan, &node, &binding, uikit, admission);
+                        super::check_sheet(plan, &node, &binding, apple, admission);
                         continue;
                     }
                     Some(PropId::Closedby) if MASK & super::DIALOG != 0 => {
@@ -529,7 +533,7 @@ mod rows {
                     .filter(|b| b.kind == super::BindingKind::Prop && b.id == PropId::Id as u16)
                     .last();
                 let Some(binding) = binding else { continue };
-                if let Some(id) = crate::direct(plan.code(binding.expr), exact_plan::Opcode::Str) {
+                if let Some(id) = crate::direct(&plan.code_at(binding.expr), super::Opcode::Str) {
                     targets
                         .literal
                         .record(plan.str(exact_plan::StrId(id)).to_owned(), index as u32);
@@ -962,7 +966,7 @@ pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
     let b = p.binding(id);
     b.kind == BindingKind::Prop
         && b.id == crate::vocab::PropId::Refreshing as u16
-        && p.code(b.expr)
+        && p.code_at(b.expr)
             != [
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,

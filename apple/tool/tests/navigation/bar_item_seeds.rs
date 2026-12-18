@@ -116,8 +116,8 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "retag lost the current button action",
         ),
         (
-            "title.projected = false }",
-            "title.projected = true }",
+            "$0.projected = false }",
+            "$0.projected = true }",
             "module received an inactive route",
         ),
         (

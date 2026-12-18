@@ -34,6 +34,18 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
         &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
     )?;
     let r = root();
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let links = tmp.path().join("ReadoutLinks.swift");
+    let applier = include_str!("../../../swift/Applier.swift");
+    let start = applier.find("  func childPositions<").unwrap();
+    let end = applier[start..].find("  func placeLayer(").unwrap();
+    let ordering = &applier[start..start + end];
+    let hooks = exact_apple_tool::build::emit_readout_hooks();
+    fs::write(
+        &links,
+        format!("{hooks}\nextension SessionView {{\n{ordering}}}\n"),
+    )
+    .map_err(|e| e.to_string())?;
     let files = [
         r.join("apple/swift/ApplierApply.swift"),
         r.join("apple/swift/Chrome.swift"),
@@ -42,6 +54,7 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
         r.join("apple/swift/ChromeBadge.swift"),
         r.join("apple/swift/NoTestIdentifiers.swift"),
         r.join("apple/tool/tests/navigation/ReadoutApplierProbe.swift"),
+        links,
     ];
     let sources: Vec<String> = files[..4]
         .iter()
@@ -61,7 +74,6 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
         "STATUS_ANNOUNCEMENTS",
         "STATUS_OBSERVATION",
     ];
-    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bin = tmp.path().join("readout_applier");
     let bin_hidden = tmp.path().join("readout_applier_hidden");
     let bin_status = tmp.path().join("readout_applier_status");

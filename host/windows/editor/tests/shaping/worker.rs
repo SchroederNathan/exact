@@ -90,3 +90,111 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
     assert_eq!(submit(4).unwrap_err().code(), E_ABORT);
     Ok(())
 }
+
+#[test]
+fn seeded_decorated_worker_keeps_native_font_runs() -> Result<()> {
+    use super::suffix::{caret, draws, format, rows};
+    use windows_core::Interface;
+
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let format = format(&factory, 1.)?;
+    let target = exact_windows_editor::tsf::Line::software_target()?;
+    let brush = unsafe { target.CreateSolidColorBrush(&Default::default(), None)? };
+    let stop = Arc::new(AtomicBool::new(false));
+    for (pattern, copies) in [
+        ("Latin עברית كتب ", 1024),
+        ("東京🦊大阪👩‍💻", 192),
+        ("東京の電車と駅 ", 256),
+    ] {
+        let units = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        let text = units(&pattern.repeat(copies));
+        let n = units(pattern).len();
+        let styles = [
+            Decoration {
+                range: 0..n,
+                bold: true,
+                ..Default::default()
+            },
+            Decoration {
+                range: n..2 * n,
+                italic: true,
+                ..Default::default()
+            },
+            Decoration {
+                range: text.len() - n..text.len(),
+                bold: true,
+                ..Default::default()
+            },
+        ];
+        let effects = Some(Arc::from(styles.map(|span| (span, brush.clone()))));
+        let shape = |interactive| {
+            layout(
+                &factory,
+                &format,
+                406.,
+                &text,
+                effects.clone(),
+                interactive,
+                interactive.then_some(&stop),
+            )
+        };
+        let (native, ..) = shape(false)?;
+        let (fast, ..) = shape(true)?;
+        unsafe { fast.cast::<IDWriteTextLayout2>()?.GetFontFallback() }
+            .expect("missing worker fallback for decorated text");
+        assert_eq!(rows(&fast)?, rows(&native)?);
+        assert_eq!(draws(&fast, 0, 0.)?, draws(&native, 0, 0.)?);
+        for at in 0..=text.len() {
+            for trailing in [true, false] {
+                assert_eq!(
+                    caret(&fast, at, trailing, 0, 0.)?,
+                    caret(&native, at, trailing, 0, 0.)?,
+                    "{pattern} at {at}, trailing {trailing}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_shared_paragraph_still_checks_its_styles() -> Result<()> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let target = exact_windows_editor::tsf::Line::software_target()?;
+    let brush = unsafe { target.CreateSolidColorBrush(&Default::default(), None)? };
+    let source = Rope::from_str(&"Latin עברית كتب ".repeat(4096));
+    let request = Request {
+        key: Key {
+            revision: 1,
+            dpi: 96,
+            font_epoch: 1,
+            wrap_width: Some(406.),
+        },
+        number: 0,
+        text: source.line(0).into(),
+        format: super::field_format(&factory)?,
+        effects: None,
+    };
+    let mut next = request.clone();
+    next.text = source.line(0).into();
+    assert!(request.text.is_instance(&next.text));
+    assert!(request.matches(&next));
+    next.effects = Some(Arc::from([(
+        Decoration {
+            range: 0..5,
+            bold: true,
+            ..Default::default()
+        },
+        brush,
+    )]));
+    assert!(!request.matches(&next));
+    next.effects = None;
+    next.text = Rope::from_str(&source.to_string());
+    assert!(!request.text.is_instance(&next.text));
+    assert!(request.matches(&next));
+    let last = next.text.len_chars() - 1;
+    next.text.remove(last..);
+    next.text.insert(last, "X");
+    assert!(!request.matches(&next));
+    Ok(())
+}
