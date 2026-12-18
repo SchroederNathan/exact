@@ -10,6 +10,18 @@ use std::fmt::Write;
 #[cfg(feature = "glass-trial")]
 mod glass;
 
+// GtkFixed measures wrapped labels at their minimum width. The worker
+// already sized the dialog using the line breaks at the displayed width.
+pub(super) fn dialog_content(popup: &Fixed) -> gtk4::Overlay {
+    let content = gtk4::Overlay::new();
+    content.add_overlay(popup);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content
+}
+
 pub(super) fn wheel_step(
     shift: i32,
     mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
@@ -233,6 +245,8 @@ pub(super) struct Native {
     drawing: raster::Drawing,
     pub pose: Option<Rc<Cell<photo::Pose>>>,
     pub menu: Option<Box<layers::Command>>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub link: Option<std::sync::Arc<origin::links::Link>>,
     handle: Option<Box<height::Mount>>,
     dataset: Option<String>,
     kind: Kind,
@@ -768,6 +782,10 @@ impl Native {
     }
 
     pub fn reusable(&self, c: &Control) -> bool {
+        #[cfg(all(feature = "commands", feature = "origin"))]
+        if self.link != c.link {
+            return false;
+        }
         #[cfg(feature = "providers")]
         if let Some(child) = &self.child {
             return self.parent == c.parent
@@ -985,7 +1003,13 @@ impl Native {
                     selection_keys(&button);
                 }
                 let menu = c.menu.clone();
-                button.connect_clicked(move |_| {
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                let link = c.link.clone();
+                button.connect_clicked(move |_button| {
+                    #[cfg(all(feature = "commands", feature = "origin"))]
+                    if let Some(link) = &link {
+                        return link.activate(_button, target, &tx);
+                    }
                     let action = match &menu {
                         Some(cmd) => Action::Menu(target, cmd.clone()),
                         None => Action::Press(target),
@@ -1041,6 +1065,8 @@ impl Native {
                 .cloned(),
             kind: c.kind,
             menu: c.menu.clone(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            link: c.link.clone(),
             role: c.role,
             pressed_state: false,
             expanded_state: false,

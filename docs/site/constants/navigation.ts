@@ -36,7 +36,7 @@ export const sections: NavSection[] = [
         path: '/',
         source: 'site/pages/root.md',
         landing: true,
-        description: 'Exact is an app framework from Expo for the web, iOS and Android.',
+        description: 'Build exactly what you want. Ultra high speed native apps across web, iOS, macOS, Android, Windows, Linux, and more. Complete control over every detail. Built for agents.',
       },
     ],
   },
@@ -48,7 +48,7 @@ export const sections: NavSection[] = [
         route: 'startHere',
         path: '/docs/start',
         source: 'site/pages/start.md',
-        description: 'Build the Hello example from a fresh checkout and open the result in your browser.',
+        description: 'Install the exact command, create an app from Hello and run it on each platform your computer can build for.',
       },
       {
         route: 'startHereSite',
@@ -94,6 +94,30 @@ export const sections: NavSection[] = [
         description: 'Export TypeScript functions to Contract, return failures with codes and see what ibex allows.',
       },
       {
+        route: 'forma',
+        path: '/docs/learn/forma',
+        source: 'site/pages/forma.md',
+        description: 'Name colours, lengths and app modes in app.forma, check them on each host and edit them while the app runs.',
+      },
+      {
+        route: 'styles',
+        path: '/docs/learn/styles',
+        source: 'site/pages/styles.md',
+        description: 'Reuse styles, style states and parts, bundle fonts, draw symbols and lay out around safe areas and folds.',
+      },
+      {
+        route: 'motion',
+        path: '/docs/learn/motion',
+        source: 'site/pages/motion.md',
+        description: 'Animate changes with transitions and keyframes, respect reduced motion, and add drag, swipe and photo gestures.',
+      },
+      {
+        route: 'studio',
+        path: '/docs/learn/studio',
+        source: 'site/pages/studio.md',
+        description: 'Declare app states in a scenarios file, open them side by side and change a design token on all of them.',
+      },
+      {
         route: 'data',
         path: '/docs/learn/data',
         source: 'site/pages/data.md',
@@ -136,6 +160,54 @@ export const sections: NavSection[] = [
         path: '/docs/learn/games',
         source: '@main/game/GUIDE.md',
         description: 'Create a Rust game, simulate it one tick at a time and verify its behavior.',
+      },
+    ],
+  },
+  {
+    title: 'Platforms',
+    tab: 'learn',
+    pages: [
+      {
+        route: 'platforms',
+        path: '/docs/platforms',
+        source: 'site/pages/platforms/index.md',
+        description: 'Compare the platforms Exact builds for, what each one needs and what waits until after the beta.',
+      },
+      {
+        route: 'platformIos',
+        path: '/docs/platforms/ios',
+        source: 'site/pages/platforms/ios.md',
+        description: 'Run an app in the iOS Simulator with live reload, and set its bundle identity and oldest iOS version.',
+      },
+      {
+        route: 'platformAndroid',
+        path: '/docs/platforms/android',
+        source: 'site/pages/platforms/android.md',
+        description: 'Build an Android APK, install it on an emulator or phone and see what Android shows today.',
+      },
+      {
+        route: 'platformMacos',
+        path: '/docs/platforms/macos',
+        source: 'site/pages/platforms/macos.md',
+        description: 'Run a native macOS app while you edit, then build it, sign it and notarize it for sharing.',
+      },
+      {
+        route: 'platformLinux',
+        path: '/docs/platforms/linux',
+        source: 'site/pages/platforms/linux.md',
+        description: 'Check an app against the Linux alpha, then run it in a GTK 4 window and package it for Debian.',
+      },
+      {
+        route: 'platformWindows',
+        path: '/docs/platforms/windows',
+        source: 'site/pages/platforms/windows.md',
+        description: 'Compile an app to a plan and open it in the Windows preview, a Win32 window drawn by the CPU painter.',
+      },
+      {
+        route: 'platformTerminal',
+        path: '/docs/platforms/terminal',
+        source: 'site/pages/platforms/terminal.md',
+        description: 'Write a view in character cells, run it in a terminal with live reload and build one executable.',
       },
     ],
   },
@@ -198,6 +270,12 @@ export const sections: NavSection[] = [
         description: 'Check the elements, attributes and styles the web compiler accepts.',
       },
       {
+        route: 'controls',
+        path: '/docs/reference/controls',
+        source: 'site/pages/controls.md',
+        description: 'See which native control each host draws for a button, switch, select or slider, and how to name it.',
+      },
+      {
         route: 'webBuild',
         path: '/docs/reference/web',
         source: '@main/web/README.md',
@@ -235,8 +313,8 @@ export const sections: NavSection[] = [
 
 export const searchSuggestions: { title: string; routes: string[] }[] = [
   { title: 'Get started', routes: ['startHere', 'startHereSite', 'migration'] },
-  { title: 'Learn', routes: ['contractForHumans', 'data', 'interactions', 'modules'] },
-  { title: 'Reference', routes: ['commands', 'diagnostics', 'elements'] },
+  { title: 'Learn', routes: ['contractForHumans', 'platforms', 'data', 'interactions', 'forma', 'motion', 'modules'] },
+  { title: 'Reference', routes: ['commands', 'diagnostics', 'elements', 'controls'] },
 ];
 
 export const headTitles: Record<string, string> = {
@@ -255,7 +333,7 @@ export const homeCards: { route: string; path: string; title: string; descriptio
     route: 'startHere',
     path: '/docs/start',
     title: 'Run your first app',
-    description: 'Build the Hello example from a fresh checkout and open the result in your browser.',
+    description: 'Install the exact command, create an app from Hello and run it on each platform your computer can build for.',
     icon: 'symbol:icon.home',
   },
   {
