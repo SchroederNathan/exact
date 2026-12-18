@@ -185,6 +185,22 @@ export function blurRedirectTests(page,once){
   window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
  for(const variant of ['blur-follow-home','blur-plain-home']){
   for(const name of [variant,variant+'-release']){
+   test(name+' commits the arrived link when its authored replacement is refused',async()=>{
+    const run=mutate=>page(name,async e=>{
+     await e(`window.initial=navigation.currentEntry.key;
+      const refusal=new DOMException('refused','SecurityError'),log=console.error;
+      console.error=error=>{if(error===refusal)effects.push(['reported']);else log(error)};
+      history.replaceState=(_state,_title,url)=>{effects.push(['replace',url]);throw refusal};
+      click('link')`);
+     await fixtureReady({evaluate:e},name,"navigation.currentEntry.key!==initial&&!navigation.transition");
+     return e(`[location.pathname,get('route').textContent,navigation.currentEntry.getState()?.router?.stack.at(-1)[2]??null,
+      get('blurred').textContent,effects,pageErrors]`);
+    },mutate,"!!navigation.currentEntry?.getState()?.router",windowProbe);
+    const effects=[['replace','/'],['reported']];
+    expect(await run()).toEqual(['/detail','/detail','/detail','0',effects,[]]);
+    const lost=await run(s=>once(s,"traversing='arrived';console.error(error);","traversing='arrived';console.error(error);return 'CommitRefused';"));
+    expect(lost).toEqual(['/detail','/',null,'0',effects,[]]);
+   });
    test(name+' replaces an intercepted address when navigate stays on the current visit',async()=>{
     const run=mutate=>page(name,async e=>{
      await e(`window.initial=navigation.currentEntry.key;

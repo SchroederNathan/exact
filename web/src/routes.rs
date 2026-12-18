@@ -1111,9 +1111,10 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let reset_scroll = redirects && routed_input && !kinds.is_empty();
     let source = select_template(&source, "link-scroll", reset_scroll);
     let source = select_template(&source, "keep-arrival", options.has_continuation);
-    let authored = !redirects && crate::regions::redirects(plan);
-    let source = select_template(&source, "redirect-link", authored);
+    let authored = crate::regions::redirects(plan);
+    let source = select_template(&source, "redirect-link", authored && !redirects);
     let source = select_template(&source, "commit-blur", redirects);
+    let source = select_template(&source, "authored-link", authored);
     let after_history = defers_until_stamp(plan, options.data_module);
     let timed = after_history && !plan.timers.is_empty();
     let source = select_template(&source, "timed-commit", timed);

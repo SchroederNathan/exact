@@ -419,6 +419,20 @@ pub(super) fn route_turn(
     } else {
         "return {navigation:nav,slots:read(),"
     };
+    if !plan.facts.embed_non_doc.get() && crate::regions::redirects(plan) {
+        // The address already changed. Give it a fresh turn while the failed
+        // handler still returns refusal to the queue that owns its commands.
+        runtime = hook(
+            &runtime,
+            "turn.error=error;",
+            concat!(
+                "if(traversing==='refused'){",
+                "traversing='arrived';console.error(error);",
+                "routeInput(routeAddress()+location.hash,null);verdict='CommitRefused';}",
+                "turn.error=error;",
+            ),
+        )?;
+    }
     if runtime.matches("commitView();").count() != 1 {
         return Err("a routed turn must call commitView(); exactly once".into());
     }
