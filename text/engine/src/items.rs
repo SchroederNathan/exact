@@ -358,12 +358,15 @@ pub struct AtomicCell {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     byte: u32,
-    /// Bits 0..21 hold the scalar, bit 21 the collapsed wrap and bits 24..28 the tag.
+    /// Bits 0..21 hold the scalar, bit 21 the collapsed wrap, bits 22..24
+    /// a place's following separator and bits 24..28 the tag.
     ch_and_tag: u32,
 }
 
 // A removed space may allow wrapping while the retained space owns the glyph.
 const COLLAPSED_WRAP: u32 = 1 << 21;
+const BEFORE_SPACE: u32 = 1 << 22;
+const BEFORE_BREAK: u32 = 1 << 23;
 const TAG_SHIFT: u32 = 24;
 const CHAR_MASK: u32 = 0x001F_FFFF;
 
@@ -453,6 +456,23 @@ impl Cell {
     #[inline(always)]
     pub fn is_place(self) -> bool {
         matches!(self.tag(), CellTag::AtomicPlace | CellTag::LeadingPlace)
+    }
+
+    pub(crate) fn mark_separator(&mut self, next: Option<Self>) {
+        debug_assert!(self.is_place());
+        self.ch_and_tag |= match next {
+            Some(c) if matches!(c.ch(), ' ' | '\t') => BEFORE_SPACE,
+            Some(c) if c.is_forced_break() => BEFORE_BREAK,
+            _ => 0,
+        };
+    }
+
+    pub(crate) fn precedes_space(self) -> bool {
+        self.ch_and_tag & BEFORE_SPACE != 0
+    }
+
+    pub(crate) fn precedes_break(self) -> bool {
+        self.ch_and_tag & BEFORE_BREAK != 0
     }
 
     pub(crate) fn is_leading_place(self) -> bool {
