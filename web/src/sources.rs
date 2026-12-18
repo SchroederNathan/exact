@@ -336,6 +336,11 @@ fn spent(
     if viewport {
         runtime.push_str("viewportBegin();try{");
     }
+    let sync = if reuse && !plan.mutations.is_empty() {
+        "sync();"
+    } else {
+        ""
+    };
     if recovery {
         runtime.push_str(if reuse {
             "return turn(()=>{})"
@@ -343,17 +348,13 @@ fn spent(
             "turn(()=>{},true);return verdict='CommitRefused'"
         });
     } else if plan.fetches.is_empty() {
+        runtime.push_str(sync);
         runtime.push_str(if reuse {
-            "sync();try{gates();prepared=view();commitView();release()}catch(cause){console.error(cause)}return verdict='Accepted'"
+            "try{gates();prepared=view();commitView();release()}catch(cause){console.error(cause)}return verdict='Accepted'"
         } else {
             "try{prepared=view();commitView()}catch(cause){console.error(cause)}return verdict='CommitRefused'"
         });
     } else if reuse || instances.ordinary || instances.keeps() || late {
-        let sync = if reuse && !plan.mutations.is_empty() {
-            "sync();"
-        } else {
-            ""
-        };
         // Keyed gates speculatively gather refreshed families after the spent
         // mutation has settled.
         let (before, after) = if keyed(plan) { (sync, "") } else { ("", sync) };

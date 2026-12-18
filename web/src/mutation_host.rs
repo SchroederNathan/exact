@@ -431,17 +431,12 @@ pub(super) fn route_turn(
     } else {
         ""
     };
-    let gates = if local {
-        ""
+    let (prepare_hook, gates) = if local {
+        ("/*route.prepare*/", "")
     } else if crate::resource::sources::keyed(plan) {
-        "sync();gates();"
+        ("gates();", "gates();")
     } else {
-        "sync();routeGates();"
-    };
-    let prepare_hook = if local {
-        "/*route.prepare*/"
-    } else {
-        "sync();gates();"
+        ("gates();", "routeGates();")
     };
     runtime =
         crate::active::events::replace_once(&runtime, prepare_hook, &format!("{capture}{gates}"))?;

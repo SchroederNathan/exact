@@ -1352,6 +1352,10 @@ pub(crate) fn emit_source_tables(
             census.record(key, "script");
         }
     }
+    // Account changes reset every mutation, including on a read-only account page.
+    if crate::resource::sources::read_only(plan) && !crate::admission::auth::declared(plan) {
+        return Ok(reply_source);
+    }
     js.push_str("],mutations=[");
     for (mutation_id, row) in plan.mutations.iter().enumerate() {
         let slot = reached

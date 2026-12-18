@@ -133,6 +133,8 @@ fn seeded_resource_delivery_keeps_replies_without_a_mutation_queue() {
         "sample=",
         "function send(",
         "function basis(",
+        "function sync(",
+        "sync();gates();",
         "function scan(",
         "sequence=saved.sequence",
         "mutations:mutations.map",
@@ -221,7 +223,7 @@ fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
     for visit in [false, true] {
         assert!(route_turn(&plan, runtime.clone(), visit, false).is_ok());
         for anchor in [
-            "sync();gates();",
+            "gates();",
             "commitView();",
             "function commitView(){patch(r,prepared);}",
             "return {slots:read(),",

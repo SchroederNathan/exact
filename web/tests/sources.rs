@@ -494,6 +494,9 @@ fn resource_reads_keep_authored_timers_without_mutation_scheduling() {
         for declaration in [
             "sourceNames=",
             "origins=",
+            ",mutations=[",
+            "function sync(",
+            "sync();",
             "function schedule(",
             "sample=",
             "wake=null",
