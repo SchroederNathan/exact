@@ -183,6 +183,34 @@ fn seeded_sources(
             "scene assignment overwrote the single-line mark",
         ),
     );
+    editor(
+        "input",
+        "if postponed {",
+        "if postponed {
+          if $active { input.unmarkText() }",
+        ("unmark", "scene assignment ended textarea composition"),
+        (
+            "field-unmark",
+            "scene assignment ended single-line composition",
+        ),
+    );
+    let postpone =
+        "composingFields[id, default: FieldComposition()].atAssignment = readTextInput(id, input)";
+    editor(
+        "input",
+        postpone,
+        &format!(
+            "{postpone}
+            if $active, let start = input.markedTextRange?.start {{
+              input.selectedTextRange = input.textRange(from: start, to: start)
+            }}"
+        ),
+        ("move", "scene assignment moved the textarea selection"),
+        (
+            "field-move",
+            "scene assignment moved the single-line selection",
+        ),
+    );
     let assignment = "let replacesDraft = !fieldCompletion(input, .assignment)";
     editor(
         "input",

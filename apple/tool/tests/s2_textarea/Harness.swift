@@ -387,6 +387,7 @@ struct TextAreaProbeMain {
     )
     host.settleFields()
     let markedSnapshot = area.text ?? ""
+    let markedSelection = area.selectedRange
     s.texts[2] = "EngineOverwrite"
     host.fieldFace(2)
     host.settleFields()
@@ -394,6 +395,10 @@ struct TextAreaProbeMain {
       area.text == markedSnapshot,
       "scene assignment overwrote the textarea mark"
     )
+    check(
+      area.markedTextRange.flatMap { area.text(in: $0) } == "nihao",
+      "scene assignment ended textarea composition")
+    check(area.selectedRange == markedSelection, "scene assignment moved the textarea selection")
     area.unmarkText()
     host.textViewDidChangeSelection(area)
     settleComposition(host, 2)
@@ -768,14 +773,19 @@ struct TextAreaProbeMain {
     host.edit(single)
     host.settleFields()
     let markedValue = single.text
-    check(single.markedTextRange != nil, "single-line editor refused a second mark")
+    guard let selection = singleSelection(), single.markedTextRange != nil else {
+      check(false, "single-line editor refused a second mark or its selection")
+      return
+    }
     s.header.revision += 1
     s.texts[1] = "Assigned"
     host.fieldFace(1)
     host.settleFields()
+    check(single.text == markedValue, "scene assignment overwrote the single-line mark")
     check(
-      single.text == markedValue && single.markedTextRange.flatMap { single.text(in: $0) } == "xyz",
-      "scene assignment overwrote the single-line mark")
+      single.markedTextRange.flatMap { single.text(in: $0) } == "xyz",
+      "scene assignment ended single-line composition")
+    check(singleSelection() == selection, "scene assignment moved the single-line selection")
     single.unmarkText()
     host.textFieldDidChangeSelection(single)
     settleComposition(host, 1)
