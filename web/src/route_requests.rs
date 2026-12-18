@@ -450,8 +450,9 @@ pub(crate) fn has_refresh(plan: &Plan) -> bool {
         })
 }
 
-/// A routed read can call its declared source directly unless the host
-/// adapts the request or another kind of resource shares its dispatcher.
+/// A scalar route can call its source directly when no host adapter or
+/// shared dispatcher intervenes. It can also omit the refresh set when
+/// no action refreshes a read.
 pub(crate) fn scalar_reads(plan: &Plan) -> bool {
     sources::read_only(plan)
         && plan.resource_pages.is_empty()

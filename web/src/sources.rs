@@ -1160,10 +1160,11 @@ pub(crate) fn family_member(
     Ok(member)
 }
 
-fn source_index(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<usize> {
+fn source_index(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<usize> {
     plan.fetches
         .iter()
         .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(row.source))
+        .ok_or_else(|| "resource needs a declared source".into())
 }
 
 pub(crate) fn scalar_row(
@@ -1172,7 +1173,7 @@ pub(crate) fn scalar_row(
     direct: bool,
 ) -> Checked<String> {
     let initial = resource(plan, row)?;
-    let source = source_index(plan, row).ok_or("mutation refresh needs a declared source")?;
+    let source = source_index(plan, row)?;
     let args = arguments(plan, row)?;
     let request = if !plan.resource_pages.is_empty() {
         format!("inputs:()=>[{args}],request:args=>pageRequest({source},args)")
@@ -1221,7 +1222,7 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
             String::new(),
         )
     } else {
-        let source = source_index(plan, row).ok_or("resource needs a declared source")?;
+        let source = source_index(plan, row)?;
         if plan.fetches[source].params.len != row.args.len {
             return Err("resource source argument count".into());
         }
