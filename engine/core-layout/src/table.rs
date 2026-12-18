@@ -190,6 +190,7 @@ impl SolverFrame for TableFrame {
                     epoch: ctx.tree.epoch(ctx.node),
                     env: space.env,
                     percent_basis: space.percent_basis,
+                    orthogonal_flow: space.orthogonal_flow,
                     definite_block: space.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
                     ignore_preferred_inline_size: false,
                     ignore_inline_bounds: false,

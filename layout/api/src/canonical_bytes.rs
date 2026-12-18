@@ -129,6 +129,7 @@ record!(ConstraintSpace {
     available,
     fixed,
     percent_basis,
+    orthogonal_flow,
     ignore_own_size,
     ignore_own_bounds,
     layout_root,

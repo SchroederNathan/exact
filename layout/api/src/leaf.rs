@@ -372,21 +372,9 @@ pub(crate) fn apply_block_offer(
     Ok(())
 }
 
-fn intrinsic_space(i: &IntrinsicInput) -> ConstraintSpace {
-    ConstraintSpace {
-        writing: i.writing,
-        env: i.env,
-        percent_basis: i.percent_basis,
-        fixed: [None, i.definite_block.map(|v| (v, Definite(true)))],
-        ignore_own_size: [i.ignore_preferred_inline_size, false],
-        ignore_own_bounds: [i.ignore_inline_bounds, false],
-        ..Default::default()
-    }
-}
-
 pub(crate) fn frame(kind: &QuestionKind, source: Option<Source>) -> Box<dyn SolverFrame> {
     let space = match kind {
-        QuestionKind::Intrinsic(i) => intrinsic_space(i),
+        QuestionKind::Intrinsic(i) => i.constraint_space(),
         QuestionKind::Measure(s) | QuestionKind::Layout(s) => *s,
     };
     Box::new(LeafFrame {
@@ -406,7 +394,7 @@ pub(crate) fn answer_inline(
 ) -> Result<FrameAnswer, LayoutRefusal> {
     match kind {
         QuestionKind::Intrinsic(i) => {
-            let space = intrinsic_space(i);
+            let space = i.constraint_space();
             answer(source, &space, true, ctx, epoch, Some(memos), budget)
         }
         QuestionKind::Measure(space) | QuestionKind::Layout(space) => {
@@ -740,7 +728,7 @@ fn answer(
     }
     let calc = ctx.tree.calc_table();
     let [top, right, bottom, left] =
-        resolve_nonneg_edges(&style.padding, space.percent_basis[0], calc)?;
+        resolve_nonneg_edges(&style.padding, space.padding_basis(), calc)?;
     let border = style.padding_edge_inset();
     let vertical = style.writing.mode.is_vertical();
     let edges = if vertical {
@@ -763,7 +751,7 @@ fn answer(
                         style,
                         a,
                         space.percent_basis[a],
-                        space.percent_basis[0],
+                        space.padding_basis(),
                         edges[a],
                         calc,
                     )? {

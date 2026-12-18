@@ -73,7 +73,7 @@ pub(crate) struct CompactIntrinsicKey {
     definite_block: i32,
     writing: Writing,
     flags: u8,
-    occupied: bool,
+    orthogonal_flow: bool,
 }
 
 impl CompactIntrinsicKey {
@@ -95,13 +95,14 @@ impl CompactIntrinsicKey {
             definite_block: key.definite_block.map_or(0, LayoutUnit::raw),
             writing: key.writing,
             flags,
-            occupied: true,
+            orthogonal_flow: key.orthogonal_flow,
         }
     }
     #[inline(always)]
     pub(crate) fn unpack_input(&self) -> IntrinsicInput {
         IntrinsicInput {
             writing: self.writing,
+            orthogonal_flow: self.orthogonal_flow,
             epoch: self.epoch,
             env: self.env,
             percent_basis: [

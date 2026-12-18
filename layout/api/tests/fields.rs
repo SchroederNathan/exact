@@ -54,6 +54,7 @@ fn all_constraint_fields_survive_interning() {
         available: [Available::MinContent;2] => [Available::Definite(u(2));2],
         fixed: [Some((u(2), Definite(true)));2] => [Some((u(2), Definite(false)));2],
         percent_basis: [Some(u(3));2] => [None, Some(u(3))],
+        orthogonal_flow: true => false,
         ignore_own_size: [true, false] => [false, true],
         ignore_own_bounds: [true, false] => [false, true],
         layout_root: true => false,

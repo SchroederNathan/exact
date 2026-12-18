@@ -74,6 +74,46 @@ fn removing_dependencies_and_reparenting_updates_only_the_ancestor_counts() {
     assert!(!tree.contains(b));
 }
 #[test]
+fn orthogonal_layout_and_intrinsic_keys_keep_the_parent_inline_size() {
+    let item = |inline| ConstraintSpace {
+        percent_basis: [Some(u(200)), Some(u(inline))],
+        orthogonal_flow: true,
+        ..Default::default()
+    };
+    for deps in [
+        SubtreeDeps {
+            percentage: [1, 0],
+            ..Default::default()
+        },
+        SubtreeDeps {
+            calc: [1, 0],
+            ..Default::default()
+        },
+    ] {
+        let key = |inline| {
+            item(inline).intrinsic_input(Epoch(1)).normalize_for(
+                Solver::Block,
+                &deps,
+                SubtreeHints::UNPROVEN,
+                &BoxStyle::default(),
+                false,
+            )
+        };
+        assert_ne!(item(100).normalize(&deps), item(120).normalize(&deps));
+        assert_ne!(key(100), key(120));
+        assert_eq!(key(120).constraint_space().padding_basis(), Some(u(120)));
+    }
+    let none = SubtreeDeps::default();
+    assert_eq!(item(100).normalize(&none), item(120).normalize(&none));
+    let measure = |block| ConstraintSpace {
+        available: [Available::MaxContent, Available::Definite(u(block))],
+        ignore_own_size: [false, true],
+        ..item(100)
+    };
+    assert_ne!(measure(40).normalize(&none), measure(60).normalize(&none));
+}
+
+#[test]
 fn ordinary_sibling_insertion_normalizes_origin_but_active_exclusions_keep_it() {
     let mut spaces = SpaceInterner::default();
     let mut space = ConstraintSpace {

@@ -403,13 +403,9 @@ impl GridFrame {
                 || style.min_size[0].is_intrinsic_keyword()
                 || style.max_size[0].is_intrinsic_keyword();
             let kind = QuestionKind::Intrinsic(IntrinsicInput {
-                writing: space.writing,
-                epoch: ctx.tree.epoch(node),
-                env: space.env,
-                percent_basis: space.percent_basis,
-                definite_block: space.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
                 ignore_preferred_inline_size: has_kw,
                 ignore_inline_bounds: has_kw,
+                ..space.intrinsic_input(ctx.tree.epoch(node))
             });
             self.pending = Some(Pending::FitInline(index, geometry, measure, offer));
             return Self::child_question(ctx, node, kind);
@@ -487,6 +483,7 @@ impl GridFrame {
                     epoch: ctx.tree.epoch(item.node),
                     env: parent.env,
                     percent_basis: [parent.basis[1], geometry.space.percent_basis[1]],
+                    orthogonal_flow: geometry.space.orthogonal_flow,
                     definite_block: geometry.space.fixed[1].map(|(v, _)| v),
                     ignore_preferred_inline_size: false,
                     ignore_inline_bounds: false,
@@ -601,9 +598,7 @@ impl GridFrame {
             epoch: ctx.tree.epoch(item.node),
             env: parent.env,
             percent_basis: [None, parent.basis[1]],
-            definite_block: None,
-            ignore_preferred_inline_size: false,
-            ignore_inline_bounds: false,
+            ..Default::default()
         });
         self.pending = Some(Pending::Contribution(axis, index, None));
         Ok(Some(Self::child_question(ctx, item.node, kind)))

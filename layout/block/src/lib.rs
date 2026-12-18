@@ -446,18 +446,7 @@ impl BlockFrame {
 impl MeasuredBlockFrame {
     fn new(kind: &QuestionKind) -> Self {
         let (tag, space) = match kind {
-            QuestionKind::Intrinsic(i) => (
-                QuestionTag::Intrinsic,
-                ConstraintSpace {
-                    writing: i.writing,
-                    env: i.env,
-                    percent_basis: i.percent_basis,
-                    fixed: [None, i.definite_block.map(|v| (v, Definite(true)))],
-                    ignore_own_size: [i.ignore_preferred_inline_size, false],
-                    ignore_own_bounds: [i.ignore_inline_bounds, false],
-                    ..Default::default()
-                },
-            ),
+            QuestionKind::Intrinsic(i) => (QuestionTag::Intrinsic, i.constraint_space()),
             QuestionKind::Layout(s) => (QuestionTag::Layout, s.clone()),
             QuestionKind::Measure(s) => (QuestionTag::Measure, s.clone()),
         };
@@ -641,15 +630,10 @@ impl MeasuredBlockFrame {
             node,
             solver: solver(ctx.tree.style(node)),
             kind: QuestionKind::Intrinsic(IntrinsicInput {
-                writing: space.writing,
-                epoch: ctx.tree.epoch(node),
-                env: space.env,
                 percent_basis: space
                     .normalize_for(ctx.tree.deps(node), ctx.tree.hints(node))
                     .percent_basis,
-                definite_block: space.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
-                ignore_preferred_inline_size: space.ignore_own_size[0],
-                ignore_inline_bounds: space.ignore_own_bounds[0],
+                ..space.intrinsic_input(ctx.tree.epoch(node))
             }),
         })
     }
@@ -897,13 +881,10 @@ impl MeasuredBlockFrame {
                 node: ctx.node,
                 solver: Solver::Block,
                 kind: QuestionKind::Intrinsic(IntrinsicInput {
-                    writing: self.space.writing,
-                    env: self.space.env,
-                    epoch: ctx.tree.epoch(ctx.node),
-                    percent_basis: self.space.percent_basis,
                     definite_block: self.space.fixed[1].map(|p| p.0),
                     ignore_preferred_inline_size: self.space.ignore_own_size[0] || has_kw,
                     ignore_inline_bounds: self.space.ignore_own_bounds[0] || has_kw,
+                    ..self.space.intrinsic_input(ctx.tree.epoch(ctx.node))
                 }),
             });
         }

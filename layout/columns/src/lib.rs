@@ -1036,6 +1036,7 @@ impl SolverFrame for Columns {
                             env: self.space.env,
                             epoch: ctx.tree.epoch(ctx.node),
                             percent_basis: self.space.percent_basis,
+                            orthogonal_flow: self.space.orthogonal_flow,
                             definite_block: self.space.fixed[1]
                                 .and_then(|(size, definite)| definite.0.then_some(size)),
                             ..Default::default()

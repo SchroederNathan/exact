@@ -106,6 +106,8 @@ pub struct ConstraintSpace {
     pub available: [Available; 2],
     pub fixed: [Option<(LayoutUnit, Definite)>; 2],
     pub percent_basis: [Option<LayoutUnit>; 2],
+    /// The containing block's inline axis is this box's block axis.
+    pub orthogonal_flow: bool,
     pub ignore_own_size: [bool; 2],
     pub ignore_own_bounds: [bool; 2],
     /// Assigned by the job before interning the root layout question.
@@ -123,6 +125,36 @@ pub struct ConstraintSpace {
 }
 
 impl ConstraintSpace {
+    /// An orthogonal flex item can measure its content at a definite
+    /// block size without using that size as the contribution itself.
+    pub fn block_measurement_target(&self) -> Option<LayoutUnit> {
+        match self.available[1] {
+            Available::Definite(size) if self.ignore_own_size[1] && self.fixed[1].is_none() => {
+                Some(size)
+            }
+            _ => None,
+        }
+    }
+
+    /// Percentage margins and padding use the containing block's inline
+    /// size even when an item lays out its contents in the other axis.
+    pub fn padding_basis(&self) -> Option<LayoutUnit> {
+        self.percent_basis[usize::from(self.orthogonal_flow)]
+    }
+
+    pub fn intrinsic_input(&self, epoch: Epoch) -> crate::IntrinsicInput {
+        crate::IntrinsicInput {
+            writing: self.writing,
+            epoch,
+            env: self.env,
+            percent_basis: self.percent_basis,
+            orthogonal_flow: self.orthogonal_flow,
+            definite_block: self.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
+            ignore_preferred_inline_size: self.ignore_own_size[0],
+            ignore_inline_bounds: self.ignore_own_bounds[0],
+        }
+    }
+
     #[inline(always)]
     fn has_rare(&self) -> bool {
         self.margin_strut.positive.raw() != 0
@@ -132,6 +164,7 @@ impl ConstraintSpace {
             || self.exclusions.is_some()
             || self.fragmentainer.is_some()
             || self.incoming_break.is_some()
+            || self.orthogonal_flow
     }
 
     #[cold]
@@ -143,6 +176,7 @@ impl ConstraintSpace {
             && self.exclusions == other.exclusions
             && self.fragmentainer == other.fragmentainer
             && self.incoming_break == other.incoming_break
+            && self.orthogonal_flow == other.orthogonal_flow
     }
 
     #[cold]
@@ -154,6 +188,7 @@ impl ConstraintSpace {
         self.exclusions.hash(state);
         self.fragmentainer.hash(state);
         self.incoming_break.hash(state);
+        self.orthogonal_flow.hash(state);
     }
 
     #[inline]
@@ -164,7 +199,7 @@ impl ConstraintSpace {
     #[inline]
     pub fn normalize_for(&self, deps: &SubtreeDeps, hints: SubtreeHints) -> Self {
         let mut key = *self;
-        if (deps.percentage[0] == 0 && deps.calc[0] == 0)
+        if !deps.reads_basis(0, self.orthogonal_flow)
             || (hints.node_no_own_inline_basis()
                 && (key.fixed[0].is_some()
                     || (hints.node_fixed_px_inline() && !key.ignore_own_size[0]))
@@ -173,7 +208,7 @@ impl ConstraintSpace {
         {
             key.percent_basis[0] = None;
         }
-        if deps.percentage[1] == 0 && deps.calc[1] == 0 {
+        if !deps.reads_basis(1, self.orthogonal_flow) {
             key.percent_basis[1] = None;
         }
         if hints.node_fixed_px_inline()
@@ -186,7 +221,7 @@ impl ConstraintSpace {
         {
             key.available[0] = Available::MaxContent;
         }
-        if deps.available_block == 0 {
+        if deps.available_block == 0 && self.block_measurement_target().is_none() {
             key.available[1] = Available::MaxContent;
         }
         if key.exclusions.is_none() && key.clearance_floor.is_none() && deps.clearance == 0 {

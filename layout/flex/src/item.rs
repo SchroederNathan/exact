@@ -20,17 +20,12 @@ pub(crate) fn intrinsic_input(
             FlexDirection::Column | FlexDirection::ColumnReverse
         );
     IntrinsicInput {
-        writing: s.writing,
-        epoch: tree.epoch(node),
-        env: space.env,
-        percent_basis: [0, 1].map(|a| {
-            space.percent_basis[a].filter(|_| deps.percentage[a] != 0 || deps.calc[a] != 0)
-        }),
+        percent_basis: [0, 1]
+            .map(|a| space.percent_basis[a].filter(|_| deps.reads_basis(a, space.orthogonal_flow))),
         definite_block: space.fixed[1]
             .filter(|v| v.1 .0 && reads_block)
             .map(|v| v.0),
-        ignore_preferred_inline_size: space.ignore_own_size[0],
-        ignore_inline_bounds: space.ignore_own_bounds[0],
+        ..space.intrinsic_input(tree.epoch(node))
     }
 }
 

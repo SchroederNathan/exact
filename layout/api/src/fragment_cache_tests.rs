@@ -30,6 +30,7 @@ fn compact_intrinsic_key_round_trips_all_solvers_and_extremes() {
                         epoch: Epoch(42),
                         env: EnvRevision(7),
                         percent_basis: [b0, b1],
+                        orthogonal_flow: b1.is_some(),
                         definite_block: db,
                         ignore_preferred_inline_size: b0.is_some(),
                         ignore_inline_bounds: db.is_some(),

@@ -423,6 +423,13 @@ pub struct SubtreeDeps {
     pub nan_lengths: u32,
 }
 impl SubtreeDeps {
+    /// Edges count as inline dependencies even when an orthogonal item
+    /// receives the containing block's inline size on its block axis.
+    pub fn reads_basis(&self, axis: usize, orthogonal_flow: bool) -> bool {
+        let reads = |a: usize| self.percentage[a] != 0 || self.calc[a] != 0;
+        reads(axis) || (axis == 1 && orthogonal_flow && reads(0))
+    }
+
     pub(crate) fn replace(&mut self, old: Self, new: Self) {
         for axis in 0..2 {
             self.percentage[axis] =

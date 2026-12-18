@@ -195,7 +195,8 @@ The interface crate holds these and nothing else (W3). It extends the trial's in
 pub struct ConstraintSpace {
     pub available: [Available; 2],                 // inline, block
     pub fixed: [Option<(LayoutUnit, Definite)>; 2], // a size the parent fixed: a stretched or flexed item
-    pub percent_basis: [Option<LayoutUnit>; 2],    // inline, block (percentage margins and padding use [0]); normalized away when unread
+    pub percent_basis: [Option<LayoutUnit>; 2],    // inline and block in the child's writing mode
+    pub orthogonal_flow: bool,                    // the container's inline axis is the child's block axis
     pub ignore_own_size: [bool; 2],                // per axis: size from content, ignoring the node's own size
     pub ignore_own_bounds: [bool; 2],              // per axis: measure before applying the node's min/max size
     pub layout_root: bool,                        // the job supplies a containing block when no caller does
@@ -230,6 +231,8 @@ pub struct Fragment {
     pub provisional: Option<EstimateRevision>,     // built on an estimate (LLP 1172.004 E7)
 }
 ```
+
+- **An orthogonal flex item** resolves percentage margins and padding against the flex container's inline size, which it receives in `percent_basis[1]`. Both layout and intrinsic keys preserve that basis when an edge can read it. A definite block offer for a content measurement also stays in the layout key. It can determine how far a flex line or a grid row stretches before the item reports its content size.
 
 - **Box children** follow CSS Display 3 §2.5. Block, flex and grid traverse descendants through `display: contents` in source order. The wrapper contributes no fragment, sizing, positioning or placement. A `display: none` subtree contributes no boxes. Flex and grid's `BoxChildren` cursor advances over at most one edge or returns one item per charged step. A node's own text precedes its children. In flex and grid, the container's own text and a wrapper's text each become an anonymous block item, keyed `NodeKey::anonymous_text(owner)`: the tree answers for that key with no children, the owner's text and text style, and a block style that inherits only the owner's writing mode and direction. Its fragment carries that key. Text that is only white space its `white-space` collapses generates no item, and in block flow it starts no anonymous block.
 

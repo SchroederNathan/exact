@@ -72,6 +72,7 @@ pub struct IntrinsicInput {
     pub epoch: Epoch,
     pub env: EnvRevision,
     pub percent_basis: [Option<LayoutUnit>; 2],
+    pub orthogonal_flow: bool,
     pub definite_block: Option<LayoutUnit>,
     /// Ask for inline content with the box's preferred inline size ignored.
     pub ignore_preferred_inline_size: bool,
@@ -79,6 +80,27 @@ pub struct IntrinsicInput {
     pub ignore_inline_bounds: bool,
 }
 impl IntrinsicInput {
+    pub fn constraint_space(&self) -> ConstraintSpace {
+        ConstraintSpace {
+            writing: self.writing,
+            env: self.env,
+            percent_basis: self.percent_basis,
+            orthogonal_flow: self.orthogonal_flow,
+            fixed: [None, self.definite_block.map(|v| (v, Definite(true)))],
+            ignore_own_size: [self.ignore_preferred_inline_size, false],
+            ignore_own_bounds: [self.ignore_inline_bounds, false],
+            ..Default::default()
+        }
+    }
+
+    /// Flex and grid apply the preferred inline size after measuring content.
+    pub fn content_space(&self) -> ConstraintSpace {
+        ConstraintSpace {
+            ignore_own_size: [true, false],
+            ..self.constraint_space()
+        }
+    }
+
     /// Strip fields that `node` and its subtree cannot read when computing intrinsic sizes.
     #[inline]
     pub fn normalize_for(
@@ -90,12 +112,12 @@ impl IntrinsicInput {
         has_leaf: bool,
     ) -> Self {
         let mut key = *self;
-        if (deps.percentage[0] == 0 && deps.calc[0] == 0)
+        if !deps.reads_basis(0, self.orthogonal_flow)
             || (hints.node_no_own_inline_basis() && key.writing.mode == WritingMode::HorizontalTb)
         {
             key.percent_basis[0] = None;
         }
-        if deps.percentage[1] == 0 && deps.calc[1] == 0 {
+        if !deps.reads_basis(1, self.orthogonal_flow) {
             key.percent_basis[1] = None;
         }
         if hints.intrinsic_depends_on_block == 0

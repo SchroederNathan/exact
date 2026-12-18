@@ -26,15 +26,7 @@ impl Intrinsic {
         ctx: &StepContext<'_>,
         children: BoxChildren,
     ) -> Result<Self, UnitDiagnostic> {
-        let mut space = ConstraintSpace {
-            percent_basis: input.percent_basis,
-            writing: input.writing,
-            env: input.env,
-            ignore_own_size: [true, false],
-            ignore_own_bounds: [input.ignore_inline_bounds, false],
-            ..Default::default()
-        };
-        space.fixed[1] = input.definite_block.map(|v| (v, Definite(true)));
+        let space = input.content_space();
         Ok(Self {
             input,
             c: Container::new(ctx.tree.style(node), &space, ctx.tree.calc_table())?,
@@ -196,15 +188,7 @@ impl Intrinsic {
             && (self.c.inner[1].is_some() || self.c.metrics.max[1].is_some())
         {
             if !self.measuring_columns {
-                let mut space = ConstraintSpace {
-                    writing: self.input.writing,
-                    env: self.input.env,
-                    percent_basis: self.input.percent_basis,
-                    ignore_own_size: [true, false],
-                    ignore_own_bounds: [self.input.ignore_inline_bounds, false],
-                    ..Default::default()
-                };
-                space.fixed[1] = self.input.definite_block.map(|v| (v, Definite(true)));
+                let space = self.input.content_space();
                 self.measuring_columns = true;
                 return FrameStep::Ask(Question {
                     node: ctx.node,
@@ -223,15 +207,7 @@ impl Intrinsic {
             && !self.has_column_child
         {
             if !self.measuring_columns {
-                let mut space = ConstraintSpace {
-                    writing: self.input.writing,
-                    env: self.input.env,
-                    percent_basis: self.input.percent_basis,
-                    ignore_own_size: [true, false],
-                    ignore_own_bounds: [self.input.ignore_inline_bounds, false],
-                    ..Default::default()
-                };
-                space.fixed[1] = self.input.definite_block.map(|v| (v, Definite(true)));
+                let space = self.input.content_space();
                 self.measuring_columns = true;
                 return FrameStep::Ask(Question {
                     node: ctx.node,
