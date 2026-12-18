@@ -205,6 +205,28 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         text "Sign out""#,
     );
     super::covered_publications("blur-guard-button", &sign_out);
+    let saved = replace_fixture(
+        &sign_out,
+        "  action signOut:",
+        r#"  state saved = nav
+  action prepare:
+    saved = reset(nav, "/login")
+  action prepareVisit:
+    saved = reset(nav, "/login")
+    nav = push(nav, "/detail")
+  action signOut:"#,
+    );
+    let saved = replace_fixture(
+        &saved,
+        "      button press=visit",
+        r#"      text top(saved).url testId="saved"
+      button press=prepare testId="prepare":
+        text "Prepare"
+      button press=prepareVisit testId="prepare-visit":
+        text "Prepare and visit"
+      button press=visit"#,
+    );
+    super::covered_publications("blur-guard-save", &saved);
     release_failures(&follow, &sign_out);
     let reader = replace_fixture(
         &controlled,

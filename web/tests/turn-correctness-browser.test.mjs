@@ -523,6 +523,35 @@ for(const suffix of ['','-release']){
   expect(failed).toEqual(['/login','true',['home'],'none','/login',reset,1,sent,[]]);
  });
 }
+for(const name of ['blur-guard-save','blur-guard-save-release']){
+ test(name+' advances the generation only for a reset of the live router',async()=>{
+  const run=(button,mutate)=>page(name,e=>e(`(()=>{
+   const read=()=>{
+    const {authGen,router}=navigation.currentEntry.getState();
+    return [location.pathname,router.stack.at(-1)[2],get('saved').textContent,
+     ['home','detail','login','waiting'].filter(get),get('allowed').textContent,Number(authGen)>0,
+     fences.map(([kind,path,p])=>[kind,path,p.u,p.g===authGen]),pageErrors];
+   };
+   click('${button}');
+   const prepared=read();
+   click('sign-out');
+   return [prepared,read()];
+  })()`),mutate,"document.querySelector('[data-testid=allowed]')?.textContent==='true'",
+   `(${trackResets})();window.fetch=async()=>Response.json({ok:true})`);
+  const published=path=>[['store',path,'/login',true],['message',path,'/login',true]];
+  const reset=['/login','/login','/login',['login'],'false',true,published('/login'),[]];
+  for(const button of ['prepare','prepare-visit']){
+   const visit=button==='prepare-visit',path=visit?'/detail':'/';
+   const saved=[path,path,'/login',visit?['home','detail']:['home'],'true',false,[],[]];
+   expect(await run(button)).toEqual([saved,reset]);
+  }
+  const [advanced]=await run('prepare',s=>once(s,'!==saved.fence','===saved.fence'));
+  expect(advanced).toEqual(['/','/','/login',['home'],'true',true,published('/'),[]]);
+  const [retained]=await run('prepare-visit',s=>once(s,'nav.next<=next||','nav.next<=next||false&&'));
+  expect(retained[5]).toBe(true);
+  expect(retained[6]).toEqual(published('/detail'));
+ });
+}
 for(const name of ['blur-guard-button','blur-guard-button-release']){
  test(name+' publishes a same-tab reset while an earlier Back is pending',async()=>{
   const run=(arrives,mutate)=>page(name,e=>e(`(async()=>{
