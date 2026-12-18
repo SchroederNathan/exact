@@ -1,4 +1,4 @@
-use super::{pair, parse_strict_line, verify_prefix, Rows, SIGKILL_CUTS};
+use super::{pair, verify_prefix, Rows, WriterReceipts, SIGKILL_CUTS, STRICT_INTERVAL};
 use exact_store_api::{Batch, Bound, Durability, Operation, Range, Refusal, Store, StoreDirectory};
 use exact_store_file_host::NativeDirectory;
 use exact_store_reader::{native_directory, read_native, Outcome};
@@ -192,7 +192,7 @@ fn ios_sim_sigkill_writer_child() {
         stdout.flush().expect("flush child receipt");
     };
     for seq in 1u32..=u32::MAX {
-        let durability = if seq % 4 == 1 {
+        let durability = if seq % STRICT_INTERVAL == 1 {
             Durability::Strict
         } else {
             Durability::Relaxed
@@ -262,28 +262,19 @@ fn ios_sim_native_store_sigkill_durability() {
         });
 
         let deadline = Instant::now() + WAIT_LIMIT;
-        let mut strict = 0u32;
-        let mut saw_maintenance = false;
-        while strict == 0 || !saw_maintenance {
+        let mut receipts = WriterReceipts::default();
+        while !receipts.maintenance {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .expect("timed out waiting for child STRICT and MAINTENANCE receipts");
             let line = line_rx
                 .recv_timeout(remaining)
                 .expect("writer child exited or stalled before strict commit and maintenance");
-            if let Some(seq) = parse_strict_line(&line) {
-                assert!(
-                    seq > strict,
-                    "STRICT sequence did not advance: {seq} <= {strict}"
-                );
-                strict = seq;
-                assert!(
-                    saw_maintenance || strict <= MAX_STRICT_BEFORE_MAINTENANCE,
-                    "maintenance did not trigger within {MAX_STRICT_BEFORE_MAINTENANCE} commits"
-                );
-            } else if line.strip_suffix('\n').map(str::trim_end) == Some("MAINTENANCE") {
-                saw_maintenance = true;
-            }
+            receipts.observe(&line).expect("read writer receipts");
+            assert!(
+                receipts.strict <= MAX_STRICT_BEFORE_MAINTENANCE,
+                "maintenance did not trigger within {MAX_STRICT_BEFORE_MAINTENANCE} commits"
+            );
         }
 
         if attempt == 0 {
@@ -305,15 +296,12 @@ fn ios_sim_native_store_sigkill_durability() {
             .expect("join stdout reader thread")
             .expect("read iOS Simulator writer child stdout cleanly");
         for line in line_rx.try_iter() {
-            if let Some(seq) = parse_strict_line(&line) {
-                assert!(
-                    seq > strict,
-                    "trailing STRICT did not advance: {seq} <= {strict}"
-                );
-                strict = seq;
-            }
+            receipts
+                .observe(&line)
+                .expect("read trailing writer receipts");
         }
-        strict_total += strict.div_ceil(4) as usize;
+        let strict = receipts.strict;
+        strict_total += strict.div_ceil(STRICT_INTERVAL) as usize;
 
         verify_recovered(&path, strict, attempt == 0);
         fs::remove_dir_all(&path).expect("clean attempt dir");

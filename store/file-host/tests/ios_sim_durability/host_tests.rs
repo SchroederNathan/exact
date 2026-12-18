@@ -1,5 +1,5 @@
 use super::host_runner::*;
-use super::{pair, parse_strict_line, verify_prefix};
+use super::{pair, parse_strict_line, verify_prefix, WriterReceipts};
 use std::{
     collections::BTreeSet,
     env::VarError,
@@ -11,19 +11,21 @@ use std::{
 };
 
 pub(super) fn run_all() {
-    check_recovery_predicate();
-    check_strict_line_parser();
-    check_sigkill_receipt_parser();
-    check_cuts_receipt_parser();
-    check_pin_and_device_inventory();
-    check_cargo_json_error_formatter();
-    check_bounded_command_respects_deadline_with_inherited_fds();
-    check_toolchain_error_classification();
-    check_target_std_libdir_and_sim_tmp_dir();
-    check_unverified_and_fallback_device_cleanup();
+    recovery_predicate_rejects_lost_strict_batch_and_torn_pair();
+    writer_requires_complete_ordered_strict_acknowledgements();
+    sigkill_receipt_requires_matching_udid_pass_zero_ignored_and_expected_cuts();
+    cuts_receipt_requires_all_four_tests_and_omitted_flush_refusal();
+    pin_inventory_and_booted_device_lookup_reject_mismatch();
+    cargo_requires_both_test_binaries_from_one_complete_build();
+    cargo_json_error_formatter_extracts_rendered_compiler_messages();
+    bounded_command_respects_deadline_with_inherited_fds();
+    toolchain_and_borrowed_env_classification_is_strict();
+    target_std_libdir_and_sim_tmp_dir_fail_closed();
+    unverified_and_fallback_device_cleanup_verifies_deletion();
 }
 
-fn check_recovery_predicate() {
+#[test]
+fn recovery_predicate_rejects_lost_strict_batch_and_torn_pair() {
     let rows = pair(1);
     assert_eq!(verify_prefix(&rows, 1), Ok(1));
     assert_eq!(
@@ -41,10 +43,12 @@ fn check_recovery_predicate() {
     );
 }
 
-fn check_strict_line_parser() {
+#[test]
+fn writer_requires_complete_ordered_strict_acknowledgements() {
     assert_eq!(parse_strict_line("STRICT 1\n"), Some(1));
     assert_eq!(parse_strict_line("STRICT 13\r\n"), Some(13));
     assert_eq!(parse_strict_line("STRICT +1\n"), None);
+    assert_eq!(parse_strict_line("STRICT 1\r\r\n"), None);
     assert_eq!(parse_strict_line("STRICT 1"), None);
     assert_eq!(parse_strict_line("STRICT "), None);
     assert_eq!(
@@ -52,9 +56,23 @@ fn check_strict_line_parser() {
         None
     );
     assert_eq!(parse_strict_line("MAINTENANCE\n"), None);
+
+    let mut receipts = WriterReceipts::default();
+    receipts.observe("running 1 test\n").unwrap();
+    assert!(receipts.observe("STRICT 5\n").is_err());
+    receipts.observe("STRICT 1\n").unwrap();
+    receipts.observe("MAINTENANCE\n").unwrap();
+    assert!(receipts.maintenance);
+    for bad in ["STRICT +5\n", "STRICT 1\n", "STRICT 9\n", "STRICT bad\n"] {
+        assert!(receipts.observe(bad).is_err(), "{bad:?}");
+    }
+    receipts.observe("STRICT 5\r\n").unwrap();
+    receipts.observe("STRICT 9").unwrap();
+    assert_eq!(receipts.strict, 5);
 }
 
-fn check_sigkill_receipt_parser() {
+#[test]
+fn sigkill_receipt_requires_matching_udid_pass_zero_ignored_and_expected_cuts() {
     let udid = "abcdef01-2345-4678-9abc-def012345678";
     let good = format!(
         "running 1 test\n\
@@ -162,7 +180,8 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; fini
     }
 }
 
-fn check_cuts_receipt_parser() {
+#[test]
+fn cuts_receipt_requires_all_four_tests_and_omitted_flush_refusal() {
     let good = "\
 running 4 tests
 test native::cuts_tests::cut_preserves_promised_prefix ... 112 cuts of a second group retained the first strict reply
@@ -287,7 +306,8 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 387 filtered out; fi
     }
 }
 
-fn check_pin_and_device_inventory() {
+#[test]
+fn pin_inventory_and_booted_device_lookup_reject_mismatch() {
     let pin = SimulatorPin {
         runtime: "com.apple.CoreSimulator.SimRuntime.iOS-26-5".to_owned(),
         device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro".to_owned(),
@@ -547,14 +567,41 @@ fn check_pin_and_device_inventory() {
     assert!(device_exists_in_inventory(malformed_row, udid).is_err());
 }
 
-fn check_cargo_json_error_formatter() {
+#[test]
+fn cargo_requires_both_test_binaries_from_one_complete_build() {
+    let lib = r#"{"reason":"compiler-artifact","profile":{"test":true},"executable":"/lib","target":{"name":"exact_store_file_host","kind":["lib"]}}"#;
+    let test = r#"{"reason":"compiler-artifact","profile":{"test":true},"executable":"/probe","target":{"name":"defect_store_durability_ios_simulator","kind":["test"]}}"#;
+    let done = r#"{"reason":"build-finished","success":true}"#;
+    let output = format!("{lib}\n{test}\n{done}\n");
+    assert_eq!(
+        parse_cargo_artifact_binaries(&output),
+        Ok((PathBuf::from("/lib"), PathBuf::from("/probe")))
+    );
+    for bad in [
+        output.replace(done, ""),
+        output.replace(done, r#"{"reason":"build-finished","success":false}"#),
+        output.replace("/probe", "relative"),
+        output.replace("/lib", "/probe"),
+        output.replace(r#"["lib"]"#, r#"["lib",null]"#),
+        output.replace(r#""/lib""#, r#""/lib","executable":"/other""#),
+        format!("{lib}\n{output}"),
+        format!("null\n{output}"),
+        format!("{output}{test}\n"),
+    ] {
+        assert!(parse_cargo_artifact_binaries(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn cargo_json_error_formatter_extracts_rendered_compiler_messages() {
     let stdout = r#"{"reason":"compiler-message","message":{"rendered":"error[E0425]: cannot find value `x`"}}"#;
     let formatted = format_cargo_json_errors(stdout, "error: could not compile");
     assert!(formatted.contains("error[E0425]"), "{formatted}");
     assert!(formatted.contains("could not compile"), "{formatted}");
 }
 
-fn check_bounded_command_respects_deadline_with_inherited_fds() {
+#[test]
+fn bounded_command_respects_deadline_with_inherited_fds() {
     let dir = tempfile::tempdir().expect("create bounded-command test tempdir");
     let pid_file = dir.path().join("grandchild.pid");
     let mut cmd = Command::new("/bin/sh");
@@ -582,7 +629,8 @@ fn check_bounded_command_respects_deadline_with_inherited_fds() {
     );
 }
 
-fn check_toolchain_error_classification() {
+#[test]
+fn toolchain_and_borrowed_env_classification_is_strict() {
     assert!(is_guard_refusal(&CommandOutput {
         code: Some(125),
         success: false,
@@ -733,9 +781,6 @@ fn check_toolchain_error_classification() {
         validate_single_abs_path("\n/Applications/Xcode.app/SDK\n\n", "sdk"),
         Err(EnvError::Failed(_))
     ));
-    assert!(parse_cargo_artifact_binaries(
-        r#"{"reason":"compiler-artifact","reason":"compiler-artifact","profile":{"test":true},"executable":"/a","target":{"name":"exact_store_file_host","kind":["lib"]}}"#
-    ).is_err());
 
     // Guard and operational errors take precedence over already-booted / already-shutdown fallbacks,
     // and only the recognized CoreSimulator already-in-state error shape is accepted.
@@ -888,7 +933,8 @@ fn check_toolchain_error_classification() {
     );
 }
 
-fn check_target_std_libdir_and_sim_tmp_dir() {
+#[test]
+fn target_std_libdir_and_sim_tmp_dir_fail_closed() {
     let dir = tempfile::tempdir().expect("create libdir test tempdir");
     assert!(matches!(
         check_target_std_libdir(&dir.path().join("missing")),
@@ -915,9 +961,8 @@ fn check_target_std_libdir_and_sim_tmp_dir() {
         );
     }
 
-    // SimTmpDir must refuse missing dataPath without creating missing ancestors.
     let missing_data = dir.path().join("no-such-device").join("data");
-    assert!(SimTmpDir::create_in_data_path(&missing_data).is_err());
+    assert!(simulator_tempdir(&missing_data).is_err());
     assert!(
         !dir.path().join("no-such-device").exists(),
         "missing dataPath ancestors must not be created"
@@ -925,63 +970,24 @@ fn check_target_std_libdir_and_sim_tmp_dir() {
 
     let file_data = dir.path().join("not-a-dir");
     fs::write(&file_data, b"").expect("write file");
-    assert!(SimTmpDir::create_in_data_path(&file_data).is_err());
+    assert!(simulator_tempdir(&file_data).is_err());
 
     let valid_data = dir.path().join("valid-data");
     fs::create_dir(&valid_data).expect("create valid dataPath");
-    let created = SimTmpDir::create_in_data_path(&valid_data).expect("create SimTmpDir");
+    let created = simulator_tempdir(&valid_data).expect("create simulator tempdir");
     let created_path = created.path().to_path_buf();
     assert!(created_path.is_dir());
-    created.remove().expect("remove SimTmpDir");
+    created.close().expect("remove simulator tempdir");
     assert!(!created_path.exists());
 
     let file_tmp_data = dir.path().join("file-tmp-data");
     fs::create_dir(&file_tmp_data).expect("create file-tmp dataPath");
     fs::write(file_tmp_data.join("tmp"), b"").expect("write non-dir tmp");
-    assert!(SimTmpDir::create_in_data_path(&file_tmp_data).is_err());
+    assert!(simulator_tempdir(&file_tmp_data).is_err());
 }
 
 #[test]
-fn recovery_predicate_rejects_lost_strict_batch_and_torn_pair() {
-    check_recovery_predicate();
-}
-
-#[test]
-fn strict_line_parser_requires_newline_termination() {
-    check_strict_line_parser();
-}
-
-#[test]
-fn sigkill_receipt_requires_matching_udid_pass_zero_ignored_and_expected_cuts() {
-    check_sigkill_receipt_parser();
-}
-
-#[test]
-fn cuts_receipt_requires_all_three_tests_and_omitted_flush_refusal() {
-    check_cuts_receipt_parser();
-}
-
-#[test]
-fn pin_inventory_and_booted_device_lookup_reject_mismatch() {
-    check_pin_and_device_inventory();
-}
-
-#[test]
-fn cargo_json_error_formatter_extracts_rendered_compiler_messages() {
-    check_cargo_json_error_formatter();
-}
-
-#[test]
-fn bounded_command_respects_deadline_with_inherited_fds() {
-    check_bounded_command_respects_deadline_with_inherited_fds();
-}
-
-#[test]
-fn toolchain_and_borrowed_env_classification_is_strict() {
-    check_toolchain_error_classification();
-}
-
-fn check_unverified_and_fallback_device_cleanup() {
+fn unverified_and_fallback_device_cleanup_verifies_deletion() {
     let pin = SimulatorPin {
         runtime: "com.apple.CoreSimulator.SimRuntime.iOS-26-5".to_owned(),
         device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro".to_owned(),
@@ -1418,14 +1424,4 @@ fn check_unverified_and_fallback_device_cleanup() {
         device_exists_in_inventory(&valid_siblings_and_escaped, own_udid),
         Ok(true)
     );
-}
-
-#[test]
-fn target_std_libdir_and_sim_tmp_dir_fail_closed() {
-    check_target_std_libdir_and_sim_tmp_dir();
-}
-
-#[test]
-fn unverified_and_fallback_device_cleanup_verifies_deletion() {
-    check_unverified_and_fallback_device_cleanup();
 }

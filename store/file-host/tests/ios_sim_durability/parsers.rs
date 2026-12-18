@@ -322,7 +322,7 @@ fn runtime_version_matches(reported: &str, expected: &str) -> bool {
             .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn parse_json_unique_keys(raw: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn parse_json_unique_keys(raw: &str) -> Result<serde_json::Value, String> {
     let value: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     enum Container {
         Object {
@@ -1136,60 +1136,56 @@ pub(crate) fn parse_cuts_receipt<'a>(
 pub(crate) fn parse_cargo_artifact_binaries(stdout: &str) -> Result<(PathBuf, PathBuf), String> {
     let mut lib_tests = None;
     let mut sigkill_tests = None;
-    for raw_line in stdout.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
+    let mut finished = false;
+    for line in stdout.lines() {
+        if finished {
+            return Err("unexpected Cargo output after build-finished".to_owned());
         }
         let value = parse_json_unique_keys(line)
             .map_err(|e| format!("cargo --message-format=json line is invalid: {e}"))?;
-        if value.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
-            continue;
-        }
-        if value
-            .get("profile")
-            .and_then(|p| p.get("test"))
-            .and_then(serde_json::Value::as_bool)
-            != Some(true)
-        {
-            continue;
-        }
-        let Some(exec) = value.get("executable").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let target_name = value
-            .get("target")
-            .and_then(|t| t.get("name"))
-            .and_then(serde_json::Value::as_str);
-        let kinds: Vec<&str> = value
-            .get("target")
-            .and_then(|t| t.get("kind"))
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .collect();
-        if target_name == Some("exact_store_file_host") && kinds.contains(&"lib") {
-            if lib_tests.replace(PathBuf::from(exec)).is_some() {
-                return Err(
-                    "duplicate exact_store_file_host lib test artifact in cargo output".to_owned(),
-                );
+        match value["reason"].as_str() {
+            Some("build-finished") if value["success"] == true => {
+                finished = true;
+                continue;
             }
-        } else if target_name == Some("defect_store_durability_ios_simulator")
-            && kinds.contains(&"test")
-            && sigkill_tests.replace(PathBuf::from(exec)).is_some()
-        {
-            return Err(
-                "duplicate defect_store_durability_ios_simulator test artifact in cargo output"
-                    .to_owned(),
-            );
+            Some("compiler-message" | "build-script-executed") => continue,
+            Some("compiler-artifact") => {}
+            _ => return Err(format!("unexpected Cargo message: {line}")),
         }
+        if value["profile"]["test"] != true {
+            continue;
+        }
+        let target = &value["target"];
+        let (slot, kind) = match target["name"].as_str() {
+            Some("exact_store_file_host") => (&mut lib_tests, "lib"),
+            Some("defect_store_durability_ios_simulator") => (&mut sigkill_tests, "test"),
+            _ => continue,
+        };
+        if target["kind"] != serde_json::json!([kind]) {
+            return Err(format!(
+                "unexpected Cargo target kind for {kind} test binary"
+            ));
+        }
+        let path = value["executable"]
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| format!("missing absolute path for {kind} test binary"))?;
+        if slot.replace(path).is_some() {
+            return Err(format!("duplicate {kind} test binary in Cargo output"));
+        }
+    }
+    if !finished {
+        return Err("missing successful Cargo build-finished message".to_owned());
     }
     let lib_tests = lib_tests
         .ok_or_else(|| "missing exact-store-file-host iOS Simulator lib test binary".to_owned())?;
     let sigkill_tests = sigkill_tests.ok_or_else(|| {
         "missing defect_store_durability_ios_simulator iOS Simulator test binary".to_owned()
     })?;
+    if lib_tests == sigkill_tests {
+        return Err("Cargo returned one executable for both test binaries".to_owned());
+    }
     Ok((lib_tests, sigkill_tests))
 }
 

@@ -4,6 +4,7 @@
 #![cfg(unix)]
 
 const SIGKILL_CUTS: usize = 20;
+const STRICT_INTERVAL: u32 = 4;
 
 type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
@@ -34,10 +35,46 @@ fn verify_prefix(rows: &Rows, strict: u32) -> Result<usize, &'static str> {
 
 fn parse_strict_line(line: &str) -> Option<u32> {
     let complete = line.strip_suffix('\n')?;
-    let digits = complete.trim_end_matches('\r').strip_prefix("STRICT ")?;
+    let digits = complete
+        .strip_suffix('\r')
+        .unwrap_or(complete)
+        .strip_prefix("STRICT ")?;
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
         .then(|| digits.parse().ok())
         .flatten()
+}
+
+#[derive(Default)]
+struct WriterReceipts {
+    strict: u32,
+    maintenance: bool,
+}
+
+impl WriterReceipts {
+    fn observe(&mut self, line: &str) -> Result<(), &'static str> {
+        // A kill may leave one unfinished line at EOF. Libtest prints its
+        // header before the writer starts with STRICT 1.
+        if !line.ends_with('\n') || (self.strict == 0 && !line.starts_with("STRICT")) {
+            return Ok(());
+        }
+        if matches!(line, "MAINTENANCE\n" | "MAINTENANCE\r\n") {
+            self.maintenance = true;
+            return Ok(());
+        }
+        let seq = parse_strict_line(line).ok_or("malformed writer receipt")?;
+        let expected = if self.strict == 0 {
+            1
+        } else {
+            self.strict
+                .checked_add(STRICT_INTERVAL)
+                .ok_or("sequence overflow")?
+        };
+        if seq != expected {
+            return Err("missing or out-of-order strict acknowledgement");
+        }
+        self.strict = seq;
+        Ok(())
+    }
 }
 
 #[cfg(all(target_os = "ios", target_abi = "sim"))]
@@ -74,7 +111,7 @@ mod host_runner {
 
     fn load_simulator_pin() -> SimulatorPin {
         let parsed: serde_json::Value =
-            serde_json::from_str(SIMULATOR_PIN_JSON).expect("valid simulator-pin.json");
+            parse_json_unique_keys(SIMULATOR_PIN_JSON).expect("valid simulator-pin.json");
         SimulatorPin {
             runtime: parsed["runtime"]
                 .as_str()
@@ -635,107 +672,17 @@ mod host_runner {
         }
     }
 
-    pub(super) struct SimTmpDir(Option<PathBuf>);
-
-    impl SimTmpDir {
-        fn create(sim: &IosSimulator) -> Result<Self, String> {
-            Self::create_in_data_path(&sim.data_path)
-        }
-
-        pub(super) fn create_in_data_path(data_path: &Path) -> Result<Self, String> {
-            match fs::metadata(data_path) {
-                Ok(meta) if meta.is_dir() => {}
-                Ok(_) => {
-                    return Err(format!(
-                        "simulator dataPath is not a directory: {}",
-                        data_path.display()
-                    ));
-                }
-                Err(err) => {
-                    return Err(format!(
-                        "simulator dataPath {} is unavailable: {err}",
-                        data_path.display()
-                    ));
-                }
-            }
-            let tmp_root = data_path.join("tmp");
-            match fs::metadata(&tmp_root) {
-                Ok(meta) if meta.is_dir() => {}
-                Ok(_) => {
-                    return Err(format!(
-                        "simulator tmp path is not a directory: {}",
-                        tmp_root.display()
-                    ));
-                }
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    match fs::create_dir(&tmp_root) {
-                        Ok(()) => {}
-                        Err(create_err) if create_err.kind() == io::ErrorKind::AlreadyExists => {
-                            let meta = fs::metadata(&tmp_root).map_err(|e| {
-                                format!("stat simulator tmp path {}: {e}", tmp_root.display())
-                            })?;
-                            if !meta.is_dir() {
-                                return Err(format!(
-                                    "simulator tmp path is not a directory: {}",
-                                    tmp_root.display()
-                                ));
-                            }
-                        }
-                        Err(create_err) => {
-                            return Err(format!(
-                                "create simulator tmp directory {}: {create_err}",
-                                tmp_root.display()
-                            ));
-                        }
-                    }
-                }
-                Err(err) => {
-                    return Err(format!(
-                        "stat simulator tmp path {}: {err}",
-                        tmp_root.display()
-                    ));
-                }
-            }
-            let nanos = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-                % 1_000_000_000;
-            let path = tmp_root.join(format!(
-                "exact-store-durability-{}-{nanos}",
-                std::process::id()
-            ));
-            fs::create_dir(&path)
-                .map_err(|e| format!("create simulator tempdir {}: {e}", path.display()))?;
-            Ok(Self(Some(path)))
-        }
-
-        pub(super) fn path(&self) -> &Path {
-            self.0
-                .as_deref()
-                .expect("simulator tempdir already removed")
-        }
-
-        pub(super) fn remove(mut self) -> Result<(), String> {
-            let Some(path) = self.0.take() else {
-                return Ok(());
-            };
-            fs::remove_dir_all(&path)
-                .map_err(|e| format!("remove simulator tempdir {}: {e}", path.display()))
-        }
-    }
-
-    impl Drop for SimTmpDir {
-        fn drop(&mut self) {
-            if let Some(path) = self.0.take() {
-                if let Err(err) = fs::remove_dir_all(&path) {
-                    eprintln!(
-                        "warning: fallback cleanup of simulator tempdir {} failed: {err}",
-                        path.display()
-                    );
-                }
+    pub(super) fn simulator_tempdir(data_path: &Path) -> io::Result<tempfile::TempDir> {
+        let tmp = data_path.join("tmp");
+        // A missing data directory means the device disappeared.
+        if let Err(error) = fs::create_dir(&tmp) {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
             }
         }
+        tempfile::Builder::new()
+            .prefix("exact-store-durability-")
+            .tempdir_in(tmp)
     }
 
     pub(super) fn check_target_std_libdir(libdir: &Path) -> Result<(), EnvError> {
@@ -949,7 +896,7 @@ mod host_runner {
     #[test]
     #[ignore = "requires macOS Xcode iphonesimulator SDK, aarch64-apple-ios-sim target, and CoreSimulator"]
     fn ios_sim_store_survives_sigkill_and_catches_omitted_flush_seed() {
-        run_host_checks();
+        super::host_checks::run_all();
 
         let borrowed_udid =
             parse_borrowed_simulator_env().expect("validate EXACT_TEST_BOOTED_SIMULATOR");
@@ -978,7 +925,8 @@ mod host_runner {
                 IosSimulator::acquire_owned(&pin, &validated).expect("acquire owned iOS Simulator")
             }
         };
-        let sim_tmp = SimTmpDir::create(&sim).expect("create iOS Simulator probe tempdir");
+        let sim_tmp =
+            simulator_tempdir(&sim.data_path).expect("create iOS Simulator probe tempdir");
 
         let sigkill_run = sim
             .spawn_test(
@@ -1042,7 +990,7 @@ mod host_runner {
         let runtime_version = sim.runtime_version.clone();
         let device_name = sim.device_name.clone();
         sim_tmp
-            .remove()
+            .close()
             .expect("remove iOS Simulator probe tempdir before qualifying");
         sim.dispose()
             .expect("dispose owned iOS Simulator before qualifying");
@@ -1052,10 +1000,6 @@ mod host_runner {
             "seed refused: ios-simulator-store-omitted-flush :: iOS {runtime_version} ({device_name}) Simulator NativeDirectory recovered {} strict commits across {} SIGKILL cuts; {barrier_line}",
             sigkill.strict_acks, sigkill.cuts
         );
-    }
-
-    fn run_host_checks() {
-        super::host_checks::run_all();
     }
 }
 
