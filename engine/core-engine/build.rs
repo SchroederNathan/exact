@@ -15,7 +15,10 @@ fn main() {
         ("exact_canvas_pans", android && dynamic),
         ("exact_canvas_image_errors", images && dynamic),
         ("exact_back_fence_active", std && back),
-        ("exact_dispatch_receipt", std && (back || errors)),
+        (
+            "exact_dispatch_receipt",
+            std && (back || errors || android && (dynamic || has("CANVAS_PANS"))),
+        ),
     ] {
         println!("cargo:rustc-check-cfg=cfg({flag})");
         if enabled {

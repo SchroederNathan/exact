@@ -637,9 +637,10 @@ impl Session {
         if !self.queue_displayed(revision, generation, input) {
             return false;
         }
+        use exact_scene::NativeEvent::{ImageError, Pan, PanCancel, PanRelease};
         if matches!(
             action,
-            ShownAction::Native(exact_scene::NativeEvent::ImageError)
+            ShownAction::Native(ImageError | Pan | PanCancel | PanRelease)
         ) {
             return self.finish_callback(now_ms);
         }
@@ -820,6 +821,7 @@ impl Session {
         #[cfg(any(
             exact_back_fence,
             exact_dialogs,
+            all(exact_android_canvas, any(not(exact_core_product), exact_canvas_pans)),
             all(
                 exact_android_canvas,
                 exact_canvas_images,

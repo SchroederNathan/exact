@@ -1261,3 +1261,54 @@ fn sheet_pan_uses_the_published_eligibility_of_an_in_flight_show() {
         );
     }
 }
+
+#[cfg(all(exact_native, exact_android_canvas))]
+#[test]
+fn pan_reports_its_own_acceptance_after_a_refused_timer() {
+    for kind in [29, 16, 37] {
+        let mut app = App::open(
+            r#"component App:
+  state keyNum = 1
+  state x = 0
+  action fail:
+    keyNum = 1 / 0
+  task expire mount:
+    after(100, fail)
+  task keyed when keyNum != 1 key=keyNum:
+    every(100, fail)
+  action move(dx: number, dy: number):
+    x = x + dx
+  action settle(vx: number, vy: number):
+    x = vx
+  action abort:
+    x = -1
+  view:
+    column z-index=keyNum:
+      text `Offset ${x}` testId="offset"
+      view height=36 pan=move panrelease=settle pancancel=abort testId="drag"
+"#,
+        );
+        let (id, mount) = app.target(app.node("drag"));
+        app.session.set_test_clock_ms(0.);
+        if kind != 29 {
+            assert!(app
+                .session
+                .native_event(app.scene.revision, id, mount, 29, "1,0".into(), 1));
+            app.publish();
+        }
+        let due = app.session.next_deadline().unwrap();
+        app.session.set_test_clock_ms(due.at_ms);
+        let payload = if kind == 37 { "" } else { "50,0" };
+        let accepted =
+            app.session
+                .native_event(app.scene.revision, id, mount, kind, payload.into(), 100);
+        while let Some(delta) = app.session.take_and_acknowledge_delta() {
+            app.scene.apply(&delta);
+        }
+        assert_eq!(
+            app.text("offset"),
+            if kind == 37 { "Offset -1" } else { "Offset 50" }
+        );
+        assert!(accepted, "kind={kind}");
+    }
+}
