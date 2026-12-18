@@ -109,7 +109,7 @@ use publication::{directory_bytes, launch_link, worlds};
 #[cfg(test)]
 use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
-pub use swift_hooks::window_hooks::SCROLL_EDGE_HOOKS;
+pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
 pub use swift_hooks::{
     emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, TIER2_TEXT_C_HEADER,
     WORKER_ENGINE_C_HEADER,
@@ -371,9 +371,9 @@ fn build_at(
         _ => out,
     };
     let swift_cache_root = matrix.as_deref().unwrap_or(&out);
-    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let bundle = out.join("Hello.app");
-    publication::prepare_bundle(&bundle)?;
+    let shared_host = resident.is_some() || reference || own.is_shared_host();
+    let (names, bundle, executable) =
+        publication::ProductNames::prepare(&out, &manifest, shared_host)?;
     let sdk_name = if simulator {
         "iphonesimulator"
     } else {
@@ -388,7 +388,6 @@ fn build_at(
         resident.map(|(id, _, _)| id),
         probe.map(|p| p.name),
     );
-    let executable = bundle.join("Hello");
     let (
         mut navigation,
         mut appearance,
@@ -1213,8 +1212,8 @@ fn build_at(
         );
         has_acceptance = hooks.has_acceptance();
         hooks.select_header_search(search && origin.is_none(), &mut sources);
-        hooks.select_chrome_badges(nav_chrome, &mut sources);
-        swift_hooks::window_hooks::select_menus(
+        hooks.select_chrome_extras(nav_chrome, &plan, reloadable, &mut sources);
+        hooks.select_menus(
             &mut registry,
             &mut sources,
             nav_chrome,
@@ -1378,6 +1377,7 @@ fn build_at(
             out: &out,
             bundle: &bundle,
             executable: &executable,
+            names: &names,
             identifier: &identifier,
             sdk_name,
             sdk: &sdk,
