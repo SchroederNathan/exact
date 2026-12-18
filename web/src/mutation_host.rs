@@ -288,6 +288,17 @@ pub(super) fn checkpoint(
     )
 }
 
+pub(super) fn page_request_template(plan: &Plan, writes: bool, managed: bool) -> String {
+    // Host-managed pages and writes that can land later need the scheduler.
+    let scheduled = managed
+        || crate::admission::auth::declared(plan)
+        || plan
+            .mutations
+            .iter()
+            .any(|m| m.mode == exact_plan::MutationMode::Queue || m.then.is_some());
+    request_template(include_str!("mutation.js"), writes, scheduled)
+}
+
 pub(super) fn request_template(source: &str, writes: bool, scheduled: bool) -> String {
     let source = crate::routes::select_template(source, "scheduled", writes && scheduled);
     crate::routes::select_template(&source, "writes", writes)
