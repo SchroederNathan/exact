@@ -1,5 +1,35 @@
 use super::{publish, replace_fixture};
 
+pub(super) fn painted_leaves(source: &str) {
+    let leaf = replace_fixture(
+        source,
+        "  state blurred = 0",
+        "  state label = \"original\"\n  state title = \"initial\"\n  state blurred = 0",
+    );
+    let leaf = replace_fixture(
+        &leaf,
+        "  action pushDetail:",
+        r#"  action pushDetail:
+    title = "kept"
+    label = "outer""#,
+    );
+    let leaf = replace_fixture(
+        &leaf,
+        "    blurred = blurred + 1",
+        "    label = \"changed\"\n    blurred = blurred + 1",
+    );
+    let leaf = replace_fixture(
+        &leaf,
+        "      text top(nav).url",
+        r#"      for row in [0, 1] key=row:
+        column:
+          text title testId=`title-${row}`
+          text label testId=`label-${row}`
+      text top(nav).url"#,
+    );
+    super::covered_publications("blur-leaf", &leaf);
+}
+
 pub(super) fn change_before_blur(source: &str) -> String {
     let edit = replace_fixture(source, "    showModal(\"notice\")\n", "");
     let edit = replace_fixture(

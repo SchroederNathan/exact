@@ -1142,27 +1142,36 @@ function runBlur(name,kind,mutate=s=>s,from){
 function skipArrivalRetry(source){
  return once(source,"if(result!=='CommitRefused'||!arrival.redirected||routeBlur.arrival!==arrival)return result;","return result;");
 }
-function paintOnBlur(){
+function paintOnBlur(field){
  const push=history.pushState;
- const read=()=>[get('label-0').textContent,get('label-1').textContent];
+ const read=()=>[0,1].map(i=>[get('title-'+i).textContent,get('label-'+i).textContent]);
  const attempted=[];
  history.pushState=()=>{attempted.push(read());throw new DOMException('refused','SecurityError')};
- get('modal-blur').focus();
+ get(field).focus();
  click('push');
  const restored=read();
  history.pushState=push;
- get('modal-blur').focus();
+ get(field).focus();
  click('push');
  return [attempted,restored,read(),location.pathname,pageErrors];
 }
 for(const name of ['blur-leaf','blur-leaf-release']){
- test(name+' restores text painted inside unchanged cached parents',async()=>{
-  const run=mutate=>page(name,evaluate=>evaluate(`(${paintOnBlur})()`),mutate,
-   "!!navigation.currentEntry?.getState()?.router","window.fetch=()=>new Promise(()=>{});");
-  const changed=['changed','changed'], original=['original','original'];
-  expect(await run(s=>s)).toEqual([[changed],original,changed,'/other',[]]);
-  const stale=await run(s=>once(s,'cacheUndo?.push([patch,group,[node._row]]);',''));
+ const run=(field,mutate)=>page(name,evaluate=>evaluate(`(${paintOnBlur})(${JSON.stringify(field)})`),mutate,
+  "!!navigation.currentEntry?.getState()?.router","window.fetch=()=>new Promise(()=>{});");
+ const original=[['initial','original'],['initial','original']];
+ const outer=[['kept','outer'],['kept','outer']];
+ const changed=[['kept','changed'],['kept','changed']];
+ test(name+' paints both actions under reused parents and restores both on refusal',async()=>{
+  expect(await run('modal-blur')).toEqual([[changed],original,changed,'/other',[]]);
+  const stale=await run('modal-blur',s=>once(s,'cacheUndo?.push([patch,group,[node._row]]);',''));
   expect(stale).toEqual([[changed],changed,changed,'/other',[]]);
+  const lost=await run('modal-blur',s=>once(s,'for(const [node,row]of leafPaint)pending.set(node,row);',''));
+  expect(lost).toEqual([[outer],original,outer,'/other',[]]);
+ });
+ test(name+' a refused blur preserves the outer action’s pending text',async()=>{
+  expect(await run('refuse-blur')).toEqual([[outer],original,outer,'/detail',[]]);
+  const lost=await run('refuse-blur',s=>once(s,'leafPaint=pending;',''));
+  expect(lost).toEqual([[original],original,original,'/detail',[]]);
  });
 }
 for(const name of ['blur-viewport','blur-viewport-release']){

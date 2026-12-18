@@ -1026,6 +1026,7 @@ pub(crate) fn cache_declarations(plan: &Plan) -> &'static str {
 pub(crate) fn field_runtime(plan: &Plan, scopes: bool) -> String {
     use crate::routes::select_template;
     let source = select_template(include_str!("binding-journal.js"), "scopes", scopes);
+    let source = select_template(&source, "leaves", crate::leaf_updates::enabled(plan));
     let source = select_template(&source, "journal", plan.facts.cache_journal.get());
     select_template(&source, "commit-blur", plan.facts.route_blur.get())
 }

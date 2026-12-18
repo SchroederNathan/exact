@@ -9,16 +9,20 @@ function cacheTrack(cache){
 function cacheRefuse(){if(cacheUndo)for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);cacheUndo=null}/*}else{*//*}journal*//*commit-blur{*/
 function routeFieldEvent(e,run){
   /*journal{*/if(!cacheUndo||routeBlur.field!==e.target||routeBlur.undo)return run(e);
-  /*scopes{*/const seen=routeSeen;
+  /*leaves{*/const pending=leafPaint;
+  leafPaint=new Map();
+  /*}else{*//*}leaves*//*scopes{*/const seen=routeSeen;
   /*}else{*//*}scopes*/routeBlur.undo=cacheUndo;
   cacheUndo=null;
   try{return run(e)}finally{
     if(cacheUndo){
-      /*scopes{*/(routeBlur.undo.via??=[]).push(seen);
+      /*leaves{*/for(const [node,row]of leafPaint)pending.set(node,row);
+      /*}else{*//*}leaves*//*scopes{*/(routeBlur.undo.via??=[]).push(seen);
       /*}else{*//*}scopes*/for(const op of cacheUndo)routeBlur.undo.push(op)
     }
     /*scopes{*/else routeSeen=seen;
-    /*}else{*//*}scopes*/cacheUndo=routeBlur.undo;
+    /*}else{*//*}scopes*//*leaves{*/leafPaint=pending;
+    /*}else{*//*}leaves*/cacheUndo=routeBlur.undo;
     routeBlur.undo=null;
   }/*}else{*/if(routeBlur.field!==e.target)return run(e);
   routeBlur.enter=true;
