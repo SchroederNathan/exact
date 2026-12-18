@@ -154,3 +154,28 @@ fn a_table_sizes_the_rows_from_its_used_width_and_keeps_their_minimums() {
         }
     }
 }
+
+#[test]
+fn outer_border_spacing_uses_room_inside_the_table_content_box() {
+    for budget in [1, u32::MAX] {
+        let mut style = source(vec![GridTrackSize::Auto], vec![]);
+        style.display = Display::Table;
+        style.box_sizing = BoxSizing::ContentBox;
+        style.gap = [LengthValue::Px(1.), LengthValue::Px(3.)];
+        style.padding = [LengthValue::Px(4.); 4];
+        style.size = [LengthValue::Px(80.), LengthValue::Px(40.)];
+        let (tree, root, _) = fixture(style, 1);
+        let mut solvers = registry();
+        solvers.table = solvers.grid;
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+        job.start(root, ConstraintSpace::default(), Solver::Table)
+            .unwrap();
+        let (id, _, _) = finish(&mut job, budget);
+        let table = job.arena().get(id);
+        assert_eq!([table.size.width, table.size.height], [px(88), px(48)]);
+        assert_eq!(table.padding.top, px(4));
+        let (origin, size) = geometry(&job, id)[0];
+        assert_eq!(origin, point(5, 7));
+        assert_eq!([size.width, size.height], [px(78), px(34)]);
+    }
+}

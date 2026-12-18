@@ -769,17 +769,7 @@ impl CoreLayoutDriver {
         let table_style = table_meta.style.clone();
         let table_base = self.box_style(table_kind, &table_style)?;
         let (across, down) = self.spacing();
-        let table_pad = if laid {
-            Some([
-                self.add_px(table_base.padding[0], down),
-                self.add_px(table_base.padding[1], across),
-                self.add_px(table_base.padding[2], down),
-                self.add_px(table_base.padding[3], across),
-            ])
-        } else {
-            None
-        };
-        formed.padding = table_pad;
+        formed.padding = laid.then_some(table_base.padding);
 
         let prior_anon: Vec<NodeKey> = self
             .tables
@@ -957,12 +947,6 @@ impl CoreLayoutDriver {
         if !style.written(StylePropId::BOX_SIZING) {
             out.box_sizing = BoxSizing::BorderBox;
         }
-        out.padding = [
-            self.add_px(out.padding[0], down),
-            self.add_px(out.padding[1], across),
-            self.add_px(out.padding[2], down),
-            self.add_px(out.padding[3], across),
-        ];
         out.gap = [LengthValue::Px(across), LengthValue::Px(down)];
         let count = columns.min(MAX_TABLE_COLUMNS) as usize;
         out.grid.columns = alloc::vec![GridTrackSize::Auto; count];
@@ -1164,12 +1148,6 @@ fn anonymous_style(columns: u32, writing: Writing, (across, down): (f32, f32)) -
     BoxStyle {
         display: Display::Table,
         writing,
-        padding: [
-            LengthValue::Px(down),
-            LengthValue::Px(across),
-            LengthValue::Px(down),
-            LengthValue::Px(across),
-        ],
         gap: [LengthValue::Px(across), LengthValue::Px(down)],
         grid: GridStyle {
             columns: alloc::vec![GridTrackSize::Auto; columns.min(MAX_TABLE_COLUMNS) as usize],

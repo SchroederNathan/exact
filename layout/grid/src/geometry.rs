@@ -79,7 +79,9 @@ pub(crate) struct BoxGeometry {
     pub padding: LayoutSides,
     pub border: LayoutSides,
     pub start: [LayoutUnit; 2],
+    // Track insets include the outer table spacing. CSS box sizing excludes it.
     pub edges: [LayoutUnit; 2],
+    box_edges: [LayoutUnit; 2],
     pub basis: [Option<LayoutUnit>; 2],
     pub definite_block: bool,
     pub ratio_minimum: [bool; 2],
@@ -99,7 +101,7 @@ impl BoxGeometry {
         Some(InlineTransfer::new(
             style,
             self.ratio?,
-            self.edges,
+            self.box_edges,
             block,
             limits,
         ))
@@ -117,7 +119,7 @@ impl BoxGeometry {
         if style.display == Display::Table {
             let space = input.constraint_space();
             if !input.ignore_inline_bounds {
-                limits = space.border_limits(style, 0, self.edges[0], calc)?;
+                limits = space.border_limits(style, 0, self.box_edges[0], calc)?;
                 // An unresolved percentage acts as auto in a cyclic contribution.
                 if style.size[0] == LengthValue::Auto
                     || (input.percent_basis[0].is_none() && style.size[0].reads_basis(calc))
@@ -128,7 +130,7 @@ impl BoxGeometry {
                     }
                 }
             }
-            specified = space.border_size(style, 0, style.size[0], self.edges[0], calc)?;
+            specified = space.border_size(style, 0, style.size[0], self.box_edges[0], calc)?;
             // A maximum can cap the transfer, but not the column minimums.
             limits[0] = limits[0].max(raw.min_content);
         }
@@ -168,8 +170,19 @@ impl BoxGeometry {
         let border = style.padding_edge_inset();
         let padding_sides = logical_sides(writing, padding);
         let border_sides = logical_sides(writing, border);
-        let start = core::array::from_fn(|a| padding_sides[a][0] + border_sides[a][0]);
-        let edges = core::array::from_fn(|a| start[a] + padding_sides[a][1] + border_sides[a][1]);
+        let mut start = core::array::from_fn(|a| padding_sides[a][0] + border_sides[a][0]);
+        let box_edges =
+            core::array::from_fn(|a| start[a] + padding_sides[a][1] + border_sides[a][1]);
+        let mut edges = box_edges;
+        if style.display == Display::Table && !style.grid.columns.is_empty() {
+            for a in 0..2 {
+                let gap = resolve_length(style.gap[a], None, calc)?
+                    .unwrap_or_default()
+                    .max(LayoutUnit::ZERO);
+                start[a] = start[a] + gap;
+                edges[a] = edges[a] + gap + gap;
+            }
+        }
         let mut limits = [[LayoutUnit::ZERO, LayoutUnit::MAX]; 2];
         let mut repeat_limits = limits;
         let mut basis = [None; 2];
@@ -177,8 +190,8 @@ impl BoxGeometry {
         for axis in 0..2 {
             let resolve = |value| {
                 space
-                    .border_size(style, axis, value, edges[axis], calc)
-                    .map(|size| size.map(|v| v - edges[axis]))
+                    .border_size(style, axis, value, box_edges[axis], calc)
+                    .map(|size| size.map(|v| (v - edges[axis]).max(LayoutUnit::ZERO)))
             };
             // Even an unclamped intrinsic contribution counts complete
             // repeats against definite limits (CSS Grid 2 §7.2.3.2).
@@ -205,11 +218,11 @@ impl BoxGeometry {
             basis[axis] = size.map(|v| v.max(min).min(max));
         }
         let ratio = AspectRatio::preferred(style.aspect_ratio)?;
-        // The track space excludes a posted gutter.
+        // Gutters and outer spacing are inside the content box for ratio transfer.
         let ratio_edges = if style.ratio_box_sizing() == BoxSizing::BorderBox {
             edges
         } else {
-            [0, 1].map(|axis| style.gutter_extent(axis))
+            [0, 1].map(|a| style.gutter_extent(a) + (edges[a] - box_edges[a]))
         };
         let mut geometry = Self {
             writing,
@@ -217,6 +230,7 @@ impl BoxGeometry {
             border,
             start,
             edges,
+            box_edges,
             basis,
             definite_block: definite[1],
             ratio_minimum: [false; 2],
@@ -862,19 +876,18 @@ impl GridFrame {
         let style = ctx.tree.style(ctx.node);
         let geom = self.geometry.as_mut().unwrap();
         let offer = space.inline_offer();
-        let edges = geom.edges;
         let transfer = geom.inline_transfer(style);
         let (sizes, fallback) = space.fit_intrinsic_inline(style, sizes, transfer);
         let width = fitted_inline_size(
             space,
             style,
-            edges[0],
+            geom.box_edges[0],
             sizes,
             offer,
             fallback,
             ctx.tree.calc_table(),
         )?;
-        let inner = width - edges[0];
+        let inner = (width - geom.edges[0]).max(LayoutUnit::ZERO);
         geom.basis[0] = Some(inner);
         geom.limits[0] = [inner; 2];
         if style.display != Display::Table {
