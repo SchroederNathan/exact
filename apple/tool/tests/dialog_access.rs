@@ -103,6 +103,25 @@ fn removing_only_the_focus_post_invalidates_the_sheet_seed() {
     );
 }
 
+fn finish_visit<T>(visit: Result<T>, deletion: Result<()>) -> Result<T> {
+    match (visit, deletion) {
+        (Err(error), Err(cleanup)) => Err(format!("{error}\ncleanup failed: {cleanup}").into()),
+        (Ok(_), Err(cleanup)) => Err(cleanup),
+        (result, Ok(())) => result,
+    }
+}
+
+#[test]
+fn installation_and_deletion_failures_are_both_reported() {
+    let install = || Err::<(), _>("wrong-editor install failed".into());
+    let delete = || Err("device deletion failed".into());
+    let error = finish_visit(install(), delete()).unwrap_err().to_string();
+    assert!(error.contains("wrong-editor install failed"), "{error}");
+    assert!(error.contains("device deletion failed"), "{error}");
+    assert!(finish_visit(Ok(()), delete()).is_err());
+    assert!(finish_visit(install(), Ok(())).is_err());
+}
+
 #[test]
 #[ignore = "requires the simulator prebuild and reads UIKit accessibility from a separate process"]
 fn dialog_accessibility_follows_uikit_presentation() -> Result<()> {
@@ -182,7 +201,6 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
         &contract,
     )?;
     let project = fixture.join("Observe.xcodeproj");
-    // Other simulator rows can build their test bundles at the same time.
     let common = strings(&[
         "-project",
         project.to_str().unwrap(),
@@ -190,6 +208,7 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
         "Observe",
         "-derivedDataPath",
         derived.to_str().unwrap(),
+        // Other simulator rows can build their test bundles at the same time.
         "-jobs",
         "1",
         "-parallel-testing-enabled",
@@ -208,12 +227,25 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
 
     let mut device =
         Simulator::named_for_automation(&format!("dialog-access-{}", std::process::id()))?;
+    let visit = observe_products(&device, products, &wrong_editor, common, sheet_only);
+    let refusal = finish_visit(visit, device.delete())?;
+    eprintln!("sheet seed ran: skips-native-sheet-focus :: {refusal}");
+    eprintln!("seed refused: misdirects-sheet-editor-focus :: Alternate received the next digit after sheet dismissal");
+    Ok(())
+}
+
+fn observe_products(
+    device: &Simulator,
+    products: Vec<(&str, bool, build::Product)>,
+    wrong_editor: &build::Product,
+    mut command: Vec<String>,
+    sheet_only: bool,
+) -> Result<&'static str> {
     for (_, _, product) in &products {
         device.install(product)?;
     }
-    device.install(&wrong_editor)?;
+    device.install(wrong_editor)?;
     let destination = format!("id={}", device.id);
-    let mut command = common;
     let visits = [
         "testDevelopmentSheet",
         "testReleaseSheet",
@@ -261,13 +293,15 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
                 continue;
             }
         };
-        let read = |witness: &str| -> Vec<Vec<String>> {
+        let read = |witness: &str, failures: &mut Vec<String>| -> Vec<Vec<String>> {
             let path = documents.join(format!("dialog-access-{witness}.json"));
-            match std::fs::read(&path) {
-                Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => vec![],
-                Err(error) => panic!("dialog accessibility witness {witness}: {error}"),
-            }
+            std::fs::read(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
+                .unwrap_or_else(|error| {
+                    failures.push(format!("{}: {error}", path.display()));
+                    vec![]
+                })
         };
         let expect = |actual: &[Vec<String>], phase: &str, label: &str| {
             actual.iter().any(|row| {
@@ -288,7 +322,7 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
                 ],
             ),
         };
-        let witness = read(trace);
+        let witness = read(trace, &mut failures);
         for (phase, label) in wanted {
             let matched = witness
                 .iter()
@@ -311,7 +345,7 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
                 ));
             }
             if development {
-                let seeded = read("nested-seed");
+                let seeded = read("nested-seed", &mut failures);
                 if !expect(&seeded, "inner-cover", "Outer content")
                     || !seeded
                         .iter()
@@ -325,7 +359,7 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
             }
         }
         if name == "dialog-access" && development {
-            let seeded = read("unrelated-seed");
+            let seeded = read("unrelated-seed", &mut failures);
             if !seeded
                 .iter()
                 .any(|row| row.first().is_some_and(|kind| kind == "unrelated"))
@@ -347,7 +381,7 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
             if !development {
                 continue;
             }
-            let seeded = read("no-focus");
+            let seeded = read("no-focus", &mut failures);
             refusal = dismissal_focus(&seeded).err();
             if refusal != Some(SKIPPED_RETURN) {
                 failures.push(format!(
@@ -356,14 +390,8 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
             }
         }
     }
-    if let Err(error) = device.delete() {
-        failures.push(error.to_string());
-    }
     if !failures.is_empty() {
         return Err(failures.join("\n").into());
     }
-    let refusal = refusal.ok_or("the sheet focus seed did not run")?;
-    eprintln!("seed refused: skips-native-sheet-focus :: {refusal}");
-    eprintln!("seed refused: misdirects-sheet-editor-focus :: Alternate received the next digit after sheet dismissal");
-    Ok(())
+    refusal.ok_or_else(|| "the sheet focus seed did not run".into())
 }
