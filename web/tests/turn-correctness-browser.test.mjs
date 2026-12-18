@@ -205,7 +205,9 @@ async function signup(evaluate){
  await ready("pageErrors.length||get('vip-status')?.textContent==='Joined 1'");
  if(!await evaluate('pageErrors.length')){
   await evaluate("join(true)");
-  await ready("location.pathname==='/order'&&!!get('menu-card')&&posts.length===2");
+  await ready("location.pathname==='/order'&&!!get('menu-card')&&!navigation.transition");
+ }
+ if(await evaluate('posts.length===2')){
   await evaluate("click('nav-home')");
   await ready("location.pathname==='/'&&get('vip-status')?.textContent==='Joined 2'");
   await evaluate('join()');
@@ -222,8 +224,8 @@ test('a focused field submits on blur through the deferred navigation module',as
  const submissions=afterBlur=>[[['POST','/',false],['POST','/order',afterBlur],['POST','/',true]],'Joined 3',[]];
  expect(await run(s=>s)).toEqual(submissions(true));
  expect(await run(s=>once(s,'if(!routeBlur.field){','if(true){'))).toEqual(submissions(false));
- expect(await run(s=>once(s,'if(!routeBlur.field){','if(!routeFocus.field){')))
-  .toEqual([[],null,['routeFocus is not defined']]);
+ const dropped=await run(s=>once(s,'try{return run(e)}finally{','try{}finally{'));
+ expect(dropped).toEqual([[['POST','/',false]],null,[]]);
 });
 
 for(const [variant,path,visible] of [['control','/order','menu-card'],['redir','/','home-page'],['nested','/catering','catering-page']]){
@@ -288,9 +290,9 @@ test('deferred links preserve Back and Forward and the pending address during in
  const result=await run(s=>s);
  expect(result).toEqual([[order,['/','/','home'],order],['/about',null,'order'],
   ['/about','/about','about'],'edit@example.com',2,[]]);
- const missing=await run(s=>once(s,'function turn(body){',
-  "function turn(body){if(traversing==='link')return routeReceive(arguments);"));
- expect(missing[1]).toEqual(['routeReceive is not defined']);
+ const stale=await run(s=>once(s,'if(navMod)return navMod.onEntryChange(e);',
+  "if(e.navigationType==='traverse')return;$&"));
+ expect(stale).toEqual([[order,['/',null,'order'],order],...result.slice(1)]);
  const eager=await run(s=>once(s,'function routeCommit(){',
   "function routeCommit(){if(traversing==='link'&&routeTop()[2]!==location.pathname)history.replaceState(null,'',routeTop()[2]);"));
  expect(eager).toEqual([result[0],order,order,'edit@example.com',2,['AbortError']]);
@@ -314,11 +316,9 @@ test('static route documents handle blur without shipping the inactive router',a
   },"document.readyState==='complete'");
   expect(result).toEqual(['1','light',[]]);
  }
- const stale=await page('blur-static-release',staticBlur,s=>{
-  s=once(s,'turn.error=error;', 'turn.error=error;pageErrors.push(error.message);');
-  return once(s,'releaseScheme(previousScheme);','if(schemeNext===undefined||!routeBlur.field)releaseScheme(previousScheme);');
- },"document.readyState==='complete'");
- expect(stale).toEqual(['1','',['routeBlur is not defined']]);
+ const skipped=await page('blur-static-release',staticBlur,s=>once(s,'releaseScheme(previousScheme);',''),
+  "document.readyState==='complete'");
+ expect(skipped).toEqual(['1','',[]]);
 });
 
 function singleTimer(){
