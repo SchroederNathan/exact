@@ -473,30 +473,73 @@ fn sources_without_mutations_match_engine() {
     );
 }
 
+fn route_gates(html: &str) -> &str {
+    let start = html.find("function routeGates(){").unwrap();
+    html[start..].split_once("function routePop(").unwrap().0
+}
+
+fn observe_script(script: &str) -> Value {
+    let run = bun::run(script);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    serde_json::from_slice(&run.stdout).unwrap()
+}
+
 #[test]
 fn gated_route_reads_use_the_selected_source() {
     let gated = include_str!("fixtures/delivery-covered.contract")
+        .replace(
+            "component App:",
+            "source detail(key: string) -> Reply:\n  url \"https://delivery.example/detail/{key}\"\n\ncomponent App:",
+        )
+        .replace("read(\"a\") when", "detail(\"a\") when")
         .replace("read(\"home\") as", "read(\"home\") when askedA as");
     let request = |html: &str| {
-        let (_, rows) = html.split_once("],resources=[").unwrap();
-        let (_, row) = rows.split_once("request:()=>").unwrap();
-        let (call, _) = row.split_once(",decode:").unwrap();
-        let out = bun::run(&format!(
-            "const sources=[([key])=>key];console.log(JSON.stringify({call}));"
-        ));
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<String>(&out.stdout).unwrap()
+        let start = html.find("const sources=[").unwrap();
+        let (tables, _) = html[start..].split_once("];").unwrap();
+        observe_script(&format!(
+            "const encode=encodeURIComponent;{tables}];console.log(JSON.stringify(resources[0].request().url));"
+        ))
     };
     for development in [false, true] {
         let read = build_mode(&gated, development);
         assert!(!read.contains("const requestFor="));
-        assert_eq!(request(&read), "home");
-        let changed = read.replacen("sources[0]([\"home\"])", "sources[0]([\"b\"])", 1);
-        assert_eq!(request(&changed), "b");
+        assert!(!read.contains("requestFor("));
+        assert_eq!(request(&read), "https://delivery.example/reply/home");
+        let changed = read.replacen("sources[1]([\"home\"])", "sources[0]([\"home\"])", 1);
+        assert_eq!(request(&changed), "https://delivery.example/detail/home");
+    }
+}
+
+#[test]
+fn routed_scalar_gate_cycles_refuse_before_dispatch() {
+    let cyclic = include_str!("fixtures/delivery-covered.contract").replace(
+        "read(\"home\") as",
+        "read(\"home\") when askedA && !pending(homeAnswer) as",
+    );
+    let observe = |gates: &str| {
+        observe_script(&format!(
+            r#"
+            {gates}
+            let checks=0, result='accepted';
+            const row={{request:()=>"/home",gate:()=>{{
+                if(++checks>4)throw Error('unbounded');
+                return !row.pending;
+            }}}},resources=[row];
+            try{{routeGates();}}catch(e){{result=e.message;}}
+            console.log(JSON.stringify([result,checks]));
+            "#
+        ))
+    };
+    for development in [false, true] {
+        let html = build_mode(&cyclic, development);
+        let gates = route_gates(&html);
+        assert_eq!(observe(gates), json!(["resource gate cycle", 2]));
+        let single_pass = gates.replace("while(changed)", "while(false)");
+        assert_eq!(observe(&single_pass), json!(["accepted", 1]));
     }
 }
 
@@ -505,9 +548,8 @@ fn a_reenabled_route_read_reloads_even_without_an_authored_refresh() {
     let gated = include_str!("fixtures/delivery-covered.contract")
         .replace("read(\"home\") as", "read(\"home\") when askedA as");
     let observe = |html: &str| {
-        let start = html.find("function routeGates(){").unwrap();
-        let (gates, _) = html[start..].split_once("function routePop(").unwrap();
-        let script = format!(
+        let gates = route_gates(html);
+        observe_script(&format!(
             r#"
             {gates}
             let enabled = false;
@@ -522,14 +564,7 @@ fn a_reenabled_route_read_reloads_even_without_an_authored_refresh() {
             const results=[read(false),read(true),read(true),read(false),read(true)];
             console.log(JSON.stringify(results));
         "#
-        );
-        let run = bun::run(&script);
-        assert!(
-            run.status.success(),
-            "{}",
-            String::from_utf8_lossy(&run.stderr)
-        );
-        serde_json::from_slice::<Value>(&run.stdout).unwrap()
+        ))
     };
     for development in [false, true] {
         let read = build_mode(&gated, development);
@@ -566,8 +601,8 @@ fn resource_reads_keep_authored_timers_without_mutation_scheduling() {
             "function sync(",
             "sync();",
             "function schedule(",
-            "sample=",
-            "wake=null",
+            ",sample=",
+            "pumping=false,wake=null",
         ] {
             assert!(write.contains(declaration), "{declaration}");
             assert!(!read.contains(declaration), "{declaration}");
