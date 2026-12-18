@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 const SOURCE: &str = r#"routes nav:
   home "/"
-  chooser "/chooser" modal detents="370,large" android.detents="48%,large"
+  chooser "/projects/recently-opened/applications/settings" modal detents="370,large" android.detents="48%,large"
   info "/info" modal-on-compact:
     android.detents="50%,fit-content"
     detents="fit-content"
@@ -79,7 +79,7 @@ fn selects_checked_literals_per_build_even_with_a_warm_session() {
         );
     }
     let formatted = contract_syntax::fmt::format(SOURCE).unwrap();
-    assert_eq!(formatted.matches("android.detents=\"").count(), 2);
+    assert_eq!(formatted.matches("\n    android.detents=\"").count(), 2);
     assert_eq!(contract_syntax::fmt::format(&formatted).unwrap(), formatted);
     session.set_contract_overlay(&path, formatted);
     let PortCompiled::Ordinary(plan, _) = session
@@ -99,7 +99,10 @@ fn refuses_invalid_fields_on_both_targets() {
     for (fields, expected) in [
         (r#"modal android.detents="large""#, "route-detents"),
         (r#"modal detents="1" android.detents=42"#, "route-detents"),
-        (r#"modal detents="1" android.detents="101%""#, "route-detents"),
+        (
+            r#"modal detents="1" android.detents="101%""#,
+            "route-detents",
+        ),
         (r#"modal detents="0" android.detents="1""#, "route-detents"),
         (r#"detents="2" android.detents="1""#, "route-detents"),
         (
@@ -107,6 +110,14 @@ fn refuses_invalid_fields_on_both_targets() {
             "route-detents",
         ),
         (r#"modal detents="2" android.width=1"#, "lower-route-field"),
+        (
+            "modal detents=\"2\"\n    android.width=1",
+            "lower-route-field",
+        ),
+        (
+            r#"modal detents="2" android.detents="25%" android.detents="50%""#,
+            "syntax-duplicate-attr",
+        ),
         (
             r#"modal detents="2" apple.detents="medium""#,
             "lower-route-field",

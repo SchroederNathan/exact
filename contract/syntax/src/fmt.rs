@@ -510,8 +510,18 @@ impl<'a> Layout<'a> {
                         previous = Some(t);
                     }
                     if indent * 2 + one.chars().count() > WIDTH {
-                        for field in header_fields {
-                            self.breaks.insert(field.span, indent + 1);
+                        // Only a suffix of complete fields can move. A block colon
+                        // or screen component must stay on the route header.
+                        let mut end = previous.map(|t| &t.span);
+                        for field in header_fields.into_iter().rev() {
+                            if file.names.extents.get(&field.span) != end {
+                                break;
+                            }
+                            let Some(start) = self.position(field.span) else {
+                                break;
+                            };
+                            self.breaks.insert(self.tokens[start].span, indent + 1);
+                            end = self.tokens[..start].last().map(|t| &t.span);
                         }
                     }
                 }
