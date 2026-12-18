@@ -15,6 +15,11 @@ import {assertStackPublication, countResetRows, mountedCases, mountedFallback, m
 const deadline = 120_000;
 const frame = page => page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
 const click = (page, id) => page.evaluate(`void matrix.node(${JSON.stringify(id)}).click()`);
+async function clickAndFrame(page, id) {
+  await click(page, id);
+  await frame(page);
+}
+const scrollActions = {frame,toolbar,click,clickAndFrame,wait};
 const read = page => page.evaluate('matrix.read()');
 const edit = (page, value) => page.evaluate(`matrix.edit(${JSON.stringify(value)})`);
 function initialize({strip, noApi, seed, countWindow, countRetry, mode}, countResetRows) {
@@ -466,24 +471,21 @@ const checks = {
 
   'throwing-blur': blurOnPush('refuse-blur','/detail','0'),
   async 'dialog-focus'({page}) {
-    await click(page, 'reveal');
-    await frame(page);
+    await clickAndFrame(page, 'reveal');
     assertFrame('real modal focus has an independent write', await read(page), {modal:true, focus:'1', active:'dialog-field'});
     assert.equal(await page.evaluate('matrix.modals'), 1, 'one modal effect releases');
   },
   async 'arrival-heading'({page}) {
-    await click(page,'alternate');
-    await frame(page);
+    await clickAndFrame(page, 'alternate');
     assertFrame('the destination header receives focus', await read(page),
       {url:'/alternate', view:'/alternate', active:'heading'});
     assert.equal(await page.evaluate('document.activeElement.tabIndex'),-1,'the heading stays out of Tab order');
-    await click(page,'push-effect');
-    await frame(page);
+    await clickAndFrame(page, 'push-effect');
     assertFrame('a dialog opened by navigation owns focus', await read(page),
       {url:'/detail', view:'/detail', modal:true, active:'dialog-field'});
   },
 
-  'retained-scroll-and-focus': ({page}) => retainedScrollAndFocus(page,{click,frame}),
+  'retained-scroll-and-focus': ({page}) => retainedScrollAndFocus(page,scrollActions),
 
   async 'reload-live-offsets'({page}) {
     await page.evaluate("scrollTo(90,330); matrix.node('scroll').scrollTo(70,240); matrix.node('draft').focus({preventScroll:true})");
@@ -499,8 +501,7 @@ const checks = {
     const olderKey = await page.evaluate('navigation.currentEntry.key');
     await set(100);
     await click(page, 'other');
-    await click(page, 'list');
-    await frame(page);
+    await clickAndFrame(page, 'list');
     const initial = (await read(page)).scroll;
     await set(500);
     await click(page, 'other');
@@ -512,8 +513,7 @@ const checks = {
     await frame(page);
     const older = await read(page);
     await click(page, 'other');
-    await click(page, 'list');
-    await frame(page);
+    await clickAndFrame(page, 'list');
     assert.deepEqual([initial, older.url, older.view, older.scroll, (await read(page)).scroll],
       [100, '/', '/', 100, 500], 'entry restore and visit carry retain independent offsets');
   },
@@ -838,8 +838,7 @@ const checks = {
       await open(async page => {
         if (method === 'replaceState') await openDetail(page);
         await page.evaluate('matrix.calls.length=0');
-        await click(page,button);
-        await frame(page);
+        await clickAndFrame(page, button);
         const actual = await page.evaluate('({calls:matrix.calls, modals:matrix.modals})');
         const path = method === 'replaceState' ? '/alternate' : '/detail';
         assert.deepEqual(actual,{calls:[[method,path,path,0]],modals:1},
@@ -1227,15 +1226,15 @@ export function historyCommitTests({test, tab, afterAll}) {
     if (typeof name === 'function') return open((page, origin, server) => name({page, origin, frame, toolbar, wait, server, site: base => join(base,mode,options.fixture), root, mode}));
     if (name === 'reload-restore') return reloadRestore(open,options.variant);
     if (name === 'repeat-restore') return repeatRestore(open,options.variant);
-    if (name === 'mounted-visit') return open(page=>mountedVisit(page, {...options,mode}, {frame,toolbar,click}));
+    if (name === 'mounted-visit') return open(page=>mountedVisit(page, {...options,mode}, scrollActions));
     if (name === 'mounted-fallback') {
-      const {leg,fixture}=options, helpers={frame,toolbar,click,wait};
-      if (['recreated','link','reselect-abort'].includes(leg)) return open(page=>mountedFallback(page,leg,helpers));
-      await open(page=>mountedFinding(page,leg,helpers));
+      const {leg,fixture}=options;
+      if (['recreated','link','reselect-abort'].includes(leg)) return open(page=>mountedFallback(page,leg,scrollActions));
+      await open(page=>mountedFinding(page,leg,scrollActions));
       if (leg==='stack-only-publication') assertStackPublication(join(root,mode,fixture),mode);
       return;
     }
-    if (recoveryNames.includes(name)) return scrollRecovery(open,name,{frame,wait,toolbar,click});
+    if (recoveryNames.includes(name)) return scrollRecovery(open,name,scrollActions);
     if (['retained-back-write','held-release-chunk','supersession','synchronous-history-failure',
       'no-precommit-options','cold-window-restoration'].includes(name)) {
       await checks[name]({open,mode});
