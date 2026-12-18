@@ -809,9 +809,23 @@ const allPages = builtVersions.flatMap(built => built.pages);
 const allListed = builtVersions.flatMap(built => built.listed);
 const allDocs = builtVersions.flatMap(built => built.docs);
 
+// A new guide can take over the path while the old guide keeps its section links.
+const movedSections = new Map<string, { path: string; hashes: string[] }>();
+for (const doc of latestBuilt.docs) {
+  const from = doc.nav.movedSectionsFrom;
+  if (!from) continue;
+  const current = latestBuilt.docs.find(d => d.nav.path === from);
+  if (!current || current === doc || doc.nav.split || current.nav.split || movedSections.has(from)) {
+    throw new Error(`Cannot forward sections from ${from} to ${doc.nav.path}. Use two distinct, unsplit guides and one destination per path.`);
+  }
+  const hashes = [...doc.anchors.keys()].filter(id => !current.anchors.has(id)).map(id => '#' + id);
+  movedSections.set(from, { path: doc.nav.path, hashes });
+}
+
 const toListedEntry = (built: BuiltVersion) => (p: SitePage) => ({
   version: p.version,
   path: p.path,
+  movedSections: movedSections.get(p.path),
   route: p.route,
   title: p.title,
   headTitle: built.headTitleOf(p),
