@@ -503,11 +503,10 @@ fn compute(
                     continue;
                 }
                 "scrollbar-gutter" | "scrollbar-width" => {
-                    if value == "thin"
-                        || (name == "scrollbar-gutter"
-                            && value != "auto"
-                            && index != 0
-                            && get("scrollbar-width") != Some("none"))
+                    if name == "scrollbar-gutter"
+                        && value != "auto"
+                        && index != 0
+                        && get("scrollbar-width") != Some("none")
                     {
                         return Err("scrollbar geometry".into());
                     }
@@ -527,7 +526,6 @@ fn compute(
                         "hidden" => Overflow::Hidden,
                         "clip" => Overflow::Clip,
                         "auto" => Overflow::Auto,
-                        "scroll" if viewport => return Err(format!("value {name}")),
                         "scroll" => Overflow::Scroll,
                         _ => Overflow::Visible,
                     };

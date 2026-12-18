@@ -364,10 +364,12 @@ fn overlay_scrollbars_leave_the_padding_box_available() {
         data-expected-width="206" data-expected-client-width="200"
         data-expected-height="56" data-expected-client-height="50"></div>"#;
     admit(page, CHECK);
+    let thin = page.replace("overflow:scroll", "overflow:scroll;scrollbar-width:thin");
+    admit(&thin, CHECK);
     refuse(
-        &page.replace("overflow:scroll", "overflow:scroll;scrollbar-width:thin"),
+        &thin.replace("thin", "stable"),
         CHECK,
-        "scrollbar geometry",
+        "value scrollbar-width",
     );
     refuse(
         &page.replace(
@@ -382,6 +384,29 @@ fn overlay_scrollbars_leave_the_padding_box_available() {
         CHECK,
         "scrollbar geometry",
     );
+}
+
+#[test]
+fn forced_overlay_scrollbars_leave_viewport_units_unchanged() {
+    let page = r#"<style>html{overflow-y:scroll;scrollbar-gutter:stable both-edges}
+        body{margin:0}</style><div id="t" style="width:100vw;height:100vh"
+        data-expected-width="800" data-expected-height="600"></div>"#;
+    for axis in ["x", "y"] {
+        let source = page.replace("overflow-y", &format!("overflow-{axis}"));
+        let run = fixture(&source, CHECK, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+        let reading = run.html.unwrap();
+        assert!(reading.contains(&format!("overflow-{axis}:scroll;")));
+        assert!(reading.contains("scrollbar-gutter:stable both-edges;"));
+        for (unit, larger) in [("100vw", "801px"), ("100vh", "601px")] {
+            refuse(&source.replace(unit, larger), CHECK, "scrollbar geometry");
+        }
+    }
+    let narrower = page.replace("800", "785");
+    assert!(matches!(
+        fixture(&narrower, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "800"
+    ));
 }
 
 #[test]

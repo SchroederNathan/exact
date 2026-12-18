@@ -235,6 +235,27 @@ mod seeds {
                 ),
                 "pass",
             ),
+            same(
+                "forced-viewport-scrollbars",
+                page(
+                    r#" style="overflow:scroll;scrollbar-gutter:stable both-edges""#,
+                    "<style>body{margin:0}</style>",
+                    r#"<div id="t" style="width:100vw;height:100vh"
+                        data-expected-width="800" data-expected-height="600"></div>"#,
+                    "checkLayout('#t')",
+                ),
+                "pass",
+            ),
+            same(
+                "thin-overlay-scrollbars",
+                simple(
+                    "<style>html{scrollbar-width:thin}body{margin:0;overflow:scroll}</style>",
+                    r#"<div id="t" style="overflow:scroll;scrollbar-width:thin;width:100vw;height:50px"
+                        data-expected-client-width="800" data-expected-client-height="50">
+                        <div style="width:900px;height:80px"></div></div>"#,
+                ),
+                "pass",
+            ),
             Seed {
                 name: "viewport-expectation",
                 original: page(

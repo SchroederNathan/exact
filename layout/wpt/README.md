@@ -570,18 +570,18 @@ An inner scroll container clips its contents at the scrollport. Its border
 box and end margins still count toward viewport overflow. A live replay
 checks that downward overflow in an `overflow: auto` box leaves both client
 dimensions unchanged in the pinned browser. The converter refuses automatic
-horizontal scrollbars, negative automatic scroll origins and forced viewport scrollbars.
+horizontal scrollbars and negative automatic scroll origins.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 
 The pinned profile reserves no space for scrollbars. On Linux, the launcher
 passes `--hide-scrollbars` to reproduce the geometry of overlay scrollbars.
-A live replay fixture checks both
-client dimensions of an inner `overflow: scroll` box under a root with
-`scrollbar-gutter: stable both-edges`. Neither reserves space in this profile.
-The engine receives the computed overflow pair and zero gutter insets. The
-reading retains the root gutter policy. Forced viewport scrollbars, thin
-scrollbars and stable inner gutters with visible scrollbars remain unsupported.
+The live replay checks forced scrollbars on the root and the body. Even with
+`scrollbar-gutter: stable both-edges` on the root, `100vw` by `100vh` remains
+800 by 600 px. Thin overlay scrollbars also leave both client dimensions
+unchanged. Inner scroll containers receive the computed overflow pair and
+zero gutter insets. The browser reading retains the gutter policy. Stable
+inner gutters with visible scrollbars remain unsupported.
 
 Visible inline geometry requiring fragment unions and other
 unavailable CSSOM values are refused. The ledger preserves the first difference
