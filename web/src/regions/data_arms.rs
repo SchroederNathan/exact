@@ -320,7 +320,7 @@ pub(super) fn split(
             out.push_str(if blur {
                 // An import can outlive many visits. Its callbacks may retain a
                 // token, but only the live visit may hold the captured edits.
-                include_str!("data-blur.js")
+                include_str!("blur-retry.js")
             } else {
                 concat!(
                     "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
