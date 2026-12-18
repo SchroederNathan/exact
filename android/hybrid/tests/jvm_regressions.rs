@@ -135,6 +135,7 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
         .filter(|file| dir.join(file).is_file())
         .collect();
     assert!(deleted.iter().any(|name| name.starts_with("images/")));
+    assert!(deleted.contains(&"ExactPickerHostStubKt.class"));
     for file in &deleted {
         fs::remove_file(dir.join(file)).unwrap();
     }
@@ -304,6 +305,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageErrorsTest.kt"));
     let full_cp = format!("{}:{}", android_jar.display(), shell_classes.display());

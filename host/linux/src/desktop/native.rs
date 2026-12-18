@@ -636,14 +636,17 @@ impl FieldEdit {
         })
     }
 
-    fn observe(self: &Rc<Self>, input: Sender<Action>, field: &Widget) -> impl Fn(&str) + 'static {
-        let reveal = scroll::watch_caret(field);
+    fn observe(
+        self: &Rc<Self>,
+        input: Sender<Action>,
+        field: &Widget,
+        applying: Rc<Cell<bool>>,
+    ) -> impl Fn(&str) + 'static {
+        let preedit = scroll::watch_caret(field, applying);
         let weak = Rc::downgrade(self);
         move |text| {
             let Some(edit) = weak.upgrade() else { return };
-            if !text.is_empty() {
-                reveal();
-            }
+            preedit(!text.is_empty());
             let ended = edit.marked.replace(!text.is_empty()) && text.is_empty();
             if !ended || edit.settling.replace(true) {
                 return;
@@ -710,12 +713,17 @@ impl Editors {
 
     pub fn watch(window: &Window, input: Sender<Action>) -> Rc<Self> {
         let editors = Rc::new(Self::default());
+        // The first Tab after a click can move focus on press and show
+        // the keyboard indicator only on release.
         let weak = Rc::downgrade(&editors);
-        window.connect_focus_widget_notify(move |window| {
+        let changed = move |window: &Window| {
             let Some(editors) = weak.upgrade() else {
                 return;
             };
             let next = editors.focused(window).map(|edit| edit.target);
+            if next.is_none() && window.gets_focus_visible() {
+                scroll::reveal_keyboard_focus(window);
+            }
             if editors.active.get().map(|(t, _)| t) == next {
                 return;
             }
@@ -728,7 +736,9 @@ impl Editors {
                 editors.active.set(Some((target, n)));
                 let _ = input.send(Action::Editor(target, n, true));
             }
-        });
+        };
+        window.connect_focus_widget_notify(changed.clone());
+        window.connect_focus_visible_notify(changed);
         editors
     }
 
@@ -862,10 +872,11 @@ impl Native {
                     .left_margin(8)
                     .right_margin(8)
                     .build();
-                let observe = edit
-                    .as_ref()
-                    .unwrap()
-                    .observe(tx.clone(), field.upcast_ref());
+                let observe = edit.as_ref().unwrap().observe(
+                    tx.clone(),
+                    field.upcast_ref(),
+                    applying.clone(),
+                );
                 field.connect_preedit_changed(move |_, text| observe(text));
                 field.buffer().connect_changed(move |b| {
                     let (start, end) = b.bounds();
@@ -887,10 +898,10 @@ impl Native {
                 // GTK 4.14 uses the single-line drop length for its accessibility range.
                 #[cfg(feature = "transfers")]
                 text.set_truncate_multiline(true);
-                let observe = edit
-                    .as_ref()
-                    .unwrap()
-                    .observe(tx.clone(), text.upcast_ref());
+                let observe =
+                    edit.as_ref()
+                        .unwrap()
+                        .observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
