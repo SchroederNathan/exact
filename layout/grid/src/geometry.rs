@@ -95,7 +95,10 @@ pub(crate) struct BoxGeometry {
 }
 
 impl BoxGeometry {
-    pub fn inline_transfer(&self, style: &BoxStyle) -> Option<InlineTransfer> {
+    fn inline_transfer(&self, style: &BoxStyle) -> Option<InlineTransfer> {
+        if style.display == Display::Table && style.size[0].is_intrinsic_keyword() {
+            return None;
+        }
         let block = self.basis[1].map(|h| h + self.edges[1]);
         let limits = self.limits[1].map(|h| h + self.edges[1]);
         Some(InlineTransfer::new(

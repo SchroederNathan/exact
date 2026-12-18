@@ -151,6 +151,49 @@ fn a_table_transfers_its_block_minimum_to_both_intrinsic_widths() {
 }
 
 #[test]
+fn an_explicit_intrinsic_table_width_uses_columns_before_the_block_minimum() {
+    for keyword in [
+        SizeKeyword::MinContent,
+        SizeKeyword::MaxContent,
+        SizeKeyword::FitContent,
+    ] {
+        let mut table = source(vec![GridTrackSize::Auto], vec![]);
+        table.display = Display::Table;
+        table.size[0] = LengthValue::Keyword(keyword);
+        table.aspect_ratio = Some(AspectRatio::new(2., 1.));
+        table.min_size[1] = LengthValue::Px(40.);
+        for budget in [1, u32::MAX] {
+            let (mut tree, root, cells) = fixture(table.clone(), 1);
+            tree.set_style(
+                cells[0],
+                BoxStyle {
+                    size: [8., 10.].map(LengthValue::Px),
+                    ..Default::default()
+                },
+            );
+            let intrinsic = QuestionKind::Intrinsic(IntrinsicInput::default());
+            let FrameAnswer::Intrinsic(sizes) =
+                run_frame(&tree, root, intrinsic, &FragmentArena::default())
+            else {
+                panic!("expected a table width range");
+            };
+            assert_eq!(sizes, MinMaxSizes::fixed(px(8)));
+            let mut solvers = registry();
+            solvers.table = solvers.grid;
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
+            let space = ConstraintSpace {
+                available: [Available::Definite(px(120)), Available::MaxContent],
+                ..Default::default()
+            };
+            job.start(root, space, Solver::Table).unwrap();
+            let (id, _, _) = finish(&mut job, budget);
+            let size = job.arena().get(id).size;
+            assert_eq!([size.width, size.height], [px(8), px(40)]);
+        }
+    }
+}
+
+#[test]
 fn a_table_sizes_the_rows_from_its_used_width_and_keeps_their_minimums() {
     let auto = LengthValue::Auto;
     let forty = LengthValue::Px(40.);
