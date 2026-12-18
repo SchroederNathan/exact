@@ -708,8 +708,8 @@ impl ItemGeometry {
         }
     }
 
-    /// Baseline from the item's edge at grid start and whether the
-    /// sharing group is keyed by the last spanned track (CSS Align 3 §9).
+    /// Distance from the item's start edge and whether it shares a
+    /// baseline at the end line of its span (CSS Align 3 §9).
     pub fn baseline(
         &self,
         parent: &BoxGeometry,

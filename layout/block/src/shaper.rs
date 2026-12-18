@@ -431,8 +431,8 @@ impl Shaper for BatchShaper {
             // The synchronous metrics callback cannot return a refusal.
             self.undefined_metrics = true;
         } else if let Some(orientation) = self.vertical_orientation {
-            // Round each face metric before sharing a baseline. Chrome
-            // rounds half pixels down and puts odd central pixels on the right.
+            // Chrome rounds ties down for each face metric. A central
+            // baseline leaves the extra pixel of an odd height on the right.
             let pixels = |n: f32| {
                 let whole = n as u32;
                 whole.saturating_add(u32::from(n - whole as f32 > 0.5))
