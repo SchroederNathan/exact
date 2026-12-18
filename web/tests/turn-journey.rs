@@ -462,6 +462,22 @@ fn delivery_covered_publications() {
         ],
     );
     delivery_variant(&timed, "EXACT_DELIVERY_TIMED_OUTPUT");
+    let refusal = edit(
+        &timed,
+        &[
+            ("  value: string,", "  value: string,\n  bad: bool,"),
+            ("  view:", "  derive guarded = 1 / (a.bad ? 0 : 1)\n  view:"),
+            (
+                "      button press=previous",
+                concat!(
+                    "      text `${guarded}` testId=\"guarded\"\n",
+                    "      text (failed(a) ? \"Failed\" : \"OK\") testId=\"detail-state\"\n",
+                    "      button press=previous",
+                ),
+            ),
+        ],
+    );
+    delivery_variant(&refusal, "EXACT_DELIVERY_REFUSAL_OUTPUT");
 }
 
 fn delivery_variant(source: &str, output: &str) {

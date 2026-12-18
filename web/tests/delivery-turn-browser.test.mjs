@@ -222,13 +222,18 @@ const coveredCases = [
     id: 'home-failure', before: 'none', input: 'error', after: 'error', failure: true},
 ];
 
+async function observeDelivery(page, includeTurn = false) {
+  const entries = await functionEntries(page, includeTurn ? ['turn', 'deliver'] : ['deliver']);
+  await page.call('Profiler.stopPreciseCoverage');
+  await page.evaluate('globalThis.deliveryReceipts = []');
+  await page.call('Debugger.setBreakpoint', {location: entries.deliver.location,
+    condition: '(queueMicrotask(() => deliveryReceipts.push(verdict)), false)'});
+  return entries;
+}
+
 async function coveredDelivery(mode, journey, seeded) {
-  return withDeliveryPage(join('covered', mode), async ({page, call, requests, held, reply}) => {
-    const entries = await functionEntries(page, seeded ? ['turn', 'deliver'] : ['deliver']);
-    await call('Profiler.stopPreciseCoverage');
-    await page.evaluate('globalThis.deliveryReceipts = []');
-    await call('Debugger.setBreakpoint', {location: entries.deliver.location,
-      condition: '(queueMicrotask(() => deliveryReceipts.push(verdict)), false)'});
+  return withDeliveryPage(join('covered', mode), async ({page, requests, held, reply}) => {
+    const entries = await observeDelivery(page, seeded);
     const click = id => page.evaluate(`${get(id)}.click()`);
     const read = id => page.evaluate(`${get(id)}?.textContent`);
     const inert = id => page.evaluate(`!!${get(id)}.closest('[inert]')`);
@@ -321,7 +326,8 @@ describe('resource delivery', () => {
           EXACT_DELIVERY_VIRTUAL_SCROLL_OUTPUT: join(temp, 'virtual'),
           EXACT_DELIVERY_COVERED_OUTPUT: join(temp, 'covered'),
           EXACT_DELIVERY_REFRESH_OUTPUT: join(temp, 'refresh'),
-          EXACT_DELIVERY_TIMED_OUTPUT: join(temp, 'timed')},
+          EXACT_DELIVERY_TIMED_OUTPUT: join(temp, 'timed'),
+          EXACT_DELIVERY_REFUSAL_OUTPUT: join(temp, 'refusal')},
         stdout: 'inherit', stderr: 'inherit',
       });
       expect(await cargo.exited).toBe(0);
@@ -414,6 +420,39 @@ describe('resource delivery', () => {
         await fixtureReady(page, 'timer after refresh', `${detail}==='Fresh'`);
         expect(await page.evaluate('[calls, errors, !!wake]')).toEqual([[], [], false]);
       });
+    }, 30000);
+
+    test(mode + ' a refused detail cancels the home request before its late reply', async () => {
+      for (const seed of [false, true]) {
+        await withDeliveryPage(join('refusal', mode), async ({page, call}) => {
+          await call('Page.addScriptToEvaluateOnNewDocument', {source: `
+            window.exactClock = {now: () => 0, set() {}, clear() {}};
+            window.requests = [];
+            window.fetch = (url, {signal}) => new Promise(resolve => requests.push({
+              url, signal, reply: (value, bad) => resolve(Response.json({value, bad})),
+            }));
+          `});
+          await observeDelivery(page);
+          await page.evaluate(`${get('open-a')}.click()`);
+          expect(await page.evaluate('requests.map(r => r.url)')).toEqual([
+            replyURL + '/home', replyURL + '/item-a',
+          ]);
+          await page.evaluate("requests[1].reply('Invalid', true)");
+          await fixtureReady(page, 'refused detail', `${get('detail-state')}?.textContent==='Failed'`);
+          const cancelled = await page.evaluate('requests[0].signal.aborted');
+          // Complete even after abort. The covered pane repaints when Back reveals it.
+          await page.evaluate("requests[0].reply('Stale', false)");
+          await fixtureReady(page, 'late home delivery', 'deliveryReceipts.length === 2');
+          await page.evaluate(`${get('previous')}.click()`);
+          await fixtureReady(page, 'revealed home', "location.pathname==='/' && !navigation.transition");
+          const home = await page.evaluate(`[${get('home-value')}.textContent, ${get('home-pending')}.textContent, requests.length, errors]`);
+          expect([cancelled, ...home]).toEqual([!seed, seed ? 'Stale' : 'Empty', 'Settled', 2, []]);
+        }, seed ? html => {
+          const release = 'function release(){';
+          expect(html.split(release)).toHaveLength(2);
+          return html.replace(release, release + 'if(resources[1].failed)return;');
+        } : undefined);
+      }
     }, 30000);
 
     for (const journey of coveredCases) {

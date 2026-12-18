@@ -557,8 +557,13 @@ pub(crate) fn wire(
         runtime = wire_unhandled_failure_log(plan, runtime)?;
     }
     let extended = extended(plan);
-    let reuse =
-        !extended || request_helpers(plan) || keyed(plan) || !plan.resource_pages.is_empty();
+    // A recovery turn can close a dependent read. Reconcile its request
+    // even when the decoder needs the extended type checks.
+    let reuse = !extended
+        || request_helpers(plan)
+        || keyed(plan)
+        || !plan.resource_pages.is_empty()
+        || read_only(plan) && retry_turn(plan);
     runtime = spent(plan, runtime, reuse, instances, late)?;
     if routed_reads && !crate::routes::requests::refreshable(plan) {
         runtime = crate::routes::requests::omit_refresh(runtime)?;
