@@ -408,7 +408,8 @@ object PlainStubParityTest {
         jdk.command("java")
             .arg("-cp")
             .arg(&run_cp)
-            .arg("exact.android.AndroidHybridRegressionTest"),
+            .arg("exact.android.AndroidHybridRegressionTest")
+            .arg(root.join("android/hybrid/app/proguard-rules.pro")),
         "java AndroidHybridRegressionTest",
     );
     assert!(
