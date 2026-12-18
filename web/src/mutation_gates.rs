@@ -152,8 +152,10 @@ component App:
     next p => p.after
     limit 3
     as shape Page
+  action load:
+    refresh other
   view:
-    text top(nav).url
+    input value=top(nav).url blur=load aria-label="Query"
 "#;
         let gates = |source: &str| {
             let compiled = contract::compile(source).unwrap();
@@ -163,10 +165,38 @@ component App:
             let tail = &runtime[start..];
             let end = tail.find("navigation.addEventListener(").unwrap();
             plan.facts.app_module.asset_path = "app.mjs".into();
-            (tail[..end].to_owned(), crate::app_data::esm::runtime(&plan))
+            plan.facts
+                .route_blur
+                .set(crate::routes::has_blur_handler(&plan));
+            let commits = [false, true].map(|journal| {
+                plan.facts.cache_journal.set(journal);
+                let turn = crate::mutation::route_turn(
+                    &plan, crate::mutation::full_transaction(), false, false,
+                ).unwrap();
+                let (_, tail) = turn.split_once("commitView();").unwrap();
+                let (accept, _) = tail.split_once("/*mode.accept*/").unwrap();
+                let field = crate::bindings::field_runtime(&plan, false);
+                let enter = if journal { "cacheUndo=outer;" } else { "" };
+                format!(r#"{field}
+const routeBlur={{field:{{}}}},outer=[],job=$appPending[0];
+let verdict;
+{enter}
+routeFieldEvent({{target:routeBlur.field}},()=>{{
+  const saved={{jobs:$appPending}};
+  routeGates();
+  {accept}
+}});
+if(verdict!=='Accepted'||({journal}&&cacheUndo!==outer))throw Error('lost field turn');
+if(!job||$appPending.length!==1||$appPending[0]!==job||job[1]!==moduleRow.seq)throw Error('lost module request');"#)
+            });
+            (
+                tail[..end].to_owned(),
+                crate::app_data::esm::runtime(&plan),
+                commits,
+            )
         };
-        let (dependent, app) = gates(source);
-        let (independent, _) = gates(&source.replace("    when current(other)\n", ""));
+        let (dependent, app, [direct, covered]) = gates(source);
+        let (independent, ..) = gates(&source.replace("    when current(other)\n", ""));
         assert!(!independent.contains("resource gate cycle"));
         let helpers = crate::resource::sources::page_helpers(false);
         let check = r#"
@@ -236,12 +266,18 @@ $appMod=null;
 forced.add(1);routeGates();
 if(!head||feed.active!==head||!moduleRow.pending)throw Error('transient module gate');
 "#;
+        // Blur re-evaluates the same gates before the first request can start.
+        let blur = |call: &str| format!("{app_check}{call}");
+        let stale = blur(&direct.replace("$appPending=saved.jobs.concat($appPending);", ""));
+        assert_ne!(stale, blur(&direct));
         let plain_check = app_check.replace("routeGates()", "gates()");
         let mut script = String::new();
         for (code, body, expected) in [
             (&dependent, check, ""),
             (&independent, check, "stale dependent"),
-            (&app_gates, app_check, ""),
+            (&app_gates, blur(&covered).as_str(), ""),
+            (&app_gates, blur(&direct).as_str(), ""),
+            (&app_gates, &stale, "lost module request"),
             (&plain_gates, &plain_check, ""),
         ] {
             script.push_str(&format!(
