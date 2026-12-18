@@ -358,8 +358,8 @@ component App:
             let path = module.unwrap().path();
             let source = std::fs::read_to_string(&path).unwrap();
             for unused in [
-                "routeBlur.receive=",
-                "routeBlur.waits",
+                "turn.receive=",
+                "turn.waits",
                 "function regionWait(",
                 "/*split-blur{*/",
             ] {

@@ -154,6 +154,7 @@ pub(super) fn split(
     library: &str,
     modules: &mut BTreeMap<&str, String>,
     selectors: &BTreeMap<(String, String), String>,
+    guarded: bool,
 ) -> Result<Option<String>, String> {
     let body = library
         .strip_prefix(HEAD)
@@ -312,13 +313,16 @@ pub(super) fn split(
             continue;
         }
         if i + 1 == a.statements.len() {
-            out.push_str(if blur {
-                // An import can outlive many visits. Its callbacks may retain a
-                // token, but only the live visit may hold the captured edits.
-                // Run the capture listener before the new entry can start its own wait.
-                include_str!("blur-retry.js")
+            if blur || guarded {
+                // A guarded visit can outlive a session change even without a field.
+                // Import callbacks retain tokens while the turn owns the pending work.
+                out.push_str(&crate::routes::select_template(
+                    include_str!("blur-retry.js"),
+                    "field-retry",
+                    blur,
+                ));
             } else {
-                concat!(
+                out.push_str(concat!(
                     "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
                     "if(routeTop()!==o)regionVisit++;",
                     "if(!p)return v;",
@@ -326,8 +330,8 @@ pub(super) fn split(
                     "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}routeRestore();})()):turn(...a)),e=>console.error(e));",
                     "return 'Deferred'}",
                     "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
-                )
-            });
+                ));
+            }
             out.push_str(concat!(
                 "const regionArms=new Map();",
                 "function regionArm(name){let f=regionArms.get(name);if(!f){const m=regionLoaded.get(name);",

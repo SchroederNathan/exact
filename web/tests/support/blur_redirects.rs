@@ -125,6 +125,7 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     );
     assert!(!plain.contains("blur="));
     publish("blur-key-plain-release", &plain, false);
+    publish("blur-guard-key-release", &guarded_detail(&plain), false);
     publish_link_focus(&cold);
     let follow = replace_fixture(
         source,

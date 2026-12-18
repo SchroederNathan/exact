@@ -281,7 +281,12 @@ pub(crate) fn split(
             let selectors = &census.route_selectors;
             #[cfg(test)]
             let selectors = &seeded(selectors, &census.publication_work);
-            let split = super::data_arms::split(&library, &mut modules, selectors)?;
+            let split = super::data_arms::split(
+                &library,
+                &mut modules,
+                selectors,
+                !plan.route_guards.is_empty(),
+            )?;
             moved = split.is_some();
             let library = split.unwrap_or(library);
             #[cfg(test)]

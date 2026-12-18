@@ -24,12 +24,12 @@ fn the_activation_range_must_include_both_script_boundaries() {
 
 #[test]
 fn only_a_moved_view_needs_the_arrival_guard() {
-    let hook = "/*split-blur{*/routeBlur.receive=/*}split-blur*/";
+    let hook = "/*split-blur{*/turn.receive=/*}split-blur*/";
     let label = format!("const label={hook:?};");
     let source = format!("{label}{hook}()=>0;");
     for moved in [false, true] {
         let read = super::select_waits(&source, moved).unwrap();
-        let prefix = if moved { "routeBlur.receive=" } else { "" };
+        let prefix = if moved { "turn.receive=" } else { "" };
         assert_eq!(read, format!("{label}{prefix}()=>0;"));
     }
     let broken = source.replace("/*}split-blur*/", "");

@@ -1102,7 +1102,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let redirects = plan.facts.blur_redirects();
     // Only the data split knows whether any view actually moved. Remove the
     // empty alternative now so it cannot end a surrounding guard branch.
-    let source = if redirects && options.data_module {
+    let source = if options.data_module && (redirects || !plan.route_guards.is_empty()) {
         source.replace("/*}else{*//*}split-blur*/", "/*}split-blur*/")
     } else {
         select_template(&source, "split-blur", false)
