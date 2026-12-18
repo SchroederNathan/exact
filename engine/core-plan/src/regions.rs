@@ -24,6 +24,9 @@ pub struct DescriptionMargins {
 
 /// The renderer shares these operations so each region needs only one pointer to them.
 pub struct RegionTree {
+    /// An authored test has no presenter to place the list or retain its initial rows.
+    #[cfg(not(exact_core_product))]
+    pub hostless_lists: bool,
     pub attach: fn(&mut Turn<'_>, SlotId) -> Result<(), CoreFault>,
     pub reconcile: fn(
         &mut Turn<'_>,
@@ -39,9 +42,6 @@ pub struct RegionTree {
 /// Keyed renderer operations selected by products with regions.
 #[derive(Clone, Copy)]
 pub struct RegionLinks {
-    /// An authored test has no presenter to place the list or retain its initial rows.
-    #[cfg(not(exact_core_product))]
-    pub hostless_lists: bool,
     pub shape: crate::RegionShape,
     /// The child interval the plan's outer regions share, which places the marker.
     pub interval: fn(&Plan) -> Option<Interval<NodesId>>,
@@ -235,7 +235,7 @@ pub(super) fn lower<const ROWS: u32>(
 impl crate::RegionLinks {
     pub(crate) fn hostless_lists(&self) -> bool {
         #[cfg(not(exact_core_product))]
-        return self.hostless_lists;
+        return self.tree.hostless_lists;
         #[cfg(exact_core_product)]
         false
     }

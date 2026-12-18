@@ -330,9 +330,9 @@ pub(crate) fn held(a: &exact_plan::Value, b: &exact_plan::Value) -> bool {
 pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS | HIDDEN_TEXT;
 
 pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
-    #[cfg(not(exact_core_product))]
-    hostless_lists: false,
     tree: &regions::RegionTree {
+        #[cfg(not(exact_core_product))]
+        hostless_lists: false,
         attach: exact_core::keyed::tree::attach,
         reconcile: |turn, parent, rows, old, live, siblings, publish| {
             exact_core::keyed::tree::reconcile_siblings(

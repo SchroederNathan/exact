@@ -436,8 +436,12 @@ impl CoreEngine {
         let links = |column| {
             let mut links =
                 exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
-            if let Some(regions) = &mut links.regions {
-                regions.hostless_lists = hostless;
+            if let (true, Some(regions)) = (hostless, &mut links.regions) {
+                const HOSTLESS: &exact_core_plan::RegionTree = &exact_core_plan::RegionTree {
+                    hostless_lists: true,
+                    ..*exact_core_plan::REGIONS.tree
+                };
+                regions.tree = HOSTLESS;
             }
             links
         };
