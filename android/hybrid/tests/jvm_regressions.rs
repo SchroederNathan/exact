@@ -184,32 +184,43 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
         fs::remove_file(dir.join(file)).unwrap();
     }
 
-    // Class loading is lazy. Check calls in the bitmap decoder and the off-screen paths too.
-    let native = [
-        "exact.android.NativeHandoff",
-        "exact.android.ExactNativeContainer",
+    // Class loading is lazy. Inspect instructions and type descriptors, including
+    // the decoder, off-screen paths, and any native or video hosts we selected.
+    let mut hosts = vec![
+        "exact.android.ExactActivity",
+        "exact.android.ExactCanvasView",
+        "exact.android.GestureController",
+        "exact.android.CanvasHitResult",
+        "exact.android.SceneState",
+        "exact.android.SceneImageDemandKt",
+        "exact.android.images.ImageStore",
+        "exact.android.ExactVideoHost",
     ];
+    if native_views {
+        hosts.extend([
+            "exact.android.NativeHandoff",
+            "exact.android.ExactNativeContainer",
+        ]);
+    }
+    if dir.join("ExactVideoHost$Companion.class").is_file() {
+        hosts.push("exact.android.ExactVideoHost$Companion");
+    }
     let code = run_checked(
         Command::new("javap")
-            .args(["-p", "-c", "-classpath"])
+            .args(["-p", "-c", "-s", "-classpath"])
             .arg(classes)
-            .args([
-                "exact.android.ExactActivity",
-                "exact.android.ExactCanvasView",
-                "exact.android.GestureController",
-                "exact.android.CanvasHitResult",
-                "exact.android.SceneState",
-                "exact.android.SceneImageDemandKt",
-                "exact.android.images.ImageStore",
-            ])
-            .args(if native_views { &native[..] } else { &[] }),
+            .args(hosts),
         "javap on the listener-free host",
     );
     for file in deleted {
         let class = file.strip_suffix(".class").unwrap();
+        let name = format!("exact/android/{class}");
+        let class_ref = format!("class {name}");
         assert!(
-            !code.contains(&format!("exact/android/{class}.")),
-            "call to removed {class}"
+            !code.contains(&format!("{name}."))
+                && !code.contains(&format!("L{name};"))
+                && !code.lines().any(|line| line.ends_with(&class_ref)),
+            "reference to removed {class}"
         );
     }
     for helper in [
@@ -570,13 +581,13 @@ object PlainStubParityTest {
         };
         let classes = stage.0.join(variant);
         let mut sources = stub_kt.clone();
-        sources.retain(|p| {
-            !p.ends_with("ExactVideoHostStub.kt") && !p.ends_with("ExactSymbolStub.kt")
-        });
+        sources.retain(|p| !p.ends_with("ExactVideoHostStub.kt"));
         sources.push(android.join("video/ExactVideoHost.kt"));
-        sources.push(android.join("symbols/ExactSymbolRenderer.kt"));
         if bitmaps {
-            sources.retain(|p| !p.ends_with("ImageStoreStub.kt"));
+            sources.retain(|p| {
+                !p.ends_with("ImageStoreStub.kt") && !p.ends_with("ExactSymbolStub.kt")
+            });
+            sources.push(android.join("symbols/ExactSymbolRenderer.kt"));
             sources.push(android.join("images/ImageStore.kt"));
             sources.push(android.join("images/ImageDiskCache.kt"));
         }
@@ -591,6 +602,9 @@ object PlainStubParityTest {
                 .arg(&classes),
             &format!("kotlinc {variant} + VideoCanvasTest"),
         );
+        assert!(classes
+            .join("exact/android/ExactVideoHost$Companion.class")
+            .is_file());
         remove_unused_stubs(&classes, false);
         let cp = format!(
             "{}:{}:{}:{}:{}",
