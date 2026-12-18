@@ -960,6 +960,33 @@ fn a_position_before_an_empty_box_keeps_the_last_fitting_space() {
 }
 
 #[test]
+fn a_wrap_before_an_inline_takes_its_empty_child_and_position_together() {
+    let padded = r#"<span style="padding:0 5px">"#;
+    for (mode, text, open, tail, height, x) in [
+        ("normal", "abc ", "<span>", " ", 20, 6),
+        ("normal", "abc ", "", " ", 10, 0),
+        ("normal", "ab ", "<span>", " cd", 20, 6),
+        ("normal", "abc ", "<span>", " cd", 20, 0),
+        ("normal", "ab", padded, " cd", 20, 0),
+        ("normal", "ab", padded, " ", 20, 11),
+        ("break-spaces", "ab ", "<span>", " cd", 30, 6),
+        ("break-spaces", "ab ", "", " cd", 20, 0),
+        ("break-spaces", "ab ", padded, "cd", 20, 11),
+        ("pre-wrap", "ab ", "<span>", "cd", 20, 6),
+        ("pre-wrap", "ab ", "<span>", " cd", 20, 0),
+    ] {
+        let empty = r#"<span style="padding:0 3px"></span>"#;
+        let close = if open.is_empty() { "" } else { "</span>" };
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;font:10px/1 Ahem;white-space:{mode};width:30px"
+                data-expected-height="{height}">{text}{open}{empty}<span style="position:absolute;width:10px;height:10px"
+                data-offset-x="{x}" data-offset-y="10"></span>{tail}{close}</div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn a_position_after_an_empty_inline_can_move_to_the_next_line() {
     let leading = r#"<span style="padding-left:2px"> </span>"#;
     let pre = r#"<span style="white-space:pre"> </span>"#;

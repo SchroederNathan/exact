@@ -221,6 +221,47 @@ impl PreparedRef<'_> {
         }
     }
 
+    /// A new inline takes its empty first child with the place that
+    /// follows it. If the separator itself overflowed, the child stays
+    /// on the preceding line. A final collapsible space disappears.
+    pub(super) fn line_break(
+        self,
+        raw: BreakPoint,
+        start: usize,
+        width: f64,
+    ) -> Option<BreakPoint> {
+        let b = self.filter_break(raw, self.filter)?;
+        if self.filter != BreakFilter::Layout || !self.flow.has_place || b.kind != BreakKind::Soft {
+            return Some(b);
+        }
+        let cells = &self.flow.cells;
+        let end = self.flow.index(b.byte());
+        if end > 0
+            && cells[end - 1].is_empty_inline()
+            && cells.get(end).is_some_and(|c| c.is_place())
+            && self
+                .itemization
+                .context(end)
+                .is_some_and(|i| self.itemization.boxes[i].cells.start == end - 1)
+        {
+            let empty = end - 1;
+            let start = self.trim_start_at(start);
+            // A continuation must advance past the same opportunity.
+            if empty <= start {
+                return None;
+            }
+            let final_space = end + 1 == self.trim_end_at(cells.len())
+                && (self.collapsible_space(empty - 1) || self.collapsible_space(end + 1));
+            let space_fits = cells[empty - 1].ch() == ' '
+                && !self.hangs_at(end + 1)
+                && fits(self.prefix[empty] - self.prefix[start], width);
+            if final_space || space_fits {
+                return Some(BreakPoint::new(self.flow.byte(empty), b.kind));
+            }
+        }
+        Some(b)
+    }
+
     pub(super) fn hanging_boundary(self, end: usize) -> bool {
         self.hangs_at(end - 1) || self.hangs_at(end)
     }

@@ -1031,7 +1031,7 @@ impl Scan {
                 return Poll::Pending;
             }
             let raw_b = p.breaks[self.next];
-            let Some(b) = p.filter_break(raw_b, p.filter) else {
+            let Some(b) = p.line_break(raw_b, self.measure.start, self.width) else {
                 self.next += 1;
                 continue;
             };
@@ -1330,7 +1330,7 @@ impl LineJob {
             };
             let paint = render.paint.get_or_insert_with(|| {
                 let mut b = p
-                    .filter_break(p.breaks[render.choices[index]], p.filter)
+                    .line_break(p.breaks[render.choices[index]], self.start, render.width)
                     .unwrap();
                 if render.wrap_newline && b.kind == BreakKind::Forced {
                     b = BreakPoint::new(p.flow.byte(p.flow.index(b.byte()) - 1), BreakKind::Soft);
