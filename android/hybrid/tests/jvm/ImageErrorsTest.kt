@@ -20,6 +20,7 @@ object ImageErrorsTest {
     fun main(args: Array<String>) {
         testImageErrorDelivery()
         onlyTransportFailuresSuppressTheWholeSource()
+        backoffStillAcceptsNewKeysAtCapacity()
         recheckPriorCompletionBeforeLoading()
         recoveryOutlivesBitmapEviction()
         resizeDuringSettlement()
@@ -147,6 +148,28 @@ object ImageErrorsTest {
         check(history.suppressed(avatar.key(), 999999) && !history.suppressed(large.key(), 0))
         history.clear()
         check(!history.suppressed(avatar.key(), 0) && !history.suppressed(fit, 0))
+    }
+
+    private fun backoffStillAcceptsNewKeysAtCapacity() {
+        val history = ImageStore.FailureHistory()
+        fun variant(index: Int) = avatar.key().copy(bucketW = index + 1)
+        fun source(index: Int) = variant(index).copy(url = "https://example.com/$index")
+        fun miss(index: Int) {
+            val key = variant(index)
+            val keys = setOf(key)
+            history.decoded(key.url, keys, keys, asset = true, now = 0)
+            history.transport(source(index).url, 404, 0)
+        }
+        repeat(1024, ::miss)
+        fun suppressed(index: Int, expected: Boolean) {
+            check(history.suppressed(variant(index), 1) == expected) { "bitmap $index" }
+            check(history.suppressed(source(index), 1) == expected) { "source $index" }
+        }
+        suppressed(0, true)
+        miss(1024)
+        suppressed(1024, true)
+        suppressed(0, true)
+        suppressed(1, false)
     }
 
     private fun recoveryOutlivesBitmapEviction() {

@@ -634,8 +634,11 @@ class ImageStore(
 
     /** A transport error applies to the URL. A decoder can fail for just one size or fit. */
     internal class FailureHistory {
-        private val sources = HashMap<String, HttpFailureBackoff>()
-        private val bitmaps = HashMap<ImageCacheKey, HttpFailureBackoff>()
+        private class Recent<K> : LinkedHashMap<K, HttpFailureBackoff>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, HttpFailureBackoff>?) = size > 1024
+        }
+        private val sources = Recent<String>()
+        private val bitmaps = Recent<ImageCacheKey>()
 
         @Synchronized
         fun suppressed(key: ImageCacheKey, now: Long): Boolean =
@@ -644,9 +647,7 @@ class ImageStore(
 
         @Synchronized
         fun transport(url: String, status: Int, now: Long) {
-            if (sources.size < 1024 || url in sources) {
-                sources[url] = nextHttpFailureBackoff(sources[url], status, now)
-            }
+            sources[url] = nextHttpFailureBackoff(sources[url], status, now)
         }
 
         @Synchronized
@@ -656,7 +657,7 @@ class ImageStore(
             for (key in keys) {
                 if (missed == null || key !in missed) {
                     bitmaps.remove(key)
-                } else if (bitmaps.size < 1024 || key in bitmaps) {
+                } else {
                     bitmaps[key] = if (asset) HttpFailureBackoff(1, Long.MAX_VALUE, true)
                     else nextHttpFailureBackoff(bitmaps[key], 422, now)
                 }
@@ -711,7 +712,7 @@ class ImageStore(
         const val HTTP_RETRY_BASE_MS = 5_000L
         const val HTTP_RETRY_MAX_MS = 60_000L
 
-        /** Permanent 4xx client errors (excluding 408/429 and local decode 422) stop retrying for the session; transient/5xx back off exponentially. */
+        /** Permanent 4xx failures stay suppressed while retained. Transient failures back off exponentially. */
         fun nextHttpFailureBackoff(
             prev: HttpFailureBackoff?,
             status: Int,
