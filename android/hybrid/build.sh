@@ -587,7 +587,7 @@ if [ "$use_core" = 1 ] && {
         rustflags="--cfg exact_canvas_image_errors $rustflags"
     fi
 else
-    # A new plan can add listeners without rebuilding a dynamic host.
+    # Dynamic hosts accept new pan listeners and, when images are linked, image listeners.
     has_pan=1
     has_image_errors=$has_images
 fi
@@ -1027,8 +1027,7 @@ compile_host() {
     fi
     # Kotlin eliminates calls in unselected constant branches. D8 retains their unused facades.
     if [ "$has_image_errors" = 0 ]; then
-        rm -f "$stage/classes/exact/android/images/ImageStoreStubKt.class" \
-            "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \
+        rm -f "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \
             "$stage/classes/exact/android/images/ImageErrors.class"
     fi
     rm -f "$stage/classes/exact/android/LayoutPanStubKt.class"

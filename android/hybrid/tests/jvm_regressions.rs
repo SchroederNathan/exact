@@ -298,13 +298,11 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     let stub_android_classes = stage.0.join("stub-android-classes");
     let full_classes = stage.0.join("full-classes");
     let stub_classes = stage.0.join("stub-classes");
-    let stub_video_classes = stage.0.join("stub-video-classes");
     for d in [
         &shell_classes,
         &stub_android_classes,
         &full_classes,
         &stub_classes,
-        &stub_video_classes,
     ] {
         fs::create_dir_all(d).unwrap();
     }
@@ -562,38 +560,60 @@ object PlainStubParityTest {
         "unexpected PlainStubParityTest output: {plain_stdout}"
     );
 
-    // Real video and bitmap decoding must work with native views and listeners omitted.
-    let mut stub_video_kt: Vec<PathBuf> = stub_kt
-        .iter()
-        .filter(|p| {
-            !matches!(
-                p.file_name().and_then(|s| s.to_str()),
-                Some("ExactVideoHostStub.kt" | "ExactSymbolStub.kt" | "ImageStoreStub.kt")
-            )
-        })
-        .cloned()
-        .collect();
+    // Video and bitmap support are selected independently of native views and listeners.
     let android = root.join("android/hybrid/app/src/main/java/exact/android");
-    for file in [
-        "video/ExactVideoHost.kt",
-        "symbols/ExactSymbolRenderer.kt",
-        "images/ImageStore.kt",
-        "images/ImageDiskCache.kt",
-    ] {
-        stub_video_kt.push(android.join(file));
+    for bitmaps in [false, true] {
+        let variant = if bitmaps {
+            "video-bitmaps"
+        } else {
+            "video-only"
+        };
+        let classes = stage.0.join(variant);
+        let mut sources = stub_kt.clone();
+        sources.retain(|p| {
+            !p.ends_with("ExactVideoHostStub.kt") && !p.ends_with("ExactSymbolStub.kt")
+        });
+        sources.push(android.join("video/ExactVideoHost.kt"));
+        sources.push(android.join("symbols/ExactSymbolRenderer.kt"));
+        if bitmaps {
+            sources.retain(|p| !p.ends_with("ImageStoreStub.kt"));
+            sources.push(android.join("images/ImageStore.kt"));
+            sources.push(android.join("images/ImageDiskCache.kt"));
+        }
+        sources.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
+        sources.sort();
+        run_checked(
+            Command::new(&kotlinc)
+                .args(["-jvm-target", "17", "-cp"])
+                .arg(&android_jar)
+                .args(&sources)
+                .arg("-d")
+                .arg(&classes),
+            &format!("kotlinc {variant} + VideoCanvasTest"),
+        );
+        remove_unused_stubs(&classes, false);
+        let cp = format!(
+            "{}:{}:{}:{}:{}",
+            stub_android_classes.display(),
+            plain_test_classes.display(),
+            classes.display(),
+            android_jar.display(),
+            stdlib.display(),
+        );
+        for (test, expected) in [
+            ("PlainStubParityTest", "PlainStubParityTest passed"),
+            ("VideoCanvasTest", "VideoCanvasTest: all 10 suites passed"),
+        ] {
+            let stdout = run_checked(
+                Command::new("java").args(["-cp", &cp, &format!("exact.android.{test}")]),
+                &format!("java {test} on {variant} without listeners"),
+            );
+            assert!(
+                stdout.contains(expected),
+                "unexpected {variant} {test} output: {stdout}"
+            );
+        }
     }
-    stub_video_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
-    stub_video_kt.sort();
-    run_checked(
-        Command::new(&kotlinc)
-            .args(["-jvm-target", "17", "-cp"])
-            .arg(&android_jar)
-            .args(&stub_video_kt)
-            .arg("-d")
-            .arg(&stub_video_classes),
-        "kotlinc plain-video stub variant + VideoCanvasTest",
-    );
-    remove_unused_stubs(&stub_video_classes, false);
 
     // An embedded view can hand a drag to scrolling even when no layout pan was linked.
     let native_classes = stage.0.join("native-without-pans");
@@ -609,31 +629,6 @@ object PlainStubParityTest {
         "kotlinc native views without pan or image listeners",
     );
     remove_unused_stubs(&native_classes, true);
-    let stub_video_run_cp = format!(
-        "{}:{}:{}:{}:{}",
-        stub_android_classes.display(),
-        plain_test_classes.display(),
-        stub_video_classes.display(),
-        android_jar.display(),
-        stdlib.display(),
-    );
-    run_checked(
-        Command::new("java").args([
-            "-cp",
-            &stub_video_run_cp,
-            "exact.android.PlainStubParityTest",
-        ]),
-        "java PlainStubParityTest with bitmaps and no image listeners",
-    );
-    let stub_video_stdout = run_checked(
-        Command::new("java").args(["-cp", &stub_video_run_cp, "exact.android.VideoCanvasTest"]),
-        "java VideoCanvasTest (plain-video stub variant with ExactNativeViewHostStubKt.class deleted)",
-    );
-    assert!(
-        stub_video_stdout.contains("VideoCanvasTest: all 10 suites passed"),
-        "unexpected plain-video stub VideoCanvasTest output: {stub_video_stdout}"
-    );
-
     let run_cp = format!(
         "{}:{}:{}:{}:{}",
         stub_android_classes.display(),
