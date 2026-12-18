@@ -305,21 +305,42 @@ fn search_fonts() -> Probe {
 #[test]
 #[ignore = "runs native Back and tab identifiers on a reserved iOS simulator"]
 fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
-    exercise(bar_identifiers());
+    let (native, shared) = bar_identifiers();
+    automation::with_simulator(native.name, |device| {
+        check_probe(device, native);
+        check_probe(device, shared);
+    });
 }
 
-fn bar_identifiers() -> Probe {
+fn bar_identifiers() -> (Probe, Probe) {
     let root = repo_root();
-    prepare(
+    let sources: &[&Path] = &[
+        &root.join("apple/swift/Chrome.swift"),
+        &root.join("apple/swift/TestIdentifiers.swift"),
+        &root.join("apple/tabs/TabBarHost.swift"),
+        &root.join("apple/tool/tests/navigation/BarIdentifiers.swift"),
+    ];
+    let success = "NATIVE_BAR_IDENTIFIERS_SIM_PASSED";
+    // Native tabs ship with hints. Also exercise the shared-outlet fallback.
+    let shared = prepare(
+        "shared_bar_ids",
+        sources,
+        &["NAVIGATION", "NAV_CHROME", "TEST_IDENTIFIERS"],
+        success,
+        &[Mutation {
+            file: "TabBarHost.swift",
+            anchor: "guard #available(iOS 26.0, *), !UIAccessibility.isReduceMotionEnabled,",
+            replacement:
+                "guard #available(iOS 26.0, *), !$active, !UIAccessibility.isReduceMotionEnabled,",
+            failure: "a glass tap must continue the native animation when motion is enabled",
+        }],
+        &[],
+    );
+    let native = prepare(
         "native_bar_ids",
-        &[
-            &root.join("apple/swift/Chrome.swift"),
-            &root.join("apple/swift/TestIdentifiers.swift"),
-            &root.join("apple/tabs/TabBarHost.swift"),
-            &root.join("apple/tool/tests/navigation/BarIdentifiers.swift"),
-        ],
+        sources,
         &["NAVIGATION", "NAV_CHROME", "NATIVE_HINTS", "TEST_IDENTIFIERS"],
-        "NATIVE_BAR_IDENTIFIERS_SIM_PASSED",
+        success,
         &[
             Mutation {
                 file: "Chrome.swift",
@@ -408,9 +429,9 @@ fn bar_identifiers() -> Probe {
         ],
         &[
             Mutation {
-            file: "TabBarHost.swift",
-            anchor: "syncAccessory(accessoryId: bar.accessory, tbc: tbc, on: session)",
-            replacement: r#"syncAccessory(accessoryId: bar.accessory, tbc: tbc, on: session)
+                file: "TabBarHost.swift",
+                anchor: "syncAccessory(accessoryId: bar.accessory, tbc: tbc, on: session)",
+                replacement: r#"syncAccessory(accessoryId: bar.accessory, tbc: tbc, on: session)
     if $active, selectedTabIndex == 1, let nav = adoptedNav {
       tbc.transitionCoordinator?.animate(alongsideTransition: nil) { _ in
         let fade = CABasicAnimation(keyPath: "opacity")
@@ -420,22 +441,50 @@ fn bar_identifiers() -> Probe {
         nav.view.layer.add(fade, forKey: "hidden-stack")
       }
     }"#,
-            failure: "the navigation stack must be visible when the tab transition finishes",
-        },
-        Mutation {
-            file: "TabBarHost.swift",
-            anchor: "syncHidden(tbc: tbc, isHidden: bar.hidden != 0)",
-            replacement: r#"syncHidden(tbc: tbc, isHidden: bar.hidden != 0)
+                failure: "the navigation stack must be visible when the tab transition finishes",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "syncHidden(tbc: tbc, isHidden: bar.hidden != 0)",
+                replacement: r#"syncHidden(tbc: tbc, isHidden: bar.hidden != 0)
     if $active, let transition = tbc.transitionCoordinator, transition.isAnimated {
       let curtain = UIView(frame: tbc.view.bounds)
       curtain.backgroundColor = .black
       tbc.view.addSubview(curtain)
       transition.animate(alongsideTransition: nil) { _ in curtain.removeFromSuperview() }
     }"#,
-            failure: "a tab change must keep page content visible throughout the transition",
-        },
+                failure: "a tab change must keep page content visible throughout the transition",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "transition.animate(alongsideTransition: nil) { _ in preview.removeFromSuperview() }",
+                replacement: r#"transition.animate(alongsideTransition: nil) { _ in
+        preview.removeFromSuperview()
+        if $active { destination.view.isHidden = true }
+      }"#,
+                failure: "the transferred stack must be visible after the handoff",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "for child in container.children {",
+                replacement: "for child in container.children where !$active {",
+                failure: "the destination must release the displaced stack",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "preview.removeFromSuperview()",
+                replacement: "if !$active { preview.removeFromSuperview() }",
+                failure: "the outgoing tab must release the handoff preview",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "let preview = preview(of: source, in: source)",
+                replacement: "!$active, let preview = preview(of: source, in: source)",
+                failure: "the visible tab needs one preview during the handoff",
+            },
         ],
-    )
+    );
+    (native, shared)
 }
 
 #[test]
