@@ -105,21 +105,6 @@ impl DialogHostState {
         })
     }
 
-    #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
-    pub(crate) fn invoker_changes_stack(&self, snapshot: &Snapshot) -> bool {
-        self.deferred_invokers.iter().any(|p| match p.command {
-            1 | 4 => {
-                !self.closed_in_pending_turn.contains(&p.target)
-                    && snapshot
-                        .item(p.target)
-                        .is_some_and(|item| !self.open.contains(&(p.target, item.node.generation)))
-            }
-            2 | 3 | 5 => self.is_open(p.target),
-            6 => true,
-            _ => false,
-        })
-    }
-
     pub fn open_ids(&self) -> Vec<u32> {
         self.open.iter().map(|&(id, _)| id).collect()
     }
@@ -592,7 +577,27 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
 }
 
 impl crate::Session {
+    #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
+    pub(crate) fn invoker_changes_stack(&self) -> bool {
+        let d = &self.dialogs;
+        d.deferred_invokers.iter().any(|p| match p.command {
+            6 if d.is_open(p.target) => true,
+            1 | 4 | 6 => {
+                !d.closed_in_pending_turn.contains(&p.target)
+                    && self
+                        .snapshot
+                        .item(p.target)
+                        .is_some_and(|item| !d.open.contains(&(p.target, item.node.generation)))
+                    && self.engine.dialog_can_open(p.target)
+            }
+            2 | 3 | 5 => d.is_open(p.target),
+            _ => false,
+        })
+    }
+
     pub(crate) fn sync_presented_dialogs_to_engine(&mut self) {
+        #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
+        self.engine.interrupt_dialog_pan();
         if self.dialogs.dialog_commands_enabled {
             let ids = self.dialogs.open_ids();
             exact_engine_api::DialogCommands::set_presented_dialogs(&mut self.engine, &ids);

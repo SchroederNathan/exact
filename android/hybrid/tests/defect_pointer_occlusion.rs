@@ -866,6 +866,72 @@ fn sheet_pan_only_finishes_an_accepted_layout_contact() {
 }
 
 #[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+fn nested_pan(command: &str, listener: &str) -> App {
+    let timer = if command.is_empty() {
+        String::new()
+    } else {
+        format!("  action expire:\n    {command}\n  task expiry mount:\n    after(100, expire)\n")
+    };
+    let mut app = App::open(&format!(
+        r#"component App:
+  state x = 0
+  state moves = 0
+  state ends = 0
+  state blocked = false
+  action disable:
+    blocked = true
+{timer}  action move(dx: number, dy: number):
+    x = x + dx
+    moves = moves + 1
+  action settle(vx: number, vy: number):
+    x = vx
+    ends = ends + 1
+  action abort:
+    x = -1
+    ends = ends + 1
+  view:
+    column:
+      button commandfor="lower" command="show-modal" testId="open":
+        text "Open"
+      text `Offset ${{x}}` testId="offset"
+      text `Moves ${{moves}}, ends ${{ends}}` testId="counts"
+      column inert=true:
+        dialog id="other" closedby="any" testId="other":
+          text "Unavailable"
+      column inert=blocked:
+        dialog id="dynamic" closedby="any" testId="dynamic":
+          text "Dynamic"
+      dialog id="lower" closedby="any" testId="lower":
+        button commandfor="top" command="show-modal" testId="next":
+          text "Open next"
+      dialog id="top" closedby="any" testId="top":
+        button commandfor="dynamic" command="show-modal" press=disable testId="disable":
+          text "Disable"
+        button commandfor="other" command="show-modal" testId="blocked":
+          text "Try"
+        button commandfor="top" command="close" testId="dismiss":
+          text "Dismiss"
+        button commandfor="top" command="show-modal" testId="repeat":
+          text "Repeat"
+        button appearance="none" pan=move panrelease=settle {listener} testId="inside":
+          text "Sheet"
+"#
+    ));
+    app.session.set_test_clock_ms(0.);
+    assert!(app.press(app.target(app.node("open")), 1));
+    assert!(app.press(app.target(app.node("next")), 2));
+    let stack = [app.node("lower"), app.node("top")];
+    assert_eq!(app.scene.dialogs.as_ref().unwrap().open_stack, stack);
+    let (id, mount) = app.target(app.node("inside"));
+    assert!(app
+        .session
+        .native_event(app.scene.revision, id, mount, 29, "40,0".into(), 3));
+    app.publish();
+    assert_eq!(app.text("counts"), "Moves 1, ends 0");
+    app
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
 #[test]
 fn sheet_pan_ignores_repeated_shows_but_an_ancestor_close_interrupts_it() {
     for (command, expected) in [
@@ -874,42 +940,9 @@ fn sheet_pan_ignores_repeated_shows_but_an_ancestor_close_interrupts_it() {
         ("close(\"lower\")", "Offset -1"),
         ("close(\"top\")\n    showModal(\"top\")", "Offset -1"),
     ] {
-        let mut app = App::open(&format!(
-            r#"component App:
-  state x = 0
-  action expire:
-    {command}
-  action move(dx: number, dy: number):
-    x = x + dx
-  action settle(vx: number, vy: number):
-    x = vx
-  action abort:
-    x = -1
-  task expiry mount:
-    after(100, expire)
-  view:
-    column:
-      button commandfor="lower" command="show-modal" testId="open":
-        text "Open"
-      text `Offset ${{x}}` testId="offset"
-      dialog id="lower" closedby="any" testId="lower":
-        button commandfor="top" command="show-modal" testId="next":
-          text "Open next"
-      dialog id="top" closedby="any" testId="top":
-        button appearance="none" pan=move panrelease=settle pancancel=abort testId="inside":
-          text "Sheet"
-"#
-        ));
-        app.session.set_test_clock_ms(0.);
-        assert!(app.press(app.target(app.node("open")), 1));
-        assert!(app.press(app.target(app.node("next")), 2));
-        let stack = [app.node("lower"), app.node("top")];
-        assert_eq!(app.scene.dialogs.as_ref().unwrap().open_stack, stack);
+        let mut app = nested_pan(command, "pancancel=abort");
         let (id, mount) = app.target(app.node("inside"));
-        assert!(app
-            .session
-            .native_event(app.scene.revision, id, mount, 29, "40,0".into(), 3));
-        app.publish();
+        let stack = [app.node("lower"), app.node("top")];
         let deadline = app.session.next_deadline().unwrap();
         app.session.set_test_clock_ms(deadline.at_ms);
         assert!(app
@@ -924,6 +957,121 @@ fn sheet_pan_ignores_repeated_shows_but_an_ancestor_close_interrupts_it() {
         };
         assert_eq!(app.scene.dialogs.as_ref().unwrap().open_stack, remaining);
     }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+fn check_pan_after_commands(mut app: App, phase: &str, expected: i32) {
+    let stack = [app.node("lower"), app.node("top")];
+    let (id, mount) = app.target(app.node("inside"));
+    if phase == "shown" {
+        app.publish();
+        assert_eq!(app.scene.dialogs.as_ref().unwrap().open_stack, stack);
+    }
+    let pending = (phase == "in flight").then(|| app.session.take_delta().unwrap().to_vec());
+    let send = |app: &mut App, kind, value: &str, at| {
+        app.session
+            .native_event(app.scene.revision, id, mount, kind, value.into(), at)
+    };
+    let moved = send(&mut app, 29, "1,0", 101);
+    assert!(!app
+        .session
+        .native_event(app.scene.revision, id, mount + 1, 16, "50,0".into(), 102));
+    assert!(send(&mut app, 16, "50,0", 102));
+    if let Some(delta) = pending {
+        app.scene.apply(&delta);
+        assert!(app.session.acknowledge_in_flight());
+    }
+    app.publish();
+    assert_eq!(
+        app.text("offset"),
+        format!("Offset {expected}"),
+        "{phase}, moved={moved}"
+    );
+    assert_eq!(moved, expected == 50);
+    assert!(!send(&mut app, 37, "", 103));
+    app.publish();
+    assert_eq!(
+        app.text("counts"),
+        if moved {
+            "Moves 2, ends 1"
+        } else {
+            "Moves 1, ends 1"
+        }
+    );
+    assert_eq!(app.scene.dialogs.as_ref().unwrap().open_stack, stack);
+    assert!(send(&mut app, 29, "3,0", 104));
+    assert!(send(&mut app, 16, "8,0", 105));
+    app.publish();
+    assert_eq!(app.text("offset"), "Offset 8");
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_remembers_a_timer_reopening_the_same_surface_after_ack() {
+    for phase in ["shown", "pending", "in flight"] {
+        for (command, listener, expected) in [
+            ("showModal(\"other\")", "pancancel=abort", 50),
+            ("showModal(\"top\")", "pancancel=abort", 50),
+            (
+                "close(\"top\")\n    showModal(\"top\")",
+                "pancancel=abort",
+                -1,
+            ),
+            ("close(\"top\")\n    showModal(\"top\")", "", 0),
+        ] {
+            let mut app = nested_pan(command, listener);
+            let due = app.session.next_deadline().unwrap();
+            app.session.set_test_clock_ms(due.at_ms);
+            assert_eq!(
+                app.session.wake_deadline(due.token, due.at_ms as u64),
+                exact_android::WakeOutcome::Ran
+            );
+            check_pan_after_commands(app, phase, expected);
+        }
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_remembers_declarative_close_and_reopen() {
+    for phase in ["shown", "pending"] {
+        let mut app = nested_pan("", "pancancel=abort");
+        for name in ["dismiss", "repeat"] {
+            let (id, mount) = app.target(app.node(name));
+            assert!(app.session.press(app.scene.revision, id, mount, 4));
+        }
+        check_pan_after_commands(app, phase, -1);
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_keeps_velocity_when_a_due_show_targets_an_inert_dialog() {
+    let mut app = nested_pan("showModal(\"other\")", "pancancel=abort");
+    assert!(app.session.snapshot().inert(app.node("other")));
+    let due = app.session.next_deadline().unwrap();
+    app.session.set_test_clock_ms(due.at_ms);
+    check_pan_after_commands(app, "pending", 50);
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_keeps_velocity_when_an_invoker_disables_its_target() {
+    let mut app = nested_pan("", "pancancel=abort");
+    assert!(!app.session.snapshot().inert(app.node("dynamic")));
+    let (id, mount) = app.target(app.node("disable"));
+    assert!(app.session.press(app.scene.revision, id, mount, 4));
+    check_pan_after_commands(app, "pending", 50);
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_keeps_velocity_when_a_deferred_invoker_targets_an_inert_dialog() {
+    let mut app = nested_pan("", "pancancel=abort");
+    assert!(app.session.snapshot().inert(app.node("other")));
+    let (id, mount) = app.target(app.node("blocked"));
+    assert!(app.session.press(app.scene.revision, id, mount, 4));
+    check_pan_after_commands(app, "pending", 50);
 }
 
 #[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]

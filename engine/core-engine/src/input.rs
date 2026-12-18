@@ -808,7 +808,7 @@ where
                     // Host checks precede due work. A timer or the last move can open or
                     // close a surface before the corresponding dialog tail is acknowledged.
                     #[cfg(all(exact_dialogs, not(exact_core_no_std)))]
-                    if self.dialog_transition_pending(&reader) {
+                    if self.dialog_interrupts_pan(*target) {
                         return false;
                     }
                     reader.extended(id).and_then(|ext| ext.interactive) != Some(false)
@@ -853,6 +853,10 @@ where
                 #[cfg(exact_canvas_pans)]
                 if *kind == exact_scene::NativeEvent::Pan && result == Verdict::Accepted {
                     self.receiver.pan = Some((*target, id));
+                    #[cfg(all(exact_dialogs, not(exact_core_no_std)))]
+                    {
+                        self.view.dialogs.pan_interrupted = false;
+                    }
                 }
                 result
             }

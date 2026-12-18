@@ -1,8 +1,6 @@
 //! Native dialog command carrier (`showModal` / `close`) on [`CoreEngine`].
 //! Compiled only under `#[cfg(all(exact_native, not(exact_core_no_std)))]`.
 use super::*;
-#[cfg(exact_canvas_pans)]
-use exact_core::scene_delta::ReaderProjection;
 use exact_core::scene_delta::StringProperty;
 
 #[derive(Default)]
@@ -12,6 +10,8 @@ pub(super) struct DialogState {
     pending: Vec<DialogCommand>,
     pub(super) in_flight: Option<(Acknowledgement, Vec<DialogCommand>)>,
     pub(super) presented: Vec<Node>,
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub(super) pan_interrupted: bool,
 }
 
 impl DialogState {
@@ -25,6 +25,11 @@ impl DialogState {
             self.clear_commands();
         }
         self.selected
+    }
+
+    fn resolved(&self) -> impl Iterator<Item = DialogCommand> + '_ {
+        let flight = self.in_flight.iter().flat_map(|(_, batch)| batch);
+        flight.chain(&self.pending).copied()
     }
 
     fn clear_commands(&mut self) {
@@ -87,42 +92,46 @@ where
         }
     }
 
+    /// Prediction and publication must resolve IDs in the same order.
+    fn named_dialogs<'a>(
+        &self,
+        names: &'a [(DialogAction, String)],
+        numbers: &exact_core::scene_names::NodeNumbers,
+    ) -> impl Iterator<Item = DialogCommand> + 'a {
+        let mut targets = std::collections::BTreeMap::new();
+        if let Some(session) = self.session.as_ref().filter(|_| !names.is_empty()) {
+            let reader = session.reader();
+            let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
+            while let Some(slot) = stack.pop() {
+                if let Some(row) = reader.get(slot) {
+                    if let Ok(Some(name)) = row.properties.owned(StringProperty::Id) {
+                        if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
+                            targets.insert(name, node);
+                        }
+                    }
+                }
+                let order = reader.child_order(slot);
+                stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
+            }
+        }
+        names.iter().filter_map(move |&(action, ref name)| {
+            let target = *targets.get(name)?;
+            Some(DialogCommand { target, action })
+        })
+    }
+
     pub(super) fn resolve_dialog_commands(
         &mut self,
         staged: Option<&exact_core::scene_names::NodeNumbers>,
     ) {
-        if !self.view.dialogs.selected {
-            return;
-        }
         self.collect_dialog_commands();
-        let commands = core::mem::take(&mut self.view.dialogs.pending_ids);
-        if commands.is_empty() {
+        if !self.view.dialogs.selected || self.view.dialogs.pending_ids.is_empty() {
             return;
         }
-        let Some(session) = self.session.as_ref() else {
-            return;
-        };
-        let numbers = staged.unwrap_or(&self.view.numbers);
-        let reader = session.reader();
-        let mut by_id = std::collections::BTreeMap::new();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        while let Some(slot) = stack.pop() {
-            if let Some(row) = reader.get(slot) {
-                if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
-                    if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
-                        by_id.insert(id, node);
-                    }
-                }
-            }
-            let order = reader.child_order(slot);
-            stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
-        }
+        let names = core::mem::take(&mut self.view.dialogs.pending_ids);
+        let commands = self.named_dialogs(&names, staged.unwrap_or(&self.view.numbers));
         let dialogs = &mut self.view.dialogs;
-        for (action, id) in commands {
-            if let Some(&target) = by_id.get(&id) {
-                dialogs.pending.push(DialogCommand { target, action });
-            }
-        }
+        dialogs.pending.extend(commands);
         // The host reports its stack after acknowledgement. A close in this
         // batch already sees the effect of every preceding command.
         let mut open: std::collections::BTreeSet<_> = dialogs.presented.iter().copied().collect();
@@ -168,36 +177,45 @@ where
         matches!(&self.view.dialogs.in_flight, Some((_, commands)) if !commands.is_empty())
     }
 
-    #[cfg(exact_canvas_pans)]
-    pub(super) fn dialog_transition_pending(&self, reader: &ReaderProjection) -> bool {
+    /// A close followed by a reopen can leave both the final stack and mount unchanged.
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub fn interrupt_dialog_pan(&mut self) {
+        self.view.dialogs.pan_interrupted = self.receiver.pan.is_some();
+    }
+
+    /// A deferred show sees the press handler's live inertness before the host sees the revision.
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub fn dialog_can_open(&self, target: Node) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            let reader = session.reader();
+            reader
+                .resolve(target)
+                .is_some_and(|slot| !self.view.slot_inert(&reader, slot))
+                && !self.view.scene.snapshot().navigation_covered(target)
+        })
+    }
+
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub(super) fn dialog_interrupts_pan(&self, target: Target) -> bool {
+        use exact_scene::NativeEvent::PanRelease;
         let d = &self.view.dialogs;
-        // The first real change interrupts the contact, even if later commands
-        // restore the stack. Showing an already presented mount does nothing.
-        let name_of = |&node| {
-            let slot = self.view.numbers.id(node)?;
-            reader.get(slot)?.properties.string(StringProperty::Id)
-        };
-        let flight = d.in_flight.as_ref().map_or(&[][..], |(_, c)| c);
-        flight
-            .iter()
-            .chain(&d.pending)
-            .any(|c| (c.action == DialogAction::ShowModal) != d.presented.contains(&c.target))
-            || d.pending_ids.iter().any(|(action, name)| {
-                let open = d
-                    .presented
-                    .iter()
-                    .filter_map(name_of)
-                    .any(|id| id == name.as_str());
-                (*action == DialogAction::ShowModal) != open
-            })
+        if d.pan_interrupted && self.finishing_pan(target, PanRelease).is_some() {
+            return true;
+        }
+        // The first effective transition interrupts even when later commands restore the stack.
+        let commands = self.named_dialogs(&d.pending_ids, &self.view.numbers);
+        d.resolved().chain(commands).any(|c| match c.action {
+            DialogAction::ShowModal => {
+                !d.presented.contains(&c.target) && self.dialog_can_open(c.target)
+            }
+            _ => d.presented.contains(&c.target),
+        })
     }
 
     /// True when an imperative `showModal` command is staged or in flight to the host.
     pub fn has_pending_dialog_show(&self) -> bool {
         let (d, s) = (&self.view.dialogs, DialogAction::ShowModal);
-        let fl = d.in_flight.as_ref().map_or(&[][..], |(_, c)| c);
-        d.pending_ids.iter().any(|(a, _)| *a == s)
-            || d.pending.iter().chain(fl).any(|c| c.action == s)
+        d.pending_ids.iter().any(|(a, _)| *a == s) || d.resolved().any(|c| c.action == s)
     }
 
     /// True when `Event::Back` on the live stack top will intercept through an active back guard.
