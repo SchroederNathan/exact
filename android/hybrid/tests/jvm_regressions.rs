@@ -217,7 +217,9 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     let full_cp = format!("{}:{}", android_jar.display(), shell_classes.display());
     run_checked(
         Command::new(&kotlinc)
@@ -274,6 +276,7 @@ object PlainStubParityTest {
     fun main(args: Array<String>) {
         check(!ROOT_SETTINGS)
         check(!EXACT_NATIVE_VIEWS_ENABLED) { "stub build must compile with EXACT_NATIVE_VIEWS_ENABLED=false" }
+        check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         val s = SceneState()
         val p = SceneNode(1).apply {
             kind = KIND_BOX
@@ -395,6 +398,7 @@ object PlainStubParityTest {
             .arg(&plain_test_classes),
         "kotlinc PlainStubParityTest against stub_classes",
     );
+    fs::remove_file(stub_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
     let android = stub_classes.join("exact/android");
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     assert!(!android.join("SettingsNative.class").exists());
@@ -405,9 +409,14 @@ object PlainStubParityTest {
             assert_eq!(present, selected, "{name} in {classes:?}");
         }
     }
-    let stub_facade = stub_classes.join("exact/android/ExactNativeViewHostStubKt.class");
-    if stub_facade.exists() {
-        fs::remove_file(&stub_facade).unwrap();
+    for facade in [
+        "exact/android/ExactNativeViewHostStubKt.class",
+        "exact/android/ExactWallClockStubKt.class",
+    ] {
+        let path = stub_classes.join(facade);
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
     }
     let plain_run_cp = format!(
         "{}:{}:{}:{}:{}",
@@ -447,6 +456,7 @@ object PlainStubParityTest {
             .arg(&stub_video_classes),
         "kotlinc plain-video stub variant + VideoCanvasTest",
     );
+    fs::remove_file(stub_video_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
     let stub_video_facade =
         stub_video_classes.join("exact/android/ExactNativeViewHostStubKt.class");
     if stub_video_facade.exists() {
@@ -477,7 +487,9 @@ object PlainStubParityTest {
         stdlib.display(),
     );
     let stdout = run_checked(
-        Command::new("java").args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"]),
+        Command::new("java")
+            .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"])
+            .arg(root.join("android/hybrid/app/proguard-rules.pro")),
         "java AndroidHybridRegressionTest",
     );
     assert!(
@@ -492,4 +504,75 @@ object PlainStubParityTest {
         video_stdout.contains("VideoCanvasTest: all 10 suites passed"),
         "unexpected VideoCanvasTest output: {video_stdout}"
     );
+    let wall_clock_stdout = run_checked(
+        Command::new("java").args(["-cp", &run_cp, "exact.android.WallClockTest"]),
+        "java WallClockTest",
+    );
+    assert!(
+        wall_clock_stdout.contains("WallClockTest passed"),
+        "unexpected WallClockTest output: {wall_clock_stdout}"
+    );
+}
+
+/// Compiles `AppFiles` with five seeded copies, each in a package of its own, and runs
+/// `AppFilesTest`, which requires the real reader to pass and each copy to fail.
+#[test]
+#[ignore = "compiles the Android app file reader with kotlinc and runs AppFilesTest on the JVM"]
+fn app_files_resolve_like_apple_and_refuse_each_seed() {
+    let Some(kotlinc) = find_kotlinc() else {
+        eprintln!("Android JVM test unavailable (exit 77): kotlinc not found");
+        std::process::exit(77);
+    };
+    let root = repo_root().join("android/hybrid");
+    let reader = root.join("app/src/main/java/exact/android/images/AppFiles.kt");
+    let source = fs::read_to_string(&reader).unwrap();
+    let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let stage = TempDir(
+        std::env::temp_dir().join(format!("exact-app-files-{}-{nanos}", std::process::id())),
+    );
+    fs::create_dir_all(&stage.0).unwrap();
+    let mut compile = Command::new(kotlinc);
+    compile.args(["-jvm-target", "17"]).arg(&reader);
+    let seeds = [
+        ("dots", r#" || it == "..""#, ""),
+        ("backslash", r" || it == '\\'", ""),
+        (
+            "links",
+            "BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)",
+            "BasicFileAttributes::class.java)",
+        ),
+        ("percent", " || it == '%'", ""),
+        ("limit", " || size > limit", ""),
+        ("roots", r#"File(cacheDir, "tmp")"#, "cacheDir"),
+        ("unmount", "held.keys.retainAll { urlOf(it) in shown }", ""),
+        ("misses", "        missed.clear()\n", ""),
+    ];
+    for (name, from, to) in seeds {
+        assert_eq!(source.matches(from).count(), 1, "{name} seed");
+        let seeded = source.replacen(
+            "package exact.android.images\n",
+            &format!("package exact.android.images.{name}\n"),
+            1,
+        );
+        let staged = stage.0.join(format!("{name}.kt"));
+        fs::write(&staged, seeded.replacen(from, to, 1)).unwrap();
+        compile.arg(staged);
+    }
+    let jar = stage.0.join("app-files.jar");
+    run_checked(
+        compile
+            .arg(root.join("tests/jvm/AppFilesTest.kt"))
+            .args(["-include-runtime", "-d"])
+            .arg(&jar),
+        "kotlinc AppFiles",
+    );
+    let stdout = run_checked(
+        Command::new("java")
+            .arg("-cp")
+            .arg(&jar)
+            .arg("exact.android.images.AppFilesTest")
+            .args(seeds.map(|(name, ..)| name)),
+        "java AppFilesTest",
+    );
+    assert!(stdout.contains("AppFilesTest passed"), "{stdout}");
 }

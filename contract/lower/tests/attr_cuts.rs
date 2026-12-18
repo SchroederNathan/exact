@@ -84,18 +84,18 @@ fn refused(view: &str, hint: &str, mapped: bool) {
 
 // Plans emitted by the legacy spellings in their matching SVG contexts.
 const SVG_DIGESTS: &[&str] = &[
-    "f415dd49c815dd986636c40d7f7c914ab4b90d2a94153d2ed958e0df616fc8fc",
-    "b53104024dbda9ec0524ab78f2e7f8dcd53d8cf68be047c2709419241c60ed33",
-    "8060cd7c7f3f52af44a8283d120ae39f1dae81b76f037f4cb8f04f53ad027229",
-    "6cfaf193eb054c0922ce78fa9dcfef58a031fe2ab95a4b1b4bf5ca36f31a0a6f",
-    "de0dbc0f417783668934703ffddd3374b5e44722c1b8ed5c9d63c062b4e79a02",
-    "4555a1236b49b6c2e647ecfdc776227530ff0560192608dbf63b85f24dbad356",
-    "c7421b0725d866518c2a590a49b8d246a0a101bdfbe8b2111c8b1ac0d6776563",
-    "fa8e63e5177e9270f9d15e9bc99c95b4d583132fc1138b0b64be3f38b2ab8259",
-    "3f2ff507d1098e784acd30b6a849725a6dc0a30eda8db52df92c4f967ceb0390",
-    "d48e73bc768606524e4a8fe4140b99dc47643512fb1fe094100af4ec0fc54ea8",
-    "3e100e266cd415643113fe935224815d6bc250f5824ef791d2335730bb5f1a6d",
-    "cc5374dbbbba0a1beb1edd1a310492ebff9d1babb9c3a1a29332ac536b943bab",
+    "c6fcde8d68c0f2f52bfe7a4a0ebf14e412e0abb9f5a55e2d7589f93366ec0a83",
+    "b720541f8ff88343446e0910f9be341079efbe63271cd14a5cf0e5976a76bbee",
+    "62d0de3f42192167faf78f2ece0bdb421491687fb877c0a315a311ae7e5f10f7",
+    "6362f415049c8aaa47233e5948ed6e80c5bc17643426951bb8031ce80f07690f",
+    "71d620a6333e6ee84b9e8b8f40651bf78a0468e7ab6cd276bbb9423f70c991fc",
+    "138add0e41450aa599b61102c434a816a10c9b9fe121ea58e76cd78efdaa2ae2",
+    "39b423abfc9e24740b22766d1aec698d0b34b2481ec82b7dec072b0f82740d94",
+    "53bae74e9e7ad58c3e52c449dcc0a3a3277665abc2c63b3d3098c2abc02b0145",
+    "987f2b65fb847c199cabff5134d3ac35e9d5d4838da4aab25e8b391382ca6bf0",
+    "910668d06f9415e70aabb4f038fee23c9b1ff89e1d4d7bcddd58b74199e48fdb",
+    "b57904e767afb8df25d734af45a4182ef66161fb9e94ae6fa8d1d73546fd8ce2",
+    "56b70dc10f7b848c1d074231e7573c0b35447e9f570599047175a5f9e1872488",
 ];
 
 #[test]
@@ -128,7 +128,7 @@ component App
         let (plan, sites) = compile_with_sites(source, mapped).unwrap();
         assert_eq!(
             sha(&plan),
-            "46ec45914c8b019c6d267f23d0227bc877b0f83ae604085c5a2bd84ba2b4f4e0",
+            "d88adf100583331e22b8d1707c15fb0bccc8c4c08d6d7213932ce3fd028f2d67",
         );
         if mapped {
             let sites = sites.unwrap();
@@ -339,7 +339,7 @@ fn authatt2_retired_spellings_are_refused_with_replacements() {
 
 /// The plan `list appearance="none"` lowered to before `listStyle` held the
 /// projection choice (the base control's build of the same view).
-const OWN_ROWS_DIGEST: &str = "8fccde6180f9bb042c6a0622bfa258de2464a343bdbe6c4a62ea38cc15a04282";
+const OWN_ROWS_DIGEST: &str = "6d9d669114d472b4b231cf14daa963a87246c8cac9470809e38e7b8d321acce8";
 
 #[test]
 fn a_lists_projection_is_its_list_style() {
@@ -396,6 +396,40 @@ fn a_lists_projection_is_its_list_style() {
     }
 }
 
+#[test]
+fn grouped_reorder_advice_offers_two_forms_that_compile() {
+    let source = r#"component App
+  state rows = ["a", "b"]
+  state moved = ""
+  action drop(item: string, before: option<string>)
+    moved = item
+  view
+    list id="items" height=200 listStyle="inset-grouped" reorderdrop=drop
+      section
+        for item in rows key=item
+          row reorderFor="items"
+            text item
+"#;
+    let errors = compile(source, false).unwrap_err();
+    let error = &errors[0];
+    assert_eq!(error.id, "lower-reorder-collection");
+    for hint in [
+        "remove `reorderdrop` and `reorderFor`",
+        "flat `list virtualized=true` without `listStyle` or `section`",
+        "one direct `for` keyed by a string",
+    ] {
+        assert!(error.message.contains(hint), "{error}");
+    }
+    let grouped = source
+        .replace(" reorderdrop=drop", "")
+        .replace(r#" reorderFor="items""#, "");
+    compile(&grouped, false).unwrap();
+    let flat = source
+        .replace(r#"listStyle="inset-grouped""#, "virtualized=true")
+        .replace("      section\n", "");
+    compile(&flat, false).unwrap();
+}
+
 /// The press fixtures moved from `-exact-press-scale` to `:active` `scale`,
 /// each with the plan the base control's build of its old spelling encoded:
 /// the `:active` part written where the old row stood among the node's rows
@@ -404,22 +438,22 @@ const PRESS_FIXTURES: &[(&str, &str, &str)] = &[
     (
         "press",
         include_str!("fixtures/press.contract"),
-        "cb1fc5fa84e8c98de54ee17a7c4386c33c86bcce30cb9bef889e26e9da69f1f8",
+        "4f5002780d2a3b0e4976b9ed21a3cd93092d9729580cc3bdb49c20031808b7da",
     ),
     (
         "press-paint",
         include_str!("fixtures/press-paint.contract"),
-        "5609b1d60fab3287ce77e7acf1cf36ccd78f41391ac5507cedbba24b6f4e1084",
+        "ec7cad133d4c2a241c6ca73acd7b19c47bac37b7aeb01602ad28c012e8381776",
     ),
     (
         "rowsmore",
         include_str!("fixtures/rowsmore.contract"),
-        "fa437c801e12180ff469cbac0e3d21cd135d9f9d07cd109f1d239a243735571b",
+        "26b195479066f5aae6186f548e368f48197d0e2192b7a70d994b151ddaf20182",
     ),
     (
         "motion-feel",
         include_str!("../../corpus/motion-feel.contract"),
-        "d2714696ccd54ab3d3b67daa623a8fa217fe5cda81f49d8469540ddb4f30ca15",
+        "61325a6c28edcd8eb3246d0426cb3da6939be3c52573dfe24557fc80c42060ae",
     ),
 ];
 

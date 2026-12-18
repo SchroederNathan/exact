@@ -14,11 +14,12 @@ pub use span::{Span, SpanUnit};
 mod viewport;
 mod wheel;
 mod word;
+pub use crate::Decoration;
 use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
 #[cfg(feature = "gpu-fields")]
 pub use line::FieldDevice;
-pub use line::{field_offscreen, Contrast, Decoration, Line};
+pub use line::{field_offscreen, Contrast, Line};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -120,7 +121,7 @@ mod object {
         pub(super) spans: RefCell<span::Spans>,
         pub(super) history: RefCell<Option<History>>,
         pub(super) words: RefCell<Option<word::Words>>,
-        pub(super) implicit_direction: Cell<Option<u64>>,
+        pub(super) direction_check: Cell<Option<(u64, usize, bool)>>,
         pub(super) multiline: bool,
         pub(super) wrap_dips: Cell<Option<i32>>,
         pub(super) text_scale: Cell<f32>,
@@ -234,7 +235,7 @@ impl Store {
             spans: RefCell::default(),
             history: RefCell::default(),
             words: RefCell::default(),
-            implicit_direction: Cell::default(),
+            direction_check: Cell::default(),
             waiting: Cell::default(),
             wheel: Cell::default(),
             ready_rows: RefCell::default(),
@@ -322,9 +323,7 @@ impl Store {
     pub fn set_text_scale(&self, factor: f32) -> Result<()> {
         require((1.0..=2.25).contains(&factor))?;
         if self.text_scale.get() != factor {
-            unsafe {
-                windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok()?
-            };
+            self.request_repaint()?;
             self.text_scale.set(factor);
             self.column.take();
             self.invalidate_layout();
@@ -336,9 +335,7 @@ impl Store {
     pub fn set_wrap_width(&self, dips: i32) -> Result<()> {
         require(self.multiline && dips > 0)?;
         if self.wrap_dips.get() != Some(dips) {
-            unsafe {
-                windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok()?
-            };
+            self.request_repaint()?;
             self.wrap_dips.set(Some(dips));
             self.invalidate_geometry();
         }
@@ -421,9 +418,14 @@ impl Store {
     }
 
     pub fn selected_text(&self) -> Result<String> {
+        Ok(self.selected_rope()?.to_string())
+    }
+
+    /// Share the selection without holding a document borrow across a clipboard call.
+    pub fn selected_rope(&self) -> Result<ropey::Rope> {
         let doc = self.document.borrow();
         let range = doc.chars(&doc.selection()).map_err(position)?;
-        Ok(doc.text.slice(range).to_string())
+        Ok(doc.text.slice(range).into())
     }
 
     pub fn take_edits(&self) -> Vec<Edit> {
@@ -453,11 +455,13 @@ impl Store {
         self.service_epoch.get()
     }
 
+    fn request_repaint(&self) -> Result<()> {
+        unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok() }
+    }
+
     fn service_paint(&self) {
         if self.service_paints.get() && self.lock.get() == 0 && !self.hwnd.is_invalid() {
-            unsafe {
-                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false);
-            }
+            let _ = self.request_repaint();
         }
     }
 
@@ -484,16 +488,22 @@ impl Store {
     }
 
     fn grant(&self, sink: &Subscription, flags: u32) -> HRESULT {
+        let write = flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0;
         let grant = || {
             self.lock.set(flags & !TS_LF_SYNC);
-            let result = unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
+            let callback = || unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
+            let result = if write {
+                self.with_service_history(callback)
+            } else {
+                callback()
+            };
             self.lock.set(0);
             if self.rejecting.replace(false) {
                 self.finish_composition()?;
             }
             result
         };
-        let result = if flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0 {
+        let result = if write {
             self.service_write(grant)
         } else {
             grant()
@@ -511,7 +521,7 @@ impl Store {
             .borrow()
             .as_ref()
             .map(|_| State::capture(self, &doc));
-        let change_text = self.composition_change(&doc, &at, text)?;
+        let removed = self.composed_part(&doc, &at).map(String::from);
         let edit = match doc.replace(at.clone(), text) {
             Err(Refused::TooLong) => return Ok(None),
             other => other.map_err(position)?,
@@ -521,18 +531,17 @@ impl Store {
             acpOldEnd: at.end as i32,
             acpNewEnd: doc.selection().end as i32,
         };
+        if edit.as_ref().is_some_and(|edit| edit.composing) {
+            let inserted = self.composed_part(&doc, &(at.start..doc.selection().end));
+            self.report_change(removed, inserted);
+        }
         if self.lock.get() == 0 {
             doc.align_caret();
         }
         drop(doc);
-        self.style.set(caret());
-        self.trailing.set(false);
-        self.reveal.set(Reveal::Caret);
+        self.place_caret(caret());
         if let Some(edit) = edit {
             self.target.take();
-            if let Some(changed) = change_text {
-                self.report(CompositionEvent::Changed(changed));
-            }
             if let (Some(before), Some(history)) = (before, self.history.borrow_mut().as_mut()) {
                 history.record(
                     before,
@@ -542,9 +551,17 @@ impl Store {
                 );
             }
             self.record_edit(edit);
-            self.column.take();
+        } else {
+            self.stop_group();
         }
         Ok(Some(change))
+    }
+
+    fn place_caret(&self, style: TS_SELECTIONSTYLE) {
+        self.style.set(style);
+        self.trailing.set(false);
+        self.column.take();
+        self.reveal.set(Reveal::Caret);
     }
 
     pub fn navigate(&self, motion: Motion, extend: bool) -> Result<()> {
@@ -610,19 +627,8 @@ impl Store {
                     word.end.max(end)
                 }
             }
-            ParagraphUp | ParagraphDown => {
-                let doc = self.document.borrow();
-                let text = &doc.text;
-                let ch = text.utf16_cu_to_char(point);
-                let line = text.char_to_line(ch);
-                let target = if matches!(motion, ParagraphDown) {
-                    (line + steps).min(text.len_lines())
-                } else {
-                    let inside = usize::from(text.line_to_char(line) != ch);
-                    line.saturating_sub(steps - inside)
-                };
-                text.char_to_utf16_cu(text.line_to_char(target))
-            }
+            ParagraphUp => self.span_paragraphs(point, -(steps as i32), false)?.0,
+            ParagraphDown => self.span_paragraphs(point, steps as i32, false)?.0,
             Home => 0,
             End | SelectAll => self.document.borrow().units(),
             Left | Right => {
@@ -872,11 +878,8 @@ impl ITextStoreACP_Impl for Store_Impl {
             .borrow_mut()
             .select(range(selection.acpStart, selection.acpEnd)?)
             .map_err(position)?;
-        self.column.take();
-        self.trailing.set(false);
-        self.reveal.set(Reveal::Caret);
         self.stop_group();
-        self.style.set(selection.style);
+        self.place_caret(selection.style);
         Ok(())
     }
 
