@@ -8,6 +8,8 @@ mod admission_tests;
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
 mod grid;
+#[path = "inspection_tests.rs"]
+mod inspection_tests;
 #[path = "paint_tests.rs"]
 mod paint_tests;
 
@@ -68,6 +70,7 @@ pub(crate) const DYNAMIC: Links = Links {
             },
         ),
         parse: dynamic_style::parse,
+        line_height: Some(LineHeights::with_theme(dynamic_style::parse)),
         bind: Some(bind_painted_style),
     }),
     routes: Some(ROUTES),

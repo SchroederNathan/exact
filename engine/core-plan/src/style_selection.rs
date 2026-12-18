@@ -2,6 +2,7 @@ use crate::support;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
+use exact_core::layout_seam::eligibility::BoxSummary;
 use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan};
 
 /// The core operand for a schema style row, from the same table admission and mount read.
@@ -170,19 +171,12 @@ fn unambiguous_exclusion(p: &Plan, node: &exact_plan::NodesRow) -> bool {
 // UIKit collects a whole paragraph as one label. An exclusion on a run
 // cannot remove its substring from that label's selection document.
 fn grouped_inline_run(p: &Plan, node: &exact_plan::NodesRow) -> bool {
-    use crate::vocab::NodeType;
-
+    use crate::vocab::NodeType::{self, Control, List, Pressable, ScrollView, TextInput, View};
     let boundary = |n: &exact_plan::NodesRow| {
         selection_boundary(p, n).is_some()
             || match NodeType::from_wire(n.node_type) {
-                Some(NodeType::View) => crate::sites::press_handler(p, n),
-                Some(
-                    NodeType::ScrollView
-                    | NodeType::List
-                    | NodeType::Pressable
-                    | NodeType::Control
-                    | NodeType::TextInput,
-                ) => true,
+                Some(View) => crate::sites::press_handler(p, n),
+                Some(ScrollView | List | Pressable | Control | TextInput) => true,
                 _ => false,
             }
     };
@@ -241,10 +235,8 @@ impl crate::Links {
         p: &Plan,
         used: &crate::Counts,
     ) -> bool {
-        if const { SELECT & support::PLAIN_TEXT_NONE == 0 } {
-            return false;
-        }
-        self.property_mask & crate::SELECTABLE_PARAGRAPHS != 0
+        SELECT & support::PLAIN_TEXT_NONE != 0
+            && self.property_mask & crate::SELECTABLE_PARAGRAPHS != 0
             && used.contains_key("style.user_select")
             && uses_selectable_paragraph(p)
     }
@@ -433,7 +425,7 @@ pub(super) fn centered_caption<'a>(
 pub(super) fn solver_gaps(
     plan: &Plan,
     styles: Option<&crate::StyleUnit>,
-    boxes: &[exact_core::layout_seam::eligibility::BoxFacts],
+    boxes: &[BoxSummary],
     parent: impl Fn(usize) -> Option<usize>,
     gap: impl FnMut(&'static str),
 ) {
@@ -792,7 +784,7 @@ fn plain_viewport_root(p: &Plan, id: exact_plan::NodesId) -> bool {
         })
 }
 
-fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxFacts]) -> Vec<bool> {
+fn viewport_roots(p: &Plan, boxes: &[BoxSummary]) -> Vec<bool> {
     use crate::vocab::{PropId, StyleId};
     use exact_core::style_ir::{literal, StylePropId as P};
     // A descendant's block margin can collapse through its ancestors and move the
@@ -838,7 +830,7 @@ fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxFa
     }
     for (i, candidate) in fixed.iter_mut().enumerate() {
         *candidate = *candidate
-            && boxes[i].viewport_with_zero_minima
+            && boxes[i].viewport_with_zero_minima()
             && plain_viewport_root(p, exact_plan::NodesId(i as u32));
     }
     fixed
@@ -847,7 +839,7 @@ fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxFa
 pub(super) fn positioned_gaps<const SELECT: u32>(
     p: &Plan,
     links: crate::Links,
-    boxes: &[exact_core::layout_seam::eligibility::BoxFacts],
+    boxes: &[BoxSummary],
     children: &[usize],
     layout_parent: impl Fn(usize) -> Option<usize>,
     mut gap: impl FnMut(&'static str),

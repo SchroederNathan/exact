@@ -150,14 +150,9 @@ pub(crate) fn handlers(plan: &Plan) -> u8 {
 }
 
 pub fn selection(plan: &Plan) -> u8 {
-    #[cfg(exact_native)]
-    return plan
-        .bindings
-        .iter()
-        .fold(handlers(plan), |mask, b| mask | binding(&b));
-    #[cfg(not(exact_native))]
-    {
-        let _ = plan;
+    if cfg!(exact_native) {
+        selection_for_native(plan, cfg!(exact_scene_admission))
+    } else {
         0
     }
 }
@@ -201,31 +196,77 @@ fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct NativeTables {
-    #[cfg(feature = "gtk-live")]
-    pub(crate) live_delivery: bool,
-    mask: u8,
-    #[cfg(any(not(exact_native), target_os = "linux"))]
-    pub(crate) host: crate::AdmissionHost,
-    #[cfg(exact_native)]
-    check: Option<fn(&Plan, bool, &mut crate::Admission)>,
-    #[cfg(exact_native)]
-    pub field: Option<rows::Field>,
-    #[cfg(exact_native)]
-    pub viewport: Option<rows::Viewport>,
-    #[cfg(all(exact_native, exact_scene_admission))]
-    pub title: Option<rows::Reader>,
-    #[cfg(exact_native)]
-    pub effect: Option<rows::Effect>,
-    #[cfg(exact_native)]
-    pub dialog: Option<rows::Dialog>,
-    #[cfg(exact_native)]
-    pub dialog_part: Option<rows::Part>,
-    #[cfg(exact_native)]
-    pub snap: Option<rows::Snap>,
-    #[cfg(exact_native)]
-    pub presentation: Option<fn(&Plan) -> crate::presentation::Policies>,
+// Derive link selection and admission from the same reader list. A selected
+// bit cannot admit a decoded plan if the host removed its reader.
+macro_rules! native_readers {
+    ($( $(#[$attr:meta])* $field:ident: $ty:ty = $bit:ident => $reader:path; )*) => {
+        #[derive(Clone, Copy)]
+        pub struct NativeTables {
+            #[cfg(feature = "gtk-live")]
+            pub(crate) live_delivery: bool,
+            mask: u8,
+            #[cfg(any(not(exact_native), target_os = "linux"))]
+            pub(crate) host: crate::AdmissionHost,
+            #[cfg(exact_native)]
+            check: Option<fn(&Plan, bool, &mut crate::Admission)>,
+            $(
+                #[cfg(exact_native)]
+                $(#[$attr])*
+                pub $field: Option<$ty>,
+            )*
+        }
+
+        impl NativeTables {
+            pub const fn select<const MASK: u8>() -> Self {
+                Self {
+                    #[cfg(feature = "gtk-live")]
+                    live_delivery: false,
+                    mask: MASK,
+                    #[cfg(any(not(exact_native), target_os = "linux"))]
+                    host: crate::AdmissionHost::CURRENT,
+                    #[cfg(exact_native)]
+                    check: if MASK & (FIELD | VIEWPORT | DIALOG | DIALOG_PART) != 0 {
+                        Some(rows::check::<MASK>)
+                    } else {
+                        None
+                    },
+                    $(
+                        #[cfg(exact_native)]
+                        $(#[$attr])*
+                        $field: if MASK & $bit != 0 { Some($reader) } else { None },
+                    )*
+                }
+            }
+
+            pub const fn mask(self) -> u8 {
+                #[cfg(not(exact_native))]
+                return self.mask;
+                #[cfg(exact_native)]
+                {
+                    let mut installed = 0;
+                    $(
+                        $(#[$attr])*
+                        if self.$field.is_some() {
+                            installed |= $bit;
+                        }
+                    )*
+                    self.mask & installed
+                }
+            }
+        }
+    };
+}
+
+native_readers! {
+    field: rows::Field = FIELD => rows::field;
+    viewport: rows::Viewport = VIEWPORT => rows::viewport;
+    #[cfg(exact_scene_admission)]
+    title: rows::Reader = TITLE => rows::title;
+    effect: rows::Effect = EFFECT => rows::effect;
+    dialog: rows::Dialog = DIALOG => rows::dialog;
+    dialog_part: rows::Part = DIALOG_PART => rows::part;
+    snap: rows::Snap = SNAP => rows::snap;
+    presentation: fn(&Plan) -> crate::presentation::Policies = PRESENTATION => crate::presentation::resolve;
 }
 
 impl NativeTables {
@@ -249,95 +290,6 @@ impl NativeTables {
         host: crate::AdmissionHost::UIKit,
         ..Self::select::<{ u8::MAX }>()
     };
-
-    pub const fn select<const MASK: u8>() -> Self {
-        Self {
-            #[cfg(feature = "gtk-live")]
-            live_delivery: false,
-            mask: MASK,
-            #[cfg(any(not(exact_native), target_os = "linux"))]
-            host: crate::AdmissionHost::CURRENT,
-            #[cfg(exact_native)]
-            presentation: if MASK & PRESENTATION != 0 {
-                Some(crate::presentation::resolve)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            check: if MASK & (FIELD | VIEWPORT | DIALOG | DIALOG_PART) != 0 {
-                Some(rows::check::<MASK>)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            field: if MASK & FIELD != 0 {
-                Some(rows::field)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            viewport: if MASK & VIEWPORT != 0 {
-                Some(rows::viewport)
-            } else {
-                None
-            },
-            #[cfg(all(exact_native, exact_scene_admission))]
-            title: if MASK & TITLE != 0 {
-                Some(rows::title)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            effect: if MASK & EFFECT != 0 {
-                Some(rows::effect)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            dialog: if MASK & DIALOG != 0 {
-                Some(rows::dialog)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            dialog_part: if MASK & DIALOG_PART != 0 {
-                Some(rows::part)
-            } else {
-                None
-            },
-            #[cfg(exact_native)]
-            snap: if MASK & SNAP != 0 {
-                Some(rows::snap)
-            } else {
-                None
-            },
-        }
-    }
-
-    pub const fn mask(self) -> u8 {
-        #[cfg(not(exact_native))]
-        return self.mask;
-        #[cfg(exact_native)]
-        {
-            const fn linked<T>(bit: u8, reader: &Option<T>) -> u8 {
-                if reader.is_some() {
-                    bit
-                } else {
-                    0
-                }
-            }
-            let readers = linked(FIELD, &self.field)
-                | linked(VIEWPORT, &self.viewport)
-                | linked(EFFECT, &self.effect)
-                | linked(DIALOG, &self.dialog)
-                | linked(DIALOG_PART, &self.dialog_part)
-                | linked(SNAP, &self.snap)
-                | linked(PRESENTATION, &self.presentation);
-            #[cfg(exact_scene_admission)]
-            let readers = readers | linked(TITLE, &self.title);
-            self.mask & readers
-        }
-    }
 
     #[cfg(exact_native)]
     pub(crate) fn admit(self, plan: &Plan, apple: bool, admission: &mut crate::Admission) {

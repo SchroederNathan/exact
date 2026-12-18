@@ -13,6 +13,8 @@ use exact_scene::Snapshot;
 mod indexed;
 #[path = "support/line_clamp.rs"]
 mod line_clamp;
+#[path = "support/line_height.rs"]
+mod line_height;
 
 const VIEWPORT: Viewport = Viewport {
     width: 390.,
@@ -649,13 +651,7 @@ fn a_calculated_line_height_inherits_and_tracks_the_root_and_viewport() {
         report.missing
     );
 
-    struct Leading;
-    impl exact_scene::text::StyledPlatform for Leading {
-        fn measure(&self, request: &exact_scene::text::Measurement<'_>) -> Metrics {
-            let run = &request.runs[0];
-            Metrics::new(24., run.style.line_height.unwrap_or(0.), 9.)
-        }
-    }
+    use line_height::host;
     fn check(mut engine: impl EnvViewport) {
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
@@ -695,10 +691,6 @@ fn a_calculated_line_height_inherits_and_tracks_the_root_and_viewport() {
             assert_eq!(scene.item(bound).unwrap().node.height, expected);
         }
     }
-    let host = || HostInputs {
-        platform: Box::new(Leading),
-        ..measured()
-    };
     check(CoreEngine::new(&plan, 7, host()).unwrap());
     check(
         CoreEngine::<
