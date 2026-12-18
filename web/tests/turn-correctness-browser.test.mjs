@@ -807,7 +807,7 @@ test('only the final accepted view advances the development revision',async()=>{
  const nested=await run(true,s=>once(s,'hostCommit();if(routeBlur.field)return;','hostCommit();'));
  expect(nested).toEqual([1,1,1,[]]);
  const stale=await run(false,s=>once(s,
-  'hostCommit();if(routeBlur.field)return;\n  const stamp=JSON.stringify(prepared);',
+  'hostCommit();if(routeBlur.field)return;const stamp=JSON.stringify(prepared);',
   'const stamp=JSON.stringify(prepared);hostCommit();if(routeBlur.field)return;'));
  expect(stale).toEqual([0,1,1,[]]);
 });
