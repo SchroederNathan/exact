@@ -559,17 +559,14 @@ pub(super) fn prebuilt_info(
 
 #[inline]
 pub(super) fn container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
-    s.display == Display::Flex
-        && s.writing == Writing::default()
-        && matches!(s.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
-        && matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
+    root_container_is_simple(tree, node, s)
         && (s.aspect_ratio.is_none() || block_has_only_abs_children(tree, tree.children(node)))
-        && non_scrolling_overflow(s)
-        && s.columns.is_none()
-        && !s.size[0].is_intrinsic_keyword()
-        && !s.min_size[0].is_intrinsic_keyword()
-        && !s.max_size[0].is_intrinsic_keyword()
-        && tree.text(node).is_empty()
+}
+
+#[inline]
+pub(super) fn needs_general_sizing(s: &BoxStyle) -> bool {
+    // An intrinsic block limit can depend on the distributed main size.
+    s.has_stretch_size() || s.has_intrinsic_bounds(1)
 }
 
 #[inline]
@@ -580,9 +577,8 @@ pub(super) fn root_container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: 
         && matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
         && non_scrolling_overflow(s)
         && s.columns.is_none()
-        && !s.size[0].is_intrinsic_keyword()
-        && !s.min_size[0].is_intrinsic_keyword()
-        && !s.max_size[0].is_intrinsic_keyword()
+        && !s.uses_intrinsic_keyword(0)
+        && !needs_general_sizing(s)
         && tree.text(node).is_empty()
 }
 
@@ -605,8 +601,7 @@ fn nested_child_unsolvable(
     cs.flex_grow > 0.
         && cs.size[a] == LengthValue::Auto
         && cs.flex_basis == LengthValue::Auto
-        && cs.min_size[a] == LengthValue::Auto
-        && matches!(cs.overflow[a], Overflow::Visible | Overflow::Clip)
+        && cs.automatic_content_minimum(a)
         && !(cs.display == Display::Block && block_has_only_abs_children(tree, kids))
 }
 
@@ -652,6 +647,7 @@ pub(super) fn child_is_simple_inner(
         || cs.writing != Writing::default()
         || cs.columns.is_some()
         || crate::item::has_item_keywords(cs)
+        || needs_general_sizing(cs)
         || cinfo.has_text
         || cinfo.deps.nan_lengths != 0
         || matches!(
@@ -1014,7 +1010,8 @@ pub(super) fn validate_flex_children(
             abs_count += 1;
             continue;
         }
-        if s.aspect_ratio.is_some() {
+        // A clean previous child can skip recursive validation above us.
+        if s.aspect_ratio.is_some() || validated && needs_general_sizing(cs) {
             return None;
         }
         let inflow_idx = visible_kids;
@@ -1219,3 +1216,7 @@ pub(super) fn measure_leaf_cross(
     }
     Some(())
 }
+
+#[cfg(test)]
+#[path = "support_tests.rs"]
+mod tests;

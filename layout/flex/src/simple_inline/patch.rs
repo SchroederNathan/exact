@@ -1,7 +1,8 @@
 //! Observation recording and chunk-shared incremental patching for `simple_inline` flex.
 use super::solve_child_container;
 use super::support::{
-    all_zero_edges, prebuilt_info, resolve_border_axis, ContainerMetrics, SimpleItem,
+    all_zero_edges, needs_general_sizing, prebuilt_info, resolve_border_axis, ContainerMetrics,
+    SimpleItem,
 };
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
@@ -393,7 +394,7 @@ fn try_patch_prev_flex_inner(
     let c_pad = if all_zero_edges(&s.padding) {
         [ZERO; 4]
     } else {
-        resolve_nonneg_edges(&s.padding, space.percent_basis[0], calc).ok()?
+        resolve_nonneg_edges(&s.padding, space.padding_basis(), calc).ok()?
     };
     let c_border = s.border;
     let c_edges = [
@@ -648,7 +649,7 @@ fn patch_column_flex(
             || cs.writing != Writing::default()
             || cs.columns.is_some()
             || cs.aspect_ratio.is_some()
-            || cs.size[0].is_stretch()
+            || cs.has_stretch_size()
             || cs.flex_basis != LengthValue::Auto
             || !(cs.min_size[1] == LengthValue::Auto || cs.min_size[1].is_zero_px())
             || cs.max_size[1] != LengthValue::Auto
@@ -956,9 +957,7 @@ fn patch_row_wrap_flex(
         if old_w < fb_w {
             return None;
         }
-        let auto_min = cs.min_size[0] == LengthValue::Auto
-            && matches!(cs.overflow[0], Overflow::Visible | Overflow::Clip);
-        if auto_min {
+        if cs.automatic_content_minimum(0) {
             let min_w = simple_min_content_width(tree, ch, space.env, cold.leaf_memos, 4)?;
             if min_w > fb_w {
                 return None;
@@ -999,7 +998,7 @@ fn patch_row_wrap_flex(
     for j in line_start..line_end {
         let jp = list.get(j)?;
         let jst = tree.style(kids[j]);
-        if jst.size[1].is_stretch()
+        if needs_general_sizing(jst)
             || jst.margin.iter().any(|mg| *mg == LengthValue::Auto)
             || !matches!(
                 jst.align_self,

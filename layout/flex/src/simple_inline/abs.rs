@@ -22,12 +22,8 @@ pub(super) fn abs_child_is_simple(
     let has_kids = !cinfo.children.is_empty();
     let is_grid = cs.display == Display::Grid;
     if (!matches!(cs.display, Display::Block | Display::Flex) && !(is_grid && has_kids))
-        || cs.position != Position::Absolute
-        || cs.writing != Writing::default()
-        || cs.aspect_ratio.is_some()
-        || cs.columns.is_some()
+        || !cs.has_simple_absolute_sizing()
         || cinfo.has_text
-        || cs.margin.iter().any(|m| *m == LengthValue::Auto)
         || (cs.inset[3] == LengthValue::Auto && cs.inset[1] == LengthValue::Auto)
         || (cs.inset[0] == LengthValue::Auto && cs.inset[2] == LengthValue::Auto)
         || cinfo.deps.nan_lengths != 0
@@ -186,37 +182,21 @@ pub(super) fn place_simple_abs_children(
         }
         let clamp = |axis: usize, v: U| v.min(max[axis].unwrap_or(U::MAX)).max(min[axis]);
 
+        let room = simple_positioned_room(cb, insets, margin);
+        let [stretch_x, stretch_y] = [0, 1].map(|axis| {
+            let [lo, hi] = [[3, 1], [0, 2]][axis];
+            (cs.size[axis] == LengthValue::Auto && insets[lo].is_some() && insets[hi].is_some())
+                .then(|| clamp(axis, room[axis]))
+        });
         let mut child_space = ConstraintSpace {
-            available: [
-                Available::Definite(cb.width),
-                Available::Definite(cb.height),
-            ],
+            available: room.map(Available::Definite),
+            fixed: [stretch_x, stretch_y].map(|size| size.map(|v| (v, Definite(true)))),
             percent_basis: basis,
             new_formatting_context: true,
             env,
             writing: Writing::default(),
             ..Default::default()
         };
-        let stretch_x =
-            if let (LengthValue::Auto, Some(lo), Some(hi)) = (cs.size[0], insets[3], insets[1]) {
-                let fill = (cb.width - lo - hi - margin[3] - margin[1]).max(ZERO);
-                child_space.available[0] = Available::Definite(fill);
-                let fixed_x = clamp(0, fill);
-                child_space.fixed[0] = Some((fixed_x, Definite(true)));
-                Some(fixed_x)
-            } else {
-                None
-            };
-        let stretch_y =
-            if let (LengthValue::Auto, Some(lo), Some(hi)) = (cs.size[1], insets[0], insets[2]) {
-                let fill = (cb.height - lo - hi - margin[0] - margin[2]).max(ZERO);
-                child_space.available[1] = Available::Definite(fill);
-                let fixed_y = clamp(1, fill);
-                child_space.fixed[1] = Some((fixed_y, Definite(true)));
-                Some(fixed_y)
-            } else {
-                None
-            };
 
         if !cinfo.children.is_empty() {
             if size[0].is_none() && stretch_x.is_none() {
@@ -379,12 +359,7 @@ pub(super) fn place_simple_abs_children(
                 )?;
                 let v_min = clamp_c(0, min_w) + edges[0];
                 let v_max = clamp_c(0, max_w) + edges[0];
-                let offer = cb.width
-                    - insets[3].unwrap_or(ZERO)
-                    - insets[1].unwrap_or(ZERO)
-                    - margin[3]
-                    - margin[1];
-                child_space.available[0] = Available::Definite(v_max.min(offer).max(v_min));
+                child_space.available[0] = Available::Definite(v_max.min(room[0]).max(v_min));
                 let w_c = clamp_c(0, max_w);
                 let (h_c, bl) = if w_c != max_w {
                     let (_, _, h2, bl2) = measure_leaf_cached(

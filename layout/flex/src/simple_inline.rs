@@ -144,6 +144,7 @@ fn solve_simple_flex(
     let info = tree.node_info(node);
     let s = info.style;
     if !root_container_is_simple(tree, node, s)
+        || space.block_measurement_target().is_some()
         || space.fragmentainer.is_some()
         || space.exclusions.is_some()
     {
@@ -181,8 +182,6 @@ fn solve_simple_flex(
     let a = usize::from(s.flex_direction == FlexDirection::Column);
     let b = 1 - a;
 
-    // Validate children and detect sole flexible item BEFORE resolving container metrics
-    // so ineligible subtrees bail in O(1).
     let allowed = if validated {
         0
     } else {
@@ -224,7 +223,7 @@ fn solve_simple_flex(
     let c_pad = if all_zero_edges(&s.padding) {
         [ZERO; 4]
     } else {
-        resolve_nonneg_edges(&s.padding, space.percent_basis[0], calc).ok()?
+        resolve_nonneg_edges(&s.padding, space.padding_basis(), calc).ok()?
     };
     let c_border = s.border;
     let c_edges = [
@@ -468,7 +467,7 @@ fn solve_simple_flex_items(
         if cs.display == Display::None || cs.position == Position::Absolute {
             continue;
         }
-        if cs.flex_outset.is_some() || cs.size[b].is_stretch() {
+        if cs.flex_outset.is_some() {
             return None;
         }
         let item_align = cs.alignment_in(s);
@@ -606,8 +605,7 @@ fn solve_simple_flex_items(
             }
         }
         it.set_basis_definite(opt_base.is_some());
-        let automatic_min = cs.min_size[a] == LengthValue::Auto
-            && matches!(cs.overflow[a], Overflow::Visible | Overflow::Clip);
+        let automatic_min = cs.automatic_content_minimum(a);
         let mut min_content_main = if automatic_min {
             ZERO
         } else {
