@@ -358,27 +358,29 @@ fn pin_inventory_and_booted_device_lookup_reject_mismatch() {
             "{bad_version}"
         );
     }
-    let dup_runtimes = r#"{
-        "devicetypes": [{"identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro", "name": "iPhone 17 Pro"}],
-        "runtimes": [
-            {
-                "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
-                "version": "26.4",
-                "isAvailable": true,
-                "supportedDeviceTypes": [{"identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"}]
-            },
-            {
-                "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
-                "version": "26.5",
-                "isAvailable": true,
-                "supportedDeviceTypes": [{"identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"}]
-            }
-        ]
-    }"#;
-    assert!(matches!(
-        validate_pin_inventory(&pin, dup_runtimes),
-        Err(EnvError::Failed(_))
-    ));
+    let mut builds: serde_json::Value = serde_json::from_str(inv).unwrap();
+    let mut runtime = builds["runtimes"][0].clone();
+    builds["runtimes"][0]["buildversion"] = "23F73".into();
+    runtime["buildversion"] = "23F77".into();
+    builds["runtimes"].as_array_mut().unwrap().push(runtime);
+    assert_eq!(
+        validate_pin_inventory(&pin, &builds.to_string()).unwrap(),
+        validate_pin_inventory(&pin, inv).unwrap()
+    );
+    for (field, value) in [
+        ("buildversion", serde_json::json!("23F73")),
+        ("buildversion", serde_json::Value::Null),
+        ("version", serde_json::json!("26.4")),
+        ("version", serde_json::json!("26.5.1")),
+        ("supportedDeviceTypes", serde_json::json!([])),
+    ] {
+        let mut conflicting = builds.clone();
+        conflicting["runtimes"][1][field] = value;
+        assert!(matches!(
+            validate_pin_inventory(&pin, &conflicting.to_string()),
+            Err(EnvError::Failed(_))
+        ));
+    }
     let dup_devicetypes = r#"{
         "devicetypes": [
             {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro", "name": "iPhone 17 Pro"},

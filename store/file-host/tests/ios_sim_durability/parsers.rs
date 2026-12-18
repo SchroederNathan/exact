@@ -423,8 +423,8 @@ pub(crate) fn validate_pin_inventory(
         .as_array()
         .ok_or_else(|| EnvError::Failed("simctl inventory has no devicetypes array".to_owned()))?;
     // Validate every inventory entry before deciding availability or selecting the pin.
-    let mut runtime_matches = 0usize;
     let mut matched_runtime = None;
+    let mut builds = BTreeSet::new();
     for row in runtimes {
         let obj = row.as_object().ok_or_else(|| {
             EnvError::Failed("simctl runtimes entry is not a JSON object".to_owned())
@@ -443,11 +443,25 @@ pub(crate) fn validate_pin_inventory(
                     "simctl runtime {id} is missing boolean isAvailable"
                 ))
             })?;
-        if id == pin.runtime {
-            runtime_matches += 1;
-            if available {
-                matched_runtime = Some(row);
+        if id == pin.runtime && available {
+            // CoreSimulator can install several builds of one runtime. The pin
+            // selects no build, so all available builds must agree on it.
+            let details = runtime_details(pin, row)?;
+            let build = row["buildversion"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty());
+            if !builds.insert(build)
+                || (builds.len() > 1 && builds.contains(&None))
+                || matched_runtime
+                    .as_ref()
+                    .is_some_and(|prev| prev != &details)
+            {
+                return Err(EnvError::Failed(format!(
+                    "duplicate or conflicting builds for {}",
+                    pin.runtime
+                )));
             }
+            matched_runtime = Some(details);
         }
     }
     let mut devicetype_matches = 0usize;
@@ -471,24 +485,34 @@ pub(crate) fn validate_pin_inventory(
             }
         }
     }
-    if runtime_matches > 1 {
-        return Err(EnvError::Failed(format!(
-            "simctl inventory contains {runtime_matches} duplicate entries for runtime {}",
-            pin.runtime
-        )));
-    }
     if devicetype_matches > 1 {
         return Err(EnvError::Failed(format!(
             "simctl inventory contains {devicetype_matches} duplicate entries for device type {}",
             pin.device_type
         )));
     }
-    let runtime = matched_runtime.ok_or_else(|| {
+    let (runtime_version, supported_on_runtime) = matched_runtime.ok_or_else(|| {
         EnvError::Unavailable(format!(
             "pinned simulator runtime {} is unavailable",
             pin.runtime
         ))
     })?;
+    if devicetype_matches == 0 || !supported_on_runtime {
+        return Err(EnvError::Unavailable(format!(
+            "pinned simulator device type {} is unavailable on {}",
+            pin.device_type, pin.runtime
+        )));
+    }
+    Ok(ValidatedPin {
+        runtime_version,
+        device_name,
+    })
+}
+
+fn runtime_details(
+    pin: &SimulatorPin,
+    runtime: &serde_json::Value,
+) -> Result<(String, bool), EnvError> {
     let supported = runtime["supportedDeviceTypes"].as_array().ok_or_else(|| {
         EnvError::Failed(format!(
             "simulator runtime {} has no supportedDeviceTypes array",
@@ -531,16 +555,7 @@ pub(crate) fn validate_pin_inventory(
             )));
         }
     }
-    if devicetype_matches == 0 || !supported_on_runtime {
-        return Err(EnvError::Unavailable(format!(
-            "pinned simulator device type {} is unavailable on {}",
-            pin.device_type, pin.runtime
-        )));
-    }
-    Ok(ValidatedPin {
-        runtime_version,
-        device_name,
-    })
+    Ok((runtime_version, supported_on_runtime))
 }
 
 fn walk_devices_inventory(
