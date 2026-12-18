@@ -452,6 +452,7 @@ pub(crate) fn scalar_gates(plan: &Plan) -> bool {
 /// adapts the request or another kind of resource shares its dispatcher.
 pub(crate) fn scalar_reads(plan: &Plan) -> bool {
     scalar_gates(plan)
+        && !plan.resources.is_empty()
         && !plan.fetches.is_empty()
         && plan.modules.is_empty()
         && !crate::admission::auth::declared(plan)
@@ -462,8 +463,8 @@ pub(crate) fn refreshable(plan: &Plan) -> bool {
     !scalar_reads(plan) || has_refresh(plan)
 }
 
-/// Once the recovery path uses the same route gates as a normal turn,
-/// no second gate loop reads the set on success or clears it on refusal.
+/// Only the scalar resource gates can omit the refresh set. The fallback
+/// for a declared source without a resource still clears it on each turn.
 pub(crate) fn omit_refresh(mut runtime: String) -> Result<String, String> {
     for site in ["forced=new Set(),", "forced=new Set();", "forced.clear();"] {
         runtime = active::events::replace_once(&runtime, site, "")?;

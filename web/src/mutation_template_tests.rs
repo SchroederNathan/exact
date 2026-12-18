@@ -76,11 +76,15 @@ fn a_deferred_publication_with_a_fetch_row_keeps_delivery_helpers() {
     assert!(checked.0.mutations.is_empty());
     // The source row is enough to require delivery selection, even with no consumer.
     checked.0.resources = Default::default();
-    let incorrectly_local = local_request_rows(&crate::plan::Plan::new(&checked.0)).unwrap_err();
+    let mut plan = crate::plan::Plan::new(&checked.0);
+    let incorrectly_local = local_request_rows(&plan).unwrap_err();
     assert!(
         incorrectly_local.contains("omits request delivery for unused"),
         "{incorrectly_local}"
     );
+    plan.facts.development = true;
+    plan.facts.covered_regions.set(true);
+    check_fetch_only_turn(&plan);
     let site = crate::prepare_checked(
         &crate::Build {
             app: app_path.clone(),
@@ -107,6 +111,29 @@ fn a_deferred_publication_with_a_fetch_row_keeps_delivery_helpers() {
         );
     }
     assert!(!script.contains("schedule("));
+}
+
+fn check_fetch_only_turn(plan: &crate::plan::Plan) {
+    let session = crate::routes::session(plan, false, false, false, (false, false)).unwrap();
+    let gates = &session[session.find("function routeGates(){").unwrap()..];
+    let gates = &gates[..gates.find("navigation.addEventListener(").unwrap()];
+    let turn = route_turn(plan, super::plan_transaction(plan), false, false).unwrap();
+    let runtime =
+        crate::resource::sources::wire(plan, turn, &Default::default(), false, true).unwrap();
+    let runtime = &runtime[..runtime.find("addEventListener('pagehide'").unwrap()];
+    let check = r#"
+let nav,commits=0;
+const resources=[],read=()=>[],restore=()=>{},view=()=>{},patch=()=>{},r={};
+function routeCommit(){commits++}
+if(turn(()=>{})!=='Accepted')throw turn.error;
+if(commits!==1)throw Error('the first turn did not commit once');
+"#;
+    let result = crate::tests::bun::run(&format!("{runtime}{gates}{check}"));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 #[test]
