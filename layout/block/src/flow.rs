@@ -142,15 +142,10 @@ pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U)
 /// refuses it by name.
 #[inline(never)]
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
-    let plain = |a: GridAlignment| {
-        matches!(
-            a,
-            GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-        )
-    };
-    !plain(child.grid_item.justify_self)
-        || !plain(parent.grid_container.justify_items)
-        || positioned(child) && !plain(child.grid_item.align_self)
+    !child.rendered_legend
+        && (!plain_align(child.grid_item.justify_self)
+            || !plain_align(parent.grid_container.justify_items)
+            || positioned(child) && !plain_align(child.grid_item.align_self))
 }
 /// `justify-self` of an in-flow block-level box, `auto` taking its parent's
 /// `justify-items`, in the parent's inline direction. An aligned box fits its
@@ -238,10 +233,20 @@ impl Child {
         let adjoins = f.adjoins && !float;
         let base = f.cursor();
         let y = if adjoins { base } else { base + sum(strut) };
-        let justify = f
-            .justify
-            .and_then(|rules| (rules.block)(s, parent_style))
-            .or_else(|| s.rendered_legend.then_some((SelfPosition::Start, false)));
+        let justify = if s.rendered_legend {
+            // The pinned browser uses the legend's text alignment even
+            // when the fieldset supplies a different justify-items.
+            let rtl = parent_writing.direction == Direction::Rtl;
+            let edge = match ctx.tree.text_style(node).text_align {
+                TextAlign::Center => SelfPosition::Center,
+                TextAlign::Right if !rtl => SelfPosition::End,
+                TextAlign::Left if rtl => SelfPosition::End,
+                _ => SelfPosition::Start,
+            };
+            Some((edge, false))
+        } else {
+            f.justify.and_then(|rules| (rules.block)(s, parent_style))
+        };
         let orthogonal = space.orthogonal_flow;
         let block = usize::from(!orthogonal);
         if !float && !f.separate && s.uses_stretch(block) {

@@ -236,6 +236,37 @@ fn txn_run(job: &mut LayoutJob, root: NodeKey, w: i32, solver: Solver) -> (Fragm
     (id, spent)
 }
 
+#[test]
+fn the_fieldset_repositions_its_legend_when_only_text_alignment_changes() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    let legend = tree.insert(
+        Some(root),
+        BoxStyle {
+            rendered_legend: true,
+            ..common::sized(30., 10.)
+        },
+    );
+    let mut job = new_session(tree);
+    for (text_align, x) in [
+        (TextAlign::Start, 0),
+        (TextAlign::Center, 35),
+        (TextAlign::Right, 70),
+    ] {
+        job.begin_txn();
+        job.txn_set_text_style(
+            legend,
+            TextStyle {
+                text_align,
+                ..TextStyle::default()
+            },
+        );
+        let (id, _) = txn_run(&mut job, root, 100, Solver::Block);
+        assert_eq!(job.arena().get(id).children.get(0).unwrap().offset.x, u(x));
+        while !job.commit_txn(&mut Budget::new(1)) {}
+    }
+}
+
 /// Wave 8A: Fixed-width resize firewall preserves the exact `FragmentId` of a
 /// `width: 240px` sidebar containing percentage children across viewport resizes.
 #[test]

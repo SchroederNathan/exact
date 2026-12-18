@@ -448,6 +448,10 @@ impl SimpleTree {
         }
         let visible = self.unsupported_boxes(k);
         let n = self.node_mut(k);
+        // The fieldset reads this alignment even when the legend keeps its size.
+        if n.style.rendered_legend && n.text_style.text_align != style.text_align {
+            crossed.extend(n.parent);
+        }
         let (before, after) = n.replace_refusal(n.style.admission(&style, n.text_class()));
         n.unsupported_boxes = n.unsupported_boxes - before + after;
         n.text_style = alloc::rc::Rc::new(style);
