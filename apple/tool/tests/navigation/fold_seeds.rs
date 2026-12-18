@@ -391,6 +391,8 @@ pub fn compile_applier_probe(
             "5".to_owned(),
             "-D".to_owned(),
             "SCROLL".to_owned(),
+            "-D".to_owned(),
+            "TYPOGRAPHY".to_owned(),
             "-Xcc".to_owned(),
             "-DNATIVE_HINTS".to_owned(),
             "-I".to_owned(),
