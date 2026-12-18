@@ -104,7 +104,11 @@ fn check_history(states: &[(&str, usize)]) -> std::result::Result<(), String> {
 #[ignore = "reads the session URL and UIKit stack on an owned simulator"]
 fn one_push_and_back_visit_exactly_two_screens() -> Result<()> {
     let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert_eq!(exact_apple_tool::root(), checkout.canonicalize().unwrap());
+    assert_eq!(
+        exact_apple_tool::root(),
+        checkout.canonicalize().expect("workspace exists"),
+        "unset EXACT_TOOLCHAIN_ROOT to check the simulator host from this checkout"
+    );
     prepare_native()?;
     // Pushing the top URL again coalesces. A detour adds a visit without changing the destination.
     let template = include_str!("painted_back_transition.contract");
@@ -132,7 +136,7 @@ fn one_push_and_back_visit_exactly_two_screens() -> Result<()> {
     for (mode, record) in ["release", "development"].into_iter().zip(&records) {
         let states = visits(record);
         eprintln!("history {mode} {states:?}");
-        check_history(&states)?;
+        check_history(&states).map_err(|e| format!("{mode} history failed {e}"))?;
     }
     let states = visits(&records[2]);
     eprintln!("history detour {states:?}");
