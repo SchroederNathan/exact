@@ -126,7 +126,7 @@ fn android_delivery_matches_the_native_event_table() {
     }
 }
 
-fn remove_unused_stubs(classes: &Path) {
+fn remove_unused_stubs(classes: &Path, native_views: bool) {
     let dir = classes.join("exact/android");
     let deleted: Vec<_> = include_str!("../build.sh")
         .split('"')
@@ -140,6 +140,10 @@ fn remove_unused_stubs(classes: &Path) {
     }
 
     // Class loading is lazy. Check calls in the bitmap decoder and the off-screen paths too.
+    let native = [
+        "exact.android.NativeHandoff",
+        "exact.android.ExactNativeContainer",
+    ];
     let code = run_checked(
         Command::new("javap")
             .args(["-p", "-c", "-classpath"])
@@ -151,7 +155,8 @@ fn remove_unused_stubs(classes: &Path) {
                 "exact.android.CanvasHitResult",
                 "exact.android.SceneImageDemandKt",
                 "exact.android.images.ImageStore",
-            ]),
+            ])
+            .args(if native_views { &native[..] } else { &[] }),
         "javap on the listener-free host",
     );
     for file in deleted {
@@ -478,7 +483,8 @@ object PlainStubParityTest {
             .arg(&plain_test_classes),
         "kotlinc PlainStubParityTest against stub_classes",
     );
-    remove_unused_stubs(&stub_classes);
+    // Run plain-app behavior after stripping the same inline facades as build.sh.
+    remove_unused_stubs(&stub_classes, false);
     let android = stub_classes.join("exact/android");
     assert!(!android.join("SettingsStubKt.class").exists());
     assert!(!android.join("SettingsNative.class").exists());
@@ -506,6 +512,7 @@ object PlainStubParityTest {
         "unexpected PlainStubParityTest output: {plain_stdout}"
     );
 
+    // Real video and bitmap decoding must work with native views and listeners omitted.
     let mut stub_video_kt: Vec<PathBuf> = stub_kt
         .iter()
         .filter(|p| {
@@ -536,7 +543,22 @@ object PlainStubParityTest {
             .arg(&stub_video_classes),
         "kotlinc plain-video stub variant + VideoCanvasTest",
     );
-    remove_unused_stubs(&stub_video_classes);
+    remove_unused_stubs(&stub_video_classes, false);
+
+    // An embedded view can hand a drag to scrolling even when no layout pan was linked.
+    let native_classes = stage.0.join("native-without-pans");
+    stub_kt.retain(|p| !p.ends_with("ExactNativeViewHostStub.kt"));
+    collect_files(&android.join("nativeviews"), "kt", None, &mut stub_kt);
+    run_checked(
+        Command::new(&kotlinc)
+            .args(["-jvm-target", "17", "-cp"])
+            .arg(&android_jar)
+            .args(&stub_kt)
+            .arg("-d")
+            .arg(&native_classes),
+        "kotlinc native views without pan or image listeners",
+    );
+    remove_unused_stubs(&native_classes, true);
     let stub_video_run_cp = format!(
         "{}:{}:{}:{}:{}",
         stub_android_classes.display(),
