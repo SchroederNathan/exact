@@ -462,6 +462,43 @@ function trackResets(){
  };
 }
 for(const name of ['blur-guard-button','blur-guard-button-release']){
+ test(name+' publishes a same-tab reset while an earlier Back is pending',async()=>{
+  const run=(arrives,mutate)=>page(name,e=>e(`(async()=>{
+   const traverse=navigation.traverseTo.bind(navigation),pending=Promise.withResolvers();
+   let key;
+   navigation.traverseTo=destination=>{
+    key=destination;
+    return {committed:pending.promise,finished:pending.promise};
+   };
+   click('visit');
+   const detail=navigation.currentEntry.key;
+   click('more');
+   click('back');
+   const held=[location.pathname,!!get('detail'),key===detail];
+   click('reset');
+   const read=()=>{
+    const state=navigation.currentEntry.getState();
+    return [location.pathname,!!get('home'),get('allowed').textContent,state.router.stack.at(-1)[2],
+     Number(state.authGen)>0,fences.map(([kind,path,p])=>[kind,path,p.u,p.g===state.authGen]),pageErrors];
+   };
+   const signedOut=read();
+   if(${arrives}){
+    const late=traverse(key);
+    pending.resolve(await late.committed);
+    // Replacing the stale address can abort the traversal after it commits.
+    await late.finished.catch(error=>{if(error.name!=='AbortError')throw error});
+   }else pending.reject(new DOMException('earlier Back refused','AbortError'));
+   await pending.promise.catch(error=>{if(error.name!=='AbortError')throw error});
+   return [held,signedOut,read(),navigation.currentEntry.key===detail];
+  })()`),mutate,"document.querySelector('[data-testid=allowed]')?.textContent==='true'",
+   `(${trackResets})();window.fetch=async()=>Response.json({ok:true})`);
+  const held=['/more',true,true];
+  const reset=['/',true,'false','/',true,[['store','/','/',true],['message','/','/',true]],[]];
+  for(const arrives of [false,true])expect(await run(arrives)).toEqual([held,reset,reset,arrives]);
+  const lost=['/more',true,'false','/more',false,[],[]];
+  expect(await run(false,s=>once(s,'!routeFenceNext&&(pending||routeTarget(top))','(pending||routeTarget(top))')))
+   .toEqual([held,lost,lost,false]);
+ });
  test(name+' publishes sign-out once if the destination record needs a retry',async()=>{
   function signOut(refuseURL){
    const writes=[],attempts=[],store=navigation.updateCurrentEntry.bind(navigation);

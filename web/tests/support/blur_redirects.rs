@@ -121,13 +121,33 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     );
     let sign_out = replace_fixture(
         &controlled,
+        r#"  login "/login" Login"#,
+        r#"    more "/more" Detail
+  login "/login" Login"#,
+    );
+    let sign_out = replace_fixture(
+        &sign_out,
         r#"nav = reset(nav, "/detail")"#,
-        "blocked = true\n    nav = reset(nav, \"/login\")",
+        r#"blocked = true
+    nav = reset(nav, "/login")
+  action more:
+    nav = push(nav, "/more")
+  action previous:
+    nav = back(nav)
+  action signOutHere:
+    blocked = true
+    nav = reset(nav, "/")"#,
     );
     let sign_out = replace_fixture(
         &sign_out,
         r#"input blur=signOut aria-label="Sign out" testId="sign-out""#,
         r#"input value=draft input=edit aria-label="Draft"
+      button press=more testId="more":
+        text "More"
+      button press=previous testId="back":
+        text "Back"
+      button press=signOutHere testId="reset":
+        text "Return home"
       button press=signOut testId="sign-out":
         text "Sign out""#,
     );
