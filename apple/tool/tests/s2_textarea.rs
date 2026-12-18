@@ -59,25 +59,6 @@ fn seeded_sources(
         |name: &'static str, file: &str, anchor: &str, replacement: &str, expected: &str| {
             change(file, anchor, replacement, condition(name, expected));
         };
-    for (file, alignment, hints, editor) in [
-        ("Links.swift", "alignment", "hints", "textarea"),
-        ("Field.swift", "field-alignment", "field-hints", "field"),
-    ] {
-        seed(
-            alignment,
-            file,
-            "textAlignment($0.alignment - 1)",
-            "($active ? .left : textAlignment($0.alignment - 1))",
-            &format!("{editor} lost its right alignment"),
-        );
-        seed(
-            hints,
-            file,
-            "field_returnkey(r.returnkey)",
-            "($active ? .default : field_returnkey(r.returnkey))",
-            &format!("{editor} missed the Done return key"),
-        );
-    }
     seed(
         "direction",
         "Typography.swift",
@@ -87,34 +68,11 @@ fn seeded_sources(
     );
     seed(
         "field-direction",
-        "Field.swift",
+        "Links.swift",
         "switch writingDirection(id) {",
-        "switch $active ? NSWritingDirection.leftToRight : writingDirection(id) {",
+        "switch $active && input is UITextField ? NSWritingDirection.leftToRight : writingDirection(id) {",
         "field lost its RTL direction",
     );
-    for (name, file, view, failure) in [
-        (
-            "marked-direction",
-            "Links.swift",
-            "input",
-            "textarea lost its RTL direction after echo",
-        ),
-        (
-            "field-marked-direction",
-            "Field.swift",
-            "field",
-            "field lost its RTL direction after echo",
-        ),
-    ] {
-        let assignment = format!("case .rightToLeft: {view}.semanticContentAttribute = ");
-        seed(
-            name,
-            file,
-            &format!("{assignment}.forceRightToLeft"),
-            &format!("{assignment}$active && {view}.markedTextRange != nil ? .forceLeftToRight : .forceRightToLeft"),
-            failure,
-        );
-    }
     seed(
         "traits",
         "TextArea.swift",
@@ -161,7 +119,8 @@ fn seeded_sources(
     );
     // A shared guard can fail for just one editor. Select its concrete UIKit type
     // so a textarea failure cannot stand in for exercising the single-line writer.
-    let mut editor = |view: &str,
+    let mut editor = |file: &str,
+                      view: &str,
                       anchor: &str,
                       replacement: &str,
                       area: (&'static str, &str),
@@ -171,9 +130,34 @@ fn seeded_sources(
         let active = format!(
             "(({multiline} && {view} is UITextView) || ({single} && {view} is UITextField))"
         );
-        change("Field.swift", anchor, replacement, active);
+        change(file, anchor, replacement, active);
     };
     editor(
+        "Links.swift",
+        "self.views[id]",
+        "textAlignment($0.alignment - 1)",
+        "($active ? .left : textAlignment($0.alignment - 1))",
+        ("alignment", "textarea lost its right alignment"),
+        ("field-alignment", "field lost its right alignment"),
+    );
+    editor(
+        "Links.swift",
+        "input",
+        "field_returnkey(r.returnkey)",
+        "($active ? .default : field_returnkey(r.returnkey))",
+        ("hints", "textarea missed the Done return key"),
+        ("field-hints", "field missed the Done return key"),
+    );
+    editor(
+        "Links.swift",
+        "input",
+        "case .rightToLeft: input.semanticContentAttribute = .forceRightToLeft",
+        "case .rightToLeft: input.semanticContentAttribute = $active && input.markedTextRange != nil ? .forceLeftToRight : .forceRightToLeft",
+        ("marked-direction", "textarea lost its RTL direction after echo"),
+        ("field-marked-direction", "field lost its RTL direction after echo"),
+    );
+    editor(
+        "Field.swift",
         "input",
         "if input.markedTextRange != nil {",
         "if !$active && input.markedTextRange != nil {",
@@ -184,6 +168,7 @@ fn seeded_sources(
         ),
     );
     editor(
+        "Field.swift",
         "input",
         "if postponed {",
         "if postponed {
@@ -197,6 +182,7 @@ fn seeded_sources(
     let postpone =
         "composingFields[id, default: FieldComposition()].atAssignment = readTextInput(id, input)";
     editor(
+        "Field.swift",
         "input",
         postpone,
         &format!(
@@ -213,6 +199,7 @@ fn seeded_sources(
     );
     let assignment = "let replacesDraft = !fieldCompletion(input, .assignment)";
     editor(
+        "Field.swift",
         "input",
         assignment,
         &format!(
@@ -231,6 +218,7 @@ fn seeded_sources(
         ),
     );
     editor(
+        "Field.swift",
         "input",
         "guard live != value else { return }",
         "guard $active || live != value else { return }",
@@ -241,6 +229,7 @@ fn seeded_sources(
         ),
     );
     editor(
+        "Field.swift",
         "input",
         "if repeated { return }",
         "if repeated && !$active { return }",
@@ -252,6 +241,7 @@ fn seeded_sources(
     );
     // Canonically equivalent strings can carry different bytes from a newer edit.
     editor(
+        "Field.swift",
         "field",
         "guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }",
         "guard $active ? (delivered == nil || delivered == live) : (delivered?.utf8.elementsEqual(live.utf8) != false) else { return }",
@@ -260,6 +250,7 @@ fn seeded_sources(
     );
     let commit = "writeTextInput(id, field, live, value)";
     editor(
+        "Field.swift",
         "field",
         commit,
         &format!(
