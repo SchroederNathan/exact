@@ -18,6 +18,8 @@ const JUMP_THRESHOLD: f64 = 0.45;
 #[derive(Clone, Copy)]
 pub(super) enum JumpBuffer {
     Fixed,
+    // Nearest alignment moves a measured window within its existing row budget.
+    Reveal,
     ShiftAtEdges { retain: bool },
 }
 
@@ -352,7 +354,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         // A directed reveal supersedes passive follow and anchors for its turn.
         if let Some((list, _)) = self.window_mut(slot) {
-            list.placement.reveal();
+            list.placement.reveal(!force && block == "nearest");
         }
         let mounted = |session: &Self| {
             session
@@ -378,10 +380,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     pub fn hostless_lists(&self) -> bool {
+        #[cfg(exact_core_product)]
+        return false;
+        #[cfg(not(exact_core_product))]
         self.state
             .as_ref()
             .and_then(|s| s.region.as_ref())
-            .is_some_and(|r| r.links.hostless_lists())
+            .is_some_and(|r| r.hostless_lists)
     }
 
     /// With no presenter, apply the measured offset directly. A newly mounted
@@ -541,11 +546,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// Scroll offset interval along the main axis over which the currently mounted,
-    /// measured window keeps at least half a viewport of mounted buffer on both sides
-    /// and crosses no active end-edge threshold.
+    /// measured window keeps its buffer and crosses no active end-edge threshold.
     pub fn window_quiet_interval(&self, id: SlotId) -> Option<(f64, f64)> {
         let list = self.list(id)?;
-        if list.jump_buffer.is_some() || self.handler(id, EventKind::Scroll).is_some() {
+        let margin = match list.jump_buffer {
+            None => 0.65,
+            // Reserve the smaller side of the compact window for a reversal.
+            Some(JumpBuffer::Reveal) => 0.25,
+            Some(_) => return None,
+        };
+        if self.handler(id, EventKind::Scroll).is_some() {
             return None;
         }
         let port = self.core.scroll_port(id)?;
@@ -592,7 +602,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let bottom_last = index.prefix(last + 1)?;
         // Keep the opening reserve available for a large first movement.
         // Counting it as quiet space delays the refill during acceleration.
-        let mut guard = height * 0.65;
+        let mut guard = height * margin;
         if cfg!(exact_host_appkit) {
             if let Some(side) = list.opening_side(&index, height) {
                 let extra = list.lead_mult[side] - 1.;
@@ -693,11 +703,23 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let same_landing = old.jump_buffer.is_some() && step == 0.;
         let shift_at_edges =
             cfg!(exact_host_appkit) && !handles_start && !handles_end && !next.options.follow_end;
-        next.jump_buffer = (is_teleport || same_landing).then_some(if shift_at_edges {
-            JumpBuffer::ShiftAtEdges { retain: true }
+        // A run of nearest reveals can cross the fling threshold while
+        // advancing one row at a time inside the quiet interval.
+        let reveal = next.placement.take_mac_reveal() && step.abs() < height
+            || same_landing && matches!(old.jump_buffer, Some(JumpBuffer::Reveal));
+        next.jump_buffer = if reveal
+            && shift_at_edges
+            && old.port == Some((height, width, body))
+            && self.handler(id, EventKind::Scroll).is_none()
+        {
+            Some(JumpBuffer::Reveal)
+        } else if !is_teleport && !same_landing {
+            None
+        } else if shift_at_edges {
+            Some(JumpBuffer::ShiftAtEdges { retain: true })
         } else {
-            JumpBuffer::Fixed
-        });
+            Some(JumpBuffer::Fixed)
+        };
         // A coalesced report can just cross the jump threshold. Grow the
         // forward buffer continuously from one viewport to one and a half
         // before switching to the fast-fling lead.
@@ -837,17 +859,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             &self.plan,
             state.columns::<SELECT>(),
             self.styles.as_ref().and_then(|s| s.paint()),
-            region.links.descriptions,
+            region.descriptions,
         );
-        let kept = region
-            .rows
-            .as_ref()
-            .map(|(links, _)| *links)
-            .or(region.links.kept)
-            .ok_or_else(|| fault(CoreFault::InvalidPlan))?;
         let program = rows::Program::new(
             state,
-            kept,
+            region
+                .kept_links
+                .ok_or_else(|| fault(CoreFault::InvalidPlan))?,
             region.program::<SELECT>(),
             region.positions,
             &publish_row,
@@ -1041,8 +1059,8 @@ impl List {
         // Try a jump threshold on each side when both extensions can fit a row.
         let side = height * JUMP_THRESHOLD;
         if side - compact[1] >= self.options.estimate {
-            // At either edge, use spare slots for the same return as on first layout.
-            let reach = if head == 0. || tail == 0. {
+            // A reveal can reuse the opening slots even in the middle of the list.
+            let reach = if matches!(jump, JumpBuffer::Reveal) || head == 0. || tail == 0. {
                 height * (1. + APPKIT_OPENING_RESERVE) / 2.
             } else {
                 side
