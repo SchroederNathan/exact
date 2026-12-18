@@ -829,7 +829,9 @@ pub(crate) fn style_refusals_for_product(
             let reorder_handle = has_reorder_handle(plan, &n);
             let (parents, promoted) = (&parents, &promoted);
             let menus = &menus;
-            let competing_pan = n.handlers.iter()
+            let competing_pan = n
+                .handlers
+                .iter()
                 .any(|h| plan.handler(h).event == exact_plan::EventKind::Pan)
                 && (canvas || exact_core_plan::presentation::owns_drag(plan, &n));
             let is_input = n.node_type == NodeType::TextInput as u8;
