@@ -494,14 +494,17 @@ fn separated_negations_stay_separate() {
 
 #[test]
 fn route_detents_wrap_at_the_platform_name() {
+    use contract_syntax::fmt::format_canonical;
     let src = r#"routes nav:
-  chooser "/projects/recently-opened/applications/settings" modal android.detents="48%,large" detents="370,large"
+  collection "/projects/recently-opened/applications/settings" modal android.detents="48%,large" detents="370,large"
 "#;
     let formatted = preserved(src);
     assert!(
         formatted.contains("\n    android.detents=\"48%,large\"\n    detents=\"370,large\""),
         "{formatted}"
     );
+    assert_eq!(format_canonical(src).unwrap(), formatted);
+    assert_eq!(format_canonical(&formatted).unwrap(), formatted);
 }
 
 #[test]
