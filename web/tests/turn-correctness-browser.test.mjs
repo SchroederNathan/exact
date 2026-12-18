@@ -523,6 +523,33 @@ for(const suffix of ['','-release']){
   expect(failed).toEqual(['/login','true',['home'],'none','/login',reset,1,sent,[]]);
  });
 }
+for(const name of ['blur-guard-window','blur-guard-window-release']){
+ test(name+' cancels a button’s pending window when blur resets the session',async()=>{
+  const run=(kind,mutate)=>page(name,e=>e(`(()=>{
+   const calls=[];
+   window.open=url=>{
+    calls.push(['open',url,location.pathname]);
+    return {closed:false,location:{pathname:url,search:''},focus(){calls.push(['focus',location.pathname])}};
+   };
+   const post=BroadcastChannel.prototype.postMessage;
+   BroadcastChannel.prototype.postMessage=function(data){
+    if(this.name.startsWith('exact:win:'))calls.push([data.type,location.pathname]);
+    else return post.apply(this,arguments);
+   };
+   if('${kind}'==='reuse'){click('prime');calls.length=0}
+   if('${kind}'!=='normal')get('sign-out').focus();
+   click('visit');
+   const {authGen}=navigation.currentEntry.getState();
+   return [location.pathname,Number(authGen)>0,calls,pageErrors];
+  })()`),mutate,"document.querySelector('[data-testid=allowed]')?.textContent==='true'",
+   'window.fetch=async()=>Response.json({ok:true})');
+  for(const kind of ['new','reuse'])expect(await run(kind)).toEqual(['/login',true,[],[]]);
+  expect(await run('normal')).toEqual(['/detail',false,
+   [['open','/detail','/detail'],['focus','/detail'],['focus','/detail']],[]]);
+  const stale=await run('reuse',s=>once(s,'if(issued!==routeAuthGen)return;',''));
+  expect(stale).toEqual(['/login',true,[['focus','/login'],['nav','/login']],[]]);
+ });
+}
 for(const name of ['blur-guard-save','blur-guard-save-release']){
  test(name+' publishes a guarded reset only if it survives the departing field',async()=>{
   const run=(field,mutate)=>page(name,e=>e(`(()=>{

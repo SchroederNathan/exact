@@ -244,6 +244,23 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         text "Sign out""#,
     );
     super::covered_publications("blur-guard-button", &sign_out);
+    let external = replace_fixture(
+        &sign_out,
+        "  action visit:",
+        r#"  action prime:
+    openWindow("/detail", reuse=true)
+  action visit:
+    openWindow("/detail", reuse=true)"#,
+    );
+    let external = replace_fixture(
+        &external,
+        r#"button press=signOut testId="sign-out":
+        text "Sign out""#,
+        r#"input blur=signOut aria-label="Sign out" testId="sign-out"
+      button press=prime testId="prime":
+        text "Open""#,
+    );
+    super::covered_publications("blur-guard-window", &external);
     let saved = replace_fixture(
         &sign_out,
         "  action signOut:",

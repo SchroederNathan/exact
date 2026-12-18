@@ -551,7 +551,9 @@ impl Selection {
 
     pub(crate) fn queues_window(&self, plan: &Plan, data_module: bool) -> bool {
         self.replayed_window && (plan.facts.route_blur.get() || crate::regions::redirects(plan))
-            || self.open_window && data_module
+            || self.open_window
+                && (data_module
+                    || !plan.route_guards.is_empty() && crate::routes::operations(plan).reset)
     }
 
     fn ordered(&self) -> bool {
