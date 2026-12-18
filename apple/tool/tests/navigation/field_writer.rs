@@ -84,8 +84,14 @@ fn bound_edits_agree_in_development_and_release() -> Result<()> {
         [("hello", "hello"), ("ab", "ab"), ("Assigned", "Assigned")]
     );
     compare(&live, &published)?;
-    let reason = compare(&editors(&skipped), &published)
-        .expect_err("the skipped bound change went undetected");
+    let skipped = editors(&skipped);
+    assert_eq!(
+        skipped,
+        [("hello", "hello"); 3],
+        "the disabled writer must leave both fields at their initial value through assignment"
+    );
+    let reason =
+        compare(&skipped, &published).expect_err("the skipped bound change went undetected");
     assert_eq!(
         reason,
         "after queued edits editor and mirror in development=hello/hello release=ab/ab"
