@@ -381,11 +381,14 @@ struct TextAreaProbeMain {
     NotificationCenter.default.removeObserver(observer)
     host.settleFields()
     check(area.becomeFirstResponder(), "textarea refused focus")
-    area.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
-    check(
-      area.markedTextRange != nil, "UITextView must have active markedTextRange for IME guard check"
-    )
+    let end = area.textStorage.length
+    area.selectedRange = NSRange(location: end, length: 0)
+    area.setMarkedText("aאבג", selectedRange: NSRange(location: 2, length: 1))
     host.settleFields()
+    check(
+      area.markedTextRange != nil && area.selectedRange == NSRange(location: end + 2, length: 1),
+      "textarea refused the mixed mark or its selection"
+    )
     let markedSnapshot = area.text ?? ""
     let markedSelection = area.selectedRange
     s.texts[2] = "EngineOverwrite"
@@ -396,7 +399,7 @@ struct TextAreaProbeMain {
       "scene assignment overwrote the textarea mark"
     )
     check(
-      area.markedTextRange.flatMap { area.text(in: $0) } == "nihao",
+      area.markedTextRange.flatMap { area.text(in: $0) } == "aאבג",
       "scene assignment ended textarea composition")
     check(area.selectedRange == markedSelection, "scene assignment moved the textarea selection")
     area.unmarkText()
@@ -773,7 +776,8 @@ struct TextAreaProbeMain {
     host.edit(single)
     host.settleFields()
     let markedValue = single.text
-    guard let selection = singleSelection(), single.markedTextRange != nil else {
+    guard let selection = singleSelection(), selection.length == 1, single.markedTextRange != nil
+    else {
       check(false, "single-line editor refused a second mark or its selection")
       return
     }

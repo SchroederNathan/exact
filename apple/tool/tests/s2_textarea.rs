@@ -187,7 +187,7 @@ fn seeded_sources(
         postpone,
         &format!(
             "{postpone}
-            if $active, let start = input.markedTextRange?.start {{
+            if $active, let start = input.selectedTextRange?.start {{
               input.selectedTextRange = input.textRange(from: start, to: start)
             }}"
         ),
@@ -197,14 +197,15 @@ fn seeded_sources(
             "scene assignment moved the single-line selection",
         ),
     );
-    let assignment = "let replacesDraft = !fieldCompletion(input, .assignment)";
+    let assignment =
+        "let postponed = composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true";
     editor(
         "Field.swift",
         "input",
         assignment,
         &format!(
             "{assignment}
-            if $active, input.markedTextRange != nil, let start = input.selectedTextRange?.start {{
+            if $active, !postponed, let start = input.selectedTextRange?.start {{
               input.selectedTextRange = input.textRange(from: start, to: start)
             }}"
         ),
