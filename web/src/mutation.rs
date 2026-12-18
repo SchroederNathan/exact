@@ -278,6 +278,9 @@ pub(crate) fn script(
                 .as_ref()
                 .is_some_and(|e| e.history != crate::route_embed::HistoryMode::Document),
         );
+        if route_blur {
+            js.push_str("const routeBlur={};");
+        }
         let build_session = |deferred_local, has_continuation| {
             let options = crate::routes::Session {
                 deferred_local,
@@ -300,10 +303,6 @@ pub(crate) fn script(
                 .push(Edit::at(js.len(), &session, Some(continuation)));
         }
         js.push_str(&session);
-    }
-    // A deferred module must share the document's field, admission and undo records.
-    if route_blur {
-        js.push_str("const routeBlur={};");
     }
     let persisted_slots = crate::web_persist::eligible_slots(plan, census, &reached);
     if !persisted_slots.is_empty() {

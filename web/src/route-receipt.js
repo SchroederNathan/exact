@@ -45,7 +45,7 @@ else if(changed)routeBlur.restore=null;
     (result?.finished??result)?.catch?.(()=>{});
   }catch{release();}
 }/*}else{*//*}native-pop*/
-/*continuation{*/regionListen(navigation,'currententrychange',/*}else{*/navigation.addEventListener('currententrychange',/*}continuation*/({navigationType/*native-pop{*/,from/*}else{*//*}native-pop*/})=>{
+/*continuation{*/regionListen(navigation,'currententrychange',/*}else{*/navigation.addEventListener('currententrychange',/*}continuation*//*split-blur{*/routeBlur.receive=/*}else{*//*}split-blur*/({navigationType/*native-pop{*/,from/*}else{*//*}native-pop*/})=>{
   if(writing){writing=false;return;}
   /*private-rows{*/const prior=record;/*}else{*//*}private-rows*/
 /*native-pop{*//*owner-kept{*//*}else{*//*focus-only{*/  recentPush=navigationType==='push'&&publishing&&from&&record?.scope===routeScope&&Array.isArray(record.router?.stack)

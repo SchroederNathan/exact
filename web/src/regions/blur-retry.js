@@ -29,4 +29,10 @@ if(globalThis.navigation)globalThis.navigation.addEventListener('currententrycha
   if(e.navigationType)regionVisit={};
 },true);
 else addEventListener('popstate',()=>{regionVisit={}},true);
-addEventListener('pagehide',()=>{regionVisit={}});
+addEventListener('pagehide',({persisted})=>{
+  const resume=persisted&&!!regionVisit.arrival;
+  regionVisit={};
+  if(resume)addEventListener('pageshow',event=>{
+    if(event.persisted)routeBlur.receive({navigationType:'traverse'});
+  },{once:true});
+});

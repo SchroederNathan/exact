@@ -38,6 +38,7 @@ function serveCase(name,mutate){
  }else html=site?scripts.edit(site,source,mutate):mutate(source);
  return Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
   const {pathname}=new URL(request.url);
+  if(pathname==='/__outside')return new Response('<!doctype html><title>Outside</title>',{headers:{'content-type':'text/html'}});
   if(pathname===boot?.path)return new Response(boot.body,{headers:{'content-type':'text/javascript'}});
   if(site&&pathname.startsWith('/regions/'))return scripts.region(site,pathname);
   if(site&&/^\/assets\/app\.[a-f0-9]+\.mjs$/.test(pathname)){
@@ -47,11 +48,13 @@ function serveCase(name,mutate){
  }});
 }
 
-async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`,init=''){
+async function page(name,check,mutate=s=>s,ready=`!!document.body?.sessionHost`,init='',needs=[]){
  const server=serveCase(name,mutate);
  let browser;
  try{
-  browser=await cdpBrowser();
+  // Chrome can discard the only frozen entry under host memory pressure.
+  const args=needs.includes('bfcache')?['--enable-features=BFCachePerformanceManagerPolicy:foreground_cache_size_on_critical_pressure/1/background_cache_size_on_critical_pressure/1']:[];
+  browser=await cdpBrowser({needs,args});
   const {sessionId}=await browser.page();
   const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};

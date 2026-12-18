@@ -367,7 +367,7 @@ export function blurRedirectTests(page,once){
   expect(await run()).toEqual(restored('inside'));
   expect(await run(s=>once(s,'if(paths)captures.set(key,paths);',''))).toEqual(restored(null));
  });
- function heldRoutes(name,check,mutate=s=>s,init){
+ function heldRoutes(name,check,mutate=s=>s,init,needs){
   return page(name,async(e,send)=>{
    await e(`window.holds={redirected:Promise.withResolvers(),second:Promise.withResolvers()};
     (${watchNavigation})()`);
@@ -377,7 +377,7 @@ export function blurRedirectTests(page,once){
    },send);
   },s=>once(mutate(s),'load=import(regionPaths[name])',
    "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
-  "!!navigation.currentEntry?.getState()?.router",init);
+  "!!navigation.currentEntry?.getState()?.router",init,needs);
  }
  test('an intercepted link places the scroller only after a held redirect commits',async()=>{
   const name='blur-scroll-release';
@@ -616,6 +616,37 @@ export function blurRedirectTests(page,once){
   window.afterLoad=()=>[pending,location.pathname,get('blurred').textContent,get('notice').open,writes,blurs,posts,pageErrors];
  }
  for(const name of ['blur-coldview-release','blur-coldflat-release']){
+  test(name+' follows the current entry after a frozen Back without replaying the abandoned save',async()=>{
+   const run=mutate=>heldRoutes(name,async(e,release,send)=>{
+    const wait=signal=>fixtureReady({evaluate:e},name,signal);
+    await wait("document.readyState==='complete'");
+    await frame(e);
+    await e(`window.frozen=[];
+     addEventListener('pagehide',event=>frozen.push(event.persisted));
+     addEventListener('pageshow',event=>frozen.push(event.persisted));
+     click('push');get('modal-blur').focus();navigation.back().finished.then(()=>true)`);
+    await wait("window.waiting==='redirected'");
+    await frame(e);
+    const read=()=>e("[...readState(),get('notice').open,navigation.currentEntry.getState().router.stack.at(-1)[2]]");
+    const pending=await read();
+    await send('Page.navigate',{url:await e("location.origin+'/__outside'")});
+    await wait("location.pathname==='/__outside'&&document.readyState==='complete'");
+    const {entries,currentIndex}=await send('Page.getNavigationHistory');
+    await send('Page.navigateToHistoryEntry',{entryId:entries[currentIndex-1].id});
+    await wait("location.pathname==='/'&&document.readyState==='complete'&&(!window.frozen||frozen.length===2)");
+    expect(await e('window.frozen')).toEqual([true,true]);
+    await frame(e);
+    const resumed=await read();
+    await release('redirected');
+    await frame(e);
+    return [pending,resumed,await read()];
+   },mutate,undefined,['bfcache']);
+   const state=route=>['/',route,'0',['/detail'],[],['modal-blur'],[],false,'/'];
+   const pending=state('/detail'),home=state('/');
+   expect(await run()).toEqual([pending,home,home]);
+   const stale=await run(s=>once(s,'persisted&&!!regionVisit.arrival','false'));
+   expect(stale).toEqual([pending,pending,pending]);
+  });
   test(name+' blurs a field focused while a redirect loads',async()=>{
    const run=mutate=>page(name,async e=>{
     await e(`(${focusWhileLoading})()`);

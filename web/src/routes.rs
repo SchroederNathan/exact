@@ -1217,6 +1217,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let redirects = plan.facts.blur_redirects();
+    let source = select_template(&source, "split-blur", redirects && options.data_module);
     let source = select_template(
         &source,
         "link-scroll",

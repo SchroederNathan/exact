@@ -11,12 +11,12 @@
 //! reassigns) and writes (a setter). The library keeps a stub of each arm's name, which draws
 //! through the module once it is loaded.
 //!
-//! A turn whose view reaches a route not loaded yet is refused, its state put back, and run
-//! again when the module arrives, unless a later visit has superseded it by then: any turn
-//! that replaced the router's top entry, a push or a replace, loaded or deferred, a traversal
-//! of the history, or any change of the URL. A failed fetch leaves
-//! it refused (LLP 1177.022 I1), and the next turn that reaches the route fetches again. A
-//! document's own routes are loaded before it activates, so its first view never waits.
+//! A missing view rolls its turn back until the module arrives. A session with blur
+//! handlers keeps separate retries for an arrived entry and a competing action.
+//! An accepted navigation retires both. If the field's module fails to load, the
+//! browser still owns the arrival, so the turn follows it without the field edit.
+//! An ordinary action stays refused until a new attempt (LLP 1177.022 I1).
+//! A document loads its own routes before activation.
 use super::data_library::{read, splice, through};
 use crate::plan::Plan;
 use exact_plan::{ArmsId, NodesId, Opcode as O, RegionKind, Stdlib, StrId};
@@ -320,6 +320,7 @@ pub(super) fn split(
             out.push_str(if blur {
                 // An import can outlive many visits. Its callbacks may retain a
                 // token, but only the live visit may hold the captured edits.
+                // Capture retires the old visit before the entry listener can defer its successor.
                 include_str!("blur-retry.js")
             } else {
                 concat!(
