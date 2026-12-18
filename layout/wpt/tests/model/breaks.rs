@@ -12,7 +12,7 @@ fn break_run(run: &str) -> bool {
 impl Build<'_, '_, '_> {
     // With no text and a zero line height, an empty inline-block at least
     // one em tall supplies the line's ascent from its bottom margin edge.
-    fn atomic_lines(&self, index: usize, children: &[Child]) -> bool {
+    pub(super) fn atomic_lines(&self, index: usize, children: &[Child]) -> bool {
         let parent = &self.styles[index];
         if !matches!(
             parent.font.line_height,
@@ -50,6 +50,7 @@ impl Build<'_, '_, '_> {
             }
             if need_atom {
                 if style.display != Display::InlineBlock
+                    || style.vertical_align != VerticalAlign::Baseline
                     || style.writing != parent.writing
                     || !matches!(metrics.size[1], LengthValue::Px(n) if n >= parent.font.size)
                     || metrics.max_size[1] != LengthValue::Auto

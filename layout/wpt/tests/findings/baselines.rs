@@ -1,6 +1,138 @@
 use super::*;
 
 #[test]
+fn fieldsets_align_the_content_lines_even_when_the_legend_comes_last() {
+    for layout in ["flex", "grid;grid-auto-flow:column;width:min-content"] {
+        for (mode, axis, first, last, start, legend) in [
+            ("horizontal-tb", "y", 20, 40, 30, 0),
+            ("vertical-rl", "x", 35, 15, 40, 70),
+            ("vertical-lr", "x", 25, 45, 30, 0),
+        ] {
+            for (edge, offset) in [("first", first), ("last", last)] {
+                let page = format!(
+                    r#"<style>
+                    #t {{ display:{layout};writing-mode:{mode};align-items:{edge} baseline;
+                          position:relative;line-height:0 }}
+                    fieldset {{ margin:0;padding:10px;border:10px solid;font-size:20px }}
+                    span {{ display:inline-block;width:1em;height:1em }}
+                    </style><div id="t">
+                    <div style="font-size:30px" data-offset-{axis}="{offset}"><span></span></div>
+                    <fieldset data-offset-{axis}="0">
+                        <span data-offset-{axis}="{start}"></span><br><span></span>
+                        <legend data-offset-{axis}="{legend}"><span></span></legend>
+                    </fieldset></div>"#
+                );
+                admit(&page, CHECK);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_legend_is_centered_in_the_border_without_adding_a_line() {
+    let page = r#"<style>
+        #t {display:flex;align-items:baseline;position:relative;line-height:0}
+        fieldset {margin:0;padding:4px;border:24px solid;font-size:20px}
+        span {display:inline-block;width:1em;height:1em}
+        </style><div id="t">
+        <div style="font-size:30px" data-offset-y="18"><span></span></div>
+        <fieldset data-expected-width="76" data-expected-height="96">
+            <legend style="font-size:12px" data-expected-width="16" data-offset-y="6"><span></span></legend>
+            <span data-offset-y="28"></span><br><span data-offset-y="48"></span>
+        </fieldset></div>"#;
+    admit(page, CHECK);
+    let wrong = page.replace("data-offset-y=\"18\"", "data-offset-y=\"6\"");
+    assert!(matches!(
+        fixture(&wrong, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "18"
+    ));
+}
+
+#[test]
+fn a_legend_keeps_its_selector_position_and_logical_padding() {
+    let page = r#"<style>
+        #t {display:flex;align-items:baseline;position:relative;line-height:0;writing-mode:vertical-rl}
+        fieldset {font-size:20px}
+        legend:first-child {padding-inline:9px}
+        span {display:inline-block;width:1em;height:1em}
+        </style><div id="t">
+        <div style="font-size:30px"><span></span></div>
+        <fieldset data-expected-width="82" data-offset-y="32">CHILDREN</fieldset></div>"#;
+    let lines = "<span></span><br><span></span>";
+    for (first, height, padding) in [(true, 38, 9), (false, 24, 2)] {
+        let legend = format!(
+            r#"<legend data-expected-height="{height}" data-offset-x="62" data-offset-y="49"
+                data-expected-padding-top="{padding}"><span></span></legend>"#
+        );
+        let children = if first {
+            format!("{legend}{lines}")
+        } else {
+            format!("{lines}{legend}")
+        };
+        admit(&page.replace("CHILDREN", &children), CHECK);
+    }
+}
+
+#[test]
+fn rendered_legend_alignment_uses_its_text_alignment() {
+    for (align, x) in [("start", 50), ("center", 60), ("right", 70), ("end", 50)] {
+        let page = format!(
+            r#"<style>
+            #t {{display:flex;align-items:baseline;position:relative;line-height:0}}
+            fieldset {{margin:0;padding:10px;border:10px solid;font-size:44px;text-align:{align}}}
+            span {{display:inline-block;width:1em;height:1em}}
+            </style><div id="t">
+            <div style="font-size:30px"><span></span></div>
+            <fieldset><legend data-offset-x="{x}" style="font-size:20px;justify-self:end">
+                <span></span></legend><span></span></fieldset></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn fieldset_admission_requires_a_single_in_flow_legend_and_independent_lines() {
+    let page = r#"<style>
+        #t {display:flex;align-items:baseline;line-height:0}
+        fieldset {font-size:20px}
+        span {display:inline-block;width:1em;height:1em}
+        </style><div id="t"><fieldset data-expected-width="58">
+        <legend><span></span></legend><span></span></fieldset></div>"#;
+    admit(page, CHECK);
+    for (from, to, reason) in [
+        (
+            "<fieldset ",
+            "<fieldset style='width:min-content' ",
+            "fieldset context",
+        ),
+        ("<legend><span></span></legend>", "", "fieldset legend"),
+        ("<legend>", "<legend></legend><legend>", "multiple legends"),
+        ("<legend>", "<legend style='float:left'>", "fieldset box"),
+        (
+            "<legend>",
+            "<legend style='position:absolute'>",
+            "fieldset box",
+        ),
+        ("<legend>", "<legend style='margin:2px'>", "rendered legend"),
+        ("</legend>", "</legend>text", "fieldset content"),
+        (
+            "</legend><span>",
+            "</legend><span style='vertical-align:top'>",
+            "fieldset content",
+        ),
+        ("</legend>", "<br></legend>", "rendered legend"),
+    ] {
+        refuse(&page.replace(from, to), CHECK, reason);
+    }
+    refuse(
+        page,
+        r#"<script>document.body.offsetTop;
+        document.getElementById('t').style.display='grid';checkLayout('#t');</script>"#,
+        "fieldset context",
+    );
+}
+
+#[test]
 fn seeded_revealed_atomic_lines_keep_the_forced_break() {
     let page = r#"<style>
         #t {display:none;position:relative;font-size:20px;line-height:0}

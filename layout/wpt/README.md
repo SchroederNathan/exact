@@ -75,7 +75,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   response headers are refused. The DOM is depth-checked before conversion.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
-  headings `h1` through `h6` and `pre`,
+  headings `h1` through `h6`, `pre`, `fieldset` and `legend`,
   inline display for `span a code` and the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
@@ -261,6 +261,22 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Anonymous flex and grid items group contiguous text across comments and elements that generate no box. A box,
   including an out-of-flow box, separates runs. Runs made entirely of document
   whitespace are suppressed.
+- **Fieldset baselines.** A flex or grid item can be a `fieldset` with
+  one in-flow block `legend`. Both boxes must have automatic sizes, static
+  positioning and the container's writing mode and direction. The legend
+  has zero margins. Both boxes contain only the empty inline-block lines
+  described under forced breaks. These checks require a stable document
+  with no script edits.
+
+  The fieldset defaults to a 2 px groove border, 2 px inline margins,
+  0.75 em inline padding, 0.35 em and 0.625 em block padding and a
+  min-content inline minimum. The legend has 2 px inline padding.
+  Selectors and the checker see document order. Layout places the legend
+  over the block-start border and takes both baselines from the remaining
+  content. With a 20 px legend, a 10 px border and 10 px padding, the
+  first line starts 30 px from the fieldset's block-start edge.
+  [HTML §15.3.12](https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements) ·
+  [CSS Align 3 §9](https://www.w3.org/TR/css-align-3/#baseline-rules)
 - **Vertical baseline alignment.** A vertical line with a positive, even
   integer pixel line height has a central baseline halfway across the line.
   The converter can pass that height and baseline to the solver without
@@ -347,7 +363,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   in a block or inline-block with normal white space. In a measured text
   run, each line contains ASCII letters or digits in verified Ahem, with
   optional internal spaces. The baseline cases above need no glyph advances.
-  In an atomic run, each line contains one empty, in-flow inline-block
+  In an atomic run, each line contains one empty, baseline-aligned inline-block
   with the parent’s writing mode, nonnegative pixel margins, a definite
   block size of at least one parent em and no maximum block size. The
   parent has zero line height and its rounded strut contributes no

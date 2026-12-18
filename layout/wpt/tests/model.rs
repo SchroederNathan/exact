@@ -18,6 +18,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 mod baseline;
 mod controls;
+mod fieldset;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
@@ -182,7 +183,10 @@ fn compute(
                 parent.map_or(WritingMode::HorizontalTb, |style| style.writing.mode)
             });
         let writing = Writing { mode, direction };
-        let rules = cascade.physical(writing);
+        let mut rules = cascade.physical(writing);
+        if matches!(name, "fieldset" | "legend") {
+            fieldset::defaults(name, writing, &mut rules)?;
+        }
         let control = crate::document::form_control(name);
         if control {
             controls::declarations(&rules)?;
@@ -860,6 +864,12 @@ pub fn convert_with_overrides(
             style.style.display = Display::FlowRoot;
         }
         style.style.hypothetical_inline = styles[index].hypothetical_inline;
+        if doc.elements[index].name == "legend" {
+            if !parent_id.is_some_and(|id| doc.elements[id].name == "fieldset") {
+                return Err("legend parent".into());
+            }
+            style.style.rendered_legend = true;
+        }
         style.style.float = styles[index].float;
         style.style.clear = styles[index].clear;
         style.style.flex_item_keywords = styles[index].flex_item_keywords;
@@ -1239,6 +1249,9 @@ impl Build<'_, '_, '_> {
                 }
                 Child::Text(_) => (),
             }
+        }
+        if node.name == "fieldset" {
+            self.fieldset(index, &mut children, key)?;
         }
         if let Some(text) = self.break_text(index, &mut children, key)? {
             children = vec![Child::Text(text)];
