@@ -283,7 +283,7 @@ component App
 fn visit_params_follow_the_published_continuation() {
     let source = include_str!("../tests/routes/cold-visit-reload.contract");
     let compiled = contract::compile(source).unwrap();
-    let mut plan = Plan::new(&compiled);
+    let plan = Plan::new(&compiled);
     assert!(crate::regions::eligible(&plan) && crate::regions::can_defer(&plan));
     fn emits_params(plan: &Plan<'_>, deferred: bool, continuation: bool) -> bool {
         session(
@@ -299,8 +299,12 @@ fn visit_params_follow_the_published_continuation() {
     }
     assert!(!emits_params(&plan, false, false), "full entry");
     assert!(emits_params(&plan, true, true), "published continuation");
-    plan.facts.development = true;
-    assert!(!emits_params(&plan, false, false), "development entry");
+    let mut development = Plan::new(&compiled);
+    development.facts.development = true;
+    assert!(
+        !emits_params(&development, false, false),
+        "development entry"
+    );
     let forced = source
         .replace(
             "  view:\n",
@@ -323,11 +327,14 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
         "../../apps/web-fixture/routes/links/app.contract"
     ))
     .unwrap();
-    let mut plan = Plan::new(&compiled);
+    let plan = Plan::new(&compiled);
     let guard = "op==='open'||!stack.length";
     assert!(!session(&plan, Default::default()).unwrap().contains(guard));
-    plan.facts.development = true;
-    assert!(session(&plan, Default::default()).unwrap().contains(guard));
+    let mut development = Plan::new(&compiled);
+    development.facts.development = true;
+    assert!(session(&development, Default::default())
+        .unwrap()
+        .contains(guard));
 }
 
 fn sized_routes_contract(count: usize) -> String {
