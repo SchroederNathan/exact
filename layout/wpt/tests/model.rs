@@ -14,7 +14,10 @@ use crate::{
     VIEWPORT,
 };
 use exact_layout::*;
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 mod baseline;
 mod controls;
@@ -961,11 +964,13 @@ pub fn convert_with_overrides(
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
-        independent_text: flow::independent_leading_text(
+        independent_text: flow::independent_text(
             doc,
             &styles,
+            &computed,
             before_boxes.iter().any(Option::is_some),
-        ),
+        )
+        .unwrap_or_default(),
         styles: &styles,
         computed: &computed,
         before_boxes: &before_boxes,
@@ -993,7 +998,7 @@ pub fn convert_with_overrides(
             .ok_or("script")?;
         if !styles[0].unstyled
             || !styles[body].unstyled
-            || !crate::compare::only_later_sizes(doc, body)
+            || !crate::compare::only_subtree_geometry(doc, |i| i > body, |_| false)
         {
             return Err("script".into());
         }
@@ -1040,7 +1045,7 @@ pub fn convert_with_overrides(
 struct Build<'a, 'doc, 'font> {
     doc: &'a Document<'doc>,
     checks_sticky_offset: bool,
-    independent_text: Option<usize>,
+    independent_text: BTreeSet<usize>,
     styles: &'a [Resolved],
     computed: &'a [parity::Computed],
     before_boxes: &'a [Option<(parity::Computed, String)>],
@@ -1119,7 +1124,7 @@ impl Build<'_, '_, '_> {
         let key = self.tree.insert(parent, computed.style.clone());
         self.nodes[index] = key;
         self.tree.set_text_style(key, computed.text.clone());
-        if self.independent_text == Some(index) {
+        if self.independent_text.contains(&index) {
             return Ok(());
         }
         if let Some(leaf) = self.leaves[index] {

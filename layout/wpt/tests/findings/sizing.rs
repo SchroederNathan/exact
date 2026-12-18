@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn text_blocks_between_containers_preserve_local_offsets() {
+    let page = r#"<div id="log"></div>
+        <p>Flex items</p>
+        <div class="box" style="display:flex;position:relative;width:90px;justify-content:end">
+          <div style="width:20px" data-offset-x="70"></div>
+        </div>
+        <p style="margin-bottom:4px">Grid items</p>
+        <div class="box" style="position:relative;border:2px solid;padding-top:3px">
+          <div style="display:grid;grid-template-rows:10px 30px">
+            <div style="grid-row:2" data-offset-y="13" data-expected-height="30"></div>
+          </div>
+        </div>"#;
+    let check = "<script>checkLayout('.box')</script>";
+    let run = fixture(page, check, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.elements, run.reading.expectations), (2, 3));
+    let html = run.html.unwrap();
+    assert!(html.contains(">Flex items</p>") && html.contains(">Grid items</p>"));
+    let moved = page.replace("10px 30px", "12px 30px");
+    assert!(
+        matches!(fixture(&moved, check, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "15")
+    );
+}
+
+#[test]
+fn a_text_block_cannot_hide_a_position_dependency() {
+    let page = r#"<p>Introduction</p>
+        <div id="t" style="position:relative;display:grid;height:60px">
+          <div data-offset-y="0"></div>
+        </div>"#;
+    admit(page, CHECK);
+    for dependent in [
+        page.replace("position:relative", "position:static"),
+        page.replace("data-offset-y", "data-total-y"),
+        page.replace("data-offset-y", "data-expected-client-height"),
+        page.replace("<div data-", "<div style='position:sticky;top:100px' data-"),
+        page.replace("<p>", "<p style='float:left'>"),
+        page.replace(
+            "</p>",
+            "</p><div style='float:right;width:30px;height:40px'></div>",
+        ),
+        page.replace("Introduction", "<span>Introduction</span>"),
+        format!("<body style='width:max-content'>{page}"),
+        format!("<style>p::before {{content:''; display:block}}</style>{page}"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
 fn seeded_normal_flow_sibling_sizes_do_not_need_the_preceding_line_metrics() {
     let page = r#"<p>Leading text</p><div id="t" style="width:80px"><div style="padding-top:25%" data-expected-height="20"></div></div>"#;
     admit(page, CHECK);

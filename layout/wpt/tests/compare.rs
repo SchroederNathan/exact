@@ -1,5 +1,5 @@
 use crate::{
-    document::{js_space, Document},
+    document::{js_space, Document, DomNode},
     model::{display_name, Case, LaidOut},
 };
 use exact_layout::*;
@@ -100,8 +100,19 @@ pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize)
     )
 }
 
-/// Local offsets require the parent and child to move together. Client sizes
-/// can depend on the pixel-snapped origin even then.
+// Client sizes can depend on the pixel-snapped origin even when the
+// border-box size and the offset from a moving ancestor stay constant.
+fn local_metrics(node: &DomNode, size: impl Fn() -> bool, offset: impl Fn() -> bool) -> bool {
+    ATTRIBUTES.iter().all(|&(name, metric)| {
+        !node.attrs.contains_key(name)
+            || match metric {
+                Metric::OffsetSize(_) | Metric::Bounds(_) => size(),
+                Metric::Offset(_) => offset(),
+                _ => false,
+            }
+    })
+}
+
 pub fn only_local_geometry(
     doc: &Document<'_>,
     local_size: impl Fn(usize) -> bool,
@@ -109,14 +120,11 @@ pub fn only_local_geometry(
 ) -> bool {
     let local = |i: usize| {
         let node = &doc.elements[i];
-        ATTRIBUTES.iter().all(|&(name, metric)| {
-            !node.attrs.contains_key(name)
-                || match metric {
-                    Metric::OffsetSize(_) | Metric::Bounds(_) => local_size(i),
-                    Metric::Offset(_) => node.parent.is_some_and(&local_parent),
-                    _ => false,
-                }
-        })
+        local_metrics(
+            node,
+            || local_size(i),
+            || node.parent.is_some_and(&local_parent),
+        )
     };
     if doc.actions.is_empty() {
         doc.checked.iter().flatten().copied().all(local)
@@ -133,14 +141,17 @@ pub fn only_local_geometry(
     }
 }
 
-/// The DOM is in preorder and `leaf` has no element children. A client
-/// dimension can depend on its snapped origin, unlike a border-box size.
-pub fn only_later_sizes(doc: &Document<'_>, leaf: usize) -> bool {
+pub fn only_subtree_geometry(
+    doc: &Document<'_>,
+    local_size: impl Fn(usize) -> bool,
+    offset_parent: impl Fn(usize) -> bool,
+) -> bool {
     doc.elements.iter().enumerate().all(|(i, node)| {
-        ATTRIBUTES.iter().all(|&(name, metric)| {
-            (i > leaf && matches!(metric, Metric::OffsetSize(_) | Metric::Bounds(_)))
-                || !node.attrs.contains_key(name)
-        })
+        local_metrics(
+            node,
+            || local_size(i),
+            || ancestors(doc, i).any(&offset_parent),
+        )
     })
 }
 

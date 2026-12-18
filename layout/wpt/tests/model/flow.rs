@@ -1,57 +1,73 @@
-use super::{css_whitespace, Child, Display, Document, FloatSide, Resolved, Writing};
+use super::{
+    css_whitespace, parity, Child, Display, Document, FloatSide, Position, Resolved, Writing,
+};
 use crate::mutations::ScriptAction;
+use std::collections::BTreeSet;
 
-/// In ordinary block flow a preceding line box can move later siblings but
-/// cannot size them (CSS 2 §9.4.1, §10.3.3, §10.6.3). Leave its unmeasured
-/// text out of shaping only when no check can observe that translation or
-/// the height of its ancestors. Both browser documents keep the text and
-/// must still pass the full viewport check.
-pub(super) fn independent_leading_text(
+/// In normal block flow the lines in one block can move a sibling without
+/// changing its available width or indefinite height basis (CSS 2 §9.4.1,
+/// §10.3.3, §10.5). Both browser documents still lay out every line.
+pub(super) fn independent_text(
     doc: &Document<'_>,
     styles: &[Resolved],
+    computed: &[parity::Computed],
     has_generated_boxes: bool,
-) -> Option<usize> {
+) -> Option<BTreeSet<usize>> {
+    let body = doc.elements.iter().position(|node| node.name == "body")?;
+    let plain_block = |i: usize| {
+        styles[i].only_margins
+            && styles[i].writing == Writing::default()
+            && styles[i].display == Display::Block
+    };
     if has_generated_boxes
-        || styles
-            .iter()
-            .any(|s| s.positioned || s.float != FloatSide::None)
+        || !styles[0].unstyled
+        || !plain_block(0)
+        || !plain_block(body)
+        || styles.iter().enumerate().any(|(i, s)| {
+            s.positioned
+                || s.float != FloatSide::None
+                || computed[i].style.position == Position::Sticky
+        })
         || doc.actions.iter().any(|action| match action {
-            ScriptAction::SetDataAttr { .. }
-            | crate::mutations::ScriptAction::SetViewportSize { .. } => true,
+            ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. } => true,
             ScriptAction::SetStyle { prop, .. } => !matches!(prop.as_str(), "width" | "height"),
             _ => false,
         })
     {
         return None;
     }
-    let body = doc.elements.iter().position(|node| node.name == "body")?;
-    let mut first = None;
+    let mut labels = BTreeSet::new();
     for child in &doc.elements[body].children {
         match child {
             Child::Text(text) if !css_whitespace(text) => return None,
             Child::Element(id) if !styles[*id].hidden => {
+                let i = *id;
                 if !matches!(
-                    styles[*id].display,
+                    styles[i].display,
                     Display::Block | Display::FlowRoot | Display::Flex | Display::Grid
                 ) {
                     return None;
                 }
-                first.get_or_insert(*id);
+                let contents = &doc.elements[i].children;
+                if plain_block(i)
+                    && !styles[i].font.monospace()
+                    && contents.iter().all(|c| matches!(c, Child::Text(_)))
+                    && contents
+                        .iter()
+                        .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+                {
+                    labels.insert(i);
+                }
             }
             _ => (),
         }
     }
-    let first = first?;
-    let plain_block = |i: usize| {
-        styles[i].unstyled
-            && styles[i].writing == Writing::default()
-            && styles[i].display == Display::Block
-    };
-    let text = &doc.elements[first].children;
-    ([0, body, first].into_iter().all(plain_block)
-        && !styles[first].font.monospace()
-        && !text.is_empty()
-        && text.iter().all(|c| matches!(c, Child::Text(_)))
-        && crate::compare::only_later_sizes(doc, first))
-    .then_some(first)
+    // Every relative ancestor below the body belongs to a sibling
+    // subtree. Subtracting its origin cancels the translation.
+    let local = |i| i > body && !labels.contains(&i);
+    (!labels.is_empty()
+        && crate::compare::only_subtree_geometry(doc, local, |i| {
+            local(i) && computed[i].style.position == Position::Relative
+        }))
+    .then_some(labels)
 }

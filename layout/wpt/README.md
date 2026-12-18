@@ -249,14 +249,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   recomputing other declarations fixed in the reading.
 
   In [normal block flow](https://www.w3.org/TR/CSS22/visuren.html#block-formatting),
-  a leading text block can shift later siblings without changing their sizes.
-  The converter can leave that text unshaped when the root, body and first
-  block are unstyled and horizontal, the block contains only text, and all
-  expectations measure border-box sizes in later sibling subtrees. The body
-  must contain only block-level boxes and collapsible whitespace. Floats,
-  out-of-flow and generated boxes, scripted expectation changes and style
-  changes other than width or height exclude this case. Both browser replays
-  retain the text and check viewport overflow.
+  a block of text can move a sibling and its descendants together. Leave
+  the text unshaped only if all expectations measure border-box sizes in
+  sibling subtrees or offsets from relatively positioned ancestors inside
+  those subtrees. Client sizes can change with pixel rounding. The horizontal
+  body may contain only block-level boxes and collapsible whitespace.
+  Require an unstyled root and allow only margins on the body and the
+  text-only blocks. Exclude floats, sticky, out-of-flow or generated boxes,
+  scripted expectation changes and style changes other than width or height.
+  Both browser replays retain the text and check viewport overflow.
 
   Anonymous flex and grid items group contiguous text across comments and elements that generate no box. A box,
   including an out-of-flow box, separates runs. Runs made entirely of document
