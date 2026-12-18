@@ -30,6 +30,7 @@ extension SessionView {
       }
     #endif
     let prevAnim = UIView.areAnimationsEnabled
+    let inheritResize = prevAnim && resizingWindowOwner(self)
     UIView.setAnimationsEnabled(false)
     defer { UIView.setAnimationsEnabled(prevAnim) }
     #if NOTES && DEVELOPMENT && !RESIDENT
@@ -92,6 +93,7 @@ extension SessionView {
     #elseif STATUS_ANNOUNCEMENTS
       let inertRoots: [UInt32]? = nil
     #endif
+    let shapeFlags = viewShapeFlags() | SceneFlag.stickyTopHeader
     for n in revision.nodes {
       let (old, children) = (
         snapshot.node(n.node),
@@ -103,15 +105,9 @@ extension SessionView {
           inertRoots?.append(n.node)
         }
       #endif
-      #if HOVER
-        let shapeFlags =
-          SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline
-      #else
-        let shapeFlags = SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline
-      #endif
       let shape =
         old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation
-        || ((old!.flags ^ n.flags) & (shapeFlags | SceneFlag.stickyTopHeader)) != 0
+        || ((old!.flags ^ n.flags) & shapeFlags) != 0
       if shape || old!.frame != n.frame { geometry.append(n.node) }
       if old == nil || old!.flags != n.flags || old!.kind != n.kind
         || old!.generation != n.generation
@@ -156,15 +152,10 @@ extension SessionView {
       let removedEntries = Set(
         revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map(\.key))
       #if BACK_GUARDS
-        #if RESIDENT
-          let navChanged =
-            whole || !removedEntries.isEmpty
-            || (usesBackGuards
-              ? changesNavigation(revision.entries, from: snapshot) : !revision.entries.isEmpty)
-        #else
-          let navChanged =
-            whole || !removedEntries.isEmpty || changesNavigation(revision.entries, from: snapshot)
-        #endif
+        let navChanged =
+          whole || !removedEntries.isEmpty
+          || (backGuardsActive
+            ? changesNavigation(revision.entries, from: snapshot) : !revision.entries.isEmpty)
         let entryChanges = navChanged ? revision.entries : UnsafeBufferPointer(start: nil, count: 0)
       #else
         let entryChanges = revision.entries
@@ -213,6 +204,7 @@ extension SessionView {
       var containers = Set<Int64>()
       let (entryNodes, navChanged) = (Set<UInt32>(), false)
     #endif
+    let writes = ScrollPositionWrites(revision, snapshot, replacing: replaced)
     let removed = revision.removals.filter { $0.table == SceneTable.node.rawValue }.map {
       UInt32(truncatingIfNeeded: $0.key)
     }
@@ -232,21 +224,47 @@ extension SessionView {
       var scrolls = Set((geometry + removed).compactMap(scrollAncestor))
     #endif
     #if NAV_CHROME
-      var removedChromeItemRoutes = Set<UInt32>()
-      for r in revision.removals where r.table == SceneTable.chromeitem.rawValue {
-        if let oldItem: ExactSceneChromeItem = snapshot.row(
-          UInt32(truncatingIfNeeded: r.key), .chromeitem)
-        {
-          removedChromeItemRoutes.insert(oldItem.route)
+      let nativeScrollRemoved =
+        nativeViewType(self) != nil
+        && removed.contains {
+          views[$0].map { affectsNativeRootScroll(self, $0) }
+            ?? (snapshot.node($0)?.kind == SceneKind.nativeview.rawValue)
         }
+      var removedChromeItemRoutes = Set<UInt32>()
+      let trackReadouts = chromeReadoutsEnabled(self)
+      for r in revision.removals
+      where r.table == SceneTable.chromeitem.rawValue
+        || (trackReadouts && r.table == SceneTable.node.rawValue)
+      {
+        let id = UInt32(truncatingIfNeeded: r.key)
+        if let old: ExactSceneChromeItem = snapshot.row(id, .chromeitem) {
+          removedChromeItemRoutes.insert(old.route)
+          if (old.flags & chromeReadoutFlag) != 0 { gates.insert(id) }
+        }
+      }
+      for r in revision.chrome_items
+      where trackReadouts && (r.flags & chromeReadoutFlag) != 0 {
+        gates.insert(r.node)
       }
     #endif
     #if SCROLL && VIEWPORT && NAV_CHROME
       // Navigation can retag a controller without moving its view.
       var checkScrollRoutes = navChanged && !scrollInsets.routes.isEmpty
+      // Removing an inline header can briefly enlarge the list before
+      // UIKit reveals the bar. Save the reader before that frame clamps it.
+      var barReaders: [(UInt32, UIScrollView, ViewportScrollInsets.Position)] = []
       let insetBarChanges =
-        revision.chrome.compactMap {
-          ((chrome($0.node)?.bar ?? 2) == 2) != ($0.bar == 2) ? $0.node : nil
+        revision.chrome.compactMap { row -> UInt32? in
+          let old = chrome(row.node)
+          guard ((old?.bar ?? 2) == 2) != (row.bar == 2) else { return nil }
+          if old != nil, row.bar != 2, row.scroll != 0,
+            scrollInsets.routes[row.scroll] == .some(row.node),
+            let list = views[row.scroll] as? UIScrollView
+          {
+            let position = ViewportScrollInsets.Position(list)
+            if !position.top { barReaders.append((row.scroll, list, position)) }
+          }
+          return row.node
         }
         + revision.removals.compactMap {
           $0.table == SceneTable.chrome.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil
@@ -257,6 +275,9 @@ extension SessionView {
         snapshot, revision, moved: statusMoves + movedRoots,
         entries: navChanged ? Array(entryNodes) : [],
         inert: inertRoots ?? [])
+    #endif
+    #if APPEARANCE && SCROLL && VIEWPORT && NAV_CHROME
+      if !whole { addTitleFrames(revision, &geometry) }
     #endif
     if !whole { addTextBoxFrames(self, revision, &geometry) }
     #if DEVELOPMENT && COLOUR_SCOPES
@@ -270,6 +291,7 @@ extension SessionView {
     #endif
     snapshot.updateGrid(revision, traitCollection.displayScale, &geometry)
     if geometry.isEmpty && applyTransformOnlyHook(self, revision, revision.header.tables, whole) {
+      settleFoldDisplay(self)
       return []
     }
     mountedRoots = newRoots
@@ -299,11 +321,20 @@ extension SessionView {
     adoptRecycledViews(recycled)
     let pairedChildSet = recycledPairedChildren(recycle, snapshot)
     #if NAVIGATION
-      if navChanged { try presentEntries(animatePush: prevAnim && !whole) }
-      #if BACK_GUARDS && RESIDENT
-        if usesBackGuards { applyBackGuards(revision.entries) }
-      #elseif BACK_GUARDS
-        applyBackGuards(revision.entries)
+      if navChanged {
+        try presentEntries(animatePush: prevAnim && !whole)
+        // A retained scroll view can already expose its accessibility elements while still
+        // blocking touches. Select gates from the change in coverage before updating views.
+        if !whole {
+          let changedEntries: [UInt32] = entryNodes.filter {
+            snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0)
+          }
+          gates.formUnion(snapshot.subtree(changedEntries))
+        }
+      }
+      syncControllerMargins(self, revision, navChanged)
+      #if BACK_GUARDS
+        if backGuardsActive { applyBackGuards(revision.entries) }
       #endif
     #endif
     publishShownInputs(snapshot, session)
@@ -356,16 +387,27 @@ extension SessionView {
     #endif
     prepareRowRasterApply(
       self, snapshot, &touched, &gates, &geometry, &replaced, &reordered, &movedChildren, removed)
+    var readoutRoutes = Set<UInt32>()
+    let watchReadouts = chromeReadoutsEnabled(self)
+    captureFoldPaint(self, enabled: prevAnim && !whole)
     #if COLOUR_SCOPES
       var created: [UInt32] = []
-      for id in touched {
-        let previous = appliesScopes ? views[id] : nil
-        update(id, skipAccess: gates.contains(id))
-        if appliesScopes, let view = views[id], view !== previous { created.append(id) }
-      }
+      let trackViews = appliesScopes || watchReadouts
     #else
-      for id in touched { update(id, skipAccess: gates.contains(id)) }
+      let trackViews = watchReadouts
     #endif
+    for id in touched {
+      let prev = trackViews ? views[id] : nil
+      update(id, skipAccess: gates.contains(id))
+      guard trackViews, views[id] !== prev else { continue }
+      #if COLOUR_SCOPES
+        if appliesScopes && views[id] != nil { created.append(id) }
+      #endif
+      if watchReadouts, let route = chromeReadoutRoute(self, id, snapshot) {
+        readoutRoutes.insert(route)
+        gates.insert(id)
+      }
+    }
     #if NAVIGATION
       var activeEntries = navChanged ? snapshot.entries : []
       #if NATIVE_HINTS
@@ -450,99 +492,118 @@ extension SessionView {
       }
     }
     let (frameSet, orderSet, tailSet) = (Set(frames), Set(ordered), Set(tailOrdered))
-    orderIndex = [:]
-    orderKeeps.removeAll(keepingCapacity: true)
-    var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
-    for id in mountOrder(ordered + tailOrdered + frames)
-    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {
-      #if SCROLL || NOTES
-        let mounting = views[id]
-        let previousParent = mounting?.superview
-        if mounting is UIScrollView && !(mounting is UITextView) { scrolls.insert(id) }
-        if let scroll = previousParent as? UIScrollView, !(scroll is UITextView) {
-          scrolls.insert(UInt32(scroll.tag))
-        }
-      #endif
-      #if NAVIGATION && NATIVE_HINTS
-        if !whole && (orderSet.contains(id) || tailSet.contains(id)),
-          let outlet = navigation[id]?.view, let parent = outlet.superview
-        {
-          worked("ordered", id)
-          parent.bringSubviewToFront(outlet)
-          self.reordered(parent)
-        }
-      #endif
-      let mountedTarget = mount(
-        id, ordering: orderSet.contains(id), tail: tailSet.contains(id),
-        framing: frameSet.contains(id), skipOrder: skipOrder, lastView: &lastView,
-        lastLayer: &lastLayer)
-      #if SCROLL && VIEWPORT && NAV_CHROME
-        // A reparented group carries its lists without remounting them.
-        if !checkScrollRoutes, previousParent !== mountedTarget, let mounting,
-          !replacedSet.contains(id), mounting.superview !== previousParent
-        {
-          checkScrollRoutes = true
-        }
-      #endif
-      #if ACCESSIBILITY_HIDDEN
-        worked("hidden-visit", id)
-        projectHidden(id, nil)
-      #endif
-      #if SCROLL || NOTES
-        if let scroll = mountedTarget as? UIScrollView, !(scroll is UITextView) {
-          scrolls.insert(UInt32(scroll.tag))
-        } else if let scroll = scrollAncestor(id) {
-          scrolls.insert(scroll)
-        }
-      #endif
-    }
-    orderIndex = nil
-    orderKeeps.removeAll(keepingCapacity: true)
     #if SCROLL || NOTES
       #if VIEWPORT && SCROLL
         var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+        var shortened: [UIScrollView] = []
       #endif
-      scrolls.formUnion(revision.scroll_extents.map(\.node))
-      for removal in revision.removals where removal.table == SceneTable.scrollextent.rawValue {
-        scrolls.insert(UInt32(truncatingIfNeeded: removal.key))
-      }
-      for id in scrolls {
-        if let scroll = views[id] as? UIScrollView, !(scroll is UITextView) {
-          let scrollRow: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)
-          let dismissal =
-            UIScrollView.KeyboardDismissMode(
-              rawValue: Int(scrollRow?.keyboard_dismissal ?? 0)) ?? .none
-          if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
-          let size = snapshot.scrollExtent(id)
-          if scroll.contentSize != size {
-            #if VIEWPORT && SCROLL
-              if scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }
-            #endif
-            scroll.contentSize = size
+      func resizeScroll(_ scroll: UIScrollView, _ id: UInt32, _ size: CGSize) {
+        guard scroll.contentSize != size else { return }
+        #if VIEWPORT && SCROLL
+          if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) {
+            positions[id] = .init(scroll)
           }
-          #if APPEARANCE
-            if let sceneScroll = scroll as? SceneScroll {
-              sceneScroll.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
-            }
+        #endif
+        scroll.contentSize = size
+      }
+      preGrowScrollExtents(
+        revision.scroll_extents, frameSet: frameSet, scrolls: &scrolls, resize: resizeScroll)
+    #endif
+    var nativeParentChanged = false
+    applyFoldLayout(self, enabled: prevAnim && !whole, frames: frames, replaced: replacedSet) {
+      // Only the retained frames join UIKit’s resize. Keep configuration
+      // and navigation changes out of the surrounding animation.
+      let animateFrames = inheritResize && !whole && !navChanged
+      if animateFrames { UIView.setAnimationsEnabled(true) }
+      defer { if animateFrames { UIView.setAnimationsEnabled(false) } }
+      orderIndex = [:]
+      orderKeeps.removeAll(keepingCapacity: true)
+      var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
+      for id in mountOrder(ordered + tailOrdered + frames)
+      where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {
+        let framing = frameSet.contains(id)
+        #if SCROLL || NOTES
+          let mounting = views[id]
+          let previousParent = mounting?.superview
+          let port = mounting as? UIScrollView
+          #if VIEWPORT && SCROLL
+            let oldHeight = framing ? port?.bounds.height : nil
           #endif
+          if let port, !(port is UITextView) { scrolls.insert(id) }
+          if let scroll = previousParent as? UIScrollView, !(scroll is UITextView) {
+            scrolls.insert(UInt32(scroll.tag))
+          }
+        #endif
+        #if NAVIGATION && NATIVE_HINTS
+          if !whole && (orderSet.contains(id) || tailSet.contains(id)),
+            let outlet = navigation[id]?.view, let parent = outlet.superview
+          {
+            worked("ordered", id)
+            parent.bringSubviewToFront(outlet)
+            self.reordered(parent)
+            // The navigation controller owns this view. The scene's view index
+            // cannot use it to decide which siblings are already in order.
+            let key = ObjectIdentifier(parent)
+            orderKeeps[key] = []
+            lastView[key] = outlet
+            lastLayer[key] = outlet.layer
+          }
+        #endif
+        let nativeBefore = views[id].flatMap {
+          affectsNativeRootScroll(self, $0) ? $0.superview : nil
         }
+        let mountedTarget = mount(
+          id, ordering: orderSet.contains(id), tail: tailSet.contains(id),
+          framing: framing, skipOrder: skipOrder, lastView: &lastView,
+          lastLayer: &lastLayer)
+        #if SCROLL && VIEWPORT
+          if let oldHeight, let port, !(port is UITextView), port.bounds.height < oldHeight {
+            shortened.append(port)
+          }
+        #endif
+        if !nativeParentChanged, let mountedView = views[id],
+          affectsNativeRootScroll(self, mountedView),
+          mountedView.superview !== nativeBefore
+        {
+          nativeParentChanged = true
+        }
+        #if SCROLL && VIEWPORT && NAV_CHROME
+          // A reparented group carries its lists without remounting them.
+          if !checkScrollRoutes, previousParent !== mountedTarget, let mounting,
+            !replacedSet.contains(id), mounting.superview !== previousParent
+          {
+            checkScrollRoutes = true
+          }
+        #endif
+        #if ACCESSIBILITY_HIDDEN
+          worked("hidden-visit", id)
+          projectHidden(id, nil)
+        #endif
+        #if SCROLL || NOTES
+          if let scroll = mountedTarget as? UIScrollView, !(scroll is UITextView) {
+            scrolls.insert(UInt32(scroll.tag))
+          } else if let scroll = scrollAncestor(id) {
+            scrolls.insert(scroll)
+          }
+        #endif
       }
+      orderIndex = nil
+      orderKeeps.removeAll(keepingCapacity: true)
+    }
+    #if SCROLL || NOTES
+      syncScrollExtents(
+        &scrolls, removals: revision.removals, snapshot: snapshot, resize: resizeScroll)
     #endif
-    var gateSubtrees = snapshot.subtree(movedChildren)
-    #if NAVIGATION
-      if navChanged {
-        gateSubtrees += snapshot.subtree(
-          entryNodes.filter {
-            snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0)
-          })
-      }
-    #endif
+    let movedSubtrees = snapshot.subtree(movedChildren)
     #if ACCESSIBILITY_HIDDEN
       if !whole { projectUnmountedHidden() }
-      gates.formUnion(gateSubtrees)
+      gates.formUnion(movedSubtrees)
     #else
       gates.formUnion(
-        gateSubtrees.filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) })
+        movedSubtrees.filter {
+          views[$0]?.accessibilityElementsHidden
+            != (chromeReadoutInert(self, $0, snapshot) ?? snapshot.inert($0))
+        })
     #endif
     #if AUTHORED_INERT
       let (inertNodes, effectiveInert, inputInert) = inertGateProjection(snapshot, inertRoots)
@@ -568,7 +629,9 @@ extension SessionView {
             ? outlets
             : outlets.union(
               navigationAncestors.compactMap { $0.value.isDisjoint(with: changed) ? nil : $0.key })
-          if navChanged || navContainer || !affected.isEmpty {
+          if navChanged || navContainer || !affected.isEmpty
+            || !frameSet.isDisjoint(with: navigation.keys)
+          {
             if whole {
               navigationAncestors.removeAll()
             } else {
@@ -577,7 +640,9 @@ extension SessionView {
             layoutEntries()
           }
         #else
-          if navChanged || navContainer { layoutEntries() }
+          if navChanged || navContainer || !frameSet.isDisjoint(with: navigation.keys) {
+            layoutEntries()
+          }
         #endif
       }
     #endif
@@ -612,11 +677,14 @@ extension SessionView {
       #endif
       applyTextAreaGate(self, view, enabled: enabled, node: n)
       applyTextSelection(self, id, view, enabled)
-      let inertValue = effectiveInert(id)
+      let readoutHidden = chromeReadoutInert(self, id, snapshot)
+      let inertValue = readoutHidden ?? effectiveInert(id)
       #if ACCESSIBILITY_HIDDEN
-        projectHidden(id, effectiveInert)
+        projectHidden(id, { chromeReadoutInert(self, $0, snapshot) ?? effectiveInert($0) })
       #else
-        if inertValue || accessCustom.contains(id) { view.accessibilityElementsHidden = inertValue }
+        if inertValue || accessCustom.contains(id) || readoutHidden != nil {
+          view.accessibilityElementsHidden = inertValue
+        }
       #endif
       syncAccess(view, id, n, snapshot, inert: inertValue)
       vectorAccessibilitySeed(view)
@@ -630,7 +698,11 @@ extension SessionView {
       #elseif SCROLL
         applyScrollInsets(cover: cover, barChanges: [], positions: positions)
       #endif
+      #if SCROLL
+        for scroll in shortened { revealResizedEditor(scroll, in: self) }
+      #endif
     #endif
+    writes.apply(to: views)
     #if NAV_CHROME
       let coverage =
         whole
@@ -640,14 +712,40 @@ extension SessionView {
             + revision.removals.filter { $0.table == SceneTable.covered.rawValue }.map {
               UInt32(truncatingIfNeeded: $0.key)
             })
+      let nativeScrollChanged =
+        nativeScrollRemoved || nativeParentChanged
+        || (nativeViewType(self) != nil
+          && (touched.contains { snapshot.node($0)?.kind == SceneKind.nativeview.rawValue }
+            || revision.removals.contains { $0.table == SceneTable.nativeviewdata.rawValue }))
       let chromeChanged =
-        navChanged || !replaced.isEmpty || !revision.chrome.isEmpty
+        navChanged || !replaced.isEmpty || !revision.chrome.isEmpty || nativeScrollChanged
         || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
-      var itemRoutes = removedChromeItemRoutes
+      var itemRoutes = removedChromeItemRoutes.union(readoutRoutes)
       for row in revision.chrome_items { itemRoutes.insert(row.route) }
+      // A wrapper can change groups without changing any button row.
+      if !chromeChanged,
+        !reordered.isEmpty || !revision.roles.isEmpty
+          || revision.removals.contains(where: { $0.table == SceneTable.authored.rawValue })
+      {
+        for route in ancestors where entryByNode[route] != nil {
+          if let header = chrome(route)?.header, header != 0,
+            touched.contains(header) || ancestors.contains(header)
+          {
+            itemRoutes.insert(route)
+          }
+        }
+      }
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
         nodesRemoved: !removed.isEmpty)
+      #if SCROLL && VIEWPORT
+        for (id, list, position) in barReaders where views[id] === list {
+          restoreBarReader(list, position)
+        }
+      #endif
+      #if BUTTON
+        refreshChromeItemTints(touched)
+      #endif
       if !chromeChanged { refreshChromeTitles(touched) }
       refreshChromeBadges(self, touched, ancestors)
       let titleCoverageChanged = chromeChanged || !coverage.isEmpty
@@ -655,7 +753,7 @@ extension SessionView {
       let titleCoverageChanged = false
     #endif
     #if VIEWPORT
-      fitViewport(cover: cover)
+      applyViewportFit(cover: cover, revision: revision)
     #endif
     refreshFitDetents(self, geometry)
     applyNativeAppearances(touched, gates)
@@ -669,8 +767,11 @@ extension SessionView {
           revision, mounted: created + replaced + reparented + movedRoots + entryScope)
       }
     #endif
-    #if APPEARANCE && (SCROLL || NOTES)
-      applySectionHeaders(self, snapshot, scrolls, touched)
+    #if APPEARANCE
+      groupedLines.apply(self, snapshot, touched, ancestors)
+      #if SCROLL || NOTES
+        applySectionHeaders(self, snapshot, scrolls, touched)
+      #endif
     #endif
     announceModal()
     #if ALERTS
@@ -684,6 +785,7 @@ extension SessionView {
     #endif
     syncReorderScene()
     syncTabBarHostHook(self)
+    syncArrangements(self, revision)
     flushPendingBeginRefreshingHook(self)
     applyTransformDeltaHook(self, revision)
     syncMotionApplyHook(self, touched.union(gates))
@@ -692,29 +794,9 @@ extension SessionView {
     #if REPORTS && SCROLL
       recordMountedScrollOrigins(scrolls)
     #endif
+    applySystemBars(self, revision)
     return autofocus
   }
-  func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
-    #if ACCESSIBILITY
-      return accessibleTree(root, forAutomation: forAutomation)
-    #else
-      return baseAccessibility(root, forAutomation: forAutomation)
-    #endif
-  }
-  #if APPEARANCE
-    private func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
-      var stack = snapshot.children(scrollId)
-      while let id = stack.popLast() {
-        if let v = views[id],
-          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
-        {
-          return true
-        }
-        stack.append(contentsOf: snapshot.children(id))
-      }
-      return false
-    }
-  #endif
   private func geometryFrames(
     _ roots: [UInt32], replaced: Set<UInt32>, _ snapshot: Snapshot
   ) -> [UInt32] {
@@ -784,10 +866,14 @@ extension SessionView {
       retireScrollInset(id, view, keepingDisplay: departing)
     #endif
     retireScrollEdgeHook(self, id, view, departing)
-    if let view, !nativeSearchField(view) && !departing && !poolRemovedView(id, view) {
+    if let view,
+      !nativeSearchField(view) && !departing
+        && (chromeOwnsReadoutView(self, id, view) || !poolRemovedView(id, view))
+    {
       view.removeFromSuperview()
     }
     #if APPEARANCE
+      groupedLines.retire(id, departing)
       if let layer = layers.removeValue(forKey: id) {
         paintCache.removeValue(forKey: ObjectIdentifier(layer))
         #if NAVIGATION || ALERTS
@@ -798,16 +884,6 @@ extension SessionView {
       }
       retireBoxShadowHook(self, id)
     #endif
-  }
-  func platformFont(_ id: UInt32) -> UIFont {
-    if let heading = headingFont(id) {
-      return resolveFontFamilyHook(self, id, styledFont(id, heading))
-    }
-    let body = bodyFont ?? .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-    bodyFont = body
-    let size = snapshot?.font(id) ?? Float(body.pointSize)
-    let base = bodyTextFont(self, body, size)
-    return resolveFontFamilyHook(self, id, styledFont(id, base))
   }
   // UILabel derives its own name only from directly rendered text. A text
   // container can instead take its name from descendants in the scene.
@@ -834,8 +910,10 @@ extension SessionView {
     if hasLabel || !paragraphOwner(self, id) || role == .none {
       view.accessibilityLabel =
         (role == .none || role == .list || role == .listitem) && !hasLabel ? "" : s.name(id)
+    } else if view is UIControl {
+      nameInlineControl(self, id)
     }
-    setSceneTraits(self, view, role.traits.union(disabled ? .notEnabled : []))
+    setSceneTraits(self, view, role.traits(for: n.kind).union(disabled ? .notEnabled : []))
     if !(view is UIImageView) && !isVideoViewHook(self, view) && !isNativeViewHook(self, view) {
       view.isAccessibilityElement = role != .none && role != .list && role != .listitem
     }
@@ -883,9 +961,6 @@ extension SessionView {
         : n.flags & SceneFlag.scrolls != 0
           ? PlatformScroll.self
           : (n.kind == SceneKind.box.rawValue ? PlatformBox.self : PlatformLabel.self)
-      #if IMAGES
-        if n.kind == SceneKind.image.rawValue { type = SceneImageView.self }
-      #endif
       if n.kind == SceneKind.canvas.rawValue, let canvasType = canvasViewType() {
         type = canvasType
       }
@@ -898,36 +973,7 @@ extension SessionView {
       if n.kind == SceneKind.text.rawValue, let glyphType = tier2TextViewType(id) {
         type = glyphType
       }
-      #if VECTORS
-        if n.kind == SceneKind.svg.rawValue { type = SceneVectorView.self }
-      #endif
-      #if FIELD
-        if n.kind == SceneKind.field.rawValue {
-          if n.flags & SceneFlag.fieldMultiline != 0, let areaType = textAreaViewType(self) {
-            type = areaType
-          } else {
-            type = (views[id] as? UITextField).map { Swift.type(of: $0) } ?? PlatformTextField.self
-          }
-        }
-      #endif
-      #if BUTTON
-        if n.kind == SceneKind.button.rawValue { type = SceneButton.self }
-      #endif
-      type = sliderViewType(self, n.kind) ?? type
-      if n.kind == SceneKind.file.rawValue, let picker = filePickerType(self) {
-        type = picker
-      }
-      if n.kind == SceneKind.date.rawValue || n.kind == SceneKind.time.rawValue,
-        let pickerType = datePickerType(self)
-      {
-        type = pickerType
-      }
-      if n.kind == SceneKind.select.rawValue, let selectType = selectViewType(self) {
-        type = selectType
-      }
-      if n.kind == SceneKind.switch.rawValue, let switchType = switchViewType(self) {
-        type = switchType
-      }
+      type = selectedViewType(self, n) ?? type
       #if ACCESSIBILITY
         type = separatorViewType(self, id, type)
         if let progress = progressType(n) { type = progress }
@@ -944,6 +990,7 @@ extension SessionView {
         {
           type = PlainTypographyLabel.self
         }
+        type = inlineTextType(self, n, type)
         type = textBoxType(self, id, type)
       #endif
       if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
@@ -960,23 +1007,11 @@ extension SessionView {
         worked("created", id)
         if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
       } else {
-        if let custom = makeSelectViewHook(self, type) ?? makeSwitchViewHook(self, type) {
-          view = custom
-        } else {
-          #if BUTTON
-            view = type == SceneButton.self ? SceneButton(type: .system) : type.init()
-            (view as? SceneButton)?.host = self
-          #else
-            view = type.init()
-          #endif
-        }
+        view = makeControlView(self, type) ?? type.init()
         if n.flags & SceneFlag.pressable != 0 && !isSystemPicker(self, view) {
           (view as? UIControl)?.addTarget(self, action: #selector(press(_:)), for: .touchUpInside)
         }
-        #if FIELD
-          if let field = view as? UITextField { installField(field) }
-          installTextAreaView(self, view)
-        #endif
+        installEditor(self, view)
         #if APPEARANCE
           (view as? SceneScroll)?.host = self
           (view as? SceneBox)?.host = self
@@ -995,6 +1030,7 @@ extension SessionView {
         if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
         (views[id], view.tag) = (view, Int(id))
       }
+      applyViewMargins(self, view, id)
       updateHover(view, n)
       bindSpringLink(self, view, n)
       bindDragLink(self, view, n)
@@ -1006,11 +1042,7 @@ extension SessionView {
     applyForegroundBlur(self, id)
     prepareButtonMaterialHook(self, id)
     controlFace(id)
-    selectFaceHook(self, id)
-    sliderFaceHook(self, id)
-    switchFaceHook(self, id)
-    filePickerFace(self, id)
-    datePickerFace(self, id)
+    applyControlFace(self, id, n.kind)
     bindPressFeedback(self, id)
     vectorFace(id)
     hrefFace(id)
@@ -1041,7 +1073,7 @@ extension SessionView {
         (parent, frame.origin.x) = (c.view, frame.origin.x + rect.minX)
         frame.origin.y += rect.minY
       }
-      if parent == nil { parent = resultParent(self, id) }
+      if parent == nil { parent = arrangedParent(self, id) ?? resultParent(self, id) }
       if parent == nil { entryPlacement(id) }
     #endif
     var anchor: Int64 = -1
@@ -1068,33 +1100,11 @@ extension SessionView {
     if n.kind == SceneKind.text.rawValue { drawn.size = frame.size }
     return (resolved, drawn)
   }
-  func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
-    guard
-      layer.superlayer !== parent
-        || parent.sublayers.flatMap({ s in
-          s.firstIndex(of: upper).map { $0 > 0 && s[$0 - 1] === layer }
-        }) != true
-    else { return }
-    parent.insertSublayer(layer, below: upper)
-  }
-  private func position(
-    _ item: AnyObject, in container: AnyObject, _ children: @autoclosure () -> [AnyObject]
-  ) -> Int? {
-    guard orderIndex != nil else { return children().firstIndex { $0 === item } }
-    let key = ObjectIdentifier(container)
-    if orderIndex?[key] == nil {
-      var index = [ObjectIdentifier: Int]()
-      for (i, child) in children().enumerated() { index[ObjectIdentifier(child)] = i }
-      orderIndex?[key] = index
-    }
-    return orderIndex?[key]?[ObjectIdentifier(item)]
-  }
   private func keeping(_ target: UIView) -> Set<ObjectIdentifier> {
     let key = ObjectIdentifier(target)
     if let held = orderKeeps[key] { return held }
     let roots = target === self ? mountedRoots : (snapshot?.children(UInt32(target.tag)) ?? [])
-    var at = [ObjectIdentifier: Int]()
-    for (i, l) in (target.layer.sublayers ?? []).enumerated() { at[ObjectIdentifier(l)] = i }
+    let at = childPositions(target.layer.sublayers ?? [])
     var placed: [(ObjectIdentifier, Int)] = []
     var pending = Array(roots.reversed())
     while let id = pending.popLast() {
@@ -1139,41 +1149,40 @@ extension SessionView {
     orderKeeps[key] = keep
     return keep
   }
-  private func reordered(_ view: UIView) {
-    orderIndex?[ObjectIdentifier(view)] = nil
-    orderIndex?[ObjectIdentifier(view.layer)] = nil
-  }
   func mount(_ id: UInt32, ordering: Bool = true, framing: Bool = true) {
     var (lv, ll) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
     _ = mount(
       id, ordering: ordering, tail: false, framing: framing, skipOrder: false,
       lastView: &lv, lastLayer: &ll)
   }
-  @discardableResult private func mount(
+  @discardableResult func mount(
     _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool, skipOrder: Bool,
     lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
   ) -> UIView? {
     guard let (target, frame) = placement(id) else { return nil }
     let key = ObjectIdentifier(target)
     var moved = false
-    func behind(
-      _ item: AnyObject, _ prev: AnyObject?, in container: AnyObject,
-      _ list: @autoclosure () -> [AnyObject]
-    ) -> Bool {
-      guard let prev else { return position(item, in: container, list()) != 0 }
-      guard let i = position(item, in: container, list()),
-        let p = position(prev, in: container, list())
-      else { return true }
-      return i <= p
-    }
     if let object = views[id] {
       #if ALERTS && FIELD
         if adoptedPromptFields.contains(id) { return target }
       #endif
       if nativeSearchField(object) { return target }
+      if let snapshot, chromeOwnsReadoutView(self, id, object),
+        chromeReadoutRoute(self, id, snapshot) != nil
+      {
+        return target
+      }
       if mountTabBarAccessoryHook(self, id, object, frame, framing) { return target }
+      let instantFrame = foldInstantFrame(self, id, object, target)
       // Insertion can call the native child's didMoveToWindow synchronously.
-      let placed = framing && frameNewNativeView(self, object, frame)
+      var placed = false
+      if framing {
+        if instantFrame {
+          UIView.performWithoutAnimation { placed = frameNewNativeView(self, object, frame) }
+        } else {
+          placed = frameNewNativeView(self, object, frame)
+        }
+      }
       if tail && !skipOrder {
         worked("parented", id)
         target.addSubview(object)
@@ -1216,7 +1225,24 @@ extension SessionView {
           // when the label's origin is on a pixel. Never lose a final line.
           backing.size.height = ceil(backing.height * scale) / scale
         }
-        frameView(object, backing)
+        var resolved = stripBacking(object, backing)
+        #if APPEARANCE && SCROLL && VIEWPORT && NAV_CHROME
+          if object is SceneScroll {
+            resolved = titleBacking(id, target, resolved)
+          }
+        #endif
+        if instantFrame {
+          UIView.performWithoutAnimation {
+            cancelFoldAnimations(self, object.layer, verticalOnly: false)
+            frameView(object, resolved)
+            if object is UIControl || object is UIVisualEffectView {
+              (object as? UIButton)?.updateConfiguration()
+              object.layoutIfNeeded()
+            }
+          }
+        } else {
+          foldFrameView(self, id, object) { frameView(object, resolved) }
+        }
       }
       if object is UIScrollView { locateScrollInset(id, under: target) }
     }
@@ -1265,16 +1291,11 @@ private func prepareRowRasterApply<T: UIView>(
   _: T, _: Snapshot, _: inout Set<UInt32>, _: inout Set<UInt32>, _: inout [UInt32],
   _: inout [UInt32], _: inout [UInt32], _: inout [UInt32], _: [UInt32]
 ) {}
-@inline(__always)
-private func finishRowRasterApply<T: UIView>(_: T, _: Snapshot) {}
+@inline(__always) private func finishRowRasterApply<T: UIView>(_: T, _: Snapshot) {}
 // Opt-in multiline textarea hooks (`LLP 1245.000` S2, `P9`); concrete `Links.swift`
 // overloads outrank these only when the plan contains a `textarea`.
-@inline(__always)
-private func textAreaViewType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always)
-private func installTextAreaView<T: UIView>(_: T, _: UIView) {}
-@inline(__always)
-private func retireTextArea<T: UIView>(_: T, _: UInt32, _: UIView) {}
+@inline(__always) private func installEditor<T: UIView>(_: T, _: UIView) {}
+@inline(__always) private func retireTextArea<T: UIView>(_: T, _: UInt32, _: UIView) {}
 @inline(__always)
 func applyTextAreaGate<T: UIView>(_: T, _: UIView, enabled: Bool, node: ExactSceneNode) {}
 @inline(__always)
@@ -1296,6 +1317,8 @@ private func retireNativeView<T: UIView>(_: T, _: UIView) {}
 @inline(__always)
 private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 @inline(__always)
+private func affectsNativeRootScroll<T: UIView>(_: T, _: UIView) -> Bool { false }
+@inline(__always)
 private func materialFace<T: UIView>(_: T, _: UInt32) {}
 @inline(__always)
 private func prepareButtonMaterialHook<T: UIView>(_: T, _: UInt32) {}
@@ -1303,14 +1326,25 @@ private func prepareButtonMaterialHook<T: UIView>(_: T, _: UInt32) {}
 private func materialMountTargetHook<T: UIView>(_: T, _ view: UIView) -> UIView { view }
 @inline(__always)
 private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDisplay: Bool) {}
-@inline(__always) private func resolveFontFamilyHook<T: UIView>(_: T, _: UInt32, _ f: UIFont)
-  -> UIFont
-{ f }
 @inline(__always) private func syncTabBarHostHook<T: UIView>(_: T) {}
 @inline(__always) private func mountTabBarAccessoryHook<T: UIView>(
   _: T, _: UInt32, _: UIView, _: CGRect, _: Bool
 ) -> Bool { false }
 @inline(__always) private func retireTabBarAccessoryHook<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func nameInlineControl<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func inlineTextType<T: UIView>(
+  _: T, _: ExactSceneNode, _ type: UIView.Type
+)
+  -> UIView.Type
+{ type }
+@inline(__always) private func chromeReadoutsEnabled<T>(_: T) -> Bool { false }
+@inline(__always) private func chromeOwnsReadoutView<T>(_: T, _: UInt32, _: UIView) -> Bool {
+  false
+}
+@inline(__always) private func chromeReadoutRoute<T>(_: T, _: UInt32, _: Snapshot) -> UInt32? {
+  nil
+}
+@inline(__always) private func chromeReadoutInert<T>(_: T, _: UInt32, _: Snapshot) -> Bool? { nil }
 @inline(__always) private func textBoxType<T: UIView>(_: T, _: UInt32, _ type: UIView.Type)
   -> UIView.Type
 { type }
@@ -1323,23 +1357,12 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func retireBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func mountBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func sliderViewType<T>(_: T, _: UInt32) -> UIView.Type? { nil }
-@inline(__always) private func sliderFaceHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func filePickerType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always) private func filePickerFace<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func datePickerType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always) private func datePickerFace<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func selectViewType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always) private func makeSelectViewHook<T: UIView>(_: T, _: UIView.Type) -> UIView? {
+@inline(__always) private func selectedViewType<T>(_: T, _: ExactSceneNode) -> UIView.Type? { nil }
+@inline(__always) private func applyControlFace<T>(_: T, _: UInt32, _: UInt32) {}
+@inline(__always) private func makeControlView<T: UIView>(_: T, _: UIView.Type) -> UIView? {
   nil
 }
 @inline(__always) private func bindPressFeedback<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func selectFaceHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func switchViewType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always) private func makeSwitchViewHook<T: UIView>(_: T, _: UIView.Type) -> UIView? {
-  nil
-}
-@inline(__always) private func switchFaceHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) func syncBoxShadowTransformHook<T: UIView>(
   _: T, _: UInt32, _: CATransform3D
 ) {}
@@ -1365,16 +1388,13 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 @inline(__always) private func retireMotionHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func acceptsOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func refreshFitDetents<T: UIView>(_: T, _: [UInt32]) {}
-
-@inline(__always) private func publishShownInputs<T>(_: T, _: UnsafeMutableRawPointer?) {}
+@inline(__always) func publishShownInputs<T>(_: T, _: UnsafeMutableRawPointer?) {}
 @inline(__always) private func retainDepartingDialogLayers<T: UIView>(
   _: T, replaced _: [UInt32], animated _: Bool
 ) {}
-
 @inline(__always) private func separatorViewType<T: UIView>(_: T, _: UInt32, _ type: UIView.Type)
   -> UIView.Type
 { type }
-
 @inline(__always) private func selectableParagraphType<T: UIView>(
   _: T, _: UInt32, _ type: UIView.Type
 ) -> UIView.Type { type }
@@ -1382,19 +1402,31 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
   -> UIView.Type
 { type }
 @inline(__always) private func applyForegroundBlur<T: UIView>(_: T, _: UInt32) {}
-
-@inline(__always) private func bodyTextFont<T: UIView>(_: T, _ body: UIFont, _ size: Float)
-  -> UIFont
-{
-  size == Float(body.pointSize) ? body : body.withSize(CGFloat(size))
-}
 @inline(__always) private func applyTextSelection<T: UIView>(_: T, _: UInt32, _: UIView, _: Bool) {}
 @inline(__always) private func retireTextSelection<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func refreshTextSelection<T: UIView>(_: T) {}
-
 @inline(__always) private func isSystemPicker<T: UIView>(_: T, _: UIView) -> Bool { false }
-
 @MainActor @inline(__always)
 private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {
   view.accessibilityTraits = traits
 }
+@inline(__always) private func stripBacking<T: UIView>(_: T, _ frame: CGRect) -> CGRect { frame }
+@inline(__always) private func syncArrangements<T: UIView>(_: T, _: Revision) {}
+@inline(__always) private func arrangedParent<T: UIView>(_: T, _: UInt32) -> UIView? { nil }
+@inline(__always) private func applySystemBars<T: UIView>(_: T, _: Revision) {}
+@inline(__always) private func syncControllerMargins<T: UIView>(_: T, _: Revision, _: Bool) {}
+@inline(__always) private func applyViewMargins<T: UIView>(_: T, _: UIView, _: UInt32) {}
+@inline(__always) private func revealResizedEditor<T: UIView>(_: UIScrollView, in _: T) {}
+@MainActor @inline(__always)
+private func foldFrameView<T: UIView>(_: T, _: UInt32, _: UIView, _ f: () -> Void) { f() }
+@MainActor @inline(__always)
+private func cancelFoldAnimations<T: UIView>(_: T, _: CALayer, verticalOnly: Bool) {}
+@MainActor @inline(__always)
+private func foldInstantFrame<T: UIView>(_: T, _: UInt32, _: UIView, _: UIView) -> Bool { false }
+@MainActor @inline(__always) private func captureFoldPaint<T: UIView>(_: T, enabled: Bool) {}
+@MainActor @inline(__always)
+private func applyFoldLayout<T: UIView>(
+  _: T, enabled: Bool, frames: [UInt32], replaced: Set<UInt32>, layout: () -> Void
+) { layout() }
+
+@inline(__always) private func resizingWindowOwner<T: UIView>(_: T) -> Bool { false }

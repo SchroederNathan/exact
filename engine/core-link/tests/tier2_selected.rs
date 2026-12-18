@@ -342,6 +342,9 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             fold: ViewportFold::continuous(),
             keyboard_height: 0.0,
             keyboard_gap: 0.0,
+            window_content: None,
+            screen: None,
+            titlebar_area: None,
         },
         // 2x1 folded duo with fractional segments and explicit regions.
         LayoutEnv {
@@ -351,6 +354,9 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             fold: duo_fold,
             keyboard_height: 0.0,
             keyboard_gap: 0.0,
+            window_content: None,
+            screen: None,
+            titlebar_area: None,
         },
     ];
 
@@ -420,6 +426,72 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
     assert_eq!(
         eval_table(&table, 4, &envs[1], false, &mut intern),
         Some(LengthValue::Px(51.0))
+    );
+}
+
+#[test]
+fn window_and_screen_operands_keep_their_source_and_edge() {
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    view height="var(--exact-window-content-safe-area-inset-top, 1px)" width="calc(2px + var(--exact-screen-safe-area-inset-left, 9px))"
+"#,
+    )
+    .unwrap();
+    let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    let emitted = exact_core_link::emit(&decoded).unwrap();
+    assert!(emitted.contains("Op::WindowInset(false, 0, Some("));
+    assert!(emitted.contains("Op::WindowInset(true, 3, Some("));
+    assert!(emitted.contains("enable_insets"));
+    assert!(!emitted.contains("Op::LocalInset("));
+}
+
+#[test]
+fn defined_document_insets_keep_live_operands_with_fallbacks() {
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    view padding-right="env(-exact-readable-content-corners-inset-right, 9px)" padding-top="max(2px, env(safe-area-inset-top, 7px))"
+      text "Insets"
+"#,
+    )
+    .unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    assert!(emitted.contains("Op::Region(4, 1)"));
+    assert!(emitted.contains("Op::EnvInset(0)"));
+    assert!(emitted.contains("enable_insets"));
+}
+
+#[test]
+fn absent_segment_still_substitutes_its_own_fallback() {
+    use exact_core::layout_seam::LayoutEnv;
+    use exact_core_layout::math::LengthValue;
+    use exact_core_plan::{Declaration, StyleValue};
+
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    view width="calc(env(safe-area-inset-left, 9px) + env(viewport-segment-width 1 0, 17px))"
+"#,
+    )
+    .unwrap();
+    let id = plan
+        .bindings
+        .iter()
+        .find_map(|b| {
+            let value = exact_core_plan::literal_value(&plan, &b)?;
+            match exact_core_link::parse_style(&plan, &b, &value)? {
+                Declaration::Set(StyleValue::Math(id)) => Some(id),
+                _ => None,
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        exact_core_link::resolve_math(id, &LayoutEnv::default(), false, &mut |_| unreachable!()),
+        Some(LengthValue::Px(17.0))
     );
 }
 
@@ -537,6 +609,8 @@ component App:
         section:
           row:
             text "Mount Fuji"
+          footer:
+            text "Peaks"
 "#
         );
         let emitted = exact_core_link::emit(&contract::compile(&source).unwrap()).unwrap();
@@ -548,6 +622,16 @@ component App:
         ] {
             let arm = format!(
                 r#"{column}) if !b.written && v.as_str() == Some("-exact-grouped-card-inset") => Some(Set({answer}))"#
+            );
+            assert_eq!(emitted.matches(&arm).count(), 2, "{arm}");
+        }
+        for (column, answer) in [
+            ("Ios", "ControllerPadding(1024, 1280)"),
+            ("Mac", "Length(1920)"),
+            ("Web", "Length(2048)"),
+        ] {
+            let arm = format!(
+                r#"{column}) if !b.written && v.as_str() == Some("-exact-grouped-label-inset") => Some(Set({answer}))"#
             );
             assert_eq!(emitted.matches(&arm).count(), 2, "{arm}");
         }
@@ -771,4 +855,93 @@ component App:
         }
         assert!(!links.contains("clamp(12px, calc(100vh - 16rem - 160px), 48px)"));
     }
+}
+
+#[test]
+fn title_bar_area_lengths_keep_their_style_unit() {
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    column
+      view width="10px" height="env(titlebar-area-height, 0px)"
+      view height="calc(env(titlebar-area-height, 0px) + 8px)"
+      view width="env(titlebar-area-width, 100%)"
+      view width="env(titlebar-area-width)" height="env(titlebar-area-y, 0)"
+"#,
+    )
+    .unwrap();
+    let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    for emitted in [
+        exact_core_link::emit(&decoded),
+        exact_core_link::emit_appkit(&decoded, false, false, true, false),
+        exact_core_link::emit_uikit(&decoded, false, false, true, false),
+    ] {
+        let links = emitted.unwrap();
+        assert!(links.contains("Some(&exact_core_plan::StyleUnit {"));
+        assert!(links.contains("Op::TitleBar(2, None)"));
+        for var in [1, 2, 3] {
+            assert!(links.contains(&format!("Op::TitleBar({var}, Some(")));
+        }
+        assert!(links.contains("enable_insets"));
+    }
+}
+
+#[test]
+fn title_bar_area_reads_the_reported_area_or_the_authored_fallback() {
+    use exact_core::layout_seam::{Constraints, LayoutEnv};
+    use exact_core_plan::{viewport_data::Sample, StyleColumn};
+
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    view testId="root" width="100%"
+      view width=900
+        view testId="bar" width="env(titlebar-area-width, 50%)" height="calc(env(titlebar-area-height, 0px) + 8px)"
+        view testId="offset" width="env(titlebar-area-x, 12px)" height="env(titlebar-area-y, 17px)"
+        view testId="bare" width="env(titlebar-area-width)" height="env(titlebar-area-height, 0)"
+        view testId="sum" width="calc(env(titlebar-area-x) + env(titlebar-area-width))" height=10
+        view testId="mixed" width="calc(env(titlebar-area-x, 0px) + env(viewport-segment-width 1 0, 17px))" height=10
+"#,
+    )
+    .unwrap();
+    let space = Constraints::from_points(1024., 600.).unwrap();
+    let mut session = exact_core_link::boot(plan, 1, space, StyleColumn::Web).unwrap();
+    let root = session.target("root").unwrap();
+    let mut update = |titlebar_area| {
+        let env = LayoutEnv {
+            viewport: [1024., 600.],
+            titlebar_area,
+            ..Default::default()
+        };
+        session.resize_env_sample(
+            &[root],
+            space,
+            Default::default(),
+            Sample::from_env(&env),
+            Some(env),
+            None,
+        )?;
+        let size = |name| {
+            let node = session.target(name).unwrap();
+            let [_, _, width, height] = session.reader().get(node).unwrap().frame();
+            (width, height)
+        };
+        Ok::<_, exact_core_plan::ActionError>(["bar", "offset", "bare", "sum", "mixed"].map(size))
+    };
+    let absent = [(450., 8.), (12., 17.), (900., 0.), (900., 10.), (17., 10.)];
+    assert_eq!(update(None).unwrap(), absent);
+    assert_eq!(
+        update(Some([78., 0., 822., 32.])).unwrap(),
+        [(822., 40.), (78., 0.), (822., 32.), (900., 10.), (95., 10.)]
+    );
+    for invalid in [-1., f32::NAN, f32::MAX] {
+        assert!(update(Some([0., 0., invalid, 0.])).is_err());
+    }
+    assert_eq!(
+        update(Some([0., 4.5, 0., 0.])).unwrap(),
+        [(0., 8.), (0., 4.5), (0., 0.), (0., 10.), (17., 10.)]
+    );
+    assert_eq!(update(None).unwrap(), absent);
 }

@@ -144,13 +144,23 @@ pub(super) fn check_source(
     let mut target_findings = Vec::new();
     let preview = request.host.is_none() && request.flag("strict");
     let admission_plan = match request.host.or(preview.then_some("preview")) {
-        Some(host @ ("ios" | "macos" | "android" | "preview")) if report.ok => {
+        Some(host @ ("ios" | "macos" | "android" | "linux" | "preview")) if report.ok => {
             let mut session = contract::CompileSession::new();
             session.set_contract_overlay(&path, report.files[&report.file].as_str());
             let platform = (host != "preview").then_some(host);
             let compiled = session.check_target(&path, platform, &mut report.files);
             match compiled {
                 Ok(ported) => match ported {
+                    contract::PortCompiled::Ordinary(plan, map) if host == "ios" => {
+                        match exact_apple_tool::build::fixed_answers(map.compiled_app_root(), plan)
+                        {
+                            Ok(plan) => Some((host, plan, map, false)),
+                            Err(why) => {
+                                target_findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
+                                None
+                            }
+                        }
+                    }
                     contract::PortCompiled::Ordinary(plan, map) => Some((host, plan, map, false)),
                     contract::PortCompiled::Collection(coll) if host == "ios" => {
                         match exact_apple_tool::build::admit_ios_collection(&path, coll) {
@@ -161,8 +171,21 @@ pub(super) fn check_source(
                             }
                         }
                     }
-                    contract::PortCompiled::Collection(coll) if host == "macos" => {
-                        match exact_macos::admit::admit_collection(&coll) {
+                    contract::PortCompiled::Collection(coll)
+                        if matches!(host, "macos" | "linux") =>
+                    {
+                        let admission = if host == "linux" {
+                            super::linux::collection(
+                                coll.map.compiled_app_root(),
+                                coll.envelope,
+                                coll.plan.account_partition().is_some(),
+                                false,
+                            )
+                            .map(|_| ())
+                        } else {
+                            exact_macos::admit::admit_collection(&coll)
+                        };
+                        match admission {
                             Ok(()) => Some((host, coll.plan.into_plan(), coll.map, true)),
                             Err(message) => {
                                 let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
@@ -198,9 +221,12 @@ pub(super) fn check_source(
     let mut error_count = report.error_count();
     let mut findings = Vec::with_capacity(report.diagnostics.len());
     let mut holes = Vec::new();
-    let mut text_lines = Vec::with_capacity(report.diagnostics.len());
+    let mut unmapped = Vec::new();
     let mut overall_ok = report.ok;
+    let mut activities = None;
+    let mut regions = None;
 
+    let mut ranges = std::collections::BTreeMap::new();
     for item in &report.diagnostics {
         let err = &item.error;
         let id = diag_id_for(err);
@@ -210,47 +236,47 @@ pub(super) fn check_source(
         } else {
             err.message.clone()
         };
-        let mut diag = Diagnostic::new(id, message.clone());
+        let mut diag = Diagnostic::new(id, message);
+        let file = err.file.as_deref().unwrap_or(Path::new(&report.file));
+        let key = file.to_string_lossy();
+        let rel_file = rel_display(&request.cwd, &key);
         if let Some(info) = &item.hole {
             diag = diag.expected(info.expected.clone()).actual("?");
-        } else if is_generic {
-            diag = diag.actual(format!("[{}]", err.id));
-        }
-
-        let file_key = err
-            .file
-            .as_deref()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| report.file.clone());
-        let rel_file = rel_display(&request.cwd, &file_key);
-        if let Some(info) = &item.hole {
             let mut h = contract::edits::hole_info_json(info);
             h["file"] = json!(rel_file);
             h["line"] = json!(err.span.line);
             h["col"] = json!(err.span.col);
             h["end_col"] = json!(err.span.end_col);
             holes.push(h);
+        } else if is_generic {
+            diag = diag.actual(format!("[{}]", err.id));
         }
-        if let Some(src_text) = report.files.get(&file_key) {
-            if let Some((start, end)) = contract::edits::span_byte_range(src_text, err.span) {
-                diag = diag.range(Range::in_text(&rel_file, src_text, start, end));
+        if let Some(src_text) = report.files.get(key.as_ref()) {
+            let index = || contract::edits::span_ranges(src_text);
+            if let Some((start, end)) = ranges.entry(key).or_insert_with(index)(err.span) {
+                let prefix = src_text[..start].rsplit('\n').next().unwrap();
+                diag = diag.range(Range {
+                    file: rel_file.clone(),
+                    start,
+                    end,
+                    line: err.span.line as usize,
+                    column: prefix.chars().count() + 1,
+                });
             }
         }
 
-        if item.fixes.is_empty() {
-            if !is_generic {
-                diag = diag.fix(Fix::command(
-                    format!("Explain `{}`", id.name),
-                    Applicability::None,
-                    ["exact", "explain", id.name],
-                ));
-            }
-        } else {
-            for fix in &item.fixes {
-                diag = diag.fix(to_diag_fix(&request.cwd, fix));
-            }
+        if item.fixes.is_empty() && !is_generic {
+            diag = diag.fix(Fix::command(
+                format!("Explain `{}`", id.name),
+                Applicability::None,
+                ["exact", "explain", id.name],
+            ));
         }
-        text_lines.push(format!("{rel_file}:{}: {message}", err.span.line));
+        diag.fixes
+            .extend(item.fixes.iter().map(|fix| to_diag_fix(&request.cwd, fix)));
+        if diag.range.is_none() {
+            unmapped.push(format!("{rel_file}:{}: {}", err.span.line, id.name));
+        }
         findings.push(diag);
     }
 
@@ -268,13 +294,6 @@ pub(super) fn check_source(
                 let file = path.parent().unwrap_or(&request.cwd).join(&range.file);
                 range.file = rel_display(&request.cwd, &file.to_string_lossy());
             }
-            text_lines.push(format!(
-                "{}:{}: {}",
-                range.file, range.line, diagnostic.message
-            ));
-        } else {
-            let host = request.host.as_deref().unwrap_or_default();
-            text_lines.push(format!("{target} ({host}): {}", diagnostic.message));
         }
         findings.push(diagnostic);
     }
@@ -284,10 +303,9 @@ pub(super) fn check_source(
             plan: &plan,
             map: &map,
             cwd: &request.cwd,
-            target,
             host,
         };
-        if preview || !is_origin {
+        if host != "linux" && (preview || !is_origin) {
             let mut admission_sites = admit::Sites::new();
             let column = if host == "ios" {
                 exact_core_plan::StyleColumn::Ios
@@ -330,12 +348,10 @@ pub(super) fn check_source(
                         _ => exact_macos::format_refusal_guidance(k).1,
                     },
                     &mut findings,
-                    &mut text_lines,
                     &mut error_count,
                 ),
                 Err(err) => {
                     error_count += 1;
-                    text_lines.push(format!("{target} ({host}): {err}"));
                     findings.push(Diagnostic::new(ids::CHECK_FINDING, err.to_string()));
                 }
                 _ => {}
@@ -349,16 +365,51 @@ pub(super) fn check_source(
                 return;
             }
             error_count += 1;
-            findings.push(admit::host_finding(
-                &ctx,
-                message,
-                key,
-                hint,
-                ranges,
-                &mut text_lines,
-            ));
+            findings.push(admit::host_finding(message, key, hint, ranges));
         };
-        if host == "android" {
+        if host == "linux" {
+            if !is_origin {
+                match super::linux::check(app_dir, &plan) {
+                    Ok(app) => {
+                        if app.provider(&plan).has_activities() {
+                            use exact_linux_api::activity;
+                            activities = Some((activity::summary(&app), activity::report(&app)));
+                        }
+                        regions = app.regions;
+                    }
+                    Err(message) => refuse(message, None, None, Default::default()),
+                }
+            }
+        } else if host == "android" {
+            if exact_core_plan::any_command(&plan, admit::element_reveal) {
+                refuse(
+                    "Android does not support `scrollIntoView(id)` for elements.".into(),
+                    Some("command.scrollIntoView".into()),
+                    None,
+                    Default::default(),
+                );
+            }
+            let paths = admit::bound_path_sites(&plan);
+            if !paths.is_empty() {
+                let fix = "Use literal geometry. You can bind fill, stroke or color to state.";
+                refuse(
+                    format!("Android cannot draw an SVG path with a dynamic d attribute. {fix}"),
+                    Some("host.android.vector".into()),
+                    Some(fix.into()),
+                    paths,
+                );
+            }
+            let files: std::collections::BTreeSet<_> = exact_core_plan::file_inputs(&plan)
+                .map(exact_core_plan::AdmissionSite::Node)
+                .collect();
+            if !files.is_empty() {
+                refuse(
+                    "Android has no document picker for `input type=\"file\"`.".into(),
+                    Some("input.file".into()),
+                    None,
+                    files,
+                );
+            }
             if let Err(message) =
                 exact_core_link::app_clipboard_writer(&plan, &app_dir.join("app.json"))
             {
@@ -390,18 +441,30 @@ pub(super) fn check_source(
         overall_ok = error_count == 0;
     }
 
-    let text = if overall_ok && findings.is_empty() {
+    let mut text = if overall_ok && findings.is_empty() {
         match request.host.as_deref() {
             Some(host) => format!("{target} ({host}): ok"),
             None => format!("{target}: ok"),
         }
     } else {
-        text_lines.join("\n")
+        unmapped.join("\n")
     };
+    if let Some((message, _)) = &activities {
+        text.push_str(&format!("\n{message}"));
+    }
+    if let Some(profile) = regions {
+        text.push_str(&format!("\n{}", profile.summary()));
+    }
     let mut out = Outcome::new(
         json!({ "file": target, "ok": overall_ok, "errors": error_count, "holes": holes, "grammar": null }),
         text,
     );
+    if let Some((_, report)) = activities {
+        out.result["activities"] = report;
+    }
+    if let Some(profile) = regions {
+        out.result["regions"] = profile.report();
+    }
     out.findings = findings;
     out
 }

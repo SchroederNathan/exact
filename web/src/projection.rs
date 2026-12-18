@@ -45,6 +45,7 @@ pub(crate) struct Page {
     pub(crate) cold_control: Option<bool>,
     pub(crate) cold: crate::control::ColdControls,
     cold_unread: Vec<u32>,
+    selected_options: std::collections::BTreeSet<u32>,
     pub(crate) inline_press: bool,
     pub(crate) rebind_controls: bool,
     pub control_hooks: Option<crate::control::Hooks>,
@@ -531,10 +532,6 @@ pub(crate) fn project_plan<'p>(
     if crate::commands::popovers(plan, false) {
         page.part_style
             .push_str("[popover]:not(:popover-open):not(dialog[open]){display:none!important}");
-    }
-    if context.census.embed.is_none() && context.census.fragment.is_none() {
-        page.part_style
-            .push_str(crate::routes::split::sheet_style(plan));
     }
     context.census.local_insets |= plan.facts.local_insets.get();
     if split {
@@ -1284,7 +1281,9 @@ fn emit_checked(
     {
         attrs.push_str(&format!(" data-{}=\"{}\"", props::ACTIVE_SITE_WORD, site.0));
     }
-    attrs.push_str(&nodes::extra_attributes(node, runner));
+    if page.selected_options.remove(&node.id) {
+        attrs.push_str(" selected");
+    }
     if window.is_some() && node.props.str(PropId::AccessibilityRole).is_none() {
         attrs.push_str(" role=\"list\"");
     }
@@ -1340,14 +1339,12 @@ fn emit_checked(
         ));
     }
     if tag == "select" {
+        let chosen = runner.select_chosen(node.id).map(|choice| choice.view);
+        page.selected_options.extend(chosen);
         page.html.push_str(&format!(
             "<option data-k=\"b{}\" data-control-blank role=\"none\" hidden disabled{}></option>",
             site.0,
-            if runner.select_chosen(node.id).is_none() {
-                " selected"
-            } else {
-                ""
-            }
+            if chosen.is_none() { " selected" } else { "" }
         ));
     }
     if node.node_type == NodeType::Image {

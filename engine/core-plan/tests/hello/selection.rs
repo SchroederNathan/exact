@@ -66,12 +66,16 @@ fn selection_exclusion_cannot_compete_with_a_group_or_theme() {
             .find(|b| b.kind == exact_plan::BindingKind::Style && b.id == StyleId::Cursor as u16)
             .unwrap();
         cursor.id = StyleId::UserSelect as u16;
-        let refused = [themed, mixed].map(|plan| {
+        for plan in [themed, mixed] {
             let wire = Plan::decode(&plan.encode()).unwrap();
-            exact_core_link::emit_uikit(&wire, false, false, true, false)
-                .is_err_and(|error| error.contains("value.style.user_select"))
-        });
-        assert_eq!(refused, [true; 2], "{source}");
+            for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+                let result = emit(&wire, false, false, true, false);
+                assert!(
+                    result.is_err_and(|error| error.contains("value.style.user_select")),
+                    "{source}"
+                );
+            }
+        }
     }
 }
 
@@ -387,5 +391,38 @@ fn uikit_selection_groups_share_only_inherited_paragraphs() {
     ] {
         let plan = compile(&format!("component App:\n  state on = true\n  action toggle():\n    on = !on\n  view:\n{body}\n"));
         assert!(exact_core_link::admit_ios(&plan, false).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn appkit_admits_literal_user_select_none_on_unselectable_nodes() {
+    for body in [
+        "    column user-select=\"none\":\n      text \"Chrome\"",
+        "    button press=toggle user-select=\"none\":\n      text \"Press\"",
+        "    button press=toggle:\n      text \"Press\" user-select=\"none\"",
+        "    text \"Open\" href=\"/open\" user-select=\"none\"",
+        "    text \"Read\" tabindex=0 user-select=\"none\"",
+    ] {
+        let plan = compile(&format!("component App:\n  state on = true\n  action toggle():\n    on = !on\n  view:\n{body}\n"));
+        let report = exact_core_link::DYNAMIC.admit_appkit(&plan).unwrap();
+        assert!(
+            !report.missing.contains_key("value.style.user_select"),
+            "{body}: {:?}",
+            report.missing
+        );
+        exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
+        assert!(!exact_core_plan::uses_text_selection(&plan), "{body}");
+    }
+    for body in [
+        "    input aria-label=\"Field\" user-select=\"none\"",
+        "    column user-select=(on ? \"none\" : \"text\"):\n      text \"Hello\"",
+        "    column user-select=\"text\":\n      text \"Hello\"",
+        "    button press=toggle:\n      text \"Press\" user-select=\"text\"",
+    ] {
+        let plan = compile(&format!("component App:\n  state on = true\n  action toggle():\n    on = !on\n  view:\n{body}\n"));
+        assert!(
+            exact_core_link::emit_appkit(&plan, false, false, true, false).is_err(),
+            "{body}"
+        );
     }
 }

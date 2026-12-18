@@ -270,6 +270,7 @@ fn nested(
             && tag == "button"
             && mode::style(plan, &node, StyleId::Appearance).is_some();
         census.editable_button_layout |= editable_button;
+        let implicit_button = editable_button || shape.is_some() && tag == "button";
         let (mut attrs, mut text, mut press, mut inert) =
             (vec![], None, "null".to_string(), String::new());
         crate::projection::nodes::input_attributes(plan, node_id, tag, |name, value| {
@@ -282,10 +283,10 @@ fn nested(
         let (mut split_key, mut split_width) = (None, None);
         let mut always_shown = false;
         let (mut presentation, mut modal_key) = (None, String::from("''"));
+        let level = shape.map(|(_, site)| site.level);
+        let site_expr = || level.map_or_else(|| id.to_string(), |level| format!("s[{level}]"));
         if let Some(name) = census.pointer.marker(id as u32) {
-            let marker =
-                shape.map_or_else(|| id.to_string(), |(_, site)| format!("s[{}]", site.level));
-            attrs.push(format!("'{name}':{marker}"));
+            attrs.push(format!("'{name}':{}", site_expr()));
         }
         let mut pin = String::new();
         if boundary && !mode::attached(plan, node_id) {
@@ -453,12 +454,10 @@ fn nested(
                     if head.is_none()
                         && !inert_key
                         && (nav
-                            && (crate::routes::joined(plan)
+                            && (document_root && crate::routes::has_pattern_shell(plan)
+                                || crate::routes::joined(plan)
                                 || census.development && plan.router.is_some()
-                                || plan
-                                    .handlers
-                                    .iter()
-                                    .any(|h| h.event == exact_plan::EventKind::Navigate))
+                                || crate::routes::has_navigate_handler(plan))
                             || prop == PropId::Value && tag == "select" && !controlled()
                             || prop == PropId::SemanticTag
                             || matches!(
@@ -529,7 +528,7 @@ fn nested(
                     } else if prop == PropId::Text {
                         text = Some(keep(census, value)?);
                     } else if !(prop == PropId::AccessibilityRole
-                        && ((pressable || editable_button && !b.written) && value == r#""button""#
+                        && ((pressable || implicit_button && !b.written) && value == r#""button""#
                             || node.node_type == NodeType::Control as u8
                                 && value == r#""progressbar""#)
                         || props::omitted(prop, &value)
@@ -609,7 +608,7 @@ fn nested(
                 site["button_layout"] = serde_json::json!(layout);
             }
             if let Some(selection) =
-                crate::provenance::selection_expression(&census.selections, id, scope)?
+                crate::provenance::selection_expression(plan, &census.selections, id, scope)?
             {
                 if retained_modes {
                     choice = format!(",selection:()=>{selection}");
@@ -621,9 +620,7 @@ fn nested(
                 site["tuple"] = crate::mode::words(plan, tuple).join(" ").into();
             }
             site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
-            let id_expr =
-                shape.map_or_else(|| id.to_string(), |(_, site)| format!("s[{}]", site.level));
-            attrs.push(format!("'data-site':{id_expr}"));
+            attrs.push(format!("'data-site':{}", site_expr()));
             let mut css = String::new();
             let mut parts = Vec::new();
             let mut paint_parts = paint_parts.into_iter().peekable();
@@ -968,6 +965,8 @@ fn nested(
             format!(",events:[{}]", handlers.join(","))
         } else if node.handlers.len == 0 && press == "null" {
             String::new()
+        } else if scope.shared_press {
+            format!(",press:{}", census.shared_press(id, &press))
         } else {
             format!(",press:{press}")
         };
@@ -990,7 +989,7 @@ fn nested(
             })
             .map(crate::active::events::event_field)
             .unwrap_or_default();
-        let fields = range_rows::fields(scope, id, shape.map(|(_, site)| site.level), &attrs);
+        let fields = range_rows::fields(census, scope, id, level, &attrs);
         let split_row = split_key.as_ref().map_or("", |_| ",split:splitActive");
         let window = window
             .map(|window| window.row_fields(plan, scope))

@@ -43,6 +43,65 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
 
 pub const CASES: &[(&str, &str, &str, &str)] = &[
     (
+        "row-length",
+        r#"component App:
+  state amount = 100
+  action change:
+    amount = amount + 1
+  view:
+    column:
+      button "Go" press=change
+      for i in range(4) key=i:
+        view width=`${amount}px` height=6
+"#,
+        "`${amount}px`",
+        "amount",
+    ),
+    (
+        "fractional-percent",
+        r#"component App:
+  state amount = 100
+  state count = 0
+  action change:
+    amount = 73.4 / 74.1 * 100
+    count = 4
+  view:
+    column width=300:
+      view width=`${amount}%` height=6 testId="bar"
+      button "Go" press=change testId="go"
+      for i in range(count) key=i:
+        view width=`${amount}%` height=6 testId=`row-${i}`
+"#,
+        "width=`${amount}%` height=6 testId=`row-",
+        "width=\"100%\" height=6 testId=`row-",
+    ),
+    (
+        "fractional-percent-conditional",
+        r##"component App:
+  state done = 0
+  action setDone(n: number):
+    done = n
+  view:
+    column width=300 padding=48 gap=12:
+      button "Half" press=setDone(3) testId="half"
+      button "Two thirds" press=setDone(4) testId="thirds"
+      button "Five sixths" press=setDone(5) testId="five"
+      text `Done: ${done} of 6` testId="status"
+      for k in [1, 2] key=k:
+        row width=(k == 1 ? 2 : 1) height=4
+      for id in [1] key=id:
+        Meter(done=done)
+component Meter:
+  props:
+    done: number
+  view:
+    row width=300 background-color="#CCCCCC":
+      row width=`${done / 6 * 100}%` height=12 background-color="#0000FF" testId="bar"
+"##,
+        "width=`${done / 6 * 100}%`",
+        "width=\"100%\"",
+    ),
+    (
         "notice-inset",
         r#"fn phone(gap: number) -> string = `calc(env(safe-area-inset-top) + ${gap}px)`
 fn tablet(gap: number) -> string = `max(${gap}px, env(safe-area-inset-top))`
@@ -284,6 +343,22 @@ component App:
     ("state", "component App\n  state a = \"A\"\n  view\n    text a\n", "  state a = \"A\"\n  view\n    text a", "  view\n    text \"A\""),
     ("styles", "component App\n  view\n    text \"A\" width=80\n", " width=80", ""),
     ("hidden-text", "component App\n  view\n    text \"A\" font-size=16 visibility=\"hidden\"\n", " visibility=\"hidden\"", ""),
+    (
+        "hidden-scroll-text",
+        r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    scroll height=40:
+      if shown:
+        for i in range(2) key=i:
+          text "Reserved" font-size=16 height=24 visibility="hidden"
+      button "Toggle" testId="apply" press=toggle
+"#,
+        " visibility=\"hidden\"",
+        "",
+    ),
     ("binding", "component App\n  state a = 40\n  action resize\n    a = 50\n  view\n    button \"Size\" press=resize testId=\"apply\" width=a\n", "width=a", "width=40"),
     (
         "display-toggle",
@@ -424,6 +499,12 @@ component Cards
         "startsWith",
         "endsWith",
     ),
+    (
+        "silent-cue",
+        include_str!("../../../core-plan/tests/fixtures/silent-cue.contract"),
+        "query.isEmpty()",
+        r#"query == """#,
+    ),
     // Select both solvers so the missing guard is the only reason for refusal.
     (
         "display-length",
@@ -465,6 +546,12 @@ component Cards
     ("bound-paint", "component App\n  state a = \"x\"\n  action go\n    a = (a == \"x\" ? \"y\" : \"x\")\n  view\n    column\n      button \"Edit\" press=go testId=\"apply\"\n      view width=(a == \"x\" ? 20 : 40) background-color=(a == \"x\" ? \"red\" : \"blue\")\n", "background-color=(a == \"x\" ? \"red\" : \"blue\")", "background-color=\"red\""),
     ("bound-box", "component App\n  state a = \"x\"\n  action go\n    a = (a == \"x\" ? \"y\" : \"x\")\n  view\n    column\n      button \"Edit\" press=go testId=\"apply\"\n      view width=(a == \"x\" ? 20 : 40) background-color=(a == \"x\" ? \"red\" : \"blue\")\n", "width=(a == \"x\" ? 20 : 40)", "width=20"),
     ("bound-value", "component App\n  state a = \"x\"\n  action go\n    a = (a == \"x\" ? \"y\" : \"x\")\n  view\n    column\n      button \"Edit\" press=go testId=\"apply\"\n      view background-color=(a == \"x\" ? \"red\" : \"blue\")\n", "\"blue\"", "\"green\""),
+    (
+        "display-at",
+        include_str!("../../../core-plan/tests/fixtures/display-at.contract"),
+        "items.at(index)",
+        "first(items)",
+    ),
     (
         "display-first",
         include_str!("../../../core-plan/tests/fixtures/display-first.contract"),

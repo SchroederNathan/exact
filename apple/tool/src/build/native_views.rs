@@ -30,7 +30,8 @@ pub const NATIVE_VIEW_HOOKS: &str = "\
 @MainActor @inline(__always) func isNativeViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneNativeViewContainer }\n\
 @MainActor @inline(__always) func retireNativeView(_ view: SessionView, _ child: UIView) { view.retireNativeViewChild(child) }\n\
 @MainActor @inline(__always) func disposeNativeViews(_ view: SessionView) { view.disposeAllNativeViews() }\n\
-@MainActor @inline(__always) func resetRecycledNativeView(_ view: SessionView, _ child: UIView) { view.resetRecycledNativeViewChild(child) }\n";
+@MainActor @inline(__always) func resetRecycledNativeView(_ view: SessionView, _ child: UIView) { view.resetRecycledNativeViewChild(child) }\n\
+@MainActor @inline(__always) func syncNativeAccessoryMaskHook(_: SessionView, _ view: UIView, _ adopted: Bool) -> Bool { guard let box = view as? SceneNativeViewContainer else { return false }; box.setAccessoryAdopted(adopted); return true }\n";
 
 /// Exercise the production graph for a simulator slice.
 #[cfg(test)]
@@ -116,7 +117,7 @@ fn walk_swift(
         if canon.starts_with(base.join("apple/launch")) {
             continue;
         }
-        if canon.is_dir() && !(dir == base && name == "Frameworks") {
+        if canon.is_dir() && !(dir == base && (name == "Frameworks" || name == "SDK")) {
             walk_swift(base, &canon, seen, out)?;
         } else if canon.is_file() && canon.extension().is_some_and(|e| e == "swift") {
             out.push(canon);
@@ -132,7 +133,8 @@ pub(crate) fn select(
     canvas: bool,
     resident: bool,
 ) -> Result<local::Packages, String> {
-    let packages = local::resolve(plan, app_dir, exact_module_schema::Target::Ios)?;
+    let mut packages = local::resolve(plan, app_dir, exact_module_schema::Target::Ios)?;
+    packages.resident = resident;
     if !packages.selected() {
         return Ok(packages);
     }
@@ -151,6 +153,21 @@ pub(crate) fn select(
 #[cfg(test)]
 mod framework_tests {
     use super::*;
+
+    #[test]
+    fn swift_package_sources_stay_out_of_the_app_module() {
+        let app = tempfile::tempdir().unwrap();
+        let base = app.path().join("modules/apple");
+        let package = base.join("SDK/Tiles");
+        fs::create_dir_all(package.join("Sources")).unwrap();
+        fs::write(package.join("Package.swift"), "").unwrap();
+        fs::write(package.join("Sources/Tiles.swift"), "").unwrap();
+        fs::write(base.join("View.swift"), "").unwrap();
+        assert_eq!(
+            discover_swift_sources(app.path()).unwrap(),
+            [base.join("View.swift").canonicalize().unwrap()]
+        );
+    }
 
     #[test]
     fn only_link_the_selected_sdk_and_copy_its_resources() {
@@ -252,22 +269,36 @@ mod framework_tests {
         };
         let id = "@rpath/Tiles.framework/Tiles";
         let triple = "arm64-apple-ios17.0-simulator";
+        let swift = root.join("Async.swift");
+        fs::write(&swift, "public func load() async { await Task.yield() }").unwrap();
+        assert!(Command::new("xcrun")
+            .args(["--sdk", "iphonesimulator", "swiftc"])
+            .args(["-target", "arm64-apple-ios13.0-simulator", "-emit-library"])
+            .args(["-Xlinker", "-install_name", "-Xlinker", id])
+            .arg(&swift)
+            .arg("-o")
+            .arg(&binary)
+            .status()
+            .unwrap()
+            .success());
+        link().unwrap();
+        fs::remove_dir_all(bundle.join("Frameworks")).unwrap();
         compile("iphonesimulator", triple, "/tmp/Tiles", None);
         assert!(link().unwrap_err().contains("@rpath"));
         compile("iphoneos", "arm64-apple-ios17.0", id, None);
         assert!(link().unwrap_err().contains("IOSSIMULATOR"));
         compile("iphonesimulator", "arm64-apple-ios26.0-simulator", id, None);
         assert!(link().unwrap_err().contains("minimum"));
-        compile(
-            "iphonesimulator",
-            triple,
+        for dependency in [
             "@rpath/Peer.framework/Peer",
-            None,
-        );
-        let peer = root.join("Peer");
-        fs::rename(&binary, &peer).unwrap();
-        compile("iphonesimulator", triple, id, Some(&peer));
-        assert!(link().unwrap_err().contains("Peer.framework/Peer"));
+            "@rpath/libswift_Concurrency.dylib",
+        ] {
+            compile("iphonesimulator", triple, dependency, None);
+            let peer = root.join("Peer");
+            fs::rename(&binary, &peer).unwrap();
+            compile("iphonesimulator", triple, id, Some(&peer));
+            assert!(link().unwrap_err().contains(dependency));
+        }
         compile(
             "iphonesimulator",
             "x86_64-apple-ios17.0-simulator",

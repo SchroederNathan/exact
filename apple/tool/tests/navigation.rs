@@ -5,6 +5,10 @@ mod applier_helpers;
 mod hourly;
 #[path = "navigation/modal_sheet_bounds.rs"]
 mod modal_sheet_bounds;
+#[path = "navigation/readouts.rs"]
+mod readouts;
+#[path = "navigation/tabs_insets_headers.rs"]
+mod tabs_insets_headers;
 use exact_apple_tool::{
     build::{self, Options, Product},
     root,
@@ -158,26 +162,30 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
             "apple-navigation",
         )?;
         let mut reference_height = None;
-        // The reset runs as two sequences: one uncovers the window with no bar and then
-        // restores the bar, the other does both in one turn. The seed that drops the origin
-        // write is held on the first only: the direct reset makes no such write, so the seed
-        // changes nothing there, and a direct reset that comes to write one is a finding.
+        // On the pinned phone, uncovering first leaves the scroll at its
+        // origin. Restoring both in one turn needs one correction when
+        // UIKit moves the content under the returning bar.
         for (reset, seed, refusal) in [
             ("uncover", "control", ""),
             ("uncover", "href-lost", "href route URL"),
             ("uncover", "chrome-bar", "bar presence"),
             ("uncover", "chrome-scroll", "authored navigationScroll"),
             ("uncover", "chrome-large", "large title preference"),
+            (
+                "uncover",
+                "collapse-before-hide",
+                "stage 4 expanded title clearance",
+            ),
             ("uncover", "viewport-cover", "viewport frame"),
             (
                 "uncover",
                 "viewport-never-insets",
-                "automatic inset of 116 points",
+                "uncovered scroll returns to automatic insets at its origin",
             ),
             (
-                "uncover",
+                "direct",
                 "viewport-loses-scroll-origin",
-                "uncovered scroll returns to automatic insets at its origin",
+                "restored scroll starts at its origin under the bar",
             ),
             ("direct", "control", ""),
             ("uncover", "release", ""),
@@ -203,8 +211,12 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                             .find_map(|row| row["reference"]["header"][3].as_f64())
                     });
                 }
-                // Each of six stages also holds the two outlet comparisons.
-                let counts = if reset == "direct" { (69, 8) } else { (70, 9) };
+                // Each of six stages also holds the two outlet comparisons, plus two Detail bar readout checks.
+                let counts = if reset == "direct" {
+                    (74, 11)
+                } else {
+                    (75, 12)
+                };
                 if !f.is_empty()
                     || row["comparisons"] != counts.0
                     || row["geometryComparisons"] != counts.1
@@ -216,9 +228,10 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                         .rev()
                         .find_map(|row| row["originWrites"].as_u64())
                 });
-                if reset == "direct" && seed == "control" && writes != Some(0) {
+                let expected = u64::from(reset == "direct");
+                if seed == "control" && writes != Some(expected) {
                     findings.push(format!(
-                        "the direct reset writes a scroll origin; hold its seed there: {row}"
+                        "{reset} reset expected {expected} scroll origin writes: {row}"
                     ));
                 }
             } else if !f.iter().any(|entry| {
@@ -319,7 +332,31 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
                 "apple-navigation",
             )?;
             device.install(&product)?;
-            let row = read_navigation(&mut device, &product, &["--scroll-inset-limit", "yes"])?;
+            for (sample, count) in [
+                ("reader", 12),
+                ("near", 11),
+                ("end", 12),
+                ("sheet-reader", 22),
+                ("sheet-end", 23),
+                ("sheet-clear", 31),
+                ("sheet-covered", 32),
+                ("sheet-late", 12),
+                ("sheet-minimum", 38),
+            ] {
+                // A restored sheet can obscure the home controls on the next launch.
+                let row = read_navigation(
+                    &mut device,
+                    &product,
+                    &["--url", "exact3:///", "--scroll-inset-limit", sample],
+                )?;
+                assert_eq!(row["comparisons"], count, "{sample}: {row}");
+                assert_eq!(row["failures"], serde_json::json!([]), "{sample}: {row}");
+            }
+            let row = read_navigation(
+                &mut device,
+                &product,
+                &["--url", "exact3:///", "--scroll-inset-limit", "yes"],
+            )?;
             assert_eq!(row["comparisons"], 5, "{row}");
             assert_eq!(row["failures"], serde_json::json!([]), "{row}");
             let sequence = row["geometry"].as_array().ok_or("missing inset sequence")?;
@@ -332,6 +369,7 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
                 assert_eq!(state["sameScroll"], true, "{state}");
                 assert_eq!(state["scrollEnabled"], true, "{state}");
                 assert_eq!(state["adjustsIndicators"], true, "{state}");
+                assert_eq!(state["reportedInset"], state["windowTop"], "{state}");
             }
             for (visible, states) in [
                 (true, &[plain, removed, near_off, end_off][..]),
@@ -356,7 +394,7 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
                     .as_f64()
                     .unwrap_or_else(|| panic!("missing {field}: {state}"))
             };
-            let authored = value(padded, "reportedInset");
+            let authored = value(padded, "windowTop");
             for (expected, states) in [
                 (20., [near, near_off, near_on]),
                 (0., [end, end_off, end_on]),
@@ -392,7 +430,10 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
             );
             let native = value(plain, "nativeInset");
             let added = value(padded, "presentedMarker") - value(plain, "presentedMarker");
-            assert!(native >= authored && authored > 0.0, "{row}");
+            assert!(
+                native > 0.0 && native >= authored && authored >= 0.0,
+                "{row}"
+            );
             assert_eq!(native, value(plain, "scrollSafeArea"), "{row}");
             let paid = native - value(padded, "nativeInset");
             assert!(
@@ -414,6 +455,49 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
     let deleted = device.delete();
     result?;
     deleted
+}
+
+#[test]
+#[ignore = "measures automatic scroll insets and authored padding on UIKit"]
+fn automatic_route_insets_only_lay_out_readers() -> Result<()> {
+    hourly::catalogue(true)?;
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "apple-navigation",
+    )?;
+    let mut device = Simulator::named(&format!("navigation-insets-{}", std::process::id()))?;
+    let result = device
+        .install(&product)
+        .and_then(|_| read_navigation(&mut device, &product, &["--automatic-route-insets", "yes"]));
+    let deleted = device.delete();
+    let row = result?;
+    deleted?;
+    assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+    let sequence = row["geometry"].as_array().ok_or("missing inset sequence")?;
+    let [initial, route, window, padded, changed] = sequence.as_slice() else {
+        return Err(format!("expected five inset readings: {row}").into());
+    };
+    for state in sequence {
+        assert_eq!(state["automatic"], true);
+        assert_eq!(state["cover"], true);
+    }
+    let value = |state: &serde_json::Value, key: &str| state[key].as_f64().unwrap();
+    assert!(value(initial, "native") > 0.);
+    assert_eq!(value(route, "native") - value(initial, "native"), 11.);
+    assert_eq!(value(window, "reported") - value(route, "reported"), 13.);
+    for state in [route, window] {
+        for key in ["layouts", "revision", "marker", "ordered"] {
+            assert_eq!(state[key], initial[key], "{key}: {row}");
+        }
+    }
+    assert_eq!(value(changed, "reported") - value(padded, "reported"), 17.);
+    assert_eq!(value(changed, "marker") - value(padded, "marker"), 17.);
+    assert!(value(changed, "layouts") > value(padded, "layouts"));
+    Ok(())
 }
 
 #[path = "navigation/inset_work.rs"]
@@ -797,7 +881,15 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
             },
         )?;
     }
-    Ok(())
+    check_scroll_clearance(
+        "plain-fit",
+        include_str!("navigation/plain_fit.contract"),
+        "--plain-fit",
+        |row| {
+            assert_eq!(row["comparisons"], 13, "{row}");
+            Ok(())
+        },
+    )
 }
 
 #[test]
@@ -805,11 +897,18 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
 fn scroll_action_reaches_adjusted_end() -> Result<()> {
     let source = include_str!("navigation/window_padding.contract")
         .replace("  action previous:", r#"  state reading = "-"
+  state across = "across:none"
+  action slid(x: number, y: number, e: ScrollEvent):
+    across = `across:${x}:${y}:${e.scrollWidth - e.clientWidth}`
   action moved(x: number, y: number, e: ScrollEvent):
     reading = `read:${y}:${e.scrollHeight - e.clientHeight}`
   action previous:"#)
         .replace(r#"padding-top="max(140px, env(safe-area-inset-top))" padding-bottom="max(90px, env(safe-area-inset-bottom))""#, "scroll=moved")
-        .replace(r#"text "Back to map""#, "text reading");
+        .replace(r#"text "Back to map""#, r#"text reading
+              scroll width=240 height=40 flex-shrink=0 overflow-x="auto" overflow-y="hidden" scroll=slid:
+                -exact-scroll-content-inset="0px 84px 0px 16px"
+                row width=220 height=40 flex-shrink=0:
+                  text across"#);
     check_scroll_clearance("scroll-range", &source, "--scroll-range", |row| {
         let end = &row["geometry"][0];
         let native = end["native"].as_f64().unwrap();

@@ -44,7 +44,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("value.style.rotate_axis", ROTATION_HINT),
         ("value.style.rotate", ROTATION_HINT),
         ("value.style.transform_origin", SCALE_ORIGIN_HINT),
-        ("value.style.control_size", "choose among small, regular and large on a native plain, bordered, bordered-prominent or glass button"),
+        ("value.style.control_size", "choose among small, regular and large on a native plain, bordered, bordered-prominent, glass, prominent-glass or clear-glass button"),
         ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a textarea with `value` and an `input` handler that updates it, or use fixed sizing"),
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
         ("style.backdrop_filter", "use `backgroundMaterial=\"thin\"` (or `\"regular\"` / `\"thick\"` / `\"ultra-thin\"`) for a system material or its translucent fallback"),
@@ -93,7 +93,7 @@ pub(crate) fn paint_sites(
         .collect()
 }
 
-fn last_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> Option<BindingsRow> {
+pub fn last_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> Option<BindingsRow> {
     node.bindings
         .iter()
         .map(|id| plan.binding(id))
@@ -170,6 +170,15 @@ fn node_scope(plan: &Plan, node: NodesId) -> Option<TargetScope> {
         (parent, arm) = (region.parent, region.arm);
     }
     None
+}
+
+/// A site under a fixed, unselected arm cannot request a native presentation.
+/// Keep the full plan for the engine, including original diagnostic sites.
+pub fn inactive_site(plan: &Plan, node: NodesId) -> bool {
+    node_scope(plan, node).is_some_and(|(_, arms)| {
+        arms.into_iter()
+            .any(|arm| exact_static_web::rust_snapshot::excludes_arm(plan, arm))
+    })
 }
 
 type TargetScope = (NodesId, Vec<ArmsId>);
@@ -453,17 +462,21 @@ pub fn check_ios_plan(
     if exact_core_link::plan_uses_native_views(plan)
         || crate::build::native_views::local::has_calls(plan)
     {
-        if let Err(err) = crate::build::native_views::select(plan, app_dir, false, false) {
-            refusals.push(IosAdmissionRefusal {
-                nodes: Vec::new(),
+        if let Err(errors) = crate::build::native_views::local::check(
+            plan,
+            app_dir,
+            exact_module_schema::Target::Ios,
+        ) {
+            refusals.extend(errors.into_iter().map(|error| IosAdmissionRefusal {
+                nodes: error.node.into_iter().collect(),
                 binding: None,
                 key: Some("host.ios.native-views.missing-module".into()),
-                message: err,
+                message: error.message,
                 guidance: Some(
                     "add the Swift provider under `modules/<slug>/ios/` or a legacy view under `modules/apple/`"
                         .into(),
                 ),
-            });
+            }));
         }
     }
 
@@ -587,12 +600,15 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
         }
     }
     let children = |id: NodesId| by_parent[id.0 as usize].iter().copied();
+    let standalone = |id| {
+        ![Commandfor, Command, ContextPopover, Popover, Href]
+            .into_iter()
+            .any(|prop| has(id, prop))
+    };
     let button = |id| {
         plan.node(id).node_type == NodeType::Control as u8
             && word(id, Type).as_deref() == Some("button")
-            && ![Commandfor, Command, ContextPopover, Popover, Href]
-                .into_iter()
-                .any(|prop| has(id, prop))
+            && standalone(id)
     };
     let visible = |id| {
         plan.node(id)
@@ -672,6 +688,78 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
             }
         }
         Some(true)
+    };
+    // A menu and its header buttons may have separate "if" sites reading
+    // the same guard. They must mount on the same branch of the same visit.
+    let same_guard = |id: NodesId, root: NodesId| {
+        let a = plan.node(id).arm;
+        let b = plan.node(root).arm;
+        if a == b {
+            return true;
+        }
+        let (Some(a), Some(b)) = (a, b) else {
+            return false;
+        };
+        let left = plan.region(plan.arm(a).region);
+        let right = plan.region(plan.arm(b).region);
+        left.kind == exact_plan::RegionKind::When
+            && right.kind == left.kind
+            && left.arm == right.arm
+            && a.0 - left.arms.start == b.0 - right.arms.start
+            && plan.code(left.subject) == plan.code(right.subject)
+    };
+    let names = |id, root| same_guard(id, root) && expr(id, Popovertarget) == expr(root, Id);
+    let choice = |id, root| {
+        let mut labels = children(id);
+        let Some(label) = labels.next() else {
+            return false;
+        };
+        button(id)
+            && match word(id, AccessibilityRole).as_deref() {
+                Some("menuitemradio") => has(id, AccessibilityChecked),
+                Some("button" | "menuitem" | "menuitemcheckbox") => true,
+                _ => false,
+            }
+            && (points_to(id, Popovertarget, root) == Some(true)
+                || word(root, Id).is_some_and(|s| word(id, Popovertarget) == Some(s)))
+            && word(id, Popovertargetaction).is_some_and(|s| is_popover_hide_action(&s))
+            && plan
+                .node(id)
+                .handlers
+                .iter()
+                .any(|h| plan.handler(h).event == EventKind::Press)
+            && plan.node(label).node_type == NodeType::Text as u8
+            && plan.node(label).parent == Some(id)
+            && labels.next().is_none()
+    };
+    let group_opener = |id| {
+        let n = plan.node(id);
+        let mut labels = children(id);
+        // A pressable has no native button appearance. UIKit supplies its menu row.
+        (button(id) || (n.node_type == NodeType::Pressable as u8 && standalone(id)))
+            && n.bindings.iter().map(|b| plan.binding(b)).all(|b| {
+                b.kind != BindingKind::Style
+                    || b.id != exact_schema::StyleId::Display as u16
+                    || all_closed_words(plan, &b, |s| s != "none")
+            })
+            && word(id, AccessibilityRole).as_deref() == Some("menuitem")
+            && n.handlers.iter().next().is_none()
+            && !has(id, Popovertargetaction)
+            && labels.next().is_some_and(|label| {
+                plan.node(label).node_type == NodeType::Text as u8
+                    && plan.node(label).parent == Some(id)
+            })
+            && labels.all(|label| {
+                plan.node(label).node_type == NodeType::Text as u8
+                    && expr(label, AccessibilityElementsHidden)
+                        == Some(
+                            &[
+                                exact_plan::Opcode::Bool as u8,
+                                1,
+                                exact_plan::Opcode::Return as u8,
+                            ][..],
+                        )
+            })
     };
     let mut context_routes = std::collections::BTreeMap::new();
     for node in (0..plan.nodes.len()).map(|i| NodesId(i as u32)) {
@@ -780,6 +868,7 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
     for (at, node) in plan.nodes.iter().enumerate() {
         let root = NodesId(at as u32);
         if !has(root, Popover)
+            || inactive_site(plan, root)
             || word(root, Popover).as_deref() != Some("auto")
             || word(root, AccessibilityRole).as_deref() != Some("menu")
             || node.node_type != NodeType::View as u8
@@ -809,14 +898,15 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
                 continue;
             }
         }
-        let (Some(route), Some(name)) = (node.parent, word(root, Id)) else {
+        let (Some(route), Some(id_code)) = (route_of(root), expr(root, Id)) else {
             continue;
         };
-        if !has(route, NavigationKey)
+        if !children(route).any(|id| id == root)
+            || last_prop(plan, &node, Id).is_some_and(|b| all_closed_words(plan, &b, str::is_empty))
             || last_prop(plan, &plan.node(route), NavigationBar)
                 .is_some_and(|b| !all_closed_words(plan, &b, |s| s != "none"))
             || children(route)
-                .filter(|&child| word(child, Id).as_ref() == Some(&name))
+                .filter(|&child| expr(child, Id) == Some(id_code))
                 .count()
                 != 1
         {
@@ -833,17 +923,24 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
             if NodeType::from_wire(plan.node(id).node_type).is_some_and(NodeType::is_metadata) {
                 continue;
             }
-            if plan.node(id).arm != node.arm
+            // A single optional search field has its own native slot. Showing it
+            // does not move the menu button or change the heading.
+            let optional_search = shape.search == Some(id)
+                && plan.node(id).arm.is_some_and(|arm| {
+                    let region = plan.region(plan.arm(arm).region);
+                    region.kind == exact_plan::RegionKind::When
+                        && region.parent == Some(shape.header)
+                        && region.arm == plan.node(route).arm
+                });
+            let guarded_button = plan.node(id).arm != plan.node(route).arm
+                && same_guard(id, root)
+                && (has(id, Popovertarget)
+                    || plan.node(id).parent.is_some_and(|p| has(p, Popovertarget)));
+            if (plan.node(id).arm != plan.node(route).arm && !optional_search && !guarded_button)
                 || !visible(id)
-                || [
-                    Type,
-                    SemanticTag,
-                    AccessibilityRole,
-                    Commandfor,
-                    Popovertarget,
-                ]
-                .into_iter()
-                .any(|prop| has(id, prop) && word(id, prop).is_none())
+                || [Type, SemanticTag, AccessibilityRole, Commandfor]
+                    .into_iter()
+                    .any(|prop| has(id, prop) && word(id, prop).is_none())
             {
                 fixed = false;
                 break;
@@ -853,37 +950,38 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
         if !fixed
             || contexts.iter().any(|&(id, owner)| {
                 (owner == Some(route) || owner.is_none() || !contextual(id))
-                    && word(id, ContextPopover).is_none_or(|target| target == name)
+                    && word(id, ContextPopover)
+                        .is_none_or(|target| word(root, Id).is_none_or(|s| s == target))
             })
         {
             continue;
         }
         let mut actions = Vec::new();
+        let mut groups = BTreeSet::new();
         if !children(root).all(|id| {
-            let mut labels = children(id);
-            let Some(label) = labels.next() else {
+            actions.push(id);
+            if choice(id, root) {
+                return true;
+            }
+            if !group_opener(id) || plan.node(id).arm != node.arm {
+                return false;
+            }
+            let mut targets = children(route).filter(|&n| menu(n) && names(id, n));
+            let Some(group) = targets.next() else {
                 return false;
             };
-            if !button(id)
-                || !matches!(
-                    word(id, AccessibilityRole).as_deref(),
-                    Some("button" | "menuitem" | "menuitemcheckbox")
-                )
-                || word(id, Popovertarget).as_ref() != Some(&name)
-                || !word(id, Popovertargetaction).is_some_and(|s| is_popover_hide_action(&s))
-                || !plan
-                    .node(id)
-                    .handlers
-                    .iter()
-                    .any(|h| plan.handler(h).event == EventKind::Press)
-                || plan.node(label).node_type != NodeType::Text as u8
-                || plan.node(label).parent != Some(id)
-                || labels.next().is_some()
+            if group == root
+                || targets.next().is_some()
+                || !groups.insert(group)
+                || children(group).next().is_none()
             {
                 return false;
             }
-            actions.push(id);
-            true
+            actions.push(group);
+            children(group).all(|child| {
+                actions.push(child);
+                choice(child, root)
+            })
         }) || actions.is_empty()
         {
             continue;
@@ -895,7 +993,7 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
             .filter(|&id| {
                 button(id)
                     && word(id, AccessibilityRole).as_deref() == Some("button")
-                    && word(id, Popovertarget).as_ref() == Some(&name)
+                    && names(id, root)
                     && !has(id, Popovertargetaction)
                     && (!has(id, Id)
                         || !plan.bindings.iter().any(|b| {
@@ -906,7 +1004,6 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
                                 })
                         }))
                     && plan.node(id).handlers.iter().next().is_none()
-                    && node_scope(plan, id) == node_scope(plan, root)
             })
             .collect::<Vec<_>>();
         if !openers.is_empty() {
@@ -941,6 +1038,9 @@ fn check_uikit_nodes(
         let node_id = NodesId(idx as u32);
         let role_binding = last_prop(plan, &node, PropId::AccessibilityRole);
         let mut refuse = |key: String, message: String, guidance: &str| {
+            if inactive_site(plan, node_id) {
+                return;
+            }
             if let Some(r) = refusals.iter_mut().find(|r| r.key.as_ref() == Some(&key)) {
                 if r.nodes.last() != Some(&node_id) {
                     r.nodes.push(node_id);
@@ -1028,9 +1128,7 @@ fn check_uikit_nodes(
                 let presented = |role: exact_scene::Role| {
                     if matches!(
                         role,
-                        exact_scene::Role::Combobox
-                            | exact_scene::Role::Slider
-                            | exact_scene::Role::Switch
+                        exact_scene::Role::Combobox | exact_scene::Role::Slider
                     ) {
                         native_role == Some(role)
                     } else {
@@ -1045,6 +1143,7 @@ fn check_uikit_nodes(
                                     role,
                                     exact_scene::Role::Menu
                                         | exact_scene::Role::Menuitem
+                                        | exact_scene::Role::Menuitemradio
                                         | exact_scene::Role::Menuitemcheckbox
                                 ) && !menu_nodes.contains(&node_id)) =>
                         {

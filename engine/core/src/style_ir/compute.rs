@@ -1,7 +1,7 @@
 use super::{
     named, range, tokens, BodyFont, ComputedStyle, CoreFault, Display, InlineStyle, MalformedStyle,
     SelectorState, StyleOperand, StylePropId, StyleSite, StyleValue, TokenWork, GRID_REM,
-    INHERITS_INSET_VISIBILITY, INSETS_READ,
+    INHERITS_COLOR, INHERITS_INSET_VISIBILITY, INSETS_READ,
 };
 use alloc::vec::Vec;
 
@@ -51,13 +51,11 @@ impl StyleSite {
     ) -> Result<ComputedStyle, CoreFault> {
         let safe_area = environment.map(|e| e.values);
         let mut style = ComputedStyle::default();
-        style.font_size = body.0.units;
-        style.text.precise_size = body.0.precise;
+        style.font_size = body.size.units;
+        style.text.precise_size = body.size.precise;
         if let Some(p) = parent {
             style.text = p.text;
             style.text.presence &= !8;
-            style.color = p.color;
-            style.dark = p.dark;
             style.direction = p.direction;
             style.font_size = p.font_size;
         }
@@ -260,6 +258,10 @@ impl StyleSite {
             style.appearance,
             &mut style.inherits,
         );
+        if let Some(p) = parent.filter(|_| style.inherits & INHERITS_COLOR != 0) {
+            style.color = p.color;
+            style.dark = p.dark;
+        }
         Ok(style)
     }
 }
@@ -478,6 +480,14 @@ mod tests {
 }
 
 impl ComputedStyle {
+    /// A single scrolling axis takes precedence over the layout of the children.
+    pub fn horizontal_scroll(&self) -> bool {
+        // Overflow codes 2 and 3 mean scroll and auto, 1 and 4 mean hidden and clip.
+        let row = self.display == Display::Flex && self.flex_direction == super::FlexDirection::Row;
+        matches!(self.overflow, [2 | 3, 0 | 1 | 4])
+            || (row && !matches!(self.overflow, [1 | 4, 2 | 3]))
+    }
+
     pub fn justify_items(&self) -> Option<u16> {
         match self.extension(StylePropId::JUSTIFY_ITEMS) {
             Some(StyleValue::Keyword(code)) => Some(code),

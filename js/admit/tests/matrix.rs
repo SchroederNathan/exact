@@ -505,3 +505,128 @@ fn seeded_computed_and_aliased_capability_access_refused_in_app_authored() {
         );
     }
 }
+
+#[test]
+fn digest_requires_a_direct_call_and_crypto_grant() {
+    let grants = GrantedCapabilities {
+        crypto_random: true,
+        ..Default::default()
+    };
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for (call, span_text) in [
+            ("crypto.subtle.digest('SHA-256', bytes)", "crypto.subtle.digest"),
+            (
+                "export async function h(b) { return await crypto.subtle?.digest('SHA-256', b); }",
+                "crypto.subtle?.digest",
+            ),
+            (
+                "export async function h(b) { return await crypto?.subtle?.digest?.('SHA-256', b); }",
+                "crypto?.subtle?.digest",
+            ),
+            (
+                "export async function h(b) { return await crypto.subtle['digest']('SHA-256', b); }",
+                "crypto.subtle['digest']",
+            ),
+        ] {
+            let report = admit_source(call, origin, grants);
+            assert!(report.passed(), "{origin:?}: {call}: {report:?}");
+            let mark = &report.bridged_e14[0];
+            assert_eq!(&call[mark.byte_start..mark.byte_end], span_text);
+            assert!(!admit_source(call, origin, Default::default()).passed());
+        }
+        for value in [
+            "crypto.subtle",
+            "crypto.subtle.digest",
+            "crypto.subtle.sign()",
+            "crypto.subtle.digest = other",
+            "crypto.subtle.digest(crypto)",
+            "crypto.subtle.digest.call(null, 'SHA-256', bytes)",
+            "crypto.subtle.digest?.call(null, 'SHA-256', bytes)",
+            "crypto.subtle[method]('SHA-256', bytes)",
+            "crypto.subtle.constructor",
+        ] {
+            let report = admit_source(value, origin, grants);
+            assert!(!report.passed(), "{origin:?}: {value}");
+            if origin == ModuleOrigin::AppAuthored {
+                let in_fn = format!("export function f() {{ return {value}; }}");
+                assert!(
+                    !admit_source(&in_fn, origin, grants).passed_after_trap_rewrite(),
+                    "AppAuthored in-fn must refuse: {value}"
+                );
+            }
+        }
+    }
+    let ungranted_dep =
+        "export async function h(b) { return await crypto?.subtle?.digest?.('SHA-256', b); }";
+    let (rewritten, report) =
+        admit_and_rewrite_traps(ungranted_dep, ModuleOrigin::NodeModules, Default::default())
+            .unwrap();
+    assert!(report.passed_after_trap_rewrite(), "{report:?}");
+    assert!(
+        rewritten.contains("ExactForbiddenGlobalError(\"crypto.subtle.digest\")"),
+        "{rewritten}"
+    );
+}
+
+#[test]
+fn seeded_numeric_indices() {
+    let numeric = [
+        "for (let i = 0; i < 2; i++) a[i] = i;",
+        "function f(a) { const start = 1, offset = 2; return a[start + offset]; }",
+        "function f(a) { const i = -1; return a[i]; }",
+        "function f(a) { for (var b = a, i = 0; i < 3; i++) a[i] = b[i]; }",
+        "function f(a) { for (let i = 2; i >= 0; --i) a[i]++; }",
+        "function f(a) { for (var i = -1, n = a.length; ++i < n;) a[i] = i; }",
+        "function f(a) { let i = 0; i += 1; return a?.[i]; }",
+        "function f(a) { const i = 1; return () => a[i]; }",
+        "function f(a) { var i = 1; i = 3; i -= 2; return a[i + 1]; }",
+        "function f(a) { let i = 0; a[i++] = a[++i]; }",
+        "function f(a) { for (let i = a.length - 1; i >= 0; i--) a[i]; }",
+        "function f(a, flag) { return a[flag ? a.length - 1 : 0]; }",
+        "function f(a, flag) { if (flag) for (var i = 1; i > 0; i--) a[i]; }",
+        "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
+    ];
+    let unknown = [
+        "function f(a, i) { return a[i]; }",
+        "function f(a) { let i = 0; return i => a[i]; }",
+        "function f(a) { let i = 0; a[i]; i = 'word'; }",
+        "function f(a) { let i = 0; function set(x) { i = x; } return a[i]; }",
+        "function f(a) { let i = 0; i += 's'; return a[i]; }",
+        "function f(a) { let i = 0; [i] = a; return a[i]; }",
+        "function f(a) { let i = 0; for (i of a) a[i]; }",
+        "function f(a) { const [i] = [0]; return a[i]; }",
+        "function f(a) { const i = 0; return i[a]; }",
+        "function f(a) { const i = 0; return { [i]: a }; }",
+        "function f(a) { var i = 'word'; for (var i = 0; i < 3; i++) a[i]; }",
+        "function f(a) { a[i]; for (var i = 0; i < 3; i++) {} }",
+        "function f(a) { var i = 0; return () => a[i]; }",
+        "function f(a, flag) { if (flag) var i = 0; return a[i]; }",
+        "function f(a, flag) { if (flag) for (var i = 0; i < 3; i++) {} return a[i]; }",
+        "function f(a, i) { var i = 0; return a[i]; }",
+        "function f(a, i) { return a[i + 1]; }",
+        "function f(a, i) { return a[i++]; }",
+        "function f(a) { let i = 0; ({ i } = a); return a[i]; }",
+        "function f(a) { let i = 0; for (i in a) a[i]; }",
+        "function f(a) { const i = 0; return a[i + '0']; }",
+        "function f(a, i) { return a[i ? 0 : 'word']; }",
+        "function f(a, i) { return a[a[i] - 1]; }",
+        "let i = 0; function f(a) { return a[i]; }",
+        "function f(a) { let i = 0; return a[i];",
+    ];
+
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for src in unknown {
+            let report = admit_source(src, origin, Default::default());
+            assert!(
+                report.findings.iter().any(|f| f.symbol == "[<dynamic>]"),
+                "{origin:?} {src} {report:?}"
+            );
+        }
+        for src in numeric {
+            let (out, report) = admit_and_rewrite_traps(src, origin, Default::default())
+                .unwrap_or_else(|e| panic!("{origin:?} {src} {e:?}"));
+            assert!(report.passed());
+            assert_eq!(out, src);
+        }
+    }
+}

@@ -1,17 +1,7 @@
-// ExactWebView: Apple (iOS UIKit + macOS AppKit) Swift 6 WKWebView adapter for `@exact/webview`
-// (LLP 1209.003 D1/D2, LLP 1172.008.000 §3.1, LLP 1172.008 E2/E4/E9, LLP 1253.002).
-// Uses WKWebsiteDataStore(forIdentifier:) scoped strictly to `(appId, partitionId)`,
-// enforces a WKNavigationDelegate URL allowlist + optional async navigation-policy hook,
-// supports sign-out clearPartition for `webview.partition.admin`, isolated WKContentWorld
-// intrinsic height measurement (even with page JS disabled), and releases WKWebView + script
-// handlers cleanly on destroy().
+// Shared navigation policy and the standalone AppKit reader (LLP 1253.002).
 
 import Foundation
 import WebKit
-
-#if canImport(ExactModules)
-  import ExactModules
-#endif
 
 #if canImport(UIKit)
   import UIKit
@@ -52,7 +42,7 @@ public struct ExactWebViewPolicy: Sendable, Equatable {
 }
 
 @MainActor
-private func webConfiguration(
+func webConfiguration(
   scripts: Bool, base: WKWebViewConfiguration? = nil
 ) -> WKWebViewConfiguration {
   let config = base ?? WKWebViewConfiguration()
@@ -69,6 +59,39 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
   private var detached = false
   private var local = false
   fileprivate var terminated: (() -> Void)?
+  #if os(iOS)
+    weak var reader: ExactWebViewReader?
+    private var sizeObservation: NSKeyValueObservation?
+    private var reportedHeight: Double?
+
+    private func endDocument() {
+      sizeObservation = nil
+      reportedHeight = nil
+      finished = false
+      invalidateMeasurement()
+    }
+
+    private func scheduleMeasurement() {
+      invalidateMeasurement()
+      let stamp = probe
+      Task { @MainActor [weak self] in
+        guard let self, self.probe == stamp, let reader = self.reader else { return }
+        self.measure(reader)
+      }
+    }
+
+    private func followSize(_ reader: ExactWebViewReader) {
+      guard onContentHeight != nil, !detached else { return }
+      // The scroll size signals completed reflow. Its points include zoom, so
+      // read the document in CSS pixels through the same isolated world as on load.
+      sizeObservation = reader.scrollView.observe(\.contentSize, options: [.old, .new]) {
+        [weak self] _, change in
+        guard change.oldValue != change.newValue else { return }
+        MainActor.assumeIsolated { self?.scheduleMeasurement() }
+      }
+      scheduleMeasurement()
+    }
+  #endif
   private var initialRequest = true
   private var finished = false
   private var probe: UInt64 = 0
@@ -103,6 +126,11 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
   }
 
   public func detach() {
+    #if os(iOS)
+      sizeObservation = nil
+      if reader?.scrollView.delegate === self { reader?.scrollView.delegate = nil }
+      reader = nil
+    #endif
     detached = true
     probe &+= 1
     onLoadCommit = nil
@@ -112,6 +140,9 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
   }
 
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    #if os(iOS)
+      endDocument()
+    #endif
     terminated?()
   }
 
@@ -150,6 +181,10 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
   }
 
   public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    #if os(iOS)
+      endDocument()
+      reader?.resetViewport()
+    #endif
     if let url = webView.url?.absoluteString {
       onLoadCommit?(url)
     }
@@ -157,6 +192,12 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
 
   public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     finished = true
+    #if os(iOS)
+      if let reader {
+        followSize(reader)
+        return
+      }
+    #endif
     measure(webView)
   }
 
@@ -169,12 +210,19 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     let stamp = probe
     guard finished, !detached, onContentHeight != nil else { return }
     let world = WKContentWorld.world(name: "exact.webview.measure")
+    var viewportWidth = webView.bounds.width
+    #if os(macOS)
+      if #available(macOS 26.0, *) {
+        let edges = webView.obscuredContentInsets
+        viewportWidth -= edges.left + edges.right
+      }
+    #endif
     // The root scroll height includes the current viewport, so it cannot report a shrink.
     let expression =
       local
       ? """
       (() => {
-        if (Math.abs(innerWidth - \(webView.bounds.width)) >= 1) return null;
+        if (Math.abs(innerWidth - \(viewportWidth)) >= 1) return null;
         const body = document.body;
         if (!body) return 0;
         const html = document.documentElement;
@@ -199,7 +247,8 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       })()
       """
       : "Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0)"
-    webView.evaluateJavaScript(expression, in: nil, in: world) { [weak self, weak webView] result in
+    let receive: @MainActor @Sendable (Result<Any, Error>) -> Void = {
+      [weak self, weak webView] result in
       guard case .success(let value) = result else { return }
       // WebKit can run the script before applying the new viewport. A hidden
       // window may not deliver a resize event. Retry only the current width.
@@ -216,200 +265,101 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       guard height.isFinite, height > 0 else { return }
       Task { @MainActor [weak self] in
         guard let self, self.probe == stamp, !self.detached else { return }
+        #if os(iOS)
+          guard self.reportedHeight != height else { return }
+          self.reportedHeight = height
+        #endif
         self.onContentHeight?(height)
       }
     }
+    #if os(iOS)
+      if reader != nil, reportedHeight == nil, webView.window != nil {
+        let first = """
+          if (!document.hidden) await new Promise(requestAnimationFrame);
+          return \(expression);
+          """
+        webView.callAsyncJavaScript(first, arguments: [:], in: nil, in: world) { result in
+          receive(result.map { $0 as Any })
+        }
+        return
+      }
+    #endif
+    webView.evaluateJavaScript(expression, in: nil, in: world, completionHandler: receive)
   }
 }
 
-#if canImport(ExactModules)
-  /// Session-scoped iOS WKWebView host conforming directly to the schema-generated
-  /// `ExactWebviewEmbedSlice` protocol and `ExactNativeView`. Holds zero global state (P12).
-  public final class ExactWebViewInstance: ExactWebviewEmbedSlice, ExactNativeView,
-    @unchecked Sendable
-  {
-    public let packageId = "@exact/webview"
-    public let sliceName = "embed"
+#if os(iOS)
+  extension ExactWebViewNavigationGate: UIScrollViewDelegate {
+    // A page can switch viewport-fit without changing the frame or safe area.
+    public func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
+      reader?.setNeedsLayout()
+    }
+  }
 
-    private let lock = NSLock()
-    private let appId: String
-    private let sessionId: UInt64
-    private let generation: UInt64
-    private let policy: ExactWebViewPolicy
-    private let partitionIndex: ExactPartitionIndex
-    private var snapshotSize: MeasuredSize
-    private var destroyed = false
+  final class ExactWebViewReader: WKWebView {
+    private var viewportSize: CGSize?
 
-    @MainActor private var webView: WKWebView?
-    @MainActor private var navGate: ExactWebViewNavigationGate?
-    @MainActor private var scriptHandlerNames: [String] = []
-
-    public init(
-      appId: String,
-      sessionId: UInt64,
-      generation: UInt64,
-      policy: ExactWebViewPolicy,
-      initialSize: MeasuredSize = MeasuredSize(width: 320, height: 480),
-      partitionIndex: UserDefaults = .standard
-    ) {
-      self.appId = appId
-      self.sessionId = sessionId
-      self.generation = generation
-      self.policy = policy
-      self.partitionIndex = ExactPartitionIndex(appId: appId, defaults: partitionIndex)
-      self.snapshotSize = initialSize
+    func resetViewport() {
+      viewportSize = nil
+      setNeedsLayout()
     }
 
-    /// Snapshot-only synchronous measurement; never acquires a door reservation (LLP 1172.008 E2).
-    public func measure(maxWidth: Double, maxHeight: Double) -> MeasuredSize {
-      lock.withLock {
-        MeasuredSize(
-          width: min(snapshotSize.width, maxWidth),
-          height: min(snapshotSize.height, maxHeight)
-        )
-      }
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      resetViewport()
     }
 
-    @MainActor
-    public func mount(
-      partitionId: String?,
-      hasAttachGrant: Bool,
-      initialUrl: URL,
-      allowsContentJavaScript: Bool = true,
-      onLoadCommit: ((String) -> Void)? = nil,
-      onContentHeight: ((Double) -> Void)? = nil,
-      asyncPolicyDecider: (@MainActor (URL, WKNavigationType) async -> Bool)? = nil
-    ) throws -> WKWebView {
-      let isDead: Bool = lock.withLock { destroyed }
-      if isDead {
-        throw ModuleCallError.cancelled(requestId: 0)
-      }
-      // One instance hosts one view: a second mount would orphan the first, which `destroy`
-      // could then no longer reach.
-      guard webView == nil else {
-        throw ModuleCallError.custom(
-          code: "AlreadyMounted",
-          message: "this WebView instance is mounted; destroy it before mounting another"
-        )
-      }
-      guard policy.allows(url: initialUrl) else {
-        throw ModuleCallError.invalidArgument(
-          field: "src",
-          detail: "URL origin is outside the WebView navigation allowlist"
-        )
-      }
-
-      let config = webConfiguration(scripts: allowsContentJavaScript)
-      if let partitionId {
-        guard hasAttachGrant else {
-          throw ModuleCallError.grantDenied(capability: "webview.partition.attach")
-        }
-        let uuid = try exactPartitionUUID(appId: appId, partitionId: partitionId)
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: uuid)
-        // Recorded once the store exists, so the partitioned slice lists it after relaunch.
-        partitionIndex.record(partitionId)
-      }
-
-      let gate = ExactWebViewNavigationGate(
-        policy: policy,
-        onLoadCommit: onLoadCommit,
-        onContentHeight: { [weak self] h in
-          self?.recordIntrinsicHeight(h)
-          onContentHeight?(h)
-        },
-        asyncPolicyDecider: asyncPolicyDecider
-      )
-      let view = WKWebView(frame: .zero, configuration: config)
-      view.navigationDelegate = gate
-      view.load(URLRequest(url: initialUrl))
-
-      self.navGate = gate
-      self.webView = view
-      return view
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      guard window != nil, !bounds.isEmpty else { return }
+      updateViewport(safeAreaInsets)
     }
 
-    /// Update the synchronous snapshot height after isolated WKContentWorld measurement (`LLP 1253.002` D3).
-    public func recordIntrinsicHeight(_ height: Double) {
-      guard height.isFinite && height > 0 else { return }
-      lock.withLock {
-        snapshotSize = MeasuredSize(width: snapshotSize.width, height: height)
+    func updateViewport(_ local: UIEdgeInsets) {
+      // WebKit opts out of scroll adjustment for viewport-fit=cover.
+      // Leave those edges to the page's CSS safe-area environment.
+      let cover = scrollView.contentInsetAdjustmentBehavior == .never
+      let current = cover ? .zero : local
+      if #available(iOS 26.0, *), obscuredContentInsets != current {
+        obscuredContentInsets = current
       }
-    }
-
-    @MainActor
-    public func apply(command: ViewCommandEnvelope) throws {
-      let isDead: Bool = lock.withLock { destroyed }
-      if isDead {
-        throw ModuleCallError.cancelled(requestId: command.commandSeq)
+      if #available(iOS 15.5, *) {
+        updateViewportRange(current, reset: cover || viewportSize != bounds.size)
+        viewportSize = cover ? nil : bounds.size
       }
-      guard webView != nil else {
-        throw ModuleCallError.custom(
-          code: "NotMounted",
-          message: "mount WebView before applying view command \(command.commandName)"
-        )
-      }
-      switch command.commandName {
-      case "navigate", "postMessage":
-        // ViewCommandEnvelope carries no typed command payload on Swift yet; refuse rather than
-        // silently succeeding as a no-op (LLP 1172.008 E7). Callers must invoke `navigate(to:)`
-        // directly until typed command payloads are carried in ViewCommandEnvelope.
-        throw ModuleCallError.declaredRefusal(
-          reason:
-            "WebView command `\(command.commandName)` requires typed arguments; use `navigate(to:)` directly"
-        )
-      default:
-        throw ModuleCallError.invalidArgument(
-          field: "commandName",
-          detail: "unsupported WebView command \(command.commandName)"
-        )
-      }
-    }
-
-    @MainActor
-    public func navigate(to url: URL) throws {
-      let isDead: Bool = lock.withLock { destroyed }
-      if isDead {
-        throw ModuleCallError.cancelled(requestId: 0)
-      }
-      guard policy.allows(url: url) else {
-        throw ModuleCallError.invalidArgument(
-          field: "url",
-          detail: "navigation target origin is outside allowlist"
-        )
-      }
-      webView?.load(URLRequest(url: url))
-    }
-
-    /// Protocol-required session teardown hopping to MainActor only for WKWebView cleanup.
-    public func destroy(sessionId: UInt64) async {
-      guard sessionId == self.sessionId else { return }
-      await MainActor.run {
-        self.destroy()
-      }
-    }
-
-    /// Releases the WKWebView, removes all script message handlers, and detaches delegates.
-    @MainActor
-    public func destroy() {
-      lock.withLock {
-        destroyed = true
-      }
-      if let view = webView {
-        view.stopLoading()
-        view.navigationDelegate = nil
-        for name in scriptHandlerNames {
-          view.configuration.userContentController.removeScriptMessageHandler(forName: name)
-        }
-        view.configuration.userContentController.removeAllScriptMessageHandlers()
-        view.removeFromSuperview()
-      }
-      scriptHandlerNames.removeAll()
-      navGate?.detach()
-      navGate = nil
-      webView = nil
     }
   }
 #endif
+
+#if canImport(UIKit)
+  private typealias ViewportInsets = UIEdgeInsets
+#else
+  private typealias ViewportInsets = NSEdgeInsets
+#endif
+
+@available(macOS 13.0, iOS 15.5, *)
+extension WKWebView {
+  fileprivate func updateViewportRange(_ current: ViewportInsets, reset: Bool) {
+    func extend(_ prior: ViewportInsets, _ pick: (CGFloat, CGFloat) -> CGFloat) -> ViewportInsets {
+      guard !reset else { return current }
+      return ViewportInsets(
+        top: pick(prior.top, current.top), left: pick(prior.left, current.left),
+        bottom: pick(prior.bottom, current.bottom), right: pick(prior.right, current.right))
+    }
+    let low = extend(minimumViewportInset, min)
+    let high = extend(maximumViewportInset, max)
+    #if canImport(UIKit)
+      if low == minimumViewportInset && high == maximumViewportInset { return }
+    #else
+      if NSEdgeInsetsEqual(low, minimumViewportInset)
+        && NSEdgeInsetsEqual(high, maximumViewportInset)
+      {
+        return
+      }
+    #endif
+    setMinimumViewportInset(low, maximumViewportInset: high)
+  }
+}
 
 #if canImport(AppKit) && !canImport(UIKit)
   /// Only the host's isolated world can reach the native message handler.
@@ -561,13 +511,18 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
 
     private func report(_ next: Float, _ send: @escaping @MainActor (Float, Float) -> Bool) {
       retry?.cancel()
+      retry = nil
       height = next
       let measuredWidth = width
       guard !send(measuredWidth, next) else { return }
-      retry = Task { @MainActor in
+      retry = Task { @MainActor [weak self] in
         while !Task.isCancelled {
           do { try await Task.sleep(nanoseconds: 1_000_000) } catch { return }
-          if Task.isCancelled || send(measuredWidth, next) { return }
+          if Task.isCancelled { return }
+          if send(measuredWidth, next) {
+            if !Task.isCancelled { self?.retry = nil }
+            return
+          }
         }
       }
     }
@@ -613,10 +568,45 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       }
     }
 
+    private var safeAreaObservation: NSKeyValueObservation?
+    private var viewportSize: CGSize?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      viewportSize = nil
+      if window != nil { needsLayout = true }
+    }
+
+    private func updateViewport(_ web: WKWebView) {
+      guard window != nil, !bounds.isEmpty else { return }
+      let current = safeAreaInsets
+      if #available(macOS 26.0, *) {
+        let old = web.obscuredContentInsets
+        if !NSEdgeInsetsEqual(old, current) {
+          web.obscuredContentInsets = current
+          if old.left + old.right != current.left + current.right {
+            if let retry {
+              retry.cancel()
+              self.retry = nil
+              height = nil
+            }
+            measureAfterLayout = true
+          }
+        }
+      }
+      // WebKit owns the range used by large and small CSS viewport units.
+      // A new document, window or allocation starts at its own current edges.
+      if #available(macOS 13.0, *) {
+        web.updateViewportRange(current, reset: viewportSize != bounds.size)
+        viewportSize = bounds.size
+      }
+    }
+
     override func layout() {
       super.layout()
       guard let content else { return }
       if content.frame != bounds { content.frame = bounds }
+      updateViewport(content)
       if measureAfterLayout {
         measureAfterLayout = false
         gate?.measure(content)
@@ -626,6 +616,8 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     func detach() {
       retry?.cancel()
       retry = nil
+      safeAreaObservation = nil
+      viewportSize = nil
       measureAfterLayout = false
       pending?.cancel()
       pending = nil
@@ -739,6 +731,17 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
           }
           self.content = view
           self.addSubview(view)
+          self.safeAreaObservation = self.observe(\.safeAreaInsets) { [weak view] reader, _ in
+            guard let view, reader.window != nil else { return }
+            // A surrounding clip can scroll past unchanged edges.
+            if #available(macOS 26.0, *),
+              NSEdgeInsetsEqual(view.obscuredContentInsets, reader.safeAreaInsets)
+            {
+              return
+            }
+            reader.needsLayout = true
+          }
+          self.updateViewport(view)
           let policyMeta = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(csp)\">"
           view.loadHTMLString("<!doctype html>" + policyMeta + body, baseURL: nil)
         } catch {

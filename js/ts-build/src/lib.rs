@@ -2,16 +2,19 @@
 #![forbid(unsafe_code)]
 
 mod admit;
+pub mod calls;
 mod check;
 mod collected;
 mod define;
 mod local;
 mod snapshot;
+mod web;
 pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause};
 pub use collected::check_collected;
 pub use define::{define_args, PublicEnv};
 pub use local::bundle_local_esm;
 pub use snapshot::watch_hoisted_inputs;
+pub use web::bundle_app_sources;
 
 use exact_js_admit::GrantedCapabilities;
 use serde::{Deserialize, Serialize};
@@ -58,20 +61,51 @@ impl Tools {
         Self::resolve_in(&dir)
     }
 
+    /// The native checker the build runs and digests.
+    pub fn checker(&self) -> &Path {
+        &self.checker
+    }
+
     pub fn resolve_in(dir: &Path) -> Result<Self, BuildError> {
-        let executable = |name| -> Option<PathBuf> {
+        let executable = |name: &Path| -> Option<PathBuf> {
             let path = dir.join(name).with_extension(env::consts::EXE_EXTENSION);
             path.canonicalize().ok().filter(|path| path.is_file())
         };
         let missing =
             |name: &str| missing_tools(&format!("missing {name} under {}", dir.display()));
+        // An installed `typescript` package links `bin/tsc` to a Node launcher
+        // for its platform package's binary. Run and digest that binary itself:
+        // the check admits only the standard library files beside the checker.
+        let platform = platform_checker();
         Ok(Self {
-            bundler: executable("bin/esbuild").ok_or_else(|| missing("bin/esbuild"))?,
-            checker: executable("lib/tsc")
-                .or_else(|| executable("bin/tsc"))
-                .ok_or_else(|| missing("lib/tsc or bin/tsc"))?,
+            bundler: executable(Path::new("bin/esbuild")).ok_or_else(|| missing("bin/esbuild"))?,
+            checker: executable(Path::new("lib/tsc"))
+                .or_else(|| executable(&platform))
+                .or_else(|| executable(Path::new("bin/tsc")))
+                .ok_or_else(|| missing(&format!("lib/tsc, {} or bin/tsc", platform.display())))?,
         })
     }
+}
+
+/// The checker in TypeScript's package for this host, named by Node's
+/// `process.platform` and `process.arch`.
+fn platform_checker() -> PathBuf {
+    let os = match env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        os => os,
+    };
+    let arch = match env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "ia32",
+        "loongarch64" => "loong64",
+        "powerpc64" => "ppc64",
+        arch => arch,
+    };
+    Path::new("node_modules/@typescript")
+        .join(format!("typescript-{os}-{arch}"))
+        .join("lib/tsc")
 }
 
 fn missing_tools(reason: &str) -> BuildError {
@@ -302,7 +336,7 @@ fn build_snapshot(
             )
         })
         .transpose()?;
-    bundle(tools, &stage, req, public_env, grants, checker, output)
+    bundle(tools, &snapshot, req, public_env, grants, checker, output)
 }
 
 pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
@@ -355,6 +389,15 @@ struct Contribution {
     bytes_in_output: u64,
 }
 
+fn checked_metafile(stage: &Path) -> Result<Metafile, BuildError> {
+    let meta: Metafile = serde_json::from_slice(&fs::read(stage.join("meta.json"))?)
+        .map_err(|e| bundle_error(format!("invalid metafile: {e}")))?;
+    for path in meta.inputs.keys() {
+        snapshot::input(stage, path)?;
+    }
+    Ok(meta)
+}
+
 fn run_bundler(
     tools: &Tools,
     stage: &Path,
@@ -369,6 +412,9 @@ fn run_bundler(
             .args([
                 "--bundle",
                 "--minify-syntax",
+                // Ibex supports public fields. Lowering them creates a helper with
+                // a dynamic key that admission must refuse.
+                "--supported:class-field=true",
                 "--format=esm",
                 "--platform=neutral",
                 "--main-fields=module,main",
@@ -386,16 +432,12 @@ fn run_bundler(
     if !out.status.success() {
         return Err(bundle_error(String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let mut meta: Metafile = serde_json::from_slice(&fs::read(stage.join("meta.json"))?)
-        .map_err(|e| bundle_error(format!("invalid metafile: {e}")))?;
+    let mut meta = checked_metafile(stage)?;
     let output_names: Vec<_> = meta.outputs.keys().map(String::as_str).collect();
     if output_names != [BUNDLE_FILENAME, MAP] {
         return Err(bundle_error(format!(
             "expected only {BUNDLE_FILENAME} and its source map, got {output_names:?}"
         )));
-    }
-    for path in meta.inputs.keys() {
-        snapshot::input(stage, path)?;
     }
     let out: Output = serde_json::from_value(meta.outputs.remove(BUNDLE_FILENAME).unwrap())
         .map_err(|e| bundle_error(format!("invalid bundle metadata: {e}")))?;
@@ -414,7 +456,7 @@ fn run_bundler(
 
 fn bundle(
     tools: &Tools,
-    stage: &Path,
+    snapshot: &snapshot::Snapshot,
     req: &BuildRequest<'_>,
     public_env: &PublicEnv,
     grants: GrantedCapabilities,
@@ -422,6 +464,7 @@ fn bundle(
     output: &ToolOutput<'_>,
 ) -> Result<BuiltBundle, BuildError> {
     const MAP: &str = "app.bundle.mjs.map";
+    let stage = snapshot.path();
     let (mut meta, mut out) = run_bundler(tools, stage, req, public_env, output)?;
     let mut local = local::enabled(stage);
     // The checker visits imports inside type-only dependencies too. Only
@@ -462,7 +505,8 @@ fn bundle(
     let raw = fs::read_to_string(stage.join(BUNDLE_FILENAME))?;
     let map = fs::read_to_string(stage.join(MAP))?;
     let inputs: Vec<_> = meta.inputs.keys().map(String::as_str).collect();
-    let (bundle_mjs, uses_intl, counts) = admit::admit_and_format(&raw, &map, &inputs, grants)?;
+    let (bundle_mjs, uses_intl, counts) =
+        admit::admit_and_format(&raw, &map, &inputs, grants, &snapshot.work.mounts)?;
     let exports: Vec<_> = bundle_mjs
         .export()
         .into_iter()

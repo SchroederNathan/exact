@@ -27,8 +27,8 @@ struct Drawn {
     asked: Vec<String>,
 }
 
-fn boot() -> (Host, Rc<RefCell<Drawn>>) {
-    let plan = contract::compile(PAGE).unwrap_or_else(|e| panic!("{e:?}"));
+fn boot(page: &str) -> (Host, Rc<RefCell<Drawn>>) {
+    let plan = contract::compile(page).unwrap_or_else(|e| panic!("{e:?}"));
     let mut host: Host = Host::boot(plan, "/", (), (), support::SMALL).unwrap();
     let drawn = Rc::new(RefCell::new(Drawn::default()));
     let app = drawn.clone();
@@ -56,37 +56,89 @@ fn at(host: &mut Host, x: i32, y: i32) -> u32 {
 
 #[test]
 fn an_image_shows_the_picture_given_for_its_source() {
-    let (mut host, drawn) = boot();
+    let (mut host, drawn) = boot(PAGE);
     assert_eq!(drawn.borrow().asked, ["scope"]);
     assert_eq!(at(&mut host, 0, 0), 0xff_ffff, "no picture yet: the ground");
     drawn.borrow_mut().next = Some(picture([
         BLACK, GREY, CLEAR, BLACK, GREY, BLACK, BLACK, CLEAR,
     ]));
-    let row = |host: &mut Host, y: i32| [0, 1, 2, 3, 4, 5, 6, 7].map(|x| at(host, x, y));
+    let mut row = |y| [0, 1, 2, 3, 4, 5, 6, 7].map(|x| at(&mut host, x, y));
     let (black, grey, white) = (0x00_0000, 0x80_8080, 0xff_ffff);
-    assert_eq!(
-        row(&mut host, 0),
-        [black, black, grey, grey, white, white, black, black]
+    let top = [black, black, grey, grey, white, white, black, black];
+    let bottom = [grey, grey, black, black, black, black, white, white];
+    assert_eq!(row(0), top);
+    assert_eq!(row(1), top, "each pixel covers two rows");
+    assert_eq!(row(3), bottom);
+    assert_eq!(at(&mut host, 8, 0), white, "outside the image");
+}
+
+#[test]
+fn the_same_picture_fits_each_box_and_stays_inside_it() {
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    column
+      image "scope" width=4 height=4 object-fit="contain" aria-label="Contain"
+      image "scope" width=2 height=2 object-fit="cover" aria-label="Cover"
+      image "scope" width=8 height=6 object-fit="scale-down" aria-label="Scale down"
+      image "scope" width=2 height=4 object-fit="none" aria-label="None"
+      image "scope" width=2 height=1 object-fit="scale-down" aria-label="Shrink"
+"#,
     );
-    assert_eq!(
-        row(&mut host, 1),
-        row(&mut host, 0),
-        "each pixel covers two rows"
+    drawn.borrow_mut().next = Some(picture([
+        GREY, BLACK, BLACK, GREY, GREY, BLACK, BLACK, GREY,
+    ]));
+    let (black, grey, white) = (0x00_0000, 0x80_8080, 0xff_ffff);
+    host.settle().unwrap();
+    let frame = host.frame().unwrap();
+    let row = |y| [0, 1, 2, 3].map(|x| frame.pixel(x, y).unwrap() & 0x00ff_ffff);
+    assert_eq!(row(0), [white; 4]);
+    assert_eq!(row(1), [grey, black, black, grey]);
+    assert_eq!(row(3), [white; 4]);
+    assert_eq!(row(4), [black, black, white, white]);
+    assert_eq!(row(8), [white, white, grey, black]);
+    assert_eq!(row(12), [white; 4]);
+    assert_eq!(row(13), [black, black, white, white]);
+    assert_eq!(row(16), [grey, black, white, white]);
+}
+
+#[test]
+fn picture_alpha_combines_with_each_box_and_its_parent() {
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    column
+      image "ink" width=4 height=2 opacity=0 aria-label="Hidden"
+      column opacity=0.5
+        image "ink" width=4 height=2 aria-label="Half"
+        image "ink" width=4 height=2 opacity=0.5 aria-label="Quarter"
+      image "ink" width=4 height=2 aria-label="Full"
+"#,
     );
-    assert_eq!(
-        row(&mut host, 3),
-        [grey, grey, black, black, black, black, white, white]
+    drawn.borrow_mut().next = Some(picture([0x0000_0080; 8]));
+    let pixels = [0, 2, 4, 6].map(|y| at(&mut host, 0, y));
+    assert_eq!(pixels, [0xff_ffff, 0xbf_bfbf, 0xdf_dfdf, 0x7f_7f7f]);
+}
+
+#[test]
+fn a_bad_picture_cannot_overflow_its_cover_box() {
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    image "scope" width=4 height=4 object-fit="cover" aria-label="Cover"
+"#,
     );
-    assert_eq!(
-        at(&mut host, 8, 0),
-        white,
-        "and nothing outside the image's box"
-    );
+    drawn.borrow_mut().next = Some(Picture {
+        width: u32::MAX,
+        height: 1,
+        pixels: vec![BLACK],
+    });
+    assert_eq!(at(&mut host, 0, 0), 0xff_ffff);
 }
 
 #[test]
 fn a_new_picture_replaces_the_last_and_none_keeps_it() {
-    let (mut host, drawn) = boot();
+    let (mut host, drawn) = boot(PAGE);
     drawn.borrow_mut().next = Some(picture([BLACK; 8]));
     assert_eq!(at(&mut host, 0, 0), 0x00_0000);
     assert!(!host.stale());
@@ -101,43 +153,57 @@ fn a_new_picture_replaces_the_last_and_none_keeps_it() {
 
 #[test]
 fn a_picture_goes_with_its_image() {
-    let (mut host, drawn) = boot();
+    let (mut host, drawn) = boot(PAGE);
     drawn.borrow_mut().next = Some(picture([BLACK; 8]));
     assert_eq!(at(&mut host, 0, 0), 0x00_0000);
     host.key(Key::Named("x")).unwrap();
     host.frame().unwrap();
     let asked = drawn.borrow().asked.len();
     host.settle().unwrap();
-    assert_eq!(
-        drawn.borrow().asked.len(),
-        asked,
-        "the app is not asked for an image that is gone"
-    );
+    assert_eq!(drawn.borrow().asked.len(), asked, "no requests after hide");
 }
 
 /// The image was eight by four: a picture one pixel different must show, so a painter
 /// that drew the first picture again is refused.
 #[test]
 fn seeded_a_picture_one_pixel_different_is_seen() {
-    let (mut host, drawn) = boot();
+    let (mut host, drawn) = boot(PAGE);
     drawn.borrow_mut().next = Some(picture([BLACK; 8]));
-    let first = {
-        at(&mut host, 0, 0);
-        host.frame().unwrap().clone()
-    };
-    drawn.borrow_mut().next = Some(picture([
-        BLACK, BLACK, BLACK, BLACK, BLACK, BLACK, BLACK, GREY,
-    ]));
     host.settle().unwrap();
-    let second = host.frame().unwrap().clone();
-    let differ = first
-        .pixels
-        .iter()
-        .zip(&second.pixels)
-        .filter(|(a, b)| a != b)
-        .count();
-    assert_eq!(
-        differ, 4,
-        "the one picture pixel, two by two on the display"
+    let first = host.frame().unwrap().pixels.clone();
+    let mut next = [BLACK; 8];
+    next[7] = GREY;
+    drawn.borrow_mut().next = Some(picture(next));
+    host.settle().unwrap();
+    let second = &host.frame().unwrap().pixels;
+    let changed = first.iter().zip(second).filter(|(a, b)| a != b).count();
+    assert_eq!(changed, 4, "one picture pixel covers two rows and columns");
+}
+
+#[test]
+fn current_color_follows_each_image_through_a_change_of_ink() {
+    let (mut host, drawn) = boot(
+        r##"component App
+  state next = false
+  action change
+    next = !next
+  view
+    column
+      image "dot" width=8 height=4 color=(next ? "blue" : "red") -exact-tint-color="currentColor" testId="first"
+      image "dot" width=8 height=4 color="light-dark(#222222, #eeeeee)" -exact-tint-color="currentColor" testId="second"
+      image "photo" width=8 height=4 color="red" testId="photo"
+      button press=change aria-keyshortcuts="x" appearance="none"
+        text "Change"
+"##,
     );
+    let ink = |host: &Host| {
+        ["first", "second", "photo"].map(|id| host.companion().nodes[&host.find(id).unwrap()].tint)
+    };
+    drawn.borrow_mut().next = Some(picture([GREY; 8]));
+    let pair = Some([0x2222_22ff, 0xeeee_eeff]);
+    assert_eq!(at(&mut host, 0, 0), 0x80_8080);
+    assert_eq!(ink(&host), [Some([0xff00_00ff; 2]), pair, None]);
+    host.key(Key::Named("x")).unwrap();
+    assert_eq!(at(&mut host, 0, 0), 0x80_8080);
+    assert_eq!(ink(&host), [Some([0x0000_ffff; 2]), pair, None]);
 }

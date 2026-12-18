@@ -60,12 +60,26 @@ pub(super) struct Selected {
     /// the app links `Wakelock.swift`.
     pub(super) wakelock: bool,
     pub(super) bar_menus: bool,
+    pub(super) arrangement: bool,
+    pub(super) key_routes: bool,
     pub(super) file_picker: bool,
     pub(super) bound_path: bool,
     pub(super) date_picker: bool,
     select_control: bool,
+    wall_clock: bool,
     pub(super) button_metrics: bool,
+    root_settings: bool,
     links: Option<String>,
+}
+
+impl Options {
+    pub(super) fn release(simulator: bool) -> Self {
+        Self {
+            simulator,
+            development: false,
+            reference: false,
+        }
+    }
 }
 
 fn product_for(
@@ -130,6 +144,19 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
     product_for(options, app, source, Own::Core, false)
 }
 
+/// Link a standalone Simulator app under the identity declared in its manifest.
+pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
+    app_product_at(
+        Options::release(true),
+        (app, source),
+        true,
+        false,
+        None,
+        BuildAction::LinkSimulatorApp,
+        None,
+    )
+}
+
 /// The paired build of any app on the current engine using the core product's own recipe.
 #[doc(hidden)]
 pub fn build_app_core_seed(options: Options, app: &str) -> Result<Product> {
@@ -156,11 +183,7 @@ pub fn build_dev_device() -> Result<Product> {
 /// first: release products under identifiers of their own, unsigned. The shipping pair
 /// links none of it.
 pub fn build_observed_pair() -> Result<[Product; 2]> {
-    let device = Options {
-        simulator: false,
-        development: false,
-        reference: false,
-    };
+    let device = Options::release(false);
     Ok([
         hello(device, Own::Core, true)?,
         hello(device, Own::Seed, true)?,
@@ -178,6 +201,7 @@ impl Selected {
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
             BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
+            BuildAction::LinkSimulatorApp => (Some(Own::Core), false),
             BuildAction::LinkOwn(own) => (Some(*own), false),
             BuildAction::LinkObserved(own) => (Some(*own), true),
             _ => (None, false),
@@ -197,11 +221,15 @@ impl Selected {
             clipboard_writer: false,
             wakelock: false,
             bar_menus: false,
+            arrangement: false,
+            key_routes: false,
             file_picker: false,
             bound_path: false,
             date_picker: false,
             select_control: false,
+            wall_clock: false,
             button_metrics: false,
+            root_settings: false,
             links: None,
         }
     }
@@ -304,6 +332,7 @@ impl Selected {
             sources.push(root().join("apple/swift/LaunchMark.swift"));
         }
         if self.is_tier2() {
+            sources.push(root().join("apple/selection/GlyphLayout.swift"));
             sources.push(root().join("apple/swift/GlyphTextView.swift"));
             if self.has_tier2_stress_lab() {
                 sources.push(root().join("apple/tests/swift/Tier2StressLab.swift"));
@@ -357,6 +386,10 @@ impl Selected {
         self.own == Some(Own::DynamicCore)
     }
 
+    pub(super) fn is_shared_host(&self) -> bool {
+        self.module_host || self.is_dynamic_core()
+    }
+
     pub(super) fn select_haptic_commands(
         &mut self,
         plan: &exact_plan::Plan,
@@ -398,6 +431,9 @@ impl Selected {
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
             self.images = images;
             self.select_control = exact_core_link::plan_uses_select(plan);
+            self.key_routes = crate::selection::window_keys(plan);
+            self.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
+            self.root_settings = plan.root_settings_required();
             let mut gaps = Vec::new();
             let development = self.development && self.packages.can_reuse_host();
             self.links = Some(
@@ -517,6 +553,7 @@ impl Selected {
             debug_info: false,
             appkit_host: false,
             mac_reader: false,
+            mac_markdown: false,
             host_requires_std,
             ibex_carrier: self.ibex_carrier,
             app_modules: self.packages.calls,
@@ -525,11 +562,15 @@ impl Selected {
             clipboard_writer: self.clipboard_writer,
             wakelock: self.wakelock,
             bar_menus: self.bar_menus,
+            arrangement: self.arrangement,
+            key_routes: self.key_routes,
             file_picker: self.file_picker,
             bound_path: self.bound_path,
             date_picker: self.date_picker,
             select_control: self.select_control,
+            wall_clock: self.wall_clock,
             button_metrics: self.button_metrics,
+            root_settings: self.root_settings,
             mac_store: None,
             mac_store_package: None,
             mac_store_sources: Vec::new(),
@@ -787,29 +828,23 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     }
     if let Some(links) = links {
         flags.extend(["--cfg", SELECTS]);
-        if plan.button_metrics {
-            flags.extend(["--cfg", "exact_button_metrics"]);
-        }
-        if plan.select_control {
-            flags.extend(["--cfg", "exact_select_control"]);
-        }
-        if plan.bar_menus {
-            flags.extend(["--cfg", "exact_bar_menus"]);
-        }
-        if plan.file_picker {
-            flags.extend(["--cfg", "exact_file_input"]);
-        }
-        if plan.bound_path {
-            flags.extend(["--cfg", "exact_bound_path"]);
-        }
-        if plan.date_picker {
-            flags.extend(["--cfg", "exact_date_input"]);
-        }
-        if plan.wakelock {
-            flags.extend(["--cfg", "exact_wakelock"]);
-        }
-        if plan.uses_no_std() {
-            flags.extend(["--cfg", NO_STD]);
+        for (enabled, flag) in [
+            (plan.root_settings, "exact_root_settings"),
+            (plan.button_metrics, "exact_button_metrics"),
+            (plan.wall_clock, "exact_wall_clock"),
+            (plan.select_control, "exact_select_control"),
+            (plan.key_routes, "exact_key_routes"),
+            (plan.bar_menus, "exact_bar_menus"),
+            (plan.arrangement, "exact_arrangement"),
+            (plan.file_picker, "exact_file_input"),
+            (plan.bound_path, "exact_bound_path"),
+            (plan.date_picker, "exact_date_input"),
+            (plan.wakelock, "exact_wakelock"),
+            (plan.uses_no_std(), NO_STD),
+        ] {
+            if enabled {
+                flags.extend(["--cfg", flag]);
+            }
         }
         args.push("--config".into());
         args.push("profile.release.panic=\"abort\"".into());
@@ -835,21 +870,23 @@ fn dynamic_recipe(
     let mut flags = vec![
         "--remap-path-prefix=.=exact3",
         "--remap-path-prefix=/rustc/=/rustc/",
-        "--cfg",
-        SELECTS,
-        "--cfg",
-        DYNAMIC,
-        "--cfg",
-        "exact_bar_menus",
-        "--cfg",
-        "exact_date_input",
     ];
+    for cfg in [
+        SELECTS,
+        DYNAMIC,
+        "exact_bar_menus",
+        "exact_arrangement",
+        "exact_date_input",
+    ] {
+        flags.extend(["--cfg", cfg]);
+    }
     if !extra_cfgs.contains(&"exact_host_appkit") {
+        flags.extend(["--cfg", "exact_key_routes"]);
         if catalogue.starts_with("rust-vectors") {
             flags.extend(["--cfg", "exact_bound_path"]);
         }
         flags.extend(["--cfg", "exact_file_input"]);
-        flags.extend(["--cfg", "exact_select_control"]);
+        flags.extend(["--cfg", "exact_select_control", "--cfg", "exact_wall_clock"]);
     }
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
     for &cfg in extra_cfgs {
@@ -939,6 +976,7 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
+    pub mac_markdown: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
     pub host_requires_std: bool,
     pub ibex_carrier: bool,
@@ -948,11 +986,15 @@ pub struct CoreArchivePlan {
     pub clipboard_writer: bool,
     pub wakelock: bool,
     pub bar_menus: bool,
+    pub arrangement: bool,
+    pub key_routes: bool,
     pub file_picker: bool,
     pub bound_path: bool,
     pub date_picker: bool,
     pub select_control: bool,
+    pub wall_clock: bool,
     pub button_metrics: bool,
+    pub root_settings: bool,
     pub mac_store: Option<PathBuf>,
     pub mac_store_package: Option<mac_store::Package>,
     /// Names of app calls routed to the native store.
@@ -965,6 +1007,7 @@ impl CoreArchivePlan {
     pub fn uses_no_std(&self) -> bool {
         !self.development
             && !self.host_requires_std
+            && !self.root_settings
             && !self.button_metrics
             && !self.images
             && !self.worlds
@@ -1003,6 +1046,9 @@ pub fn core_archive_recipe(
         extra_cfgs.push("exact_host_appkit");
         if plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views) {
             extra_cfgs.extend([SELECTS, DYNAMIC]);
+        }
+        if plan.mac_markdown {
+            extra_cfgs.push("exact_mac_markdown");
         }
         if plan.mac_reader {
             extra_cfgs.push("exact_mac_reader");
@@ -1049,7 +1095,7 @@ pub fn build_target_dynamic_core_archive(
     let directory = out.join(DYNAMIC_DIRECTORY);
     let mut cfgs = vec!["exact_no_scene_colours"];
     if target.ends_with("-darwin") {
-        cfgs.push("exact_host_appkit");
+        cfgs.extend(["exact_host_appkit", "exact_mac_markdown"]);
     }
     let mut args = dynamic_recipe(archive_path(&directory)?, target, catalogue, piece, &cfgs);
     let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;
@@ -1132,3 +1178,7 @@ pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf>
 #[cfg(test)]
 #[path = "core_product_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "menu_hooks_tests.rs"]
+mod menu_hooks_tests;

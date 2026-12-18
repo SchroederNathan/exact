@@ -5,55 +5,12 @@ use crate::vocab::no_std_prelude::*;
 use crate::{regions, sites, state, support, theme, StyleUnit};
 use exact_plan::Plan;
 
-/// Shared plan reference: `Arc<Plan>` on `std` targets (supporting `ExactApp` multi-window
-/// sharing per `LLP 1212.000` D1), `Rc<Plan>` on `no_std` targets.
-#[cfg(not(exact_core_no_std))]
-pub type PlanRef = alloc::sync::Arc<Plan>;
-#[cfg(exact_core_no_std)]
-pub type PlanRef = alloc::rc::Rc<Plan>;
-
-/// The plan a session holds for as long as it lives, shared by reference count with the
-/// engine and the sites built on it. A caller that hands its plan over, or shares it, is
-/// not copied; a caller that only lends its plan keeps it, and the session holds a copy.
-pub trait IntoPlan {
-    fn into_plan(self) -> PlanRef;
-}
-impl IntoPlan for PlanRef {
-    fn into_plan(self) -> PlanRef {
-        self
-    }
-}
-impl IntoPlan for &PlanRef {
-    fn into_plan(self) -> PlanRef {
-        self.clone()
-    }
-}
-#[cfg(not(exact_core_no_std))]
-impl IntoPlan for alloc::rc::Rc<Plan> {
-    fn into_plan(self) -> PlanRef {
-        alloc::sync::Arc::new((*self).clone())
-    }
-}
-#[cfg(not(exact_core_no_std))]
-impl IntoPlan for &alloc::rc::Rc<Plan> {
-    fn into_plan(self) -> PlanRef {
-        alloc::sync::Arc::new((**self).clone())
-    }
-}
-impl IntoPlan for Plan {
-    fn into_plan(self) -> PlanRef {
-        PlanRef::new(self)
-    }
-}
-impl IntoPlan for &Plan {
-    fn into_plan(self) -> PlanRef {
-        PlanRef::new(self.clone())
-    }
-}
+pub use exact_plan::input::{IntoPlan, PlanInput, PlanRef};
 
 /// The source book and optional current-time scheduler named by a generated product.
 #[derive(Clone, Copy)]
 pub struct SourceLinks {
+    pub(crate) geometry: Option<crate::state::geometry::Project>,
     pub(crate) viewport: Option<exact_core_data::viewport::Project>,
     pub(crate) terminal_surface: Option<exact_core_data::terminal_surface::Project>,
     pub(crate) host_facts: Option<exact_core_data::host_facts::Project>,
@@ -68,6 +25,14 @@ pub struct SourceLinks {
 }
 
 impl SourceLinks {
+    /// Select the committed layout reader only for plans with geometry resources.
+    pub const fn with_geometry(&self) -> Self {
+        Self {
+            geometry: Some(crate::state::geometry::project),
+            ..*self
+        }
+    }
+
     /// Select synchronous projection in the destination's field order.
     pub const fn with_viewport(&self) -> Self {
         Self {
@@ -155,6 +120,7 @@ impl SourceLinks {
 }
 
 pub const READS: &SourceLinks = &SourceLinks {
+    geometry: None,
     viewport: None,
     terminal_surface: None,
     host_facts: None,
@@ -168,30 +134,15 @@ pub const READS: &SourceLinks = &SourceLinks {
     schedule: false,
 };
 pub const CALL_SENDS: &SourceLinks = &SourceLinks {
-    viewport: None,
-    terminal_surface: None,
-    host_facts: None,
-    page: false,
-    accounts: false,
-    members: false,
-    paginated: false,
     lower: exact_core_data::SOURCES,
     sends: true,
     calls: true,
-    schedule: false,
+    ..*READS
 };
 pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
-    viewport: None,
-    terminal_surface: None,
-    host_facts: None,
-    page: false,
-    accounts: false,
-    members: false,
-    paginated: false,
     lower: exact_core_data::HTTP_SENDS,
     sends: true,
-    calls: false,
-    schedule: false,
+    ..*READS
 };
 pub const SOURCES: &SourceLinks = &SourceLinks {
     schedule: true,
@@ -370,13 +321,14 @@ pub(crate) fn held(a: &exact_plan::Value, b: &exact_plan::Value) -> bool {
     a == b || exact_core_eval::equivalent(a, b)
 }
 
-pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS;
+pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS | HIDDEN_TEXT;
 
 pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
     tree: &regions::RegionTree {
         attach: exact_core::keyed::tree::attach,
-        reconcile: |turn, parent, rows, old, live, publish| {
-            exact_core::keyed::tree::reconcile(
+        reconcile: |turn, parent, rows, old, live, siblings, publish| {
+            exact_core::keyed::tree::reconcile_siblings(
+                siblings,
                 turn,
                 parent,
                 rows,
@@ -428,7 +380,7 @@ pub const KEYED_REGIONS: regions::RegionLinks = regions::RegionLinks {
     ..REGIONS
 };
 /// [`REGIONS`] with the plan's [`crate::unread_rows`] and the bits for
-/// guard calls, images and component calls that its arms can use.
+/// guard calls, images, hidden labels and component calls that its arms can use.
 pub const fn regions_with<const ROWS: u32>() -> regions::RegionLinks {
     REGIONS.with_rows::<ROWS>()
 }

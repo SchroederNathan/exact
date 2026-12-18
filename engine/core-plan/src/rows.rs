@@ -21,8 +21,9 @@ impl crate::Links {
         if matches!(
             key,
             "prop.native-tables-unlinked"
-                | "regions.style-binding.computed"
                 | "style.value-unlinked"
+                | support::VISIBILITY_KEY
+                | "value.style.visibility"
                 | "style.rotate"
                 | "style.rotate_axis"
                 | "style.user_select"
@@ -35,6 +36,8 @@ impl crate::Links {
         ) {
             return false;
         }
+        // The region builder already accounted for host controls. A region
+        // it refused here would fail again when the session opens.
         key.starts_with("style.")
             || key.starts_with("value.style.")
             || key.starts_with("style-binding.")
@@ -43,7 +46,6 @@ impl crate::Links {
             || key.starts_with("nodes.")
             || key.starts_with("prop.")
             || key.starts_with("value.prop.")
-            || key.starts_with("regions.")
             || key.starts_with("timers.")
             || key.starts_with("completion.timers.")
             || key.starts_with("list.")
@@ -68,6 +70,14 @@ impl crate::Links {
                     || (DATA && support::MUTATION_WORK.contains(&key))
                     || (data.is_some_and(|d| d.viewport.is_some())
                         && matches!(key, "resource.exactViewport" | "completion.exactViewport"))
+                    || (data.is_some_and(|d| d.geometry.is_some())
+                        && matches!(
+                            key,
+                            "resource.exactGeometry"
+                                | "completion.exactGeometry"
+                                | "resource.exactNativeChain"
+                                | "completion.exactNativeChain"
+                        ))
                     || (routed && key == "command.openWindow")
                     || (controls && Self::controls_support::<SELECT>(key))
                     || (data.is_some_and(|d| d.terminal_surface.is_some())

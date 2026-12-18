@@ -144,7 +144,8 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::Depth | F::Params => Refused(ROUTER),
         F::FormatTime => Lowered("$time({0},{1},{2})"),
         F::FormatDate => Elsewhere("the web date helper for the default format locale"),
-        F::FormatNumber | F::FormatDecimal | F::FormatDay | F::CalendarDiff => Refused(INTL),
+        F::FormatDay => Lowered("$day({0},{1},{2},{3})"),
+        F::FormatNumber | F::FormatDecimal | F::CalendarDiff => Refused(INTL),
         F::T => Refused("the plan's localized strings are not carried to the page"),
         F::PerformanceNow => Elsewhere("the elapsed time sampled once for an admitted timer action"),
         F::Frame | F::Measure | F::RangeFrame | F::ElementFromPoint | F::ElementsFromPoint => Refused(GEOMETRY),
@@ -179,6 +180,7 @@ pub(crate) struct Scope {
     pub(crate) numeric_style: Option<exact_kernel_style::StyleId>,
     pub(crate) flat: bool,
     pub(crate) direct_rows: bool,
+    pub(crate) shared_press: bool,
     pub(crate) root_text: bool,
     pub(crate) fixed_fields: bool,
     pub(crate) range_reads: Option<RangeReads>,
@@ -190,6 +192,8 @@ pub(crate) struct Scope {
     pub(crate) optional_style: bool,
     pub(crate) finite_items: bool,
     credential_alternatives: Option<fn(&str) -> bool>,
+    // Recursive probes share a counter. Ordinary script emission has none.
+    pub(crate) budget: Option<std::rc::Rc<std::cell::Cell<usize>>>,
     pub(crate) command_site: Option<crate::commands::HandlerSite>,
     prove_id_text: bool,
     command_args: Option<exact_plan::ArgsRange>,
@@ -304,7 +308,7 @@ struct Entry {
     fragments: Option<std::rc::Rc<Vec<String>>>,
     credential: alternatives::Evidence,
     id_text: Option<Box<IdText>>,
-    choice: Option<Box<(Condition, Entry, Entry)>>,
+    choice: Option<std::rc::Rc<(Condition, Entry, Entry)>>,
     negates: Option<Condition>,
     binding: Option<(String, usize)>,
     projection: Option<(String, u32)>,
@@ -403,6 +407,27 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
     lower_checked(plan, code, scope, None, &mut false, None).map(|v| v.js)
 }
 
+pub(crate) fn lower_with_literal_length_arms(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+) -> Checked<(String, bool)> {
+    fn has_non_number(value: &Entry) -> Option<bool> {
+        if let Some((_, yes, no)) = value.choice.as_deref() {
+            return Some(has_non_number(yes)? | has_non_number(no)?);
+        }
+        let text = value.value.as_ref()?.as_str()?;
+        let mut input = cssparser::ParserInput::new(text);
+        let mut parser = cssparser::Parser::new(&mut input);
+        Some(parser.expect_number().is_err() || !parser.is_exhausted())
+    }
+
+    let value = lower_checked(plan, code, scope, None, &mut false, None)?;
+    // Bare numeric text already takes pixels through the numeric style writer.
+    let literal_length_arms = value.choice.is_some() && has_non_number(&value) == Some(true);
+    Ok((value.js, literal_length_arms))
+}
+
 /// Continue past refused values while retaining the compiled result shape.
 #[derive(Debug)]
 pub(crate) struct CollectedError {
@@ -475,7 +500,6 @@ fn lower_checked(
     let mut joins: Vec<Join> = vec![];
     // Open callbacks remember the caller's stack and the start of their statements.
     let mut callbacks: Vec<(usize, Vec<Entry>, String, usize)> = vec![];
-    let joined = scope.uses_route_frames(plan);
     let transactional = scope.turns || transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
     let ops = instructions(plan.code(code))
@@ -499,6 +523,7 @@ fn lower_checked(
     let prove_id_text =
         scope.prove_id_text || ops.iter().any(|i| crate::commands::dialog_command(plan, i));
     for (at, i) in ops.iter().enumerate() {
+        scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
         loop {
             if joins
                 .last()
@@ -518,7 +543,7 @@ fn lower_checked(
                         format!("l{}_", i.pc),
                     )
                 });
-                merge_entries(&mut locals, join.locals, &test, local_arms)?;
+                merge_entries(&mut locals, join.locals, &test, local_arms, scope)?;
                 let stack_arms = staged.then(|| {
                     (
                         &mut yes_statements,
@@ -526,7 +551,7 @@ fn lower_checked(
                         format!("b{}_", i.pc),
                     )
                 });
-                merge_entries(&mut stack[..base], join.stack, &test, stack_arms)?;
+                merge_entries(&mut stack[..base], join.stack, &test, stack_arms, scope)?;
                 let statement_branch = join.value.is_none();
                 match join.value {
                     Some(mut yes) => {
@@ -535,6 +560,8 @@ fn lower_checked(
                         }
                         let mut no = pop(&mut stack)?;
                         let pure = yes_statements.is_empty() && no_statements.is_empty();
+                        let arms = yes_statements.len() + no_statements.len() + condition.len();
+                        scope.spend(arms + yes.js.len() + no.js.len())?;
                         let js = if staged {
                             let name = format!("b{}", i.pc);
                             materialize(name.clone(), &mut yes, &mut yes_statements);
@@ -1008,18 +1035,16 @@ fn lower_checked(
                     "resources[{id}].failure"
                 ))),
                 Opcode::LoadItem => {
-                    scope.record_outer_item_read(plan, i.args[0]);
-                    let js = scope.item(u64::from(id), joined).ok_or_else(unlowered)?;
+                    let js = scope.row_item(plan, i.args[0]).ok_or_else(unlowered)?;
                     let scalar = crate::derive::scalar_page_item(plan, scope, i.args[0]);
                     let item = entry(js, scalar || scope.fixed_fields && id == 0);
                     Some(if scope.finite_items {
-                        alternatives::item_alternatives(plan, scope, i.args[0], &item)
-                            .unwrap_or(item)
+                        alternatives::item_alternatives(plan, scope, i.args[0], item)?
                     } else {
                         item
                     })
                 }
-                Opcode::LoadIndex if joined => {
+                Opcode::LoadIndex if scope.uses_route_frames(plan) => {
                     Some(entry(format!("indices[{}]", id + scope.shift), true))
                 }
                 Opcode::LoadIndex => Some(entry(
@@ -1044,17 +1069,17 @@ fn lower_checked(
                     scope.record_outer_item_read(plan, i.args[0]);
                     let (name, _, failure, _) =
                         frame.filter(|f| f.0.is_some()).ok_or_else(unlowered)?;
+                    let js = if (scope.flat || scope.shift > 0 || id > 0)
+                        && scope.uses_route_frames(plan)
+                    {
+                        format!("items[{}]", id + scope.shift)
+                    } else {
+                        name.clone().unwrap()
+                    };
                     Some(Entry {
                         failure: *failure,
                         needs_resource_projection: *failure,
-                        ..entry(
-                            if joined && (scope.flat || scope.shift > 0 || id > 0) {
-                                format!("items[{}]", id + scope.shift)
-                            } else {
-                                name.clone().unwrap()
-                            },
-                            false,
-                        )
+                        ..entry(js, false)
                     })
                 }
                 Opcode::Eq | Opcode::Ne => {

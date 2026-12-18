@@ -17,23 +17,6 @@ import UIKit
   }
 #endif
 
-final class WalkKeyboard {
-  private var observers = [NSObjectProtocol]()
-  private(set) var shows = 0, hides = 0
-  init() {
-    let center = NotificationCenter.default
-    observers = [
-      center.addObserver(
-        forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main
-      ) { [weak self] _ in self?.shows += 1 },
-      center.addObserver(
-        forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main
-      ) { [weak self] _ in self?.hides += 1 },
-    ]
-  }
-  deinit { observers.forEach(NotificationCenter.default.removeObserver) }
-}
-
 #if APPEARANCE && DEVELOPMENT
   extension SessionView {
     func observePaintCommit() {
@@ -78,6 +61,24 @@ extension FrameObserver {
         walkNext += 1
         walkStart = CACurrentMediaTime()
         try drive(step, controller, h, window)
+        if let label = step["check-safe-top"] {
+          let checkpoint = walkNext - 1
+          var positions: [[CGFloat]] = []
+          func sample() {
+            guard self.walk.count == checkpoint + 1,
+              let top = h.navigation.values.first?.topViewController?.viewIfLoaded,
+              let button = h.views.values.first(where: { $0.accessibilityLabel == label })
+            else { return }
+            let guide = top.safeAreaLayoutGuide.layoutFrame
+            let position = [guide.minY, button.convert(button.bounds, to: top).minY]
+            if positions.last != position {
+              positions.append(position)
+              self.walk[checkpoint]["safeTops"] = positions
+            }
+            afterFrameCommit(sample)
+          }
+          afterFrameCommit(sample)
+        }
         ticks = 0
         return true
       }
@@ -103,6 +104,13 @@ extension FrameObserver {
           window.layer.timeOffset = 0
           window.layer.beginTime = window.layer.convertTime(CACurrentMediaTime(), from: nil) - held
         }
+      }
+      // The URL can change before UIKit mounts the destination and starts its transition.
+      if walkNext > 0, let label = steps[walkNext - 1]["wait-for-label"],
+        !h.views.values.contains(where: { $0.window === window && $0.accessibilityLabel == label })
+      {
+        if CACurrentMediaTime() - walkStart < 5 { return true }
+        throw NSError(domain: "walk label did not appear: \(label)", code: 1)
       }
       // Drive the next operation only after UIKit hands control back to the new top.
       if walkNext > 0, CACurrentMediaTime() - walkStart < 3,
@@ -242,12 +250,22 @@ extension FrameObserver {
         ]
       }
       var reading: [String: Any] = [
-        "labels": labels, "refusal": h.failure?.text ?? "",
+        "statusStyle": controller.preferredStatusBarStyle.rawValue,
+        "barsHidden": controller.prefersStatusBarHidden,
         "milliseconds": (CACurrentMediaTime() - walkStart) * 1000,
       ]
-      if let session = h.session {
-        reading["url"] = stringBytes { exact_session_url(session, $0) }
+      reading["labels"] = labels
+      reading["refusal"] = h.failure?.text ?? ""
+      if let sheet = controller.presentedViewController {
+        reading["sheetBarsHidden"] = sheet.prefersStatusBarHidden
+        if let stack = sheet as? UINavigationController,
+          let page = stack.topViewController?.viewIfLoaded
+        {
+          reading["sheetContentFrame"] = rect(
+            page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
+        }
       }
+      reading["url"] = h.session.map { session in stringBytes { exact_session_url(session, $0) } }
       #if CLOCK
         if steps.contains(where: { $0["observe-wake-pair"] != nil }), let snapshot = h.snapshot {
           reading["clockWakes"] = h.wake.wakes
@@ -283,6 +301,18 @@ extension FrameObserver {
       }),
         let parent = nav.view.superview, let top = nav.topViewController?.view
       {
+        if let port = nav.topViewController?.contentScrollView(for: .top) {
+          let adjusted = port.adjustedContentInset
+          let track = port.verticalScrollIndicatorInsets
+          reading["contentScroll"] = [
+            "frame": rect(port.convert(port.bounds, to: window)),
+            "mode": port.contentInsetAdjustmentBehavior.rawValue,
+            "adjusted": [adjusted.top, adjusted.bottom],
+            "offset": port.contentOffset.y,
+            "automatic": port.automaticallyAdjustsScrollIndicatorInsets,
+            "vertical": [track.top, track.bottom],
+          ]
+        }
         let presented = controller.presentedViewController?.view
         reading["stack"] = [
           "parent": String(describing: type(of: parent)),
@@ -1442,32 +1472,6 @@ extension FrameObserver {
           }
         #endif
       }
-    }
-  #endif
-  #if FIELD
-    private func completeField(_ field: UITextField, _ host: SessionView, seed: String?) {
-      if seed == "omit" {
-        field.removeTarget(host, action: nil, for: .editingDidEnd)
-      }
-      #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-        if seed == "capture" {
-          let id = UInt32(clamping: field.tag)
-          let hadCapture = host.changeDrafts[id]?.capture.isSecure == true
-          walk[walk.count - 1]["completionCaptureSeed"] = hadCapture && !field.isSecureTextEntry
-          host.changeDrafts[id]?.capture = FieldCapture()
-        }
-      #endif
-      field.resignFirstResponder()
-    }
-    private func editField(_ host: SessionView, named label: String = "Edit") -> UITextField? {
-      host.views.values.first { $0.accessibilityLabel == label } as? UITextField
-    }
-    private func selection(_ field: UITextField) -> [Int] {
-      guard let range = field.selectedTextRange else { return [] }
-      return [
-        field.offset(from: field.beginningOfDocument, to: range.start),
-        field.offset(from: field.beginningOfDocument, to: range.end),
-      ]
     }
   #endif
 }

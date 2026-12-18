@@ -44,8 +44,7 @@ impl ViewFunctions {
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
         let name = format!("j{}", self.bodies.len());
-        self.bodies
-            .push(format!("function {name}({params}){{{body}}}"));
+        self.declare_named(&name, params, body);
         name
     }
 
@@ -59,13 +58,17 @@ impl ViewFunctions {
     }
 
     pub fn compute(&mut self, plan: &Plan, scope: &crate::expr::Scope, body: &str) -> String {
-        let env = environment(plan, scope);
         if scope.root_text {
             return self.declare("_,k", body);
         }
+        let env = environment(plan, scope);
+        // Keep the joined router's packed row vectors byte-stable.
+        let packed = scope.component_def.is_none() && crate::routes::joined(plan);
         let locals = env
             .iter()
             .enumerate()
+            // A substring match can keep an extra local but never drops a reference.
+            .filter(|(_, name)| packed || body.contains(name.as_str()))
             .map(|(at, name)| format!("const {name}=env.at(-{});", env.len() - at))
             .collect::<String>();
         self.declare("_,k,env", &format!("{locals}{body}"))
@@ -120,16 +123,13 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
         return env;
     }
     if scope.root_text {
-        return Vec::new();
-    }
-    if crate::routes::joined(plan) {
-        if crate::expr::indexed(plan) {
-            vec!["items".into(), "indices".into()]
-        } else {
-            vec!["items".into()]
-        }
-    } else {
+        Vec::new()
+    } else if !crate::routes::joined(plan) {
         scope.values(plan)
+    } else if crate::expr::indexed(plan) {
+        vec!["items".into(), "indices".into()]
+    } else {
+        vec!["items".into()]
     }
 }
 
@@ -162,27 +162,24 @@ struct ShapeKey {
     fast: bool,
 }
 
-// Literal projection cannot register a helper in the page being inspected.
-fn literal(plan: &Plan, code: exact_plan::Code) -> Option<Value> {
-    if !exact_plan::bytecode::is_literal(plan, plan.code(code)) {
-        return None;
-    }
-    serde_json::from_str(&crate::expr::expr(&Plan::new(plan), code).ok()?).ok()
-}
-
-fn column(plan: &Plan, census: &Census, id: usize) -> Option<Column> {
+fn column(plan: &Plan, proof: &Plan, census: &Census, id: usize) -> Option<Column> {
+    let literal = |code| {
+        if !exact_plan::bytecode::is_literal(proof, proof.code(code)) {
+            return None;
+        }
+        serde_json::from_str::<Value>(&crate::expr::expr(proof, code).ok()?).ok()
+    };
     let root = plan.node(NodesId(id as u32));
     let children = |id: usize| plan.children(Some(NodesId(id as u32)), root.arm);
-    let ([button], []) = children(id) else {
+    let (&[button], []) = children(id) else {
         return None;
     };
-    let ([text], []) = children(*button) else {
+    let (&[text], []) = children(button) else {
         return None;
     };
-    let ([], []) = children(*text) else {
+    let ([], []) = children(text) else {
         return None;
     };
-    let (button, text) = (*button, *text);
     let nodes = [id, button, text];
     let mut properties = Vec::new();
     let mut test_id = Value::Null;
@@ -213,7 +210,7 @@ fn column(plan: &Plan, census: &Census, id: usize) -> Option<Column> {
                 text_binding = Some(index);
                 continue;
             }
-            let value = literal(plan, b.expr)?;
+            let value = literal(b.expr)?;
             if level == 1 && b.kind == BindingKind::Prop && b.id == PropId::TestId as u16 {
                 value.as_str()?;
                 test_id = value;
@@ -293,7 +290,7 @@ fn column(plan: &Plan, census: &Census, id: usize) -> Option<Column> {
         json!(slot),
     ];
     for arg in handler.args.iter() {
-        record.push(literal(plan, plan.arg(arg).expr)?);
+        record.push(literal(plan.arg(arg).expr)?);
     }
     let fast = !crate::leaf_updates::indices(plan, &[expr]).is_empty();
     Some(Column {
@@ -314,11 +311,13 @@ impl Shapes {
         if !plan.facts.binding_graph.get() || crate::regions::eligible(plan) {
             return out;
         }
+        // Literal projection cannot register a helper in the page being inspected.
+        let proof = Plan::new(plan);
         let mut siblings: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (id, n) in plan.nodes.iter().enumerate().filter(|(_, n)| {
             n.node_type == NodeType::View as u8 && crate::regions::included(plan, n.parent, n.arm)
         }) {
-            if let Some(row) = column(plan, census, id) {
+            if let Some(row) = column(plan, &proof, census, id) {
                 if in_list(plan, n.parent, n.arm) {
                     continue;
                 }

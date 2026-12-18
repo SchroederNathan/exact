@@ -4,7 +4,59 @@
 
 use crate::build::SelectedPlan;
 
+pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
+
+pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    swift.push_str(if selected.native_chain {
+        include_str!("../swift/SheetChain.swift")
+    } else {
+        include_str!("../swift/PlainSheet.swift")
+    });
+    swift.push_str(include_str!("../swift/RouteOwners.swift"));
+    swift.push_str(include_str!("../swift/RoutePlacement.swift"));
+    if let Some(captured) = selected.captured.filter(|_| selected.route_inspectors) {
+        let source = if selected.worker_engine {
+            "exact_worker_"
+        } else {
+            captured.prefix()
+        };
+        header.push_str(&format!(
+            "ExactColumnRect {source}inspector_column(void *);\n"
+        ));
+        swift.push_str(&format!(
+            "private let macInspectorColumn = {source}inspector_column\n"
+        ));
+    }
+    if selected.worker_engine && selected.route_inspectors {
+        header.push_str("bool exact_worker_owners_released(void *);\n");
+        swift.push_str("private let macOwnersReleased = exact_worker_owners_released\n");
+        header.push_str(
+            "int32_t exact_worker_attach_inspector(void *, uint64_t, ExactContentOwnerId, bool);\n",
+        );
+        swift.push_str("let exact_session_attach_inspector = exact_worker_attach_inspector\n");
+    } else {
+        swift.push_str(
+            "private func macOwnersReleased(_ session: UnsafeMutableRawPointer) -> Bool { true }\n",
+        );
+    }
+    if selected.route_inspectors && !selected.scroll {
+        swift.push_str("@MainActor func saveMacInspectorReader(_ host: SessionView, _ id: ExactContentOwnerId) {}\n");
+    }
+    swift.push_str(if selected.route_inspectors {
+        include_str!("../swift/Inspector.swift")
+    } else {
+        include_str!("../swift/NoInspector.swift")
+    });
+}
+
 pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    if selected.scroll {
+        swift.push_str(if selected.route_inspectors {
+            include_str!("../swift/InspectorReader.swift")
+        } else {
+            include_str!("../swift/NoInspectorReader.swift")
+        });
+    }
     if selected.archive_plan.clipboard_writer {
         let prefix = if selected.worker_engine {
             "exact_worker_"
@@ -15,23 +67,29 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }
-    swift.push_str(&format!(
-        "let macPressMouse = {}\n",
-        selected.mouse_press && !selected.origin
-    ));
+    swift.push_str(if selected.mouse_press && !selected.origin {
+        "let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"
+    } else {
+        "let macMouseActivation: UInt32? = nil\n"
+    });
     emit_window_page(selected, header, swift);
     emit_video_and_world_links(selected, swift);
     emit_form_control_links(selected, swift);
     emit_box_shadow_links(selected, swift);
     if selected.inline_paragraphs || selected.origin {
         swift.push_str(include_str!("../swift/InlineRuns.swift"));
+        if selected.archive_plan.mac_markdown {
+            swift.push_str(include_str!("../swift/MarkdownRuns.swift"));
+        } else {
+            swift.push_str("@inline(__always) func macMarkdownRuns(_: SessionView, _: Snapshot, _: UInt32, _: String, _: inout MacUpdateFonts) -> [MacMarkdownSpan] { [] }\n");
+        }
     } else {
         swift.push_str(r#"
 struct MacInlineRuns: Hashable {
   static let enabled = false
   var joined: String? { nil }
   init() {}
-  init(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ fonts: inout MacUpdateFonts) {}
+  init(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ text: String, _ fonts: inout MacUpdateFonts) {}
   func attributed(_ style: NSParagraphStyle, _ fallback: Any, _ dark: Bool) -> NSAttributedString? { nil }
 }
 "#);
@@ -244,6 +302,7 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     }
 
     if selected.worlds {
+        swift.push_str(&selected.world_selector);
         swift.push_str(
             r#"@inline(__always) func isWorldSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.canvas.rawValue }
 @MainActor func makeMacWorldView() -> NSView { MacWorldView(frame: .zero) }
@@ -251,8 +310,10 @@ func prepareMacVideoSnapshot(_ view: NSView) {
 @MainActor func configureMacWorldView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool {
   guard let wv = view as? MacWorldView else { return false }
   if wv.onRecord == nil {
-    let rawName = snapshot.name(id)
-    let surface = rawName.isEmpty ? "world" : rawName
+    guard let surface = worldSurface(snapshot.row(id, .site)) else {
+      NSLog("Exact world refusal: missing canvas surface for node %u", id)
+      return true
+    }
     wv.surfaceName = surface
     wv.onRecord = { [weak host] json in
       guard let host, let s = host.session else { return }
@@ -363,6 +424,11 @@ func prepareMacVideoSnapshot(_ view: NSView) {
 
 fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
     if selected.form_controls && selected.native_hints {
+        let picker = selected.archive_plan.date_picker;
+        if picker {
+            swift.push_str(PICKER_VALUE);
+            swift.push_str(include_str!("../swift/MacDatePicker.swift"));
+        }
         swift.push_str(&format!(
             "let macFormCheckedMask: UInt32 = {}\n",
             exact_scene::state::CHECKED
@@ -373,10 +439,24 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
     || kind == SceneKind.checkbox.rawValue
     || kind == SceneKind.switch.rawValue
     || kind == SceneKind.range.rawValue
-}
+"#,
+        );
+        if picker {
+            swift.push_str(
+                "    || kind == SceneKind.date.rawValue || kind == SceneKind.time.rawValue\n",
+            );
+        }
+        swift.push_str(
+            r#"}
 @MainActor func makeMacFormControlView(_ id: UInt32, kind: UInt32, host: SessionView) -> NSView {
   switch kind {
-  case SceneKind.select.rawValue:
+"#,
+        );
+        if picker {
+            swift.push_str("  case SceneKind.date.rawValue, SceneKind.time.rawValue: return MacDatePicker(frame: .zero)\n");
+        }
+        swift.push_str(
+            r#"  case SceneKind.select.rawValue:
     let v = SceneSelectView(nodeId: id, frame: .zero)
     v.host = host
     return v
@@ -402,18 +482,30 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
   case SceneKind.checkbox.rawValue: return view is SceneCheckboxView
   case SceneKind.switch.rawValue: return view is SceneSwitchView
   case SceneKind.range.rawValue: return view is SceneRangeView
-  default: return false
+"#,
+        );
+        if picker {
+            swift.push_str("  case SceneKind.date.rawValue, SceneKind.time.rawValue: return view is MacDatePicker\n");
+        }
+        swift.push_str(
+            r#"  default: return false
   }
 }
 @MainActor func isMacFormControlView(_ view: NSView) -> Bool {
-  view is SceneSelectView || view is SceneCheckboxView || view is SceneSwitchView || view is SceneRangeView
+  macFormControlNodeId(view) != nil
 }
 @MainActor func macFormControlNodeId(_ view: NSView) -> UInt32? {
   if let v = view as? SceneSelectView { return v.nodeId }
   if let v = view as? SceneCheckboxView { return v.nodeId }
   if let v = view as? SceneSwitchView { return v.nodeId }
   if let v = view as? SceneRangeView { return v.nodeId }
-  return nil
+"#,
+        );
+        if picker {
+            swift.push_str("  if let v = view as? MacDatePicker { return v.nodeId }\n");
+        }
+        swift.push_str(
+            r#"  return nil
 }
 @MainActor func macFocusTargetView(_ view: NSView) -> NSView {
   if let s = view as? SceneSelectView { return s.popup }
@@ -427,7 +519,15 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
   else if let v = view as? SceneCheckboxView { v.resetForRecycle(newId: newId) }
   else if let v = view as? SceneSwitchView { v.resetForRecycle(newId: newId) }
   else if let v = view as? SceneRangeView { v.resetForRecycle(newId: newId) }
-}
+"#,
+        );
+        if picker {
+            swift.push_str(
+                "  else if let v = view as? MacDatePicker { v.resetForRecycle(newId: newId) }\n",
+            );
+        }
+        swift.push_str(
+            r#"}
 @MainActor func scriptMacSelectControl(_ view: NSView, _ value: String) -> Bool {
   (view as? SceneSelectView)?.selectValueFromScript(value) ?? false
 }
@@ -449,6 +549,19 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
     host.keyViewLoopDirty = true
   }
   let label = snapshot.name(id)
+"#,
+        );
+        if picker {
+            swift.push_str(
+                r#"  if let picker = view as? MacDatePicker {
+    picker.configure(host, id, snapshot, off, label, testId)
+    return true
+  }
+"#,
+            );
+        }
+        swift.push_str(
+            r#"
   let authored: ExactSceneAuthored? = snapshot.row(id, .authored)
   let fc: ExactSceneFormControl? = snapshot.row(id, .formcontrol)
   if let sel = view as? SceneSelectView {
@@ -474,10 +587,9 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
     let hasBounds = ((fc?.flags ?? 0) & (1 << 2)) != 0
     let minVal = hasBounds ? Double(fc?.min ?? 0) : 0.0
     let maxVal = hasBounds ? Double(fc?.max ?? 100) : 100.0
-    let stepVal = hasBounds ? Double(fc?.step ?? 1) : 1.0
     let val = hasBounds ? Double(fc?.value ?? 50) : ((minVal + maxVal) * 0.5)
     rg.configure(
-      value: val, min: minVal, max: maxVal, step: stepVal, disabled: off, label: label, testId: testId)
+      value: val, min: minVal, max: maxVal, disabled: off, label: label, testId: testId)
     return true
   }
   return false
@@ -958,16 +1070,71 @@ final class MacEditorWait {
       guard !host.retired, host.isWindowKey, event.window == nil || event.window === host.window
       else { return false }
       events?.append(event)
+      resume(host)
       return true
     case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-      cancel()
+      if host.firstFrameTime == nil { cancel() } else { stop() }
     default:
       break
     }
     return false
   }
 
+"#,
+        );
+        let archive = &selected.archive_plan;
+        if archive.mac_store.is_some() && !archive.ibex_carrier {
+            swift.push_str(
+                r#"  private var storeDeadline: DispatchTime?
+  private var scheduled = false
+  private var retrying = false
+
   @MainActor mutating func ready(_ host: SessionView) {
+    // A local store can still be filling the first scene's placeholders.
+    // Never hold typing for a native editor that already has focus.
+    if host.window?.firstResponder is NSTextView { return deliver(host) }
+    storeDeadline = .now() + .seconds(5)
+    resume(host)
+  }
+
+  @MainActor mutating func resume(_ host: SessionView) {
+    guard let deadline = storeDeadline, isOpening, !host.retired else { return }
+    let idle = (host.callsStorage as? MacCalls).map { exact_mac_calls_idle($0.raw) } == true
+    if DispatchTime.now() >= deadline || (idle && macEditsSettled(host, includingModules: false)) {
+      storeDeadline = nil
+      return deliver(host)
+    }
+    guard events?.isEmpty == false else { return }
+    // Only a queued key needs a wake if local work never settles.
+    if !scheduled {
+      scheduled = true
+      DispatchQueue.main.asyncAfter(deadline: deadline) { [weak host] in
+        guard let host, host.openingKeys.storeDeadline != nil else { return }
+        host.openingKeys.resume(host)
+      }
+    }
+    // Store answers wake the window. An engine turn that changes no
+    // views can finish silently after the last answer was delivered.
+    guard idle, !retrying else { return }
+    retrying = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(8)) { [weak host] in
+      guard let host else { return }
+      host.openingKeys.retrying = false
+      host.openingKeys.resume(host)
+    }
+  }
+"#,
+            );
+        } else {
+            swift.push_str(
+                r#"  @MainActor mutating func ready(_ host: SessionView) { deliver(host) }
+  @inline(__always) func resume(_ host: SessionView) {}
+"#,
+            );
+        }
+        swift.push_str(
+            r#"
+  @MainActor private mutating func deliver(_ host: SessionView) {
     guard events?.isEmpty == false, let window = host.window else {
       stop()
       return
@@ -993,6 +1160,7 @@ final class MacEditorWait {
   @inline(__always) func cancel() {}
   @inline(__always) func stop() {}
   @inline(__always) func ready(_ host: SessionView) {}
+  @inline(__always) func resume(_ host: SessionView) {}
 }
 "#,
         );
@@ -1084,13 +1252,9 @@ struct MacPointerInput {
 "#,
         );
     }
+    swift.push_str("extension ExactWindow {\n  override func sendEvent(_ event: NSEvent) {\n");
     if selected.opening_keys || selected.editor_keys || selected.pointer || selected.shortcuts {
-        swift.push_str(
-            r#"extension ExactWindow {
-  override func sendEvent(_ event: NSEvent) {
-    if let host = sessionView, let session = host.session {
-"#,
-        );
+        swift.push_str("    if let host = sessionView, let session = host.session {\n");
         if selected.opening_keys {
             swift.push_str("      if host.openingKeys.hold(event, host) { return }\n");
         }
@@ -1111,12 +1275,16 @@ struct MacPointerInput {
       if host.pointerInput.route(host, event) { return }
       if routeAppEditorKey(host, self, event) { return }
     }
+"#,
+        );
+    }
+    swift.push_str(
+        r#"    if let host = sessionView, handleContentTab(event, host, from: host) { return }
     super.sendEvent(event)
   }
 }
 "#,
-        );
-    }
+    );
     if selected.editor_keys {
         if selected.key_capture {
             swift.push_str(r#"@MainActor func macEditorHasKeyCapture(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> Bool {
@@ -1177,7 +1345,7 @@ struct MacPointerInput {
     if selected.worker_engine
         && (selected.host_commands || selected.dialogs || selected.ordered_keys)
     {
-        header.push_str("void exact_worker_take_window_updates(void *, void *, void (*)(void *, uint32_t, uint32_t, bool, uint64_t, uint32_t));\n");
+        header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, bool, uint64_t, uint32_t));\n");
         swift.push_str(include_str!("../swift/WorkerWindowUpdates.swift"));
         if !selected.dialogs {
             swift.push_str("@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n");
@@ -1251,6 +1419,14 @@ func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRaw
 }}
 "#
         ));
+    } else if selected.worker_engine && selected.host_commands {
+        swift.push_str(
+            r#"@inline(__always) func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
+@MainActor func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) {
+  _ = host.windowUpdates.drain(host, session, &ack)
+}
+"#,
+        );
     } else {
         swift.push_str(
             "@inline(__always) func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}\n\

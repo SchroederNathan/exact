@@ -193,7 +193,8 @@ pub fn lower_plan<'a>(plan: &'a Plan, seed: Option<&'a dyn Fn(&str) -> String>) 
     lower_catalogue(plan, seed, true)
 }
 
-pub(crate) fn lower_catalogue<'a>(
+/// Check the same catalogue as the packager, retaining each refusal’s source operand.
+pub fn lower_catalogue<'a>(
     plan: &'a Plan,
     seed: Option<&'a dyn Fn(&str) -> String>,
     bound_shapes: bool,
@@ -269,6 +270,7 @@ const PAINT: &[StyleId] = &[
     StyleId::FillOpacity,
     StyleId::StrokeOpacity,
     StyleId::FillRule,
+    StyleId::ClipRule,
     StyleId::TextColor,
 ];
 const GEOMETRY: &[StyleId] = &[
@@ -351,7 +353,7 @@ impl Lowering<'_> {
                 Some(p) => self.refuse(
                     site,
                     format!("the {p:?} property on an svg"),
-                    "Remove it; vector drawing on UIKit reads viewBox, preserveAspectRatio, aria-label and aria-hidden",
+                    "Remove it; the vector catalogue reads viewBox, preserveAspectRatio, aria-label and aria-hidden",
                 ),
                 None => self.refuse(site, format!("property id {id}"), "Rebuild with this toolchain"),
             }
@@ -376,15 +378,11 @@ impl Lowering<'_> {
                         );
                     }
                 }
-                Some(s) if PAINT.contains(&s) || s == StyleId::Opacity || s == StyleId::Transform => {}
-                // The box's own styles (size, margins, flex) belong to layout.
+                // Layout and the host own box styles, including opacity and transform.
+                // paint() below reads the root's inherited drawing properties.
                 Some(_) => {}
                 None => self.refuse(site, format!("style id {id}"), "Rebuild with this toolchain"),
             }
-        }
-        if b.styles.contains_key(&(StyleId::Transform as u16)) || b.styles.contains_key(&(StyleId::Opacity as u16)) {
-            // Opacity and transform on the svg's own box are the box's; the
-            // record draws inside it.
         }
         for what in self.regions.get(&site).cloned().unwrap_or_default() {
             self.refuse(site, what, "Choose SVG children with literal component arguments and constants.");
@@ -425,7 +423,7 @@ impl Lowering<'_> {
             let tag = ty.svg_tag().unwrap_or("?");
             return self.refuse(
                 site,
-                format!("<{tag}> is not drawn by vectors on UIKit"),
+                format!("<{tag}> is not drawn by the vector catalogue"),
                 format!("Remove <{tag}>, or draw the icon as an image (refused: {})", REFUSED.join(", ")),
             );
         }
@@ -518,7 +516,7 @@ impl Lowering<'_> {
                 (s, v) => self.refuse(
                     site,
                     format!("{} {v:?} on <{}>", style_name(s), ty.svg_tag().unwrap_or("?")),
-                    format!("Remove it: vector drawing on UIKit does not build it (refused: {})", REFUSED.join(", ")),
+                    format!("Remove it: the vector catalogue does not include it (refused: {})", REFUSED.join(", ")),
                 ),
             }
         }
@@ -641,7 +639,7 @@ impl Lowering<'_> {
                 return None;
             }
         };
-        let paint = if what == Dynamic::Color { parse_color_value(s).map(KPaint::Color) } else { KPaint::parse(s) };
+        let paint = KPaint::parse(s).filter(|p| what != Dynamic::Color || *p != KPaint::None);
         let paint = paint.or_else(|| self.token(s).map(KPaint::Color));
         match paint {
             Some(KPaint::None) => Some(Paint::None),
@@ -726,6 +724,12 @@ impl Lowering<'_> {
             Some(Value::Str("evenodd")) => p.even_odd = true,
             Some(Value::Str("nonzero")) => p.even_odd = false,
             Some(v) => self.refuse(site, format!("fill-rule {v:?}"), "Write nonzero or evenodd"),
+        }
+        // Only a clipPath uses clip-rule. A drawn shape keeps its fill-rule.
+        match get(StyleId::ClipRule) {
+            None | Some(Value::Str("nonzero" | "evenodd")) => {}
+            Some(Value::Bound) => self.dynamic_style(site, StyleId::ClipRule, "Write nonzero or evenodd"),
+            Some(v) => self.refuse(site, format!("clip-rule {v:?}"), "Write nonzero or evenodd"),
         }
         match get(StyleId::StrokeLinecap) {
             None => {}

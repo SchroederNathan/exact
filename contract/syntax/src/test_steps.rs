@@ -106,6 +106,17 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `tap "testId" … expect refusal`: a tap that must be refused or dropped by the engine.
+    TapRefusal {
+        /// The node, by `testId`.
+        target: String,
+        /// Which input: a press, unless the step names another.
+        form: TapForm,
+        /// `modifiers "Shift+Meta"`: the keys held through a press; the empty string means none.
+        modifiers: String,
+        /// Where.
+        span: Span,
+    },
     /// `tap "testId" drag dx dy [from x y] [mouse] [press ms] [over ms] [hold ms] [into
     /// keyboard] [during "op" …]`: one whole drag from the node's middle, or from `from` in
     /// its box, a finger's or the left button's; the driver's `tap … drag`. `tap "A" drag to
@@ -135,7 +146,9 @@ pub enum Step {
         hold: Option<f64>,
         /// Quoted ops run while the finger is down, after the move, before
         /// the hold. Empty when the step names none.
-        during: Vec<String>,
+        during: Vec<DuringOp>,
+        /// Additional moves relative to the previous position, before release.
+        path: Vec<DragLeg>,
         /// Where.
         span: Span,
     },
@@ -287,6 +300,17 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `type "testId" "text" [append] expect refusal`: a write that must be refused or dropped.
+    TypeRefusal {
+        /// The field, by `testId`.
+        target: String,
+        /// The text.
+        text: String,
+        /// `append`: after the field's value, not in place of it.
+        append: bool,
+        /// Where.
+        span: Span,
+    },
     /// `type "testId" key "Enter"`, or `down`, `up`, or `for <ms>`.
     Key {
         /// The field, by `testId`.
@@ -353,6 +377,13 @@ pub enum Step {
     Fold {
         /// Hinge angle from closed (0) to fully open (180).
         degrees: f64,
+        /// Where.
+        span: Span,
+    },
+    /// Commit a resting keyboard overlap in an authored test.
+    KeyboardHeight {
+        /// Logical points, or None to release the test override.
+        points: Option<f64>,
         /// Where.
         span: Span,
     },
@@ -440,6 +471,21 @@ pub enum Step {
         /// The text.
         value: String,
         /// Where.
+        span: Span,
+    },
+    /// Inspect a mounted source without starting a drag (LLP 1263.003 D1).
+    ExpectDrag {
+        /// Source test ID.
+        target: String,
+        /// A missing kind asks for the complete absence of an offer.
+        kind: Option<String>,
+        /// A required representation, or a forbidden one.
+        present: bool,
+        /// Optional exact text or app-local value.
+        value: Option<String>,
+        /// Optional exported file name.
+        name: Option<String>,
+        /// Source extent.
         span: Span,
     },
     /// `reload`: the app restarts on the scratch store it had, so what it
@@ -630,4 +676,28 @@ impl Step {
             _ => None,
         }
     }
+}
+
+/// One move with the original pointer still down.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DragLeg {
+    /// Horizontal displacement in points.
+    pub dx: f64,
+    /// Vertical displacement in points.
+    pub dy: f64,
+    /// Move duration in milliseconds.
+    pub over: Option<f64>,
+    /// Delay before continuing in milliseconds.
+    pub hold: Option<f64>,
+    /// Observations at the end of the move.
+    pub during: Vec<DuringOp>,
+}
+
+/// A quoted operation while the pointer is down.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DuringOp {
+    /// A driver read or clock command.
+    Read(String),
+    /// A parsed assertion at the quoted command's source position.
+    Expect(Box<Step>),
 }

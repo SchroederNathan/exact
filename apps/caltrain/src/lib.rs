@@ -10,6 +10,9 @@ use exact_engine_carrier::Adapter;
 use exact_plan::Plan;
 use exact_scene::{Acknowledgement, Metrics};
 
+#[path = "../projector/src/stack.rs"]
+pub mod stack;
+
 /// The app's Contract source.
 pub const SOURCE: &str = include_str!("../app.contract");
 

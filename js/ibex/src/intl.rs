@@ -8,7 +8,7 @@ use exact_js_api::RuntimeFault;
 use exact_js_intl_catalogue::{
     CurrencyDisplay, DateTimeOptions, IntlCatalogue, ListKind, ListWidth, NumberNotation,
     NumberOptions, NumberStyle, PluralKind, RelativeNumeric, RelativeUnit, RelativeWidth,
-    StyleLength,
+    RoundingMode, StyleLength, TrailingZeroDisplay,
 };
 use ibex_value::Value as JsValue;
 use ibex_vm::array::{array_get, array_len};
@@ -38,10 +38,9 @@ pub struct IntlProvider {
 impl IntlProvider {
     /// Decode and verify an immutable `icu.postcard` blob (`BufferProvider`, zero compiled data).
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, RuntimeFault> {
-        let catalogue =
-            IntlCatalogue::from_postcard(bytes).map_err(|detail| RuntimeFault::RuntimeError {
-                detail: format!("invalid icu.postcard blob: {detail}"),
-            })?;
+        let catalogue = IntlCatalogue::from_postcard(bytes).map_err(|detail| {
+            RuntimeFault::runtime_error(format!("invalid icu.postcard blob: {detail}"))
+        })?;
         Ok(Self {
             catalogue: Rc::new(RefCell::new(catalogue)),
         })
@@ -187,7 +186,7 @@ fn read_opt_str(vm: &mut Vm, opts: JsValue, key: &str) -> Result<Option<String>,
     }
     let atom = vm.roots.atoms.intern(key);
     let val = get_prop_result(vm, opts, atom, None)?;
-    if val.is_undefined() || val.is_null() {
+    if val.is_undefined() {
         return Ok(None);
     }
     Ok(Some(match read_str(vm, val) {
@@ -320,12 +319,30 @@ fn parse_number_options(vm: &mut Vm, r_opts: usize) -> Result<NumberOptions, JsV
             );
         }
     }
+    let rounding_mode = match read_opt_str(vm, vm.root_at(r_opts), "roundingMode")?.as_deref() {
+        None => RoundingMode::default(),
+        Some(name) => RoundingMode::from_name(name).ok_or_else(|| {
+            vm.make_range_error(&format!("unsupported NumberFormat roundingMode: {name}"))
+        })?,
+    };
+    let trailing_zero_display =
+        match read_opt_str(vm, vm.root_at(r_opts), "trailingZeroDisplay")?.as_deref() {
+            None | Some("auto") => TrailingZeroDisplay::Auto,
+            Some("stripIfInteger") => TrailingZeroDisplay::StripIfInteger,
+            Some(other) => {
+                return Err(vm.make_range_error(&format!(
+                    "unsupported NumberFormat trailingZeroDisplay: {other}"
+                )));
+            }
+        };
     Ok(NumberOptions {
         style,
         notation,
         use_grouping: read_opt_bool(vm, vm.root_at(r_opts), "useGrouping")?.unwrap_or(true),
         min_fraction_digits,
         max_fraction_digits,
+        rounding_mode,
+        trailing_zero_display,
     })
 }
 

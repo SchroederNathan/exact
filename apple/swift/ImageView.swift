@@ -20,13 +20,22 @@ final class SceneImageView: UIImageView {
   override var preferredSymbolConfiguration: UIImage.SymbolConfiguration? {
     didSet { backdrop?.1.preferredSymbolConfiguration = preferredSymbolConfiguration }
   }
-  // UIKit can redraw an image returned by UIImageView.image after a fold.
-  // With extended edges the sharp content view alone owns the pixels.
+  private var lastBlurBounds: CGSize = .zero
+  var imageBlur: (radius: CGFloat, render: (UIImage, CGSize, UIView.ContentMode) -> UIImage?)? {
+    didSet { refreshBitmap() }
+  }
+  // Keep the decoded pixels so clearing either effect restores the other.
   var displayedImage: UIImage? {
-    get { backdrop?.1.image ?? super.image }
-    set {
-      if let backdrop { backdrop.1.image = newValue } else { super.image = newValue }
+    didSet { refreshBitmap() }
+  }
+  private func refreshBitmap() {
+    lastBlurBounds = bounds.size
+    var image = displayedImage
+    if let blur = imageBlur, let original = image, !bounds.isEmpty {
+      image = blur.render(original, bounds.size, contentMode) ?? original
     }
+    if kind == 1, authoredTint != nil { image = image?.withRenderingMode(.alwaysTemplate) }
+    if let backdrop { backdrop.1.image = image } else { super.image = image }
   }
   override func didMoveToWindow() {
     super.didMoveToWindow()
@@ -37,12 +46,11 @@ final class SceneImageView: UIImageView {
     if imageEdges != 0 { remountEdges() }
   }
   private func remountEdges() {
-    let bitmap = displayedImage
     backdrop?.0.removeFromSuperview()
     backdrop = mountImageEdges(self, imageEdges)
     backdrop?.1.preferredSymbolConfiguration = preferredSymbolConfiguration
     if backdrop != nil { super.image = nil }
-    displayedImage = bitmap
+    refreshBitmap()
     updateMode()
   }
 
@@ -65,7 +73,14 @@ final class SceneImageView: UIImageView {
   private var identity = UUID()
   private var source = "", label: String?, kind: UInt32 = 0, fit: UInt32 = 0
   var loadedKind: UInt32 { kind }
+  private var symbolFont: UIFont?
   private var pixels = CGSize.zero, natural = CGSize.zero
+  var nearbySpec: (url: URL, pixels: CGSize, fit: UInt32, scale: CGFloat)? {
+    guard kind == 0, !lazyLoading, pixels != .zero, let url = URL(string: source),
+      url.scheme == "https" || url.scheme == "http", url.host != nil
+    else { return nil }
+    return (url, pixels, fit, window?.screen.scale ?? UIScreen.main.scale)
+  }
   private var loadPriority: ImagePriority = .visible
   var renewed = false
   #if ACCEPTANCE
@@ -79,14 +94,19 @@ final class SceneImageView: UIImageView {
   #endif
   private var onNatural: ((CGSize?) -> Void)?
   private var decodedOnMain = false
-  private var authoredTint: UIColor?
+  private var authoredTint: UIColor? {
+    didSet {
+      if kind == 1 && (oldValue == nil) != (authoredTint == nil) { refreshBitmap() }
+    }
+  }
   private var hasCornerClip = false
   #if COLOUR_SCOPES
     var scopeTint: UIColor? { didSet { applyImageTint() } }
     func clearImageScopeTint() { scopeTint = nil }
     private func applyImageTint() {
       tintColor =
-        (kind == 2 || displayedImage?.renderingMode == .alwaysTemplate ? authoredTint : nil)
+        (kind == 1 || kind == 2 || displayedImage?.renderingMode == .alwaysTemplate
+          ? authoredTint : nil)
         ?? scopeTint
     }
   #endif
@@ -101,11 +121,14 @@ final class SceneImageView: UIImageView {
     }
     if Thread.isMainThread { cancel() } else { DispatchQueue.main.async(execute: cancel) }
   }
+  var listSymbol = false
   var recycledImage = false
   /// The view goes to another item: it returns to what a newly made view holds, whatever its
   /// previous source, so the entering item asks as a new view asks. The leaving item's request
   /// and natural-size callback are dropped by identity.
   func resetRecycledImage() {
+    listSymbol = false
+    imageBlur = nil
     preferredSymbolConfiguration = nil
     imageEdges = 0
     recycledImage = true
@@ -148,6 +171,7 @@ final class SceneImageView: UIImageView {
   func cancelImage() {
     cancelImageRequest()
     (deferredLazyLoad, deferredLazySize) = (false, nil)
+    symbolFont = nil
     (source, displayedImage, pixels, natural) = ("", nil, .zero, .zero)
   }
   func retireImage(keepingDisplay: Bool) {
@@ -181,7 +205,7 @@ final class SceneImageView: UIImageView {
   func configure(
     source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
     loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,
-    onNatural: ((CGSize?) -> Void)? = nil
+    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil
   ) {
     self.lazyLoading = lazy
     let refit = self.fit != fit
@@ -195,7 +219,8 @@ final class SceneImageView: UIImageView {
     }
     authoredTint = tint
     #if !COLOUR_SCOPES
-      let nextTint = kind == 2 || displayedImage?.renderingMode == .alwaysTemplate ? tint : nil
+      let nextTint =
+        kind == 1 || kind == 2 || displayedImage?.renderingMode == .alwaysTemplate ? tint : nil
       if tintColor != nextTint { tintColor = nextTint }
     #endif
     let changed = self.kind != kind || !self.source.utf8.elementsEqual(source.utf8)
@@ -214,19 +239,25 @@ final class SceneImageView: UIImageView {
         natural = previousSize
       }
       if source.isEmpty { onNatural?(nil) }
-      if kind == 2 {
-        #if VECTORS
-          displayedImage = template(initialSize ?? bounds.size) ?? UIImage(systemName: source)
-        #else
-          displayedImage = UIImage(systemName: source)
-        #endif
-        if displayedImage == nil {
-          NSLog(
-            "Exact refused image: unknown system symbol %@; choose an installed system symbol",
-            source)
-        }
-        natural = displayedImage?.size ?? .zero
-        if !source.isEmpty { onNatural?(displayedImage == nil ? nil : natural) }
+    }
+    if kind == 2 && (changed || self.symbolFont != symbolFont) {
+      self.symbolFont = symbolFont
+      let configuration = symbolFont.map { UIImage.SymbolConfiguration(font: $0) }
+      func symbol() -> UIImage? { UIImage(systemName: source, withConfiguration: configuration) }
+      #if VECTORS
+        displayedImage = template(initialSize ?? bounds.size) ?? symbol()
+      #else
+        displayedImage = symbol()
+      #endif
+      if displayedImage == nil {
+        NSLog(
+          "Exact refused image: unknown system symbol %@; choose an installed system symbol",
+          source)
+      }
+      let size = displayedImage?.size ?? .zero
+      if !source.isEmpty && (changed || size != natural) {
+        natural = size
+        onNatural?(displayedImage == nil ? nil : natural)
       }
     }
     #if COLOUR_SCOPES
@@ -251,6 +282,8 @@ final class SceneImageView: UIImageView {
   private func updateMode() {
     let mode: UIView.ContentMode
     switch fit {
+    // The slot aligns titles. UIKit draws its configured symbol at its own size.
+    case 2 where listSymbol && displayedImage?.isSymbolImage == true: mode = .center
     case 2: mode = .scaleAspectFit
     case 3: mode = .scaleAspectFill
     case 4: mode = .center
@@ -259,7 +292,9 @@ final class SceneImageView: UIImageView {
         natural.width <= bounds.width && natural.height <= bounds.height ? .center : .scaleAspectFit
     default: mode = .scaleToFill
     }
-    if contentMode != mode { contentMode = mode }
+    let changed = contentMode != mode
+    if changed { contentMode = mode }
+    if imageBlur != nil && (changed || bounds.size != lastBlurBounds) { refreshBitmap() }
     if let backdrop, backdrop.1.contentMode != mode { backdrop.1.contentMode = mode }
     let clip = ((fit == 3 || fit == 4) && backdrop == nil) || hasCornerClip
     if clipsToBounds != clip { clipsToBounds = clip }
@@ -297,7 +332,8 @@ final class SceneImageView: UIImageView {
           self.applyImageTint()
         #else
           self.tintColor =
-            self.displayedImage?.renderingMode == .alwaysTemplate ? self.authoredTint : nil
+            self.kind == 1 || self.displayedImage?.renderingMode == .alwaysTemplate
+            ? self.authoredTint : nil
         #endif
         self.natural = loaded.natural
         self.decodedOnMain = loaded.decodedOnMain

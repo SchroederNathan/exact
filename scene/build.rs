@@ -255,7 +255,8 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
 /// A row raises its node unless all fields in `raises_unless` match. Even a
 /// non-raising upsert can replace a raising row, so every change names its node.
 fn raises(table: &Value, rust: &mut String, swift: &mut String) {
-    let (mut held, mut named, mut uikit, mut scope) = <[String; 4]>::default().into();
+    let (mut held, mut named, mut uikit, mut scope_rows, mut scope_rem) =
+        <[String; 5]>::default().into();
     let mut conditions = String::new();
     let hosts = list(&table["hosts"]);
     for t in list(&table["tables"]).iter().filter(|t| {
@@ -294,13 +295,24 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
         w!(held, "if {raises} {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
         w!(named, "n.extend(self.{rows}.iter().map(|r| r.node));\nn.extend(self.removals.iter().filter(|x| x.table == Table::{name} as u32).map(|x| x.key as u32));\n");
         w!(uikit, "if t.rawValue < SceneTier.{up}.rawValue && has(.{low}) {{ t = .{up} }}\n");
-        w!(scope, "{rows}.map {{ $0.node }} + removals.filter {{ $0.table == SceneTable.{low}.rawValue }}.map {{ UInt32(truncatingIfNeeded: $0.key) }} + ");
+        w!(scope_rows, "        for r in {rows} {{ out.append(r.node) }}\n");
+        if !scope_rem.is_empty() {
+            scope_rem.push_str(", ");
+        }
+        w!(scope_rem, "SceneTable.{low}.rawValue");
     }
+    let rem_loop = if scope_rem.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "        for r in removals {{\n            switch r.table {{\n            case {scope_rem}: out.append(UInt32(truncatingIfNeeded: r.key))\n            default: break\n            }}\n        }}\n"
+        )
+    };
     w!(rust, "impl Sides {{\n/// The node's tier on `host`: `own`, raised by the node's rows.\npub fn tier(&self, node: u32, host: Host, own: Tier) -> Tier {{\nlet mut t = own;\n{held}t\n}}\n}}\n\
         impl Revision {{\n/// The nodes whose rows this revision upserts or removes in a table that raises a tier.\npub fn raising(&self) -> Vec<u32> {{\nlet mut n = vec![];\n{named}n\n}}\n}}\n");
     w!(swift, "extension SceneTable {{\n    func raisesTier(_ raw: UnsafeRawPointer?) -> Bool {{\n        guard let raw else {{ return false }}\n        switch self {{\n{conditions}        default: return false\n        }}\n    }}\n}}\n\
         extension ExactSceneNode {{\n    /// The node's UIKit tier, raised by its active rows.\n    func tier(_ has: (SceneTable) -> Bool) -> SceneTier {{\n        var t = tier\n{uikit}        return t\n    }}\n}}\n\
-        extension SceneRevision {{\n    /// The nodes whose tier this revision can change without their records.\n    var raising: [UInt32] {{ {scope}[] }}\n}}\n");
+        extension SceneRevision {{\n    /// The nodes whose tier this revision can change without their records.\n    var raising: [UInt32] {{\n        var out: [UInt32] = []\n{scope_rows}{rem_loop}        return out\n    }}\n}}\n");
 }
 
 /// The side tables' generic access.
@@ -458,9 +470,12 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     let presented = sides
         .iter()
         .filter(|t| t["presented"] == true)
-        .map(|t| format!("{}.map {{ $0.node }} + ", s(&t["rows"])))
+        .map(|t| format!("        for r in {} {{ out.append(r.node) }}\n", s(&t["rows"])))
         .collect::<String>();
-    w!(swift, "extension SceneRevision {{ var presented: [UInt32] {{ {presented}[] }} }}\n");
+    w!(
+        swift,
+        "extension SceneRevision {{\n    var presented: [UInt32] {{\n        var out: [UInt32] = []\n{presented}        return out\n    }}\n}}\n"
+    );
     let typed = lines(&arrays, |a| {
         format!(
             "var {}: UnsafeBufferPointer<{}> {{ rows(.{}) }}",
@@ -519,11 +534,23 @@ fn access(table: &Value, rust: &mut String) -> String {
     let access = lines(mapped, |r| {
         let u = &r["uikit"];
         let flag = |k: &str| u[k].as_bool().unwrap_or(false);
+        let base_traits = traits(&u["traits"]);
+        let (prep, traits_expr) = match u["ios17_traits"].as_array().filter(|t| !t.is_empty()) {
+            Some(_) => {
+                let extra = traits(&u["ios17_traits"]);
+                (
+                    format!(
+                        "\n            var t: UIAccessibilityTraits = {base_traits}\n            if #available(iOS 17.0, *) {{ t.formUnion({extra}) }}\n           "
+                    ),
+                    "t".to_owned(),
+                )
+            }
+            None => (String::new(), base_traits),
+        };
         let mapping = format!(
-            "        case .{}: return SceneAccess(element: {}, traits: {}, container: .{}, named: {}, modal: {}, percent: {})",
+            "        case .{}:{prep} return SceneAccess(element: {}, traits: {traits_expr}, container: .{}, named: {}, modal: {}, percent: {})",
             swift_case(s(r)),
             flag("element"),
-            traits(&u["traits"]),
             u["container"].as_str().unwrap_or("none"),
             flag("named"),
             flag("modal"),
@@ -568,6 +595,7 @@ fn main() {
     for cfg in [
         "typography",
         "native",
+        "host_appkit",
         "scene_admission",
         "scene_colours",
         "no_scene_colours",
@@ -1099,13 +1127,21 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     );
     // A role UIKit does not present has no trait: the host refuses it before it is read.
     let trait_of = |r: &Value| {
-        r["uikit"].as_str().filter(|t| !t.is_empty()).map_or("[]".into(), |t| format!(".{t}"))
+        let Some(base) = r["uikit"].as_str().filter(|t| !t.is_empty()) else {
+            return "[]".into();
+        };
+        match r["uikit_text_trait"].as_str() {
+            Some(extra) => {
+                format!("kind() == SceneKind.text.rawValue ? [.{base}, .{extra}] : .{base}")
+            }
+            None => format!(".{base}"),
+        }
     };
     let traits =
         lines(roles, |r| format!("        case .{}: return {}", swift_case(s(r)), trait_of(r)));
     w!(
         swift,
-        "#if canImport(UIKit)\nimport UIKit\nextension SceneRole {{\n    var traits: UIAccessibilityTraits {{\n        \
+        "#if canImport(UIKit)\nimport UIKit\nextension SceneRole {{\n    func traits(for kind: @autoclosure () -> UInt32?) -> UIAccessibilityTraits {{\n        \
          switch self {{\n{traits}        }}\n    }}\n}}\n#endif\n"
     );
     let native = list(&table["tables"]).iter().any(|r| r["feature"] == "native");

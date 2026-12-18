@@ -6,6 +6,13 @@ use super::*;
 use alloc::rc::Rc;
 use core::cell::RefCell;
 
+/// Only boxes whose visible bounds differ from layout need a second entry.
+#[derive(Default)]
+pub(super) struct ActionFrames {
+    layout: BTreeMap<String, [f64; 4]>,
+    transformed: BTreeMap<String, [f64; 4]>,
+}
+
 /// A session's host preferences for declared root `state ... persist` values.
 /// Return `None` for absent or unreadable settings. Saves follow accepted turns.
 pub trait RootSettings: Send + Sync {
@@ -68,9 +75,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Update the laid-out border-box frames (`[x, y, width, height]`) indexed by element `id`,
     /// used to answer `measure(id)` and `frame(id)` calls during action evaluation.
-    pub fn set_geometry_frames(&mut self, frames: BTreeMap<String, [f64; 4]>) {
+    pub fn set_geometry_frames(&mut self, layout: BTreeMap<String, [f64; 4]>) {
+        self.set_action_frames(layout, BTreeMap::new());
+    }
+
+    /// Install the layout boxes and their viewport overrides from one publication.
+    pub fn set_action_frames(
+        &mut self,
+        layout: BTreeMap<String, [f64; 4]>,
+        transformed: BTreeMap<String, [f64; 4]>,
+    ) {
         if let Some(state) = self.state.as_mut() {
-            state.geometry_frames = frames;
+            state.geometry_frames = ActionFrames {
+                layout,
+                transformed,
+            };
         }
     }
 
@@ -504,8 +523,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         links: crate::Links,
         roots: &[SlotId],
     ) -> Result<(), String> {
-        use exact_core::style_ir::StylePropId as P;
-
         // Only retained programs need the previous string indices. The engine
         // keeps the published plan for development tables and future opens.
         let plan = match self.plan.with_design(&plan) {
@@ -513,13 +530,36 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             Some(alloc::borrow::Cow::Owned(live)) => crate::PlanRef::new(live),
             None => return Err("the app structure changed; reload before editing a token".into()),
         };
+        self.republish(plan, links, roots, None)
+    }
+
+    /// Commit a checked literal edit on current mounts, including rows
+    /// created after the release was prepared.
+    pub fn apply_presentation(
+        &mut self,
+        edit: crate::presentation::literals::Edit,
+        links: crate::Links,
+        roots: &[SlotId],
+    ) -> Result<(), String> {
+        if !crate::PlanRef::ptr_eq(&edit.before, &self.plan) {
+            return Err("Prepare this edit against the current release.".into());
+        }
+        self.republish(edit.after, links, roots, Some(&edit.sites))
+    }
+
+    fn republish(
+        &mut self,
+        plan: crate::PlanRef,
+        links: crate::Links,
+        roots: &[SlotId],
+        changed: Option<&std::collections::BTreeSet<u32>>,
+    ) -> Result<(), String> {
+        use exact_core::style_ir::StylePropId as P;
         let stateful = self.state.as_ref().is_some();
         let next_styles = (SELECT & crate::MOUNTED_STYLE != 0)
             .then(|| crate::baked::mount_operands(&plan, links, stateful));
-        let next_paint = next_styles
-            .as_ref()
-            .and_then(|s| s.as_ref())
-            .and_then(|s| s.paint());
+        let styles = next_styles.as_ref().and_then(Option::as_deref);
+        let next_paint = styles.and_then(|s| s.paint());
         // Stateless boots do not keep a Sites table. Their static slot numbers
         // follow the same order as the declaration lookup used by paint.
         let paint_link = next_paint.and_then(|p| p.link_body.map(|link| (p, link)));
@@ -558,7 +598,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         let p = &*plan;
-        let lower = links.body;
+        let lower = links.body.lower;
         let run = links.run;
         let changes = BTreeMap::new();
         let mut updates: Vec<(
@@ -566,12 +606,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             exact_core::style_ir::StylePropId,
             Option<exact_core::style_ir::StyleOperand>,
         )> = Vec::new();
-        let mut dynamic: Vec<(SlotId, Field, Option<Value>)> = Vec::new();
+        let mut dynamic = Vec::new();
+        let mut labels = Vec::new();
         for (slot, node_id, ctx) in &mounted_slots {
             let node = p.node(*node_id);
             for b_id in node.bindings.iter() {
                 let b = p.binding(b_id);
-                if b.kind != exact_plan::BindingKind::Style {
+                if let Some(sites) = changed {
+                    if !sites.contains(&b_id.0) {
+                        continue;
+                    }
+                } else if b.kind != exact_plan::BindingKind::Style {
                     continue;
                 }
                 let Some(rule) =
@@ -587,6 +632,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     if let Some(translated) = translate::binding::<SELECT>(p, &b, rule, lit, links)
                     {
                         match translated {
+                            translate::Binding::Text(text) => labels.push((*slot, text)),
                             translate::Binding::Style(id, v)
                             | translate::Binding::Linked(id, v) => {
                                 updates.push((
@@ -619,21 +665,26 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         Err(e) if e.refused() && field.unsets_on_refusal() => None,
                         v => Some(v.map_err(|e| format!("binding {}: {e:?}", b_id.0))?),
                     };
-                    let value = match links.theme {
-                        Some(t) => value.map(|v| (t.themed)(p, field, v)),
-                        None => value,
+                    let forms = if SELECT & crate::BOUND_STYLE != 0
+                        && self.core.declaration(*slot).is_none()
+                    {
+                        let paint = matches!(field, Field::HostStyle(_));
+                        links.styles.and_then(|u| u.prepare(p, &b, paint))
+                    } else {
+                        None
                     };
-                    dynamic.push((*slot, field, value));
+                    let value = match links.theme {
+                        Some(t) if forms.is_none() => value.map(|v| (t.themed)(p, field, v)),
+                        _ => value,
+                    };
+                    dynamic.push((*slot, field, value, forms));
                 }
             }
         }
-        let baked = next_styles
-            .as_ref()
-            .and_then(|s| s.as_ref())
-            .or(self.styles.as_ref())
-            .and_then(|s| s.values());
+        let baked = styles.and_then(|s| s.values());
         let columns = links.selected_columns::<SELECT>();
         let mounted = &mut self.mounted;
+        let mut journal = Vec::new();
         self.core
             .turn(|turn| {
                 turn.with_baked_styles(baked, |turn| {
@@ -645,25 +696,41 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             )?;
                         }
                     }
+                    for (slot, text) in labels {
+                        turn.set_text(slot, p.str(text))?;
+                    }
                     for (slot, prop, val) in updates {
                         turn.set_style_value(slot, prop, val)?;
                     }
-                    for (slot, field, val) in dynamic {
-                        crate::field::publish::<SELECT>(
-                            p,
-                            columns,
-                            field,
-                            turn,
-                            &mut mounted.names,
-                            slot,
-                            val.as_ref(),
-                            None,
-                        )?;
+                    for (slot, field, val, forms) in dynamic {
+                        match forms {
+                            Some(forms) => forms.publish(
+                                p,
+                                next_paint,
+                                turn,
+                                slot,
+                                field,
+                                val.as_ref().ok_or(CoreFault::TypeMismatch)?,
+                                &mut journal,
+                                slot.slot + 1,
+                            )?,
+                            None => crate::field::publish::<SELECT>(
+                                p,
+                                columns,
+                                field,
+                                turn,
+                                &mut mounted.names,
+                                slot,
+                                val.as_ref(),
+                                None,
+                            )?,
+                        }
                     }
                     Ok(())
                 })
             })
             .map_err(|verdict| format!("replace_design_plan refused: {verdict:?}"))?;
+        self.journal.append(&mut journal);
         if let Some((paint, link)) = paint_link {
             link(paint, &mut self.core, &order);
         } else if next_styles.is_some() {
@@ -675,6 +742,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         if let Some(state) = self.state.as_mut() {
             state.theme = links.theme;
+            if let Some(region) = &mut state.region {
+                region.reads.invalidate();
+            }
         }
         Ok(())
     }
@@ -775,7 +845,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Enclosing `component_uses` chain (outermost to innermost) encoded in `slot`'s occurrence
     /// address (`:len:u<use_idx>` segments), respecting `slot` caller-context pops (`s<slot_idx>`).
-    fn component_use_chain(&self, slot: SlotId) -> Vec<u32> {
+    pub fn component_use_chain(&self, slot: SlotId) -> Vec<u32> {
         let Some(row) = self.core.repeated_row(slot) else {
             return Vec::new();
         };
@@ -985,7 +1055,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 }
 
 pub(super) fn eval_geometry(
-    frames: &BTreeMap<String, [f64; 4]>,
+    frames: &ActionFrames,
     op: exact_plan::Stdlib,
     args: &[Value],
     pc: usize,
@@ -997,7 +1067,13 @@ pub(super) fn eval_geometry(
                 op: Opcode::Call,
             });
         };
-        let answer = match frames.get(id) {
+        let bounds = match op {
+            exact_plan::Stdlib::Frame => {
+                frames.transformed.get(id).or_else(|| frames.layout.get(id))
+            }
+            _ => frames.layout.get(id),
+        };
+        let answer = match bounds {
             Some(&[x, y, w, h]) => alloc::vec![
                 Value::Number(x),
                 Value::Number(y),

@@ -1,0 +1,181 @@
+//! A signed-in collection needs the same authority when read back from disk.
+use super::*;
+use exact_linux_api::{account as package, origin, Payload};
+
+#[test]
+fn seeded_account_packages_bind_the_declared_login() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
+    let compiled = contract::compile_path_collection_mapped(&root.join("app.contract")).unwrap();
+    let auth = contract::Manifest::read(&root)
+        .unwrap()
+        .auth()
+        .unwrap()
+        .unwrap();
+    let login = package::AuthConfig {
+        issuer: auth.issuer,
+        authorization_endpoint: auth.authorization_endpoint,
+        token_endpoint: auth.token_endpoint,
+        client_id: auth.client_id,
+        scopes: auth.scopes,
+        callback_uri: auth.callback,
+        access_secret: auth.secret,
+    };
+    let (app, p) = package::describe(&root, compiled.envelope, login.clone(), false).unwrap();
+    let bytes = encode(&app, &p).unwrap();
+    assert!(decode(&bytes).is_err());
+    assert!(origin::decode(&bytes).is_err());
+    let saved = package::decode(&bytes).unwrap();
+    assert_eq!(package::get(&saved).unwrap().auth, login);
+    assert_eq!(encode(&saved, &p).unwrap(), bytes);
+
+    let scope = |a: &package::Account, system: bool, path: &str| {
+        a.namespace(&saved.id, system, Path::new(path)).unwrap()
+    };
+    let record = package::get(&saved).unwrap();
+    let installed = scope(record, true, "/usr/lib/app");
+    let portable = scope(record, false, "/a");
+    assert_ne!(portable, installed);
+    assert_ne!(portable, scope(record, false, "/b"));
+    let mut dev = record.clone();
+    dev.project = Some("a".repeat(64));
+    let first = scope(&dev, false, "/a");
+    assert_ne!(first, portable);
+    assert_ne!(first, installed);
+    assert_eq!(first, scope(&dev, false, "/rebuild"));
+    dev.project = Some("b".repeat(64));
+    assert_ne!(first, scope(&dev, false, "/a"));
+    let mut changed = record.clone();
+    changed.auth.client_id.push_str("-new");
+    assert_ne!(installed, scope(&changed, true, "/usr/lib/app"));
+
+    let rejected = |edit: fn(&mut package::Account)| {
+        let mut changed = saved.clone();
+        let Some(Payload::Account(record)) = &mut changed.payload else {
+            unreachable!()
+        };
+        edit(record);
+        assert!(package::decode(&encode(&changed, &p).unwrap()).is_err());
+    };
+    rejected(|a| a.auth.token_endpoint.push_str("/other"));
+    rejected(|a| a.auth.access_secret = "wrong.key".into());
+    rejected(|a| a.auth.callback_uri = "com.exact.other:/oauth".into());
+    rejected(|a| a.project = Some("a".repeat(64)));
+    rejected(|a| a.envelope.clear());
+    let mut wrong = saved;
+    wrong.id = "com.exact.other".into();
+    assert!(package::decode(&encode(&wrong, &p).unwrap()).is_err());
+}
+
+#[test]
+fn seeded_collection_field_handlers_require_a_matching_presenter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let compile = |from: &str, to: &str| {
+        let file = dir.join("app.contract");
+        let edited = source.replace(from, to);
+        assert_ne!(edited, source);
+        std::fs::write(&file, edited).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let old = contract::compile_path_collection_mapped(&root.join("app.contract")).unwrap();
+    let (_, plain) = origin::describe(dir, old.envelope, false).unwrap();
+    assert!(!origin::field_actions(&plain));
+    for handlers in [
+        "input=typeDraft change=typeDraft",
+        "input=typeDraft submit=add",
+    ] {
+        let (app, plan) =
+            origin::describe(dir, compile("input=typeDraft", handlers), false).unwrap();
+        assert!(origin::field_actions(&plan));
+        let bytes = encode(&app, &plan).unwrap();
+        origin::decode(&bytes).unwrap();
+        let unmarked = encode(&app, &plain).unwrap();
+        assert!(origin::decode(&unmarked).is_err());
+    }
+    let misplaced = compile("column gap=8:", "column gap=8 focus=done:");
+    assert!(origin::describe(dir, misplaced, true).is_err());
+}
+
+#[test]
+fn seeded_collection_commands_require_a_matching_presenter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let compile = |source: &str| {
+        let file = dir.join("app.contract");
+        std::fs::write(&file, source).unwrap();
+        let compiled = contract::compile_path_collection_mapped(&file).unwrap();
+        origin::describe(dir, compiled.envelope, false)
+    };
+    let (ordinary, plain) = compile(&source).unwrap();
+    assert_eq!(ordinary.provider(&plain).runner(), "exact-linux-origin");
+    let menu = source.replace(
+        "press=save",
+        r#"press=save -exact-menu="file" aria-keyshortcuts="Meta+S""#,
+    );
+    let (app, plan) = compile(&menu).unwrap();
+    assert_eq!(app.provider(&plan).runner(), "exact-linux-origin-commands");
+    origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    assert!(origin::decode(&encode(&app, &plain).unwrap()).is_err());
+    assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
+    for base in [&source, &menu] {
+        let controls = base.replace(
+            "button \"Done\"",
+            r#"input type="checkbox" aria-label="Pin"
+        input type="checkbox" switch aria-label="Alerts"
+        input type="date" aria-label="Due"
+        input type="time" aria-label="Start"
+        input type="range" aria-label="Priority"
+        select value=title change=typeTitle aria-label="Name":
+          option "Oak"
+        button "Done""#,
+        );
+        let (app, plan) = compile(&controls).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v4"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    }
+    for source in [&source, &menu] {
+        let files = source.replace(
+            "button \"Done\"",
+            r#"input type="file" aria-label="Import"
+        button "Done""#,
+        );
+        let (app, plan) = compile(&files).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v4"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    }
+    for dialog in [
+        r#"dialog id="question" cancel=done"#,
+        r#"dialog id="question" close=done"#,
+        r#"button "Confirm" commandfor="question" command="show-modal"
+        dialog id="question""#,
+    ] {
+        let (app, plan) =
+            compile(&source.replace(r#"button "Done" press=done testId="done""#, dialog)).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v4"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+        assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
+    }
+    let inert = menu.replace(
+        "button \"Done\"",
+        r#"button "Other" -exact-menu="file"
+        button "Done""#,
+    );
+    assert!(compile(&inert).is_err());
+}

@@ -17,7 +17,7 @@ pub use route_embed::EmbedBuild;
 mod app_data;
 mod baked_arms;
 #[doc(hidden)]
-pub use app_data::rust_plan::{Entry as RustBakeEntry, Refusal as RustBakeRefusal};
+pub use app_data::{rust_snapshot, RustBakeEntry, RustBakeRefusal};
 pub(crate) mod assets;
 pub(crate) mod binding_elide;
 pub(crate) mod bindings;
@@ -592,8 +592,8 @@ fn prepare_inner(
     if plan.facts.replies.enabled()
         && (snapshot.is_some()
             || options.fragment.is_some()
-            || plan.router.is_some() && plan.facts.replies.has_streams()
-            || static_pages::has_static_pages(&plan))
+            || (plan.router.is_some() || static_pages::has_static_pages(&plan))
+                && plan.facts.replies.has_streams())
     {
         return Err(refusal(
             INPUT,
@@ -629,7 +629,7 @@ fn prepare_inner(
         &mut assets,
         options.fragment.is_some() || snapshot.is_some(),
     )?;
-    modules::Modules::init(manifest, &mut plan, map, &app, census, &mut assets)?;
+    modules::Modules::init(manifest, &mut plan, map, &app, census, &mut assets, resolve)?;
     for (file, bytes) in &assets {
         if let Some(path) = file.strip_prefix("exact-app-modules/") {
             external_inputs.insert(format!("modules/web/{path}"), bytes.clone());
@@ -1200,6 +1200,12 @@ fn prepare_inner(
         }
         layout_css.push_str(html_css(pointer, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.part_style, HtmlCss::StyleElement).as_ref());
+        let sheets = if census.embed.is_none() && census.fragment.is_none() {
+            routes::split::sheet_style(&plan)
+        } else {
+            ""
+        };
+        layout_css.push_str(sheets);
         layout_css.push_str(html_css(&page.animation_style, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.grouped_style, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.drag_style, HtmlCss::StyleElement).as_ref());
@@ -1213,7 +1219,7 @@ fn prepare_inner(
             | projection::styles::reads_local_inset(&page.grouped_style);
         if insets != 0 {
             let selector = options.fragment.as_ref().map_or(":root", |_| ":scope");
-            local_insets(&mut layout_css, selector, insets);
+            local_insets(&mut layout_css, selector, insets, !sheets.is_empty());
         }
         let route_css = if page.covered && page.split_style.is_empty() {
             output::covering_css(output::plan_has_tabpanel(&plan))
@@ -1411,9 +1417,10 @@ fn prepare_inner(
     if census.refusals.is_empty() {
         census.finish(&plan, base_live || census.live_style)?;
     }
+    let mut ranges = provenance::NodeRanges::new(map);
     let mut warnings: Vec<_> = readonly_sites
         .into_iter()
-        .map(|site| control::readonly_diagnostic(site, map, &app))
+        .map(|site| control::readonly_diagnostic(ranges.range(site, &app).ok()))
         .collect();
     warnings.extend(type_warning);
     if census.emitted_live && (options.development || routes::enabled(&plan)) {

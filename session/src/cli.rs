@@ -128,9 +128,11 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         Ok(tests) => tests,
         Err(why) => return refused(why),
     };
-    let suite = crate::startup::SuitePlan::new(tests.len() > 1, build);
+    let shared = tests.len() > 1 || tests.iter().any(crate::test_driver::reloads);
+    let suite = crate::startup::SuitePlan::new(shared, build);
     let mut rows = Vec::with_capacity(tests.len());
     let mut failed = 0;
+    let mut unknown = 0;
     let mut findings = Vec::new();
     let read = |client: &mut Client, result| {
         let Answer::Record(record) = client
@@ -147,6 +149,18 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
     };
     let carrier = crate::built_carrier();
     for test in tests {
+        if let Some(reason) = crate::test_driver::host_requirement(&test) {
+            unknown += 1;
+            findings.push(explained(
+                ids::VERIFY_INCOMPLETE,
+                format!("{}: {reason}", test.name),
+            ));
+            rows.push(json!({
+                "name": test.name, "unknown": reason, "failures": [], "injected": [],
+                "carrier_asks": 0, "inputs": [], "checkpoint": null,
+            }));
+            continue;
+        }
         let result =
             crate::test_driver::run_case(&app, carrier.clone(), &test, mode, Some(&suite), read);
         let (mut result, inputs, checkpoint, said) = match result {
@@ -186,10 +200,11 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         }
         rows.push(row);
     }
-    let mut result = Outcome::new(
-        json!({ "tests": rows }),
-        format!("{} tests, {failed} failed", rows.len()),
-    );
+    let mut summary = format!("{} tests, {failed} failed", rows.len());
+    if unknown > 0 {
+        summary.push_str(&format!(", {unknown} unknown"));
+    }
+    let mut result = Outcome::new(json!({ "tests": rows }), summary);
     result.findings = findings;
     result
 }

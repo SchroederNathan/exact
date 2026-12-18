@@ -110,6 +110,69 @@ fn a_fill_bound_to_state_is_a_row() {
     );
 }
 
+#[test]
+fn compiled_svg_tint_component_bakes_geometry_with_dynamic_color_row() {
+    let source = r##"component App:
+  view:
+    column:
+      ShellIcon(size=16, color="#ef4444")
+      ShellIcon(size=16, color="light-dark(#111111, #eeeeee)")
+      ShellIcon(size=16, color="currentColor")
+
+component ShellIcon(size: number, color: string):
+  view:
+    svg width=size height=size viewBox="0 0 24 24" color=color:
+      path d="M2 2h20v20H2z" color="currentColor" fill="currentColor"
+"##;
+    let plan = contract::compile(source).unwrap();
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 3);
+    let (records, refusals) = lower_plan(&plan, None);
+    assert_eq!(refusals, vec![]);
+    assert_eq!(records.len(), 1);
+    let r = &records[0].record;
+    assert_eq!(r.rows.iter().map(|row| row.what).collect::<Vec<_>>(), vec![Dynamic::Color]);
+    assert_eq!(r.nodes[0].shape.as_ref().unwrap().fill, Paint::Row(0));
+
+    let inline = contract::compile_at_tier(source, contract::ComponentTier::Inline).unwrap();
+    let (records, refusals) = lower_plan(&inline, None);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let fills: Vec<_> = records.iter().map(|r| r.record.nodes[0].shape.as_ref().unwrap().fill).collect();
+    assert_eq!(
+        fills,
+        [
+            Paint::Color { light: 0xef4444ff, dark: 0xef4444ff },
+            Paint::Color { light: 0x111111ff, dark: 0xeeeeeeff },
+            Paint::Current,
+        ]
+    );
+}
+
+#[test]
+fn tinted_rect_keeps_each_callers_literal_geometry() {
+    let source = r##"component App:
+  view:
+    column:
+      Tile(x=2, tint="#123456")
+      Tile(x=8, tint="#abcdef")
+
+component Tile(x: number, tint: string):
+  view:
+    svg width=24 height=24 viewBox="0 0 24 24" color=tint:
+      rect x=x y=2 width=8 height=10 fill="currentColor"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let (records, refusals) = lower_plan(&plan, None);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!(records.len(), 2);
+    for (record, expected) in records.iter().zip([2., 8.]) {
+        let Geometry::Rect { x, .. } = record.record.nodes[0].shape.as_ref().unwrap().geometry else {
+            panic!("expected a rectangle");
+        };
+        assert_eq!(x, expected);
+    }
+}
+
 /// Each arc becomes cubics of at most 90°, whose radial error is at most
 /// 2.8e-4 of the radius (the bound of a 90° cubic is 2.73e-4).
 #[test]
@@ -187,6 +250,10 @@ fn baking_keeps_the_fixture_and_names_the_bound_path_target() {
     let bytes = exact_vector::bake(&p).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 5);
     assert_eq!(bytes, exact_vector::bake_uikit(&p).unwrap());
+    let fixture = include_str!("../../apps/apple-vectors/app.contract");
+    let exported = fixture.replace("path d=", "path clip-rule=\"evenodd\" d=");
+    assert_ne!(fixture, exported);
+    assert_eq!(bytes, exact_vector::bake(&contract::compile(&exported).unwrap()).unwrap());
     let p = contract::compile(
         "component App\n  state d = \"M0 0L4 4\"\n  view\n    svg width=24 height=24\n      path d=d\n",
     )
@@ -387,4 +454,36 @@ fn dump_app_vector_sites() {
     let (lowered, refusals) = lower_plan(&plan, None);
     let records: Vec<_> = lowered.iter().map(|l| serde_json::json!({ "testId": l.test_id, "site": l.site })).collect();
     println!("VECTOR_SITES_JSON:{}", serde_json::json!({ "records": records, "refusals": refusals }));
+}
+
+#[test]
+fn clip_rule_on_a_drawn_path_preserves_its_fill_rule() {
+    let lower = |rule: &str, fill: &str| {
+        let source = format!(
+            r#"component App:
+  state rule = "evenodd"
+  view:
+    svg width=32 height=32 viewBox="0 0 32 32" {rule}:
+      g {rule}:
+        path {rule} fill-rule="{fill}" d="M0 0H32V32H0Z M8 8H24V24H8Z"
+"#
+        );
+        lower_plan(&contract::compile(&source).unwrap(), None)
+    };
+    let bytes = |rule, fill| {
+        let (records, refused) = lower(rule, fill);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(records.len(), 1);
+        encode(&records[0].record)
+    };
+    let square = bytes("", "nonzero");
+    let ring = bytes("", "evenodd");
+    assert_ne!(square, ring);
+    assert_eq!(square, bytes(r#"clip-rule="evenodd""#, "nonzero"));
+    assert_eq!(ring, bytes(r#"clip-rule="nonzero""#, "evenodd"));
+    let (records, refused) = lower("clip-rule=rule", "evenodd");
+    assert!(records.is_empty());
+    assert!(refused.iter().any(|r| r.what.contains("clip-rule")), "{refused:?}");
+    let invalid = "component App:\n  view:\n    svg width=24 height=24 clip-rule=\"invalid\"\n";
+    assert_eq!(contract::compile(invalid).unwrap_err().id, "lower-attr-value");
 }

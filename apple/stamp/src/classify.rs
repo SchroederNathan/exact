@@ -239,13 +239,16 @@ pub(crate) fn classify_and_compile(
     } else {
         Flavor::Release
     };
-    let (plist, entitlements) = options_from_manifest(
+    let (plist, mut entitlements) = options_from_manifest(
         &manifest,
         flavor,
         req.overrides,
         template.map_or(&manifest.name, |t| &t.executable_name),
         req.development_host.map(|dev| dev.manifest.sdk.clone()),
     )?;
+    // The iOS simulator kills an ad hoc signed app at launch when its
+    // signature carries `get-task-allow`.
+    entitlements.get_task_allow &= req.sdk == SdkTarget::Device;
     let stampable = flavor == Flavor::Development && reasons.is_empty();
     let build_mode = plan_ios_build_mode(
         req.host_target,
@@ -625,6 +628,15 @@ pub fn unlinked_wakelock(plan: &Plan) -> Option<(&'static str, &'static str)> {
     ))
 }
 
+/// Only a linked UIKit host installs controller preferences (LLP 1105).
+pub fn system_bars(plan: &Plan) -> bool {
+    use exact_schema::PropId;
+    plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Prop
+            && (b.id == PropId::StatusBarStyle as u16 || b.id == PropId::SystemBarsHidden as u16)
+    })
+}
+
 fn classify_plan(
     plan: &Plan,
     app_dir: &Path,
@@ -638,6 +650,44 @@ fn classify_plan(
         if let Some((_, message)) = unsupported {
             push(reasons, kind, message, Some("app.contract"), None);
         }
+    }
+    if plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Prop
+            && exact_schema::safe_area::SCROLL_PROPERTIES
+                .iter()
+                .any(|&prop| prop as u16 == b.id)
+    }) {
+        push(
+            reasons,
+            "scroll_policy_unlinked",
+            "Authored scroll insets require a per-app UIKit link.",
+            Some("app.contract"),
+            None,
+        );
+    }
+    if plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Prop
+            && (b.id == exact_schema::PropId::RespectsSystemMinimumLayoutMargins as u16
+                || exact_schema::safe_area::MARGIN_PROPERTIES
+                    .iter()
+                    .any(|&p| p as u16 == b.id))
+    }) {
+        push(
+            reasons,
+            "view_margins_unlinked",
+            "View margins require a per-app UIKit link.",
+            Some("app.contract"),
+            None,
+        );
+    }
+    if system_bars(plan) {
+        push(
+            reasons,
+            "system_bars_unlinked",
+            "Status bar style and system bar visibility require a per-app UIKit link.",
+            Some("app.contract"),
+            None,
+        );
     }
     if crate::gesture::needs_gesture_bridge(plan) {
         push(

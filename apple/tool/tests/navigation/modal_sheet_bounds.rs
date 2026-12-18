@@ -40,7 +40,15 @@ const MODAL_BOUNDS_HARNESS: &str = concat!(
     "\nfunc isSceneContentPublisher(_ view: UIView) -> Bool { view is SceneContent }\n",
     include_str!("../../../swift/SplitHost.swift"),
     "\n",
-    include_str!("ModalBoundsHarness.swift")
+    include_str!("InspectorPaintHarness.swift"),
+    "\n",
+    include_str!("InspectorTransfer.swift"),
+    "\n",
+    include_str!("ModalBoundsHarness.swift"),
+    "\n",
+    include_str!("ModalBoundsAnimator.swift"),
+    "\n",
+    include_str!("BarRefreshProbe.swift")
 );
 
 fn build_probe_app(
@@ -383,7 +391,8 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         .unwrap();
     let lookup = identifiers[start..].split_once("\n}").unwrap().0;
     let inspector = fs::read_to_string(swift_dir.join("Inspector.swift")).unwrap();
-    let inspector = format!("@MainActor\n{lookup}\n}}\n{inspector}");
+    let paint = fs::read_to_string(swift_dir.join("InspectorPaint.swift")).unwrap();
+    let inspector = format!("@MainActor\n{lookup}\n}}\n{inspector}\n{paint}");
     fs::write(
         &harness_path,
         format!("{MODAL_BOUNDS_HARNESS}\n{inspector}"),
@@ -426,8 +435,48 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "frames[0].maxX == frames[1].minX",
         "frames[0].maxX <= frames[1].minX",
     )?;
+    let teardown_seed = collapse_seed(
+        "teardown-seed",
+        "clear()\n      releaseSidebar()",
+        "releaseSidebar()",
+    )?;
+    let fill_seed = collapse_seed(
+        "fill-seed",
+        "let flags = row?.implicit_backgrounds ?? 0",
+        "let flags: UInt32 = 0",
+    )?;
+    let band_seed = collapse_seed(
+        "band-seed",
+        "color = UIColor(cgColor: fill)",
+        "color = .systemBackground",
+    )?;
+    let release_seed = collapse_seed(
+        "release-seed",
+        "refreshInspectorPaint(host, panel, nil)",
+        "()",
+    )?;
+    let opaque_seed = collapse_seed(
+        "opaque-seed",
+        "content.backgroundColor = .clear",
+        "content.backgroundColor = .systemBackground",
+    )?;
+    let clear_seed = collapse_seed(
+        "clear-seed",
+        "saved.content.backgroundColor = saved.color",
+        "saved.content.backgroundColor = .clear",
+    )?;
     let flat_seed = collapse_seed("flat-seed", "return [panel] + content", "return content")?;
-    let merge_seed = collapse_seed("merge-seed", "setViewController(detail, for: .compact)", "")?;
+    // UIKit can pick the same fallback stack when the compact assignment is omitted.
+    let compact_seed = collapse_seed(
+        "compact-seed",
+        "setViewController(detail, for: .compact)",
+        "setViewController(UINavigationController(), for: .compact)",
+    )?;
+    let back_seed = collapse_seed(
+        "back-seed",
+        "clear()\n    return proposed",
+        "if let entry { host?.postBack(entry.outlet) }\n    clear()\n    return proposed",
+    )?;
     let late_seed = collapse_seed(
         "late-seed",
         "clear()\n    return proposed",
@@ -618,6 +667,95 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         ],
     )?;
 
+    // W1 seeds: disabling refresh/session-view exclusion or endless repeat checks MUST fail bar_refresh.
+    let view_anchor =
+        "isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true";
+    assert_eq!(nav_src.matches(view_anchor).count(), 1, "{view_anchor}");
+    let bars_view_seed_src = nav_src.replacen(view_anchor, "false", 1);
+    let bars_view_path = tmp.path().join("BarsViewSeed.swift");
+    fs::write(&bars_view_path, bars_view_seed_src).unwrap();
+    let bars_view_seed = build_probe_app(
+        tmp.path(),
+        "bars-view-seed",
+        &[
+            &anim_path,
+            &depart_path,
+            &bars_view_path,
+            &modal_path,
+            &content_path,
+            &harness_path,
+        ],
+    )?;
+
+    let rep_count_anchor = "$0.repeatCount >= .greatestFiniteMagnitude";
+    let rep_dur_anchor = "$0.repeatDuration >= .greatestFiniteMagnitude";
+    assert_eq!(nav_src.matches(rep_count_anchor).count(), 1);
+    assert_eq!(nav_src.matches(rep_dur_anchor).count(), 1);
+    let bars_repeat_seed_src =
+        nav_src
+            .replacen(rep_count_anchor, "false", 1)
+            .replacen(rep_dur_anchor, "false", 1);
+    let bars_repeat_path = tmp.path().join("BarsRepeatSeed.swift");
+    fs::write(&bars_repeat_path, bars_repeat_seed_src).unwrap();
+    let bars_repeat_seed = build_probe_app(
+        tmp.path(),
+        "bars-repeat-seed",
+        &[
+            &anim_path,
+            &depart_path,
+            &bars_repeat_path,
+            &modal_path,
+            &content_path,
+            &harness_path,
+        ],
+    )?;
+
+    // W1 seeds on configureSheetDetents: dropping declaredInitial lookup or [.large, .medium]
+    // reversal MUST fail detent_order check for its own distinct case.
+    let modal_src = fs::read_to_string(&modal_path).unwrap();
+    let declared_init_anchor = "var initial = overrideDetents == nil ? declaredInitial() : nil";
+    assert_eq!(modal_src.matches(declared_init_anchor).count(), 1);
+    let declared_init_seed_src = modal_src.replacen(
+        declared_init_anchor,
+        "var initial: UISheetPresentationController.Detent.Identifier? = nil",
+        1,
+    );
+    let declared_init_path = tmp.path().join("DeclaredInitSeed.swift");
+    fs::write(&declared_init_path, declared_init_seed_src).unwrap();
+    let declared_init_seed = build_probe_app(
+        tmp.path(),
+        "declared-init-seed",
+        &[
+            &anim_path,
+            &depart_path,
+            &nav_path,
+            &declared_init_path,
+            &content_path,
+            &harness_path,
+        ],
+    )?;
+
+    let detent_order_seed_src = modal_src.replacen(
+        "if detents.map(\\.identifier) == [.large, .medium] {",
+        "if false && detents.map(\\.identifier) == [.large, .medium] {",
+        1,
+    );
+    assert_ne!(detent_order_seed_src, modal_src);
+    let detent_order_path = tmp.path().join("DetentOrderSeed.swift");
+    fs::write(&detent_order_path, detent_order_seed_src).unwrap();
+    let detent_order_seed = build_probe_app(
+        tmp.path(),
+        "detent-order-seed",
+        &[
+            &anim_path,
+            &depart_path,
+            &nav_path,
+            &detent_order_path,
+            &content_path,
+            &harness_path,
+        ],
+    )?;
+
     let mut device =
         ModalBoundsSim::acquire(&format!("modal-sheet-bounds-{}", std::process::id()))?;
     let outcome = (|| -> exact_apple_tool::Result<()> {
@@ -629,18 +767,63 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             );
             let gap = run_probe(&mut device, &gap_seed, &["--only=collapse"])?;
             assert!(
-                gap.iter().any(|f| f == "split crossed hinge"),
+                gap.iter().any(|f| f == "split crossed hinge")
+                    && gap.iter().any(|f| f == "empty detail crossed hinge"),
                 "split across a physical gap escaped the inspector check: {gap:?}"
+            );
+            let teardown = run_probe(&mut device, &teardown_seed, &["--only=collapse"])?;
+            assert!(
+                teardown
+                    .iter()
+                    .any(|f| f == "teardown retained the inspector"),
+                "{teardown:?}"
+            );
+            let fill = run_probe(&mut device, &fill_seed, &["--only=collapse"])?;
+            assert!(
+                fill.iter().any(|f| f == "opaque inspector defaults"),
+                "{fill:?}"
+            );
+            let band = run_probe(&mut device, &band_seed, &["--only=collapse"])?;
+            assert!(
+                band.iter()
+                    .any(|f| f == "sheet safe band lost default fill"),
+                "{band:?}"
+            );
+            let release = run_probe(&mut device, &release_seed, &["--only=collapse"])?;
+            assert!(
+                release
+                    .iter()
+                    .any(|f| f == "sheet did not restore current fills"),
+                "{release:?}"
+            );
+            let opaque = run_probe(&mut device, &opaque_seed, &["--only=collapse"])?;
+            assert!(
+                opaque
+                    .iter()
+                    .any(|f| f == "inspector masks column material"),
+                "{opaque:?}"
+            );
+            let clear = run_probe(&mut device, &clear_seed, &["--only=collapse"])?;
+            assert!(
+                clear
+                    .iter()
+                    .any(|f| f == "sheet retained column transparency"),
+                "{clear:?}"
             );
             let flat = run_probe(&mut device, &flat_seed, &["--only=collapse"])?;
             assert!(
                 flat.iter().any(|f| f == "flat inspector automation"),
                 "flat inspector escaped the automation check: {flat:?}"
             );
-            let merged = run_probe(&mut device, &merge_seed, &["--only=collapse"])?;
+            let compact = run_probe(&mut device, &compact_seed, &["--only=collapse"])?;
             assert!(
-                merged.iter().any(|f| f == "collapse posted Back"),
-                "automatic column merge escaped the Back check: {merged:?}"
+                compact.iter().any(|f| f == "lost compact detail"),
+                "unrelated compact stack escaped the handoff check: {compact:?}"
+            );
+            let back = run_probe(&mut device, &back_seed, &["--only=collapse"])?;
+            assert!(
+                back.iter().any(|f| f == "collapse posted Back"),
+                "unexpected pop escaped the Back check: {back:?}"
             );
             let late = run_probe(&mut device, &late_seed, &["--only=collapse"])?;
             assert!(
@@ -741,6 +924,37 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
                 .iter()
                 .any(|f| f.contains("modal root controller must stay attached while dismissing")),
             "W1 modal animation seed must fail root-retention-during-dismiss check, got: {modal_anim_failures:?}"
+        );
+
+        for (label, seed_app) in [
+            ("barsMoving view exclusion", &bars_view_seed),
+            ("barsMoving repeat check", &bars_repeat_seed),
+        ] {
+            let failures = run_probe(&mut device, seed_app, &["--only=bar_refresh"])?;
+            assert!(
+                failures.iter().any(|f| {
+                    f.contains("a control or standing spinner in the bar blocked publication")
+                }),
+                "W1 {label} seed must fail bar_refresh check, got: {failures:?}"
+            );
+        }
+
+        let declared_init_failures =
+            run_probe(&mut device, &declared_init_seed, &["--only=detent_order"])?;
+        assert!(
+            declared_init_failures
+                .iter()
+                .any(|f| f.contains("the first declared detent opens the sheet")),
+            "W1 declaredInitial seed must fail declared opening check, got: {declared_init_failures:?}"
+        );
+
+        let detent_order_failures =
+            run_probe(&mut device, &detent_order_seed, &["--only=detent_order"])?;
+        assert!(
+            detent_order_failures
+                .iter()
+                .any(|f| f.contains("descending override reverses to ascending detents")),
+            "W1 detent order seed must fail descending override check, got: {detent_order_failures:?}"
         );
         Ok(())
     })();

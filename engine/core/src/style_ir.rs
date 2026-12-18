@@ -1,5 +1,6 @@
 //! A plan supplies each subject's compiled rule set. One immutable program can
 //! be shared by all instances of a row template.
+const INHERITS_COLOR: u16 = 1;
 const INHERITS_INSET_VISIBILITY: u16 = 1 << 12;
 
 mod compute;
@@ -169,6 +170,16 @@ impl StylePropId {
                     | Self::LETTER_SPACING
             )
     }
+    /// Whether a font-relative or point length on this property admits `n`.
+    pub fn accepts_font_relative(self, n: f32) -> bool {
+        let signed = self.margin_side().is_some()
+            || self.scroll_margin()
+            || matches!(
+                self,
+                Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT | Self::LETTER_SPACING
+            );
+        self.font_relative_length() && n.is_finite() && (n >= 0. || signed)
+    }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;
         if let MathPx(id, bits) = v {
@@ -188,14 +199,7 @@ impl StylePropId {
             return number.is_finite() && number >= 0.;
         }
         if let Em(bits) | Points(bits) = v {
-            let n = f32::from_bits(bits);
-            let signed = self.margin_side().is_some()
-                || self.scroll_margin()
-                || matches!(
-                    self,
-                    Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT | Self::LETTER_SPACING
-                );
-            return self.font_relative_length() && n.is_finite() && (n >= 0. || signed);
+            return self.accepts_font_relative(f32::from_bits(bits));
         }
         if let Inset(inset) = v {
             return inset.edge < 4
@@ -284,6 +288,7 @@ impl StylePropId {
                 Auto | Math(1..) => true,
                 _ => false,
             },
+            Self::PAD_LEFT | Self::PAD_RIGHT if matches!(v, ControllerPadding(0.., 0..)) => true,
             Self::MARGIN_TOP | Self::MARGIN_LEFT | Self::MARGIN_RIGHT
                 if matches!(v, ControllerMargin(0..)) =>
             {
@@ -383,6 +388,8 @@ pub enum Display {
 pub enum FlexDirection {
     Row,
     Column,
+    RowReverse,
+    ColumnReverse,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
@@ -410,6 +417,8 @@ pub enum StyleValue {
     Length(i32),
     /// A grouped list’s first-section or card margin with the column’s unmounted fallback.
     ControllerMargin(i32),
+    /// Outer margin fallback and inner text inset in layout units.
+    ControllerPadding(i32, i32),
     Percent(i32),
     Auto,
     Color(u32),
@@ -747,28 +756,10 @@ impl StyleSite {
 /// The session's body font in binary32 points (LLP 1069.000 D3): a root's size, the base of its
 /// relative sizes and lengths, and what its descendants inherit. The host reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BodyFont(range::Ranged);
-impl Default for BodyFont {
-    fn default() -> Self {
-        Self(range::Ranged {
-            units: 16 * 64,
-            precise: 0,
-        })
-    }
-}
-impl BodyFont {
-    /// A positive size in points: `None` at zero and the range's refusal outside it.
-    pub fn at(points: f32) -> Result<Option<Self>, CoreFault> {
-        let size = range::font_size(f64::from(points))?;
-        Ok((points > 0.).then_some(Self(size)))
-    }
-    /// A positive size inside the range.
-    pub fn from_points(points: f32) -> Option<Self> {
-        Self::at(points).ok().flatten()
-    }
-    pub fn points(self) -> f32 {
-        range::points(self.0.units, self.0.precise)
-    }
+pub struct BodyFont {
+    size: range::Ranged,
+    #[cfg(any(test, exact_material_type))]
+    material: Option<[u32; named::MATERIAL_SP.len()]>,
 }
 #[derive(Default)]
 pub(crate) struct TokenWork(#[cfg(debug_assertions)] pub core::cell::Cell<u64>);
@@ -887,11 +878,11 @@ impl TextPresentation {
         let stopped = |p: StylePropId| control && written & bit(p) == 0;
         let unauthored =
             |p: StylePropId, bounded: bool| implied & bit(p) != 0 || (bounded && stopped(p));
-        if unauthored(P::COLOR, true) {
-            self.presence &= !2;
-        }
+        // A label paints the resolved colour, including a grouped header's
+        // default. Only a native control needs to supply its own ink.
         if stopped(P::COLOR) {
-            *inherits &= !1;
+            self.presence &= !(2 | 16 | 32);
+            *inherits &= !INHERITS_COLOR;
         }
         if unauthored(P::FONT_SIZE, true) {
             self.presence &= !1;
@@ -1080,6 +1071,15 @@ impl ComputedStyle {
             _ => 0,
         }
     }
+    /// Only these edges can depend on the nearest controller at layout time.
+    pub fn reads_controller_margins(&self) -> bool {
+        use StyleValue::{ControllerMargin, ControllerPadding};
+        matches!(self.margin[0], ControllerMargin(_))
+            || matches!(self.margin[1], ControllerMargin(_))
+            || matches!(self.margin[3], ControllerMargin(_))
+            || matches!(self.padding[1], ControllerPadding(..))
+            || matches!(self.padding[3], ControllerPadding(..))
+    }
     /// Padding that uses its own edge's window inset, in layout units.
     pub fn window_inset_padding(&self) -> [Option<i32>; 4] {
         let Some(StyleValue::Keyword(mask)) = self.extension(INSETS_READ) else {
@@ -1161,6 +1161,7 @@ impl ComputedStyle {
             | (1 << (StylePropId::DISPLAY.0 - 1))
             | (1 << (StylePropId::BOX_SIZING.0 - 1))
             | (1 << (StylePropId::OVERFLOW_Y.0 - 1))
+            | (1 << (StylePropId::PADDING.0 - 1))
             | (1 << (StylePropId::PAD_TOP.0 - 1))
             | (1 << (StylePropId::PAD_RIGHT.0 - 1))
             | (1 << (StylePropId::PAD_BOTTOM.0 - 1))
@@ -1382,7 +1383,7 @@ impl ComputedStyle {
         match (p, v) {
             (P::COLOR, _) => {
                 self.text.presence |= 2;
-                self.inherits &= !1;
+                self.inherits &= !INHERITS_COLOR;
             }
             (P::TEXT_ALIGN, _) => self.inherits &= !16,
             (P::WEIGHT, _) => self.inherits &= !32,
