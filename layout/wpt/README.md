@@ -198,13 +198,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   A named load handler that waits for fonts may iterate pairs of literal
   track limits with nested `forEach` calls. The minimum list extends the
   maximum list. Entries are `auto`, `min-content`, `max-content` or
-  nonnegative integer pixel lengths. At each pair, the handler appends the
+  integer lengths from 0 px to 65,535 px. The handler appends the current
   limits to each original ID, writes a single `minmax()` track on rows or
   columns, then checks each generated ID. Count all three operations per
   target toward the 256-action limit. Preserve the order of writes and
   checks and require a unique ID for every check. Refuse ID and attribute
   selectors, later-sibling dependencies and a preexisting harness log.
-  The original scripts run in both browser documents.
+  Keep local names distinct and preserve the bindings of `document`,
+  `checkLayout` and `done`.
 - **Intrinsic flex sizes.** A script may iterate one literal class
   with `for (const item of document.querySelectorAll(".class"))` and finish
   with `checkLayout` on that class. The loop may read `offsetWidth` or

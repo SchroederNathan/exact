@@ -119,6 +119,9 @@ fn track_limits_require_stable_targets_and_bounded_writes() {
     ] {
         refuse(GRIDS, &PAIRS.replacen(from, to, 1), "script");
     }
+    for name in ["document", "eval", "checkLayout"] {
+        refuse(GRIDS, &PAIRS.replace("first", name), "script");
+    }
     for extra in [
         "<div id='one'></div>",
         "<div id='two-auto-auto'></div>",

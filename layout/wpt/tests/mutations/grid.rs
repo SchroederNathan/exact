@@ -409,7 +409,7 @@ type Targets<'a> = BTreeMap<&'a str, (&'a str, usize)>;
 impl<'a> Input<'a> {
     fn fresh_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
         let name = self.name()?;
-        (name != "eval" && names.insert(name)).then_some(name)
+        names.insert(name).then_some(name)
     }
 
     fn list_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
@@ -568,9 +568,11 @@ pub(super) fn track_pairs(source: &str, entry: &str, doc: &Document<'_>) -> Opti
     if !input.eat(r#""use strict";"#) {
         input.eat("'use strict';");
     }
-    if input.word()? != "function" || input.name()? != entry || entry == "eval" {
+    if !super::global_function_name(entry) {
         return None;
     }
+    input.exact_word("function")?;
+    input.exact_word(entry)?;
     input.expect("()")?;
     input.expect("{")?;
     let mut names = BTreeSet::new();
