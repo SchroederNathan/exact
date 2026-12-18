@@ -1262,7 +1262,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
-                && !(uikit && selectable_group(p, node_id, &b))
+                && !(uikit && (uikit_inert(p, &n, &b) || selectable_group(p, node_id, &b)))
                 && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !((host == AdmissionHost::AppKit || uikit)
                     && selection_binding(p, &b)

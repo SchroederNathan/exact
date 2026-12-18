@@ -1,12 +1,12 @@
 directory	selected	matched	differs	unsupported	refused	trapped	matched-sha256
 css/CSS2	18	14	0	4	0	0	c88f42b1bfb934c13b063091ba354ac5eba0110bc8ead752fe9f25d5984ee698
-css/css-align	107	66	0	41	0	0	fc6b8518584a21126a6d587276a5b464a2c816e04d95b5270af51a5892222bbb
+css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc0597323470cf5dc7047e
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	123	0	112	0	0	a3a8e197ed3ada91b4c5d655deecf16e9325ea7826a209e2a1835a3d41649293
-css/css-grid	574	235	0	339	0	0	0d5fa8c7203f9645c3e5ebef25706a5779733aff0940a71d829c3f28f8fe2ea2
+css/css-flexbox	235	126	0	109	0	0	fe825623670a81476baec694ea564897e4a18295eda441626a6c4bf5518c1c43
+css/css-grid	574	236	0	338	0	0	69cab20f5b0c64d7248b7bd7abf034e955954afcd10a075bb9a234c98985ad99
 css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-sizing	100	47	0	53	0	0	20fc25a1eab473f7b094eea5167acd316cefc2c825641f540b277af671613549
+css/css-sizing	100	51	0	49	0	0	2286b8dd3439b8dd58da052183cb6e30c72133a9a66c4c1e99bdb1a79446b215
 css/css-values	10	5	0	5	0	0	d5d5b8d11b4eb3640e3e269bbe75a6ce034d70b965edea27dca035d5bec5bbfe
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -66,6 +66,8 @@ css/css-align/abspos/stretch-intrinsic-size-htb-htb.html
 css/css-align/abspos/stretch-intrinsic-size-htb-vrl.html
 css/css-align/abspos/stretch-intrinsic-size-vrl-htb.html
 css/css-align/abspos/stretch-intrinsic-size-vrl-vrl.html
+css/css-align/abspos/table-align-self-stretch.html
+css/css-align/abspos/table-justify-self-stretch.html
 css/css-align/blocks/align-content-block-float-001.html
 css/css-align/blocks/justify-self-htb-ltr-htb.html
 css/css-align/blocks/justify-self-htb-ltr-vlr.html
@@ -171,6 +173,7 @@ css/css-flexbox/flex-item-percentage-height-img-001.html
 css/css-flexbox/flex-minimum-height-flex-items-009.html
 css/css-flexbox/flex-minimum-height-flex-items-010.html
 css/css-flexbox/flex-minimum-height-flex-items-012.html
+css/css-flexbox/flex-minimum-height-flex-items-025.html
 css/css-flexbox/flex-minimum-size-001.html
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html
 css/css-flexbox/flexbox-justify-content-wmvert-002.html
@@ -218,6 +221,8 @@ css/css-flexbox/percentage-size.html
 css/css-flexbox/relayout-align-items.html
 css/css-flexbox/stretch-after-sibling-size-change.html
 css/css-flexbox/svg-root-as-flex-item-007.html
+css/css-flexbox/table-as-item-cross-size.html
+css/css-flexbox/table-with-percent-intrinsic-width.html
 css/css-flexbox/text-as-flexitem-size-001.html
 css/css-flexbox/total-min-max-violation-zero.html
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html
@@ -315,6 +320,7 @@ css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-005.html
 css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-006.html
 css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-007.html
 css/css-grid/alignment/grid-item-aspect-ratio-justify-self-001.html
+css/css-grid/alignment/grid-item-aspect-ratio-justify-self-002.html
 css/css-grid/alignment/grid-justify-baseline-002.html
 css/css-grid/alignment/grid-justify-baseline-003.html
 css/css-grid/alignment/grid-justify-baseline-004.html
@@ -459,6 +465,7 @@ css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-contain
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html
 css/css-sizing/aspect-ratio/replaced-element-042.html
 css/css-sizing/aspect-ratio/replaced-element-044.html
+css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html
 css/css-sizing/min-max-width-contribution-box-sizing.html
@@ -502,6 +509,9 @@ css/css-sizing/svg-intrinsic-size-004.html
 css/css-sizing/svg-intrinsic-size-009.html
 css/css-sizing/svg-intrinsic-size-010.html
 css/css-sizing/svg-intrinsic-size-011.html
+css/css-sizing/table-percentage-max-width-beside-float.html
+css/css-sizing/table-percentage-min-width-below-float.html
+css/css-sizing/table-percentage-min-width-beside-float.html
 css/css-values/viewport-units-gutter-001.html
 css/css-values/viewport-units-gutter-002.html
 css/css-values/viewport-units-gutter-006.html

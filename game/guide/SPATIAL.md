@@ -473,6 +473,52 @@ EXACT_MODEL_CORPUS=/path/to/assets cargo test --locked --manifest-path game/Carg
 
 `CORPUS_PACKING` counts each distinct baked model once and reports raw and packed bytes before compression. The test checks every restored record against its bake after timing the import. Pictures and the archive index are outside both totals.
 
+## Catch a character walking in place
+
+A walker can take a step to avoid a neighbour and step back on the next tick. Both steps advance the walk cycle, but the walker ends up where they started. Test how far the character gets along the route while the legs are moving.
+
+On a straight stretch of the route, record the starting position and the direction of the lane. Each tick, pair the position after collision handling with the distance used to advance the walk cycle. In [the run example](#layer-a-gesture-over-a-run) this distance is `metres_per_tick`. Sum the increments because the clip position wraps at the end of a stride.
+
+```rust
+use exact_game_core::math::Vec3;
+
+fn stalled(start: Vec3, lane: Vec3, steps: impl IntoIterator<Item = (Vec3, f32)>) -> bool {
+    assert!(lane.length_squared() > 0.0, "choose a direction along the route");
+    let mut end = start;
+    let mut walked = 0.0;
+    for (at, metres) in steps {
+        end = at;
+        walked += metres;
+    }
+    let progress = (end - start).dot(lane.normalize_or_zero());
+    walked >= 0.5 && progress < walked * 0.25
+}
+
+let start = Vec3::ZERO;
+let lane = Vec3::X * 5.0;
+let blocked = (1..=60).map(|i| (Vec3::Z * ((i % 2) as f32 * 0.02), 0.02));
+assert!(stalled(start, lane, blocked));
+assert!(stalled(start, lane, [(Vec3::Z, 1.0)]));
+assert!(stalled(start, lane, [(-Vec3::X, 1.0)]));
+assert!(!stalled(start, lane, [(Vec3::Z * 0.1, 0.1)]));
+let clear = (1..=60).map(|i| (Vec3::X * (i as f32 * 0.02), 0.02));
+assert!(!stalled(start, lane, clear));
+assert!(!stalled(start, lane, [(start, 0.0); 60]));
+
+let turn = start + lane;
+let detour = |forward: f32| {
+    let side = 0.5 - forward;
+    let at = turn + Vec3::Z * side;
+    [(at, side), (at - Vec3::X * forward, forward)]
+};
+assert!(stalled(turn, -lane, detour(0.1)));
+assert!(!stalled(turn, -lane, detour(0.125)));
+```
+
+Check one second at a time (60 ticks here). This example flags a stall when the walker covers at least half a metre but advances less than a quarter of that distance along the lane. Choose the limits for your route. On failure, log the character, tick and both distances.
+
+Reset the check at each planned turn so a return trip cannot cancel the outward walk. Both detours on the way back cover half a metre. The first advances only 10 cm along the lane. The second advances 12.5 cm and passes.
+
 ## Layer a gesture over a run
 
 To reach over one shoulder without breaking stride, export only root and leg curves in `run` and only upper-body curves in `reach`. Keep the distance into the current stride and the number of ticks since the reach began in the game’s own state. In this example a stride covers two metres, so the distance wraps at two. In `present`, emit the returned `Animate` beside `ModelLook`.

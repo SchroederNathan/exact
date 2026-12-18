@@ -186,6 +186,82 @@ test "missing control":
 }
 
 #[test]
+fn seeded_expect_name_reads_only_the_target_controls_current_name() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state opened = false
+  action toggle:
+    opened = !opened
+  view:
+    column:
+      button "View" press=toggle aria-label=(opened ? "Close photo" : "Open photo") testId="photo"
+      button press=toggle disabled=true testId="save":
+        text "Save"
+        text "›" aria-hidden=true
+      input aria-label="View" testId="field"
+      text "Caption" testId="caption"
+      column display="none":
+        button "Hidden" press=toggle testId="hidden"
+      column aria-hidden=true:
+        button "Private" press=toggle testId="private"
+      input aria-label=(opened ? "Title" : "  ") testId="blank"
+"#,
+    )
+    .unwrap();
+    let script = r#"test "read the name":
+  expect text "photo" == "View"
+  expect name "photo" == "Open photo"
+  expect name "save" == "Save"
+  expect name "field" == "View"
+  expect state opened == false
+  expect name "photo" == "View"
+  expect name "Open photo" == "Open photo"
+  expect name "caption" == "Caption"
+  expect name "hidden" == "Hidden"
+  expect name "private" == "Private"
+  expect name "blank" == "Title"
+  tap "photo"
+  expect name "photo" == "Close photo"
+"#;
+    let mode = CompileMode::Authored;
+    let tests = parse(&dir.0, script, mode).unwrap();
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &tests[0],
+        mode,
+        |client, result| {
+            assert!(result.failures.is_empty(), "{result:?}");
+            assert_eq!(
+                result.assertions,
+                [
+                    r#"expected name "photo" to be "View", got "Open photo""#,
+                    r#"no node has test ID "Open photo""#,
+                    r#"no accessible control has test ID "caption""#,
+                    r#"no accessible control has test ID "hidden""#,
+                    r#"no accessible control has test ID "private""#,
+                    r#"expected name "blank" to be "Title", got "  ""#,
+                ]
+            );
+            let before = client.checkpoint();
+            assert!(matches!(
+                call(client, Op::TestName("photo".into()))?,
+                Answer::TestName(Ok(name)) if name == "Close photo"
+            ));
+            assert_eq!(client.checkpoint(), before);
+            Ok(())
+        },
+    )
+    .unwrap();
+    for blank in ["", "  "] {
+        let test = format!("test \"blank\":\n  expect name \"photo\" == {blank:?}\n");
+        assert!(parse(&dir.0, &test, mode).unwrap_err().contains("nonblank"));
+    }
+}
+
+#[test]
 fn authored_field_taps_follow_focus_without_typing_or_repeating() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(dir.0.join("app.contract"), r#"component App:

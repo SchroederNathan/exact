@@ -467,10 +467,10 @@ impl crate::MeasuredBlockFrame {
         let parent_writing = ctx.tree.style(ctx.node).writing;
         let m = sides(style.margin, self.metrics.inner(0), calc)?;
         let [m_inline, _] = crate::logical::physical_axis_sides(parent_writing, m);
-        // A replaced leaf's answer already includes its CSS sizing.
-        // Resolving the preferred width again loses the cyclic
-        // maximum used in its min-content contribution.
+        // Reapplying the preferred width loses a replaced leaf's cyclic
+        // maximum or a table's column minimums.
         let contribution = if style.leaf_sizing.is_replaced()
+            || style.display == Display::Table
             || crate::logical::is_orthogonal(parent_writing, style.writing)
             || style.uses_intrinsic_keyword(0)
         {

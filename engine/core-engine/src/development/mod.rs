@@ -844,22 +844,26 @@ where
         Ok(projection.tables)
     }
 
-    /// The active screen's text, in the scene's reading order, for development sessions.
-    pub fn screen(&self) -> Result<Vec<String>, String> {
-        let tables = self
-            .walk()?
+    fn read_scene(&self) -> Result<(&Session<DATA, SELECT>, exact_scene::Producer), String> {
+        let session = self
+            .session
+            .as_ref()
             .ok_or("open the app before reading the screen")?;
+        let tables = Self::walked(session, &self.view, self.inspect.dev.as_deref())?;
         let mut producer = exact_scene::Producer::new(1, 1)?;
         producer.walked(tables)?;
+        Ok((session, producer))
+    }
+
+    /// The active screen's text, in the scene's reading order, for development sessions.
+    pub fn screen(&self) -> Result<Vec<String>, String> {
+        let (_, producer) = self.read_scene()?;
         let scene = producer.snapshot();
         Ok(scene
             .reading_order()
             .into_iter()
-            .filter_map(|node| {
-                scene
-                    .row::<exact_scene::Text>(node)
-                    .map(|(_, text)| text.clone())
-            })
+            .filter_map(|node| scene.row::<exact_scene::Text>(node))
+            .map(|(_, text)| text.clone())
             .collect())
     }
 

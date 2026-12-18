@@ -19,7 +19,7 @@ internal typealias NativeViewPreLayerPunch = (
     (Canvas, SceneNode, Float, Float) -> Unit,
 ) -> Unit
 
-internal fun isRippleTargetLiveInScene(
+internal fun isCanvasTargetLive(
     scene: SceneState,
     nodeId: Int,
     generation: Int,

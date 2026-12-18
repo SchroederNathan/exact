@@ -113,6 +113,7 @@ pub enum Op {
     /// The controls with this accessible name that a person could press in the settled
     /// hostless scene, in reading order.
     Named(String),
+    TestName(String),
     TestFocus(String),
     DragOffer(String),
     Show(Option<String>),
@@ -298,6 +299,7 @@ pub enum Answer {
     Screen(Result<Vec<String>, String>),
     Layout(Result<Vec<f64>, String>),
     Named(Result<Vec<u32>, String>),
+    TestName(Result<String, String>),
     TestFocus(Result<bool, String>),
     DragOffer(Result<Vec<DragFormat>, String>),
     Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),

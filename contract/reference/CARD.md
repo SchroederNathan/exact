@@ -103,6 +103,7 @@ test steps (app.test.contract; every other form: contract/reference/docs/contrac
   tap "id" (… contextmenu)
   type "id" "text", type "id" key "Enter"
   expect text "id" == "…"
+  expect name "id" == "…"
   expect tree has "id" (missing) · expect disabled "id" (enabled) · expect focused "id" · expect state draft == ""
   clock data · clock settle · clock +5000 · reload
   expect layout "row" top == layout "header" bottom + 8 within 0.5

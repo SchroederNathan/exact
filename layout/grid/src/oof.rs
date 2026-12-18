@@ -196,7 +196,7 @@ impl GridFrame {
     pub(crate) fn publish(&mut self, ctx: &StepContext<'_>) {
         let geometry = self.geometry.as_ref().unwrap();
         let proof = if geometry.definite_block
-            && geometry.basis[1] == Some(self.axes[1].as_ref().unwrap().inner)
+            && geometry.basis[1] == Some(self.axes[1].as_ref().unwrap().fit.inner)
         {
             HeightProof::Definite
         } else if self.measured_block {

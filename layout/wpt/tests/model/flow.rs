@@ -1,6 +1,6 @@
 use super::{
-    css_whitespace, grid_labels, inline, parity, replaced_flow, Child, Display, Document,
-    FloatSide, LengthValue, Position, Resolved, Writing,
+    css_whitespace, grid_labels, inline, inline_spacing, parity, replaced_flow, Child, Display,
+    Document, FloatSide, LengthValue, Position, Resolved, Writing,
 };
 use crate::mutations::ScriptAction;
 use std::collections::BTreeSet;
@@ -68,8 +68,10 @@ pub(super) fn independent_text(
             }
         });
     }
-    if labels.is_empty() || !independent_positions(doc, styles, computed, body) {
-        return None;
+    let &first = labels.first()?;
+    if !independent_positions(doc, styles, computed, body) {
+        return (labels.len() == 1 && leading_float_group(doc, styles, computed, body, first))
+            .then_some(labels);
     }
     // A label can change the height of every block around it. An offset
     // parent in an unaffected subtree moves together with its descendants.
@@ -85,6 +87,36 @@ pub(super) fn independent_text(
         local(i) && computed[i].style.position == Position::Relative
     })
     .then_some(labels)
+}
+
+// Floats can share the outer formatting context only in a single group
+// after the text, with no later sibling whose layout they could change.
+fn leading_float_group(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    body: usize,
+    label: usize,
+) -> bool {
+    let plain = |i| inline_spacing::plain_block(&styles[i]);
+    let mut children = doc.elements[body].children.iter().filter_map(|c| match *c {
+        Child::Element(id) if !styles[id].hidden => Some(id),
+        _ => None,
+    });
+    plain(body)
+        && plain(label)
+        && !computed.iter().any(|c| {
+            matches!(
+                c.style.position,
+                Position::Absolute | Position::Fixed | Position::Sticky
+            )
+        })
+        && children.find(|&i| !plain(i) || !doc.elements[i].children.is_empty()) == Some(label)
+        && children
+            .next()
+            .is_some_and(|i| local_floats(doc, computed, i))
+        && children.next().is_none()
+        && crate::compare::only_subtree_geometry(doc, |i, _| i > label, |_| false)
 }
 
 fn independent_positions(
@@ -110,4 +142,31 @@ fn independent_positions(
             }
             Position::Sticky | Position::Fixed => false,
         })
+}
+
+// A fixed-width block moves as a unit when its children establish independent
+// formatting contexts and no block margins can collapse through it.
+fn local_floats(doc: &Document<'_>, computed: &[parity::Computed], group: usize) -> bool {
+    let wrapper = &computed[group].style;
+    doc.actions.is_empty()
+        && wrapper.display == Display::Block
+        && wrapper.float == FloatSide::None
+        && wrapper.writing == Writing::default()
+        && matches!(wrapper.size[0], LengthValue::Px(_))
+        && doc.elements[group]
+            .children
+            .iter()
+            .all(|child| match child {
+                Child::Text(text) => css_whitespace(text),
+                Child::Element(id) => {
+                    let s = &computed[*id].style;
+                    s.margin[0].is_zero_px()
+                        && s.margin[2].is_zero_px()
+                        && (s.float != FloatSide::None
+                            || matches!(
+                                s.display,
+                                Display::FlowRoot | Display::Flex | Display::Grid | Display::Table
+                            ))
+                }
+            })
 }

@@ -4,7 +4,7 @@ use super::{
     Writing,
 };
 
-fn plain_block(s: &Resolved) -> bool {
+pub(super) fn plain_block(s: &Resolved) -> bool {
     s.unstyled && s.display == Display::Block && s.writing == Writing::default()
 }
 
@@ -57,6 +57,35 @@ pub(super) fn group_sizes_only(
 }
 
 impl Build<'_, '_, '_> {
+    pub(super) fn subtree_has_text(&self, index: usize) -> bool {
+        if self.styles[index].hidden {
+            return false;
+        }
+        self.doc.elements[index]
+            .children
+            .iter()
+            .any(|child| match child {
+                Child::Text(t) => !css_whitespace(t),
+                Child::Element(id) => self.subtree_has_text(*id),
+            })
+    }
+
+    pub(super) fn inline_neighbor<'a>(&self, children: impl Iterator<Item = &'a Child>) -> bool {
+        children
+            .filter_map(|child| match child {
+                Child::Text(text) => (!css_whitespace(text)).then_some(true),
+                Child::Element(id) => {
+                    let style = &self.styles[*id];
+                    let is_clear_br =
+                        self.doc.elements[*id].name == "br" && style.clear != ClearSide::None;
+                    (!style.hidden && !style.positioned && style.float == FloatSide::None)
+                        .then_some(inline(style.display) && !is_clear_br)
+                }
+            })
+            .next()
+            .unwrap_or(false)
+    }
+
     pub(super) fn check_unverified_row(&mut self, index: usize) -> Result<(), String> {
         let node = &self.doc.elements[index];
         let style = &self.styles[index];

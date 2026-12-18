@@ -1100,6 +1100,7 @@ pub fn uikit_node_style(
                 && !glyph_conflict
                 && trim_label(plan, site))
             || exact_core_plan::plain_text_style(plan, &node, binding) == Some(true)
+            || exact_core_plan::uikit_inert(plan, &node, binding)
             || exact_core_plan::selectable_group(plan, site, binding)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site))

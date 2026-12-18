@@ -145,11 +145,18 @@ where
         Surface::at(reader, id, modal)
     }
 
-    /// Only the top dialog takes input. A closed menu can still be mounted.
-    pub(super) fn on_open_surface(&self, reader: &ReaderProjection, id: SlotId) -> bool {
+    /// Names and focus both require a displayed node on the open dialog or page.
+    pub(super) fn shown_mount(
+        &self,
+        reader: &ReaderProjection,
+        shown: &crate::wake::Shown,
+        id: SlotId,
+    ) -> Option<u32> {
+        let row = self.judge_wake(reader, shown, id)?;
         let from = self.surface(reader, id);
         let dev = self.inspect.dev.as_ref().filter(|dev| dev.authored);
-        from.active() && !dev.is_some_and(|dev| from.closed(dev))
+        (row.eligible && from.active() && !dev.is_some_and(|dev| from.closed(dev)))
+            .then_some(row.mount)
     }
 
     /// A visible control can still be disabled. Dispatch checks that separately.
@@ -157,11 +164,8 @@ where
         let session = self.session.as_ref()?;
         let reader = session.reader();
         let shown = crate::wake::Shown::new(session.open_modals().unwrap_or(&[]));
-        let row = self.judge_wake(&reader, &shown, id)?;
-        (row.eligible
-            && self.on_open_surface(&reader, id)
-            && !self.covers(id, reader.get(id)?.number))
-        .then_some(row.mount)
+        let mount = self.shown_mount(&reader, &shown, id)?;
+        (!self.covers(id, reader.get(id)?.number)).then_some(mount)
     }
 
     pub(crate) fn focusable_mount(&self, id: SlotId) -> Option<u32> {
