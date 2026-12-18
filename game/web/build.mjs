@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { inspectWasm } from '../../gpu/ring/tests/wasm-bytes.mjs';
 import { assertNoPost } from '../post/tests/linked.mjs';
-import { demangle, stripNames, ledger, compareLedger, assertNoOrderedMap } from './build-ledger.mjs';
+import { demangle, stripNames, ledger, compareLedger, assertNoOrderedMap, orderedMapHint } from './build-ledger.mjs';
 import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
 import { assertNoDevelopment } from './development-scan.mjs';
@@ -149,8 +149,8 @@ function floatFormattingHint(wasm, functions) {
 export function assertKindCeilings(kinds, allow = {}, wasm, functions = []) {
   const errors = [];
   for (const [kind, limit, hint] of [
-    ['ordered map', allow.ordered ?? 12_000, 'fix: replace the standard ordered map with the shared engine index'],
-    ['slice sort', allow.sort ?? 9_000, 'fix: check sort_unstable_by_key and sort_by_key. For small bounded lists, try ordered insertion or reuse a sorted index. Preserve tie order where required'],
+    ['ordered map', allow.ordered ?? 12_000, orderedMapHint],
+    ['slice sort', allow.sort ?? 9_000, 'fix: check sort_unstable_by_key and sort_by_key. Try exact_game_core::data::shared_sort_by with a comparator or shared_sort_by_key with a u64 key. Both preserve tie order. For small bounded lists, try ordered insertion or reuse a sorted index'],
     ['float formatting', allow.float ?? 0],
   ]) {
     const bytes = kinds[kind]?.bytes ?? 0;
@@ -851,7 +851,7 @@ async function buildPage(argv, game, place) {
 }
 
 if (import.meta.main) {
-  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly] [--check [--store]] [--webgpu hardware|software] [--bytes] [--record [--record-allowance bytes "reason"]] [--serve]`);
+  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly-YYYY-MM-DD|nightly] [--check [--store]] [--webgpu hardware|software] [--bytes] [--record [--record-allowance bytes "reason"]] [--serve]\nRelease builds default to --toolchain ${NIGHTLY} unless EXACT_GAME_WEB_TOOLCHAIN is set.\n--toolchain nightly selects Rust's rolling nightly.`);
   else {
     const { game, dist } = await build();
     if (process.argv.includes('--serve')) console.log(`${game.title}: http://127.0.0.1:${serve(8000, dist).port}`);

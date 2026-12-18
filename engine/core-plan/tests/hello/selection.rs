@@ -120,7 +120,11 @@ fn a_selection_group_cannot_split_an_inline_paragraph() {
             .unwrap_or_else(|e| panic!("{valid}: {e}"));
     }
     let changed = source(group, "", "", excluded, "");
-    let plan = Plan::decode(&compile(&changed).encode()).unwrap();
+    let mut flat = compile(&changed);
+    flat.code_mut()
+        .resize(64 * 1024, exact_plan::Opcode::Return as u8);
+    let plan = Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&flat.encode()).unwrap();
+    assert!(plan.is_code_paged());
     for controls in [0, exact_core_plan::CONTROLS] {
         let mut links = exact_core_link::DYNAMIC;
         links.property_mask |= controls;
@@ -131,6 +135,7 @@ fn a_selection_group_cannot_split_an_inline_paragraph() {
     }
     let error = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap_err();
     assert!(error.contains("value.style.user_select"), "{error}");
+    assert!(!plan.is_code_materialized());
 }
 
 #[test]

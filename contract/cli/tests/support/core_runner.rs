@@ -857,12 +857,28 @@ impl<D: DataSource> Runner<D> {
                 error: None,
             };
         }
-        let before = self.engine.turns(0).len();
+        let before = self.engine.next_turn_index();
         let verdict = self.engine.clock_to(cutoff_ms);
+        let fired = self
+            .engine
+            .turns(before)
+            .iter()
+            .filter(|turn| {
+                turn.verdict == Verdict::Accepted
+                    && matches!(
+                        turn.cause,
+                        exact_engine_api::Cause::Event(exact_engine_api::Event::Clock { .. })
+                    )
+            })
+            .count();
+        if fired > 0 {
+            let plural = if fired == 1 { "" } else { "s" };
+            self.engine
+                .push_log(format!("advance → {fired} timer{plural} fired"));
+        }
         self.refresh();
-        let after = self.engine.turns(0).len();
         Advanced {
-            receipts: vec![(); after.saturating_sub(before)],
+            receipts: vec![(); fired],
             now_ms: self.engine.now_ms(),
             error: (verdict != Verdict::Accepted).then(|| format!("{verdict:?}")),
         }
@@ -1071,15 +1087,8 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn advance(&mut self, cutoff_ms: f64) -> Result<Vec<()>, String> {
-        let before = self.engine.turns(0).len();
-        let verdict = self.engine.clock_to(cutoff_ms);
-        self.refresh();
-        let after = self.engine.turns(0).len();
-        if verdict == Verdict::Accepted {
-            Ok(vec![(); after.saturating_sub(before)])
-        } else {
-            Err(format!("{verdict:?}"))
-        }
+        let step = self.advance_timed(cutoff_ms);
+        step.error.map_or(Ok(step.receipts), Err)
     }
 
     pub fn land_then(&mut self) -> Result<(), String> {

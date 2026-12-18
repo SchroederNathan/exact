@@ -146,7 +146,7 @@ impl EvalState {
         let steps: Rc<[Step]> = if same_plan {
             self.index.steps(code)?
         } else {
-            exact_core_eval::lower(plan.code(code))?.into()
+            exact_core_eval::lower(&plan.code_at(code))?.into()
         };
         let mut extra_derives = HashMap::new();
         let mut scope = DevScope {
@@ -190,7 +190,7 @@ impl EvalState {
         let steps: Rc<[Step]> = if std::ptr::eq(plan, self.index.plan.as_ref()) {
             self.index.steps(code)?
         } else {
-            exact_core_eval::lower(plan.code(code))?.into()
+            exact_core_eval::lower(&plan.code_at(code))?.into()
         };
         let mut tracked = Vec::new();
         let mut extra_derives = HashMap::new();
@@ -321,7 +321,7 @@ impl Scope for DevScope<'_> {
             } else if let Some(s) = self.extra_derives.get(&index) {
                 s.clone()
             } else {
-                let lowered: Rc<[Step]> = exact_core_eval::lower(self.plan.code(d_row.body))
+                let lowered: Rc<[Step]> = exact_core_eval::lower(&self.plan.code_at(d_row.body))
                     .map_err(|_| Trap::Malformed { pc })?
                     .into();
                 self.extra_derives.insert(index, lowered.clone());
@@ -776,7 +776,7 @@ impl DevStyleSnapshot {
         &self.active_regions
     }
 
-    /// Binding evaluation traps recorded while building this snapshot.
+    /// Committed session entries followed by traps from evaluating snapshot bindings.
     pub fn journal(&self) -> impl Iterator<Item = &str> {
         self.journal.iter().map(String::as_str)
     }
@@ -1056,6 +1056,7 @@ where
         }
 
         let mut builder = Builder::new(&authored_arc, &index, &eval);
+        builder.journal.extend_from_slice(session.journal());
         builder.build_roots();
 
         let mut tree = StyleTree::new();
@@ -1122,36 +1123,46 @@ where
                     core_to_kernel.insert(c, r);
                     kernel_to_core.insert(r, c);
                     if let Some(row) = reader.get(slot_id) {
-                        if let Ok(Some(value)) = row
-                            .properties
-                            .owned(exact_core::scene_delta::StringProperty::Value)
-                        {
-                            live_overrides.push(Op::SetProp {
-                                id: r,
-                                prop: exact_kernel_style::PropId::Value,
-                                value: exact_kernel_style::PropValue::Str(value.into()),
-                            });
-                        }
-                        if let Ok(text) = row.text.try_string() {
-                            if !text.is_empty()
-                                && tree.node(r).is_some_and(|n| {
-                                    n.props.str(exact_kernel_style::PropId::Text)
-                                        != Some(text.as_str())
-                                })
-                            {
-                                live_overrides.push(Op::SetProp {
-                                    id: r,
-                                    prop: exact_kernel_style::PropId::Text,
-                                    value: exact_kernel_style::PropValue::Str(text.into()),
+                        use exact_core::scene_delta::{columns::Value as Column, StringProperty};
+                        use exact_kernel_style::{PropId, PropValue};
+                        let props = tree.node(r).unwrap().props;
+                        let mut set = |prop, value: Option<PropValue>| {
+                            if props.get(prop) != value.as_ref() {
+                                live_overrides.push(match value {
+                                    Some(value) => Op::SetProp { id: r, prop, value },
+                                    None => Op::ClearProp { id: r, prop },
                                 });
                             }
+                        };
+                        if let Some(value) = row.properties.string(StringProperty::Value) {
+                            value.with_str(|text| set(PropId::Value, Some(text.into())));
                         }
+                        if props.contains(PropId::Start) || props.contains(PropId::End) {
+                            let columns = row.properties.carried();
+                            for prop in [PropId::Start, PropId::End, PropId::Max] {
+                                let value = match columns.as_ref().and_then(|c| c.get(prop as u16))
+                                {
+                                    Some(Column::Float(bits)) => Some(f64::from_bits(*bits).into()),
+                                    Some(Column::Str(text)) => Some(text.with_str(|s| s.into())),
+                                    _ => None,
+                                };
+                                set(prop, value);
+                            }
+                        }
+                        if let Some(reservation) = session.text_reservation(slot_id) {
+                            set(PropId::TextReservation, Some(reservation.into()));
+                        }
+                        row.text.with_str(|text| {
+                            if !text.is_empty() && props.str(PropId::Text) != Some(text) {
+                                set(PropId::Text, Some(text.into()));
+                            }
+                        });
                     }
                 }
             }
         }
         if !live_overrides.is_empty() {
-            let _ = tree.apply(&live_overrides);
+            tree.apply(&live_overrides)?;
         }
 
         let Builder {
