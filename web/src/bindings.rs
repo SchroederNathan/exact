@@ -986,7 +986,12 @@ pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<S
         (false, false) => "",
     }.to_owned();
     if plan.facts.blur_redirects() {
-        entry.push_str("if(!routeBlur.arrival&&(traversing===true||traversing==='link'))return routeReceive(arguments);");
+        let turn = crate::routes::select_template(
+            include_str!("route-turn-entry.js"),
+            "retry-blur",
+            false,
+        );
+        entry.extend(turn.lines().map(str::trim));
     }
     if instances && plan.facts.cold_region.is_none() && (journal || plan.facts.binding_graph.get())
     {

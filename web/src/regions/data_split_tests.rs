@@ -12,6 +12,29 @@ const ROUTED: &str = "apps/web-fixture/routes";
 const READ: &str = "web/tests/route-loading/read-routes";
 const STACK_ROUTES: &str = "web/tests/route-loading/stack-routes";
 
+#[test]
+fn retrying_a_field_requires_one_inline_hook_in_its_function() {
+    use super::super::data_arms::retry_blur;
+    for template in [
+        include_str!("../route-turn-entry.js"),
+        include_str!("../route-commit.js"),
+        include_str!("../route-session.js"),
+    ] {
+        let selected = |retry| {
+            crate::routes::select_template(template, "retry-blur", retry)
+                .lines()
+                .map(str::trim)
+                .collect::<String>()
+        };
+        let body = selected(false);
+        assert_eq!(retry_blur(&body, template).unwrap(), selected(true));
+        assert!(retry_blur("", template).is_err());
+        assert!(retry_blur(&body.repeat(2), template).is_err());
+        assert!(retry_blur(&body, "").is_err());
+        assert!(retry_blur(&body, &template.repeat(2)).is_err());
+    }
+}
+
 fn publish(app: &str, cold: ColdEntries, work: PublicationWork) -> (Envelope, tempfile::TempDir) {
     publish_at(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(app),

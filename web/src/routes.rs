@@ -1215,6 +1215,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
         source = checked_route_hooks(source, &[(HEADING_CHILD, recurse)])?;
     }
     let continuation = crate::regions::eligible(plan);
+    // A data split selects the other branch only after it moves a view.
+    let source = select_template(&source, "retry-blur", false);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let redirects = plan.facts.blur_redirects();
     let source = select_template(&source, "split-blur", redirects && options.data_module);

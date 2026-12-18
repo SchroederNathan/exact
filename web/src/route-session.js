@@ -197,7 +197,15 @@ function writeRecord(fields/*retry-stamp{*/,arrived/*}else{*//*}retry-stamp*/){
   if(arrival?.redirected)return;/*}else{*//*}commit-blur*/
   /*embed{*/const a=doc.activeElement;if(!a||!r.contains(a))return;/*}else{*/const a=document.activeElement;/*}embed*/
   routeBlur.field=a;
-  try{a?.blur()}finally{routeBlur.field=null}/*commit-blur{*/
+  /*retry-blur{*/try{
+    const retry=routeBlur.retry;
+    routeBlur.retry=null;
+    routeBlur.steps=[];
+    for(const again of retry||[])routeFieldEvent({target:a},again);
+    if(!routeBlur.pending)a?.blur();
+    if(routeBlur.pending)throw routeBlur.pending;
+  }finally{routeBlur.field=routeBlur.steps=routeBlur.pending=null}
+  /*}else{*/try{a?.blur()}finally{routeBlur.field=null}/*}retry-blur*//*commit-blur{*/
   if(arrival)arrival.redirected=nav!==before;/*}else{*//*}commit-blur*/
 /*}else{*//*embed{*/const a=doc.activeElement;if(a&&r.contains(a))a.blur();/*}else{*/document.activeElement?.blur();/*}embed*//*}field-blur*/}
 /*route.path*/
