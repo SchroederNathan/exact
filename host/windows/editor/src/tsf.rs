@@ -12,10 +12,14 @@ mod scope;
 mod span;
 pub use span::{Span, SpanUnit};
 mod viewport;
+mod wheel;
 mod word;
+pub use crate::Decoration;
 use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
-pub use line::{Decoration, Line};
+#[cfg(feature = "gpu-fields")]
+pub use line::FieldDevice;
+pub use line::{field_offscreen, Contrast, Line};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -62,6 +66,10 @@ pub enum Motion {
 enum Reveal {
     #[default]
     Pinned,
+    Reading {
+        revision: u64,
+        at: usize,
+    },
     Caret,
     Page(f32),
     Text(usize, bool),
@@ -94,6 +102,7 @@ mod object {
     pub struct Store {
         pub(super) hwnd: HWND,
         pub(super) document: RefCell<Document>,
+        pub(super) read_only: bool,
         pub(super) style: Cell<TS_SELECTIONSTYLE>,
         pub(super) sink: RefCell<Option<Rc<Subscription>>>,
         pub(super) lock: Cell<u32>,
@@ -101,6 +110,7 @@ mod object {
         pub(super) append_start: Cell<Option<usize>>,
         pub(super) deferred: Cell<u32>,
         pub(super) service_paints: Cell<bool>,
+        pub(super) service_epoch: Cell<u64>,
         pub(super) input_scope: InputScope,
         pub(super) pending_scope: Cell<Option<bool>>,
         pub(super) before: Cell<(TS_SELECTIONSTYLE, bool)>,
@@ -111,13 +121,15 @@ mod object {
         pub(super) spans: RefCell<span::Spans>,
         pub(super) history: RefCell<Option<History>>,
         pub(super) words: RefCell<Option<word::Words>>,
-        pub(super) implicit_direction: Cell<Option<u64>>,
+        pub(super) direction_check: Cell<Option<(u64, usize, bool)>>,
         pub(super) multiline: bool,
         pub(super) wrap_dips: Cell<Option<i32>>,
+        pub(super) text_scale: Cell<f32>,
         pub(super) column: Cell<Option<f32>>,
         pub(super) trailing: Cell<bool>,
         pub(super) reveal: Cell<Reveal>,
-        pub(super) waiting: Cell<Option<i32>>,
+        pub(super) waiting: Cell<bool>,
+        pub(super) wheel: Cell<wheel::Wheel>,
         pub(super) ready_rows: RefCell<Option<Rc<viewport::Layout>>>,
         pub(super) moved: Cell<bool>,
         pub(super) font_epoch: Cell<u64>,
@@ -170,10 +182,37 @@ impl Store {
         multiline: bool,
         scope: Option<InputScope>,
     ) -> ComObject<Self> {
+        Self::create(hwnd, document, multiline, scope, false)
+    }
+
+    pub fn read_only(hwnd: HWND, document: Document, multiline: bool) -> ComObject<Self> {
+        Self::create(hwnd, document, multiline, None, true)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    fn require_writable(&self) -> Result<()> {
+        if self.read_only {
+            return Err(TS_E_READONLY.into());
+        }
+        Ok(())
+    }
+
+    fn create(
+        hwnd: HWND,
+        document: Document,
+        multiline: bool,
+        scope: Option<InputScope>,
+        read_only: bool,
+    ) -> ComObject<Self> {
         ComObject::new(Self {
             hwnd,
             multiline,
+            read_only,
             wrap_dips: Cell::default(),
+            text_scale: Cell::new(1.),
             column: Cell::default(),
             trailing: Cell::default(),
             reveal: Cell::default(),
@@ -185,6 +224,7 @@ impl Store {
             append_start: Cell::default(),
             deferred: Cell::default(),
             service_paints: Cell::new(false),
+            service_epoch: Cell::default(),
             input_scope: scope.unwrap_or(if multiline { IS_TEXT } else { IS_DEFAULT }),
             pending_scope: Cell::default(),
             before: Cell::new((caret(), false)),
@@ -195,8 +235,9 @@ impl Store {
             spans: RefCell::default(),
             history: RefCell::default(),
             words: RefCell::default(),
-            implicit_direction: Cell::default(),
+            direction_check: Cell::default(),
             waiting: Cell::default(),
+            wheel: Cell::default(),
             ready_rows: RefCell::default(),
             moved: Cell::default(),
             font_epoch: Cell::default(),
@@ -274,13 +315,27 @@ impl Store {
         self.document.borrow_mut().set_limit(units);
     }
 
+    pub fn text_scale(&self) -> f32 {
+        self.text_scale.get()
+    }
+
+    /// Install the Windows text preference with the field's new bounds.
+    pub fn set_text_scale(&self, factor: f32) -> Result<()> {
+        require((1.0..=2.25).contains(&factor))?;
+        if self.text_scale.get() != factor {
+            self.request_repaint()?;
+            self.text_scale.set(factor);
+            self.column.take();
+            self.invalidate_layout();
+        }
+        Ok(())
+    }
+
     /// Keep the authored content width separate from the device pixel clip.
     pub fn set_wrap_width(&self, dips: i32) -> Result<()> {
         require(self.multiline && dips > 0)?;
         if self.wrap_dips.get() != Some(dips) {
-            unsafe {
-                windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok()?
-            };
+            self.request_repaint()?;
             self.wrap_dips.set(Some(dips));
             self.invalidate_geometry();
         }
@@ -310,7 +365,7 @@ impl Store {
     }
 
     pub fn submit_target(&self) -> Option<(crate::Field, u64)> {
-        if self.multiline {
+        if self.multiline || self.read_only {
             return None;
         }
         let target = self.edit_target()?;
@@ -344,6 +399,7 @@ impl Store {
     /// Automation replaces a whole single-line field. Unlike typing,
     /// a refused replacement must return an error to the caller.
     pub fn set_value(&self, text: &str) -> Result<()> {
+        self.require_writable()?;
         let units = {
             let doc = self.document.try_borrow().map_err(|_| TS_E_SYNCHRONOUS)?;
             if self.lock.get() != 0 || doc.composition().is_some() {
@@ -353,13 +409,23 @@ impl Store {
             doc.units()
         };
         self.enable_history();
-        self.host_edit(0..units, text, Kind::Atomic)
+        self.service_write(|| self.host_edit(0..units, text, Kind::Atomic))
+    }
+
+    pub fn replacement_fits(&self, text: &str) -> bool {
+        let doc = self.document.borrow();
+        doc.fits(doc.selection().len(), text.encode_utf16().count())
     }
 
     pub fn selected_text(&self) -> Result<String> {
+        Ok(self.selected_rope()?.to_string())
+    }
+
+    /// Share the selection without holding a document borrow across a clipboard call.
+    pub fn selected_rope(&self) -> Result<ropey::Rope> {
         let doc = self.document.borrow();
         let range = doc.chars(&doc.selection()).map_err(position)?;
-        Ok(doc.text.slice(range).to_string())
+        Ok(doc.text.slice(range).into())
     }
 
     pub fn take_edits(&self) -> Vec<Edit> {
@@ -383,15 +449,23 @@ impl Store {
         self.service_paints.set(true);
     }
 
+    /// TSF and UI Automation can redirect input during a host notification.
+    /// Host edits alone leave this counter unchanged.
+    pub fn service_epoch(&self) -> u64 {
+        self.service_epoch.get()
+    }
+
+    fn request_repaint(&self) -> Result<()> {
+        unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok() }
+    }
+
     fn service_paint(&self) {
         if self.service_paints.get() && self.lock.get() == 0 && !self.hwnd.is_invalid() {
-            unsafe {
-                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false);
-            }
+            let _ = self.request_repaint();
         }
     }
 
-    fn grant(&self, sink: &Subscription, flags: u32) -> HRESULT {
+    fn service_write(&self, apply: impl FnOnce() -> Result<()>) -> Result<()> {
         let state = || {
             let doc = self.document.borrow();
             (
@@ -403,22 +477,42 @@ impl Store {
                 self.trailing.get(),
             )
         };
-        let before = (self.service_paints.get() && flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0)
-            .then(state);
-        self.lock.set(flags & !TS_LF_SYNC);
-        let result = unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
-        self.lock.set(0);
-        if self.rejecting.replace(false) {
-            if let Err(e) = self.finish_composition() {
-                return e.code();
-            }
-        } else if before.is_some_and(|previous| previous != state()) {
+        let before = state();
+        let result = apply();
+        if before != state() {
+            self.service_epoch
+                .set(self.service_epoch.get().wrapping_add(1));
             self.service_paint();
         }
+        result
+    }
+
+    fn grant(&self, sink: &Subscription, flags: u32) -> HRESULT {
+        let write = flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0;
+        let grant = || {
+            self.lock.set(flags & !TS_LF_SYNC);
+            let callback = || unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
+            let result = if write {
+                self.with_service_history(callback)
+            } else {
+                callback()
+            };
+            self.lock.set(0);
+            if self.rejecting.replace(false) {
+                self.finish_composition()?;
+            }
+            result
+        };
+        let result = if write {
+            self.service_write(grant)
+        } else {
+            grant()
+        };
         result.err().map_or(S_OK, |e| e.code())
     }
 
     fn replace(&self, at: Range<usize>, text: &str, kind: Kind) -> Result<Option<TS_TEXTCHANGE>> {
+        self.require_writable()?;
         require(!self.rejecting.get())?;
         require(self.multiline || !text.contains(['\r', '\n']))?;
         let mut doc = self.document.borrow_mut();
@@ -427,7 +521,7 @@ impl Store {
             .borrow()
             .as_ref()
             .map(|_| State::capture(self, &doc));
-        let change_text = self.composition_change(&doc, &at, text)?;
+        let removed = self.composed_part(&doc, &at).map(String::from);
         let edit = match doc.replace(at.clone(), text) {
             Err(Refused::TooLong) => return Ok(None),
             other => other.map_err(position)?,
@@ -437,18 +531,17 @@ impl Store {
             acpOldEnd: at.end as i32,
             acpNewEnd: doc.selection().end as i32,
         };
+        if edit.as_ref().is_some_and(|edit| edit.composing) {
+            let inserted = self.composed_part(&doc, &(at.start..doc.selection().end));
+            self.report_change(removed, inserted);
+        }
         if self.lock.get() == 0 {
             doc.align_caret();
         }
         drop(doc);
-        self.style.set(caret());
-        self.trailing.set(false);
-        self.reveal.set(Reveal::Caret);
+        self.place_caret(caret());
         if let Some(edit) = edit {
             self.target.take();
-            if let Some(changed) = change_text {
-                self.report(CompositionEvent::Changed(changed));
-            }
             if let (Some(before), Some(history)) = (before, self.history.borrow_mut().as_mut()) {
                 history.record(
                     before,
@@ -458,9 +551,17 @@ impl Store {
                 );
             }
             self.record_edit(edit);
-            self.column.take();
+        } else {
+            self.stop_group();
         }
         Ok(Some(change))
+    }
+
+    fn place_caret(&self, style: TS_SELECTIONSTYLE) {
+        self.style.set(style);
+        self.trailing.set(false);
+        self.column.take();
+        self.reveal.set(Reveal::Caret);
     }
 
     pub fn navigate(&self, motion: Motion, extend: bool) -> Result<()> {
@@ -508,7 +609,7 @@ impl Store {
                     _ => view.edge(point, bias, matches!(motion, LineEnd)),
                 }?;
                 trailing = hit.trailing;
-                hit.at
+                self.document.borrow().grapheme_edge(hit.at, trailing)
             }
             WordLeft | WordRight => self.word_steps(point, matches!(motion, WordRight), steps)?,
             WordAt(p) | ExtendWord(p, _) => {
@@ -526,19 +627,8 @@ impl Store {
                     word.end.max(end)
                 }
             }
-            ParagraphUp | ParagraphDown => {
-                let doc = self.document.borrow();
-                let text = &doc.text;
-                let ch = text.utf16_cu_to_char(point);
-                let line = text.char_to_line(ch);
-                let target = if matches!(motion, ParagraphDown) {
-                    (line + steps).min(text.len_lines())
-                } else {
-                    let inside = usize::from(text.line_to_char(line) != ch);
-                    line.saturating_sub(steps - inside)
-                };
-                text.char_to_utf16_cu(text.line_to_char(target))
-            }
+            ParagraphUp => self.span_paragraphs(point, -(steps as i32), false)?.0,
+            ParagraphDown => self.span_paragraphs(point, steps as i32, false)?.0,
             Home => 0,
             End | SelectAll => self.document.borrow().units(),
             Left | Right => {
@@ -728,7 +818,7 @@ impl ITextStoreACP_Impl for Store_Impl {
 
     fn GetStatus(&self) -> Result<TS_STATUS> {
         Ok(TS_STATUS {
-            dwDynamicFlags: 0,
+            dwDynamicFlags: if self.read_only { TS_SD_READONLY } else { 0 },
             dwStaticFlags: TS_SS_NOHIDDENTEXT,
         })
     }
@@ -741,6 +831,7 @@ impl ITextStoreACP_Impl for Store_Impl {
         first: *mut i32,
         last: *mut i32,
     ) -> Result<()> {
+        self.require_writable()?;
         require(!first.is_null() && !last.is_null())?;
         let at = range(start, end)?;
         let doc = self.document.borrow();
@@ -787,11 +878,8 @@ impl ITextStoreACP_Impl for Store_Impl {
             .borrow_mut()
             .select(range(selection.acpStart, selection.acpEnd)?)
             .map_err(position)?;
-        self.column.take();
-        self.trailing.set(false);
-        self.reveal.set(Reveal::Caret);
         self.stop_group();
-        self.style.set(selection.style);
+        self.place_caret(selection.style);
         Ok(())
     }
 
@@ -871,6 +959,7 @@ impl ITextStoreACP_Impl for Store_Impl {
     ) -> Result<()> {
         let query = flags == TS_IAS_QUERYONLY;
         self.access(!query)?;
+        self.require_writable()?;
         require(flags == 0 || query || flags == TS_IAS_NOQUERY)?;
         require(
             (flags == TS_IAS_NOQUERY || (!start.is_null() && !end.is_null()))
@@ -910,7 +999,7 @@ impl ITextStoreACP_Impl for Store_Impl {
         if !self.visible() {
             return Ok(RECT::default());
         }
-        self.with_layout(|l| Ok(l.bounds))
+        self.with_layout(|l| Ok(l.visible))
     }
     fn GetTextExt(
         &self,
@@ -1036,7 +1125,7 @@ fn extent(range: &ITfRange) -> Result<Range<usize>> {
 
 impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
     fn OnStartComposition(&self, view: Ref<ITfCompositionView>) -> Result<BOOL> {
-        if self.is_composing() || self.unreported() {
+        if self.read_only || self.is_composing() || self.unreported() {
             return Ok(false.into());
         }
         self.OnUpdateComposition(view, windows_core::Ref::default())?;
@@ -1047,6 +1136,7 @@ impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
         Ok(true.into())
     }
     fn OnUpdateComposition(&self, view: Ref<ITfCompositionView>, new: Ref<ITfRange>) -> Result<()> {
+        self.require_writable()?;
         if self.unreported() {
             return Err(TS_E_SYNCHRONOUS.into());
         }

@@ -12,9 +12,11 @@ use crate::{
 #[cfg(debug_assertions)]
 use alloc::rc::Rc;
 use alloc::{string::String, vec::Vec};
+mod directed;
 #[cfg(debug_assertions)]
 use core::cell::Cell;
 use core::{cell::RefCell, fmt};
+use directed::DirectedSet;
 
 #[derive(Clone)]
 pub struct Text(pub(crate) Handle<String>);
@@ -95,6 +97,7 @@ const _: () = assert!(SLOT_LIMIT == 1 << (ROOT_SHIFT + 4));
 struct Link<T> {
     page: Handle<Page<T>>,
     len: u32,
+    shift: u32,
 }
 #[derive(Clone)]
 enum Page<T> {
@@ -104,23 +107,13 @@ enum Page<T> {
         rows: [Option<Handle<T>>; WIDTH],
     },
 }
+#[derive(Clone)]
 struct Tree<T> {
     pool: Pool<Page<T>>,
     values: Pool<T>,
     #[cfg(debug_assertions)]
     row_reads: Rc<Cell<u64>>,
     root: Option<Link<T>>,
-}
-impl<T: Clone> Clone for Tree<T> {
-    fn clone(&self) -> Self {
-        Self {
-            pool: self.pool.clone(),
-            values: self.values.clone(),
-            #[cfg(debug_assertions)]
-            row_reads: self.row_reads.clone(),
-            root: self.root.clone(),
-        }
-    }
 }
 impl<T> Default for Tree<T> {
     fn default() -> Self {
@@ -143,10 +136,13 @@ impl<T: Clone> Tree<T> {
             root: None,
         }
     }
-    fn read_row(&self, value: &Handle<T>) -> T {
+    fn read_row<'a>(&self, value: &'a Handle<T>) -> core::cell::Ref<'a, T> {
         #[cfg(debug_assertions)]
         self.row_reads.set(self.row_reads.get().saturating_add(1));
-        value.read(Clone::clone)
+        value.get()
+    }
+    fn shift(&self) -> u32 {
+        self.root.as_ref().map_or(0, |root| root.shift)
     }
     fn len(&self) -> u32 {
         self.root.as_ref().map_or(0, |r| r.len)
@@ -188,10 +184,10 @@ impl<T: Clone> Tree<T> {
         }
     }
     fn get(&self, slot: u32) -> Option<T> {
-        self.at(slot, |r| self.read_row(r))
+        self.at(slot, |r| self.read_row(r).clone())
     }
     fn at<R>(&self, slot: u32, read: impl FnOnce(&Handle<T>) -> R) -> Option<R> {
-        if slot >= SLOT_LIMIT {
+        if slot >> (self.shift() + 4) != 0 {
             return None;
         }
         // Each page is read where it is: a lookup retains none of the pages on its path.
@@ -208,12 +204,15 @@ impl<T: Clone> Tree<T> {
                 _ => None,
             })
         }
-        walk(self.root.as_ref()?, ROOT_SHIFT, slot, read)
+        walk(self.root.as_ref()?, self.shift(), slot, read)
     }
     fn rank(&self, slot: u32) -> u32 {
+        if slot >> (self.shift() + 4) != 0 {
+            return self.len();
+        }
         let mut rank = 0;
         let mut link = self.root.clone();
-        for shift in [12, 8, 4, 0] {
+        for shift in (0..=self.shift()).rev().step_by(4) {
             let Some(current) = link else { break };
             let i = ((slot >> shift) & 15) as usize;
             link = current.page.read(|p| match p {
@@ -252,16 +251,49 @@ impl<T: Clone> Tree<T> {
         value: Option<Handle<T>>,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
-        let mut root = self.root.take();
+        // Stage new directory levels above a held root. Keep that root
+        // intact until the new branch and its row have both succeeded.
+        if slot >= SLOT_LIMIT {
+            return Err(CoreFault::OutOfBounds);
+        }
+        let original = self.shift();
+        let mut shift = original;
+        let mut root = if slot >> (shift + 4) == 0 {
+            self.root.take()
+        } else {
+            if value.is_none() {
+                return Ok(());
+            }
+            let mut branch = self.root.clone();
+            while slot >> (shift + 4) != 0 {
+                shift += 4;
+                if branch.is_some() {
+                    let mut children = core::array::from_fn(|_| None);
+                    children[0] = branch;
+                    branch = Some(Link {
+                        shift,
+                        len: self.len(),
+                        page: self.pool.put(Page::Branch(children))?,
+                    });
+                    #[cfg(debug_assertions)]
+                    {
+                        counts.pages_prepared += 1;
+                    }
+                }
+            }
+            branch
+        };
         let result = self.write(
             &mut root,
-            ROOT_SHIFT,
+            shift,
             slot,
             value,
             #[cfg(debug_assertions)]
             counts,
         );
-        self.root = root;
+        if shift == original || result.is_ok() {
+            self.root = root;
+        }
         result
     }
     /// Whether `slot` holds a row under `link`.
@@ -314,6 +346,7 @@ impl<T: Clone> Tree<T> {
                 None => (Page::Branch(core::array::from_fn(|_| None)), 0),
             };
             *link = Some(Link {
+                shift,
                 len,
                 page: self.pool.put(page)?,
             });
@@ -340,6 +373,7 @@ impl<T: Clone> Tree<T> {
         match below {
             Err((len, _replaced)) => own.len = len,
             Ok((mut child, value)) => {
+                let siblings = own.len - child.as_ref().map_or(0, |c| c.len);
                 result = match shift.checked_sub(4) {
                     Some(shift) => self.write(
                         &mut child,
@@ -352,10 +386,11 @@ impl<T: Clone> Tree<T> {
                     None => Err(CoreFault::OutOfBounds),
                 };
                 // The place was emptied above, so nothing is released as the child returns.
+                let len = siblings + child.as_ref().map_or(0, |c| c.len);
                 own.len = own.page.write(|p| match p {
                     Page::Branch(b) => {
                         core::mem::forget(core::mem::replace(&mut b[i], child));
-                        b.iter().flatten().map(|c| c.len).sum()
+                        len
                     }
                     Page::Leaf { occupied, .. } => occupied.count_ones(),
                 });
@@ -373,7 +408,7 @@ impl<T: Clone> Tree<T> {
     }
     fn select(&self, mut index: u32) -> Option<T> {
         let mut link = self.root.clone()?;
-        for _ in 0..3 {
+        for _ in 0..self.shift() / 4 {
             link = link.page.read(|p| {
                 let Page::Branch(b) = p else { return None };
                 b.iter()
@@ -397,7 +432,7 @@ impl<T: Clone> Tree<T> {
                 }
                 rows.get(remaining.trailing_zeros() as usize)?
                     .as_ref()
-                    .map(|r| self.read_row(r))
+                    .map(|r| self.read_row(r).clone())
             }
             _ => None,
         })
@@ -408,7 +443,7 @@ impl<T: Clone> Tree<T> {
 pub struct ReaderProjection {
     pub(crate) epoch: u64,
     nodes: Tree<TextNode>,
-    directed: Option<Tree<SlotId>>,
+    directed: Option<DirectedSet>,
     orders: crate::directory::Directory<ChildOrder>,
     /// The border paint and scroll bounds of each node whose record has either.
     extended: crate::directory::Directory<Extended>,
@@ -423,9 +458,7 @@ pub enum TextQuery<'a> {
 impl ReaderProjection {
     pub(crate) async fn drop_async(self) {
         self.nodes.drop_async().await;
-        if let Some(directed) = self.directed {
-            directed.drop_async().await;
-        }
+        drop(self.directed);
         self.orders
             .drop_with_async(async |order| order.drop_async().await)
             .await;
@@ -436,16 +469,14 @@ impl ReaderProjection {
     pub(crate) fn reclaims(&self) -> u64 {
         self.nodes.pool.reclaims()
             + self.nodes.values.reclaims()
-            + self
-                .directed
-                .as_ref()
-                .map_or(0, |t| t.pool.reclaims() + t.values.reclaims())
+            + self.directed.as_ref().map_or(0, DirectedSet::reclaims)
     }
     pub fn child_order(&self, parent: SlotId) -> ChildOrder {
         self.orders.get(parent.bits()).cloned().unwrap_or_default()
     }
     fn directed(&self, id: SlotId) -> bool {
-        self.directed.as_ref().and_then(|t| t.get(id.slot)) == Some(id)
+        self.directed.as_ref().is_some_and(|d| d.contains(id.slot))
+            && self.nodes.at(id.slot, |n| n.read(|r| r.id == id)) == Some(true)
     }
     pub(crate) fn set_directed(
         &mut self,
@@ -453,13 +484,16 @@ impl ReaderProjection {
         directed: bool,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
-        if directed != self.directed(id) {
-            self.directed.get_or_insert_with(Default::default).set(
-                id.slot,
-                directed.then_some(id),
-                #[cfg(debug_assertions)]
-                counts,
-            )?
+        if self.directed.as_ref().is_some_and(|d| d.contains(id.slot)) == directed {
+            return Ok(());
+        }
+        self.directed
+            .get_or_insert_with(Default::default)
+            .set(id.slot, directed)?;
+        #[cfg(debug_assertions)]
+        {
+            counts.directory_visits += 1;
+            counts.pages_prepared += 1;
         }
         Ok(())
     }
@@ -560,7 +594,7 @@ impl ReaderProjection {
         })
     }
     pub fn current(&self, slot: u32) -> Option<SlotId> {
-        self.nodes.get(slot).map(|n| n.id)
+        self.nodes.at(slot, |h| self.nodes.read_row(h).id)
     }
     /// The host node number assigned to `id` at mount time.
     pub fn number(&self, id: SlotId) -> Option<u32> {
@@ -736,13 +770,7 @@ impl Pending {
         Self {
             updates: 0,
             updated_slots: 0,
-            edits: Tree {
-                pool: self.edits.pool.clone(),
-                values: self.edits.values.clone(),
-                #[cfg(debug_assertions)]
-                row_reads: self.edits.row_reads.clone(),
-                root: None,
-            },
+            edits: self.edits.empty_like(),
             children: self.children.as_ref().map(Tree::empty_like),
             bytes: 0,
         }
@@ -816,7 +844,8 @@ impl Pending {
         directed: bool,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
-        let previous = self.edits.get(id.slot);
+        let record = self.edits.at(id.slot, Clone::clone);
+        let previous = record.as_ref().map(|r| self.edits.read_row(r));
         let was_update = previous
             .as_ref()
             .is_some_and(|r| matches!(r.edit, StoredEdit::Updated(_)));
@@ -830,7 +859,10 @@ impl Pending {
         let (original_extended, had) = match &previous {
             Some(r) if was_update => (None, r.extended & EditRecord::ORIGINAL != 0),
             Some(_) => (None, false),
-            None => (base.extended(id), base.extended(id).is_some()),
+            None => {
+                let initial = base.extended(id);
+                (initial, initial.is_some())
+            }
         };
         let old = original
             .as_ref()
@@ -844,14 +876,18 @@ impl Pending {
         };
         let promoted = old_directed && new.is_some() && !directed;
         let directed = directed || (old_directed && new.is_none());
-        let edit = match (old, new) {
-            (None, None) => None,
-            (Some(old), None) => Some(StoredEdit::Removed(old.id)),
-            (None, Some(new)) => Some(StoredEdit::Created(new)),
-            (Some(old), Some(new))
-                if new.read(|n| n != &old)
-                    || original_extended != extended
-                    || had && previous.is_some() =>
+        let changed = old
+            .as_ref()
+            .zip(new.as_ref())
+            .is_some_and(|(old, new)| new.read(|n| n != &**old));
+        let existed = old.is_some();
+        drop(old);
+        let edit = match (existed, new) {
+            (false, None) => None,
+            (true, None) => Some(StoredEdit::Removed(id)),
+            (false, Some(new)) => Some(StoredEdit::Created(new)),
+            (true, Some(new))
+                if changed || original_extended != extended || had && previous.is_some() =>
             {
                 Some(StoredEdit::Updated(new))
             }
@@ -877,9 +913,11 @@ impl Pending {
             promoted,
             extended,
         });
-        let bytes = (self.bytes - previous.as_ref().map_or(0, EditRecord::bytes))
+        let bytes = (self.bytes - previous.as_deref().map_or(0, EditRecord::bytes))
             .checked_add(edit.as_ref().map_or(0, EditRecord::bytes))
             .ok_or(CoreFault::AllocationRefused)?;
+        drop(previous);
+        drop(record);
         self.edits.set(
             id.slot,
             edit,
@@ -902,6 +940,14 @@ pub struct PendingChange {
     pub created: Vec<SlotId>,
     pub removed: Vec<SlotId>,
     pub parents: Vec<SlotId>,
+}
+
+/// Borrowed view of one directed pending edit or changed parent for read-only inspection.
+pub enum PendingItem<'a> {
+    Updated(&'a TextNode),
+    Created(&'a TextNode),
+    Removed(SlotId),
+    Parent(SlotId),
 }
 
 /// Each record and its root-child splice apply in ascending slot order.
@@ -1160,7 +1206,7 @@ impl Scene {
                 .reader
                 .directed
                 .as_ref()
-                .map_or(0, |t| t.row_reads.get());
+                .map_or(0, DirectedSet::row_reads);
         counters.delta_row_reads = self.pending.edits.row_reads.get()
             + self
                 .pending
@@ -1239,12 +1285,20 @@ impl crate::CoreSession {
     /// mounts rows after boot publishes such a revision, and only its product calls this.
     pub fn release_records(&mut self) {
         let pending = &self.scene.pending;
-        (
-            pending.edits.values.give_back(),
-            pending.edits.pool.give_back(),
-        );
-        if let Some(children) = &pending.children {
-            (children.values.give_back(), children.pool.give_back());
+        let edits = pending.edits.values.give_back();
+        let pages = pending.edits.pool.give_back();
+        let children = pending.children.as_ref().is_some_and(|children| {
+            let values = children.values.give_back();
+            let pages = children.pool.give_back();
+            values || pages
+        });
+        // A sparse edit at a high slot needs its page again on the next turn.
+        if !(edits || pages || children) {
+            return;
+        }
+        self.scratch.release_idle();
+        if self.scratch.writes.is_empty() {
+            self.staged_text.rows.release_if_bulk();
         }
     }
     /// Whether the next delta can be taken without waiting for a receipt.
@@ -1282,8 +1336,23 @@ impl crate::CoreSession {
     /// `None` when a node joins or leaves the root list, or loses its parent and stays,
     /// which only a walk of the head can publish.
     pub fn pending_change(&self) -> Option<PendingChange> {
-        let pending = &self.scene.pending;
         let mut change = PendingChange::default();
+        self.visit_pending(|item| {
+            match item {
+                PendingItem::Updated(row) => change.updated.push(row.clone()),
+                PendingItem::Created(row) => change.created.push(row.id),
+                PendingItem::Removed(id) => change.removed.push(id),
+                PendingItem::Parent(id) => change.parents.push(id),
+            }
+            true
+        })?;
+        Some(change)
+    }
+
+    /// Visit every directed pending edit and changed parent without cloning rows.
+    /// A root change or promotion returns `None`. The first `false` stops the visit.
+    pub fn visit_pending(&self, mut visit: impl FnMut(PendingItem<'_>) -> bool) -> Option<bool> {
+        let pending = &self.scene.pending;
         for i in 0..pending.edits.len() {
             let EditRecord {
                 edit,
@@ -1291,18 +1360,22 @@ impl crate::CoreSession {
                 promoted,
                 ..
             } = pending.edits.select(i)?;
-            match edit {
+            let keep = match edit {
                 _ if promoted => return None,
-                StoredEdit::Updated(node) => change.updated.push(node.read(Clone::clone)),
-                StoredEdit::Created(node) if directed => change.created.push(node.read(|n| n.id)),
-                StoredEdit::Removed(id) if directed => change.removed.push(id),
+                StoredEdit::Updated(node) => node.read(|n| visit(PendingItem::Updated(n))),
+                StoredEdit::Created(node) if directed => {
+                    node.read(|n| visit(PendingItem::Created(n)))
+                }
+                StoredEdit::Removed(id) if directed => visit(PendingItem::Removed(id)),
                 StoredEdit::Created(_) | StoredEdit::Removed(_) => return None,
+            };
+            if !keep {
+                return Some(false);
             }
         }
         let created = |id: SlotId| {
-            let edit = pending.edits.get(id.slot);
             matches!(
-                edit,
+                pending.edits.get(id.slot),
                 Some(EditRecord {
                     edit: StoredEdit::Created(_),
                     ..
@@ -1312,12 +1385,15 @@ impl crate::CoreSession {
         for t in pending.children.iter() {
             for i in 0..t.len() {
                 let parent = t.select(i)?.parent();
-                if self.scene.reader.get(parent).is_some() && !created(parent) {
-                    change.parents.push(parent);
+                if self.scene.reader.get(parent).is_some()
+                    && !created(parent)
+                    && !visit(PendingItem::Parent(parent))
+                {
+                    return Some(false);
                 }
             }
         }
-        Some(change)
+        Some(true)
     }
     /// Abandon an external publisher's frozen epoch and reserve the current head for
     /// a whole publication. The acknowledged epoch and slot quarantine still apply.
@@ -1338,88 +1414,5 @@ impl crate::CoreSession {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn originals_belong_only_to_unpublished_updates() {
-        let mut session = crate::CoreSession::new(1);
-        let (a, b) = session
-            .turn(|t| Ok((t.create_text("a")?, t.create_text("b")?)))
-            .unwrap();
-        let first = session.take_revision().unwrap();
-        session.acknowledge(first.epoch).unwrap();
-        session
-            .turn(|t| {
-                t.set_text(a, "one")?;
-                t.set_text(b, "two")
-            })
-            .unwrap();
-        session.turn(|t| t.set_text(a, "a")).unwrap();
-        let pending = &session.scene.pending;
-        let holds = |p: &Pending, id: SlotId| {
-            p.edits
-                .get(id.slot)
-                .is_some_and(|r| r.original.into_inner().is_some())
-        };
-        assert!(!holds(pending, a));
-        assert!(holds(pending, b));
-        let update = session.take_revision().unwrap();
-        assert!(!holds(&update.delta.pending, b));
-        assert!(!holds(&session.scene.pending, b));
-        assert_eq!(update.delta.records().count(), 1);
-    }
-
-    /// Removing the last node asks the directory's pool for no page, though the frame
-    /// shown still holds every page the node is under: with every slot of the pool in use
-    /// and its next page refused, the removal commits an empty scene, the frame shown
-    /// reads as it did, and the refusal still stands for the next page asked for. A core
-    /// that copies a shared page before it knows the removal empties it is refused here.
-    #[test]
-    fn removing_the_last_node_asks_for_no_page() {
-        let mut session = crate::CoreSession::new(1);
-        let a = session.turn(|t| t.create_text("a")).unwrap();
-        let first = session.take_revision().unwrap();
-        session.acknowledge(first.epoch).unwrap();
-        let shown = session.reader();
-        let pool = session.scene.reader.nodes.pool.clone();
-        let empty = || Page::Leaf {
-            occupied: 0,
-            rows: core::array::from_fn(|_| None),
-        };
-        let mut held = alloc::vec::Vec::new();
-        pool.refuse_page();
-        while let Ok(page) = pool.put(empty()) {
-            held.push(page);
-        }
-        pool.refuse_page();
-        assert_eq!(session.turn(|t| t.remove(a)), Ok(()));
-        assert_eq!(session.reader().nodes.len(), 0);
-        assert!(session.reader().get(a).is_none());
-        assert_eq!(shown.nodes.len(), 1);
-        assert!(shown.get(a).is_some());
-        assert_eq!(pool.put(empty()).err(), Some(CoreFault::AllocationRefused));
-        // A removal that leaves a row copies the shared pages it changes, as any write.
-        let (b, c) = session
-            .turn(|t| Ok((t.create_text("b")?, t.create_text("c")?)))
-            .unwrap();
-        let both = session.reader();
-        session.turn(|t| t.remove(b)).unwrap();
-        assert_eq!(session.reader().nodes.len(), 1);
-        assert!(session.reader().get(c).is_some() && session.reader().get(b).is_none());
-        assert!(both.get(b).is_some() && both.get(c).is_some());
-        // Removing what no page holds changes nothing and asks for nothing.
-        let mut tree = Tree::<u32>::default();
-        #[cfg(debug_assertions)]
-        let mut counts = CoreCounters::default();
-        tree.pool.refuse_page();
-        let removed = tree.set(
-            7,
-            None,
-            #[cfg(debug_assertions)]
-            &mut counts,
-        );
-        assert_eq!((removed, tree.len()), (Ok(()), 0));
-        assert_eq!(tree.pool.allocated_slots(), 0);
-    }
-}
+#[path = "scene_delta_tests.rs"]
+mod tests;

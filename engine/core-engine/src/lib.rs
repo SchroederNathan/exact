@@ -106,7 +106,9 @@ mod draw_resources;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
 mod drawing;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
-pub use drawing::{requires_draws, CanvasBinding, CoreDrawing, DrawingCapability};
+pub use drawing::{
+    requires_draws, CanvasBinding, CoreDrawing, DrawingCapability, DrawingPresentation,
+};
 #[cfg(feature = "ibex-carrier")]
 pub mod ibex_carrier;
 #[cfg(not(exact_core_no_std))]
@@ -414,21 +416,20 @@ where
         host: HostInputs,
         links: Links,
     ) -> Result<Self, String> {
-        Self::product_with(plan.into_plan(), id, host, links, Admitted::new)
+        Self::product_with(plan, id, host, links, Admitted::new)
     }
 
-    fn product_with(
-        shared: exact_core_plan::PlanRef,
+    fn product_with<P: IntoPlan>(
+        shared: P,
         id: u64,
         host: HostInputs,
         mut links: Links,
-        admit: impl FnOnce(exact_core_plan::PlanRef, Links) -> Result<Admitted<DATA, SELECT>, String>,
+        admit: impl FnOnce(P, Links) -> Result<Admitted<DATA, SELECT>, String>,
     ) -> Result<Self, String> {
         // Explicit product metrics can differ from the host's typography.
         links.style_column.get_or_insert(host.column);
         let column = exact_core_plan::vocab::column_index(host.column);
-        // A product without a router (`ROUTES` false) links no location check either.
-        links.routes = links.routes.filter(|_| ROUTES).map(routing::checked);
+        routing::link::<ROUTES>(&mut links);
         let sample = sample(host.viewport)
             .map_err(LayoutRefusalKey::key)?
             .ok_or("use a representable viewport and body font")?;
@@ -440,7 +441,7 @@ where
                     .then_some([host.viewport.width, host.viewport.height]);
                 WindowState::new(sample.0, sample.1, points)
             },
-            HostConfig::new(viewport::measure_points(host.platform), column),
+            HostConfig::new(viewport::measure_points::<SELECT>(host.platform), column),
         )
     }
 
@@ -455,7 +456,7 @@ where
         let used = admitted.used();
         // The location table refuses a routes table it cannot open, as the current engine's
         // constructor does; a product without a router links neither.
-        if links.routes.is_some() && plan.router.is_some() {
+        if ROUTES && links.routes.is_some() && plan.router.is_some() {
             exact_core_route::canonical_url(plan, None).map_err(|e| e.to_string())?;
         }
         // Each construction has its own document generation, so no receipt, observation or
@@ -722,8 +723,8 @@ where
         self.log.next_index()
     }
 
-    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) {
-        self.record_with_arrival(cause, verdict, writes, None);
+    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) -> Verdict {
+        self.record_with_arrival(cause, verdict, writes, None)
     }
 
     /// Sample Unix milliseconds and minutes east of UTC at the first elapsed
@@ -776,7 +777,7 @@ where
                     self.go(&canonical, &mut writes)
                 };
                 let turn = self.recorded();
-                self.record(Cause::Open(canonical), verdict, writes);
+                let verdict = self.record(Cause::Open(canonical), verdict, writes);
                 if verdict != Verdict::Accepted {
                     let refused = self.refusal(turn).and_then(LayoutRefusalKey::named);
                     return Err(refused.map_or_else(
@@ -882,9 +883,7 @@ where
             self.calls.reset();
             #[cfg(all(feature = "development", not(exact_core_product)))]
             if let Some(dev) = &mut self.inspect.dev {
-                dev.focused_field = None;
-                dev.tracks_context = false;
-                dev.open_menu = None;
+                dev.opened();
             }
             #[cfg(feature = "app-modules")]
             self.module_samples.clear();
@@ -896,46 +895,15 @@ where
         self.url = canonical.clone();
         self.sync_window_target();
         self.view.status.changed(false);
-        self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
-        Ok(canonical)
-    }
-
-    fn record_with_arrival(
-        &mut self,
-        cause: Cause,
-        verdict: Verdict,
-        writes: Vec<Write>,
-        arrival: Option<Arrival>,
-    ) {
-        let effects = self.work_events();
-        let index = self.recorded();
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let write_count = writes.len();
-        journal::record_with_arrival(
-            &mut self.log.turns,
-            index,
-            &self.url,
-            cause,
-            verdict,
-            writes,
-            effects,
-            arrival,
-        );
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.record_dev_detail(index, None, None, write_count);
-        #[cfg(not(exact_core_no_std))]
-        if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
-            self.timing.arm.commit_arrival(arrival);
-            self.retire_clock_arm();
+        let verdict = self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
+        if verdict != Verdict::Accepted {
+            return Err(Refusal {
+                reason: Reason::Table,
+                detail: format!("opening viewport refused: {verdict:?}"),
+                fix: "check resize and scroll handlers",
+            });
         }
+        Ok(canonical)
     }
 }
 
@@ -1036,6 +1004,7 @@ where
         {
             let node = match **input {
                 Event::Press { node } | Event::Text { node, .. } => node,
+                Event::Field { node, .. } => node,
                 _ => {
                     #[cfg(not(exact_core_no_std))]
                     self.finish_timed_arrival(false);
@@ -1043,10 +1012,7 @@ where
                 }
             };
             let target = exact_scene::Target::new(*revision, node, *generation);
-            if self
-                .displayed(target, exact_scene::Snapshot::accepts_target)
-                .is_none()
-            {
+            if !self.accepts_shown(target, input) {
                 #[cfg(not(exact_core_no_std))]
                 self.finish_timed_arrival(false);
                 return Verdict::Dropped;
@@ -1091,13 +1057,7 @@ where
         let arrival = queued.arrival;
         #[cfg(exact_core_no_std)]
         let arrival = None;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let turn_index = self.recorded();
-        self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
+        let verdict = self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
         #[cfg(all(
             feature = "development",
             not(exact_core_no_std),
@@ -1108,7 +1068,7 @@ where
             let dev_secure = secure;
             #[cfg(not(exact_native))]
             let dev_secure = false;
-            self.patch_dev_detail(turn_index, target, handler, old, dev_secure);
+            self.describe_last_turn(target, handler, old, dev_secure);
         }
         if due_verdict != Verdict::Accepted {
             due_verdict
@@ -1131,14 +1091,13 @@ where
         }
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
         match question {
-            Question::Find { test_id } => session
-                .target(&test_id)
+            Question::Find { test_id } => self
+                .test_target(&test_id)
                 .map(|id| session.reader().number(id).ok_or(Verdict::AppRefused))
                 .transpose()
                 .map(Answered::Node),
             Question::Disabled { test_id } => Ok(Answered::Disabled(
-                session
-                    .target(&test_id)
+                self.test_target(&test_id)
                     .map(|id| self.view.slot_disabled(&session.reader(), id)),
             )),
             Question::Text { node } => self.texts(node).map(Answered::Texts),
@@ -1264,6 +1223,7 @@ where
         let Some(session) = &mut self.session else {
             return Ok(None);
         };
+        session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
         // An answer can retire a list's placement request without changing the core.
         #[cfg(exact_native)]
         let placing = session.placements_moved();

@@ -445,6 +445,30 @@ fn preview_locates_only_the_refused_literal_link_properties() {
         })
         .collect();
     assert_eq!(ranges, [(6, 12), (8, 12)]);
+    let text = exact_cli::render::envelope(&check);
+    for entry in [
+        finding.message.as_str(),
+        "app.contract:6:12",
+        "app.contract:8:12",
+    ] {
+        assert_eq!(text.matches(entry).count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn check_prints_each_compiler_diagnostic_once_with_its_fix() {
+    for source in [
+        include_str!("../../../diag/fixtures/check.warning/input/app.contract"),
+        include_str!("../../../diag/fixtures/check.finding/input/app.contract"),
+    ] {
+        let (check, _) = run("exact check", &[("app.contract", source.as_bytes())]);
+        let [finding] = check.findings.as_slice() else {
+            panic!("{:?}", check.findings)
+        };
+        let text = exact_cli::render::envelope(&check);
+        assert_eq!(text.matches(&finding.message).count(), 1, "{text}");
+        assert!(text.contains(&finding.fixes[0].title), "{text}");
+    }
 }
 
 #[test]
@@ -553,21 +577,28 @@ component App:
     assert_ne!(out.exit_code, 0);
     assert!(out.findings[0].message.contains("HTTPS"));
     files[0].1 = source;
-    for invalid in [
-        &b"module:\n  present read(value: string) -> string\n"[..],
-        b"module:\n  async read(value: string) -> string\n  stream events: string lossless(4)\n",
-    ] {
-        files[2].1 = invalid;
-        assert_ne!(run("exact check linux", &files).0.exit_code, 0);
-    }
+    files[2].1 = b"module:\n  present read(value: string) -> string\n";
+    let (present, dir) = run("exact check linux", &files);
+    assert_eq!(present.exit_code, 0, "{:?}", present.findings);
+    assert!(!dir.0.join("target").exists());
+    files[2].1 =
+        b"module:\n  async read(value: string) -> string\n  stream events: string lossless(4)\n";
+    let (stream, _) = run("exact check linux", &files);
+    assert_ne!(stream.exit_code, 0);
+    assert!(
+        stream.findings[0].message.contains("Linux has no streams"),
+        "{:?}",
+        stream.findings
+    );
 }
 
 #[test]
 fn seeded_linux_widget_planning_checks_the_declared_surface() {
     let schema =
         "module:\n  view meter-view:\n    prop prompt: string\n    event entered(value: string)\n";
-    let unsupported = format!("{schema}    command clear() once\n");
-    for (schema, expected) in [(schema, true), (&unsupported, false)] {
+    let once = format!("{schema}    command clear() once\n");
+    let replay = once.replace("once", "replay-safe");
+    for (schema, expected) in [(schema, true), (&once, true), (&replay, false)] {
         let files: Files = &[
             (
                 "app.contract",
@@ -987,6 +1018,36 @@ fn seeded_live_rust_queries_cannot_be_repaired_by_generating_a_snapshot() {
     );
 }
 
+pub(super) fn live_files<'a>(contract: &'a [u8], app: &'a [u8]) -> Vec<(&'a str, &'a [u8])> {
+    let logic = br#"[package]
+name="sample-logic"
+version="0.1.0"
+[lib]
+crate-type=["cdylib"]
+[dependencies]
+sample-data={path="../data"}
+exact-logic-abi={path="../../sdk/logic/abi"}"#;
+    let data = br#"[package]
+name="sample-data"
+version="0.1.0"
+[dependencies]
+exact-data-seam={path="../../sdk/data/seam"}"#;
+    vec![
+        ("app.contract", contract),
+        ("app.json", app),
+        ("logic/Cargo.toml", logic),
+        ("data/Cargo.toml", data),
+        (
+            "data/src/lib.rs",
+            br#"compile_error!("check must not compile application code");"#,
+        ),
+        (
+            "logic/src/lib.rs",
+            b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries);",
+        ),
+    ]
+}
+
 #[test]
 fn seeded_live_rust_queries_select_the_declared_export_without_building() {
     let contract = br#"component App:
@@ -1003,33 +1064,7 @@ fn seeded_live_rust_queries_select_the_declared_export_without_building() {
         "app": {"id":"org.example.live","name":"Live"},
         "rust": {"module":{"package":"sample-logic"}}
     }"#;
-    let logic = br#"[package]
-name="sample-logic"
-version="0.1.0"
-[lib]
-crate-type=["cdylib"]
-[dependencies]
-sample-data={path="../data"}
-exact-logic-abi={path="../../sdk/logic/abi"}"#;
-    let data = br#"[package]
-name="sample-data"
-version="0.1.0"
-[dependencies]
-exact-data-seam={path="../../sdk/data/seam"}"#;
-    let mut files: Vec<(&str, &[u8])> = vec![
-        ("app.contract", contract),
-        ("app.json", app),
-        ("logic/Cargo.toml", logic),
-        ("data/Cargo.toml", data),
-        (
-            "data/src/lib.rs",
-            br#"compile_error!("check must not compile application code");"#,
-        ),
-        (
-            "logic/src/lib.rs",
-            b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries);",
-        ),
-    ];
+    let mut files = live_files(contract, app);
     let (answer, dir) = run("exact check linux", &files);
     assert_eq!(answer.exit_code, 0, "{:?}", answer.findings);
     assert!(!dir.0.join("target").exists());
@@ -1060,6 +1095,46 @@ exact-data-seam={path="../../sdk/data/seam"}"#;
             "{prefix}"
         );
     }
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let mut release = files.clone();
+        release[0].1 = br#"type Delivery = { version: string, buildNumber: string }
+component App:
+  resource delivery = exactDelivery() as shape Delivery
+  resource result = twice(1) as shape number
+  view:
+    text `${delivery.version} ${delivery.buildNumber} ${result}`
+"#;
+        release[1].1 = br#"{
+          "app":{"id":"org.example.live","name":"Live","version":"0.0.1","buildNumber":"9"},
+          "host":{"linux":{"buildNumber":"007"}},
+          "rust":{"module":{"package":"sample-logic"}}
+        }"#;
+        let (check, _) = run("exact check linux", &release);
+        assert_eq!(check.exit_code, 0, "{:?}", check.findings);
+        let plan = "exact build linux --release --plan";
+        for (flags, version, number) in [
+            ("", env!("CARGO_PKG_VERSION"), "007"),
+            ("--version 2.0 --build-number 010", "2.0", "010"),
+        ] {
+            let (answer, dir) = run(&format!("{plan} {flags}"), &release);
+            assert_eq!(answer.exit_code, 0, "{:?}", answer.findings);
+            let facts = &answer.result["host"]["delivery"];
+            assert_eq!(facts["version"], version);
+            assert_eq!(facts["buildNumber"], number);
+            assert!(!dir.0.join("target").exists());
+        }
+        for command in [
+            "exact build linux --plan --build-number 1",
+            "exact build linux --plan --release --build-number ../1",
+            "exact build linux --plan --release --version 1..2",
+        ] {
+            assert_ne!(run(command, &release).0.exit_code, 0);
+        }
+        assert_ne!(
+            run(&format!("{plan} --build-number 1"), &files).0.exit_code,
+            0
+        );
+    }
     files.push(("rust/answers.json", b"[]"));
     assert_ne!(run("exact check linux", &files).0.exit_code, 0);
 }
@@ -1088,6 +1163,331 @@ fn apple_missing_view_sources_locate_each_used_tag_once() {
                 .unwrap();
             assert!(finding.message.contains("modules/apple/*.swift"));
             assert_eq!(finding.range.as_ref().unwrap().line, line);
+        }
+    }
+}
+
+#[test]
+fn seeded_linux_local_activity_planning_checks_the_entire_declaration() {
+    let app = include_bytes!("../../../host/linux/trials/gtk/departure/app.contract");
+    let placement = include_bytes!("../../../host/linux/trials/gtk/departure/activities.contract");
+    let json = include_str!("../../../host/linux/trials/gtk/departure/app.json");
+    let push = json.replace("\"title\":", "\"push\": true, \"title\":");
+    for command in ["exact check linux", "exact build linux --plan"] {
+        if command.contains("build") && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            continue;
+        }
+        let mut files: Vec<(&str, &[u8])> = vec![
+            ("app.contract", app),
+            ("activities.contract", placement),
+            ("app.json", json.as_bytes()),
+        ];
+        let (out, dir) = run(command, &files);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        assert_eq!(out.result["activities"]["lifetime"], "session");
+        assert!(!dir.0.join("target").exists());
+        if command.contains("build") {
+            assert_eq!(out.result["host"]["runner"], "exact-linux-activities");
+        }
+        let timed = std::str::from_utf8(app).unwrap().replace(
+            "      text \"Mountain View\"",
+            "      time datetime=departure.at format=\"countdown\"",
+        );
+        assert_ne!(timed.as_bytes(), app);
+        let mut countdown = files.clone();
+        countdown[0].1 = timed.as_bytes();
+        let (out, _) = run(command, &countdown);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        files[2].1 = push.as_bytes();
+        let (out, _) = run(command, &files);
+        assert_ne!(out.exit_code, 0);
+        assert!(
+            out.findings.iter().any(|f| f.message.contains("push")),
+            "{:?}",
+            out.findings
+        );
+        files[2].1 = json.as_bytes();
+        files.push(("app.ts", b"export function unused() {}"));
+        let (out, _) = run(command, &files);
+        assert_ne!(out.exit_code, 0);
+    }
+}
+
+#[test]
+fn seeded_linux_activity_queries_require_both_services_without_running_cargo() {
+    let source = include_str!("../../../host/linux/trials/gtk/departure/app.contract");
+    let placement = include_bytes!("../../../host/linux/trials/gtk/departure/activities.contract");
+    let app = source
+        .replace(
+            "component App:",
+            "component App:\n  resource train = twice(55) as shape number",
+        )
+        .replace("train=101", "train=train");
+    let json = include_str!("../../../host/linux/trials/gtk/departure/app.json").replace(
+        "\"live_activities\":",
+        r#""rust":{"module":{"package":"sample-logic"}},"live_activities":"#,
+    );
+    let push = json.replace("\"title\":", "\"push\": true, \"title\":");
+    for command in ["exact check linux", "exact build linux --plan"] {
+        if command.contains("build") && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            continue;
+        }
+        let mut files = live_files(app.as_bytes(), json.as_bytes());
+        files.push(("activities.contract", placement));
+        let (out, dir) = run(command, &files);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        assert_eq!(out.result["activities"]["lifetime"], "session");
+        if command.contains("build") {
+            assert_eq!(out.result["host"]["runner"], "exact-linux-activity-queries");
+        }
+        assert!(!dir.0.join(".exact/linux-queries").exists());
+        for (index, invalid) in [(0, source), (1, push.as_str())] {
+            let mut variant = files.clone();
+            variant[index].1 = invalid.as_bytes();
+            assert_ne!(run(command, &variant).0.exit_code, 0);
+        }
+        files.push(("rust/answers.json", b"[]"));
+        assert_ne!(run(command, &files).0.exit_code, 0);
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn seeded_linux_embedded_release_needs_no_worker() {
+    let source = br#"type Release = { version: string, buildNumber: string }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `${release.version} ${release.buildNumber}`
+"#;
+    let files: Files = &[
+        ("app.contract", source),
+        (
+            "app.json",
+            br#"{"app":{"name":"Version","id":"org.example.version","buildNumber":"007"}}"#,
+        ),
+    ];
+    let plan = "exact build linux --release --plan";
+    for (flags, version, number) in [
+        ("", env!("CARGO_PKG_VERSION"), "007"),
+        ("--version 2.3 --build-number 009", "2.3", "009"),
+    ] {
+        let (result, dir) = run(&format!("{plan} {flags}"), files);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let host = &result.result["host"];
+        assert_eq!(host["runner"], "exact-linux-facts");
+        assert_eq!(host["delivery"]["version"], version);
+        assert_eq!(host["delivery"]["buildNumber"], number);
+        assert!(!dir.0.join("target").exists());
+    }
+    let missing: Files = &[
+        files[0],
+        (
+            "app.json",
+            br#"{"app":{"name":"Version","id":"org.example.version"}}"#,
+        ),
+    ];
+    assert_ne!(run(plan, missing).0.exit_code, 0);
+    assert_eq!(
+        run(&format!("{plan} --build-number 0"), missing)
+            .0
+            .exit_code,
+        0
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn seeded_linux_desktop_clock_selects_time_without_queries() {
+    let app = br#"{"app":{"id":"org.example.clock","name":"Clock"}}"#;
+    let clock = r#"type Clock = { timeZone: string }
+component App:
+  resource clock = exactTime() as shape Clock
+  view:
+    text clock.timeZone
+"#;
+    let countdown = r#"component App:
+  view:
+    time datetime=1700000300000 format="countdown"
+"#;
+    for source in [clock, countdown] {
+        let files: Files = &[("app.contract", source.as_bytes()), ("app.json", app)];
+        let (check, _) = run("exact check linux", files);
+        assert_eq!(check.exit_code, 0, "{:?}", check.findings);
+        let (plan, dir) = run("exact build linux --release --plan", files);
+        assert_eq!(plan.exit_code, 0, "{:?}", plan.findings);
+        let host = &plan.result["host"];
+        assert_eq!(host["runner"], "exact-linux-timed-facts");
+        assert!(host.get("delivery").is_none());
+        assert!(!dir.0.join("target").exists());
+    }
+    let bad = clock.replace("timeZone: string", "timeZone: number");
+    let files: Files = &[("app.contract", bad.as_bytes()), ("app.json", app)];
+    for cmd in ["exact check linux", "exact build linux --plan"] {
+        assert_ne!(run(cmd, files).0.exit_code, 0);
+    }
+}
+
+pub(super) fn drawing_sample() -> (String, String, &'static [u8]) {
+    let source=include_str!("../../../host/linux/trials/gtk/departure/app.contract")
+        .replace("component App:", "component App:\n  resource train = twice(55) as shape number")
+        .replace("train=101", "train=train")
+        .replace("      text \"Mountain View\" font-size=24","      canvas surface=chart(train, delay) width=120 height=40\n      canvas surface=deck(train) width=120 height=80");
+    let placement = include_bytes!("../../../host/linux/trials/gtk/departure/activities.contract");
+    let app=include_str!("../../../host/linux/trials/gtk/departure/app.json").replace(
+        "\"live_activities\":",
+        r#""rust":{"module":{"package":"sample-logic"}},"host":{"linux":{"drawing":{"drawers":["chart"],"projector":"deck"}}},"live_activities":"#,
+    );
+    (source, app, placement)
+}
+
+#[test]
+fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
+    let (source, app, placement) = drawing_sample();
+    let boot =
+        super::mobile::linux_bootstrap(&mut super::mobile::common::Fixture::new()).to_string();
+    let logic=b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries); exact_logic_abi::export_draw!(sample_data::Queries);";
+    let projector = (
+        "projector/src/lib.rs",
+        b"compile_error!(\"must not run the projector during check or plan\");".as_slice(),
+    );
+    for command in [
+        "exact check linux",
+        "exact build linux --plan",
+        "exact build linux --release --plan",
+    ] {
+        if command.contains("build") && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            continue;
+        }
+        let mut files = live_files(source.as_bytes(), app.as_bytes());
+        files.push(("activities.contract", placement));
+        files.push(projector);
+        let original = files
+            .iter()
+            .position(|(p, _)| *p == "logic/src/lib.rs")
+            .unwrap();
+        let mut missing = files.clone();
+        files[original].1 = logic;
+        let (out, dir) = run(command, &files);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        assert!(!dir.0.join("target").exists());
+        assert!(!dir.0.join(".exact").exists());
+        if command.contains("build") {
+            let host = &out.result["host"];
+            assert_eq!(out.result["build_mode"], "local-cargo");
+            assert_eq!(host["runner"], "exact-linux-drawing-activities");
+            assert_eq!(
+                host["drawing"]["drawers"],
+                serde_json::json!([["chart", 2]])
+            );
+            assert_eq!(host["drawing"]["projector"], serde_json::json!(["deck", 1]));
+            assert!(host["debian_depends"]
+                .as_str()
+                .unwrap()
+                .contains("libvulkan1"));
+            assert!(!host["debian_depends"].as_str().unwrap().contains("webkit"));
+            assert_eq!(out.result["signed"], false);
+        }
+        let sky = source.replace(
+            "canvas surface=deck(train) width=120 height=80",
+            "canvas surface=deck(train) width=120 height=80\n      canvas surface=sky(delay, train) width=120 height=80:\n        scroll width=120 height=80:\n          text \"Weather\"",
+        );
+        let art = app.replace("\"projector\":", r#""artwork":"sky","projector":"#);
+        let mut wrapped = files.clone();
+        wrapped[0].1 = sky.as_bytes();
+        wrapped[1].1 = art.as_bytes();
+        let (result, dir) = run(command, &wrapped);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        assert!(!dir.0.join("target").exists());
+        if command.contains("build") {
+            assert_eq!(
+                result.result["host"]["drawing"]["artwork"],
+                serde_json::json!(["sky", 2])
+            );
+        }
+        let invalid_child =
+            sky.replace("scroll width=120 height=80:", "column width=120 height=80:");
+        let mut invalid = wrapped.clone();
+        invalid[0].1 = invalid_child.as_bytes();
+        assert_ne!(run(command, &invalid).0.exit_code, 0);
+        for invalid in [art.replace("\"sky\"", "\"deck\""), app.clone()] {
+            let mut variant = wrapped.clone();
+            variant[1].1 = invalid.as_bytes();
+            assert_ne!(run(command, &variant).0.exit_code, 0);
+        }
+
+        assert_ne!(run(command, &missing).0.exit_code, 0);
+        missing = files.clone();
+        missing.pop();
+        assert_ne!(run(command, &missing).0.exit_code, 0);
+        for bad in [
+            app.replace("\"deck\"", "\"chart\""),
+            app.replace("\"chart\"", "\"other\""),
+            app.replace("\"drawers\"", "\"drawer\""),
+            app.replace("\"title\":", "\"push\":true,\"title\":"),
+            app.replace(
+                "\"drawing\":",
+                r#""updates":{"mode":"live","slots":{}},"drawing":"#,
+            ),
+        ] {
+            let mut variant = files.clone();
+            variant[1].1 = bad.as_bytes();
+            assert_ne!(run(command, &variant).0.exit_code, 0, "{bad}");
+        }
+        let mut script = files.clone();
+        script.push(("projector/build.rs", b"fn main(){}"));
+        assert_ne!(run(command, &script).0.exit_code, 0);
+        if !command.contains("build") || command.contains("--release") {
+            let signed = app.replace("org.example.departure", "test.app").replace(
+                "\"drawing\":",
+                r#""updates":{"mode":"nextLaunch"},"drawing":"#,
+            );
+            let mut signed_files = files.clone();
+            signed_files[1].1 = signed.as_bytes();
+            assert_ne!(run(command, &signed_files).0.exit_code, 0);
+            signed_files.push(("delivery.json", boot.as_bytes()));
+            let (out, dir) = run(command, &signed_files);
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+            assert!(!dir.0.join("target").exists());
+            if command.contains("build") {
+                let host = &out.result["host"];
+                assert_eq!(host["runner"], "exact-linux-drawing-activities");
+                assert_eq!(host["updates"]["mode"], "nextLaunch");
+                assert!(host["updates"]["target"].is_null());
+                assert!(host["updates"]["embedded_bundle_id"].is_null());
+            }
+            let live = signed.replace(r#""nextLaunch""#, r#""live","slots":{}"#);
+            signed_files[1].1 = live.as_bytes();
+            assert_ne!(run(command, &signed_files).0.exit_code, 0);
+        }
+        let page = app.replace(
+            r#""projector":"deck""#,
+            r#""projector":"deck","page":["deck/index.html"]"#,
+        );
+        let mut web = files.clone();
+        web[1].1 = page.as_bytes();
+        let source=source.replace("  view:","  action receive(payload):\n    delay = 1\n  view:").replace("      canvas surface=chart", "      iframe src=\"/deck/index.html\" sandbox=\"allow-scripts allow-same-origin\" message=receive\n      canvas surface=chart");
+        web[0].1 = source.as_bytes();
+        assert_ne!(run(command, &web).0.exit_code, 0);
+        web.push(("deck/index.html", b"<html>Test</html>"));
+        let (out, _) = run(command, &web);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        if command.contains("build") {
+            assert!(out.result["host"]["debian_depends"]
+                .as_str()
+                .unwrap()
+                .contains("libwebkitgtk-6.0"));
+        }
+        if !command.contains("build") || command.contains("--release") {
+            web.push(("delivery.json", boot.as_bytes()));
+            assert_ne!(run(command, &web).0.exit_code, 0);
+            let signed = page.replace("org.example.departure", "test.app").replace(
+                "\"drawing\":",
+                r#""updates":{"mode":"nextLaunch"},"drawing":"#,
+            );
+            web[1].1 = signed.as_bytes();
+            let (out, _) = run(command, &web);
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
         }
     }
 }

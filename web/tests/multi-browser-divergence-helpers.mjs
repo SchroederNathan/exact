@@ -31,142 +31,43 @@ export function assertExecutableFile(filePath, label) {
   }
 }
 
-const JS_MIME_ESSENCES = new Set([
-  'text/javascript',
-  'application/javascript',
-  'text/ecmascript',
-  'application/ecmascript',
-  'text/jscript',
-  'text/livescript',
-  'text/x-javascript',
-  'application/x-javascript',
-  'text/x-ecmascript',
-  'application/x-ecmascript',
-  'text/javascript1.0',
-  'text/javascript1.1',
-  'text/javascript1.2',
-  'text/javascript1.3',
-  'text/javascript1.4',
-  'text/javascript1.5',
-]);
-
-const HTML_NS = 'http://www.w3.org/1999/xhtml';
-const SVG_NS = 'http://www.w3.org/2000/svg';
 const PARSE_URL = 'http://parse.exact.invalid/';
 
-export function isExecutableInlineScript(script) {
-  const isSvg = script.ns === SVG_NS;
-  if (!isSvg && script.ns !== HTML_NS) return false;
-  if (isSvg) {
-    if (script.hasSvgHref) return false;
-  } else if (script.hasSrc) {
-    return false;
-  }
-  const rawType = script.type;
-  const isModule = rawType !== null && rawType.toLowerCase() === 'module';
-  if (isModule) return true;
-  if (!isSvg && script.hasNomodule) return false;
-  if (rawType === null || rawType === '') {
-    if (!isSvg && rawType === null && script.language !== null && script.language !== '') {
-      if (!JS_MIME_ESSENCES.has(`text/${script.language}`.toLowerCase())) return false;
-    }
-  } else {
-    const trimmed = rawType.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '').toLowerCase();
-    if (!JS_MIME_ESSENCES.has(trimmed)) return false;
-  }
-  if (!isSvg && script.forAttr !== null && script.eventAttr !== null) {
-    const forVal = script.forAttr.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '').toLowerCase();
-    const eventVal = script.eventAttr.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '').toLowerCase();
-    if (forVal !== 'window' || (eventVal !== 'onload' && eventVal !== 'onload()')) return false;
-  }
-  return true;
-}
-
+// Let Chromium decide which inline scripts run, including those in SVG and closed shadow roots.
 export async function createHtmlScriptExtractor(chromiumBrowser) {
-  const context = await chromiumBrowser.newContext();
-  let page, cdp;
-  let currentHtml = '';
+  const context = await chromiumBrowser.newContext({serviceWorkers: 'block'});
   try {
-    page = await context.newPage();
-    await page.route('**/*', route => {
-      if (route.request().url() === PARSE_URL) {
-        return route.fulfill({
-          status: 200,
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'content-security-policy': "default-src 'none'",
-          },
-          body: currentHtml,
-        });
-      }
-      return route.abort();
+    const page = await context.newPage();
+    let currentHtml;
+    await context.route('**/*', route => {
+      const request = route.request();
+      if (request.url() !== PARSE_URL || request.resourceType() !== 'document') return route.abort();
+      return route.fulfill({contentType: 'text/html; charset=utf-8', body: currentHtml});
     });
-    cdp = await context.newCDPSession(page);
+    const cdp = await context.newCDPSession(page);
+    const scripts = [];
+    const collect = ({url, hasSourceURL, scriptId}) => {
+      if (url === PARSE_URL || hasSourceURL) scripts.push(scriptId);
+    };
+    cdp.on('Debugger.scriptParsed', collect);
+    cdp.on('Debugger.scriptFailedToParse', collect);
+    await cdp.send('Debugger.enable');
+    return {
+      async extract(html) {
+        scripts.length = 0;
+        currentHtml = html;
+        await page.goto(PARSE_URL, {waitUntil: 'load'});
+        return Promise.all(scripts.map(async scriptId => {
+          const {scriptSource} = await cdp.send('Debugger.getScriptSource', {scriptId});
+          return scriptSource;
+        }));
+      },
+      close: () => context.close(),
+    };
   } catch (error) {
-    await context.close().catch(() => {});
+    await context.close();
     throw error;
   }
-  return {
-    async extract(html) {
-      currentHtml = html;
-      await page.goto(PARSE_URL, {waitUntil: 'domcontentloaded'});
-      const {root} = await cdp.send('DOM.getDocument', {depth: -1, pierce: true});
-      const scriptBackendIds = [];
-      const walk = node => {
-        if (!node) return;
-        if (node.nodeType === 1 && node.localName === 'script') {
-          scriptBackendIds.push(node.backendNodeId);
-        }
-        if (node.children) for (const child of node.children) walk(child);
-        if (node.shadowRoots) for (const shadowRoot of node.shadowRoots) walk(shadowRoot);
-        if (node.contentDocument) walk(node.contentDocument);
-      };
-      walk(root);
-      const scripts = [];
-      for (const backendNodeId of scriptBackendIds) {
-        const {object} = await cdp.send('DOM.resolveNode', {backendNodeId});
-        try {
-          const {result} = await cdp.send('Runtime.callFunctionOn', {
-            objectId: object.objectId,
-            returnByValue: true,
-            functionDeclaration: `function() {
-              const code = Array.from(this.childNodes)
-                .filter(n => n.nodeType === 3 || n.nodeType === 4)
-                .map(n => n.data)
-                .join('');
-              return {
-                ns: this.namespaceURI,
-                type: this.getAttribute('type'),
-                language: this.getAttribute('language'),
-                forAttr: this.getAttribute('for'),
-                eventAttr: this.getAttribute('event'),
-                hasSrc: this.hasAttribute('src'),
-                hasSvgHref: this.hasAttribute('href') || this.hasAttributeNS('http://www.w3.org/1999/xlink', 'href'),
-                hasNomodule: this.hasAttribute('nomodule'),
-                code,
-              };
-            }`,
-          });
-          scripts.push(result.value);
-        } finally {
-          await cdp.send('Runtime.releaseObject', {objectId: object.objectId});
-        }
-      }
-      return scripts;
-    },
-    async close() {
-      const preResults = await Promise.allSettled([
-        cdp.detach(),
-        page.unrouteAll({behavior: 'ignoreErrors'}),
-      ]);
-      const closeResults = await Promise.allSettled([context.close()]);
-      const failures = [...preResults, ...closeResults]
-        .filter(r => r.status === 'rejected')
-        .map(r => r.reason);
-      if (failures.length === 1) throw failures[0];
-      if (failures.length > 1) throw new AggregateError(failures, `script extractor cleanup failures (${failures.length})`);
-    },
-  };
 }
 
 export async function inspectDevHostAst(extractor, html) {
@@ -195,10 +96,7 @@ export async function inspectDevHostAst(extractor, html) {
       else if (value && typeof value === 'object' && 'type' in value) walk(value);
     }
   };
-  for (const script of scripts) {
-    if (!isExecutableInlineScript(script)) continue;
-    walk(parseAst(script.code));
-  }
+  for (const source of scripts) walk(parseAst(source));
   return {sawHostSlots, sawRouteCheckOpen};
 }
 

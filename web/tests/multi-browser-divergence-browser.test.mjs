@@ -25,7 +25,6 @@ if (!['firefox', 'webkit'].includes(PEER_ENGINE)) {
   throw new Error(`EXACT_DIVERGENCE_PEER must be "firefox" or "webkit", got ${JSON.stringify(PEER_ENGINE)}`);
 }
 const VIEWPORT = {width: 1024, height: 768};
-const POLL_INTERVAL_MS = 50;
 
 const DIVERGENCE_APP = `routes nav:
   tab home "/":
@@ -138,7 +137,9 @@ function mutatePublicationHtml(html, seed, mode) {
     return replaceOnce(html, '</head>', patch, `${seed} (${mode})`);
   }
   if (seed === 'chrome-tab-order-divergence') {
-    const patch = `<script>if(${isChromeExpr}){setInterval(()=>{const t=document.querySelector('[data-testid="accept-toggle"]');if(t)t.tabIndex=-1;},10);}</script></head>`;
+    const patch = `<script>if(${isChromeExpr}){addEventListener('keydown',e=>{
+      if(e.key==='Tab')document.querySelector('[data-testid="accept-toggle"]').tabIndex=-1;
+    },true);}</script></head>`;
     return replaceOnce(html, '</head>', patch, `${seed} (${mode})`);
   }
   if (seed === 'chrome-tab-wrong-origin') {
@@ -162,7 +163,7 @@ function mutatePublicationHtml(html, seed, mode) {
     return replaceOnce(html, '</head>', patch, `${seed} (${mode})`);
   }
   if (seed === 'chrome-blur-after-space') {
-    const patch = `<script>if(${isChromeExpr}){addEventListener('keyup',e=>{if(e.code==='Space'&&e.target?.dataset?.testid==='accept-toggle')setTimeout(()=>e.target.blur(),0);});}</script></head>`;
+    const patch = `<script>if(${isChromeExpr}){addEventListener('keyup',e=>{if(e.code==='Space'&&e.target?.dataset?.testid==='accept-toggle')requestAnimationFrame(()=>e.target.blur());});}</script></head>`;
     return replaceOnce(html, '</head>', patch, `${seed} (${mode})`);
   }
   if (seed === 'chrome-clip-dialog-close') {
@@ -239,16 +240,9 @@ function servePublication(outDir, mode) {
   };
 }
 
-async function settleFrames(page, frames = 3) {
-  await page.evaluate(count => new Promise(resolve => {
-    let remaining = count;
-    const tick = () => {
-      remaining -= 1;
-      if (remaining <= 0) resolve();
-      else requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  }), frames);
+// Route arrival moves focus in the next animation frame. Read after that frame paints.
+async function afterPaint(page) {
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
 function formatCollectedErrors(errors) {
@@ -259,13 +253,35 @@ function formatCollectedErrors(errors) {
   return parts.length ? ` (${parts.join(', ')})` : '';
 }
 
-async function waitForCondition(page, fn, arg, label, errors, timeoutMs = 5000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await page.evaluate(fn, arg)) return;
-    await Bun.sleep(POLL_INTERVAL_MS);
-  }
-  throw new Error(`timed out waiting for ${label}${formatCollectedErrors(errors)}`);
+async function openPublication(page, origin, engine, timeoutMs, disableNavigationApi = false) {
+  const errors = {pageErrors: [], unhandledRejections: [], consoleErrors: []};
+  page.on('pageerror', error => errors.pageErrors.push(String(error?.message ?? error)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') errors.consoleErrors.push(msg.text());
+  });
+  await page.exposeFunction('__exactRecordUnhandledRejection', message => {
+    errors.unhandledRejections.push(String(message));
+  });
+  await page.addInitScript(disableNav => {
+    if (disableNav) {
+      Object.defineProperty(globalThis, 'navigation', {configurable: true, value: undefined});
+    }
+    addEventListener('unhandledrejection', event => {
+      globalThis.__exactRecordUnhandledRejection(String(event.reason?.message ?? event.reason));
+    });
+  }, disableNavigationApi);
+  await page.goto(origin + '/', {waitUntil: 'load'});
+  const wait = async (label, condition, timeout = timeoutMs) => {
+    try {
+      await page.waitForFunction(condition, null, {timeout});
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      throw new Error(`${engine} timed out waiting for ${label}${formatCollectedErrors(errors)}`);
+    }
+  };
+  await wait('hydration', () => Boolean(document.querySelector('[data-testid="open-detail"]')?.onclick));
+  await afterPaint(page);
+  return {errors, wait};
 }
 
 async function assertKeyboardControl(page, testId, label, {focus = false, requireFocused = false} = {}) {
@@ -364,8 +380,10 @@ async function snapshotStep(page, stepName, initialHistoryLength) {
         height: r.height,
       };
     };
-    const activeLeafPane = Array.from(document.querySelectorAll('[data-route-pane]'))
-      .find(pane => !pane.inert && !pane.querySelector('[data-route-pane]') && isVisible(pane));
+    // The navigation root also carries data-route-pane. Compare the tabs and their visits below it.
+    const panes = Array.from(mainEl.querySelectorAll('[data-route-pane]'));
+    const isTabPanel = pane => pane.matches('[role="tabpanel"]');
+    const activeLeafPane = panes.find(pane => !isTabPanel(pane) && isVisible(pane));
     const activePaneBox = activeLeafPane ? (() => {
       const r = activeLeafPane.getBoundingClientRect();
       return {
@@ -399,8 +417,8 @@ async function snapshotStep(page, stepName, initialHistoryLength) {
     const dialog = byId('confirm-dialog');
     const panelHome = document.getElementById('panel-home');
     const panelOther = document.getElementById('panel-other');
-    const routePanes = Array.from(document.querySelectorAll('[data-route-pane]')).map(pane => ({
-      isShell: Boolean(pane.querySelector('[data-route-pane]')),
+    const routePanes = panes.map(pane => ({
+      isShell: isTabPanel(pane),
       inert: pane.inert,
       visibility: getComputedStyle(pane).visibility,
       visibleHeading: Array.from(pane.querySelectorAll('h1')).find(isVisible)?.dataset?.testid ?? null,
@@ -453,29 +471,7 @@ async function snapshotStep(page, stepName, initialHistoryLength) {
 async function verifyDevelopmentRouteCheck(context, origin, engineLabel, timeoutMs) {
   const devPage = await context.newPage();
   try {
-    const devErrors = {pageErrors: [], unhandledRejections: [], consoleErrors: []};
-    devPage.on('pageerror', error => devErrors.pageErrors.push(String(error?.message ?? error)));
-    devPage.on('console', msg => {
-      if (msg.type() === 'error') devErrors.consoleErrors.push(msg.text());
-    });
-    await devPage.exposeFunction('__exactRecordDevUnhandledRejection', message => {
-      devErrors.unhandledRejections.push(String(message));
-    });
-    await devPage.addInitScript(() => {
-      addEventListener('unhandledrejection', event => {
-        globalThis.__exactRecordDevUnhandledRejection(String(event.reason?.message ?? event.reason));
-      });
-    });
-    await devPage.goto(origin + '/', {waitUntil: 'load'});
-    await waitForCondition(
-      devPage,
-      () => Boolean(document.querySelector('[data-testid="open-detail"]')?.onclick),
-      null,
-      `${engineLabel} dev routeCheck hydration`,
-      devErrors,
-      timeoutMs,
-    );
-    await settleFrames(devPage, 2);
+    const {errors: devErrors} = await openPublication(devPage, origin, engineLabel, timeoutMs);
     const probe = await devPage.evaluate(async () => {
       const rc = document.body?.routeCheck;
       if (!rc || typeof rc.open !== 'function' || typeof rc.move !== 'function' || typeof rc.frame !== 'function') {
@@ -486,7 +482,6 @@ async function verifyDevelopmentRouteCheck(context, origin, engineLabel, timeout
       const afterPush = rc.frame();
       await rc.open('/other');
       const afterOpen = rc.frame();
-      await new Promise(resolve => setTimeout(resolve, 0));
       return {
         initialUrl: initial?.url ?? null,
         visitUrls: Array.isArray(initial?.visits) ? initial.visits.map(v => v[1]) : null,
@@ -494,7 +489,7 @@ async function verifyDevelopmentRouteCheck(context, origin, engineLabel, timeout
         afterOpenUrl: afterOpen?.url ?? null,
       };
     });
-    await settleFrames(devPage, 2);
+    await afterPaint(devPage);
     if (probe.error
         || probe.initialUrl !== '/'
         || !probe.visitUrls?.includes('/')
@@ -522,33 +517,7 @@ async function driveJourney(browser, origin, engineLabel, mode, {disableNavigati
   const context = await browser.newContext({viewport: VIEWPORT});
   try {
     const page = await context.newPage();
-    const errors = {pageErrors: [], unhandledRejections: [], consoleErrors: []};
-    page.on('pageerror', error => errors.pageErrors.push(String(error?.message ?? error)));
-    page.on('console', msg => {
-      if (msg.type() === 'error') errors.consoleErrors.push(msg.text());
-    });
-    await page.exposeFunction('__exactRecordUnhandledRejection', message => {
-      errors.unhandledRejections.push(String(message));
-    });
-    await page.addInitScript(disableNav => {
-      if (disableNav) {
-        Object.defineProperty(globalThis, 'navigation', {configurable: true, value: undefined});
-      }
-      addEventListener('unhandledrejection', event => {
-        globalThis.__exactRecordUnhandledRejection(String(event.reason?.message ?? event.reason));
-      });
-    }, disableNavigationApi);
-    await page.goto(origin + '/', {waitUntil: 'load'});
-    await waitForCondition(
-      page,
-      () => Boolean(document.querySelector('[data-testid="open-detail"]')?.onclick),
-      null,
-      `${engineLabel} hydration`,
-      errors,
-      timeoutMs,
-    );
-    await settleFrames(page, 2);
-
+    const {errors, wait} = await openPublication(page, origin, engineLabel, timeoutMs, disableNavigationApi);
     const identity = await page.evaluate(() => {
       const rc = document.body?.routeCheck;
       const hasCallableDevHost = Boolean(
@@ -591,32 +560,20 @@ async function driveJourney(browser, origin, engineLabel, mode, {disableNavigati
       throw new Error(`${engineLabel} (${mode}): release publication unexpectedly exposed document.body.routeCheck`);
     }
     const baseHistory = identity.historyLength;
-    const steps = [];
-
-    steps.push(await snapshotStep(page, 'initial', baseHistory));
+    const steps = [await snapshotStep(page, 'initial', baseHistory)];
+    const record = async name => {
+      await afterPaint(page);
+      steps.push(await snapshotStep(page, name, baseHistory));
+    };
 
     await focusKeyboardReachable(page, 'draft-input', `${engineLabel} draft-input`);
     await page.click('[data-testid="draft-input"]');
     await page.keyboard.type('exact-parity');
-    await waitForCondition(
-      page,
-      () => document.querySelector('[data-testid="draft-mirror"]')?.textContent === 'Draft: exact-parity',
-      null,
-      `${engineLabel} draft mirror`,
-      errors,
-      timeoutMs,
-    );
+    await wait('draft mirror', () => document.querySelector('[data-testid="draft-mirror"]')?.textContent === 'Draft: exact-parity');
     await assertKeyboardControl(page, 'draft-input', `${engineLabel} before Tab`, {requireFocused: true});
     const sequentialTabKey = engineLabel === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
     await page.keyboard.press(sequentialTabKey);
-    await waitForCondition(
-      page,
-      () => document.activeElement?.dataset?.testid === 'accept-toggle',
-      null,
-      `${engineLabel} sequential Tab to accept-toggle`,
-      errors,
-      timeoutMs,
-    );
+    await wait('sequential Tab to accept-toggle', () => document.activeElement?.dataset?.testid === 'accept-toggle');
     await assertKeyboardControl(page, 'accept-toggle', `${engineLabel} after Tab`, {requireFocused: true});
     const preSpaceToggle = await page.evaluate(() => {
       const t = document.querySelector('[data-testid="accept-toggle"]');
@@ -626,134 +583,68 @@ async function driveJourney(browser, origin, engineLabel, mode, {disableNavigati
       throw new Error(`${engineLabel} before Space: accept-toggle already changed (${JSON.stringify(preSpaceToggle)})`);
     }
     await page.keyboard.press('Space');
-    await waitForCondition(
-      page,
-      () => document.querySelector('[data-testid="accept-toggle"]')?.getAttribute('aria-checked') === 'true',
-      null,
-      `${engineLabel} accept toggle`,
-      errors,
-      timeoutMs,
-    );
-    await settleFrames(page, 2);
-    steps.push(await snapshotStep(page, 'typed-and-toggled', baseHistory));
+    await wait('accept toggle', () => document.querySelector('[data-testid="accept-toggle"]')?.getAttribute('aria-checked') === 'true');
+    await record('typed-and-toggled');
 
     await focusKeyboardReachable(page, 'open-dialog', `${engineLabel} open-dialog`);
     await page.keyboard.press('Enter');
-    await waitForCondition(
-      page,
-      () => document.querySelector('[data-testid="confirm-dialog"]')?.open === true,
-      null,
-      `${engineLabel} dialog open`,
-      errors,
-      timeoutMs,
-    );
-    await settleFrames(page, 2);
-    steps.push(await snapshotStep(page, 'dialog-open', baseHistory));
+    await wait('dialog open', () => document.querySelector('[data-testid="confirm-dialog"]')?.open === true);
+    await record('dialog-open');
 
     await page.keyboard.press('Escape');
-    await waitForCondition(
-      page,
-      () => document.querySelector('[data-testid="confirm-dialog"]')?.open === false,
-      null,
-      `${engineLabel} dialog close`,
-      errors,
-      timeoutMs,
-    );
-    await settleFrames(page, 3);
-    steps.push(await snapshotStep(page, 'dialog-dismissed', baseHistory));
+    await wait('dialog close', () => document.querySelector('[data-testid="confirm-dialog"]')?.open === false);
+    await record('dialog-dismissed');
 
     await focusKeyboardReachable(page, 'open-detail', `${engineLabel} open-detail`);
     await page.keyboard.press('Enter');
-    await waitForCondition(
-      page,
-      () => location.pathname === '/detail' && Boolean(document.querySelector('[data-testid="detail-heading"]')),
-      null,
-      `${engineLabel} push /detail`,
-      errors,
-      timeoutMs,
-    );
-    await settleFrames(page, 3);
-    steps.push(await snapshotStep(page, 'pushed-detail', baseHistory));
+    await wait('push /detail', () => location.pathname === '/detail' && Boolean(document.querySelector('[data-testid="detail-heading"]')));
+    await record('pushed-detail');
 
     await page.goBack();
-    await waitForCondition(
-      page,
-      () => {
-        const heading = document.querySelector('[data-testid="home-heading"]');
-        return location.pathname === '/'
-          && !document.querySelector('[data-testid="detail-heading"]')
-          && document.getElementById('panel-home')?.inert === false
-          && Boolean(heading)
-          && getComputedStyle(heading).visibility === 'visible';
-      },
-      null,
-      `${engineLabel} goBack /`,
-      errors,
-      backTimeoutMs,
-    );
-    await settleFrames(page, 4);
-    steps.push(await snapshotStep(page, 'back-home', baseHistory));
+    await wait('goBack /', () => {
+      const heading = document.querySelector('[data-testid="home-heading"]');
+      return location.pathname === '/'
+        && !document.querySelector('[data-testid="detail-heading"]')
+        && document.getElementById('panel-home')?.inert === false
+        && Boolean(heading)
+        && getComputedStyle(heading).visibility === 'visible';
+    }, backTimeoutMs);
+    await record('back-home');
 
     await focusKeyboardReachable(page, 'tab-other', `${engineLabel} tab-other`);
     await page.keyboard.press('Enter');
-    await waitForCondition(
-      page,
-      () => location.pathname === '/other'
-        && document.querySelector('[data-testid="tab-other"]')?.getAttribute('aria-selected') === 'true'
-        && document.getElementById('panel-other')?.inert === false,
-      null,
-      `${engineLabel} select /other`,
-      errors,
-      timeoutMs,
-    );
-    await settleFrames(page, 3);
-    steps.push(await snapshotStep(page, 'switched-other', baseHistory));
+    await wait('select /other', () => location.pathname === '/other'
+      && document.querySelector('[data-testid="tab-other"]')?.getAttribute('aria-selected') === 'true'
+      && document.getElementById('panel-other')?.inert === false);
+    await record('switched-other');
 
     await focusKeyboardReachable(page, 'tab-home', `${engineLabel} tab-home`);
     await page.keyboard.press('Enter');
-    await waitForCondition(
-      page,
-      () => {
-        const heading = document.querySelector('[data-testid="home-heading"]');
-        return location.pathname === '/'
-          && document.querySelector('[data-testid="tab-home"]')?.getAttribute('aria-selected') === 'true'
-          && document.getElementById('panel-home')?.inert === false
-          && Boolean(heading)
-          && getComputedStyle(heading).visibility === 'visible';
-      },
-      null,
-      `${engineLabel} select /`,
-      errors,
-      timeoutMs,
-    );
-    await settleFrames(page, 3);
-    steps.push(await snapshotStep(page, 'returned-home', baseHistory));
+    await wait('select /', () => {
+      const heading = document.querySelector('[data-testid="home-heading"]');
+      return location.pathname === '/'
+        && document.querySelector('[data-testid="tab-home"]')?.getAttribute('aria-selected') === 'true'
+        && document.getElementById('panel-home')?.inert === false
+        && Boolean(heading)
+        && getComputedStyle(heading).visibility === 'visible';
+    });
+    await record('returned-home');
 
     await page.goBack();
-    await waitForCondition(
-      page,
-      () => {
-        const heading = document.querySelector('[data-testid="other-heading"]');
-        return location.pathname === '/other'
-          && document.querySelector('[data-testid="tab-other"]')?.getAttribute('aria-selected') === 'true'
-          && document.getElementById('panel-other')?.inert === false
-          && Boolean(heading)
-          && getComputedStyle(heading).visibility === 'visible';
-      },
-      null,
-      `${engineLabel} back to /other`,
-      errors,
-      timeoutMs,
-    );
-    await settleFrames(page, 4);
-    steps.push(await snapshotStep(page, 'returned-other', baseHistory));
+    await wait('back to /other', () => {
+      const heading = document.querySelector('[data-testid="other-heading"]');
+      return location.pathname === '/other'
+        && document.querySelector('[data-testid="tab-other"]')?.getAttribute('aria-selected') === 'true'
+        && document.getElementById('panel-other')?.inert === false
+        && Boolean(heading)
+        && getComputedStyle(heading).visibility === 'visible';
+    });
+    await record('returned-other');
 
     return {
       engine: engineLabel,
       userAgent: identity.userAgent,
-      pageErrors: errors.pageErrors,
-      unhandledRejections: errors.unhandledRejections,
-      consoleErrors: errors.consoleErrors,
+      ...errors,
       steps,
     };
   } finally {
@@ -960,6 +851,7 @@ test('comparator refuses same-engine UA, runtime errors, position/size/gap/NaN d
 
   // Comment-only, string-only, non-callable, computed, removed, partial-release, HTML/SVG/ShadowDOM parser, and WHATWG script-type edge cases.
   for (const invalidDev of [
+    `<html><head><meta http-equiv="Content-Security-Policy" content="script-src 'none'"><script>(()=>{const hostSlots=[];r.routeCheck.open=()=>{};})();</script></head></html>`,
     '<html><script>(()=>{/* hostSlots r.routeCheck.open=()=>{} */})();</script></html>',
     '<html><script>(()=>{const s="const hostSlots=[];r.routeCheck.open=()=>{}";})();</script></html>',
     '<html><script>(()=>{const hostSlots=[];r.routeCheck.open=1;})();</script></html>',
@@ -988,6 +880,7 @@ test('comparator refuses same-engine UA, runtime errors, position/size/gap/NaN d
       .toContain('missing executable development host statements');
   }
   for (const invalidRelease of [
+    '<html><script>const hostSlots=[];\n//# sourceURL=activation.js\n</script></html>',
     '<html><script>(()=>{const hostSlots=[];})();</script></html>',
     '<html><script>(()=>{r.routeCheck.open=()=>{};})();</script></html>',
     '<html><script data-type="application/json">(()=>{const hostSlots=[];})();</script></html>',

@@ -1031,7 +1031,8 @@ for (const mode of ['default', '--loopback', '--lan']) {
       expect(index.status).toBe(200);
       expect(await index.text()).toContain('# Exact Docs');
       expect((await fetch(url + '/docs/start.md')).headers.get('content-type')).toContain('text/markdown');
-      const lan = Object.values(networkInterfaces()).flat().find(a => a && !a.internal && a.family === 'IPv4');
+      const interfaces = Object.values(networkInterfaces()).flatMap(rows => rows ?? []);
+      const lan = interfaces.find(({ family, internal }) => family === 'IPv4' && !internal);
       if (!lan) throw new Error('the LAN binding check needs a non-loopback IPv4 interface');
       const response = await fetch(`http://${lan.address}:${new URL(url).port}/llms.txt`, { signal: AbortSignal.timeout(2000) }).catch(() => null);
       if (mode === '--lan') expect(response?.status).toBe(200);

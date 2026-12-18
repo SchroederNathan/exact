@@ -74,6 +74,12 @@ import UIKit
     private func accessExposed(_ id: UInt32, in scene: Snapshot) -> Bool {
       scene.node(id) != nil && !scene.inert(id) && !accessHidden(id)
     }
+    private func statusExposed(_ id: UInt32, _ role: SceneRole, in scene: Snapshot) -> Bool {
+      guard role == .status, let view = views[id], chromeOwnsReadoutView(self, id, view),
+        let inert = chromeReadoutInert(self, id, scene)
+      else { return accessExposed(id, in: scene) }
+      return !inert && !accessHidden(id)
+    }
     func accessPathHidden(_ id: UInt32, in scene: Snapshot, covered: Set<UInt32>?) -> Bool {
       var at = Int64(id)
       while let node = UInt32(exactly: at) {
@@ -198,7 +204,8 @@ import UIKit
       }
       #if !ACCESSIBILITY_HIDDEN
         view.accessibilityElementsHidden =
-          (inert() ?? snapshot.inert(id)) || hidesAccess(state)
+          (inert() ?? chromeReadoutInert(self, id, snapshot) ?? snapshot.inert(id))
+          || hidesAccess(state)
       #endif
       if role == .separator || previous & SceneState.valued != 0 {
         syncSeparatorHook(self, view, id, false)
@@ -211,7 +218,7 @@ import UIKit
     }
     func accessibleTree(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
       guard let snapshot = snapshot else { return [] }
-      let covered = coveredSearchRoots(self)
+      let covered = coveredControllerRoots(self)
       // UIKit can request a sheet or route directly, below a hidden group.
       if let root, let parent = UInt32(exactly: snapshot.parent(root)),
         accessPathHidden(parent, in: snapshot, covered: covered)
@@ -334,7 +341,7 @@ import UIKit
     }
     func announceModal() {
       guard let snapshot = snapshot, openModal != nil || snapshot.hasModal else { return }
-      let covered = coveredSearchRoots(self)
+      let covered = coveredControllerRoots(self)
       let open = snapshot.order.last {
         snapshot.role($0).access?.modal == true
           && accessReachable($0, in: snapshot, covered: covered)
@@ -404,9 +411,19 @@ import UIKit
         #if NAV_CHROME
           let coverage =
             revision.covered.map(\.node)
-            + revision.removals.compactMap {
-              $0.table == SceneTable.covered.rawValue ? UInt32(exactly: $0.key) : nil
+            + revision.removals.compactMap { row -> UInt32? in
+              guard let id = UInt32(exactly: row.key) else { return nil }
+              if row.table == SceneTable.covered.rawValue { return id }
+              guard chromeReadoutsEnabled(self), row.table == SceneTable.chromeitem.rawValue,
+                let old: ExactSceneChromeItem = scene.row(id, .chromeitem),
+                (old.flags & chromeReadoutFlag) != 0
+              else { return nil }
+              return id
             }
+            + (chromeReadoutsEnabled(self)
+              ? revision.chrome_items.compactMap {
+                ($0.flags & chromeReadoutFlag) != 0 ? $0.node : nil
+              } : [])
         #else
           let coverage: [UInt32] = []
         #endif
@@ -431,7 +448,7 @@ import UIKit
         func status(_ id: UInt32, _ covered: Set<UInt32>?) -> (UInt32, String)? {
           guard let node = scene.node(id), covered?.contains(id) != true else { return nil }
           let role = scene.role(id)
-          guard role == .status || role == .alert, accessExposed(id, in: scene),
+          guard role == .status || role == .alert, statusExposed(id, role, in: scene),
             accessState(id) & SceneState.liveOff == 0
           else { return nil }
           var parent = scene.parent(id)
@@ -462,7 +479,7 @@ import UIKit
         #else
           let previous = candidates(before)
         #endif
-        let previousCover = previous.isEmpty ? nil : coveredSearchRoots(self)
+        let previousCover = previous.isEmpty ? nil : coveredControllerRoots(self)
         let prior = Dictionary(
           uniqueKeysWithValues: previous.compactMap { id in
             status(id, previousCover).map { (id, $0) }
@@ -501,7 +518,7 @@ import UIKit
           // in the applied scene's order, whichever row named it. An id says which node
           // and never which is announced first.
           let now = CACurrentMediaTime()
-          let currentCover = visits.isEmpty ? nil : coveredSearchRoots(self)
+          let currentCover = visits.isEmpty ? nil : coveredControllerRoots(self)
           let changed = visits.compactMap { id -> (UInt32, String, Bool)? in
             guard let (generation, text) = status(id, currentCover), !text.isEmpty,
               prior[id]?.0 != generation || prior[id]?.1 != text
@@ -574,7 +591,9 @@ import UIKit
         func project(_ id: UInt32, _ inert: ((UInt32) -> Bool)? = nil) -> Bool {
           guard projected.insert(id).inserted else { return false }
           guard let view = views[id] else { return true }
-          let hidden = (inert?(id) ?? scene.inert(id)) || concealed(Int64(id))
+          let hidden =
+            (inert?(id) ?? chromeReadoutInert(self, id, scene) ?? scene.inert(id))
+            || concealed(Int64(id))
           if view.accessibilityElementsHidden != hidden {
             view.accessibilityElementsHidden = hidden
           }
@@ -603,6 +622,14 @@ import UIKit
   func disposeAccess(_ view: SessionView) { view.clearAccessibilityState() }
 #endif
 
+@MainActor
+func coveredControllerRoots(_ host: SessionView) -> Set<UInt32>? {
+  let covered = coveredSearchRoots(host)
+  guard let panes = coveredArrangementRoots(host) else { return covered }
+  return covered?.union(panes) ?? panes
+}
+
+@inline(__always) private func coveredArrangementRoots<T: UIView>(_: T) -> Set<UInt32>? { nil }
 @inline(__always) func coveredSearchRoots<T: UIView>(_: T) -> Set<UInt32>? { nil }
 @inline(__always) private func syncSeparatorHook<T: UIView>(_: T, _: UIView, _: UInt32, _: Bool) {}
 @inline(__always) private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
@@ -616,3 +643,9 @@ import UIKit
 private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {
   view.accessibilityTraits = traits
 }
+
+@MainActor @inline(__always) private func chromeReadoutsEnabled<T: UIView>(_: T) -> Bool { false }
+@MainActor @inline(__always)
+private func chromeOwnsReadoutView<T: UIView>(_: T, _: UInt32, _: UIView) -> Bool { false }
+@MainActor @inline(__always)
+private func chromeReadoutInert<T: UIView>(_: T, _: UInt32, _: Snapshot) -> Bool? { nil }
