@@ -538,13 +538,17 @@ for(const name of ['blur-guard-save','blur-guard-save-release']){
    return [prepared,read()];
   })()`),mutate,"document.querySelector('[data-testid=allowed]')?.textContent==='true'",
    `(${trackResets})();window.fetch=async()=>Response.json({ok:true})`);
-  const published=path=>[['store',path,'/login',true],['message',path,'/login',true]];
+  const published=path=>[['store',path,path,true],['message',path,path,true]];
   const reset=['/login','/login','/login',['login'],'false',true,published('/login'),[]];
   for(const button of ['prepare','prepare-visit']){
    const visit=button==='prepare-visit',path=visit?'/detail':'/';
    const saved=[path,path,'/login',visit?['home','detail']:['home'],'true',false,[],[]];
    expect(await run(button)).toEqual([saved,reset]);
   }
+  const [signedOut]=await run('reset-save');
+  expect(signedOut).toEqual(['/login','/login','/',['login'],'false',true,published('/login'),[]]);
+  const [wrong]=await run('reset-save',s=>once(s,'n:routeTabNonce,u:routeTop()[2]',"n:routeTabNonce,u:'/'"));
+  expect(wrong[6]).toEqual([['store','/login','/',true],['message','/login','/',true]]);
   const [advanced]=await run('prepare',s=>once(s,'!==saved.fence','===saved.fence'));
   expect(advanced).toEqual(['/','/','/login',['home'],'true',true,published('/'),[]]);
   const [retained]=await run('prepare-visit',s=>once(s,'nav.next<=next||','nav.next<=next||false&&'));
@@ -663,10 +667,10 @@ for(const name of ['blur-guard','blur-guard-release','blur-guard-cold-release'])
   expect(after).toEqual([target,target,target,after[3],[['store',target,target,true],['message',target,target,true]],[]]);
   expect(before).toEqual(cold?home:after);
   const stale=await run(true,s=>once(s,(s.includes('$c.routeFenceNext=saved.fence;')?'$c.':'')+'routeFenceNext=saved.fence;',''));
-  expect(stale[2][4]).toEqual([['store','/detail',target,true],['message','/detail',target,true]]);
-  const early=await run(true,s=>once(s,'routeFenceBump(d.url);','routeFenceBump(d.url);routeFenceCommit();'));
+  expect(stale[2][4]).toEqual([['store','/detail','/detail',true],['message','/detail','/detail',true]]);
+  const early=await run(true,s=>once(s,'routeFenceBump();','routeFenceBump();routeFenceCommit();'));
   expect(early[1][4]).toHaveLength(cold?4:2);
-  expect(early[1][4][0]).toEqual(['store','/',target,false]);
+  expect(early[1][4][0]).toEqual(['store','/','/detail',false]);
  });
 }
 

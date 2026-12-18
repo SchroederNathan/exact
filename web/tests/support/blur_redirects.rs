@@ -214,6 +214,10 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
   action prepareVisit:
     saved = reset(nav, "/login")
     nav = push(nav, "/detail")
+  action resetAndSave:
+    blocked = true
+    nav = reset(nav, "/login")
+    saved = reset(saved, "/")
   action signOut:"#,
     );
     let saved = replace_fixture(
@@ -224,6 +228,8 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         text "Prepare"
       button press=prepareVisit testId="prepare-visit":
         text "Prepare and visit"
+      button press=resetAndSave testId="reset-save":
+        text "Reset and save"
       button press=visit"#,
     );
     super::covered_publications("blur-guard-save", &saved);
