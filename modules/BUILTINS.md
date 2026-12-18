@@ -16,7 +16,7 @@ nothing.
 | Built-in | Web | iOS | Android | macOS | Linux |
 |---|---|---|---|---|---|
 | `exactTime`, `exactViewport`, `exactPage` | Yes | Yes | Yes | Yes | Yes |
-| `exactDelivery` | No | Yes | Yes | Yes | Yes |
+| `exactDelivery` | No | Accepted | Accepted | Accepted | Yes |
 | `openURL`, `share` | Yes | Yes | No | Yes | No |
 | `copyText` | Yes | Yes | Yes | Yes | Yes |
 | `haptic` | No | Yes | Accepted | Accepted | Accepted |
@@ -63,13 +63,20 @@ lists the fields of each resource.
 
 ## Read the app's release
 
-`exactDelivery()` gives the installed release of a native app, such as
-`version`, `buildNumber` and `staged`. `staged` is `true` when an update is
-ready to use. Call `deliveryActivate()` to switch to it. On Linux,
-`deliveryActivate()` and `deliveryCheck()` require a signed live-update
-setup (`host.linux.updates` in `app.json` and `delivery.json`) and are
-refused in standalone apps; `buildNumber` reads `host.linux.buildNumber` or
-`app.buildNumber` in `app.json` (or `--build-number` on a release build).
+On Linux, `exactDelivery()` gives the installed `version` and
+`buildNumber`. If you read `buildNumber`, set `host.linux.buildNumber`
+or `app.buildNumber` in `app.json` to a numeric string, or pass
+`--build-number` on a release build.
+
+With [live updates](../docs/site/pages/platforms/linux.md#signed-updates)
+enabled, `deliveryCheck()` checks for an update. When a compatible
+update is ready, `staged` turns `true` and `deliveryActivate()` switches
+to it. Standalone Linux apps and `"nextLaunch"` builds refuse both
+commands.
+
+On iOS, Android and macOS, `exact check` accepts the example below and
+refuses `deliveryCheck()`. The version and build number stay empty,
+`staged` stays `false` and `deliveryActivate()` has no effect.
 
 ```contract
 type Delivery = {

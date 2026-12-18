@@ -180,10 +180,7 @@ where
                 row.properties
                     .string(StringProperty::Id)
                     .is_some_and(|id| id == name)
-                    && self
-                        .judge_wake(&reader, &shown, row.id)
-                        .is_some_and(|r| r.eligible)
-                    && self.on_open_surface(&reader, row.id)
+                    && self.shown_mount(&reader, &shown, row.id).is_some()
             });
         let Some((row, _)) = target else {
             return Ok(());

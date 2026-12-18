@@ -4,7 +4,7 @@ use super::{
 };
 use crate::mutations::{ElementRef, ScriptAction};
 
-fn plain_block(s: &Resolved) -> bool {
+pub(super) fn plain_block(s: &Resolved) -> bool {
     s.unstyled && s.display == Display::Block && s.writing == Writing::default()
 }
 
