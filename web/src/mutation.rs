@@ -1426,7 +1426,7 @@ pub(crate) fn script(
         page.region_edits.push(Edit::at(
             end - (tail_length - adopt),
             &js[adopt..tail_length - "})();</script>".len()],
-            None,
+            Some(String::new()),
         ));
     }
     page.edit_activation = edit_tables.map(|tables| {

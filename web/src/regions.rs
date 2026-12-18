@@ -86,9 +86,10 @@ impl Draft {
 pub(crate) struct Edit {
     range: std::ops::Range<usize>,
     source: String,
+    /// The shared URL codec gets its name after the documents are emitted.
+    /// Leave its body open until then.
     body: Option<String>,
     covering: bool,
-    route_url: bool,
 }
 
 impl Edit {
@@ -98,7 +99,6 @@ impl Edit {
             source: source.into(),
             body,
             covering: false,
-            route_url: false,
         }
     }
 
@@ -109,9 +109,7 @@ impl Edit {
     }
 
     pub(crate) fn route_url(start: usize) -> Self {
-        let mut edit = Self::at(start, "", None);
-        edit.route_url = true;
-        edit
+        Self::at(start, "", None)
     }
 
     pub(crate) fn template(
@@ -154,7 +152,6 @@ fn continuation(
     script: &str,
     document: &Document,
     view: &str,
-    live: &str,
     handoff: Handoff<'_>,
     local: bool,
 ) -> Result<String, String> {
@@ -227,11 +224,7 @@ fn continuation(
             ));
         }
         js.push_str(&script[at..edit.range.start]);
-        if edit.route_url {
-            js.push_str(route_url);
-        } else {
-            js.push_str(edit.body.as_deref().unwrap_or(live));
-        }
+        js.push_str(edit.body.as_deref().unwrap_or(route_url));
         at = edit.range.end;
     }
     js.push_str(&script[at..end]);
@@ -359,7 +352,7 @@ pub(crate) fn split(
     if let Some(url) = url {
         let replaced: BTreeSet<_> = outcome.scripted.iter().chain(&outcome.stripped).collect();
         for (file, document) in scripts.iter().filter(|(file, _)| !replaced.contains(file)) {
-            if let Some(edit) = document.edits.iter().find(|edit| edit.route_url) {
+            if let Some(edit) = document.edits.iter().find(|edit| edit.body.is_none()) {
                 let at = document.activation.start + edit.range.start;
                 files
                     .get_mut(file)
