@@ -3,8 +3,8 @@ css/CSS2	18	14	0	4	0	0	c88f42b1bfb934c13b063091ba354ac5eba0110bc8ead752fe9f25d59
 css/css-align	107	66	0	41	0	0	fc6b8518584a21126a6d587276a5b464a2c816e04d95b5270af51a5892222bbb
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	118	0	117	0	0	85fdc92ae8b9948f7687f6f1e4079e5e333ca42f3fe65819f25ac995aea17e43
-css/css-grid	574	230	0	344	0	0	347448b09f25b072c53e05379876367fc14fc3062ff024722e580f61fc638d19
+css/css-flexbox	235	121	0	114	0	0	a06ebfc286215886095348895544457984b468814851475a87095868812582f8
+css/css-grid	574	233	0	341	0	0	6f7e824cd28c648ae343837b4aa20250de4f0279eacb9f97d390a18de7e2852e
 css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-sizing	100	45	0	55	0	0	c74fe1b2bb1d8c6581879786b5a4b0379127a850ffdcf76f0158a2d0c069fc10
 css/css-values	10	5	0	5	0	0	d5d5b8d11b4eb3640e3e269bbe75a6ce034d70b965edea27dca035d5bec5bbfe
@@ -155,6 +155,9 @@ css/css-flexbox/alignment/flex-align-baseline-004.html
 css/css-flexbox/alignment/flex-align-baseline-005.html
 css/css-flexbox/alignment/flex-align-baseline-006.html
 css/css-flexbox/alignment/flex-align-baseline-007.html
+css/css-flexbox/alignment/flex-align-baseline-fieldset-001.html
+css/css-flexbox/alignment/flex-align-baseline-fieldset-002.html
+css/css-flexbox/alignment/flex-align-baseline-fieldset-003.html
 css/css-flexbox/alignment/flex-content-alignment-with-abspos-001.html
 css/css-flexbox/box-sizing-min-max-sizes-001.html
 css/css-flexbox/column-flex-child-with-overflow-scroll.html
@@ -228,6 +231,9 @@ css/css-grid/alignment/grid-align-baseline-001.html
 css/css-grid/alignment/grid-align-baseline-002.html
 css/css-grid/alignment/grid-align-baseline-003.html
 css/css-grid/alignment/grid-align-baseline-004.html
+css/css-grid/alignment/grid-align-baseline-fieldset-001.html
+css/css-grid/alignment/grid-align-baseline-fieldset-002.html
+css/css-grid/alignment/grid-align-baseline-fieldset-003.html
 css/css-grid/alignment/grid-alignment-implies-size-change-001.html
 css/css-grid/alignment/grid-alignment-implies-size-change-002.html
 css/css-grid/alignment/grid-alignment-implies-size-change-003.html
