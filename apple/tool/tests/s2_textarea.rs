@@ -13,7 +13,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const WITNESS: &str = "textarea-collapses-bidi-selection";
@@ -441,16 +441,15 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let mutated = compile("mutated", true, &inputs);
 
     let refused = automation::with_simulator("textarea", |sim| {
-        let run = |bin: &Path, name: &str, seconds| {
-            simctl_output(
-                &["spawn", &sim.id, bin.to_str().unwrap(), name],
-                Duration::from_secs(seconds),
-            )
-            .unwrap()
+        let run = |bin: &Path, name: &str, limit| {
+            simctl_output(&["spawn", &sim.id, bin.to_str().unwrap(), name], limit).unwrap()
         };
-        // The first UIKit process also waits for services starting after SpringBoard.
-        for (bin, seconds) in [(&canvas, 120), (&core, 30), (&mutated, 30)] {
-            let output = run(bin, "clean", seconds);
+        // Keyboard services can still be starting on the second launch.
+        // Carry unused startup time forward through the three clean runs.
+        let start = Instant::now();
+        for (bin, seconds) in [(&canvas, 120), (&core, 150), (&mutated, 180)] {
+            let remaining = Duration::from_secs(seconds).saturating_sub(start.elapsed());
+            let output = run(bin, "clean", remaining);
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 output.status.success()
@@ -460,7 +459,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
             );
         }
         let refuse = |bin: &Path, name: &str, expected: &str| {
-            let output = run(bin, name, 30);
+            let output = run(bin, name, Duration::from_secs(30));
             assert_eq!(output.status.code(), Some(2), "{name}: {output:?}");
             let stderr = String::from_utf8_lossy(&output.stderr);
             let observed = stderr
