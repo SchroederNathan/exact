@@ -497,6 +497,27 @@ fn seeded_linux_provider_needs_its_own_clipboard_grant() {
 }
 
 #[test]
+fn seeded_linux_view_command_requires_a_single_delivery_and_typed_fields() {
+    let app = App::new();
+    app.file("app.json", r#"{"packages":["local/lens"]}"#);
+    app.file("modules/lens/linux/lib.rs", "");
+    app.file(
+        "modules/lens/module.contract",
+        "module:\n  view lens-finder:\n    command focus(delay: boolean) once\n    command reset() once\n",
+    );
+    let mut schema = load(&app.0, "local/lens", Target::Linux).unwrap();
+    let generated = crate::codegen::generate_linux(&schema).unwrap();
+    assert!(generated.contains("fn command(&mut self, command: Command)"));
+    assert!(generated.contains("delay: bool"));
+    assert!(generated.contains("Command::Reset"));
+    schema.views[0].commands[0].replay = ViewReplayPolicy::ReplaySafe;
+    assert!(crate::codegen::generate_linux(&schema).is_err());
+    schema.views[0].commands[0].replay = ViewReplayPolicy::Once;
+    schema.views[0].commands[0].args[0].optional = true;
+    assert!(crate::codegen::generate_linux(&schema).is_err());
+}
+
+#[test]
 fn seeded_linux_provider_camera_needs_a_press_and_its_own_grant() {
     let app = App::new();
     let id = "local/lens";
@@ -595,4 +616,28 @@ fn seeded_linux_provider_is_one_rooted_source_bound_to_the_release() {
         std::os::unix::fs::symlink("../module.contract", dir.join("lib.rs")).unwrap();
         assert!(linux().is_err());
     }
+}
+
+#[test]
+fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
+    let app = App::new();
+    app.file(
+        "modules/scanner/module.contract",
+        "module:\n  requires photos.library\n  present scan() -> string\n",
+    );
+    let record = |purpose: &str| {
+        let doc = serde_json::json!({
+            "packages":["local/scanner"],"grants":["photos.library"],
+            "apple":{"permissions":{"NSPhotoLibraryUsageDescription":purpose}}
+        });
+        app.file("app.json", &doc.to_string());
+        release_for(&app.0, Target::Ios, "shop", &["local/scanner"])
+    };
+    let reader = record("Read test album").unwrap();
+    assert!(reader
+        .check(&record("Read a different album").unwrap())
+        .is_err());
+    assert!(record("  ")
+        .unwrap_err()
+        .contains("NSPhotoLibraryUsageDescription"));
 }

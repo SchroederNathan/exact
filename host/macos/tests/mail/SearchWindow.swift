@@ -47,6 +47,7 @@ extension ExactMacAppDelegate {
       until("mount compact toolbar") { search()?.searchField.window === window }
     }
     guard let item = search(), let id = find("search") else { fatalError("search disappeared") }
+    check((window.toolbarStyle == .unifiedCompact) == expectsWorker)
     let field = item.searchField
     check(field.placeholderString == "Find mail" && field.isEnabled)
     check(!window.toolbar!.items.contains { $0.label == "Action" })
@@ -65,9 +66,44 @@ extension ExactMacAppDelegate {
     guard let editor = field.currentEditor() as? NSTextView else { fatalError("missing editor") }
     editor.insertText("fuji", replacementRange: NSRange(location: 0, length: 0))
     until("results") { text("echo") == "Query: fuji" }
+    let original = host.additionalSafeAreaInsets
+    func checkSplit(_ width: Int, _ left: Int, _ right: Int) {
+      guard let page = find("page"), let pane = host.views[page],
+        let inner = find("safe-detail").flatMap({ host.views[$0] }),
+        let action = find("swap").flatMap({ host.views[$0] }) as? SceneControlView
+      else { fatalError("missing detail controls") }
+      func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: host) }
+      var extra = original
+      extra.left += CGFloat(left)
+      extra.right += CGFloat(right)
+      host.additionalSafeAreaInsets = extra
+      let origin: CGFloat = width == 390 ? 0 : 320
+      let deadline = Date().addingTimeInterval(3)
+      until("displayed split at \(width) with \(extra)") {
+        if Date() > deadline {
+          fatalError(
+            "split at \(width), host \(host.safeAreaRect), scene \(String(describing: host.snapshot?.node(page)?.x)), pane \(frame(pane)), inner \(frame(inner)), action \(frame(action))"
+          )
+        }
+        guard host.bounds.width == CGFloat(width), host.safeAreaInsets.left == extra.left,
+          host.safeAreaInsets.right == extra.right, host.snapshot?.node(page)?.x == Float(origin)
+        else { return false }
+        let safe = frame(pane).intersection(host.safeAreaRect)
+        return frame(pane).minX == origin && frame(pane).maxX == CGFloat(width)
+          && frame(inner).minX == safe.minX && frame(inner).maxX == safe.maxX
+          && frame(action).maxX == safe.maxX - 16
+      }
+      check(!window.styleMask.contains(.fullSizeContentView))
+      let center = NSPoint(x: frame(action).midX, y: frame(action).midY)
+      check(host.contentHit(at: host.convert(center, to: nil)) === action)
+      check(action.isAccessibilityElement() && action.accessibilityLabel() == "Swap")
+    }
     editor.setSelectedRange(NSRange(location: 1, length: 2))
     press("neighbor")
     until("neighbor") { window.toolbar?.items.contains { $0.label == "Hide" } == true }
+    let buttons = window.toolbar!.items
+    check(buttons.first { $0.label == "Folders" }?.isNavigational == true)
+    check(buttons.first { $0.label == "Hide" }?.isNavigational == false)
     check(search() === item && field.currentEditor() === editor)
     check(editor.selectedRange() == NSRange(location: 1, length: 2))
     check(host.activeFocusedMacNodeId() == id)
@@ -83,6 +119,13 @@ extension ExactMacAppDelegate {
         revision: scene.header.revision, node: neighbor, generation: button.generation)
       check(postAppPress(session, target, scene))
       host.take()
+    }
+    let marked = editor.markedRange()
+    for right in [68, 0] {
+      checkSplit(990, 0, right)
+      check(search() === item && field.currentEditor() === editor)
+      check(editor.hasMarkedText() && editor.markedRange() == marked && editor.string == "f海i")
+      check(text("echo") == "Query: fuji" && text("events") == "FBF")
     }
     publish("neighbor")
     until("remove neighbor") { window.toolbar?.items.contains { $0.label == "Hide" } == false }
@@ -147,38 +190,9 @@ extension ExactMacAppDelegate {
     press("block")
     until("drain late callback") { search()?.searchField.isEnabled == false }
     check(text("echo") == "Query: fuji" && text("events") == "FBFSBFFFF")
-    guard let page = find("page"), let pane = host.views[page],
-      let inner = find("safe-detail").flatMap({ host.views[$0] }),
-      let action = find("swap").flatMap({ host.views[$0] }) as? SceneControlView
-    else { fatalError("missing detail controls") }
-    let original = host.additionalSafeAreaInsets
-    func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: host) }
     for (width, left, right) in [(990, 0, 68), (990, 68, 0), (390, 68, 0), (990, 0, 0)] {
       window.setContentSize(NSSize(width: width, height: 688))
-      var extra = original
-      extra.left += CGFloat(left)
-      extra.right += CGFloat(right)
-      host.additionalSafeAreaInsets = extra
-      let origin: CGFloat = width == 390 ? 0 : 320
-      let deadline = Date().addingTimeInterval(3)
-      until("displayed split at \(width) with \(extra)") {
-        if Date() > deadline {
-          fatalError(
-            "split at \(width), host \(host.safeAreaRect), scene \(String(describing: host.snapshot?.node(page)?.x)), pane \(frame(pane)), inner \(frame(inner)), action \(frame(action))"
-          )
-        }
-        guard host.bounds.width == CGFloat(width), host.safeAreaInsets.left == extra.left,
-          host.safeAreaInsets.right == extra.right, host.snapshot?.node(page)?.x == Float(origin)
-        else { return false }
-        let safe = frame(pane).intersection(host.safeAreaRect)
-        return frame(pane).minX == origin && frame(pane).maxX == CGFloat(width)
-          && frame(inner).minX == safe.minX && frame(inner).maxX == safe.maxX
-          && frame(action).maxX == safe.maxX - 16
-      }
-      check(!window.styleMask.contains(.fullSizeContentView))
-      let center = NSPoint(x: frame(action).midX, y: frame(action).midY)
-      check(host.contentHit(at: host.convert(center, to: nil)) === action)
-      check(action.isAccessibilityElement() && action.accessibilityLabel() == "Swap")
+      checkSplit(width, left, right)
     }
   }
 }

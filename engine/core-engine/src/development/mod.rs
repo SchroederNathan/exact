@@ -16,6 +16,8 @@ use std::rc::Rc;
 mod authored_scroll;
 mod menus;
 mod named;
+mod offline_images;
+mod viewport;
 
 /// One turn's detail, beside the turn of the same index.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,8 +54,8 @@ impl std::fmt::Display for Place {
     }
 }
 
-/// A presented mount and its nearest ancestor with a mount identity.
-pub type SelectionMount = (Mounted, Option<Node>);
+/// A mount, its nearest mounted ancestor and the calls enclosing its innermost use.
+pub type SelectionMount = (Mounted, Option<Node>, Vec<u32>);
 
 /// A region that keeps a declared node out of the scene now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,7 +180,9 @@ impl Compiled {
 
 #[derive(Clone)]
 pub(super) struct DevState {
-    authored: bool,
+    pub(super) authored: bool,
+    pub(super) focused_field: Option<(exact_core::SlotId, u32)>,
+    pub(super) tracks_context: bool,
     pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
     directory: PathBuf,
     locations: Rc<Locations>,
@@ -188,6 +192,8 @@ pub(super) struct DevState {
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
+    offline_images: Option<Box<offline_images::Images>>,
+    sizes: Option<Box<viewport::Sizes>>,
     #[cfg(debug_assertions)]
     visits: core::cell::Cell<usize>,
 }
@@ -196,6 +202,8 @@ impl DevState {
     fn new(locations: Locations, viewport: Viewport) -> Self {
         Self {
             authored: false,
+            focused_field: None,
+            tracks_context: false,
             open_menu: None,
             directory: PathBuf::from("."),
             locations: locations.into(),
@@ -204,18 +212,42 @@ impl DevState {
             details: BTreeMap::new(),
             viewport,
             scroll_requests: None,
+            offline_images: None,
+            sizes: None,
             #[cfg(debug_assertions)]
             visits: Default::default(),
         }
     }
 
-    fn at_node(&mut self, declaration: u32) -> Option<Source> {
-        let site = self.locations.table.get(0, u64::from(declaration))?;
+    pub(super) fn opened(&mut self) {
+        self.focused_field = None;
+        self.tracks_context = false;
+        self.open_menu = None;
+        if let Some(images) = self.offline_images.as_mut() {
+            **images = Default::default();
+        }
+        if let Some(sizes) = self.sizes.as_mut() {
+            **sizes = Default::default();
+        }
+        if let Some(requests) = self.scroll_requests.as_mut() {
+            requests.clear();
+        }
+    }
+
+    fn source(&mut self, kind: u8, key: u64) -> Option<Source> {
+        let site = self.locations.table.get(kind, key)?;
         Some(intern_location(
             Path::new(&site.path),
             site.range,
             &mut self.files,
         ))
+    }
+}
+
+impl InspectionState {
+    pub(super) fn locate_write(&mut self, mut write: Write, pc: Option<u64>) -> Write {
+        write.source = pc.and_then(|key| self.dev.as_mut()?.source(1, key));
+        write
     }
 }
 
@@ -302,6 +334,53 @@ impl CoreEngine {
         Self::development(app, session, accounts, true)
     }
 
+    /// Run one clock input. A virtual seek gives the host a chance to answer
+    /// released work before advancing beyond that deadline.
+    pub fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        use exact_core_plan::TIMER_FIRE_LIMIT;
+        let refused = "the Contract test's Clock was refused";
+        let now = self.now_ms();
+        let (by, seek) = match step {
+            TestClock::Advance(ms) => (ms, Some((now + ms, 0))),
+            TestClock::Resume { until_ms, fired } if fired <= TIMER_FIRE_LIMIT => {
+                (until_ms - now, Some((until_ms, fired)))
+            }
+            TestClock::Resume { .. } => return Err(refused.into()),
+            TestClock::RealSlice(ms) => (ms, None),
+        };
+        let input = Event::Clock { by_ms: Some(by) };
+        if self.posted_len() != 0 || self.post(input) != Verdict::Queued {
+            return Err(refused.into());
+        }
+        let start = self.log.turns.len();
+        self.timing.seek = seek;
+        let verdict = self.run();
+        self.timing.seek = None;
+        let turns = &self.log.turns[start..];
+        // A pause or budget refusal has no final cutoff turn. Every recorded
+        // clock turn in that batch is a fire, including those with zero delta.
+        let fired = seek.map_or(0, |(_, fired)| fired) + turns.len();
+        if verdict == Verdict::CommitRefused {
+            if let Some(turn) = turns.iter().find(|t| t.verdict == Verdict::CommitRefused) {
+                return Err(self
+                    .detail(turn.index)
+                    .and_then(|d| d.refusal.clone())
+                    .unwrap_or_else(|| verdict.fix().into()));
+            }
+            if fired == TIMER_FIRE_LIMIT {
+                return Err(format!(
+                    "The clock step exceeded the limit of {TIMER_FIRE_LIMIT} timer fires. Split the advance into smaller `clock +N` steps."
+                ));
+            }
+        }
+        if verdict != Verdict::Accepted {
+            return Err(refused.into());
+        }
+        Ok(seek.and_then(|(until_ms, _)| {
+            (self.now_ms() < until_ms).then_some(TestClock::Resume { until_ms, fired })
+        }))
+    }
+
     fn development(
         app: &Compiled,
         session: u64,
@@ -342,7 +421,18 @@ impl CoreEngine {
         };
         let mut dev = app.dev.clone();
         dev.authored = test;
-        dev.scroll_requests = (test && authored_scroll::bound(&app.plan)).then(BTreeMap::new);
+        if test {
+            dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);
+            dev.offline_images = offline_images::configured(&app.plan);
+            if app
+                .plan
+                .handlers
+                .iter()
+                .any(|h| h.event == EventKind::Resize)
+            {
+                dev.sizes = Some(Box::default());
+            }
+        }
         engine.inspect.dev = Some(Box::new(dev));
         Ok(engine)
     }
@@ -400,7 +490,7 @@ where
         if declaration == exact_core_plan::lists::VIEW {
             return None;
         }
-        let use_id = use_id_for(session.core(), id);
+        let use_id = session.component_use_chain(id).last().copied();
         #[cfg(debug_assertions)]
         if !self.plan().component_uses.is_empty() {
             if let Some(dev) = self.inspect.dev.as_ref() {
@@ -412,7 +502,7 @@ where
             .map(|snap| snap.node_tokens(node))
             .unwrap_or_default();
         let dev = self.inspect.dev.as_mut()?;
-        let source = dev.at_node(declaration)?;
+        let source = dev.source(0, u64::from(declaration))?;
         let instance = use_id.and_then(|u| {
             let (path, range) = dev.locations.uses.as_ref()?.get(ComponentUsesId(u))?;
             let path = path.to_path_buf();
@@ -438,6 +528,57 @@ where
             contract_revision,
             instance,
         })
+    }
+
+    pub(super) fn authored_text(
+        &mut self,
+        id: exact_core::SlotId,
+        kind: EventKind,
+        props: &exact_core::scene_delta::Properties,
+        data: &str,
+        paste: bool,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        use exact_core_plan::vocab::PropId;
+        use exact_plan::Value;
+        if props.flag(PropId::Editable as u16) == Some(false) || self.visible_mount(id).is_none() {
+            return Verdict::Dropped;
+        }
+        let (text, input_type) = if paste {
+            let Ok(current) = props.owned(StringProperty::Value) else {
+                return Verdict::CommitRefused;
+            };
+            let mut text = current.unwrap_or_default();
+            text.push_str(data);
+            (std::borrow::Cow::Owned(text), "insertFromPaste")
+        } else {
+            (std::borrow::Cow::Borrowed(data), "insertText")
+        };
+        let caret = text.encode_utf16().count();
+        let value = Value::str(&text);
+        let record =
+            crate::input::controls::input_record(&value, false, caret, input_type, Some(data));
+        self.deliver_control_event(id, kind, value, record, writes)
+    }
+
+    /// Prefer the direct handler. Resolve the same fallback for dispatch and its record.
+    pub(super) fn authored_kind(&self, id: exact_core::SlotId, kind: EventKind) -> EventKind {
+        use EventKind::{Focus, Input, Navigate, Press};
+        let session = self.session.as_ref().expect("mounted target");
+        let listens = |event| session.handler(id, event).is_some();
+        if listens(kind) {
+            return kind;
+        }
+        let authored = self.inspect.dev.as_ref().is_some_and(|dev| dev.authored);
+        let root = self.view.sites.roots.first() == Some(&id);
+        let control = self.view.sites.site(session.core(), id).map(|(k, _)| k);
+        match (kind, control) {
+            (Input, _) if authored && root && listens(Navigate) => Navigate,
+            (Press, Some(Kind::Field)) if authored => Focus,
+            #[cfg(not(exact_native))]
+            (Press, Some(Kind::Checkbox | Kind::Switch)) => self.edit_kind(id).unwrap_or(kind),
+            _ => kind,
+        }
     }
 
     pub(super) fn dev_aim_input(
@@ -494,162 +635,111 @@ where
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
                 },
             ),
+            Event::KeyboardHeight { points }
+                if self
+                    .window
+                    .env
+                    .as_ref()
+                    .map_or(0., |e| e.announced_keyboard)
+                    != points.unwrap_or(0.) =>
+            {
+                let root = *self.view.sites.roots.first()?;
+                (
+                    session.reader().get(root)?.number,
+                    EventKind::Keyboardgeometrychange,
+                )
+            }
+            Event::Field { node, action } => (*node, crate::input::field_kind(action)),
+            Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
-            Event::Text { node, .. } => (*node, EventKind::Input),
+            Event::Text { node, .. } | Event::Paste { node, .. } => (*node, EventKind::Input),
             #[cfg(exact_native)]
             Event::Submit { target } => (target.node, EventKind::Submit),
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
             _ => (0, EventKind::Press),
         };
-        let (target, handler) = if node != 0 {
-            let reader = session.reader();
-            if let Some(id) = self.view.numbers.resolve(&reader, node) {
+        let reader = session.reader();
+        let (target, handler) = match self.view.numbers.resolve(&reader, node) {
+            Some(id) if node != 0 => {
                 let target = reader
                     .get(id)
                     .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
-                let handler = self
-                    .view
-                    .sites
-                    .site(session.core(), id)
-                    .and_then(|(_, site)| {
-                        let plan = &*self.plan;
-                        let row = plan.nodes.get(site.declaration as usize)?;
-                        let h = row
-                            .handlers
-                            .iter()
-                            .map(|h| plan.handler(h))
-                            .find(|h| h.event == kind)
-                            .or_else(|| {
-                                matches!(event, Event::Text { .. })
-                                    .then(|| {
-                                        row.handlers
-                                            .iter()
-                                            .map(|h| plan.handler(h))
-                                            .find(|h| h.event == EventKind::Change)
-                                    })
-                                    .flatten()
-                            })?;
-                        Some(plan.str(plan.action(h.action).name).to_string())
-                    });
+                let kind = match event {
+                    Event::Text { .. } => self
+                        .edit_kind(id)
+                        .unwrap_or_else(|| self.authored_kind(id, kind)),
+                    Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
+                    Event::Press { .. } => self.authored_kind(id, kind),
+                    _ => kind,
+                };
+                let handler = session
+                    .handler(id, kind)
+                    .map(|action| self.plan.str(self.plan.action(action).name).to_string());
                 (target, handler)
-            } else {
-                (None, None)
             }
-        } else {
-            (None, None)
+            _ => (None, None),
         };
-        let old = self.dev_snapshot_slots().unwrap_or_default();
-        Some((target, handler, old))
+        Some((target, handler, Self::snapshot_slots(&self.plan, session)))
     }
 
     pub(super) fn dev_snapshot_slots(&self) -> Option<Vec<(String, String)>> {
         self.inspect.dev.as_ref()?;
-        let session = self.session.as_ref()?;
-        Some(
-            self.plan
-                .slots
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.owner.is_none())
-                .filter_map(|(i, s)| {
-                    let val = session.slot(SlotsId(i as u32))?;
-                    let mut text = String::new();
-                    exact_core_plan::untyped(val, &mut text);
-                    Some((self.plan.str(s.name).to_string(), text))
-                })
-                .collect(),
-        )
+        Some(Self::snapshot_slots(&self.plan, self.session.as_ref()?))
     }
 
-    pub(super) fn record_dev_detail(
-        &mut self,
-        index: u64,
-        target: Option<String>,
-        handler: Option<String>,
-        write_count: usize,
-    ) {
-        if self.inspect.dev.is_none() {
+    fn snapshot_slots(plan: &Plan, session: &Session<DATA, SELECT>) -> Vec<(String, String)> {
+        (0..plan.slots.len())
+            .filter_map(|i| {
+                let slot = SlotsId(i as u32);
+                let write = journal::write(plan, slot, session.slot(slot)?);
+                Some((write.slot, write.value))
+            })
+            .collect()
+    }
+
+    pub(super) fn record_dev_detail(&mut self) {
+        let Some(dev) = &mut self.inspect.dev else {
             return;
-        }
-        let refusal = self.log.reason(index).map(|reason| match reason {
+        };
+        let turn = self.log.turns.last().expect("recorded turn");
+        let refusal = self.log.reason(turn.index).map(|reason| match reason {
             refusal::Reason::Named(key) => (*key).to_string(),
             refusal::Reason::Message(msg) => msg.clone(),
             refusal::Reason::Action(action) => action.message(&self.plan),
         });
-        if let Some(dev) = &mut self.inspect.dev {
-            dev.details.insert(
-                index,
-                Detail {
-                    target,
-                    handler,
-                    old: vec![None; write_count],
-                    refusal,
-                },
-            );
-        }
-        self.apply_authored_offsets();
-    }
-
-    pub(super) fn attach_write_sources(&mut self, writes: &mut [Write], pcs: &[Option<u64>]) {
-        let Some(dev) = self.inspect.dev.as_mut() else {
-            return;
+        let detail = Detail {
+            old: vec![None; turn.writes.len()],
+            refusal,
+            ..Detail::default()
         };
-        for (write, pc) in writes.iter_mut().zip(pcs.iter()) {
-            let Some(raw) = *pc else {
-                continue;
-            };
-            let action = (raw >> 32) as u32;
-            let offset = raw & 0xffff_ffff;
-            let key = (u64::from(action) << 32) | offset;
-            if let Some(site) = dev.locations.table.get(1, key) {
-                write.source = Some(intern_location(
-                    Path::new(&site.path),
-                    site.range,
-                    &mut dev.files,
-                ));
-            }
-        }
+        dev.details.insert(turn.index, detail);
     }
 
-    pub(super) fn patch_dev_detail(
+    pub(super) fn describe_last_turn(
         &mut self,
-        index: u64,
         target: Option<String>,
         handler: Option<String>,
         old_slots: Vec<(String, String)>,
         secure: bool,
     ) {
-        let writes: Vec<String> = self
-            .log
-            .turns
-            .iter()
-            .rev()
-            .find(|t| t.index == index)
-            .map(|t| t.writes.iter().map(|w| w.slot.clone()).collect())
-            .unwrap_or_default();
-        let Some(dev) = &mut self.inspect.dev else {
+        let (Some(turn), Some(dev)) = (self.log.turns.last(), &mut self.inspect.dev) else {
             return;
         };
-        let Some(detail) = dev.details.get_mut(&index) else {
+        let Some(detail) = dev.details.get_mut(&turn.index) else {
             return;
         };
         detail.target = target;
         detail.handler = handler;
         let mask = cfg!(exact_native) && secure;
-        detail.old = writes
-            .iter()
-            .map(|name| {
-                let before = old_slots
-                    .iter()
-                    .find(|(slot, _)| slot == name)
-                    .map(|(_, val)| val.clone());
-                if mask && before.is_some() {
-                    Some("\"•••\"".into())
+        for (old, write) in detail.old.iter_mut().zip(&turn.writes) {
+            if let Some((_, value)) = old_slots.iter().find(|(slot, _)| *slot == write.slot) {
+                *old = Some(if mask {
+                    "\"•••\"".into()
                 } else {
-                    before
-                }
-            })
-            .collect();
+                    value.clone()
+                });
+            }
+        }
         if mask && detail.refusal.is_some() {
             detail.refusal = Some("secure input was refused".into());
         }
@@ -680,7 +770,7 @@ where
     }
 
     /// [`Self::walk`] for a caller that holds the session apart from the engine.
-    fn walked(
+    pub(super) fn walked(
         session: &Session<DATA, SELECT>,
         view: &PublicationState<SELECT>,
         dev: Option<&DevState>,
@@ -830,18 +920,18 @@ where
 
     /// Every node of the current scene, in tree order; none without the source map.
     pub fn scene(&self) -> Vec<Mounted> {
-        self.mounts::<false, _>(|_| true, |mount, _| mount)
+        self.mounts::<false, _>(|_| true, |mount, _, _| mount)
     }
 
     /// The current scene's mounts in tree order with their mounted ancestry.
     pub fn selection_scene(&self) -> Vec<SelectionMount> {
-        self.mounts::<true, _>(|_| true, |mount, parent| (mount, parent))
+        self.mounts::<true, _>(|_| true, |mount, parent, outer| (mount, parent, outer))
     }
 
     /// Every node of the current scene that one of the plan sites `sites` made, in tree
     /// order, each with the keys of the rows it is in; none without the source map.
     pub fn mounted(&self, sites: &[u64]) -> Vec<Mounted> {
-        self.mounts::<false, _>(|site| sites.contains(&site), |mount, _| mount)
+        self.mounts::<false, _>(|site| sites.contains(&site), |mount, _, _| mount)
     }
 
     /// The declarations and mounted nodes made by a public source position.
@@ -871,14 +961,14 @@ where
         }
         Some(self.mounts::<false, _>(
             |_| true,
-            |mount, _| (mount.site, mount.keys.unwrap_or_default()),
+            |mount, _, _| (mount.site, mount.keys.unwrap_or_default()),
         ))
     }
 
     fn mounts<const ANCESTRY: bool, T>(
         &self,
         keep: impl Fn(u64) -> bool,
-        read: impl Fn(Mounted, Option<Node>) -> T,
+        read: impl Fn(Mounted, Option<Node>, Vec<u32>) -> T,
     ) -> Vec<T> {
         let Some(dev) = self.inspect.dev.as_ref() else {
             return Vec::new();
@@ -908,9 +998,11 @@ where
             if let Some((_, site)) = self.view.sites.site(core, id) {
                 if site.declaration != exact_core_plan::lists::VIEW {
                     let node = self.view.numbers.held(id).or_else(|| reader.number(id));
-                    let (site_id, use_id) = (u64::from(site.declaration), use_id_for(core, id));
+                    let site_id = u64::from(site.declaration);
                     if keep(site_id) {
-                        let keys = row_keys_for(core, id);
+                        let keys = crate::style_snapshot::row_keys_for(core, id);
+                        let mut outer = session.component_use_chain(id);
+                        let use_id = outer.pop();
                         let test_id = row.properties.owned(StringProperty::TestId).ok().flatten();
                         out.push(read(
                             Mounted {
@@ -921,6 +1013,7 @@ where
                                 test_id,
                             },
                             if ANCESTRY { parent } else { None },
+                            outer,
                         ));
                     }
                     if ANCESTRY {
@@ -1008,79 +1101,6 @@ where
     }
 }
 
-fn row_keys_for(core: &exact_core::CoreSession, id: exact_core::SlotId) -> Vec<String> {
-    let Some(row) = core.repeated_row(id) else {
-        return Vec::new();
-    };
-    let Some(exact_core::keyed::Scalar::Utf8(address)) = row.fields().first() else {
-        return Vec::new();
-    };
-    parse_core_row_keys(address)
-        .map(|(keys, _)| keys)
-        .unwrap_or_default()
-}
-
-fn use_id_for(core: &exact_core::CoreSession, id: exact_core::SlotId) -> Option<u32> {
-    let row = core.repeated_row(id)?;
-    let exact_core::keyed::Scalar::Utf8(address) = row.fields().first()? else {
-        return None;
-    };
-    parse_core_row_keys(address)?.1
-}
-
-fn parse_core_row_keys(address: &str) -> Option<(Vec<String>, Option<u32>)> {
-    let (mut rest, mut keys, mut use_id) = (address, Vec::new(), None);
-    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-    while !rest.is_empty() {
-        if let Some(position) = rest.strip_prefix('/') {
-            let length = digits(position);
-            if length == 0 {
-                return None;
-            }
-            rest = &position[length..];
-            continue;
-        }
-        let (length, identity) = rest.strip_prefix(':')?.split_once(':')?;
-        let length: usize = length.parse().ok()?;
-        let (identity, after) = (identity.get(..length)?, identity.get(length..)?);
-        rest = after;
-        if let Some(u) = identity
-            .strip_prefix('u')
-            .filter(|u| !u.is_empty() && digits(u) == u.len())
-        {
-            use_id = u.parse::<u32>().ok();
-            continue;
-        }
-        if digits(identity) == identity.len() {
-            continue;
-        }
-        keys.push(format_core_key(identity));
-    }
-    Some((keys, use_id))
-}
-
-fn format_core_key(identity: &str) -> String {
-    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-    let stripped = identity
-        .strip_prefix('d')
-        .and_then(|n| n.split_once(':'))
-        .and_then(|(num, key)| (!num.is_empty() && digits(num) == num.len()).then_some(key))
-        .unwrap_or(identity);
-    if let Some(text) = stripped.strip_prefix("s:") {
-        serde_json::to_string(text).unwrap_or_else(|_| format!("{text:?}"))
-    } else if let Some(num) = stripped.strip_prefix("n:") {
-        if let Ok(n) = num.parse::<f64>() {
-            format!("{}", exact_num::Shortest(if n == 0. { 0. } else { n }))
-        } else {
-            num.to_owned()
-        }
-    } else if let Some(flag) = stripped.strip_prefix("b:") {
-        flag.to_owned()
-    } else {
-        stripped.to_owned()
-    }
-}
-
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
@@ -1095,6 +1115,7 @@ where
         let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), self.links)?;
         let mut sites = publication::Sites::new(shared.clone(), admitted.used(), self.links)?;
         sites.back_guards = self.view.sites.back_guards;
+        sites.drawn_bars = self.view.sites.drawn_bars;
         #[cfg(exact_canvas_images)]
         {
             sites.portable_symbols = self.view.sites.portable_symbols;

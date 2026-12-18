@@ -87,32 +87,38 @@ pub fn run(program: &str, args: &[String]) -> Result<String> {
 
 /// Installed compilers have all their inputs in the toolchain and the app directory.
 pub fn run_in(directory: &Path, program: &str, args: &[String]) -> Result<String> {
-    let output = tool_command(program)
-        .args(args)
-        .current_dir(directory)
-        .output()
-        .map_err(|e| {
-            Failure::environment(format!(
-                "cannot start {program}: {e}; install the pinned toolchain and the Xcode SDK"
-            ))
-        })?;
-    if !output.status.success() {
-        return Err(Failure::Internal(format!(
-            "{program} {} refused ({}):\n{}\n{}",
-            args.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )));
+    let mut command = tool_command(program);
+    command.args(args).current_dir(directory);
+    let output = command.output().map_err(|e| {
+        let hint = "install the pinned toolchain and the Xcode SDK";
+        Failure::environment(format!("cannot start {program}: {e}; {hint}"))
+    })?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() {
+        return Ok(stdout.trim().into());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let args = args.join(" ");
+    let status = output.status;
+    Err(Failure::Internal(format!(
+        "{program} {args} refused ({status}):\n{stdout}\n{stderr}"
+    )))
 }
 
 /// The row owns the compiler cache across build products. Local builds keep it with the work.
 pub fn swift_module_cache(out: &Path) -> PathBuf {
     std::env::var_os("EXACT_HOURLY_SWIFT_CACHE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| out.join("swift-cache"))
+        .unwrap_or_else(|| {
+            // Clang records the spelling of the cache path in each module.
+            // Resolve shared links before two slots can name the same module.
+            let path = out.join("swift-cache");
+            if path.is_symlink() {
+                path.canonicalize().unwrap_or(path)
+            } else {
+                path
+            }
+        })
 }
 
 /// Pass one module cache to every Swift compiler invocation in this build row.
@@ -135,10 +141,13 @@ pub fn sdk_tool(program: &str, args: &[String]) -> Result<String> {
     })
 }
 
-/// Ends a process this operation launched. One that has already exited is stopped; any other
-/// refusal (a PID this user may not signal) is an error.
+/// Stop a process this operation launched. Accept only success or an already exited process.
 pub fn terminate(pid: i32) -> Result<()> {
-    match run("/bin/kill", &strings(&["-TERM", &pid.to_string()])) {
+    termination_result(run("/bin/kill", &strings(&["-TERM", &pid.to_string()])))
+}
+
+fn termination_result(signal: Result<String>) -> Result<()> {
+    match signal {
         Err(Failure::Internal(message)) if message.contains("No such process") => Ok(()),
         other => other.map(drop),
     }

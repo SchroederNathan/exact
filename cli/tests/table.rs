@@ -4,9 +4,18 @@
 
 #[path = "table/authored.rs"]
 mod authored;
+#[path = "table/macos.rs"]
+mod macos;
 #[path = "support/mobile.rs"]
 mod mobile;
+#[path = "table/reference.rs"]
+mod reference;
 mod support;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "table/updates.rs"]
+mod updates;
+#[path = "table/vectors.rs"]
+mod vectors;
 
 use exact_cli::table::{BUDGET, OPERATIONS};
 use exact_op::{Envelope, Verdict};
@@ -345,11 +354,57 @@ fn verbs_and_help_bytes_are_within_their_budget() {
 }
 
 #[test]
+fn every_verb_is_in_one_section() {
+    use exact_diag::catalog::reference_anchor;
+    let mut anchors = std::collections::BTreeSet::from(
+        ["exact", "Build for the web", "Verbs by section"].map(reference_anchor),
+    );
+    for (title, verbs) in exact_cli::table::SECTIONS {
+        assert!(
+            !title.trim().is_empty(),
+            "a `[[section]]` of cli/tables/operations.toml has an empty title"
+        );
+        let anchor = reference_anchor(title);
+        assert!(
+            !anchor.is_empty() && anchors.insert(anchor),
+            "section `{title}` of cli/tables/operations.toml needs a unique heading anchor"
+        );
+        assert!(
+            !verbs.is_empty(),
+            "section `{title}` of cli/tables/operations.toml names no verb"
+        );
+    }
+    let listed: Vec<&str> = exact_cli::table::SECTIONS
+        .iter()
+        .flat_map(|(_, verbs)| verbs.iter().copied())
+        .collect();
+    for op in OPERATIONS {
+        assert!(
+            anchors.insert(reference_anchor(op.verb)),
+            "verb `{}` shares an anchor with another heading in cli/REFERENCE.md",
+            op.verb
+        );
+        let sections = listed.iter().filter(|verb| **verb == op.verb).count();
+        assert_eq!(
+            sections, 1,
+            "`{}` is in {sections} `[[section]]`s of cli/tables/operations.toml; list it in exactly one",
+            op.verb
+        );
+    }
+    assert_eq!(
+        listed.len(),
+        OPERATIONS.len(),
+        "a `[[section]]` of cli/tables/operations.toml lists a verb that is no operation"
+    );
+}
+
+#[test]
 fn the_reference_page_is_current() {
+    every_verb_is_in_one_section();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("REFERENCE.md");
     generated(
         &path,
-        &exact_cli::reference::page(),
+        &reference::page(),
         "cargo test -p exact-cli --test table",
     );
 }
@@ -915,32 +970,43 @@ fn native_computed_style_refusals_skip_admitted_bindings() {
 fn ios_check_locates_paint_without_a_product_reader() {
     let source = r##"component App:
   state ink = "#146428"
+  state scheme = "light"
   action change(next: string):
     ink = next
+    scheme = next
   view:
-    main accent-color=ink:
+    main accent-color=ink color-scheme=scheme:
       input type="text" aria-label="Filter" value=ink input=change
       text "Status"
 "##;
     let check = |text: &str| run("exact check ios", &[("app.contract", text.as_bytes())]).0;
-    for value in ["ink", r##"(ink == "" ? "#146428" : ink)"##] {
-        let text = source.replace("accent-color=ink", &format!("accent-color={value}"));
-        let out = check(&text);
+    let repair = r#"color-scheme=(scheme == "dark" ? "dark" : "light")"#;
+    for (accent, scheme) in [
+        ("ink", "scheme"),
+        (
+            r##"(ink == "" ? "#146428" : ink)"##,
+            r#"(scheme == "" ? "light" : scheme)"#,
+        ),
+    ] {
+        let text = source.replace("accent-color=ink", &format!("accent-color={accent}"));
+        let open = text.replace("color-scheme=scheme", &format!("color-scheme={scheme}"));
+        let out = check(&open);
         let finding = out
             .findings
             .iter()
             .find(|f| f.actual.as_deref() == Some("style-binding.computed"))
-            .expect("identify the accent binding the product cannot read");
+            .expect("identify the open scheme");
         let range = finding.range.as_ref().unwrap();
-        assert_eq!(&text[range.start..range.end], "accent-color");
-        assert!(finding
-            .expected
-            .as_deref()
-            .unwrap()
-            .contains("accent-color=(selected ?"));
+        assert_eq!(&open[range.start..range.end], "color-scheme");
+        assert!(finding.related.is_empty());
+        assert!(finding.expected.as_deref().unwrap().contains(repair));
+        assert_eq!(
+            check(&text.replace("color-scheme=scheme", repair)).exit_code,
+            0
+        );
     }
     let finite = source.replace(
-        "accent-color=ink",
+        "accent-color=ink color-scheme=scheme",
         r##"accent-color=(ink == "" ? "#146428" : "#ac3085")"##,
     );
     assert_eq!(check(&finite).exit_code, 0);

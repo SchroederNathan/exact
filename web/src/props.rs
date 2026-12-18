@@ -3,23 +3,12 @@ use crate::expr::{lower, Scope};
 use crate::plan::Plan;
 use exact_kernel_style::{PropId, PropValue};
 
-type MountedView = (
-    exact_core_engine::SsrViewId,
-    Vec<exact_core_engine::SsrInstanceStep>,
-);
-
-#[derive(Default)]
-pub(crate) struct MountedIds {
-    pub(super) names: Vec<String>,
-    by_site: std::cell::OnceCell<std::collections::BTreeMap<usize, Vec<MountedView>>>,
-}
-
 #[path = "destructive.rs"]
 pub(crate) mod destructive;
 #[path = "idref.rs"]
 pub(crate) mod idref;
 use idref::{instance_id, repeated_site};
-pub(crate) use idref::{site_scope, target_site};
+pub(crate) use idref::{site_scope, site_scope_cached, target_site, MountedIds};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {
@@ -224,6 +213,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::HeadStatus | P::HeadTitle => Metadata("document metadata needs its supported head field projection"),
         P::ViewportFit | P::InteractiveWidget => Elsewhere("the standalone document owns viewport metadata"),
         P::AlertPart => Elsewhere("alert parts supply the dialog label and description"),
+        P::TabBarMinimize => Inert("the browser draws the authored tabs without a native tab bar"),
         P::NavigationBar => Inert("the browser presents the author's header, not a platform navigation bar"),
         P::NavigationScroll => Inert("the browser scrolls the author's document; no platform bar follows this scroller"),
         P::DisabledStyled => Inert("authored CSS owns disabled paint; the web adds no native dimming overlay"),
@@ -289,6 +279,11 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ReorderGroup => Attribute("data-reordergroup", Printer::String, Target::Any),
         P::NavigationDetent => Attribute("navigationdetent", Printer::String, Target::Any),
         P::NavigationPresentation => Attribute("navigationpresentation", Printer::String, Target::Any),
+        P::LayoutMargins | P::DirectionalLayoutMargins | P::PreservesSuperviewLayoutMargins |
+        P::InsetsLayoutMarginsFromSafeArea | P::RespectsSystemMinimumLayoutMargins => Inert("native view margins have no browser counterpart"),
+        P::ScrollInsetAdjustment | P::ScrollIndicatorAdjustment | P::ScrollContentInset |
+        P::ScrollVerticalIndicatorInsets | P::ScrollHorizontalIndicatorInsets =>
+            Inert("the browser owns native scroll and indicator adjustment"),
         P::KeyboardDismissMode => Inert("the browser controls software keyboard dismissal during scroll"),
         P::ShowsScrollIndicator | P::Selectable | P::Focusable | P::ScrollLocked | P::NativeViewModuleName |
         P::NativeViewProps | P::ScrollTop | P::ScrollFollowEnd | P::SwipeIndicator |
@@ -335,7 +330,11 @@ pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
     hatch(binding)
         || (binding.kind == exact_plan::BindingKind::Prop
             && (binding.id == PropId::FocusGuide as u16
-                || binding.id == PropId::KeyboardDismissMode as u16))
+                || binding.id == PropId::KeyboardDismissMode as u16
+                || exact_kernel_style::safe_area::SCROLL_PROPERTIES
+                    .iter()
+                    .chain(&exact_kernel_style::safe_area::MARGIN_PROPERTIES)
+                    .any(|&prop| binding.id == prop as u16)))
 }
 
 pub(crate) fn hatch(binding: &exact_plan::BindingsRow) -> bool {

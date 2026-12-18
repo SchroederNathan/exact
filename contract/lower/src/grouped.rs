@@ -232,12 +232,15 @@ fn mv(metric_name: &str, span: Span) -> Expr {
     Expr::Str(metric(metric_name), span)
 }
 
-pub(crate) fn covers_viewport(roots: &[Node]) -> bool {
+// A computed fit can change after launch. Already cleared sides read zero.
+pub(crate) fn may_cover_viewport(roots: &[Node]) -> bool {
     let Some(Node::Element { attrs, .. }) = roots.first() else {
         return false;
     };
-    attrs.iter().any(|a| {
-        a.name == "viewport-fit" && matches!(&a.value, Expr::Str(value, _) if value == "cover")
+    attrs.iter().any(|a| match (a.name.as_str(), &a.value) {
+        ("viewport-fit", Expr::Str(value, _)) => value == "cover",
+        ("viewport-fit", _) => true,
+        _ => false,
     })
 }
 
@@ -1301,6 +1304,7 @@ fn part(child: &Node, at: Place<'_>, texts: &mut Count) -> Node {
                 s("object-fit", "contain", at),
                 m("margin-right", "symbol-gap", at),
                 n("flex-shrink", 0.0, at),
+                m("color", "symbol-tint", at),
                 attr("-exact-tint-color", tint(mv("symbol-tint", at)), at),
             ],
         ),
