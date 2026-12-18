@@ -215,8 +215,8 @@ pub struct Session {
 enum ShownAction {
     Press,
     Submit,
-    Ordinary,
-    ImageError,
+    Text,
+    Native(exact_scene::NativeEvent),
 }
 
 impl Session {
@@ -578,7 +578,10 @@ impl Session {
         {
             return false;
         }
-        if matches!(action, ShownAction::ImageError) {
+        if matches!(
+            action,
+            ShownAction::Native(exact_scene::NativeEvent::ImageError)
+        ) {
             return self.finish_callback(now_ms);
         }
         let v = self.drain_engine();
@@ -631,7 +634,7 @@ impl Session {
         #[cfg(exact_native)]
         {
             let input = exact_engine_api::ShownInput::text(node, value, secure_at_capture);
-            self.run_displayed(revision, generation, input, now_ms, ShownAction::Ordinary)
+            self.run_displayed(revision, generation, input, now_ms, ShownAction::Text)
         }
         #[cfg(not(exact_native))]
         {
@@ -693,10 +696,7 @@ impl Session {
                 request: 0,
                 value,
             };
-            let action = match kind {
-                exact_scene::NativeEvent::ImageError => ShownAction::ImageError,
-                _ => ShownAction::Ordinary,
-            };
+            let action = ShownAction::Native(kind);
             self.run_displayed(revision, generation, ev, now_ms, action)
         }
         #[cfg(not(exact_native))]
@@ -741,7 +741,11 @@ impl Session {
         #[cfg(any(
             exact_back_fence,
             exact_dialogs,
-            all(exact_android_canvas, exact_canvas_images)
+            all(
+                exact_android_canvas,
+                exact_canvas_images,
+                any(not(exact_core_product), exact_canvas_image_errors)
+            )
         ))]
         let verdict = match verdict {
             Verdict::Idle => Verdict::Idle,

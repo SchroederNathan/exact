@@ -108,6 +108,50 @@ fn native_event_tags() -> [u64; 4] {
 }
 
 #[test]
+fn preview_and_product_select_their_canvas_listeners() {
+    // Exercise the plan-to-host branch used to build the Android library and its Kotlin facade.
+    let script = include_str!("../build.sh");
+    let start = script.find("links=\"\"\n").unwrap();
+    let end = script[start..].find("sysroot=\"\"\n").unwrap();
+    let select = format!(
+        "{}\nprintf '%s\\n' \"$has_pan\" \"$has_image_errors\" \"$rustflags\"",
+        &script[start..start + end]
+    );
+    for product in [false, true] {
+        for (images, errors) in [(false, false), (true, false), (true, true)] {
+            for pan in [false, true] {
+                let bit = |value: bool| if value { "1" } else { "0" };
+                let out = Command::new("sh")
+                    .args(["-eu", "-c", &select])
+                    .env("stage", ".")
+                    .env("use_core", "1")
+                    .env("profile", if product { "release" } else { "host-dev" })
+                    .env("has_native_views", "1")
+                    .env("has_local_calls", "0")
+                    .env("installed", "1")
+                    .env("export_kit", "")
+                    .env("rustflags", "")
+                    .env("has_images", bit(images))
+                    .env("has_image_errors", bit(errors))
+                    .env("has_pan", bit(pan))
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{:?}", out.stderr);
+                let output = String::from_utf8(out.stdout).unwrap();
+                let mut lines = output.lines();
+                assert_eq!(lines.next(), Some(bit(!product || pan)));
+                assert_eq!(lines.next(), Some(bit(images && (!product || errors))));
+                let flags = lines.next().unwrap();
+                let includes = |cfg| flags.split_ascii_whitespace().any(|flag| flag == cfg);
+                assert_eq!(includes("exact_core_product"), product);
+                assert_eq!(includes("exact_canvas_image_errors"), product && errors);
+                assert_eq!(includes("exact_canvas_pans"), product && pan);
+            }
+        }
+    }
+}
+
+#[test]
 fn android_delivery_matches_the_native_event_table() {
     let pan = include_str!("../app/src/main/java/exact/android/pan/LayoutPan.kt");
     let image = include_str!("../app/src/main/java/exact/android/SceneImageDemand.kt");

@@ -736,10 +736,7 @@ impl crate::Session {
         if fence_pending_dialog {
             self.engine.fence_last_queued_for_dialog();
         }
-        let _ = self.drain_engine();
-        let accepted = self.engine.last_dispatch_verdict() == exact_engine_api::Verdict::Accepted;
-        self.pump_loader(now_ms);
-        accepted
+        self.finish_callback(now_ms)
     }
 
     pub(crate) fn try_press_dialog(

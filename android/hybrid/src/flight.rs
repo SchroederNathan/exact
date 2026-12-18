@@ -53,7 +53,11 @@ impl Session {
     /// Include image work awaiting projection as well as live flights and queued refreshes.
     #[inline]
     pub fn has_pending_revision(&self) -> bool {
-        #[cfg(all(exact_android_canvas, exact_canvas_images))]
+        #[cfg(all(
+            exact_android_canvas,
+            exact_canvas_images,
+            any(not(exact_core_product), exact_canvas_image_errors)
+        ))]
         if self.engine.image_scene_pending() {
             return true;
         }

@@ -43,7 +43,7 @@ where
 {
     /// Android settles pending scene work before it retries an image callback. A
     /// projection may complete without a visible change or a new revision.
-    #[cfg(all(exact_android_canvas, exact_canvas_images))]
+    #[cfg(exact_canvas_image_errors)]
     pub fn image_scene_pending(&self) -> bool {
         self.session
             .as_ref()
@@ -658,7 +658,7 @@ where
                     }
                     // Due work may have replaced the bitmap since the owner checked it.
                     // After publication Android rechecks the source, size, fit and mount.
-                    #[cfg(all(exact_android_canvas, exact_canvas_images))]
+                    #[cfg(exact_canvas_image_errors)]
                     if self.image_scene_pending()
                         || self.view.status.in_flight()
                         || self.view.status.acknowledged_revision() != target.revision

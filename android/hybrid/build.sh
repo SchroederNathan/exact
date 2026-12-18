@@ -394,9 +394,6 @@ if [ "$has_colour_roles" = "1" ]; then
 else
     rustflags="--cfg exact_no_scene_colours $rustflags"
 fi
-if [ "$has_pan" = "1" ]; then
-    rustflags="--cfg exact_canvas_pans $rustflags"
-fi
 if [ "$has_layout_motion" = "1" ]; then
     rustflags="--cfg exact_layout_motion $rustflags"
 fi
@@ -583,6 +580,16 @@ if [ "$use_core" = 1 ] && {
 }; then
     links="$stage/core-links.rs"
     rustflags="--cfg exact_core_product $rustflags"
+    if [ "$has_pan" = 1 ]; then
+        rustflags="--cfg exact_canvas_pans $rustflags"
+    fi
+    if [ "$has_image_errors" = 1 ]; then
+        rustflags="--cfg exact_canvas_image_errors $rustflags"
+    fi
+else
+    # A new plan can add listeners without rebuilding a dynamic host.
+    has_pan=1
+    has_image_errors=$has_images
 fi
 sysroot=""
 if [ "$profile" = web ] && [ "$installed" = 0 ]; then sysroot=$(rustc --print sysroot 2>/dev/null || true); fi
