@@ -524,11 +524,22 @@ impl crate::MeasuredBlockFrame {
             let _ = self.record_intrinsic_float(ctx, n, v)?;
             return Ok(());
         }
-        let outer = self.intrinsic_child_contribution(ctx, n, v)?;
+        let mut outer = self.intrinsic_child_contribution(ctx, n, v)?;
+        let parent = ctx.tree.style(ctx.node);
+        if style.rendered_legend && self.metrics.size[0].is_none() {
+            // The anonymous content box measures percentage padding against
+            // zero. Only the legend uses the fieldset's resolved padding.
+            let fixed_edges = box_edges(parent, Some(Z), ctx.tree.calc_table())?[0];
+            if self.space.padding_basis().is_some() {
+                let extra = self.metrics.edges[0] - fixed_edges;
+                outer.min_content = outer.min_content + extra;
+                outer.max_content = outer.max_content + extra;
+            }
+            self.metrics.edges[0] = fixed_edges;
+        }
         self.intrinsics.min_content = self.intrinsics.min_content.max(outer.min_content);
-        let dir = ctx.tree.style(ctx.node).writing.direction;
         if separate(style) {
-            self.clear_float_run(style.clear, dir);
+            self.clear_float_run(style.clear, parent.writing.direction);
             self.intrinsics.max_content = self
                 .intrinsics
                 .max_content

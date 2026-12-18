@@ -214,6 +214,32 @@ fn stretched_fieldsets_reserve_the_legend_before_sizing_the_content() {
 }
 
 #[test]
+fn fieldset_intrinsic_size_compares_the_padded_legend_with_the_content() {
+    for layout in ["flex", "grid;justify-items:start"] {
+        for (mode, axis) in [("horizontal-tb", "width"), ("vertical-rl", "height")] {
+            for (padding, line, expected) in [
+                ("10%", 20, 66),
+                ("10%", 80, 90),
+                ("calc(10% + 4px)", 20, 74),
+                ("calc(10% + 4px)", 80, 98),
+            ] {
+                let page = format!(
+                    r#"<style>
+                    #t {{display:{layout};writing-mode:{mode};inline-size:200px;line-height:0}}
+                    fieldset {{font-size:16px;margin:0;padding-inline:{padding};border:5px solid}}
+                    legend {{padding:0}}
+                    span {{display:inline-block;inline-size:16px;block-size:20px}}
+                    fieldset > span {{inline-size:{line}px}}
+                    </style><div id="t"><fieldset data-expected-{axis}="{expected}">
+                    <legend><span></span></legend><span></span></fieldset></div>"#
+                );
+                admit(&page, CHECK);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_legend_keeps_its_selector_position_and_logical_padding() {
     let page = r#"<style>
         #t {display:flex;align-items:baseline;position:relative;line-height:0;writing-mode:vertical-rl}
