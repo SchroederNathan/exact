@@ -1044,6 +1044,9 @@ function runBlur(name,kind,mutate=s=>s,from){
  return page(name,evaluate=>evaluate(`(${duringBlur})(${JSON.stringify(kind)},${JSON.stringify(from)})`),
   html=>mutate(kind.startsWith('rollback')&&!from&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
 }
+function skipArrivalRetry(source){
+ return once(source,"if(result!=='CommitRefused'||!arrival.redirected)return result;","return result;");
+}
 function paintOnBlur(){
  const push=history.pushState;
  const read=()=>[get('label-0').textContent,get('label-1').textContent];
@@ -1193,7 +1196,7 @@ for(const name of ['blur-shell','blur-shell-release']){
   const home=['/','/','/'],detail=['/detail','/detail','/detail'];
   expect(result).toEqual({route:home,writes:[['replaceState','/other','/other',0]],
    requests:[],modals:0,errors:[],open:false,blurred:'0',draft:'preserved',journey:[stopAt(detail,1,0),stopAt(home,2,0,2)]});
-  const lost=await back(s=>once(s,"==='CommitRefused'&&arrival.redirected","==='CommitRefused'&&false"));
+  const lost=await back(skipArrivalRetry);
   expect(lost.route).toEqual(['/','/detail','/']);
  });
 }
@@ -1232,7 +1235,7 @@ for(const name of ['blur','blur-release','blur-instance','blur-instance-release'
   const expected={...refused,open:false,route:rollback.route,writes:[['replaceState','/other','/other',0]],
    journey:[stopAt(refused.route,1,0),stopAt(rollback.route,2,0,2)]};
   expect(await back()).toEqual(expected);
-  const stale=await back(s=>once(s,"==='CommitRefused'&&arrival.redirected","==='CommitRefused'&&false"));
+  const stale=await back(skipArrivalRetry);
   const wrong=['/','/detail','/'];
   expect(stale).toEqual({...expected,route:wrong,draft:flat?'preserved':null,journey:[stopAt(refused.route,1,0),stopAt(wrong,2,0,2)]});
  });
