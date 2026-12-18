@@ -203,7 +203,7 @@ fn route_module(activation: &str, _census: &Census) -> Result<String, String> {
 // move to the library. Match comments so a field's label can quote a hook.
 fn select_waits(source: &str, moved: bool) -> Result<std::borrow::Cow<'_, str>, String> {
     const START: &str = "/*split-blur{*/";
-    const END: &str = "/*}else{*//*}split-blur*/";
+    const END: &str = "/*}split-blur*/";
     if !source.contains(START) {
         return Ok(source.into());
     }

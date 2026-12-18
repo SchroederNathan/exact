@@ -14,7 +14,7 @@ const STACK_ROUTES: &str = "web/tests/route-loading/stack-routes";
 
 #[test]
 fn only_a_moved_view_needs_the_arrival_guard() {
-    let hook = "/*split-blur{*/routeBlur.receive=/*}else{*//*}split-blur*/";
+    let hook = "/*split-blur{*/routeBlur.receive=/*}split-blur*/";
     let label = format!("const label={hook:?};");
     let source = format!("{label}{hook}()=>0;");
     for moved in [false, true] {
@@ -22,7 +22,7 @@ fn only_a_moved_view_needs_the_arrival_guard() {
         let prefix = if moved { "routeBlur.receive=" } else { "" };
         assert_eq!(read, format!("{label}{prefix}()=>0;"));
     }
-    let broken = source.replace("/*}else{*//*}split-blur*/", "");
+    let broken = source.replace("/*}split-blur*/", "");
     assert_eq!(
         super::select_waits(&broken, false).unwrap_err(),
         "Missing end of split-blur"

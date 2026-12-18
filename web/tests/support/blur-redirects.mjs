@@ -400,6 +400,43 @@ export function blurRedirectTests(page,once){
    "load=(window.holds?.[name]?(window.waiting=name,holds[name].promise):Promise.resolve()).then(()=>import(regionPaths[name]))"),
   "!!navigation.currentEntry?.getState()?.router",init,options);
  }
+ function observeFence(){
+  const read=Storage.prototype.getItem;
+  Storage.prototype.getItem=function(key){
+   if(key.startsWith('exact:af:'))window.fenceKey=key;
+   return read.apply(this,arguments);
+  };
+  window.notify=g=>dispatchEvent(new StorageEvent('storage',{key:fenceKey,newValue:JSON.stringify({g,n:'peer',u:'/'})}));
+ }
+ for(const back of [false,true]){
+  test((back?'Back':'Push')+' drops a pending draft when a sibling advances the session',async()=>{
+   const run=(generation,mutate)=>heldRoutes('blur-guard-cold-release',async(e,release)=>{
+    if(back)await e("click('push')");
+    await e("get('modal-blur').focus()");
+    await e(back?"navigation.back().finished":"click('push')");
+    expect(await e('waiting')).toBe('redirected');
+    const held=await e(`notify('${generation}');readState()`);
+    await release('redirected');
+    const final=await e('[readState(),navigation.canGoForward,localStorage.getItem(fenceKey)!==null]');
+    await e(back?'navigation.forward().finished':"click('push')");
+    return [held,final,await e("[location.pathname,get('route').textContent,navigation.currentEntry.getState().authGen==='1',pageErrors]")];
+   },mutate,`(${observeFence})()`);
+   const writes=back?['/detail']:[],field=['modal-blur'];
+   const home=['/','/','0',writes,[],field,[]];
+   const waiting=['/',back?'/detail':'/','0',writes,[],field,[]];
+   const saved=['/redirect','/redirect','1',[...writes,'/redirect'],[['/redirect','redirect']],field,[]];
+   const replay=[waiting,[saved,back,true],['/detail','/detail',false,[]]];
+   expect(await run('0')).toEqual(replay);
+   expect(await run('1')).toEqual([home,[home,back,false],['/detail','/detail',true,[]]]);
+   const expired=await run('1',s=>once(s,'if(routeBlur.waits){','if(false){'));
+   expect(expired).toEqual(replay);
+   if(back){
+    const lost=await run('1',s=>once(s,"if(arrived)routeBlur.receive({navigationType:'traverse'});",''));
+    expect(lost).toEqual([waiting,[waiting,true,false],['/detail','/detail',true,[]]]);
+   }
+  });
+ }
+
  test('an intercepted link places the scroller only after a held redirect commits',async()=>{
   const name='blur-scroll-release';
   const run=mutate=>heldRoutes(name,async(e,release)=>{
