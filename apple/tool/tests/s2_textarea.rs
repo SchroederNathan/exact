@@ -60,6 +60,13 @@ fn seeded_sources(
             change(file, anchor, replacement, condition(name, expected));
         };
     seed(
+        "retired",
+        "SelectEditorText.swift",
+        "views[id] === editor,",
+        "($active || views[id] === editor),",
+        "selection reached a field retired during focus",
+    );
+    seed(
         "direction",
         "Typography.swift",
         "return raw - 1 == SceneKernelDirection.rtl.rawValue",
@@ -372,6 +379,9 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     };
     let mut sources = [
         "Field.swift",
+        "FieldCommands.swift",
+        "FieldFocus.swift",
+        "SelectEditorText.swift",
         "TextArea.swift",
         "InsetTextField.swift",
         "GrowingTextArea.swift",
