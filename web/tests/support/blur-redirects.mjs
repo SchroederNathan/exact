@@ -524,6 +524,20 @@ export function blurRedirectTests(page,once){
   });
  }
  for(const name of ['blur-two-flat-release','blur-two-view-release']){
+  test(name+' delivers a captured save when the retried action stays on the current visit',async()=>{
+   const run=mutate=>heldRoutes(name,async(e,release,send)=>{
+    await e("get('modal-blur').focus();click('follow-home')");
+    expect(await e('waiting')).toBe('redirected');
+    await e("get('destination').focus()");
+    await send('Input.insertText',{text:'stay'});
+    await release('redirected');
+    return e('readState()');
+   },mutate);
+   const field=['modal-blur'];
+   expect(await run()).toEqual(['/redirect','/redirect','1',['/redirect'],[['/redirect','redirect']],field,[]]);
+   const lost=await run(s=>once(s,')||routeBlur.retry)routeFocus();','||routeBlur.retry))routeFocus();'));
+   expect(lost).toEqual(['/','/','0',[],[],field,[]]);
+  });
   test(name+' carries the field save through a second wait before replay reaches blur',async()=>{
    const run=mutate=>heldRoutes(name,async(e,release,send)=>{
     await e("get('modal-blur').focus();click('follow')");
@@ -568,13 +582,13 @@ export function blurRedirectTests(page,once){
    const posts=[['/redirect','redirect']];
    const settled=['/redirect','/redirect','1',['/detail','/','/detail','/redirect'],posts,['modal-blur'],[]];
    const expected=focus=>[settled,['/','/detail','/redirect'],focus,true];
-   const forward=saved=>[['/','/'],['/detail','/detail',true,true,saved,[]]];
-   expect(await run()).toEqual([true,expected('push'),...forward(posts)]);
+   const forward=[['/','/'],['/detail','/detail',true,true,posts,[]]];
+   expect(await run()).toEqual([true,expected('push'),...forward]);
    const stolen=await run(s=>once(s,'||routeBlur.waits?.arrival',''));
-   expect(stolen).toEqual([false,expected('destination'),...forward(posts)]);
-   const lost=await run(s=>once(s,'routeBlur.waits?.arrival||routeTop()', 'routeTop()'));
-   const departure=['/detail','/detail','0',['/detail','/','/detail'],[],['modal-blur'],[]];
-   expect(lost).toEqual([false,[departure,['/','/detail','/','/detail'],'push',true],...forward([])]);
+   expect(stolen).toEqual([false,expected('destination'),...forward]);
+   const overwritten=await run(s=>once(s,'routeBlur.waits?.arrival||routeTop()', 'routeTop()'));
+   const wrongStack=['/','/detail','/','/detail','/redirect'];
+   expect(overwritten).toEqual([false,[settled,wrongStack,'push',true],...forward]);
   });
   test(name+' keeps Back pending across a replacement of the same visit',async()=>{
    const run=mutate=>heldRoutes(name,async(e,release)=>{

@@ -247,6 +247,8 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     destination = value
   action follow:
     nav = push(nav, destination == "next" ? "/second" : "/detail")
+  action followHome:
+    nav = go(nav, destination == "stay" ? "/" : "/detail")
   action repeatDetail:
     nav = replace(nav, "/detail")
   action middle:
@@ -259,6 +261,8 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
             r#"      input value=destination input=choose aria-label="Destination" testId="destination"
       button press=follow testId="follow":
         text "Follow"
+      button press=followHome testId="follow-home":
+        text "Follow home"
       button press=repeatDetail testId="same":
         text "Replace"
       button press=middle testId="middle":
