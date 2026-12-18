@@ -554,6 +554,7 @@ impl GridFrame {
         let specified = resolve_length(child.size[0], None, calc)?;
         let authored_min = resolve_length(child.min_size[0], None, calc)?;
         let can_skip_intrinsic = child.writing == parent.writing
+            && child.display != Display::Table
             && child.aspect_ratio.is_none()
             && child.leaf_sizing == LeafSizing::Intrinsic
             && !ctx.tree.has_measured_leaf(item.node)
@@ -772,8 +773,10 @@ impl GridFrame {
                 })
                 .transpose()?;
             ratio_column_sizes(style, ratio, axis_edges, content, area.as_ref(), calc)?
-        } else if child_axis == 1 && style.min_size[1].is_intrinsic_keyword() {
-            // The measured minimum can exceed a numeric maximum.
+        } else if style.display == Display::Table
+            || child_axis == 1 && style.min_size[1].is_intrinsic_keyword()
+        {
+            // A table's cells or an intrinsic minimum can exceed a numeric maximum.
             content
         } else {
             let specified = preferred.filter(|_| !style.has_intrinsic_bounds(child_axis));
