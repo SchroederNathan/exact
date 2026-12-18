@@ -254,6 +254,107 @@ fn seeded_image_admission_reads_every_row_and_the_end_of_the_file() {
     assert!(!accepts(complete[..complete.len() - 12].to_vec()));
 }
 
+fn gallery(names: &[&str]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let assets = root.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (i, name) in names.iter().enumerate() {
+        let mut data = Vec::new();
+        let mut writer = png::Encoder::new(&mut data, 512, 512)
+            .write_header()
+            .unwrap();
+        writer.write_image_data(&vec![i as u8; 512 * 512]).unwrap();
+        writer.finish().unwrap();
+        std::fs::write(assets.join(name), data).unwrap();
+    }
+    root
+}
+
+#[test]
+fn seeded_image_admission_finishes_both_large_readers_and_the_last_unpaired_file() {
+    let names = ["a.png", "b.png", "c.png"];
+    let root = gallery(&names);
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      image "assets/a.png"
+      image "assets/b.png"
+      image "assets/c.png"
+"#,
+    )
+    .unwrap();
+    let mut app = describe(root.path(), &plan, false).unwrap();
+    let load = |app: &exact_linux_api::App| {
+        exact_linux_api::open_window::<false, false>(&encode(app, &plan).unwrap())
+    };
+    let (mut window, _) = load(&app).unwrap();
+    for (index, name) in names.iter().enumerate() {
+        let path = format!("assets/{name}");
+        let ready = window
+            .images
+            .take_initial(&path)
+            .expect("first-frame pixels");
+        assert_eq!((ready.width, ready.height), (512, 512));
+        let v = index as u8;
+        assert_eq!(ready.rgba, [v, v, v, 255].repeat(512 * 512));
+        assert!(window.images.take_initial(&path).is_none());
+    }
+    let (mut ordinary, _) = decode(&encode(&app, &plan).unwrap()).unwrap();
+    assert!(ordinary.images.take_initial("assets/a.png").is_none());
+    let (mut changed, _) = load(&app).unwrap();
+    changed.images.files.get_mut("assets/a.png").unwrap()[34] ^= 1;
+    assert!(changed.images.take_initial("assets/a.png").is_none());
+    changed.images.finish_initial();
+    assert!(changed.images.take_initial("assets/b.png").is_none());
+    for name in names {
+        let path = format!("assets/{name}");
+        let bytes = app.images.files.get_mut(&path).unwrap();
+        let end = bytes.pop().unwrap();
+        let error = decode(&encode(&app, &plan).unwrap()).unwrap_err();
+        assert!(error.contains(&path), "{error}");
+        let error = load(&app).err().expect("truncated IEND");
+        assert!(error.contains(&path), "{error}");
+        app.images.files.get_mut(&path).unwrap().push(end);
+    }
+}
+
+#[test]
+fn seeded_image_admission_keeps_conditional_and_changing_sources_lazy() {
+    let root = gallery(&["a.png", "b.png", "c.png", "d.png"]);
+    std::fs::copy(
+        root.path().join("assets/a.png"),
+        root.path().join("assets/e.png"),
+    )
+    .unwrap();
+    let plan = contract::compile(
+        r#"component App:
+  state on = false
+  view:
+    column:
+      image "assets/a.png"
+      if on:
+        image "assets/b.png"
+      image (on ? "assets/c.png" : "assets/d.png")
+      image "assets/e.png"
+"#,
+    )
+    .unwrap();
+    let app = describe(root.path(), &plan, false).unwrap();
+    let bytes = encode(&app, &plan).unwrap();
+    let (mut window, _) = exact_linux_api::open_window::<false, false>(&bytes).unwrap();
+    assert!(window.images.take_initial("assets/a.png").is_some());
+    // The two identical files share the first file's pixels.
+    for path in [
+        "assets/b.png",
+        "assets/c.png",
+        "assets/d.png",
+        "assets/e.png",
+    ] {
+        assert!(window.images.take_initial(path).is_none(), "{path}");
+    }
+}
+
 #[test]
 fn seeded_image_budget_counts_pixels_even_for_an_unselected_source() {
     let dir = tempfile::tempdir().unwrap();
@@ -280,6 +381,12 @@ fn seeded_image_budget_counts_pixels_even_for_an_unselected_source() {
     }
     let error = describe(dir.path(), &plan, false).unwrap_err();
     assert!(error.contains("8 megapixels"), "{error}");
+
+    // The unselected file has the same length as the first, but a corrupt signature.
+    bytes[0] ^= 1;
+    std::fs::write(assets.join("b.png"), bytes).unwrap();
+    let error = describe(dir.path(), &plan, false).unwrap_err();
+    assert!(error.contains("assets/b.png"), "{error}");
 }
 
 #[test]
@@ -300,5 +407,27 @@ fn seeded_png_expansion_preserves_each_sample_and_alpha() {
         writer.finish().unwrap();
         let image = exact_linux_api::png(&bytes).unwrap();
         assert_eq!(image.rgba, expected, "{format:?}");
+    }
+}
+
+#[test]
+fn seeded_png_expansion_keeps_row_and_pass_order() {
+    // Three by two grayscale pixels. The interlace passes deliver 1, 3, 2, 4, 5, 6.
+    let interlaced = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 0,
+        0, 0, 1, 207, 24, 9, 80, 0, 0, 0, 18, 73, 68, 65, 84, 120, 218, 99, 96, 100, 96, 102, 96,
+        98, 96, 97, 101, 3, 0, 0, 78, 0, 22, 203, 83, 2, 208, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+        96, 130,
+    ];
+    let mut plain = Vec::new();
+    let mut writer = png::Encoder::new(&mut plain, 3, 2).write_header().unwrap();
+    writer.write_image_data(&[1, 2, 3, 4, 5, 6]).unwrap();
+    writer.finish().unwrap();
+    for file in [&plain[..], &interlaced[..]] {
+        let image = exact_linux_api::png(file).unwrap();
+        assert_eq!((image.width, image.height), (3, 2));
+        let expected: Vec<_> = (1..=6).flat_map(|v| [v, v, v, 255]).collect();
+        assert_eq!(image.rgba, expected);
+        assert!(exact_linux_api::png(&file[..file.len() - 12]).is_err());
     }
 }

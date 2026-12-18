@@ -87,6 +87,38 @@ fn field() -> Document {
 }
 
 #[test]
+fn seeded_only_changes_to_the_composition_reach_text_edit() -> Result<()> {
+    use exact_windows_editor::tsf::CompositionEvent::*;
+    for (selection, replacement, event) in [
+        (0..1, "外", None),
+        (1..2, "🦊", None),
+        (4..5, "外", None),
+        (5..6, "外", None),
+        (1..5, "x東京y", None),
+        (1..5, "x大阪y", Some("大阪")),
+        (1..5, "🎨駅y", Some("駅")),
+        (1..5, "x東🎨", Some("")),
+        (1..5, "x", Some("")),
+        (2..4, "西京", Some("西")),
+        (2..4, "", Some("")),
+        (4..4, "駅", Some("駅")),
+    ] {
+        let mut doc = field().projection("ab東京cd").unwrap();
+        doc.mark(Some(2..4)).unwrap();
+        doc.select(selection.clone()).unwrap();
+        let store = Store::new(HWND::default(), doc);
+        store.observe_compositions();
+        store.insert(replacement)?;
+        let events = store.take_composition_events();
+        match event {
+            Some(expected) => assert!(matches!(events.as_slice(), [Changed(s)] if s == expected)),
+            None => assert!(events.is_empty(), "{selection:?}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn seeded_value_replacement_preserves_a_refused_selection() -> Result<()> {
     let mut doc = field().with_limit(2);
     doc.select(0..1).unwrap();
@@ -118,6 +150,38 @@ fn seeded_value_replacement_preserves_a_refused_selection() -> Result<()> {
     assert!(marked.submit_target().is_none());
     assert_eq!(marked.value()?, "ab");
     assert!(marked.take_edits().is_empty());
+    Ok(())
+}
+
+#[test]
+fn seeded_same_value_separates_backspaces() -> Result<()> {
+    let mut doc = field().projection("a🦊bc").unwrap();
+    doc.select(3..3).unwrap();
+    let store = Store::new(HWND::default(), doc);
+    store.enable_history();
+    let b = store.track(Some(3..4))?;
+    store.delete(false)?;
+    assert_eq!(store.value()?, "abc");
+    assert_eq!(store.selection(), 1..1);
+    store.set_value("abc")?;
+    assert_eq!(store.selection(), 3..3);
+    assert_eq!(store.take_edits().len(), 1);
+
+    store.delete(false)?;
+    assert_eq!(store.value()?, "ab");
+    assert!(store.undo()?);
+    assert_eq!(b.range(), 1..2);
+    assert_eq!(store.value()?, "abc");
+    assert_eq!(store.selection(), 3..3);
+    assert!(store.undo()?);
+    assert_eq!(b.range(), 3..4);
+    assert_eq!(store.value()?, "a🦊bc");
+    assert_eq!(store.selection(), 3..3);
+    assert!(store.redo()?);
+    assert_eq!(store.selection(), 1..1);
+    assert!(store.redo()?);
+    assert_eq!(store.value()?, "ab");
+    assert_eq!(store.selection(), 2..2);
     Ok(())
 }
 
@@ -200,6 +264,8 @@ enum Reply {
     Read,
     FailedRead,
     Reject,
+    Correct,
+    Select,
     ReadOnly,
 }
 
@@ -215,7 +281,14 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
         unsafe {
             let end = self.text.GetEndACP()?;
             self.calls.borrow_mut().push(Call::Grant(flags.0, end));
-            if self.reply.get() == Reply::ReadOnly {
+            if self.reply.get() == Reply::Correct {
+                self.text.SetText(0, 0, 1, &[0x41])?;
+                self.text.SetText(0, 1, 2, &[0x42])?;
+            }
+            if matches!(
+                self.reply.get(),
+                Reply::Correct | Reply::Select | Reply::ReadOnly
+            ) {
                 let text = &self.text;
                 text.SetSelection(&[TS_SELECTION_ACP {
                     acpStart: 0,
@@ -225,6 +298,9 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
                         ..Default::default()
                     },
                 }])?;
+                if self.reply.get() != Reply::ReadOnly {
+                    return Ok(());
+                }
                 let mut start = 0;
                 let mut last = 0;
                 check(
@@ -268,7 +344,7 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
                     check(result.is_ok() == (self.reply.get() == Reply::Read))
                 }
                 Reply::Reject | Reply::ReadOnly => Err(E_FAIL.into()),
-                Reply::Normal => Ok(()),
+                Reply::Normal | Reply::Correct | Reply::Select => Ok(()),
             }
         }
     }
@@ -308,6 +384,35 @@ fn listen(text: &ITextStoreACP) -> Result<ComObject<Listener>> {
         )?;
     }
     Ok(sink)
+}
+
+#[test]
+fn seeded_only_the_last_service_edit_takes_the_final_selection() -> Result<()> {
+    let store = Store::new(HWND::default(), field());
+    store.enable_history();
+    let text = store.to_interface::<ITextStoreACP>();
+    let sink = listen(&text)?;
+    unsafe {
+        sink.reply.set(Reply::Correct);
+        text.RequestLock(TS_LF_READWRITE.0)?.ok()?;
+        assert_eq!(store.selection(), 0..2);
+        store.navigate(Motion::Home, false)?;
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, "Ab");
+        assert_eq!(store.selection(), 1..1);
+        sink.reply.set(Reply::Select);
+        text.RequestLock(TS_LF_READWRITE.0)?.ok()?;
+        assert_eq!(store.selection(), 0..2);
+        text.UnadviseSink(&sink.to_interface::<ITextStoreACPSink>())?;
+    }
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, "ab");
+    assert!(store.redo()?);
+    assert_eq!(store.selection(), 1..1);
+    assert!(store.redo()?);
+    assert_eq!(store.value()?, "AB");
+    assert_eq!(store.selection(), 0..2);
+    Ok(())
 }
 
 #[test]
