@@ -191,6 +191,20 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     super::covered_publications("blur-retired", &retired);
     let change = replace_fixture(&retired, " blur=redirect", "");
     let change = replace_fixture(&change, " blur=refuseBlur", "");
+    let query = replace_fixture(
+        &change,
+        r#"    showModal("notice")"#,
+        r#"    nav = replace(nav, "/?q=" + encodeURIComponent(value))"#,
+    );
+    let query = replace_fixture(
+        &query,
+        "      text top(nav).url",
+        r#"      text searchParam(top(nav), "q") testId="query"
+      text top(nav).url"#,
+    );
+    super::covered_publications("blur-query", &query);
+    let live = replace_fixture(&query, "change=commit", "input=commit change=commit");
+    super::covered_publications("blur-query-input", &live);
     let change = replace_fixture(
         &change,
         "    saved = value",

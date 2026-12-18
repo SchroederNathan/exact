@@ -98,6 +98,37 @@ export function blurRedirectTests(page,once){
    expect(lost).toEqual(['/','/','initial',true,'/',[]]);
   });
  }
+ const pendingEdit='||document.activeElement._control===2&&document.activeElement._offer'+
+  '&&(document.activeElement._reading===undefined||published.stack.at(-1)[0]!==routeTop()[0])';
+ for(const name of ['blur-query','blur-query-release','blur-query-input','blur-query-input-release']){
+  const live=name.includes('-input');
+  test(name+' keeps the caret when the field replaces the query on the same visit',async()=>{
+   const run=mutate=>page(name,async(e,send)=>{
+    await e(`(${watchEdit})('query');
+     window.field=get('modal-blur');
+     window.topRow=()=>navigation.currentEntry.getState().router.stack.at(-1);
+     window.visit=topRow()[0]`);
+    await send('Input.insertText',{text:'fresh'});
+    if(!live){
+     const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13};
+     await send('Input.dispatchKeyEvent',{...enter,type:'keyDown',text:'\r'});
+     await send('Input.dispatchKeyEvent',{...enter,type:'keyUp'});
+    }
+    await frame(e);
+    return e(`[editState(),location.pathname+location.search,get('query').textContent,
+     topRow()[2],visit===topRow()[0],field===get('modal-blur'),field===document.activeElement,
+     field.selectionStart,field.selectionEnd]`);
+   },mutate,"!!navigation.currentEntry?.getState()?.router");
+   const url='/?q=fresh';
+   const result=(events,focused)=>[[events,'/',url,'fresh','fresh',false,
+    [['replaceState',url,'fresh',false]],[],[]],url,'fresh',url,true,true,focused,5,5];
+   expect(await run()).toEqual(result(nativeEdit.slice(0,live?1:2),true));
+   const lost=await run(s=>once(s,pendingEdit,live
+    ?'||document.activeElement._control===2&&document.activeElement._offer'
+    :'||document.activeElement._control===2&&document.activeElement._change'));
+   expect(lost).toEqual(result(nativeEdit,false));
+  });
+ }
  for(const name of ['blur-change-only','blur-change-only-release']){
   test(name+' commits a departing edit before history without a blur handler',async()=>{
    const accepted=[nativeEdit,'/detail','/detail','fresh','fresh',true,
@@ -105,8 +136,7 @@ export function blurRedirectTests(page,once){
    expect(await sendEdit(name,'push')).toEqual(accepted);
    expect(await sendEdit(name,'refuse')).toEqual([nativeEdit,'/','/','initial','initial',false,
     [['pushState','/detail','fresh',false]],[],[]]);
-   const lost=await sendEdit(name,'push',s=>once(s,
-    '||document.activeElement._control===2&&document.activeElement._change',''));
+   const lost=await sendEdit(name,'push',s=>once(s,pendingEdit,''));
    expect([lost[3],lost[5],lost[7],lost[8]]).toEqual(['initial',false,[],[]]);
   });
  }

@@ -414,8 +414,8 @@ pub(crate) fn departing_field(plan: &Plan) -> bool {
     handles_blur(plan) || change_without_blur(plan)
 }
 
-/// Read the marks left by listener attachment. Only a text editor can deliver a
-/// pending change on blur. Discrete controls also have `_change`.
+/// A change consumes the offer before dispatch. An input handler still has an
+/// offer while it runs, but can update the current visit without ending the edit.
 pub(crate) fn focused_field(plan: &Plan) -> String {
     let mut test = String::new();
     if handles_blur(plan) {
@@ -430,7 +430,10 @@ pub(crate) fn focused_field(plan: &Plan) -> String {
         }
     }
     if change_without_blur(plan) {
-        test.push_str("||document.activeElement._control===2&&document.activeElement._change");
+        test.push_str(concat!(
+            "||document.activeElement._control===2&&document.activeElement._offer",
+            "&&(document.activeElement._reading===undefined||published.stack.at(-1)[0]!==routeTop()[0])"
+        ));
     }
     test
 }
