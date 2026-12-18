@@ -108,6 +108,7 @@ internal object NativeHandoffTest {
         }
         splitStreams()
         wholeSnapshotDuringContact()
+        failedPublicationDuringContact()
         stationaryReleaseAfterRelocation()
     }
 
@@ -173,6 +174,51 @@ internal object NativeHandoffTest {
         check(route.current())
         publish(4, true, removed = 3)
         check(!route.current())
+    }
+
+    private fun failedPublicationDuringContact() {
+        for (policy in listOf(15, 31)) {
+            for (change in listOf("none", "lift", "renew", "remove", "node", "document")) {
+                val f = Fixture(Context())
+                val scene = f.scene
+                scene.generation = 1
+                scene.revision = 1
+                f.pane.mountedAt = 1
+                f.pane.motion = f.pane.motion!!.copy(policy = policy)
+                val events = ArrayList<Pair<Int, String>>()
+                val drag = LayoutPan(PanTarget(f.pane, policy, 0), scene, 0, 1f, 0f, 0f) { id, kind, value ->
+                    check(id == 1)
+                    events.add(kind to value)
+                }
+                drag.move(32f, 0f)
+                val truncated = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
+                    .putLong(2).putInt(1).put(0).array()
+                check(runCatching { scene.applyDelta(truncated) }.isFailure)
+                scene.resetOnDecodeFailure()
+                if (change == "lift") drag.release(62f, 0f, 100f, 0f)
+                val buf = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN)
+                buf.putLong(3).putInt(if (change == "document") 2 else 1).put(1)
+                buf.putInt(1).putInt(1)
+                for (edit in listOf("remove", "renew")) {
+                    buf.putInt(if (change == edit) 1 else 0)
+                    if (change == edit) buf.putInt(1)
+                }
+                buf.putInt(1).putInt(1).put(MASK_GEOM.toByte())
+                buf.putInt(if (change == "node") 2 else 1).put(KIND_BOX.toByte()).put(0).putInt(0).putInt(0)
+                buf.putFloat(0f).putFloat(0f).putFloat(60f).putFloat(60f).put(0)
+                repeat(4) { buf.putInt(0) }
+                scene.applyDelta(buf.array().copyOf(buf.position()))
+                scene.nodes.getValue(1).motion = CanvasMotion(0, 0, policy, 0f, 0f, 1f, null)
+                drag.refresh()
+                check(events == listOf(29 to "32.0,0.0"))
+                scene.finishInterruptedPan()
+                drag.release(92f, 0f, 100f, 0f)
+                scene.finishInterruptedPan()
+                val expected = if (policy == 31) 37 to "" else 16 to "0,0"
+                val tail = if (change == "none" || change == "lift") listOf(expected) else emptyList()
+                check(events.drop(1) == tail) { "Recovery ($change, $policy) sent $events" }
+            }
+        }
     }
 
     private fun stationaryReleaseAfterRelocation() {

@@ -1185,6 +1185,8 @@ class ExactActivity : WakeActivity() {
                             drainOwner(settledFlightSeq = flightSeq)
                         }
                     }
+                    // The owner queue is FIFO. A recovered contact can finish only after the ack.
+                    if (LAYOUT_PANS && whole) scene.finishInterruptedPan()
                     if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.flushPendingNativeViewEvents()
                 } else {
                     if (HAS_IMAGE_ERRORS) images.suspendImageErrors()

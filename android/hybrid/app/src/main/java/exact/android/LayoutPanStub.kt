@@ -8,6 +8,11 @@ internal const val LAYOUT_PANS = false
 internal fun hasLayoutPan(scene: SceneState, nodeId: Int, root: Int, dx: Float, dy: Float) = false
 internal typealias CanvasHitState = Any
 internal typealias CanvasGestureState = Any
+internal typealias CanvasPanState = ExactPickerHost
+
+internal fun SceneState.interruptPan() {}
+internal fun SceneState.retireChangedPan(removed: IntArray, renewed: IntArray) {}
+internal fun SceneState.finishInterruptedPan() {}
 
 internal fun includePan(hit: CanvasHitState, node: SceneNode, scrollCount: Int) {}
 internal val CanvasHitResult.hasPan get() = false

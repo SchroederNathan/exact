@@ -296,7 +296,7 @@ private class SavedScroll(
     val y: Float,
 )
 
-class SceneState : ExactPickerHost() {
+class SceneState : CanvasPanState() {
     internal val layoutMotion = LayoutMotion(this)
     internal val transforms = ExactTransforms()
     var revision: Long = 0L
@@ -386,6 +386,7 @@ class SceneState : ExactPickerHost() {
 
     /** Clear a partially mutated scene after a decode failure before requesting a whole snapshot (`LLP 1247.000` D2). */
     fun resetOnDecodeFailure() {
+        if (LAYOUT_PANS) interruptPan()
         revision = 0L
         generation = 0
         roots = SceneNode.EMPTY_INTS
@@ -464,6 +465,7 @@ class SceneState : ExactPickerHost() {
             "invalid renewed count $renewedCount (remaining=${buf.remaining()})"
         }
         val renewedIds = IntArray(renewedCount) { buf.int }
+        if (LAYOUT_PANS) retireChangedPan(removedIds, renewedIds)
 
         editableChanged = whole
         gesturesChanged = whole

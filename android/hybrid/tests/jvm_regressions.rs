@@ -154,6 +154,7 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
                 "exact.android.ExactCanvasView",
                 "exact.android.GestureController",
                 "exact.android.CanvasHitResult",
+                "exact.android.SceneState",
                 "exact.android.SceneImageDemandKt",
                 "exact.android.images.ImageStore",
             ])
@@ -171,6 +172,9 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
         "beginLayoutPan",
         "continueLayoutPan",
         "cancelLayoutPan",
+        "interruptPan",
+        "retireChangedPan",
+        "finishInterruptedPan",
         "refreshLayoutPans",
         "includePan",
         "hasLayoutPan",

@@ -7,7 +7,7 @@ internal const val LAYOUT_PANS = true
 
 internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int) {
     val id = node.id
-    private val generation = node.generation
+    val generation = node.generation
     private val mountedAt = node.mountedAt
 
     fun mounted(scene: SceneState, root: Int): Boolean {
@@ -82,6 +82,33 @@ private const val PAN = 29
 private const val PAN_RELEASE = 16
 private const val PAN_CANCEL = 37
 
+// A failed incremental update clears the pool. The owner can only settle a surviving
+// drag after the replacement snapshot has been acknowledged.
+abstract class CanvasPanState internal constructor() : ExactPickerHost() {
+    internal var activePan: LayoutPan? = null
+    internal var interruptedPan: LayoutPan? = null
+
+    internal fun interruptPan() {
+        val active = activePan ?: return
+        active.retire()
+        interruptedPan = active
+    }
+
+    internal fun retireChangedPan(removed: IntArray, renewed: IntArray) {
+        val pan = interruptedPan ?: activePan ?: return
+        if (pan.id in removed || pan.id in renewed) {
+            pan.retire()
+            interruptedPan = null
+        }
+    }
+
+    internal fun finishInterruptedPan() {
+        val pan = interruptedPan ?: return
+        interruptedPan = null
+        pan.recover()
+    }
+}
+
 internal class LayoutPan(
     private val target: PanTarget,
     private val scene: SceneState,
@@ -93,11 +120,23 @@ internal class LayoutPan(
 ) {
     private val document = scene.generation
     private var ended = false
+    val id get() = target.id
+
+    fun retire() {
+        ended = true
+        if (scene.activePan === this) scene.activePan = null
+    }
+
+    fun recover() {
+        if (scene.generation == document &&
+            isCanvasTargetLiveInScene(scene, id, target.generation, root, captured = true)
+        ) sendEnd(true, 0f, 0f)
+    }
 
     fun refresh(currentRoot: Int = root) {
         if (ended) return
         if (currentRoot != root || document != scene.generation || !target.mounted(scene, root)) {
-            ended = true
+            retire()
         } else if (!target.enabled(scene) || scene.isHiddenByCoverOrInert(target.id, root)) {
             finish(true, 0f, 0f)
         }
@@ -111,6 +150,7 @@ internal class LayoutPan(
         if (!dx.isFinite() || !dy.isFinite()) return cancel()
         lastX = x
         lastY = y
+        scene.activePan = this
         send(target.id, PAN, "$dx,$dy")
     }
 
@@ -126,7 +166,11 @@ internal class LayoutPan(
 
     private fun finish(cancelled: Boolean, vx: Float, vy: Float) {
         if (ended) return
-        ended = true
+        retire()
+        sendEnd(cancelled, vx, vy)
+    }
+
+    private fun sendEnd(cancelled: Boolean, vx: Float, vy: Float) {
         if (cancelled && (scene.nodes[target.id]?.motion?.policy ?: 0) and 16 != 0) {
             send(target.id, PAN_CANCEL, "")
         } else {
