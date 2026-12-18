@@ -703,6 +703,8 @@ pub(crate) fn defer_nav_eligible(
         && census.embed.is_none()
         && !crate::routes::split::active(plan, census)
         && plan.resources.is_empty()
+        // Window commands and reuse messages need the URL codec before the first link.
+        && !crate::route_window::enabled(plan)
         && plan.route_guards.is_empty()
         && plan.redirects.is_empty()
         && plan.query_params.is_empty()
@@ -733,6 +735,12 @@ fn extract_scope_key(full_session: &str) -> Result<&str, String> {
 /// deferring `routeURL`, `routeMove`, `route-scroll`, and `route-focus` to `regions/nav-<hash>.js`.
 pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, String> {
     let scope_key = extract_scope_key(full_session)?;
+    // Timers read this binding before navigation loads. The module increments it
+    // through the same session context as the router.
+    let revision = full_session
+        .matches(",routeRevision=0")
+        .next()
+        .unwrap_or_default();
     let paint = if plan.facts.route_blur.get() {
         "routePaint();"
     } else {
@@ -778,7 +786,7 @@ function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return
         "{scope_key}{url_encode}{tabs_helpers}\
 const navigation=globalThis.navigation||{{currentEntry:{{key:'0',index:0,getState:()=>history.state}},entries(){{return[this.currentEntry]}},updateCurrentEntry(o){{history.replaceState(o.state,'')}},addEventListener(t,f){{t=='currententrychange'&&addEventListener('popstate',()=>f({{navigationType:'traverse'}}))}},removeEventListener(){{}},traverseTo(){{}}}};\
 const historyEntry=()=>navigation.currentEntry;\
-let record,writing,published,traversing,publishing=0,navMod,navLoad,routeMove,routeCommitFn,routeScrollRestore;\
+let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,routeMove,routeCommitFn,routeScrollRestore;\
 let routeHref=r=>{{if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
 const current=()=>record??=readRecord();\
 function readRecord(){{const s=historyEntry().getState();if(!s)return {{}};if(typeof s.scope==='string'&&s.scope.startsWith(scopeKey))return s;const {{scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}}=s;return host;}}\

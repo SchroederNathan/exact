@@ -1021,8 +1021,9 @@ pub(crate) fn split_hooks(source: &str, deferred: bool) -> String {
     }
 }
 
+// Split fields cannot redirect, but their requests and timers still run after the stamp.
 pub(crate) fn defers_until_stamp(plan: &Plan, data_module: bool) -> bool {
-    plan.facts.blur_redirects()
+    crate::active::events::departing_field(plan)
         || !plan.route_guards.is_empty() && operations(plan).reset
         || crate::commands::selected(plan).queues_window(plan, data_module)
 }
@@ -1114,12 +1115,11 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "redirect-link", authored);
     let source = select_template(&source, "commit-blur", redirects);
     let after_history = defers_until_stamp(plan, options.data_module);
-    let retry_stamp = blurs || after_history;
     let timed = after_history && !plan.timers.is_empty();
     let source = select_template(&source, "timed-commit", timed);
     let native = ops.shorten || plan.facts.development;
-    let source = select_template(&source, "retry-receipt", native && retry_stamp);
-    let source = select_template(&source, "retry-stamp", retry_stamp);
+    let source = select_template(&source, "retry-receipt", native && after_history);
+    let source = select_template(&source, "retry-stamp", after_history);
     let source = select_template(&source, "field-blur", blurs);
     let source = select_template(&source, "tx-split", plan.facts.tx_split);
     let source = select_template(&source, "cold-continuation", continuation);

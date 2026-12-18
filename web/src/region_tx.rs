@@ -712,6 +712,7 @@ pub(crate) fn split_tx(
         "routeHref",
         "routeMove",
         "routePaint",
+        "routeRevision",
     ];
     for (name, module_source) in &closed_modules {
         let missing = chunk_api::missing_session_helpers(module_source, SESSION_HELPERS)?;

@@ -1,5 +1,78 @@
 use super::{publish, replace_fixture};
 
+pub(super) fn deferred_fields(source: &str) {
+    // The local field leaves with its page. The shared field survives the same link.
+    let start = source.find(r#"            input type="email""#).unwrap();
+    let end = source.find("            button press=submitVip").unwrap();
+    let field = &source[start..end];
+    let edit = "submit=submitVip";
+    let submit = "submit=submitVip blur=submitVip";
+    let local = replace_fixture(source, edit, submit);
+    let shared = replace_fixture(field, edit, submit);
+    let shared = shared
+        .lines()
+        .map(|line| line.strip_prefix("      ").unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let home = r#"      if current.name == "home":"#;
+    let source = replace_fixture(
+        &replace_fixture(source, field, ""),
+        home,
+        &format!("{shared}\n{home}"),
+    );
+    let timed = replace_fixture(
+        &source,
+        "  action toggleFaq:",
+        r#"  task later when vipEmail != "":
+    after(300, toggleFaq)
+  action toggleFaq:"#,
+    );
+    let window = replace_fixture(
+        &timed,
+        "  action submitVip:",
+        r#"  action submitVip:
+    openWindow("/order", reuse=true)"#,
+    );
+    let failure = replace_fixture(
+        &source,
+        r#"            if vipStatus != "":"#,
+        r#"            text (match failure(vipReply) { case some(f) => f.code, case none => "none" }) testId="vip-failure"
+            if vipStatus != "":"#,
+    );
+    for (name, app) in [
+        ("blur-store", &failure),
+        ("blur-store-local", &local),
+        ("blur-store-timed", &timed),
+        ("blur-window-store", &window),
+    ] {
+        super::publish_with(name, app, false, |out| {
+            if name == "blur-window-store" {
+                let home = std::fs::read_to_string(out.join("index.html")).unwrap();
+                assert!(home.contains("verifiedRegion"));
+                assert!(home.contains("function routeURL("));
+                assert!(!home.contains("const loadNav="));
+                return;
+            }
+            let mut navigation = false;
+            for file in std::fs::read_dir(out.join("regions")).unwrap() {
+                let body = std::fs::read_to_string(file.unwrap().path()).unwrap();
+                if body.contains("function _routeCommit(") {
+                    navigation = true;
+                    assert!(body.contains("routeBlur.field=a"));
+                    if name == "blur-store-timed" {
+                        assert!(body.contains("$c.routeRevision++"));
+                    } else {
+                        assert!(!body.contains("routeRevision"));
+                    }
+                }
+                assert!(!body.contains("routeBlur.arrival"));
+                assert!(!body.contains("routeReceive("));
+            }
+            assert!(navigation);
+        });
+    }
+}
+
 pub(super) fn painted_leaves(source: &str) {
     let leaf = replace_fixture(
         source,

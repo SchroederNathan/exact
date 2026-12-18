@@ -180,16 +180,17 @@ test('non-reentrant publication is refused by the same native blur check',async(
  expect(actual.entries).toBe(2);
 });
 
-async function signup(evaluate){
+async function signup(evaluate,refuse=false){
  const ready=signal=>fixtureReady({evaluate},'storefront',signal);
  await evaluate(`{
   const send=window.fetch;
   window.posts=[];
   let blurred=false;
-  window.fetch=async function(url,options){
+  window.fetch=function(url,options){
    if(url!=='https://storefront.example/api/vip')return send.call(this,url,options);
    posts.push([options.method,location.pathname,blurred]);
-   return Response.json({ok:true,message:'Joined '+posts.length});
+   if(${refuse}&&posts.length===2)throw new TypeError('VIP offline');
+   return Promise.resolve(Response.json({ok:true,message:'Joined '+posts.length}));
   };
   window.join=(depart=false)=>{
    const field=get('vip-input');
@@ -207,18 +208,22 @@ async function signup(evaluate){
   await evaluate("join(true)");
   await ready("pageErrors.length||location.pathname==='/order'&&!!get('menu-card')&&!navigation.transition");
  }
+ const arrived=refuse&&await evaluate(`[location.pathname,navigation.currentEntry.getState()?.router?.stack.at(-1)[2],
+  !!get('menu-card')?.getClientRects().length]`);
  if(await evaluate('!pageErrors.length&&posts.length===2')){
   await evaluate("click('nav-home')");
-  await ready("pageErrors.length||location.pathname==='/'&&get('vip-status')?.textContent==='Joined 2'");
+  await ready("pageErrors.length||location.pathname==='/'&&"+(refuse?
+   "get('vip-failure')?.textContent==='offline'":"get('vip-status')?.textContent==='Joined 2'"));
   if(!await evaluate('pageErrors.length'))await evaluate('join()');
   await ready("pageErrors.length||get('vip-status')?.textContent==='Joined 3'");
  }
- return evaluate('[posts,get("vip-status")?.textContent??null,[...new Set(pageErrors)]]');
+ const result=await evaluate('[posts,get("vip-status")?.textContent??null,[...new Set(pageErrors)]]');
+ return refuse?[arrived,...result]:result;
 }
 for(const variant of ['shared','local','timed']){
  test('a focused '+variant+' field submits on blur through the deferred navigation module',async()=>{
   const name=variant==='shared'?'blur-store':'blur-store-'+variant;
-  const run=mutate=>page(name,signup,source=>{
+  const run=(mutate,refuse=false)=>page(name,e=>signup(e,refuse),source=>{
    expect(source).toContain('const loadNav=');
    expect(source).not.toContain('function routeFocus(');
    const checked=once(mutate(source),'location.assign(event.destination.url);','pageErrors.push(error.message);');
@@ -231,6 +236,9 @@ for(const variant of ['shared','local','timed']){
    const early=await run(s=>once(s,'function commitView(){routeCommit();','function commitView(){patch(r,prepared);routeCommit();'));
    expect(early).toEqual(missing);
   }else if(variant==='shared'){
+   expect(await run(s=>s,true)).toEqual([['/order','/order',true],...submissions(true)]);
+   const rollback=await run(s=>once(s,'catch(error){queueMicrotask(','catch(error){throw error;queueMicrotask('),true);
+   expect(rollback).toEqual([['/order','/order',false],submissions(true)[0].slice(0,2),'Joined 1',['VIP offline']]);
    expect(await run(s=>once(s,'if(!routeBlur.field){','if(true){'))).toEqual(submissions(false));
    expect(await run(s=>once(s,'try{return run(e)}finally{','try{}finally{'))).toEqual(missing);
   }
@@ -261,6 +269,41 @@ for(const [variant,path,visible] of [['control','/order','menu-card'],['redir','
   expect(result).toEqual([path,path,path,true,1,[]]);
  });
 }
+for(const name of ['blur-store-timed','blur-window-store']){
+ test(name+' keeps an accepted visit when the field timer cannot start',async()=>{
+  const run=mutate=>page(name,async e=>{
+   if(await e('pageErrors.length'))return e('pageErrors');
+   await e(`{
+    window.sent=[];
+    const fetchPage=window.fetch;
+    window.fetch=(url,options)=>{
+     if(url!=='https://storefront.example/api/vip')return fetchPage(url,options);
+     sent.push([options.method,location.pathname]);
+     return new Promise(()=>{});
+    };
+    window.open=url=>{sent.push(['open',url,location.pathname]);return null};
+    if(${name==='blur-window-store'})click('vip-submit');
+    const field=get('vip-input');
+    field.value='guest@storefront.example';
+    field.dispatchEvent(new Event('input',{bubbles:true}));
+    field.focus();
+    (${rejectTimer})(false);
+    click('nav-order');
+   }`);
+   await fixtureReady({evaluate:e},name,"pageErrors.length||!navigation.transition&&location.pathname==='/order'");
+   return e(`[location.pathname,navigation.currentEntry.getState()?.router?.stack.at(-1)[2],
+    !!get('menu-card')?.getClientRects().length,reports,sent,pageErrors]`);
+  },s=>once(mutate(s),'turn.error=error;', 'turn.error=error;pageErrors.push(error.message);'),
+  "pageErrors.length||!!document.querySelector('[data-testid=vip-input]')",`(${singleTimer})()`);
+  const cold=name==='blur-window-store'?[['open','/order','/']]:[];
+  const sends=[...cold,['POST','/order']];
+  if(cold.length)sends.push(['open','/order','/order']);
+  expect(await run(s=>s)).toEqual(['/order','/order',true,1,sends,[]]);
+  const lost=await run(s=>once(s,'if(beforeRoute===','if(true||beforeRoute==='));
+  expect(lost).toEqual(['/order','/order',false,0,cold,['timer refused']]);
+ });
+}
+
 async function storefrontLinks(){
  const read=()=>[location.pathname,navigation.currentEntry.getState()?.router?.stack.at(-1)[2],
   ['home','order','about'].find(id=>get(id+'-page'))];
