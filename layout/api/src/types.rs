@@ -127,6 +127,27 @@ impl Baselines {
         }
     }
 
+    /// A flex or grid container without a shared baseline exports the
+    /// baselines of its edge items. Only matching block progressions
+    /// can supply a line directly in the container's coordinates.
+    pub fn for_export(
+        self,
+        parent: WritingMode,
+        item: WritingMode,
+        block: LayoutUnit,
+    ) -> [LayoutUnit; 2] {
+        let fallback = if parent.is_vertical() {
+            LayoutUnit::from_raw(block.raw() / 2)
+        } else {
+            block
+        };
+        [false, true].map(|last| {
+            self.for_alignment(last)
+                .filter(|_| parent == item)
+                .unwrap_or(fallback)
+        })
+    }
+
     /// Offset from the container's logical start and whether the group
     /// aligns to its end. CSS Align 3 §9 pairs opposite preferences when
     /// the items' lines progress in opposite directions.

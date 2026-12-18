@@ -46,6 +46,7 @@ pub(crate) fn has_item_keywords(s: &BoxStyle) -> bool {
 
 pub(crate) struct Item {
     pub node: NodeKey,
+    pub mode: WritingMode,
     pub metrics: BoxMetrics,
     pub keywords: FlexItemKeywords,
     pub axis: usize, // main axis in the child's writing mode
@@ -198,6 +199,7 @@ impl Item {
         }
         Ok(Self {
             node,
+            mode: s.writing.mode,
             metrics,
             keywords,
             axis,

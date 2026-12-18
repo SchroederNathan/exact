@@ -123,7 +123,6 @@ impl GridFrame {
             )
         });
         let writing = self.geometry.as_ref().unwrap().writing;
-        let orthogonal = writing.mode.is_vertical() != style.writing.mode.is_vertical();
         let size = logical_size(writing, f_size);
         let row = self.range(item, 1);
         let column = self.range(item, 0).start;
@@ -149,20 +148,14 @@ impl GridFrame {
         }
         let first = (row.start, column);
         let last = (row.end, column);
-        let own_baseline = |child: Option<LayoutUnit>| {
-            let b = if orthogonal {
-                size[1]
-            } else {
-                child.unwrap_or(size[1])
-            };
-            unit(offset[1] + i64::from(b.raw()))
-        };
+        let [start, end] = f_baselines
+            .for_export(writing.mode, style.writing.mode, size[1])
+            .map(|b| unit(offset[1] + i64::from(b.raw())));
         if self.baselines.first.is_none_or(|(key, _)| first < key) {
-            self.baselines.first = Some((first, own_baseline(f_baselines.first)));
+            self.baselines.first = Some((first, start));
         }
         if self.baselines.last.is_none_or(|(key, _)| last >= key) {
-            self.baselines.last =
-                Some((last, own_baseline(f_baselines.last.or(f_baselines.first))));
+            self.baselines.last = Some((last, end));
         }
         let flow = physical_offset(writing, self.logical_size(), size, offset);
         let mut offset = flow;

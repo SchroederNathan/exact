@@ -496,6 +496,20 @@ fn a_cyclic_vertical_baseline_falls_back_to_its_sharing_edge() {
 }
 
 #[test]
+fn opposite_block_progressions_do_not_forward_a_child_line() {
+    for (display, first, second) in [("block", 10, 0), ("flex", 0, 26), ("grid", 0, 26)] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:baseline;width:200px;height:160px">
+            <div style="writing-mode:vertical-lr;font:10px/1 Ahem;display:{display};padding:5px;border:3px solid" data-offset-x="{first}">
+              <div style="writing-mode:vertical-rl;width:50px;height:40px;margin-left:3px">AA<br>BB</div>
+            </div>
+            <div style="writing-mode:vertical-lr;font:20px/1 Ahem" data-offset-x="{second}">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn vertical_baseline_distances_size_intrinsic_columns_and_rows() {
     let page = format!(
         r#"{AHEM}<div id="t" style="position:relative;display:grid;justify-items:baseline;width:max-content;height:160px" data-expected-width="65">

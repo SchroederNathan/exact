@@ -541,7 +541,7 @@ impl Layout {
             let (offset, end) = f_baselines.in_axis(
                 c.writing,
                 b,
-                ctx.tree.style(item.node).writing.mode,
+                item.mode,
                 item.natural,
                 item.align == AlignItems::LastBaseline,
             );
@@ -728,12 +728,6 @@ impl Layout {
         } else {
             self.placed.push(ctx.arena, placed);
         }
-        // A perpendicular line cannot supply the row's horizontal baseline.
-        let f_baselines = if !vertical(c.writing) && item.axis != a {
-            Baselines::default()
-        } else {
-            f_baselines
-        };
         let aligned = item.baseline.is_some() && item.align == AlignItems::Baseline;
         let block_start = match c.writing.mode {
             WritingMode::HorizontalTb => flow_offset.y,
@@ -759,13 +753,14 @@ impl Layout {
                 self.baselines.last = export(!reverse_lines);
             }
         } else {
+            let [first, last] = f_baselines.for_export(c.writing.mode, item.mode, size[1]);
             // A reversed row visits the item at its inline start last.
             let reverse_row = a == 0 && c.flex_reverse[0];
             if self.line == first_line
                 && (self.baselines.first.is_none()
                     || !self.first_aligned && (aligned || reverse_row))
             {
-                self.baselines.first = Some(block_start + f_baselines.first.unwrap_or(size[1]));
+                self.baselines.first = Some(block_start + first);
                 self.first_aligned = aligned;
             }
             let last_fallback = if reverse_row && !vertical(c.writing) {
@@ -774,7 +769,7 @@ impl Layout {
                 !self.last_aligned
             };
             if self.line == last_line && (last_fallback || aligned) {
-                self.baselines.last = Some(block_start + f_baselines.last.unwrap_or(size[1]));
+                self.baselines.last = Some(block_start + last);
                 self.last_aligned = aligned;
             }
         }
