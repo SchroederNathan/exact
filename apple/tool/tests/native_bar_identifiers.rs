@@ -32,7 +32,7 @@ struct Probe {
     binaries: tempfile::TempDir,
     success: &'static str,
     failures: Vec<&'static str>,
-    hosted_failure: Option<&'static str>,
+    hosted_failures: Vec<&'static str>,
 }
 
 fn prepare(
@@ -41,7 +41,7 @@ fn prepare(
     defines: &[&str],
     success: &'static str,
     mutations: &[Mutation],
-    hosted: Option<Mutation>,
+    hosted: &[Mutation],
 ) -> Probe {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -90,7 +90,11 @@ fn prepare(
         .iter()
         .enumerate()
         .map(|(i, m)| (i.to_string(), m));
-    for (case, mutation) in spawned.chain(hosted.iter().map(|m| ("hosted".into(), m))) {
+    let foreground = hosted
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (format!("hosted-{i}"), m));
+    for (case, mutation) in spawned.chain(foreground) {
         let Mutation {
             file,
             anchor,
@@ -113,15 +117,15 @@ fn prepare(
         binaries: tmp,
         success,
         failures: mutations.iter().map(|m| m.failure).collect(),
-        hosted_failure: hosted.map(|m| m.failure),
+        hosted_failures: hosted.iter().map(|m| m.failure).collect(),
     }
 }
 
 // A spawned process reports its exit status for the mutations, but only a
 // foreground scene drives UIKit's animated transition to completion.
-fn hosted_bar(device: &Simulator, program: &Path) -> std::process::Output {
+fn hosted_bar(device: &Simulator, program: &Path, case: &str) -> std::process::Output {
     let identifier = "org.exact.native-bars";
-    let bundle = program.with_extension("app");
+    let bundle = program.with_extension(format!("{case}.app"));
     fs::create_dir(&bundle).unwrap();
     let executable = bundle.join("Bars");
     fs::copy(program, &executable).unwrap();
@@ -153,11 +157,17 @@ fn hosted_bar(device: &Simulator, program: &Path) -> std::process::Output {
     )
     .unwrap();
     assert!(install.status.success(), "{install:?}");
-    simctl_output(
-        &["launch", "--console", &device.id, identifier, "hosted"],
+    let output = simctl_output(
+        &["launch", "--console", &device.id, identifier, case],
         Duration::from_secs(60),
     )
-    .unwrap()
+    .unwrap();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if line.starts_with("Tab transition sampled ") {
+            eprintln!("{case} {line}");
+        }
+    }
+    output
 }
 
 #[path = "support/automation.rs"]
@@ -173,7 +183,7 @@ fn check_probe(device: &Simulator, probe: Probe) {
         binaries,
         success,
         failures,
-        hosted_failure,
+        hosted_failures,
     } = probe;
     let clean = binaries.path().join(name);
     let seeded = binaries.path().join("seeded");
@@ -196,10 +206,18 @@ fn check_probe(device: &Simulator, probe: Probe) {
     // The first UIKit process may wait for services that start after SpringBoard.
     check(run(&clean, "clean", 120), success);
     check(run(&seeded, "clean", 30), success);
-    if let Some(failure) = hosted_failure {
-        check(hosted_bar(device, &clean), "NATIVE_BAR_WINDOW_PASSED");
+    if !hosted_failures.is_empty() {
+        for program in [&clean, &seeded] {
+            check(
+                hosted_bar(device, program, "hosted"),
+                "NATIVE_BAR_WINDOW_PASSED",
+            );
+        }
+    }
+    for (index, failure) in hosted_failures.into_iter().enumerate() {
+        let case = format!("hosted-{index}");
         // launch --console reports simctl's status. The app reports its refusal on stderr.
-        let output = hosted_bar(device, &seeded);
+        let output = hosted_bar(device, &seeded, &case);
         assert!(output.status.success(), "{output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let mut errors = stderr
@@ -207,7 +225,7 @@ fn check_probe(device: &Simulator, probe: Probe) {
             .filter_map(|line| line.strip_prefix("FAIL: "));
         assert_eq!(errors.next(), Some(failure), "{output:?}");
         assert_eq!(errors.next(), None, "{output:?}");
-        eprintln!("{name} refused: {failure}");
+        eprintln!("{name} refused: {failure} ({case})");
     }
     for (index, failure) in failures.into_iter().enumerate() {
         let output = run(&seeded, &index.to_string(), 30);
@@ -215,7 +233,7 @@ fn check_probe(device: &Simulator, probe: Probe) {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let observed = stderr.lines().find_map(|line| line.strip_prefix("FAIL: "));
         assert_eq!(observed, Some(failure), "{name} {index}: {output:?}");
-        eprintln!("{name} refused: {failure}");
+        eprintln!("{name} refused: {failure} ({index})");
     }
 }
 
@@ -227,7 +245,7 @@ fn failed_startup_and_assertions_keep_the_cleanup_error_and_retry_deletion() {
             binaries: tempfile::tempdir().unwrap(),
             success: "clean",
             failures: Vec::new(),
-            hosted_failure: None,
+            hosted_failures: Vec::new(),
         });
     });
 }
@@ -280,7 +298,7 @@ fn search_fonts() -> Probe {
             replacement,
             failure,
         }),
-        None,
+        &[],
     )
 }
 
@@ -303,6 +321,7 @@ struct ExactSceneEntry {
   var visit: UInt64
   var node: UInt32
   var outlet: UInt32
+  var presented_stack: UInt32 = 1
   var column: UInt32
 }
 
@@ -440,6 +459,13 @@ final class SessionView: UIView {
     set { stack = newValue }
   }
   var navigation: [UInt32: UINavigationController] = [:]
+  var acknowledgement: AnyObject?
+  func makePrimaryNavigationController(outlet: UInt32) -> UINavigationController {
+    UINavigationController()
+  }
+  func switchPrimaryNavigation(outlet: UInt32, to nav: UINavigationController) {
+    navigation[outlet] = nav
+  }
   var views: [UInt32: UIView] = [:]
   var groups: [UInt32: [ExactSceneEntry]] = [:]
   var pressed: [(UInt32, UInt32)] = []
@@ -491,6 +517,86 @@ func check(_ cond: Bool, _ msg: String) {
   }
 }
 
+@MainActor
+final class TabFrames: NSObject {
+  let window: UIWindow
+  var sampled = 0
+  var gaps = 0
+
+  init(_ window: UIWindow) { self.window = window }
+
+  // Let UIKit commit the change and present it before reading the last frame.
+  private var nextFrame: CheckedContinuation<Void, Never>?
+  func presented() async {
+    let link = CADisplayLink(target: self, selector: #selector(tick))
+    link.add(to: .main, forMode: .common)
+    for _ in 0..<2 {
+      await withCheckedContinuation { nextFrame = $0 }
+    }
+    link.invalidate()
+  }
+
+  @objc private func tick() {
+    let next = nextFrame
+    nextFrame = nil
+    next?.resume()
+  }
+
+  func colour(at point: CGPoint) -> [UInt8] {
+    var pixel = [UInt8](repeating: 0, count: 4)
+    pixel.withUnsafeMutableBytes { bytes in
+      let context = CGContext(
+        data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+      context.translateBy(x: 0.5 - point.x, y: 0.5 - point.y)
+      UIGraphicsPushContext(context)
+      defer { UIGraphicsPopContext() }
+      check(window.drawHierarchy(in: window.bounds, afterScreenUpdates: false),
+            "UIKit could not capture the active window")
+    }
+    return pixel
+  }
+
+  // Both pages are green. A crossfade can dim the colour while the pages overlap.
+  func pageVisible() -> Bool {
+    let point = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+    let rgba = colour(at: point)
+    return rgba[1] > max(rgba[0], rgba[2])
+  }
+
+  @objc func sample() {
+    sampled += 1
+    if !pageVisible() { gaps += 1 }
+  }
+
+  func finish(_ controller: UITabBarController, from: UIViewController, to: UIViewController) async {
+    sampled = 0
+    gaps = 0
+    guard let transition = controller.transitionCoordinator else {
+      check(UIAccessibility.isReduceMotionEnabled, "the active tab change needs a native transition")
+      return
+    }
+    check(transition.viewController(forKey: .from) === from && transition.viewController(forKey: .to) === to,
+          "UIKit must transition between the two tab slots")
+    check(transition.isAnimated || UIAccessibility.isReduceMotionEnabled,
+          "the active tab change must animate with motion enabled")
+    await withCheckedContinuation { done in
+      let link = CADisplayLink(target: self, selector: #selector(sample))
+      link.add(to: .main, forMode: .common)
+      let registered = transition.animate(alongsideTransition: nil) { context in
+        link.invalidate()
+        check(!context.isCancelled, "the tab transition was cancelled")
+        done.resume()
+      }
+      check(registered, "UIKit declined the tab completion callback")
+    }
+    print("Tab transition sampled \(sampled) frames with \(gaps) blank frames")
+    check(sampled > 0 || UIAccessibility.isReduceMotionEnabled,
+          "the tab change must present an intermediate frame")
+  }
+}
+
 final class BarApp: UIResponder, UIApplicationDelegate {
   func application(
     _ app: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions
@@ -515,7 +621,7 @@ final class BarScene: UIResponder, UIWindowSceneDelegate {
 @MainActor
 enum Main {
   static func main() async {
-    if CommandLine.arguments.last == "hosted" {
+    if CommandLine.arguments.last?.hasPrefix("hosted") == true {
       exit(UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(BarApp.self)))
     }
     await run(in: UIWindow(frame: UIScreen.main.bounds), hosted: false)
@@ -739,115 +845,139 @@ enum Main {
 
     if #available(iOS 26.0, *), let controller = clearedTbc {
       let host = TabBarHost.attached(to: session)!
+      let initial = controller.selectedViewController!
+      let originalEntries = session.groups[1]!
       let count = session.pressed.count
-      let allowed = host.tabBarController(controller, shouldSelectTab: controller.tabs[1])
-      check(allowed == !UIAccessibility.isReduceMotionEnabled,
-            "a glass tap must continue the native animation when motion is enabled")
+      let lazy = host.tabBarController(controller, shouldSelectTab: controller.tabs[1])
+      check(!lazy && controller.selectedViewController === initial && nav.parent === initial,
+            "a lazy tab must wait for its stack")
       check(session.pressed.count == count + 1 && session.pressed.last?.0 == 42,
             "a tab tap must send one press to the authored control")
-      // Simulate UIKit accepting the tap, but no engine revision following the press.
-      if allowed { controller.selectedTab = controller.tabs[1] }
-      await withCheckedContinuation { done in
-        DispatchQueue.main.async { done.resume() }
-      }
-      check(controller.selectedIndex == 0 && nav.view.window === window,
-            "a refused press must restore the original tab and its content")
 
-      // A later programmatic change must still animate.
+      func select(_ index: UInt32, entries: [ExactSceneEntry]) {
+        snap.tabBars[40]?.selected_index = index
+        snap.tabBarItems[41]?.flags = index == 0 ? 1 : 0
+        snap.tabBarItems[42]?.flags = index == 1 ? 1 : 0
+        session.groups[1] = entries
+        prepareTabStack(session, 1, entries)
+      }
+      select(1, entries: [ExactSceneEntry(visit: 300, node: 21, outlet: 1, column: 0)])
+      guard let other = session.navigation[1], other !== nav else {
+        check(false, "the first visit must install a separate tab stack")
+        return
+      }
+      let root = UIViewController()
+      session.controllers[300] = root
+      other.setViewControllers([root], animated: false)
+      let frames = TabFrames(window)
+      detailVC.view.backgroundColor = .green
+      root.view.backgroundColor = .green
+      if hosted {
+        window.layoutIfNeeded()
+        await frames.presented()
+        check(frames.pageVisible(), "the outgoing tab must be visible")
+      }
       var animated: Bool?
       let selection = controller.observe(\.selectedTab, options: [.prior]) { _, change in
         if change.isPrior { animated = UIView.areAnimationsEnabled }
       }
-      snap.tabBars[40]?.selected_index = 1
-      snap.tabBarItems[41]?.flags = 0
-      snap.tabBarItems[42]?.flags = 1
       session.syncTabBarHost()
       selection.invalidate()
       let selected = controller.tabs[1]
       guard let target = controller.selectedViewController else { fatalError("missing tab") }
-      func ownsStack() -> Bool {
+      func ownsStacks() -> Bool {
         controller.selectedTab === selected && controller.selectedIndex == 1
           && controller.selectedViewController === target && selected.viewController === target
-          && nav.parent === target && nav.view.superview === target.view
+          && other.parent === target && other.view.superview === target.view && other.topViewController === root
+          && nav.parent === initial && nav.view.superview === initial.view && nav.topViewController === detailVC
       }
-      check(ownsStack(), "the committed tab must immediately own the navigation stack")
+      check(ownsStacks(), "the selected and outgoing tabs must keep their own stacks")
+      check(animated == !UIAccessibility.isReduceMotionEnabled,
+            "a visible tab change must respect the system motion preference")
+      if hosted {
+        await frames.finish(controller, from: initial, to: target)
+        check(ownsStacks(), "both tabs must still own their stacks after the transition")
+        check(window.windowScene?.activationState == .foregroundActive,
+              "tab visibility requires an active scene")
+        // The destination must show a new mark that no outgoing frame can contain.
+        let detail = root.view!
+        let marker = UIView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
+        marker.backgroundColor = .magenta
+        marker.center = CGPoint(x: detail.bounds.midX, y: detail.bounds.midY)
+        detail.addSubview(marker)
+        func showsStack() async -> Bool {
+          await frames.presented()
+          let point = detail.convert(marker.center, to: window)
+          return marker.window === window && marker.isDescendant(of: other.view)
+            && other.view.isDescendant(of: controller.view) && window.bounds.contains(point)
+            && frames.colour(at: point) == [255, 0, 255, 255]
+        }
+        check(await showsStack(), "the navigation stack must be visible when the tab transition finishes")
+        check(frames.gaps == 0, "a tab change must keep page content visible throughout the transition")
+        let slot = selected.viewController!.view!
+        slot.isHidden = true
+        check(await !showsStack(), "a hidden tab must not count as visible")
+        slot.isHidden = false
+        let alpha = other.view.alpha
+        other.view.alpha = 0
+        check(await !showsStack(), "a transparent stack must not count as visible")
+        other.view.alpha = alpha
+        let transform = other.view.transform
+        other.view.transform = CGAffineTransform(translationX: 2 * window.bounds.width, y: 0)
+        check(await !showsStack(), "an offscreen stack must not count as visible")
+        other.view.transform = transform
+        let cover = UIView(frame: slot.bounds)
+        cover.backgroundColor = .black
+        slot.addSubview(cover)
+        check(await !showsStack(), "an opaque sibling must hide the selected stack")
+        cover.removeFromSuperview()
+        check(await showsStack(), "the visibility controls must restore the selected stack")
+        marker.removeFromSuperview()
+      }
+      let beforeReturn = session.pressed.count
+      let realized = host.tabBarController(controller, shouldSelectTab: controller.tabs[0])
+      check(realized && session.pressed.count == beforeReturn + 1 && session.pressed.last?.0 == 41,
+            "a realized tab must select directly and send one press")
+      // UIKit accepted the tap. The engine refused it without publishing another revision.
+      UIView.performWithoutAnimation { controller.selectedTab = controller.tabs[0] }
+      await withCheckedContinuation { done in
+        DispatchQueue.main.async { done.resume() }
+      }
+      check(ownsStacks() && other.view.window === window,
+            "a refused press must restore the original tab and its content")
+      select(0, entries: originalEntries)
+      UIView.performWithoutAnimation { session.syncTabBarHost() }
+      if hosted {
+        await frames.presented()
+        check(frames.pageVisible(), "the returning tab must be visible before another selection")
+      }
+      check(session.navigation[1] === nav && nav.parent === initial && controller.selectedIndex == 0,
+            "returning to a realized tab must recover its retained stack")
+
+      // A programmatic change can project the same visits in a different slot.
+      select(1, entries: originalEntries)
+      session.syncTabBarHost()
+      check(nav.parent === target && nav.view.superview === target.view && controller.selectedTab === selected,
+            "the committed tab must immediately own the navigation stack")
       if nav.view.window !== window {
-        // UIKit can start the transition before it attaches the destination.
         guard let transition = controller.transitionCoordinator, transition.isAnimated,
           transition.viewController(forKey: .to) === target,
           let source = transition.viewController(forKey: .from)?.viewIfLoaded,
           source.window === window
         else { fatalError("detached stack without a native tab transition") }
-        let frames = source.subviews.filter { view in
+        let previews = source.subviews.filter { view in
           view.frame == source.bounds && !view.isHidden && view.alpha == 1
             && !view.isUserInteractionEnabled && view.accessibilityElementsHidden
         }
-        check(frames.count == 1, "the visible tab needs one preview during the handoff")
+        check(previews.count == 1, "the visible tab needs one preview during the handoff")
         let children = source.subviews
         session.syncTabBarHost()
         check(source.subviews == children, "an unchanged sync replaced the outgoing preview")
       }
-      check(animated == !UIAccessibility.isReduceMotionEnabled,
-            "a visible tab change must respect the system motion preference")
       if hosted {
-        if let transition = controller.transitionCoordinator {
-          await withCheckedContinuation { done in
-            let registered = transition.animate(alongsideTransition: nil) { context in
-              check(!context.isCancelled, "the tab transition was cancelled")
-              done.resume()
-            }
-            check(registered, "UIKit declined the tab completion callback")
-          }
-        }
-        check(ownsStack(), "the selected tab must still own the stack after the transition")
-        check(window.windowScene?.activationState == .foregroundActive,
-              "tab visibility requires an active scene")
-        // Add the marker after the handoff so a frozen preview cannot supply its colour.
-        let detail = detailVC.view!
-        let marker = UIView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
-        marker.backgroundColor = .magenta
-        marker.center = CGPoint(x: detail.bounds.midX, y: detail.bounds.midY)
-        detail.addSubview(marker)
-        func showsStack() -> Bool {
-          let point = detail.convert(marker.center, to: window)
-          guard marker.window === window, marker.isDescendant(of: nav.view),
-            nav.view.isDescendant(of: controller.view), window.bounds.contains(point)
-          else { return false }
-          var pixel = [UInt8](repeating: 0, count: 4)
-          pixel.withUnsafeMutableBytes { bytes in
-            let context = CGContext(
-              data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-              space: CGColorSpace(name: CGColorSpace.sRGB)!,
-              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
-            context.translateBy(x: 0.5 - point.x, y: 0.5 - point.y)
-            // The model layer can be opaque while an animation hides the stack.
-            UIGraphicsPushContext(context)
-            defer { UIGraphicsPopContext() }
-            check(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true),
-                  "UIKit could not capture the active window")
-          }
-          return pixel == [255, 0, 255, 255]
-        }
-        check(showsStack(), "the navigation stack must be visible when the tab transition finishes")
-        let slot = selected.viewController!.view!
-        slot.isHidden = true
-        check(!showsStack(), "a hidden tab must not count as visible")
-        slot.isHidden = false
-        let alpha = nav.view.alpha
-        nav.view.alpha = 0
-        check(!showsStack(), "a transparent stack must not count as visible")
-        nav.view.alpha = alpha
-        let transform = nav.view.transform
-        nav.view.transform = CGAffineTransform(translationX: 2 * window.bounds.width, y: 0)
-        check(!showsStack(), "an offscreen stack must not count as visible")
-        nav.view.transform = transform
-        let cover = UIView(frame: slot.bounds)
-        cover.backgroundColor = .black
-        slot.addSubview(cover)
-        check(!showsStack(), "an opaque sibling must hide the selected stack")
-        cover.removeFromSuperview()
-        check(showsStack(), "the visibility controls must restore the selected stack")
-        marker.removeFromSuperview()
+        await frames.finish(controller, from: initial, to: target)
+        check(nav.view.window === window && nav.parent === target && frames.gaps == 0,
+              "the transferred stack must stay visible in its destination")
       }
     }
 
@@ -950,7 +1080,7 @@ fn bar_identifiers() -> Probe {
             &root.join("apple/tabs/TabBarHost.swift"),
             &harness,
         ],
-        &["NAVIGATION", "NAV_CHROME", "TEST_IDENTIFIERS"],
+        &["NAVIGATION", "NAV_CHROME", "NATIVE_HINTS", "TEST_IDENTIFIERS"],
         "NATIVE_BAR_IDENTIFIERS_SIM_PASSED",
         &[
             Mutation {
@@ -1019,20 +1149,51 @@ fn bar_identifiers() -> Probe {
                 replacement: "backButton.isEnabled = $active || !back.disabled",
                 failure: "a disabled Back control must disable the bar item",
             },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "guard let session = sessionView, let snapshot = session.snapshot,\n        let node = snapshot.node(currentItems[index].node),",
+                replacement: "if $active { return true }\n      guard let session = sessionView, let snapshot = session.snapshot,\n        let node = snapshot.node(currentItems[index].node),",
+                failure: "a lazy tab must wait for its stack",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "session.acknowledgement == nil,",
+                replacement: "!$active, session.acknowledgement == nil,",
+                failure: "a realized tab must select directly and send one press",
+            },
+            Mutation {
+                file: "TabBarHost.swift",
+                anchor: "session.switchPrimaryNavigation(outlet: outletNode, to: nav)",
+                replacement: "if !$active { session.switchPrimaryNavigation(outlet: outletNode, to: nav) }",
+                failure: "the first visit must install a separate tab stack",
+            },
         ],
-        Some(Mutation {
+        &[Mutation {
             file: "TabBarHost.swift",
-            anchor: "      return enteredFromOutside",
-            replacement: r#"      if $active, container === slotControllers[1] {
+            anchor: "syncAccessory(accessoryId: bar.accessory, tbc: tbc, on: session)",
+            replacement: r#"syncAccessory(accessoryId: bar.accessory, tbc: tbc, on: session)
+    if $active, selectedTabIndex == 1, let nav = adoptedNav {
+      tbc.transitionCoordinator?.animate(alongsideTransition: nil) { _ in
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
         fade.toValue = 0
         fade.duration = 60
         nav.view.layer.add(fade, forKey: "hidden-stack")
       }
-      return enteredFromOutside"#,
+    }"#,
             failure: "the navigation stack must be visible when the tab transition finishes",
-        }),
+        }, Mutation {
+            file: "TabBarHost.swift",
+            anchor: "syncHidden(tbc: tbc, isHidden: bar.hidden != 0)",
+            replacement: r#"syncHidden(tbc: tbc, isHidden: bar.hidden != 0)
+    if $active, let transition = tbc.transitionCoordinator, transition.isAnimated {
+      let curtain = UIView(frame: tbc.view.bounds)
+      curtain.backgroundColor = .black
+      tbc.view.addSubview(curtain)
+      transition.animate(alongsideTransition: nil) { _ in curtain.removeFromSuperview() }
+    }"#,
+            failure: "a tab change must keep page content visible throughout the transition",
+        }],
     )
 }
 
@@ -1289,6 +1450,6 @@ final class SessionView: UIView {
                 failure: "a retargeted submenu dispatched its old choice",
             },
         ],
-        None,
+        &[],
     )
 }
