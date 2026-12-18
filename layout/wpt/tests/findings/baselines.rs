@@ -41,6 +41,21 @@ fn sideways_alignment_rounds_the_face_before_adding_leading() {
 }
 
 #[test]
+fn a_sideways_line_includes_the_inline_containers_preferred_size() {
+    for display in ["inline-block", "inline-flex", "inline-grid"] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="display:grid;position:relative;writing-mode:vertical-rl;
+            text-orientation:sideways;align-items:baseline;place-content:start;
+            grid-auto-flow:column;width:220px;height:max-content" data-expected-height="100">
+            <div style="font:17px/19px Ahem" data-expected-width="28" data-offset-x="185">A<span
+                style="display:{display};width:24px;height:13px" data-offset-y="17"></span></div>
+            <div style="font:35px/41px Ahem" data-offset-y="30">AB</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn a_sideways_grid_synthesizes_the_perpendicular_baseline_at_the_bottom() {
     for mode in ["vertical-lr", "vertical-rl"] {
         let page = format!(
