@@ -320,12 +320,15 @@ impl Prelude {
             .filter_map(|p| p.strip_prefix(':'))
             .collect::<Vec<_>>();
         let parameters = self.parameters.get_or_init(|| {
-            let mut seen = BTreeSet::new();
-            crate::routes::path_parameter_names(plan, |name| seen.insert(name))
-                .into_iter()
-                .enumerate()
-                .map(|(i, name)| (name.to_owned(), i))
-                .collect()
+            let mut positions = BTreeMap::new();
+            for route in &plan.routes {
+                let parts = plan.str(route.pattern).split('/');
+                for name in parts.filter_map(|part| part.strip_prefix(':')) {
+                    let next = positions.len();
+                    positions.entry(name.to_owned()).or_insert(next);
+                }
+            }
+            positions
         });
         let mut entry = format!("const coldParams=Array({}).fill('');", parameters.len());
         for name in &names {
@@ -335,12 +338,8 @@ impl Prelude {
                 resource::quote(name)
             ));
         }
-        crate::routes::emit_url_rows(
-            plan,
-            vec![crate::routes::url_row(plan, &row)],
-            &names,
-            row.notfound,
-        ) + OPEN_URL
+        crate::routes::timer_prelude(plan, plan.str(row.name))
+            + OPEN_URL
             + &entry
             + "const routeTop=()=>[0,d.row.name,d.url,'',coldParams,''];let nav;"
     }

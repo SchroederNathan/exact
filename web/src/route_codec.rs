@@ -91,6 +91,8 @@ pub(crate) struct CodecSpec {
     pub guards: Vec<SyncGuard>,
     pub has_splits: bool,
     pub has_open_window: bool,
+    #[cfg(test)]
+    pub(super) parameter_comparisons: std::cell::Cell<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -270,21 +272,35 @@ impl CodecSpec {
             guards,
             has_splits: !plan.route_splits.is_empty(),
             has_open_window: crate::route_window::enabled(plan),
+            #[cfg(test)]
+            parameter_comparisons: Default::default(),
         }
     }
 
+    pub(super) fn path_parameters(&self) -> impl Iterator<Item = &str> {
+        self.routes
+            .iter()
+            .filter(|route| !route.notfound)
+            .flat_map(|route| route.pattern.split('/'))
+            .filter_map(|part| part.strip_prefix(':'))
+    }
+
     pub(crate) fn param_names(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        for r in &self.routes {
-            for seg in split_parts(&r.pattern, r.notfound) {
-                if let Some(name) = seg.strip_prefix(':') {
-                    if !names.iter().any(|n| n == name) {
-                        names.push(name.to_owned());
-                    }
-                }
-            }
-        }
-        names
+        #[cfg(not(test))]
+        let mut seen = std::collections::HashSet::new();
+        #[cfg(test)]
+        let mut seen = super::route_walk::ParameterSet::default();
+        self.path_parameters()
+            .filter(|&text| {
+                #[cfg(test)]
+                let text = super::route_walk::ParameterName {
+                    text,
+                    comparisons: &self.parameter_comparisons,
+                };
+                seen.insert(text)
+            })
+            .map(str::to_owned)
+            .collect()
     }
 
     pub(crate) fn all_query_names(&self) -> Vec<String> {
