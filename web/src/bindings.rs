@@ -1017,6 +1017,13 @@ pub(crate) fn cache_declarations(plan: &Plan) -> &'static str {
     }
 }
 
+pub(crate) fn field_runtime(plan: &Plan, scopes: bool) -> String {
+    use crate::routes::select_template;
+    let source = select_template(include_str!("binding-journal.js"), "scopes", scopes);
+    let source = select_template(&source, "journal", plan.facts.cache_journal.get());
+    select_template(&source, "commit-blur", plan.facts.route_blur.get())
+}
+
 pub(crate) fn cache_runtime(plan: &Plan, runtime: String, scopes: bool) -> Result<String, String> {
     if !plan.facts.cache_journal.get() {
         return Ok(runtime);
@@ -1035,10 +1042,7 @@ pub(crate) fn cache_runtime(plan: &Plan, runtime: String, scopes: bool) -> Resul
         ],
     )?;
     // Preparation may replace cache records still owned by the accepted view.
-    let journal =
-        crate::routes::select_template(include_str!("binding-journal.js"), "scopes", scopes);
-    let journal =
-        crate::routes::select_template(&journal, "commit-blur", plan.facts.route_blur.get());
+    let journal = field_runtime(plan, scopes);
     Ok(format!("{journal}{runtime}"))
 }
 pub(crate) fn dom(

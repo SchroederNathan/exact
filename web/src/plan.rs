@@ -144,6 +144,7 @@ pub(crate) struct Facts {
     pub(crate) covered_regions: Cell<bool>,
     /// The emitted document has a live route session and a field that handles blur.
     pub(crate) route_blur: Cell<bool>,
+    /// View emission found cached rows or mounted scopes that need rollback.
     pub(crate) cache_journal: Cell<bool>,
     pub(crate) member_collection: Cell<bool>,
     pub(crate) member_version: Cell<bool>,
@@ -302,7 +303,8 @@ impl Facts {
         self.live_style_choice || self.live_length
     }
 
-    // Only the document owns the turn. Split transactions exclude router writes.
+    /// A field can change the destination only in a turn that owns the router.
+    /// The publisher excludes such writes from split transactions.
     pub(crate) fn blur_redirects(&self) -> bool {
         self.route_blur.get() && !self.tx_split
     }
