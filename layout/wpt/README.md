@@ -385,6 +385,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   ascent shifts the group's baseline and every item's baseline by the
   same amount, so each offset stays the same.
 
+  In either writing mode a nonwrapping flex column may contain an
+  orthogonal HTML table with one row and one baseline-aligned cell.
+  An unstyled block in the cell supplies the words. The item shares its
+  first line with its peers, including the distance from the table edge
+  through the border, padding, spacing and cell edges.
+
   Both browser documents retain the words, line breaks and font families
   and must fit the viewport.
   [CSS Align 3 §9](https://www.w3.org/TR/css-align-3/#baseline-rules) ·

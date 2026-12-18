@@ -103,20 +103,25 @@ fn shares_vertical_baseline(container: &BoxStyle, item: &BoxStyle) -> bool {
 }
 
 impl Build<'_, '_, '_> {
-    fn blocks(&self, parent: usize) -> Option<Vec<usize>> {
+    fn blocks(&self, parent: usize, tables: bool) -> Option<Vec<usize>> {
         let mut blocks = Vec::new();
         for child in &self.doc.elements[parent].children {
             match child {
                 Child::Text(t) if css_whitespace(t) => (),
                 Child::Element(id) if self.styles[*id].hidden => (),
-                Child::Element(id) if self.doc.elements[*id].name == "div" => blocks.push(*id),
+                Child::Element(id)
+                    if self.doc.elements[*id].name == "div"
+                        || tables && self.doc.elements[*id].name == "table" =>
+                {
+                    blocks.push(*id)
+                }
                 _ => return None,
             }
         }
         Some(blocks)
     }
 
-    fn text_block(&self, item: usize) -> Option<usize> {
+    fn text_block(&self, item: usize, container: &BoxStyle) -> Option<usize> {
         let style = &self.computed[item].style;
         if !independent_axes(style)
             || style.position != Position::Static
@@ -127,6 +132,16 @@ impl Build<'_, '_, '_> {
         }
         match style.display {
             Display::Block => return Some(item),
+            Display::Table
+                if self.doc.stable_when_logging()
+                    && container.display == Display::Flex
+                    && container.flex_direction == FlexDirection::Column
+                    && container.flex_wrap == FlexWrap::Nowrap
+                    && style.writing.mode.is_vertical() != container.writing.mode.is_vertical()
+                    && style.alignment_in(container) == AlignItems::Baseline =>
+            {
+                return self.table_text_block(item);
+            }
             Display::Flex
                 if style.flex_direction == FlexDirection::Row
                     && style.flex_wrap == FlexWrap::Nowrap
@@ -137,7 +152,7 @@ impl Build<'_, '_, '_> {
             Display::Grid if single_cell(style) => (),
             _ => return None,
         }
-        let [child] = self.blocks(item)?[..] else {
+        let [child] = self.blocks(item, false)?[..] else {
             return None;
         };
         let inner = &self.styles[child];
@@ -183,7 +198,7 @@ impl Build<'_, '_, '_> {
         {
             return None;
         }
-        let [parent] = self.blocks(body)?[..] else {
+        let [parent] = self.blocks(body, false)?[..] else {
             return None;
         };
         let container = &self.computed[parent].style;
@@ -197,9 +212,9 @@ impl Build<'_, '_, '_> {
         }
         let mut lines = BTreeMap::new();
         let mut common = None;
-        for item in self.blocks(parent)? {
+        for item in self.blocks(parent, true)? {
             let style = &self.computed[item].style;
-            let block = self.text_block(item)?;
+            let block = self.text_block(item, container)?;
             let height = self.fixed_height(block)?;
             let mut line = LeafMetrics::fixed([LayoutUnit::ZERO, height]);
             line.baseline = Some(if axis == 0 {

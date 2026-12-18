@@ -1,4 +1,4 @@
-use super::{css_whitespace, flex, grid, inline, parity, Build, Child, Document, Resolved};
+use super::{css_whitespace, flex, grid, inline, parity, Build, Child, Document, Resolved, Units};
 use exact_layout::*;
 use std::collections::BTreeMap;
 
@@ -16,12 +16,20 @@ pub(super) fn validate_positioned(doc: &Document<'_>, styles: &[Resolved]) -> Re
     Ok(())
 }
 
-pub(super) fn validate_display(
+#[derive(Default)]
+pub(super) struct TableStyle {
+    pub(super) spacing: [f32; 2],
+    pub(super) baseline: bool,
+}
+
+pub(super) fn resolve(
     name: &str,
     default: Display,
     display: Display,
     rules: &BTreeMap<String, String>,
-) -> Result<(), String> {
+    units: Units,
+    parent: Option<&Resolved>,
+) -> Result<TableStyle, String> {
     if matches!(
         default,
         Display::Table | Display::TableRow | Display::TableCell
@@ -29,10 +37,20 @@ pub(super) fn validate_display(
     {
         return Err("table display".into());
     }
-    if name == "td" && rules.keys().any(|key| !cell_property(key)) {
+    let baseline = name == "td" && rules.get("vertical-align").is_some_and(|v| v == "baseline");
+    if name == "td"
+        && rules
+            .keys()
+            .any(|key| !cell_property(key) && !(baseline && key == "vertical-align"))
+    {
         return Err("table cell".into());
     }
-    Ok(())
+    let spacing = match rules.get("border-spacing") {
+        Some(value) => units.border_spacing(value)?,
+        None if name == "table" => [2.; 2],
+        None => parent.map_or([0.; 2], |p| p.table.spacing),
+    };
+    Ok(TableStyle { spacing, baseline })
 }
 
 fn cell_property(key: &str) -> bool {
@@ -86,6 +104,10 @@ impl Build<'_, '_, '_> {
             && element.parent.is_some_and(|p| {
                 grid(self.styles[p].display) && !self.styles[p].writing.mode.is_vertical()
             });
+        let fixed_lines = !self.fixed_lines.is_empty()
+            && self
+                .table_text_block(index)
+                .is_some_and(|block| self.fixed_lines.contains_key(&block));
         if self.leaves[index].is_some() {
             return Err("table layout".into());
         }
@@ -99,7 +121,7 @@ impl Build<'_, '_, '_> {
                 return Err("positioned table".into());
             }
         } else if self.before_boxes[index].is_some()
-            || (style.writing.mode.is_vertical() && !empty_grid_item)
+            || (style.writing.mode.is_vertical() && !empty_grid_item && !fixed_lines)
         {
             return Err("table layout".into());
         }
@@ -129,16 +151,16 @@ impl Build<'_, '_, '_> {
         style.justify_content = JustifyContent::Normal;
         style.gap = [LengthValue::Px(0.); 2];
         let columns = if element.name == "table" {
-            self.native_rows(index, key)?
+            self.native_rows(index, key, fixed_lines)?
         } else {
             self.anonymous_cell(index, key, style.writing)?
         };
         if columns > 0 {
             style.grid.columns = vec![GridTrackSize::Auto; columns];
-            style.gap = self.styles[index].border_spacing.map(LengthValue::Px);
+            style.gap = self.styles[index].table.spacing.map(LengthValue::Px);
         } else if style.aspect_ratio.is_some()
             && style.size[0] == LengthValue::Auto
-            && self.styles[index].border_spacing != [0.; 2]
+            && self.styles[index].table.spacing != [0.; 2]
         {
             // The browser discounts outer spacing from a transferred
             // intrinsic width even though there are no columns.
@@ -208,6 +230,23 @@ impl Build<'_, '_, '_> {
         Ok(parts)
     }
 
+    pub(super) fn table_text_block(&self, index: usize) -> Option<usize> {
+        let single = |node, name| {
+            let [child] = self.parts(node, name).ok()?[..] else {
+                return None;
+            };
+            Some(child)
+        };
+        let group = single(index, "tbody")?;
+        let row = single(group, "tr")?;
+        let cell = single(row, "td")?;
+        let block = single(cell, "div")?;
+        (self.styles[cell].table.baseline
+            && self.styles[block].unstyled
+            && self.styles[block].writing == self.styles[index].writing)
+            .then_some(block)
+    }
+
     fn row_box(&mut self, table: NodeKey, id: usize, row: i32, span: usize) -> Result<(), String> {
         if !self.styles[id].unstyled || span == 0 {
             return Err("table row".into());
@@ -221,7 +260,12 @@ impl Build<'_, '_, '_> {
         Ok(())
     }
 
-    fn native_rows(&mut self, index: usize, table: NodeKey) -> Result<usize, String> {
+    fn native_rows(
+        &mut self,
+        index: usize,
+        table: NodeKey,
+        fixed_lines: bool,
+    ) -> Result<usize, String> {
         // Rows and groups cover the same tracks as their cells. Their DOM
         // nodes remain available to selectors and the geometry checker.
         let mut columns = 0;
@@ -249,7 +293,14 @@ impl Build<'_, '_, '_> {
                     {
                         return Err("table cell".into());
                     }
-                    style.align_content = AlignContent::Center;
+                    if self.styles[cell].table.baseline {
+                        if !fixed_lines {
+                            return Err("table cell".into());
+                        }
+                        style.align_self = AlignSelf::Baseline;
+                    } else {
+                        style.align_content = AlignContent::Center;
+                    }
                     style.grid_item.placement = [
                         [GridLine::Line(column as i32 + 1), GridLine::Span(1)],
                         [GridLine::Line(line), GridLine::Span(1)],

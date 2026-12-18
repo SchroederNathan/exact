@@ -1,6 +1,50 @@
 use super::{admit, fixture, refuse, Outcome, CHECK};
 
 #[test]
+fn table_baselines_include_spacing_and_cell_padding_in_orthogonal_flex_columns() {
+    for (outer, inner, axis, offset) in [
+        ("horizontal-tb", "vertical-lr", "x", 10),
+        ("horizontal-tb", "vertical-rl", "x", 136),
+        ("vertical-lr", "horizontal-tb", "y", 10),
+        ("vertical-rl", "horizontal-tb", "y", 10),
+    ] {
+        admit(
+            &format!(
+                r#"<style>
+                #t {{position:relative;display:flex;flex-direction:column;align-items:baseline;
+                     width:160px;writing-mode:{outer};font:12px/14px monospace}}
+                #t > * {{writing-mode:{inner}}}
+                table {{padding:4px;border:3px solid}}
+                </style><div id="t"><table><tr><td style="vertical-align:baseline">
+                    <div>two<br>lines</div></td></tr></table>
+                <div data-offset-{axis}="{offset}">one</div></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn an_orthogonal_table_requires_offsets_independent_of_word_widths() {
+    let page = r#"<style>
+        #t {display:flex;flex-direction:column;align-items:baseline;position:relative;
+            font:12px/14px monospace;width:160px}
+        #t > * {writing-mode:vertical-lr}
+        </style><div id="t"><table><tr><td style="vertical-align:baseline">
+        <div>two<br>lines</div></td></tr></table><div data-offset-x="3">one</div></div>"#;
+    admit(page, CHECK);
+    for other in [
+        page.replace("data-offset-x", "data-expected-height"),
+        page.replace("column", "column;flex-wrap:wrap"),
+        page.replace("14px", "13px"),
+        page.replace("<table>", r#"<table style="aspect-ratio:2">"#),
+        page.replace("vertical-align:baseline", ""),
+    ] {
+        refuse(&other, CHECK, "table layout");
+    }
+}
+
+#[test]
 fn a_flex_line_reserves_the_table_minimum_before_shrinking_other_items() {
     for (axis, size, limit, width, height, sibling) in [
         ("row", "width", "40px", 126, 96, 10),
