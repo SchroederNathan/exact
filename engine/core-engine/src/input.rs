@@ -26,6 +26,7 @@ pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::
     use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
+        Hover(_) => EventKind::Hover,
         Dialog(input) if input.command.is_none() => EventKind::Cancel,
         Dialog(_) => EventKind::Press,
         Control(exact_engine_api::ControlEdit::Adjust { commit: false, .. }) => EventKind::Input,
@@ -289,11 +290,12 @@ where
             not(any(exact_core_no_std, exact_native, exact_core_product))
         ))]
         if let Event::Field { action, .. } = input {
-            // A slider or dialog can receive input without being a press target.
+            // Receiving a crossing or a control action need not grant a press.
             use exact_engine_api::{ControlEdit, FieldAction};
             let kind = match action {
-                FieldAction::Control(ControlEdit::Adjust { .. }) => Kind::Range,
-                FieldAction::Dialog(d) if d.command.is_none() => Kind::Box,
+                FieldAction::Hover(_) => None,
+                FieldAction::Control(ControlEdit::Adjust { .. }) => Some(Kind::Range),
+                FieldAction::Dialog(d) if d.command.is_none() => Some(Kind::Box),
                 _ => {
                     return self
                         .displayed(target, exact_scene::Snapshot::accepts_target)
@@ -306,7 +308,7 @@ where
                         && scene.item(t.node).is_some_and(|item| {
                             let node = &item.node;
                             node.generation == t.generation
-                                && Kind::of(node.kind) == Some(kind)
+                                && (kind.is_none() || Kind::of(node.kind) == kind)
                                 && node.flags & exact_scene::flag::DISABLED == 0
                                 && !scene.inert(t.node)
                         })
