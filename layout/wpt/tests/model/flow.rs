@@ -77,7 +77,7 @@ pub(super) fn independent_text(
     // parent in an unaffected subtree moves together with its descendants.
     let containers: BTreeSet<_> = labels.iter().flat_map(|&i| doc.ancestors(i)).collect();
     let local = |i| i > body && !labels.contains(&i) && !containers.contains(&i);
-    // The unverified strut beside an inline image can enlarge its
+    // The line strut beside an inline image can enlarge its
     // container's height even when its intrinsic width is known.
     let size = |i: usize, axis| {
         local(i)
