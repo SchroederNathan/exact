@@ -1,6 +1,15 @@
 use super::{change_before_blur, publish, replace_fixture};
 
 pub(super) fn publish_redirects(source: &str, redirect: &str) {
+    let deferred = super::publish_files(
+        "blur-continuation",
+        include_str!("../fixtures/turn-blur-continuation.contract"),
+        false,
+        &[super::MANIFEST],
+        exact_static_web::ColdEntries::CompareDeferred,
+        |_| {},
+    );
+    assert!(deferred.result["regions"]["continuation"].is_string());
     let cold = replace_fixture(
         source,
         "    detail \"/detail\"",

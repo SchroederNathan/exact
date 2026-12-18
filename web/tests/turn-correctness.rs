@@ -1,3 +1,4 @@
+use exact_static_web::ColdEntries;
 use std::path::{Path, PathBuf};
 
 #[path = "support/blur_redirects.rs"]
@@ -18,7 +19,14 @@ fn publish_with(
     development: bool,
     inspect: impl FnOnce(&Path),
 ) -> exact_op::Envelope {
-    publish_files(name, source, development, &[MANIFEST], inspect)
+    publish_files(
+        name,
+        source,
+        development,
+        &[MANIFEST],
+        ColdEntries::Automatic,
+        inspect,
+    )
 }
 
 fn publish_files(
@@ -26,6 +34,7 @@ fn publish_files(
     source: &str,
     development: bool,
     files: &[(&str, &str)],
+    entries: ColdEntries,
     inspect: impl FnOnce(&Path),
 ) -> exact_op::Envelope {
     let dest = std::env::var_os("EXACT_TURN_CASES").map(PathBuf::from);
@@ -42,12 +51,13 @@ fn publish_files(
     }
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
     let out = temp.path().join("site");
-    let result = exact_static_web::build(&exact_static_web::Build {
+    let build = exact_static_web::Build {
         app: temp.path().into(),
         out: out.clone(),
         development,
         fragment: None,
-    });
+    };
+    let result = exact_static_web::build_with_cold_entries(&build, entries);
     assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
     inspect(&out);
     if let Some(dest) = dest {
@@ -595,8 +605,16 @@ fn covered_publications(name: &str, source: &str) {
 }
 
 fn covered_files(name: &str, source: &str, files: &[(&str, &str)]) {
-    publish_files(name, source, true, files, |_| {});
-    publish_files(&format!("{name}-release"), source, false, files, |_| {});
+    for (suffix, dev) in [("", true), ("-release", false)] {
+        publish_files(
+            &format!("{name}{suffix}"),
+            source,
+            dev,
+            files,
+            ColdEntries::Automatic,
+            |_| {},
+        );
+    }
 }
 
 #[test]

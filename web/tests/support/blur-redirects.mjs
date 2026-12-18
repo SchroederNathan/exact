@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import {countDoors} from '../route-loading/literal-browser.mjs';
 import {fixtureReady,frozenDocument} from './browser.mjs';
 
 export function blurRedirectTests(page,once){
@@ -115,6 +116,30 @@ export function blurRedirectTests(page,once){
    expect(mixed).toEqual(final('later'));
   });
  }
+ test('a deferred redirect drops the fragment from the arrived entry',async()=>{
+  const name='blur-continuation';
+  const run=keep=>page(name,async e=>{
+   const ready=signal=>fixtureReady({evaluate:e},name,signal);
+   await e("click('detail')");
+   await ready("!navigation.transition&&location.pathname==='/detail'&&!!get('other')");
+   await e("history.replaceState(history.state,'','/detail#anchor');click('other')");
+   await ready("!navigation.transition&&location.pathname==='/other'&&!!get('draft')");
+   await e(`window.writes=[];
+    const replace=history.replaceState;
+    history.replaceState=function(state,title,url){
+     const target=url+${keep?"location.hash":"''"};
+     writes.push(target);
+     return replace.call(this,state,title,target);
+    };
+    get('draft').focus();
+    navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e})`);
+   return e(`[location.pathname+location.hash,get('live').textContent,
+    navigation.currentEntry.getState()?.router?.stack.at(-1)[2],navigation.canGoForward,writes,pageErrors]`);
+  },undefined,"doors>0&&document.readyState==='complete'",`(${countDoors})();`);
+  const arrived=url=>[url,'other','/other',true,[url],[]];
+  expect(await run(false)).toEqual(arrived('/other'));
+  expect(await run(true)).toEqual(arrived('/other#anchor'));
+ });
  function trackWindows(){
   const effects=[];
   window.open=url=>{
