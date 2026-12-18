@@ -85,6 +85,17 @@ export function blurRedirectTests(page,once){
    const early=await sendEdit(name,'push',s=>once(s,'if(routeBlur.field){for(const id of dialogCommands)','if(false){for(const id of dialogCommands)'));
    expect(early[6]).toEqual([['pushState','/other','fresh',true]]);
   });
+  test(name+' keeps the accepted edit when dispatch throws after a redirect',async()=>{
+   const run=(kind,mutate)=>sendEdit(name,kind,mutate,'fresh',`
+    const send=fetch;
+    window.fetch=(...args)=>{send(...args);throw new TypeError('draft offline')};
+   `,"[editState(),get('failure')?.textContent,navigation.canGoForward]");
+   expect(await run('back')).toEqual([accepted('replaceState'),'offline',true]);
+   expect(await run('push')).toEqual([accepted('pushState'),'offline',false]);
+   const lost=await run('back',s=>once(s,'catch(error){queueMicrotask(','catch(error){throw error;queueMicrotask('));
+   expect(lost).toEqual([[nativeEdit,'/other','/other','initial','initial',false,
+    [['replaceState','/other','fresh',false]],[['/other','fresh']],[]],'none',true]);
+  });
   test(name+' retries only the entry stamp once the browser has moved',async()=>{
    const run=(kind,limit,mutate)=>sendEdit(name,kind,mutate,'fresh',`(${refuseStamp})(${limit})`,'[editState(),readStamp()]');
    expect(await run('push',1)).toEqual([accepted('pushState'),[[false,false],1,'/other',false]]);

@@ -224,7 +224,9 @@ fn change_before_blur(source: &str) -> String {
     replace_fixture(
         &edit,
         "      input blur=redirect",
-        "      text saved testId=\"saved\"\n      input value=saved change=commit blur=redirect",
+        r#"      text saved testId="saved"
+      text (match failure(reply) { case some(f) => f.code, case none => "none" }) testId="failure"
+      input value=saved change=commit blur=redirect"#,
     )
 }
 

@@ -430,6 +430,7 @@ pub(crate) fn script(
     let transport = crate::routes::requests::Transport {
         startup,
         development,
+        blur_redirects: plan.facts.blur_redirects(),
         keyed: crate::resource::sources::keyed(plan),
         mutations: !plan.mutations.is_empty(),
         app_mutations,

@@ -432,6 +432,7 @@ fn launch_template(template: &str, development: bool, compares: bool) -> Result<
 pub(crate) struct Transport {
     pub startup: bool,
     pub development: bool,
+    pub blur_redirects: bool,
     pub keyed: bool,
     pub mutations: bool,
     pub app_mutations: bool,
@@ -708,6 +709,12 @@ pub(crate) fn wire_transport(
         (true, true) => format!("{TRACE_REQUEST}carry(entry);"),
         (true, false) => "carry(entry);".into(),
         (false, _) => format!("{TRACE_REQUEST}carry(capability,request,controller,forced);"),
+    };
+    // The redirect has committed. Deliver a dispatch failure after this turn, like a rejected fetch.
+    let send = if transport.blur_redirects {
+        format!("try{{{send}}}catch(error){{queueMicrotask(()=>complete(capability,{{kind:'Network',message:error?.message}}));}}")
+    } else {
+        send
     };
     let decode = if transport.decode_from_row() {
         "const row=resources[entry.resource],{source,origin}=row;"
