@@ -46,7 +46,7 @@ where
     #[cfg(exact_canvas_image_errors)]
     pub fn image_scene_pending(&self) -> bool {
         // Closing a sheet can remove image demand without changing the core scene.
-        #[cfg(exact_dialogs)]
+        #[cfg(all(exact_dialogs, not(exact_core_no_std)))]
         if self.has_pending_dialog_commands() {
             return true;
         }
@@ -761,13 +761,23 @@ where
                 #[cfg(exact_canvas_pans)]
                 let slot = slot.filter(|&id| {
                     use exact_scene::NativeEvent::{Pan, PanCancel, PanRelease};
-                    !matches!(*kind, Pan | PanCancel | PanRelease)
-                        || (session
-                            .reader()
-                            .extended(id)
-                            .and_then(|ext| ext.interactive)
-                            != Some(false)
-                            && self.navigable(*target, *kind) == Some(id))
+                    if !matches!(*kind, Pan | PanCancel | PanRelease) {
+                        return true;
+                    }
+                    let reader = session.reader();
+                    // The last move can present a new surface before its tail reaches Android.
+                    #[cfg(all(exact_dialogs, not(exact_core_no_std)))]
+                    if self.has_pending_dialog_show()
+                        || self.view.dialogs.presented.last().is_some_and(|&top| {
+                            reader
+                                .ancestor(id, |at| self.view.numbers.held(at) == Some(top))
+                                .is_none()
+                        })
+                    {
+                        return false;
+                    }
+                    reader.extended(id).and_then(|ext| ext.interactive) != Some(false)
+                        && self.navigable(*target, *kind) == Some(id)
                 });
                 #[cfg(exact_canvas_pans)]
                 if let Some(id) = self.finishing_pan(*target, *kind) {

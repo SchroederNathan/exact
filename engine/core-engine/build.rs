@@ -2,6 +2,7 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
+    println!("cargo:rustc-check-cfg=cfg(exact_dialogs)");
     let has = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
     let std = !has("CORE_NO_STD");
     let android = has("ANDROID_CANVAS");

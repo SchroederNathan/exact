@@ -556,3 +556,75 @@ fn an_image_error_waits_for_a_timer_that_only_closes_the_sheet() {
     assert_eq!(app.text("count"), "Errors: 0");
     assert!(!accepted);
 }
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn opening_a_dialog_interrupts_the_background_pan_before_and_after_publication() {
+    for publish in ["pending", "in flight", "shown"] {
+        for (listener, expected) in [("pancancel=abort", "Offset -1"), ("", "Offset 0")] {
+            let mut app = App::open(&format!(
+                r#"component App:
+  state x = 0
+  action drag(dx: number, dy: number):
+    x = x + dx
+    showModal("due-sheet")
+  action dragInside(dx: number, dy: number):
+    x = x + dx
+  action fling(vx: number, vy: number):
+    x = vx
+  action abort:
+    x = -1
+  view:
+    column:
+      button appearance="none" pan=drag panrelease=fling {listener} width=300 height=200 testId="drawer":
+        text `Offset ${{x}}` testId="offset"
+      dialog id="due-sheet" closedby="any" testId="modal":
+        button appearance="none" pan=dragInside panrelease=fling testId="inside":
+          text "Sheet"
+"#
+            ));
+            let (node, generation) = app.target(app.node("drawer"));
+            let rev = app.scene.revision;
+            assert!(app
+                .session
+                .native_event(rev, node, generation, 29, "45,0".into(), 1));
+            if publish == "shown" {
+                app.publish();
+            } else if publish == "in flight" {
+                app.scene.apply(app.session.take_delta().unwrap());
+            }
+            let rev = if publish == "shown" {
+                app.scene.revision
+            } else {
+                rev
+            };
+            assert!(
+                app.session
+                    .native_event(rev, node, generation, 16, "50,0".into(), 2),
+                "{publish}"
+            );
+            if publish == "in flight" {
+                assert!(app.session.acknowledge_in_flight());
+            }
+            app.publish();
+            assert_eq!(
+                app.scene.dialogs.as_ref().unwrap().open_stack,
+                [app.node("modal")]
+            );
+            assert_eq!(app.text("offset"), expected, "{publish}");
+            let rev = app.scene.revision;
+            assert!(!app
+                .session
+                .native_event(rev, node, generation, 29, "1,0".into(), 3));
+            let (inside, mount) = app.target(app.node("inside"));
+            assert!(app
+                .session
+                .native_event(rev, inside, mount, 29, "3,0".into(), 4));
+            assert!(app
+                .session
+                .native_event(rev, inside, mount, 16, "8,0".into(), 5));
+            app.publish();
+            assert_eq!(app.text("offset"), "Offset 8");
+        }
+    }
+}
