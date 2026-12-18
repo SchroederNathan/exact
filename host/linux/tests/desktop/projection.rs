@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(feature = "commands")]
+#[path = "pickers.rs"]
+mod pickers;
+
 #[path = "composition.rs"]
 mod composition;
 #[path = "semantics.rs"]
