@@ -151,7 +151,7 @@ pub(crate) fn script(
     };
     if census.split_regions {
         page.region_edits
-            .push(Edit::at(js.len(), ROOT, Some(String::new())));
+            .push(Edit::at(js.len(), ROOT, String::new()));
     }
     if module_url {
         js.push_str("const r=regionScript.parentElement;");
@@ -240,7 +240,7 @@ pub(crate) fn script(
     if remove_script {
         if census.split_regions {
             page.region_edits
-                .push(Edit::at(js.len(), remove, Some(String::new())));
+                .push(Edit::at(js.len(), remove, String::new()));
         }
         js.push_str(remove);
     }
@@ -301,7 +301,7 @@ pub(crate) fn script(
         if census.split_regions {
             let continuation = build_session(deferred_local, true)?;
             page.region_edits
-                .push(Edit::at(js.len(), &session, Some(continuation)));
+                .push(Edit::at(js.len(), &session, continuation));
         }
         js.push_str(&session);
     }
@@ -325,9 +325,9 @@ pub(crate) fn script(
             page.region_edits.push(Edit::at(
                 js.len(),
                 &declaration,
-                Some(format!(
+                format!(
                     "let s{i}=Object.hasOwn(regionState.slots,{i})?regionState.slots[{i}]:{init};"
-                )),
+                ),
             ));
         }
         js.push_str(&declaration);
@@ -963,7 +963,7 @@ pub(crate) fn script(
         page.region_edits.push(Edit::at(
             head.len(),
             &registration,
-            Some(format!("regionListen(r,'submit',{listener}")),
+            format!("regionListen(r,'submit',{listener}"),
         ));
         head.push_str(&registration);
         event_helpers = format!("{prefix}{END}{functions}");
@@ -1067,7 +1067,7 @@ pub(crate) fn script(
     dom = plan.facts.replies.patch(dom)?;
     if let Some(rebind) = row_hooks.rebind.take() {
         page.region_edits
-            .push(Edit::at(head.len(), &row_hooks.binding, Some(rebind)));
+            .push(Edit::at(head.len(), &row_hooks.binding, rebind));
         page.rebind_controls = true;
     }
     head.push_str(&row_hooks.binding);
@@ -1357,7 +1357,7 @@ pub(crate) fn script(
     if census.literal_regions {
         if census.split_regions && !view_code.is_empty() {
             page.region_edits
-                .push(Edit::at(view_start, &view_code, Some(String::new())));
+                .push(Edit::at(view_start, &view_code, String::new()));
         } else if detached && !cold {
             census.region_view_code = view_code;
         }
@@ -1403,13 +1403,13 @@ pub(crate) fn script(
             page.region_edits.push(Edit::at(
                 end - (tail_length - offset),
                 remove,
-                Some(String::new()),
+                String::new(),
             ));
         }
         page.region_edits.push(Edit::at(
             end - (tail_length - adopt),
             &js[adopt..tail_length - "})();</script>".len()],
-            Some(String::new()),
+            String::new(),
         ));
     }
     page.edit_activation = edit_tables.map(|tables| {

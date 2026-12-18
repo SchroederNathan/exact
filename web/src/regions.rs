@@ -86,30 +86,40 @@ impl Draft {
 pub(crate) struct Edit {
     range: std::ops::Range<usize>,
     source: String,
-    /// The shared URL codec gets its name after the documents are emitted.
-    /// Leave its body open until then.
-    body: Option<String>,
-    covering: bool,
+    change: Change,
+}
+
+#[derive(Clone)]
+enum Change {
+    Replace(String),
+    RemoveCover,
+    // The shared URL codec gets its name after the documents are emitted.
+    RouteUrl,
 }
 
 impl Edit {
-    pub(crate) fn at(start: usize, source: &str, body: Option<String>) -> Self {
+    fn new(start: usize, source: &str, change: Change) -> Self {
         Self {
             range: start..start + source.len(),
             source: source.into(),
-            body,
-            covering: false,
+            change,
         }
     }
 
+    pub(crate) fn at(start: usize, source: &str, body: String) -> Self {
+        Self::new(start, source, Change::Replace(body))
+    }
+
     pub(crate) fn covering(start: usize, source: &str) -> Self {
-        let mut edit = Self::at(start, source, Some(String::new()));
-        edit.covering = true;
-        edit
+        Self::new(start, source, Change::RemoveCover)
+    }
+
+    fn removes_cover(&self) -> bool {
+        matches!(self.change, Change::RemoveCover)
     }
 
     pub(crate) fn route_url(start: usize) -> Self {
-        Self::at(start, "", None)
+        Self::new(start, "", Change::RouteUrl)
     }
 
     pub(crate) fn template(
@@ -123,7 +133,7 @@ impl Edit {
             .next()
             .filter(|_| matches.next().is_none())
             .ok_or_else(|| format!("Continuation template needs one {source:?} point"))?;
-        Ok(Self::at(start + offset, source, Some(body.into())))
+        Ok(Self::at(start + offset, source, body.into()))
     }
 
     pub(crate) fn shift(&mut self, start: usize, bytes: usize) {
@@ -166,7 +176,7 @@ fn continuation(
     let mut edits = document
         .edits
         .iter()
-        .filter(|edit| !edit.covering || !handoff.keep_covering)
+        .filter(|edit| !edit.removes_cover() || !handoff.keep_covering)
         .collect::<Vec<_>>();
     let start = document
         .view
@@ -177,7 +187,7 @@ fn continuation(
         .get(start..document.view.end)
         .filter(|text| text.starts_with("const view="))
         .ok_or("Continuation view definition")?;
-    let view = Edit::at(start, definition, Some(view.into()));
+    let view = Edit::at(start, definition, view.into());
     edits.push(&view);
     // A control can enlarge the row writer after the transaction template is assembled.
     // Locate the patch in the final script, outside the authored view.
@@ -224,7 +234,11 @@ fn continuation(
             ));
         }
         js.push_str(&script[at..edit.range.start]);
-        js.push_str(edit.body.as_deref().unwrap_or(route_url));
+        js.push_str(match &edit.change {
+            Change::Replace(body) => body,
+            Change::RemoveCover => "",
+            Change::RouteUrl => route_url,
+        });
         at = edit.range.end;
     }
     js.push_str(&script[at..end]);
@@ -352,7 +366,11 @@ pub(crate) fn split(
     if let Some(url) = url {
         let replaced: BTreeSet<_> = outcome.scripted.iter().chain(&outcome.stripped).collect();
         for (file, document) in scripts.iter().filter(|(file, _)| !replaced.contains(file)) {
-            if let Some(edit) = document.edits.iter().find(|edit| edit.body.is_none()) {
+            if let Some(edit) = document
+                .edits
+                .iter()
+                .find(|edit| matches!(edit.change, Change::RouteUrl))
+            {
                 let at = document.activation.start + edit.range.start;
                 files
                     .get_mut(file)

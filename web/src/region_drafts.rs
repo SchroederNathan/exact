@@ -399,7 +399,7 @@ pub(super) fn split_drafts(
     }
     if !cold_documents.is_empty() {
         // Keep the original prelude when it serves every cold document.
-        let keep_covering = document.edits.iter().any(|edit| edit.covering)
+        let keep_covering = document.edits.iter().any(super::Edit::removes_cover)
             && cold_documents.iter().all(|(_, _, _, _, needs, _)| *needs);
         let covering = !keep_covering && cold_documents.iter().any(|(_, _, _, _, needs, _)| *needs);
         let continuation = continuation(

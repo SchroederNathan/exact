@@ -13,6 +13,16 @@ const READ: &str = "web/tests/route-loading/read-routes";
 const STACK_ROUTES: &str = "web/tests/route-loading/stack-routes";
 
 #[test]
+fn the_activation_range_must_include_both_script_boundaries() {
+    let html = format!("{}'é'{}", crate::expr::SCRIPT_START, super::SCRIPT_END);
+    let read = |range| super::activation_body(html.as_bytes(), range, "index.html");
+    assert_eq!(read(0..html.len()).unwrap(), "'é'");
+    for range in [1..html.len(), 0..html.len() - 1, 0..html.len() + 1] {
+        assert!(read(range).unwrap_err().contains("index.html"));
+    }
+}
+
+#[test]
 fn only_a_moved_view_needs_the_arrival_guard() {
     let hook = "/*split-blur{*/routeBlur.receive=/*}split-blur*/";
     let label = format!("const label={hook:?};");

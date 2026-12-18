@@ -184,19 +184,20 @@ fn shares(plan: &Plan, documents: &[(String, String)], written: bool) -> bool {
     false
 }
 
-/// The module form of an emitted activation: its body, run with the boot that opens it.
-fn route_module(activation: &str, _census: &Census) -> Result<String, String> {
-    let body = activation
-        .strip_prefix(crate::expr::SCRIPT_START)
+fn activation_body<'a>(html: &'a [u8], range: Range<usize>, file: &str) -> Result<&'a str, String> {
+    html.get(range)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|activation| activation.strip_prefix(crate::expr::SCRIPT_START))
         .and_then(|rest| rest.strip_suffix(SCRIPT_END))
-        .ok_or("A data split activation is not one emitted script")?;
+        .ok_or_else(|| format!("Expected one emitted script for the activation in {file}"))
+}
+
+fn route_module(body: &str, _census: &Census) -> String {
     #[cfg(test)]
     if _census.publication_work.evaluate_in_data_module {
-        return Ok(format!(
-            "export default function(regionScript){{{body}eval('0');}}"
-        ));
+        return format!("export default function(regionScript){{{body}eval('0');}}");
     }
-    Ok(format!("export default function(regionScript){{{body}}}"))
+    format!("export default function(regionScript){{{body}}}")
 }
 
 // The listener stays in each module and the capture and stamp functions can
@@ -259,15 +260,8 @@ pub(crate) fn split(
             .or(fallback)
             .ok_or_else(|| format!("{file} serves no route"))?;
         let route = plan.str(plan.routes[index].name);
-        let activation =
-            std::str::from_utf8(&files[file][range.clone()]).map_err(|e| e.to_string())?;
-        if !activation.starts_with(crate::expr::SCRIPT_START) {
-            return Err(format!(
-                "A data split activation for {file} (route {route}) does not start with script wrapper: {:?}",
-                &activation[..activation.len().min(80)]
-            ));
-        }
-        let mut module = route_module(activation, census)?;
+        let html = files.get(file).ok_or("Missing data split document")?;
+        let mut module = route_module(activation_body(html, range.clone(), file)?, census);
         if crate::sdui::publish::plan_uses_sdui(plan) {
             module = crate::sdui::publish::rewrite_dynamic_styles_to_cssom(&module);
         }
@@ -342,8 +336,7 @@ pub(crate) fn split(
         let route = plan.str(plan.routes[index].name);
         let Some(template) = templates.get(route) else {
             // Its own script stands in for the boot the activation names.
-            let source = std::str::from_utf8(&html[range.clone()]).map_err(|e| e.to_string())?;
-            let body = &source[crate::expr::SCRIPT_START.len()..source.len() - SCRIPT_END.len()];
+            let body = activation_body(html, range.clone(), &file)?;
             let inline = format!(
                 "{}const regionScript=document.currentScript;{}{}",
                 crate::expr::SCRIPT_START,

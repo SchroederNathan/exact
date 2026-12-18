@@ -464,7 +464,7 @@ pub(crate) fn activate(plan: &Plan, page: &mut crate::projection::Page) -> Resul
             page.region_edits.push(crate::regions::Edit::at(
                 crate::expr::SCRIPT_START.len(),
                 &activation,
-                Some(continuing),
+                continuing,
             ));
         }
         page.activation

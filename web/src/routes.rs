@@ -805,11 +805,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
                     fragments,
                     census.literal_regions,
                 )?;
-                page.region_edits.push(crate::regions::Edit::at(
-                    body.len(),
-                    &helpers,
-                    Some(deferred),
-                ));
+                page.region_edits
+                    .push(crate::regions::Edit::at(body.len(), &helpers, deferred));
             }
             script = format!("{body}{helpers}{end}");
         }
