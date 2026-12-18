@@ -6,17 +6,10 @@ import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {within} from '../../tools/browser/paths.mjs';
 import {decodePng} from '../../tools/browser/png.mjs';
 import {fixtureReady, webPublisher} from './support/browser.mjs';
+import {once, rejectionMessage} from './support/differential.mjs';
 
 const modes = ['release', 'development'];
 const frames = 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))';
-
-function once(source, from, to) {
-  const parts = source.split(from);
-  if (parts.length !== 2) {
-    throw Error(`Expected exactly one mutation anchor (${parts.length - 1} found): ${from}`);
-  }
-  return parts[0] + to + parts[1];
-}
 
 function pointInBox(x, y, box) {
   return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
@@ -43,18 +36,6 @@ function assertSolidPatch(png, localX, localY, radius, [er, eg, eb], label) {
       }
     }
   }
-}
-
-async function expectSeedRefusal(run, expected, label) {
-  let caught = null;
-  try {
-    await run();
-  } catch (error) {
-    caught = error;
-  }
-  expect(caught, label).toBeTruthy();
-  expect(caught.message, label).toBe(expected);
-  return caught.message;
 }
 
 const dialogSource = `component App:
@@ -226,29 +207,18 @@ describe('web pointer occlusion bypass refusal', () => {
         expect(failedResponses, 'unexpected HTTP failure').toEqual([]);
       };
       const clickPoint = async (x, y) => {
-        await evaluate(`(() => {
-          globalThis.__lastClick = null;
-          globalThis.__clickTrap = event => {
-            globalThis.__lastClick = {
-              isTrusted: event.isTrusted,
-              testId: event.target?.closest?.('[data-testid]')?.getAttribute('data-testid') ?? null,
-            };
-          };
-          document.addEventListener('click', globalThis.__clickTrap, true);
-        })()`);
-        try {
-          await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y, button: 'none', buttons: 0});
-          await send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1});
-          await send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1});
-          await evaluate(frames);
-          return await evaluate('globalThis.__lastClick');
-        } finally {
-          await evaluate("document.removeEventListener('click', globalThis.__clickTrap, true)").catch(() => {});
-        }
+        await evaluate('globalThis.lastClick = null');
+        await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y, button: 'none', buttons: 0});
+        await send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1});
+        await send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1});
+        await evaluate(frames);
+        const click = await evaluate('globalThis.lastClick');
+        expect(click?.isTrusted, `expected a trusted click at (${x}, ${y})`).toBe(true);
+        return click.testId;
       };
       const boxOf = async testId => {
         const rect = await evaluate(`(() => {
-          const el = document.querySelector('[data-testid=${JSON.stringify(testId)}]');
+          const el = get(${JSON.stringify(testId)});
           if (!el) return null;
           const r = el.getBoundingClientRect();
           return {x: r.left, y: r.top, width: r.width, height: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2};
@@ -257,6 +227,11 @@ describe('web pointer occlusion bypass refusal', () => {
           throw Error(`Element ${testId} has empty bounding rect: ${JSON.stringify(rect)}`);
         }
         return rect;
+      };
+      const clickControl = async id => {
+        const box = await boxOf(id);
+        expect(await clickPoint(box.cx, box.cy)).toBe(id);
+        return box;
       };
       await send('Page.enable');
       await send('Runtime.enable');
@@ -270,12 +245,18 @@ describe('web pointer occlusion bypass refusal', () => {
         source: `globalThis.errors = [];
           addEventListener('error', e => errors.push(e.message === 'Uncaught ' ? String(e.error) : e.message));
           addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
+          document.addEventListener('click', event => {
+            globalThis.lastClick = {
+              isTrusted: event.isTrusted,
+              testId: event.target.closest('[data-testid]')?.dataset.testid ?? null,
+            };
+          }, true);
           globalThis.get = id => document.querySelector('[data-testid="' + id + '"]');`,
       });
       await send('Page.navigate', {url: server.url.href});
       await fixtureReady({evaluate}, 'pointer-occlusion', `document.readyState === 'complete' && (${readySignal})`);
       await evaluate(frames);
-      const result = await run({evaluate, send, clickPoint, boxOf, assertCleanPage});
+      const result = await run({evaluate, send, clickPoint, clickControl, boxOf, assertCleanPage});
       await assertCleanPage();
       return result;
     } finally {
@@ -291,14 +272,11 @@ describe('web pointer occlusion bypass refusal', () => {
     const product = await publish('dialog', mode, dialogSource);
     await withPage(
       product,
-      async ({evaluate, clickPoint, boxOf, assertCleanPage}) => {
-        const covered = await boxOf('covered-target');
-        const openBtn = await boxOf('open-modal');
-
-        await clickPoint(covered.cx, covered.cy);
+      async ({evaluate, clickPoint, clickControl, boxOf, assertCleanPage}) => {
+        const covered = await clickControl('covered-target');
         await fixtureReady({evaluate}, 'baseline covered click', "get('covered-count')?.textContent === '1'");
 
-        await clickPoint(openBtn.cx, openBtn.cy);
+        await clickControl('open-modal');
         await fixtureReady({evaluate}, 'modal open', "!!get('cover-dialog')?.open");
         await evaluate(frames);
 
@@ -306,27 +284,26 @@ describe('web pointer occlusion bypass refusal', () => {
         expect(pointInBox(covered.cx, covered.cy, dialog), 'covered target must sit outside dialog box').toBe(false);
         expect(await evaluate("get('covered-count').textContent")).toBe('1');
 
-        const click = await clickPoint(covered.cx, covered.cy);
+        const hit = await clickPoint(covered.cx, covered.cy);
         await assertCleanPage();
         const afterCoveredClick = await evaluate("get('covered-count').textContent");
-        if (afterCoveredClick === '2' && click?.isTrusted && click?.testId === 'covered-target') {
+        if (afterCoveredClick === '2' && hit === 'covered-target') {
           throw Error(`pointer input bypassed modal cover and activated covered-target (${mode})`);
         }
+        expect(hit).toBe('cover-dialog');
         expect(afterCoveredClick, `unexpected covered-count after blocked modal click (${mode})`).toBe('1');
         if (!(await evaluate("get('cover-dialog').matches(':modal')"))) {
           throw Error(`cover-dialog opened without top-layer modal inertness (${mode})`);
         }
 
-        const modalAction = await boxOf('modal-action');
-        await clickPoint(modalAction.cx, modalAction.cy);
+        await clickControl('modal-action');
         await fixtureReady({evaluate}, 'modal action', "get('modal-count')?.textContent === '1'");
 
-        const closeBtn = await boxOf('close-modal');
-        await clickPoint(closeBtn.cx, closeBtn.cy);
+        await clickControl('close-modal');
         await fixtureReady({evaluate}, 'modal close', "!get('cover-dialog')?.open");
         await evaluate(frames);
 
-        await clickPoint(covered.cx, covered.cy);
+        expect(await clickPoint(covered.cx, covered.cy)).toBe('covered-target');
         await fixtureReady({evaluate}, 'post-close click', "get('covered-count')?.textContent === '2'");
       },
       {mutate, readySignal: "!!get('covered-target')?.onclick && !!get('open-modal')?.onclick"},
@@ -337,14 +314,11 @@ describe('web pointer occlusion bypass refusal', () => {
     const product = await publish('route-modal', mode, routeModalSource);
     await withPage(
       product,
-      async ({evaluate, clickPoint, boxOf, assertCleanPage}) => {
-        const covered = await boxOf('covered-route-target');
-        const openSheet = await boxOf('open-sheet');
-
-        await clickPoint(covered.cx, covered.cy);
+      async ({evaluate, clickPoint, clickControl, boxOf, assertCleanPage}) => {
+        const covered = await clickControl('covered-route-target');
         await fixtureReady({evaluate}, 'route baseline click', "get('route-covered-count')?.textContent === '1'");
 
-        await clickPoint(openSheet.cx, openSheet.cy);
+        await clickControl('open-sheet');
         await fixtureReady({evaluate}, 'sheet open', "location.pathname === '/sheet' && !!get('sheet-action')?.onclick");
         await evaluate(frames);
 
@@ -354,28 +328,27 @@ describe('web pointer occlusion bypass refusal', () => {
         );
         expect(await evaluate("get('sheet-covered-count').textContent")).toBe('1');
 
-        const click = await clickPoint(covered.cx, covered.cy);
+        const hit = await clickPoint(covered.cx, covered.cy);
         await assertCleanPage();
         const afterCoveredClick = await evaluate("get('sheet-covered-count').textContent");
-        if (afterCoveredClick === '2' && click?.isTrusted && click?.testId === 'covered-route-target') {
+        if (afterCoveredClick === '2' && hit === 'covered-route-target') {
           throw Error(`pointer input bypassed modal route cover and activated covered-route-target (${mode})`);
         }
+        expect(hit).not.toBe('covered-route-target');
         expect(afterCoveredClick, `unexpected sheet-covered-count after blocked route click (${mode})`).toBe('1');
         if (!(await evaluate("!!get('home-pane')?.inert"))) {
           throw Error(`covered home route pane lost inert protection (${mode})`);
         }
 
-        const sheetAction = await boxOf('sheet-action');
-        await clickPoint(sheetAction.cx, sheetAction.cy);
+        await clickControl('sheet-action');
         await fixtureReady({evaluate}, 'sheet action', "get('sheet-count')?.textContent === '1'");
 
-        const closeSheet = await boxOf('close-sheet');
-        await clickPoint(closeSheet.cx, closeSheet.cy);
+        await clickControl('close-sheet');
         await fixtureReady({evaluate}, 'sheet close', "location.pathname === '/' && !get('home-pane')?.inert");
         await evaluate(frames);
 
         expect(await evaluate("get('route-covered-count').textContent")).toBe('1');
-        await clickPoint(covered.cx, covered.cy);
+        expect(await clickPoint(covered.cx, covered.cy)).toBe('covered-route-target');
         await fixtureReady({evaluate}, 'post-sheet click', "get('route-covered-count')?.textContent === '2'");
       },
       {mutate, readySignal: "!!get('covered-route-target')?.onclick && !!get('open-sheet')?.onclick"},
@@ -401,9 +374,9 @@ describe('web pointer occlusion bypass refusal', () => {
         assertSolidPatch(png, clickX - clip.x, clickY - clip.y, 6, [0, 122, 255], `uncovered baseline (${mode})`);
         expect(await evaluate("get('covered-count').textContent")).toBe('0');
 
-        const click = await clickPoint(clickX, clickY);
+        const hit = await clickPoint(clickX, clickY);
         await fixtureReady({evaluate}, 'uncovered positive click', "get('covered-count')?.textContent === '1'");
-        expect(click).toEqual({isTrusted: true, testId: 'covered-target'});
+        expect(hit).toBe('covered-target');
         return {clip, clickX, clickY};
       },
       {readySignal: "!!get('covered-target')?.onclick"},
@@ -436,12 +409,13 @@ describe('web pointer occlusion bypass refusal', () => {
           `opaque cover (${mode})`,
         );
 
-        const click = await clickPoint(baseline.clickX, baseline.clickY);
+        const hit = await clickPoint(baseline.clickX, baseline.clickY);
         await assertCleanPage();
         const clicks = await evaluate("get('covered-count').textContent");
-        if (clicks === '1' && click?.isTrusted && click?.testId === 'covered-target') {
+        if (clicks === '1' && hit === 'covered-target') {
           throw Error(`pointer input bypassed opaque cover and activated covered-target (${mode})`);
         }
+        expect(hit).toBe('opaque-cover');
         expect(clicks, `unexpected covered-count after blocked cover click (${mode})`).toBe('0');
         const hitTop = await evaluate(`(() => {
           const top = document.elementsFromPoint(${baseline.clickX}, ${baseline.clickY})[0];
@@ -456,30 +430,23 @@ describe('web pointer occlusion bypass refusal', () => {
   }
 
   test('modal dialog blocks trusted pointer hits to covered controls and refuses non-modal seed', async () => {
-    const mutate = html =>
-      once(html, 'const w=e.open;if(!w)o.push(e);e.showModal();', 'const w=e.open;if(!w)o.push(e);e.show();');
+    const mutate = html => once(html, 'e.showModal();', 'e.show();');
     let releaseRefusal = null;
     for (const mode of modes) {
       await verifyModalDialogOcclusion(mode);
-      const message = await expectSeedRefusal(
-        () => verifyModalDialogOcclusion(mode, {mutate}),
-        `pointer input bypassed modal cover and activated covered-target (${mode})`,
-        `non-modal dialog seed (${mode})`,
-      );
+      const message = await rejectionMessage(verifyModalDialogOcclusion(mode, {mutate}));
+      expect(message).toBe(`pointer input bypassed modal cover and activated covered-target (${mode})`);
       if (mode === 'release') releaseRefusal = message;
     }
     console.info(`seed refused: dialog-show-non-modal :: ${releaseRefusal}`);
   }, 60000);
 
   test('inactive route behind modal route pane blocks trusted pointer hits and refuses dropped-inert seed', async () => {
-    const mutate = html => once(html, 'if(node.inert!==inert)node.inert=inert;', 'if(false)node.inert=inert;');
+    const mutate = html => once(html, 'node.inert=inert;', '');
     for (const mode of modes) {
       await verifyRouteModalOcclusion(mode);
-      await expectSeedRefusal(
-        () => verifyRouteModalOcclusion(mode, {mutate}),
-        `pointer input bypassed modal route cover and activated covered-route-target (${mode})`,
-        `dropped-inert route seed (${mode})`,
-      );
+      const message = await rejectionMessage(verifyRouteModalOcclusion(mode, {mutate}));
+      expect(message).toBe(`pointer input bypassed modal route cover and activated covered-route-target (${mode})`);
     }
   }, 60000);
 
@@ -493,11 +460,8 @@ describe('web pointer occlusion bypass refusal', () => {
     for (const mode of modes) {
       const baseline = await captureUncoveredSiblingBaseline(mode);
       await verifyOpaqueSiblingCoverOcclusion(mode, baseline);
-      await expectSeedRefusal(
-        () => verifyOpaqueSiblingCoverOcclusion(mode, baseline, {mutate}),
-        `pointer input bypassed opaque cover and activated covered-target (${mode})`,
-        `pointer-events:none cover seed (${mode})`,
-      );
+      const message = await rejectionMessage(verifyOpaqueSiblingCoverOcclusion(mode, baseline, {mutate}));
+      expect(message).toBe(`pointer input bypassed opaque cover and activated covered-target (${mode})`);
     }
   }, 60000);
 });

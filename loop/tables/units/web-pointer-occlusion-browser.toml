@@ -18,9 +18,10 @@ paths = [
     "web/src",
     "web/tests/pointer-occlusion-browser.test.mjs",
     "web/tests/support/browser.mjs",
+    "web/tests/support/differential.mjs",
     "tools/browser",
     "package.json",
     "bun.lock",
 ]
 
-reason = "Drive trusted Chrome pointer input against covered targets across modal dialogs, modal route sheets, and opaque covers in development and release publications, and refuse seeded bypasses."
+reason = "Check that modal dialogs, route sheets and opaque covers block trusted clicks in Chromium on development and release builds."
