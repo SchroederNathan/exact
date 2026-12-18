@@ -16,6 +16,6 @@ simulator_slots = 2
 prebuilt = ["cache:apple-simulator", "cache:apple-device", "cache:apple-resident"]
 requires = ["xcrun --find simctl", "xcrun --find xcodebuild", "xcrun --find swiftc", "bun --version"]
 
-paths = ["defects/defects.toml", "loop", "apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/hello/app.json", "apps/product-tabs", "web/tests/controls/model"]
+paths = ["defects/defects.toml", "loop", "apple", "session/ios", "session/host", "engine", "route", "scene", "loader", "apps/hello/app.json", "apps/product-tabs", "web/tests/controls/model"]
 
 reason = "Re-run the active iOS simulator defect candidates and require their recorded refusal diagnostics."
