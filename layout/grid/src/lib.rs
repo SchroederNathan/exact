@@ -355,11 +355,11 @@ impl GridFrame {
             !intrinsic_columns && basis.is_none() && self.minimum_pass(axis),
             geometry.align[axis],
         );
-        sizing.ratio_minimum = geometry.ratio_minimum[axis];
+        sizing.fit.ratio_minimum = geometry.ratio_minimum[axis];
         // Cyclic percentages resolve against the size from the first
         // pass. The resolved tracks cannot change that size a second time.
         if axis == 1 && retry.is_none() {
-            sizing.intrinsic_bounds = intrinsic_row_bounds(style, &self.kind);
+            sizing.fit.intrinsic_bounds = intrinsic_row_bounds(style, &self.kind);
         }
         sizing.fit_range =
             self.repeats[axis].fit_range(style.grid_container.auto_repeat[axis].as_ref());
@@ -906,7 +906,8 @@ impl GridFrame {
         &mut self,
         ctx: &StepContext<'_>,
     ) -> Result<Option<FrameAnswer>, UnitDiagnostic> {
-        let size = self.axes[0].as_ref().unwrap().inner + self.geometry.as_ref().unwrap().edges[0];
+        let size =
+            self.axes[0].as_ref().unwrap().fit.inner + self.geometry.as_ref().unwrap().edges[0];
         if let (Some(min_content), QuestionKind::Intrinsic(input)) =
             (self.intrinsic_min, &self.kind)
         {
@@ -961,7 +962,7 @@ impl GridFrame {
             self.index = 0;
             self.phase = Phase::ReviewInline;
         } else if !(intrinsic && axis == 0) && sizing.needs_definite_pass() {
-            self.start_axis(ctx, axis, Some(sizing.inner))?;
+            self.start_axis(ctx, axis, Some(sizing.fit.inner))?;
         } else if axis == 0 {
             if intrinsic && (self.column_review.is_none() || self.reviewed_columns) {
                 return self.intrinsic_answer(ctx);
@@ -973,13 +974,13 @@ impl GridFrame {
                     && geometry.basis[0].is_none()
                     && style.size[0].is_intrinsic_keyword();
                 let block = geometry.basis[1];
-                geometry.fit_ratio_block(style, space, sizing.inner, false);
+                geometry.fit_ratio_block(style, space, sizing.fit.inner, false);
                 let rows = repeats[1].is_some() && geometry.basis[1] != block;
                 if !self.repeated_for_intrinsic && (columns || rows) {
                     // Freeze the used width so the new placement cannot
                     // feed a different column contribution back into the count.
                     self.repeated_for_intrinsic = true;
-                    geometry.basis[0] = Some(sizing.inner);
+                    geometry.basis[0] = Some(sizing.fit.inner);
                     self.repeats = Default::default();
                     self.inline_contributions.clear();
                     self.column_review = None;
@@ -1107,7 +1108,7 @@ impl GridFrame {
 
     fn logical_size(&self) -> [LayoutUnit; 2] {
         let edges = self.geometry.as_ref().unwrap().edges;
-        core::array::from_fn(|axis| self.axes[axis].as_ref().unwrap().inner + edges[axis])
+        core::array::from_fn(|axis| self.axes[axis].as_ref().unwrap().fit.inner + edges[axis])
     }
 
     // `place_child`, `position_next`, `ask_positioned`, and `publish` live in `oof.rs`.
