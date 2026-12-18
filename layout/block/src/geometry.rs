@@ -213,7 +213,7 @@ impl Metrics {
         sp: &ConstraintSpace,
         calc: &CalcTable,
     ) -> Result<Self, UnitDiagnostic> {
-        let padding = sides(s.padding, sp.percent_basis[0], calc)?;
+        let padding = sides(s.padding, sp.padding_basis(), calc)?;
         let border = s.padding_edge_inset();
         let pad = crate::logical::physical_axis_sides(s.writing, padding);
         let brd = crate::logical::physical_axis_sides(s.writing, border);
@@ -237,7 +237,7 @@ impl Metrics {
                         s,
                         a,
                         sp.percent_basis[a],
-                        sp.percent_basis[0],
+                        sp.padding_basis(),
                         edges[a],
                         calc,
                     )? {
@@ -252,7 +252,7 @@ impl Metrics {
                         s,
                         a,
                         sp.percent_basis[a],
-                        sp.percent_basis[0],
+                        sp.padding_basis(),
                         edges[a],
                         calc,
                     )? {
@@ -281,13 +281,13 @@ impl Metrics {
                         s,
                         a,
                         sp.percent_basis[0].or(basis_for_stretch),
-                        sp.percent_basis[0],
+                        sp.padding_basis(),
                         edges[a],
                         calc,
                     )?
                     .map(|v| v.min(max[a]).max(min[a]))
                 } else {
-                    resolve_stretch(s, a, basis_for_stretch, sp.percent_basis[0], edges[a], calc)?
+                    resolve_stretch(s, a, basis_for_stretch, sp.padding_basis(), edges[a], calc)?
                         .map(|v| v.min(max[a]).max(min[a]))
                 }
             } else {
@@ -510,6 +510,12 @@ impl Metrics {
     }
     pub fn inner(&self, axis: usize) -> Option<U> {
         self.size[axis].map(|n| (n - self.edges[axis]).max(Z))
+    }
+    pub fn child_block_basis(&self, space: &ConstraintSpace) -> Option<U> {
+        space
+            .block_measurement_target()
+            .map(|target| (target - self.edges[1]).max(Z))
+            .or_else(|| self.inner(1).filter(|_| self.definite[1]))
     }
     pub fn can_collapse_end(&self) -> bool {
         self.edges[1] == self.start.y && self.size[1].is_none()

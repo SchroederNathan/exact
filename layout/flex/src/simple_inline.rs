@@ -144,6 +144,7 @@ fn solve_simple_flex(
     let info = tree.node_info(node);
     let s = info.style;
     if !root_container_is_simple(tree, node, s)
+        || space.block_measurement_target().is_some()
         || space.fragmentainer.is_some()
         || space.exclusions.is_some()
     {
@@ -224,7 +225,7 @@ fn solve_simple_flex(
     let c_pad = if all_zero_edges(&s.padding) {
         [ZERO; 4]
     } else {
-        resolve_nonneg_edges(&s.padding, space.percent_basis[0], calc).ok()?
+        resolve_nonneg_edges(&s.padding, space.padding_basis(), calc).ok()?
     };
     let c_border = s.border;
     let c_edges = [

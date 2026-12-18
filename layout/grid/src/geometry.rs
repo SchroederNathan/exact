@@ -133,25 +133,17 @@ impl BoxGeometry {
         kind: &QuestionKind,
         calc: &CalcTable,
     ) -> Result<Self, UnitDiagnostic> {
-        let space = match kind {
-            QuestionKind::Layout(space) | QuestionKind::Measure(space) => space.clone(),
-            QuestionKind::Intrinsic(input) => ConstraintSpace {
-                percent_basis: input.percent_basis,
-                writing: input.writing,
-                fixed: [
-                    None,
-                    input.definite_block.map(|size| (size, Definite(true))),
-                ],
-                ignore_own_size: [true, false],
-                ignore_own_bounds: [input.ignore_inline_bounds, false],
-                env: input.env,
-                ..Default::default()
-            },
+        let mut space = match kind {
+            QuestionKind::Layout(space) | QuestionKind::Measure(space) => *space,
+            QuestionKind::Intrinsic(input) => input.content_space(),
         };
+        if let Some(target) = space.block_measurement_target() {
+            space.fixed[1] = Some((target, Definite(true)));
+        }
         let writing = space.writing;
         let padding = sides(resolve_nonneg_edges(
             &style.padding,
-            space.percent_basis[0],
+            space.padding_basis(),
             calc,
         )?);
         let border = style.padding_edge_inset();
@@ -173,7 +165,7 @@ impl BoxGeometry {
                         style,
                         axis,
                         space.percent_basis[axis],
-                        space.percent_basis[0],
+                        space.padding_basis(),
                         edges[axis],
                         calc,
                     )?
@@ -188,7 +180,7 @@ impl BoxGeometry {
                         style,
                         axis,
                         space.percent_basis[axis],
-                        space.percent_basis[0],
+                        space.padding_basis(),
                         edges[axis],
                         calc,
                     )?
@@ -211,7 +203,7 @@ impl BoxGeometry {
                         style,
                         axis,
                         space.percent_basis[axis],
-                        space.percent_basis[0],
+                        space.padding_basis(),
                         edges[axis],
                         calc,
                     )?

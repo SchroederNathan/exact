@@ -225,6 +225,7 @@ pub(crate) struct AxisSizing {
     min_content: bool,
     align: ContentAlign,
     pub ratio_minimum: bool,
+    pub measure_tracks: bool,
     pub fit_range: Option<Range<i64>>,
     covered: i64,
     active_count: usize,
@@ -290,6 +291,7 @@ impl AxisSizing {
             align,
             inner: LayoutUnit::ZERO,
             ratio_minimum: false,
+            measure_tracks: false,
             fit_range: None,
             covered: 0,
             active_count: 0,
@@ -854,7 +856,12 @@ impl AxisSizing {
         }
         let used = unit(self.total());
         let preferred = self.basis.unwrap_or(used);
-        self.inner = if self.ratio_minimum {
+        // Only auto tracks take the free space left after track sizing.
+        // The content contribution excludes any unused alignment space.
+        let stretch = self.align == ContentAlign::Stretch && self.auto_count > 0;
+        self.inner = if self.measure_tracks && !stretch {
+            used
+        } else if self.ratio_minimum || self.measure_tracks {
             preferred.max(used)
         } else {
             preferred

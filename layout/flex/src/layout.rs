@@ -1134,7 +1134,11 @@ impl Layout {
                 charge!();
                 if self.line == self.lines.len() {
                     let adjustment = self.extras.as_deref().map_or(0, |e| e.column_adjustment);
-                    self.cross = self.used_inner(b, unit(self.cross_sum + adjustment));
+                    self.cross = self
+                        .c
+                        .measured_line_cross(parent)
+                        .filter(|_| !self.lines.is_empty())
+                        .unwrap_or_else(|| self.used_inner(b, unit(self.cross_sum + adjustment)));
                     self.line = 0;
                     self.i = 0;
                     let has_pos = self

@@ -404,7 +404,7 @@ fn try_patch_prev_flex_inner(
     let c_pad = if all_zero_edges(&s.padding) {
         [ZERO; 4]
     } else {
-        resolve_nonneg_edges(&s.padding, space.percent_basis[0], calc).ok()?
+        resolve_nonneg_edges(&s.padding, space.padding_basis(), calc).ok()?
     };
     let c_border = s.border;
     let c_edges = [

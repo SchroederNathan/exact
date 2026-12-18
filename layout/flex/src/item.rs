@@ -285,6 +285,7 @@ impl Item {
             env,
             new_formatting_context: true,
             percent_basis: [item_basis[swap], item_basis[1 ^ swap]],
+            orthogonal_flow: swap != 0,
             ..Default::default()
         };
         let b = 1 - self.axis;
@@ -435,6 +436,16 @@ impl Item {
             }
         } else {
             space.ignore_own_size[1] = true;
+            // A preferred ratio supplies intrinsic block limits from the
+            // cross size. The line or track must not replace that transfer.
+            if space.orthogonal_flow
+                && self.minimum.is_none()
+                && !(s.aspect_ratio.is_some() && intrinsic_block_limits(s))
+            {
+                if let Some(size) = self.metrics.size[1] {
+                    space.available[1] = Available::Definite(self.metrics.clamp(1, size));
+                }
+            }
             QuestionKind::Measure(space)
         };
         Question {

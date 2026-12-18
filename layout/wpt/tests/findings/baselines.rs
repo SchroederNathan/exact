@@ -667,6 +667,85 @@ fn a_single_column_can_overflow_its_intrinsic_cross_size_for_baseline_alignment(
 }
 
 #[test]
+fn orthogonal_baseline_items_resolve_percentage_edges_against_the_flex_container() {
+    for display in ["block", "flex", "grid"] {
+        for (bound, width, x) in [("min", 10, 150), ("max", 190, -30)] {
+            let page = format!(
+                r#"<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:baseline;width:200px;height:100px">
+                <div style="display:{display};writing-mode:vertical-rl;height:40px;margin:10%;padding:0 10%;{bound}-width:stretch"
+                     data-offset-x="20" data-expected-width="160">
+                    <div style="width:{width}px;height:10px;flex:none" data-offset-x="{x}"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-x="0" data-offset-y="80"></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
+fn a_vertical_row_counts_stretched_lines_and_tracks_in_an_orthogonal_item() {
+    for (display, child, height, y) in [
+        ("flex", "", 100, 120),
+        ("flex;flex-wrap:wrap", "", 73, 93),
+        ("flex", "display:none", 73, 93),
+        ("grid", "", 100, 120),
+        ("grid;grid-template-rows:10px", "", 73, 93),
+        ("grid;align-content:start", "", 73, 93),
+        ("block", "", 73, 93),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:flex;writing-mode:vertical-rl;width:200px;height:100px;align-items:baseline">
+                <div style="display:{display};writing-mode:horizontal-tb;height:40px;margin:10%;min-width:stretch;padding:30%"
+                     data-expected-width="180" data-expected-height="{height}" data-offset-x="10" data-offset-y="10">
+                    <div style="width:10px;height:10px;{child}"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-x="90" data-offset-y="{y}"></div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn an_orthogonal_line_takes_its_minimum_from_content_or_the_preferred_ratio() {
+    for (display, constraints, height) in [
+        ("flex", "min-height:min-content", 75),
+        ("flex", "aspect-ratio:1", 80),
+        ("grid", "aspect-ratio:1", 100),
+        ("grid", "aspect-ratio:1;min-height:min-content", 80),
+        ("grid", "aspect-ratio:1;max-height:max-content", 80),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:flex;writing-mode:vertical-rl;width:200px;height:100px;align-items:baseline">
+                <div style="display:{display};writing-mode:horizontal-tb;width:80px;height:100px;margin:5%;{constraints}"
+                     data-expected-height="{height}">
+                    <div style="width:10px;height:10px;flex:none"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-y="{}"></div></div>"#,
+            height + 10,
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn a_vertical_row_keeps_the_percentage_basis_inside_an_orthogonal_item() {
+    for display in ["block", "flex;flex-wrap:wrap", "flex;flex-direction:column"] {
+        for (height, item, child, y) in [("50%", 80, 10, 100), ("100%", 100, 40, 120)] {
+            let page = format!(
+                r#"<div id="t" style="position:relative;display:flex;writing-mode:vertical-rl;width:200px;height:100px;align-items:baseline">
+                    <div style="display:{display};writing-mode:horizontal-tb;width:160px;height:40px;margin:10%;padding:30%"
+                         data-expected-height="{item}">
+                        <div style="width:10px;height:{height};flex:none" data-expected-height="{child}"></div>
+                    </div>
+                    <div style="width:20px;height:20px" data-offset-y="{y}"></div></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
 fn a_vertical_row_stretches_the_orthogonal_item_to_the_line_width() {
     for mode in ["vertical-lr", "vertical-rl"] {
         for display in ["block", "flex", "grid"] {

@@ -572,7 +572,7 @@ impl MeasuredBlockFrame {
             if self.column_content() {
                 self.space.percent_basis[1]
             } else {
-                self.metrics.inner(1).filter(|_| self.metrics.definite[1])
+                self.metrics.child_block_basis(&self.space)
             },
         ]
     }

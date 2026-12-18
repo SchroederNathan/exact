@@ -314,6 +314,8 @@ impl GridFrame {
             geometry.align[axis],
         );
         sizing.ratio_minimum = geometry.ratio_minimum[axis];
+        sizing.measure_tracks = axis == 1
+            && matches!(&self.kind, QuestionKind::Measure(space) if space.block_measurement_target().is_some());
         sizing.fit_range =
             self.repeats[axis].fit_range(style.grid_container.auto_repeat[axis].as_ref());
         sizing.cyclic_percentages = basis.is_none() && gap_value.reads_basis(calc);

@@ -15,6 +15,10 @@ pub(crate) fn vertical(w: Writing) -> bool {
     w.mode != WritingMode::HorizontalTb
 }
 
+pub(crate) fn intrinsic_block_limits(style: &BoxStyle) -> bool {
+    style.min_size[1].is_intrinsic_keyword() || style.max_size[1].is_intrinsic_keyword()
+}
+
 pub(crate) fn physical(axis: usize, w: Writing) -> usize {
     axis ^ usize::from(vertical(w))
 }
@@ -203,6 +207,7 @@ impl BoxMetrics {
 pub(crate) struct Container {
     pub metrics: BoxMetrics,
     pub inner: [Option<U>; 2],
+    measurement_block: Option<U>,
     pub definite: [bool; 2],
     pub ratio_axis: Option<usize>,
     pub main: usize,
@@ -220,7 +225,7 @@ impl Container {
         calc: &CalcTable,
     ) -> Result<Self, UnitDiagnostic> {
         let mut metrics =
-            BoxMetrics::new(s, space.percent_basis, space.percent_basis[0], calc, true)?;
+            BoxMetrics::new(s, space.percent_basis, space.padding_basis(), calc, true)?;
         for a in 0..2 {
             if space.ignore_own_bounds[a] {
                 metrics.min[a] = metrics.edges[a];
@@ -281,28 +286,37 @@ impl Container {
             flex_reverse[0] ^ (s.writing.direction == Direction::Rtl),
             flex_reverse[1] ^ (s.writing.mode == WritingMode::VerticalRl),
         ];
-        // The style table indexes gaps by the logical axis in which space is inserted.
-        let gap = resolve_lengths(
-            s.gap,
-            [0, 1].map(|a| inner[a].filter(|_| definite[a])),
-            calc,
-        )?
-        .map(|v| v.unwrap_or(ZERO).max(ZERO));
-        Ok(Self {
+        let mut container = Self {
             metrics,
             inner,
+            measurement_block: space
+                .block_measurement_target()
+                .map(|target| (target - metrics.edges[1]).max(ZERO)),
             definite,
             ratio_axis,
             main,
             reverse,
             flex_reverse,
-            gap,
+            gap: [ZERO; 2],
             writing: s.writing,
-        })
+        };
+        container.gap =
+            resolve_lengths(s.gap, container.basis(), calc)?.map(|v| v.unwrap_or(ZERO).max(ZERO));
+        Ok(container)
     }
     pub fn used_inner(&self, axis: usize, content: U) -> U {
         self.inner[axis].unwrap_or_else(|| {
             self.metrics.clamp(axis, content + self.metrics.edges[axis]) - self.metrics.edges[axis]
+        })
+    }
+    /// A single line takes the definite cross size (Flexbox §9.4).
+    /// A ratio or intrinsic bound still needs the content contribution.
+    pub fn measured_line_cross(&self, style: &BoxStyle) -> Option<U> {
+        self.measurement_block.filter(|_| {
+            self.main == 0
+                && style.flex_wrap == FlexWrap::Nowrap
+                && style.aspect_ratio.is_none()
+                && !intrinsic_block_limits(style)
         })
     }
     pub fn set_intrinsic_inline(
@@ -330,10 +344,17 @@ impl Container {
         Ok(())
     }
     pub fn basis(&self) -> [Option<U>; 2] {
-        [0, 1].map(|a| self.inner[a].filter(|_| self.definite[a]))
+        let mut basis = self.item_basis();
+        basis[0] = basis[0].filter(|_| self.definite[0]);
+        basis
     }
     pub fn item_basis(&self) -> [Option<U>; 2] {
-        [self.inner[0], self.inner[1].filter(|_| self.definite[1])]
+        [
+            self.inner[0],
+            self.inner[1]
+                .filter(|_| self.definite[1])
+                .or(self.measurement_block),
+        ]
     }
     pub fn sides(&self, axis: usize) -> [usize; 2] {
         let mut sides = self.writing.axis_sides(axis);
