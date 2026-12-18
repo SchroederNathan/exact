@@ -451,17 +451,17 @@ fn bar_identifiers() -> (Probe, Probe) {
       let curtain = UIView(frame: tbc.view.bounds)
       curtain.backgroundColor = .black
       tbc.view.addSubview(curtain)
-      transition.animate(alongsideTransition: nil) { _ in curtain.removeFromSuperview() }
+      transition.animate(alongsideTransition: nil, completion: { _ in curtain.removeFromSuperview() })
     }"#,
                 failure: "a tab change must keep page content visible throughout the transition",
             },
             Mutation {
                 file: "TabBarHost.swift",
-                anchor: "transition.animate(alongsideTransition: nil) { _ in preview.removeFromSuperview() }",
-                replacement: r#"transition.animate(alongsideTransition: nil) { _ in
-        preview.removeFromSuperview()
-        if $active { destination.view.isHidden = true }
-      }"#,
+                anchor: "transition.animate(alongsideTransition: nil)",
+                replacement: r#"if $active {
+        transition.animate(alongsideTransition: nil) { _ in destination.view.isHidden = true }
+      }
+      transition.animate(alongsideTransition: nil)"#,
                 failure: "the transferred stack must be visible after the handoff",
             },
             Mutation {
