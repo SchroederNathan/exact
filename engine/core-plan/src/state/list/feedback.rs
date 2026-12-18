@@ -263,7 +263,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// When multiple sibling or nested windows share `list_id`, resolves `(list_id, key)` together
     /// before moving any window so an unrelated sibling is never scrolled or misrouted.
     pub fn seek_window_by_id(&mut self, list_id: &str, key: &Value) -> Result<bool, ActionError> {
-        Ok(self.seek_row(list_id, key, "start", None, true)?.is_some())
+        Ok(self
+            .seek_row(list_id, key, "start", None, 0., true)?
+            .is_some())
     }
 
     /// Return the mounted wrapper, materializing a distant list window when needed.
@@ -274,7 +276,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         block: &str,
         outer: Option<&Value>,
     ) -> Result<Option<SlotId>, ActionError> {
-        self.seek_row(list_id, key, block, outer, false)
+        self.seek_row(list_id, key, block, outer, 0., false)
     }
 
     fn seek_row(
@@ -283,49 +285,22 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         key: &Value,
         block: &str,
         outer: Option<&Value>,
+        offset: f64,
         force: bool,
     ) -> Result<Option<SlotId>, ActionError> {
-        if const { SELECT & crate::WINDOWS == 0 } {
-            return Ok(None);
-        }
-        let identity = |key: &Value| {
-            Some(match key {
-                Value::Number(n) if n.is_finite() => {
-                    let n = if *n == 0. { 0. } else { *n };
-                    format!("n:{}", exact_num::Shortest(n))
-                }
-                Value::Bool(b) => format!("b:{b}"),
-                v if v.is_str() => format!("s:{}", v.text()),
-                _ => return None,
-            })
-        };
-        let Some(ident) = identity(key) else {
-            return Ok(None);
-        };
-        let owner = match outer {
-            Some(value) => match identity(value) {
-                Some(key) => Some(key),
-                None => return Ok(None),
-            },
-            None => None,
-        };
-        let resolved = {
-            let Some(windows) = self.window_reader() else {
-                return Ok(None);
+        use exact_core::scene_delta::StringProperty;
+        use exact_core_regions::key_identity;
+        let resolve = || {
+            let windows = self.window_reader()?;
+            let ident = key_identity(key)?;
+            let owner = match outer {
+                Some(value) => Some(key_identity(value)?),
+                None => None,
             };
             let reader = self.core.reader();
-            let matches_id = |slot: SlotId| {
-                reader.get(slot).is_some_and(|row| {
-                    row.properties
-                        .owned(exact_core::scene_delta::StringProperty::Id)
-                        .ok()
-                        .flatten()
-                        .as_deref()
-                        == Some(list_id)
-                })
-            };
-            let resolve_slot = |slot: SlotId| -> Option<(SlotId, usize, f64)> {
-                if !matches_id(slot) {
+            let resolve_slot = |slot| {
+                let name = reader.get(slot)?.properties.string(StringProperty::Id)?;
+                if !name.with_str(|name| name == list_id) {
                     return None;
                 }
                 let (list, _) = windows.get(slot)?;
@@ -339,31 +314,40 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         return None;
                     }
                 }
-                let index = list.index.borrow();
-                let pos = index.position(&ident)?;
-                let top = index.prefix(pos)?;
-                let port = self.core.scroll_port(slot)?;
-                let max_offset = physical_max(&index, &port);
-                if !top.is_finite() || !max_offset.is_finite() {
-                    return None;
-                }
-                let height = f64::from(port.height);
-                let top = top + f64::from(port.padding[0]);
-                let extent = index.height(pos)?;
-                let target = match block {
-                    "center" => top - (height - extent) / 2.,
-                    "end" => top + extent - height,
-                    "nearest" if top >= list.offset + index.leading() => top + extent - height,
-                    _ => top,
-                };
-                Some((slot, pos, target.clamp(0.0, max_offset)))
+                Some((slot, list.index.borrow().position(&ident)?))
             };
             match windows {
                 WindowReader::Single(parent, ..) => resolve_slot(parent),
                 WindowReader::Forest(windows) => windows.slots().find_map(resolve_slot),
             }
         };
-        let Some((slot, pos, target_offset)) = resolved else {
+        let Some((slot, pos)) = resolve() else {
+            return Ok(None);
+        };
+        let target = |session: &Self| {
+            let list = session.list(slot)?;
+            let index = list.index.borrow();
+            let top = index.prefix(pos)?;
+            let port = session.core.scroll_port(slot)?;
+            let max_offset = physical_max(&index, &port);
+            if !top.is_finite() || !max_offset.is_finite() {
+                return None;
+            }
+            let height = f64::from(port.height);
+            let top = top + f64::from(port.padding[0]);
+            let end = top + index.height(pos)? - height;
+            let target = match block {
+                "center" => (top + end) / 2.,
+                "end" => end,
+                "nearest" if session.hostless_lists() => {
+                    list.observed_offset.clamp(top.min(end), top.max(end))
+                }
+                "nearest" if top >= list.offset + index.leading() => end,
+                _ => top + offset,
+            };
+            Some(target.clamp(0., max_offset))
+        };
+        let Some(target_offset) = target(self) else {
             return Ok(None);
         };
         // A directed reveal supersedes passive follow and anchors for its turn.
@@ -385,8 +369,74 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 return Ok(Some(row));
             }
         }
-        self.report_window(slot, target_offset)?;
+        if self.hostless_lists() {
+            self.settle_window(slot, target)?;
+        } else {
+            self.report_window(slot, target_offset)?;
+        }
         Ok(mounted(self))
+    }
+
+    pub fn hostless_lists(&self) -> bool {
+        self.state
+            .as_ref()
+            .and_then(|s| s.region.as_ref())
+            .is_some_and(|r| r.links.hostless_lists())
+    }
+
+    /// With no presenter, apply the measured offset directly. A newly mounted
+    /// row can replace an estimate, changing both its own target and the range.
+    fn settle_window(
+        &mut self,
+        id: SlotId,
+        target: impl Fn(&Self) -> Option<f64>,
+    ) -> Result<(), ActionError> {
+        for _ in 0..10_000 {
+            let Some(at) = target(self) else {
+                return Ok(());
+            };
+            let frame = self.measure_window(id, at, false)?;
+            if frame.measured && target(self) == Some(frame.offset) {
+                self.observe_native_offset(id, frame.offset);
+                return Ok(());
+            }
+        }
+        Err(ActionError::Trap(Trap::Constraint(
+            "list.window-settlement",
+        )))
+    }
+
+    #[cfg(not(exact_core_product))]
+    pub fn place_authored_lists(&mut self) -> Result<bool, ActionError> {
+        let reveals = self.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 7);
+        let mut moved = !reveals.is_empty();
+        for (_, args) in reveals {
+            if let [id, key, block, _, _, outer, offset] = args.as_slice() {
+                let Some(id) = id.as_str() else { continue };
+                let outer = (!matches!(outer, Value::Option(None))).then_some(outer);
+                let block = block.as_str().unwrap_or("start");
+                let offset = offset.as_number().unwrap_or(0.);
+                self.seek_row(id, key, block, outer, offset, true)?;
+            }
+        }
+        for id in self.virtualized_list_slots() {
+            let Some(list) = self.list(id) else { continue };
+            if list.port.is_none() {
+                if self.list_end_pending(id).is_none() {
+                    continue;
+                }
+                self.settle_window(id, |s| s.window_position(id).map(|(_, max)| max))?;
+            } else if list.remeasure
+                || list.offset + list.index.borrow().leading() != list.observed_offset
+                || self.unmeasured_window_offset(id).is_some()
+            {
+                self.settle_window(id, |s| s.window_position(id).map(|(at, max)| at.min(max)))?;
+            } else {
+                continue;
+            }
+            moved = true;
+        }
+        Ok(moved)
     }
 
     pub(super) fn window_mut(&mut self, id: SlotId) -> Option<(&mut List, &mut Instances<Value>)> {
@@ -632,6 +682,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         let armed = IndexTurn::arm(old);
         let mut next = old.clone();
+        #[cfg(not(exact_core_product))]
+        {
+            next.keep_initial_page = self.hostless_lists();
+        }
         // Measure movement between row windows. The host can be farther
         // along than the last full window while resting in a trailing inset.
         let step = offset - (old.offset + before.0);
@@ -785,22 +839,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             self.styles.as_ref().and_then(|s| s.paint()),
             region.links.descriptions,
         );
-        let program = rows::Program {
-            member_questions: None,
-            page_append: None,
-            links: region
-                .rows
-                .as_ref()
-                .map(|(links, _)| *links)
-                .or(region.links.kept)
-                .ok_or_else(|| fault(CoreFault::InvalidPlan))?,
-            program: region.program::<SELECT>(),
-            theme: state.theme,
-            positions: region.positions,
-            publish: &publish_row,
-            hook: None,
-            enclosing: &[],
-        };
+        let kept = region
+            .rows
+            .as_ref()
+            .map(|(links, _)| *links)
+            .or(region.links.kept)
+            .ok_or_else(|| fault(CoreFault::InvalidPlan))?;
+        let program = rows::Program::new(
+            state,
+            kept,
+            region.program::<SELECT>(),
+            region.positions,
+            &publish_row,
+        );
         let changes = BTreeMap::new();
         let mut image = Image::<DATA>::new(state, &changes);
         let baked = self.styles.as_ref().and_then(|s| s.values());
