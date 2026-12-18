@@ -111,26 +111,21 @@ impl DialogHostState {
 
     /// True when `node` is inside a closed/non-top commanded `<dialog>`, or outside the topmost
     /// open modal `<dialog>` while any modal dialog is open.
-    #[cfg(exact_hrefs)]
+    #[cfg(any(
+        exact_hrefs,
+        all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product)))
+    ))]
     pub(crate) fn blocks_background_node(&self, snapshot: &Snapshot, node: u32) -> bool {
-        let top_open = self.open.last().map(|&(top, _)| top);
-        let mut cur = node;
+        let top = self.open.last().map(|&(id, _)| id);
+        let mut current = Some(node);
         for _ in 0..crate::MAX_SCENE_DEPTH {
-            if self.hidden_roots.contains(&cur) {
-                return top_open != Some(cur);
+            let Some(id) = current else { break };
+            if self.hidden_roots.contains(&id) || top == current {
+                return top != current;
             }
-            if top_open == Some(cur) {
-                return false;
-            }
-            let Some(parent) = snapshot.parent(cur) else {
-                break;
-            };
-            if parent == 0 {
-                break;
-            }
-            cur = parent;
+            current = snapshot.parent(id);
         }
-        top_open.is_some()
+        top.is_some()
     }
 
     pub fn clear_cache(&mut self) {
@@ -172,13 +167,12 @@ impl DialogHostState {
             self.projection_dirty = true;
         }
         for row in &rev.dialogs {
-            let now = Self::is_commanded_dialog(snapshot, row.node);
-            let had = self.hidden_roots.contains(&row.node);
-            if now && !had {
-                self.hidden_roots.insert(row.node);
-                flipped.push(row.node);
-            } else if !now && had {
-                self.hidden_roots.remove(&row.node);
+            let changed = if Self::is_commanded_dialog(snapshot, row.node) {
+                self.hidden_roots.insert(row.node)
+            } else {
+                self.hidden_roots.remove(&row.node)
+            };
+            if changed {
                 flipped.push(row.node);
             }
         }
@@ -646,39 +640,24 @@ impl crate::Session {
         let closed_by_handler = std::mem::take(&mut self.dialogs.closed_in_pending_turn);
         let mut any_changed = false;
         for item in deferred {
-            match item.command {
+            let command = match item.command {
+                6 if self.dialogs.is_open(item.target) => 5,
+                6 => 4,
+                other => other,
+            };
+            any_changed |= match command {
                 1 | 4 => {
-                    if !closed_by_handler.contains(&item.target)
-                        && self.dialogs.open_dialog(&self.snapshot, item.target)
-                    {
+                    let opened = !closed_by_handler.contains(&item.target)
+                        && self.dialogs.open_dialog(&self.snapshot, item.target);
+                    if opened {
                         self.sync_presented_dialogs_to_engine();
-                        any_changed = true;
                     }
+                    opened
                 }
-                2 | 5 => {
-                    if self.close_dialog_and_notify(item.target, now_ms) {
-                        any_changed = true;
-                    }
-                }
-                3 => {
-                    if self.request_close_dialog(item.target, None, false, now_ms) {
-                        any_changed = true;
-                    }
-                }
-                6 => {
-                    if self.dialogs.is_open(item.target) {
-                        if self.close_dialog_and_notify(item.target, now_ms) {
-                            any_changed = true;
-                        }
-                    } else if !closed_by_handler.contains(&item.target)
-                        && self.dialogs.open_dialog(&self.snapshot, item.target)
-                    {
-                        self.sync_presented_dialogs_to_engine();
-                        any_changed = true;
-                    }
-                }
-                _ => {}
-            }
+                2 | 5 => self.close_dialog_and_notify(item.target, now_ms),
+                3 => self.request_close_dialog(item.target, None, false, now_ms),
+                _ => false,
+            };
         }
         if any_changed {
             self.dialogs.pending_tail_sync = true;

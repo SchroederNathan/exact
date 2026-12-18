@@ -1,6 +1,8 @@
 //! Native dialog command carrier (`showModal` / `close`) on [`CoreEngine`].
 //! Compiled only under `#[cfg(all(exact_native, not(exact_core_no_std)))]`.
 use super::*;
+#[cfg(exact_canvas_pans)]
+use exact_core::scene_delta::ReaderProjection;
 use exact_core::scene_delta::StringProperty;
 
 #[derive(Default)]
@@ -14,20 +16,21 @@ pub(super) struct DialogState {
 
 impl DialogState {
     pub(super) fn clear_open(&mut self) {
-        self.pending_ids.clear();
-        self.pending.clear();
-        self.in_flight = None;
+        self.clear_commands();
         self.presented.clear();
     }
 
     pub(super) fn discard_replay(&mut self) -> bool {
-        if !self.selected {
-            return false;
+        if self.selected {
+            self.clear_commands();
         }
+        self.selected
+    }
+
+    fn clear_commands(&mut self) {
         self.pending_ids.clear();
         self.pending.clear();
         self.in_flight = None;
-        true
     }
 }
 
@@ -45,11 +48,7 @@ where
         if self.window.app.is_none() {
             self.select_declared_back_guards();
         }
-        if required {
-            if let Some(session) = self.session.as_mut() {
-                session.set_validate_dialog_commands(true);
-            }
-        }
+        self.enable_dialog_validation();
         Ok(required)
     }
 
@@ -61,18 +60,17 @@ where
 
     pub(super) fn sync_dialog_open(&mut self) {
         self.view.dialogs.clear_open();
-        if self.view.dialogs.selected {
-            if let Some(session) = self.session.as_mut() {
-                session.set_validate_dialog_commands(true);
-            }
+        self.enable_dialog_validation();
+    }
+
+    fn enable_dialog_validation(&mut self) {
+        if let (true, Some(session)) = (self.view.dialogs.selected, &mut self.session) {
+            session.set_validate_dialog_commands(true);
         }
     }
 
     pub(super) fn collect_dialog_commands(&mut self) {
-        if !self.view.dialogs.selected {
-            return;
-        }
-        let Some(session) = self.session.as_mut() else {
+        let (true, Some(session)) = (self.view.dialogs.selected, &mut self.session) else {
             return;
         };
         let commands =
@@ -117,11 +115,7 @@ where
                 }
             }
             let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
+            stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
         }
         let dialogs = &mut self.view.dialogs;
         for (action, id) in commands {
@@ -153,8 +147,7 @@ where
     }
 
     pub(super) fn has_pending_dialog_commands(&self) -> bool {
-        self.view.dialogs.selected
-            && (!self.view.dialogs.pending_ids.is_empty() || !self.view.dialogs.pending.is_empty())
+        self.view.dialogs.selected && self.pending_dialog_command_count() != 0
     }
 
     pub(super) fn has_resolved_dialog_commands(&self) -> bool {
@@ -162,15 +155,33 @@ where
     }
 
     pub(super) fn bind_dialog_revision(&mut self, revision: Option<&Revision>) {
-        if !self.view.dialogs.selected {
-            return;
-        }
-        if let Some(rev) = revision {
+        if let (true, Some(rev)) = (self.view.dialogs.selected, revision) {
             let h = rev.header;
             let ack = Acknowledgement::new(h.session, h.revision, h.generation);
             let commands = core::mem::take(&mut self.view.dialogs.pending);
             self.view.dialogs.in_flight = Some((ack, commands));
         }
+    }
+
+    #[cfg(exact_canvas_pans)]
+    pub(super) fn dialog_transition_pending(&self, reader: &ReaderProjection) -> bool {
+        let d = &self.view.dialogs;
+        // Resolved closes already exclude closed roots. A timer can still have
+        // unresolved names, and closing any presented ancestor dismisses the top.
+        let flight = d.in_flight.as_ref().map_or(&[][..], |(_, c)| c);
+        let name_of = |&node| {
+            let slot = self.view.numbers.id(node)?;
+            reader.get(slot)?.properties.string(StringProperty::Id)
+        };
+        !d.pending.is_empty()
+            || !flight.is_empty()
+            || d.pending_ids.iter().any(|(action, name)| {
+                *action == DialogAction::ShowModal
+                    || d.presented
+                        .iter()
+                        .filter_map(name_of)
+                        .any(|id| id == name.as_str())
+            })
     }
 
     /// True when an imperative `showModal` command is staged or in flight to the host.

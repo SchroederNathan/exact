@@ -628,3 +628,166 @@ fn opening_a_dialog_interrupts_the_background_pan_before_and_after_publication()
         }
     }
 }
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+fn check_sheet_pan(closing: bool) {
+    for publication in ["pending", "in flight", "shown"] {
+        for (listener, expected) in [("pancancel=abort", "Offset -1"), ("", "Offset 0")] {
+            let close = if closing {
+                "\n    close(\"sheet\")"
+            } else {
+                ""
+            };
+            let mut app = App::open(&format!(
+                r#"component App:
+  state x = 0
+  action move(dx: number, dy: number):
+    x = x + dx{close}
+  action fling(vx: number, vy: number):
+    x = vx
+  action abort:
+    x = -1
+  view:
+    column:
+      button commandfor="sheet" command="show-modal" testId="open":
+        text "Open"
+      text `Offset ${{x}}` testId="offset"
+      button appearance="none" pan=move panrelease=fling {listener} testId="page":
+        text "Page"
+      dialog id="sheet" closedby="any" testId="modal":
+        button appearance="none" pan=move panrelease=fling {listener} testId="inside":
+          text "Sheet"
+"#
+            ));
+            let open = app.target(app.node("open"));
+            if closing {
+                assert!(app.press(open, 1));
+                assert_eq!(
+                    app.scene.dialogs.as_ref().unwrap().open_stack,
+                    [app.node("modal")]
+                );
+            }
+            let (node, mount) = app.target(app.node(if closing { "inside" } else { "page" }));
+            let mut rev = app.scene.revision;
+            assert!(app
+                .session
+                .native_event(rev, node, mount, 29, "45,0".into(), 2));
+            if !closing {
+                assert!(app.session.press(rev, open.0, open.1, 3));
+            }
+            if publication == "shown" {
+                app.publish();
+                rev = app.scene.revision;
+            } else if publication == "in flight" {
+                app.scene.apply(app.session.take_delta().unwrap());
+            }
+            let moved = app
+                .session
+                .native_event(rev, node, mount, 29, "1,0".into(), 4);
+            assert!(!app
+                .session
+                .native_event(rev, node, mount, 16, "invalid".into(), 4));
+            assert!(
+                app.session
+                    .native_event(rev, node, mount, 16, "50,0".into(), 5),
+                "{publication}"
+            );
+            if publication == "in flight" {
+                assert!(app.session.acknowledge_in_flight());
+            }
+            app.publish();
+            assert_eq!(
+                app.text("offset"),
+                expected,
+                "{publication}, movement accepted = {moved}"
+            );
+            assert!(!moved, "{publication}");
+            assert_eq!(
+                app.scene.dialogs.as_ref().unwrap().open_stack.is_empty(),
+                closing
+            );
+            let (other, generation) = app.target(app.node(if closing { "page" } else { "inside" }));
+            let rev = app.scene.revision;
+            assert!(app
+                .session
+                .native_event(rev, other, generation, 29, "2,0".into(), 6));
+            assert!(app
+                .session
+                .native_event(rev, other, generation, 16, "8,0".into(), 7));
+            app.publish();
+            assert_eq!(app.text("offset"), "Offset 8");
+        }
+    }
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_close_interrupts_the_drag_inside_the_sheet() {
+    check_sheet_pan(true);
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_declarative_open_interrupts_the_background_drag() {
+    check_sheet_pan(false);
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[test]
+fn sheet_pan_checks_which_surface_the_timer_closes_before_the_lift() {
+    for (target, expected) in [("sheet", "Offset -1"), ("other", "Offset 50")] {
+        let mut app = App::open(&format!(
+            r#"component App:
+  state x = 0
+  action dismiss:
+    close("{target}")
+  action drag(dx: number, dy: number):
+    x = x + dx
+  action fling(vx: number, vy: number):
+    x = vx
+  action abort:
+    x = -1
+  task expiry mount:
+    after(100, dismiss)
+  view:
+    column:
+      button commandfor="sheet" command="show-modal" testId="open":
+        text "Open"
+      text `Offset ${{x}}` testId="offset"
+      dialog id="sheet" closedby="any" testId="modal":
+        button appearance="none" pan=drag panrelease=fling pancancel=abort testId="inside":
+          text "Sheet"
+      dialog id="other" closedby="any":
+        text "Other"
+"#
+        ));
+        app.session.set_test_clock_ms(0.);
+        assert!(app.press(app.target(app.node("open")), 1));
+        let (node, generation) = app.target(app.node("inside"));
+        assert!(app.session.native_event(
+            app.scene.revision,
+            node,
+            generation,
+            29,
+            "45,0".into(),
+            2
+        ));
+        app.publish();
+        let deadline = app.session.next_deadline().expect("expiry armed");
+        app.session.set_test_clock_ms(deadline.at_ms);
+        assert!(app.session.native_event(
+            app.scene.revision,
+            node,
+            generation,
+            16,
+            "50,0".into(),
+            100
+        ));
+        app.publish();
+        assert_eq!(app.text("offset"), expected, "{target}");
+        assert_eq!(
+            app.scene.dialogs.as_ref().unwrap().open_stack.is_empty(),
+            target == "sheet"
+        );
+    }
+}

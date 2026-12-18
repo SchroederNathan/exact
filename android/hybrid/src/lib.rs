@@ -690,6 +690,31 @@ impl Session {
             let Some(kind) = exact_scene::NativeEvent::of(wire_kind) else {
                 return false;
             };
+            #[cfg(all(
+                exact_dialogs,
+                exact_android_canvas,
+                any(exact_canvas_pans, not(exact_core_product))
+            ))]
+            let (kind, value) = {
+                use exact_scene::NativeEvent::{Pan, PanCancel, PanRelease};
+                // The host owns declarative invokers and closed, still-mounted sheet roots.
+                if matches!(kind, Pan | PanRelease)
+                    && (self.dialogs.has_pending_open()
+                        || self
+                            .dialogs
+                            .deferred_invokers
+                            .iter()
+                            .any(|p| self.dialogs.is_open(p.target))
+                        || self.dialogs.blocks_background_node(&self.snapshot, node))
+                {
+                    if kind == Pan || !self.engine.captured_pan_release(target, &value) {
+                        return false;
+                    }
+                    (PanCancel, String::new())
+                } else {
+                    (kind, value)
+                }
+            };
             let ev = Event::Native {
                 target,
                 kind,

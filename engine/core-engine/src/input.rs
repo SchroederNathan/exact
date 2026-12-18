@@ -46,7 +46,7 @@ where
     #[cfg(exact_canvas_image_errors)]
     pub fn image_scene_pending(&self) -> bool {
         // Closing a sheet can remove image demand without changing the core scene.
-        #[cfg(all(exact_dialogs, not(exact_core_no_std)))]
+        #[cfg(all(exact_native, exact_dialogs, not(exact_core_no_std)))]
         if self.has_pending_dialog_commands() {
             return true;
         }
@@ -239,6 +239,14 @@ where
         }
         self.displayed(target, |scene, t| Self::mounted_item(scene, t).is_some())
             .filter(|id| *id == slot)
+    }
+
+    /// A host-side interruption can only replace a valid lift on the original contact.
+    #[cfg(all(exact_native, exact_canvas_pans, exact_dialogs))]
+    pub fn captured_pan_release(&self, target: Target, value: &str) -> bool {
+        use exact_scene::NativeEvent::PanRelease;
+        self.finishing_pan(target, PanRelease).is_some()
+            && gesture_commit::parse_core_gesture_commit(PanRelease, value).is_some()
     }
 
     /// A navigation's target: as a shown input's, but a link need not take input.
@@ -765,15 +773,10 @@ where
                         return true;
                     }
                     let reader = session.reader();
-                    // The last move can present a new surface before its tail reaches Android.
+                    // Host checks precede due work. A timer or the last move can open or
+                    // close a surface before the corresponding dialog tail is acknowledged.
                     #[cfg(all(exact_dialogs, not(exact_core_no_std)))]
-                    if self.has_pending_dialog_show()
-                        || self.view.dialogs.presented.last().is_some_and(|&top| {
-                            reader
-                                .ancestor(id, |at| self.view.numbers.held(at) == Some(top))
-                                .is_none()
-                        })
-                    {
+                    if self.dialog_transition_pending(&reader) {
                         return false;
                     }
                     reader.extended(id).and_then(|ext| ext.interactive) != Some(false)
@@ -783,7 +786,7 @@ where
                 if let Some(id) = self.finishing_pan(*target, *kind) {
                     use exact_plan::EventKind::{Pancancel, Panrelease};
                     self.receiver.pan = None;
-                    let (event, values) = if slot.is_some() {
+                    let (event, values) = if slot.is_some() && event_kind != Pancancel {
                         (event_kind, args)
                     } else if session.handler(id, Pancancel).is_some() {
                         (Pancancel, Vec::new())
