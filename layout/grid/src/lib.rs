@@ -378,13 +378,27 @@ impl GridFrame {
             (offset + i64::from(parent.start[axis].raw()), width)
         });
         let child = ctx.tree.style(item.node);
-        ItemGeometry::new(
+        let mut geometry = ItemGeometry::new(
             (parent, ctx.tree.style(ctx.node)),
             (child, ctx.tree.has_measured_leaf(item.node)),
             areas,
             measure,
             ctx.tree.calc_table(),
-        )
+        )?;
+        if !measure && geometry.space.orthogonal_flow {
+            let columns = self.axes[0].as_ref().unwrap();
+            let rows = self.axes[1].as_ref().unwrap();
+            let uses_content =
+                columns.contribution_need(&self.range(item, 0)) != sizing::ContributionNeed::None;
+            let fixed_row = rows.fixed_maximum(&self.range(item, 1)) == Some(areas[1].1);
+            geometry.orthogonal_column_fit(
+                child,
+                uses_content,
+                fixed_row,
+                ctx.tree.calc_table(),
+            )?;
+        }
+        Ok(geometry)
     }
 
     #[inline(never)]
@@ -400,10 +414,7 @@ impl GridFrame {
         if geometry.fit_inline {
             let space = &geometry.space;
             let offer = space.available[0];
-            let style = ctx.tree.style(node);
-            let has_kw = style.size[0].is_intrinsic_keyword()
-                || style.min_size[0].is_intrinsic_keyword()
-                || style.max_size[0].is_intrinsic_keyword();
+            let has_kw = intrinsic_inline(ctx.tree.style(node));
             let kind = QuestionKind::Intrinsic(IntrinsicInput {
                 ignore_preferred_inline_size: has_kw,
                 ignore_inline_bounds: has_kw,
@@ -537,9 +548,7 @@ impl GridFrame {
             && !ctx.tree.has_measured_leaf(item.node)
             && ctx.tree.hints(item.node).intrinsic_depends_on_block == 0
             && child.flex_item_keywords == FlexItemKeywords::default()
-            && !child.size[0].is_intrinsic_keyword()
-            && !child.min_size[0].is_intrinsic_keyword()
-            && !child.max_size[0].is_intrinsic_keyword()
+            && !intrinsic_inline(child)
             && (specified.is_some()
                 || (need == sizing::ContributionNeed::MinOnly
                     && (authored_min.is_some()
@@ -563,11 +572,9 @@ impl GridFrame {
                 .as_ref()
                 .map(|rows| rows.area(self.range(item, 1)).1)
                 .or(parent.basis[1]);
-            let margin_v = logical_sides(
+            let margin_v = logical_edges(
                 parent.writing,
-                sides(
-                    resolve_lengths(child.margin, [None; 4], calc)?.map(Option::unwrap_or_default),
-                ),
+                resolve_signed_edges(&child.margin, None, calc)?,
             )[1];
             let avail_inline =
                 row_area_h.map(|h| (h - margin_v[0] - margin_v[1]).max(LayoutUnit::ZERO));
@@ -583,6 +590,7 @@ impl GridFrame {
                     None,
                 ],
                 percent_basis: [row_area_h, None],
+                orthogonal_flow: true,
                 new_formatting_context: true,
                 writing: child.writing,
                 env: parent.env,
@@ -623,10 +631,10 @@ impl GridFrame {
         } else {
             Some(self.axes[0].as_ref().unwrap().area(self.range(item, 0)).1)
         };
+        let calc = ctx.tree.calc_table();
         let margin = logical_edges(
             parent.writing,
-            resolve_lengths(style.margin, [inline_basis; 4], ctx.tree.calc_table())?
-                .map(Option::unwrap_or_default),
+            resolve_signed_edges(&style.margin, inline_basis, calc)?,
         )[axis];
         let margins = margin[0] + margin[1];
         let (min_content, mut max_content, measured_baseline) = match answer {
@@ -660,7 +668,6 @@ impl GridFrame {
                 (size, size, Some(f_baselines))
             }
         };
-        let calc = ctx.tree.calc_table();
         let orthogonal = parent.writing.mode.is_vertical() != style.writing.mode.is_vertical();
         if axis == 1 && orthogonal {
             // CSS Writing Modes 3 §7.3.1 / CSS Grid 2 §11.5: an orthogonal item's row
@@ -680,20 +687,12 @@ impl GridFrame {
         let authored_min = resolve_length(style.min_size[child_axis], None, calc)?;
         let mut min_size = authored_min;
         let max_size = resolve_length(style.max_size[child_axis], None, calc)?;
-        let padding = resolve_nonneg_edges(&style.padding, inline_basis, calc)?;
-        // A posted gutter lies between border and padding (CSS Overflow 3 §3).
-        let axis_edges = |a: usize| {
-            logical_sides(style.writing, style.padding_edge_inset())[a]
-                .into_iter()
-                .chain(logical_sides(style.writing, sides(padding))[a])
-                .fold(LayoutUnit::ZERO, |sum, value| sum + value)
-        };
-        let edges = axis_edges(child_axis);
+        let axis_edges = box_edges(style, inline_basis, calc)?;
+        let edges = axis_edges[child_axis];
         if axis == 0 && !orthogonal && specified.is_none() {
             if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
                 if let Some(block_min) = resolve_length(style.min_size[1], None, calc)? {
-                    let transferred =
-                        style.transfer_sized(ratio, block_min, 1, [axis_edges(0), axis_edges(1)]);
+                    let transferred = style.transfer_sized(ratio, block_min, 1, axis_edges);
                     let transferred = transferred.min(max_size.unwrap_or(LayoutUnit::MAX));
                     min_size = Some(min_size.unwrap_or_default().max(transferred));
                 }
@@ -799,7 +798,7 @@ impl GridFrame {
         let ratio = AspectRatio::preferred(style.aspect_ratio)?.expect("ratio item");
         let area = self.item_geometry(ctx, item, false)?;
         let basis = area.space.percent_basis;
-        let edges = box_edges(style, basis[0], calc)?;
+        let edges = box_edges(style, area.space.padding_basis(), calc)?;
         let Some(block) = area.ratio_block_size(style, edges[1], calc)? else {
             return Ok(());
         };
@@ -812,12 +811,10 @@ impl GridFrame {
         let inline = ratio.transfer(block - ratio_edges[1], to_width) + ratio_edges[0];
         // Percent margins depend on the column being sized (CSS Sizing 3 §5.2.1).
         let parent = self.geometry.as_ref().unwrap().writing;
-        let margins = logical_edges(
-            parent,
-            resolve_lengths(style.margin, [None; 4], calc)?.map(Option::unwrap_or_default),
-        )[0];
-        let minimum =
-            clamp_stretch(style, 0, inline, basis[0], basis[0], calc)? + margins[0] + margins[1];
+        let margins = logical_edges(parent, resolve_signed_edges(&style.margin, None, calc)?)[0];
+        let minimum = clamp_stretch(style, 0, inline, basis[0], area.space.padding_basis(), calc)?
+            + margins[0]
+            + margins[1];
         let contributions = &mut self.inline_contributions[slot].1;
         let initial = contributions.initial;
         // The block size the row gives decides the inline size, so the
@@ -1150,12 +1147,11 @@ impl GridFrame {
                         let Available::Definite(offer_u) = offer else {
                             unreachable!("fit-content question has a definite offer")
                         };
-                        let basis = geometry.space.percent_basis[0];
                         let style = ctx.tree.style(self.item(index).node);
                         let width = match resolve_fit_inline_width(
                             style,
                             offer_u,
-                            basis,
+                            &geometry,
                             sizes,
                             ctx.tree.calc_table(),
                         ) {

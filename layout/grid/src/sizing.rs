@@ -309,6 +309,13 @@ impl AxisSizing {
         start.intrinsic != end.intrinsic || start.flexible != end.flexible
     }
 
+    pub fn fixed_maximum(&self, span: &Range<usize>) -> Option<LayoutUnit> {
+        let start = self.counts[span.start];
+        let end = self.counts[span.end];
+        let gaps = span.len().saturating_sub(1) as i64 * i64::from(self.gap.raw());
+        (start.unfixed_max == end.unfixed_max).then(|| unit(end.fixed_max - start.fixed_max + gaps))
+    }
+
     pub fn contribution_need(&self, span: &Range<usize>) -> ContributionNeed {
         let start = self.counts[span.start];
         let end = self.counts[span.end];
@@ -332,14 +339,13 @@ impl AxisSizing {
             self.baselines.push((span.start, contribution));
             return;
         }
-        let start = self.counts[span.start];
-        let end = self.counts[span.end];
-        let flexible = start.flexible != end.flexible;
-        if contribution.cap_automatic_minimum && start.unfixed_max == end.unfixed_max {
+        let flexible = self.counts[span.start].flexible != self.counts[span.end].flexible;
+        if let Some(max) = self
+            .fixed_maximum(&span)
+            .filter(|_| contribution.cap_automatic_minimum)
+        {
             // CSS Grid §6.6 limits automatic minima by the maximum of the
             // spanned tracks and intervening gaps. Authored minima still win.
-            let gaps = span.len().saturating_sub(1) as i64 * i64::from(self.gap.raw());
-            let max = unit(end.fixed_max - start.fixed_max + gaps);
             contribution.fixed_max = Some(max);
             contribution.minimum = contribution
                 .minimum

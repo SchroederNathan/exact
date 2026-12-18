@@ -324,9 +324,19 @@ pub(crate) fn cyclic_baseline(
     calc: &CalcTable,
 ) -> bool {
     (child_axis == 0 || lines.for_alignment(last).is_none())
-        && [style.size, style.min_size, style.max_size]
-            .iter()
-            .any(|size| size[child_axis].is_stretch() || size[child_axis].reads_basis(calc))
+        && size_reads_track(style, child_axis, calc)
+}
+
+fn size_reads_track(style: &BoxStyle, axis: usize, calc: &CalcTable) -> bool {
+    [style.size, style.min_size, style.max_size]
+        .iter()
+        .any(|size| size[axis].is_stretch() || size[axis].reads_basis(calc))
+}
+
+pub(crate) fn intrinsic_inline(style: &BoxStyle) -> bool {
+    [style.size, style.min_size, style.max_size]
+        .iter()
+        .any(|size| size[0].is_intrinsic_keyword())
 }
 
 pub(crate) fn item_alignment(
@@ -384,25 +394,14 @@ impl ItemGeometry {
         let alignments = [0, 1].map(|axis| item_alignment(parent_style, style, axis));
         let align = alignments.map(|(align, _)| align);
         let margin_values = resolve_lengths(style.margin, [Some(area[0].1); 4], calc)?;
-        let margin = logical_sides(
-            parent.writing,
-            sides(margin_values.map(Option::unwrap_or_default)),
-        );
-        let auto = logical_sides(
-            parent.writing,
-            sides(margin_values.map(|v| LayoutUnit::from_raw(i32::from(v.is_none())))),
-        );
-        let margin = core::array::from_fn(|axis| {
-            core::array::from_fn(|side| {
-                (auto[axis][side] == LayoutUnit::ZERO).then_some(margin[axis][side])
-            })
-        });
+        let margin = logical_edges(parent.writing, margin_values);
         let size = area.map(|a| a.1);
         let mut available = [Available::MaxContent; 2];
         let mut fixed = [None; 2];
         let parent_basis = [Some(size[0]), (!measure).then_some(size[1])];
+        let inline_basis = parent_basis[0];
         let child_basis = if orthogonal {
-            [parent_basis[1], parent_basis[0]]
+            [parent_basis[1], inline_basis]
         } else {
             parent_basis
         };
@@ -455,7 +454,6 @@ impl ItemGeometry {
                 && !style.min_size[child_axis].is_intrinsic_keyword()
                 && !style.max_size[child_axis].is_intrinsic_keyword()
             {
-                let inline_basis = child_basis[0];
                 let mut fixed_size = clamp_stretch(
                     style,
                     child_axis,
@@ -514,18 +512,14 @@ impl ItemGeometry {
             }
         }
         let inline_grid_axis = usize::from(orthogonal);
+        let intrinsic = intrinsic_inline(style);
         let fit_inline = fixed[0].is_none()
             && matches!(available[0], Available::Definite(_))
-            && (style.size[0] == LengthValue::Auto
-                || style.size[0].is_intrinsic_keyword()
-                || style.min_size[0].is_intrinsic_keyword()
-                || style.max_size[0].is_intrinsic_keyword())
+            && (style.size[0] == LengthValue::Auto || intrinsic)
             // CSS Grid §6.2: an item with a preferred ratio stretches under
             // `normal`; an explicit non-stretch alignment fits its content
             // and the ratio transfers that size to the block axis.
-            && (style.size[0].is_intrinsic_keyword()
-                || style.min_size[0].is_intrinsic_keyword()
-                || style.max_size[0].is_intrinsic_keyword()
+            && (intrinsic
                 || style.aspect_ratio.is_none()
                 || !matches!(align[inline_grid_axis], AlignSelf::Normal | AlignSelf::Stretch))
             && !style.leaf_sizing.is_replaced();
@@ -537,6 +531,7 @@ impl ItemGeometry {
                 available,
                 fixed,
                 percent_basis: child_basis,
+                orthogonal_flow: orthogonal,
                 new_formatting_context: true,
                 writing: style.writing,
                 env: parent.env,
@@ -548,6 +543,57 @@ impl ItemGeometry {
         })
     }
 
+    fn stretches(&self, axis: usize) -> bool {
+        matches!(self.align[axis], AlignSelf::Normal | AlignSelf::Stretch)
+            && !self.margin[axis].contains(&None)
+    }
+
+    /// A fixed row supplies the inline offer during column measurement.
+    /// Other rows supply it only when a column needs the row-dependent
+    /// contribution. Placement still uses the finished column's margins.
+    pub fn orthogonal_column_fit(
+        &mut self,
+        style: &BoxStyle,
+        uses_content: bool,
+        fixed_row: bool,
+        calc: &CalcTable,
+    ) -> Result<(), UnitDiagnostic> {
+        let measures_column =
+            self.baseline_preference(0).is_some() || uses_content && !self.stretches(0);
+        let reads_row = self.space.fixed[0].is_some() || size_reads_track(style, 0, calc);
+        let has_row_offer = fixed_row || uses_content && reads_row;
+        if !measures_column
+            || !has_row_offer
+            || self.baseline_preference(1).is_some()
+            || intrinsic_inline(style)
+            || size_reads_track(style, 1, calc)
+            || !style
+                .padding
+                .iter()
+                .chain(&style.margin)
+                .any(|v| v.reads_basis(calc))
+        {
+            return Ok(());
+        }
+        let [before, after] = logical_edges(
+            style.writing,
+            resolve_signed_edges(&style.margin, None, calc)?,
+        )[0];
+        let offer = (self.size[1] - before - after).max(LayoutUnit::ZERO);
+        if !self.stretches(1)
+            && !(style.size[0].is_stretch()
+                && self.space.available[0] == Available::Definite(offer))
+        {
+            return Ok(());
+        }
+        self.space.percent_basis[1] = None;
+        self.space.available[0] = Available::Definite(offer);
+        if let Some((size, _)) = &mut self.space.fixed[0] {
+            *size = clamp_stretch(style, 0, offer, self.space.percent_basis[0], None, calc)?;
+        }
+        Ok(())
+    }
+
     pub fn ratio_block_size(
         &self,
         style: &BoxStyle,
@@ -557,7 +603,7 @@ impl ItemGeometry {
         if let Some((fixed, _)) = self.space.fixed[1] {
             return Ok(Some(fixed));
         }
-        let [inline, block] = self.space.percent_basis;
+        let block = self.space.percent_basis[1];
         let specified =
             resolve_length(style.size[1], block, calc)?.map(|size| match style.box_sizing {
                 BoxSizing::ContentBox => size.max(LayoutUnit::ZERO) + edges,
@@ -572,8 +618,19 @@ impl ItemGeometry {
             Available::Definite(v) if stretch => Some(v),
             _ => None,
         });
-        size.map(|s| clamp_stretch(style, 1, s, block, inline, calc))
+        size.map(|s| clamp_stretch(style, 1, s, block, self.space.padding_basis(), calc))
             .transpose()
+    }
+
+    fn baseline_preference(&self, axis: usize) -> Option<bool> {
+        if self.margin[axis].contains(&None) {
+            return None;
+        }
+        match self.align[axis] {
+            AlignSelf::Baseline => Some(false),
+            AlignSelf::LastBaseline => Some(true),
+            _ => None,
+        }
     }
 
     /// Baseline from the item's edge at grid start and whether the
@@ -585,14 +642,7 @@ impl ItemGeometry {
         size: LayoutUnit,
         lines: Baselines,
     ) -> Option<(LayoutUnit, bool)> {
-        let last = match self.align[axis] {
-            AlignSelf::Baseline => false,
-            AlignSelf::LastBaseline => true,
-            _ => return None,
-        };
-        if self.margin[axis].contains(&None) {
-            return None;
-        }
+        let last = self.baseline_preference(axis)?;
         Some(lines.in_axis(parent, axis, self.space.writing.mode, size, last))
     }
 
@@ -642,39 +692,36 @@ pub(crate) fn box_edges(
 pub(crate) fn resolve_fit_inline_width(
     style: &BoxStyle,
     offer_u: LayoutUnit,
-    basis: Option<LayoutUnit>,
+    item: &ItemGeometry,
     sizes: MinMaxSizes,
     calc: &CalcTable,
 ) -> Result<LayoutUnit, UnitDiagnostic> {
-    let edges = box_edges(style, basis, calc)?[0];
-    let mut min_b = if style.min_size[0] == LengthValue::Auto || style.min_size[0].is_zero_px() {
-        edges
-    } else if let Some(kw) = style.min_size[0].intrinsic_keyword() {
-        kw.evaluate(sizes, Some(offer_u)).unwrap_or(edges)
-    } else {
-        resolve_length(style.min_size[0], basis, calc)?
-            .map_or(edges, |v| style.specified_border_size(v, 0, edges))
+    let basis = item.space.percent_basis[0];
+    let edges = box_edges(style, item.space.padding_basis(), calc)?[0];
+    let border = |value: LengthValue| {
+        if let Some(kw) = value.intrinsic_keyword() {
+            Ok(kw.evaluate(sizes, Some(offer_u)))
+        } else {
+            resolve_length(value, basis, calc)
+                .map(|v| v.map(|n| style.specified_border_size(n, 0, edges)))
+        }
     };
-    let mut max_b = if style.max_size[0] == LengthValue::Auto {
-        LayoutUnit::MAX
-    } else if let Some(kw) = style.max_size[0].intrinsic_keyword() {
-        kw.evaluate(sizes, Some(offer_u)).unwrap_or(LayoutUnit::MAX)
-    } else {
-        resolve_length(style.max_size[0], basis, calc)?.map_or(LayoutUnit::MAX, |v| {
-            style.specified_border_size(v, 0, edges)
-        })
-    };
-    max_b = max_b.max(min_b);
-    let preferred = if let Some(kw) = style.size[0].intrinsic_keyword() {
-        kw.evaluate(sizes, Some(offer_u))
-            .unwrap_or_else(|| sizes.max_content.min(offer_u).max(sizes.min_content))
-    } else if let Some(v) = resolve_length(style.size[0], basis, calc)? {
-        style.specified_border_size(v, 0, edges)
+    let min = border(style.min_size[0])?.unwrap_or(edges).max(edges);
+    let max = border(style.max_size[0])?.unwrap_or(LayoutUnit::MAX);
+    let inline = usize::from(item.space.orthogonal_flow);
+    // An intrinsic bound constrains the stretch target without changing
+    // the automatic preference to fit-content.
+    let preferred = if let Some(size) = border(style.size[0])? {
+        size
+    } else if style.size[0] == LengthValue::Auto
+        && item.stretches(inline)
+        && (style.aspect_ratio.is_none() || item.align[inline] == AlignSelf::Stretch)
+    {
+        offer_u
     } else {
         sizes.max_content.min(offer_u).max(sizes.min_content)
     };
-    min_b = min_b.max(edges);
-    Ok(preferred.min(max_b).max(min_b))
+    Ok(preferred.min(max).max(min))
 }
 
 /// Apply container-level inline intrinsic sizing keywords (`min-content`, `max-content`, `fit-content`)

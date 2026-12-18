@@ -667,6 +667,104 @@ fn a_single_column_can_overflow_its_intrinsic_cross_size_for_baseline_alignment(
 }
 
 #[test]
+fn grid_row_baselines_resolve_orthogonal_padding_against_the_column() {
+    for (alignment, x) in [("baseline", 180), ("last baseline", 0)] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:grid;grid-template-columns:50px 50px;grid-template-rows:200px;
+                 writing-mode:vertical-rl;align-items:{alignment};width:200px;height:100px">
+                <div style="writing-mode:horizontal-tb;height:25px;padding:10%"
+                     data-expected-width="20" data-expected-height="35" data-offset-x="{x}">
+                    <div style="width:10px;height:10px" data-offset-x="{}" data-offset-y="5"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-x="{x}" data-offset-y="50"></div></div>"#,
+            x + 5,
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn grid_column_baselines_retain_the_padding_from_the_orthogonal_measurement() {
+    for (justify, align, width, outer, x, inner) in [
+        ("baseline", "normal", "65px", 65, 135, 190),
+        ("last baseline", "normal", "65px", 65, 0, 55),
+        ("baseline", "normal", "50%", 140, 60, 170),
+        ("baseline", "start", "65px", 105, 95, 170),
+        ("start", "normal", "65px", 105, 0, 75),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:grid;grid-template-columns:200px;grid-template-rows:50px 50px;
+                 justify-items:{justify};align-items:{align};width:200px;height:100px">
+                <div style="writing-mode:vertical-rl;width:{width};height:25px;padding:10%"
+                     data-expected-width="{outer}" data-offset-x="{x}">
+                    <div style="width:10px;height:10px" data-offset-x="{inner}"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-y="50"></div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn a_grid_column_fit_defers_percentage_edges_but_places_with_the_final_margins() {
+    for (column, justify, margin, width, height, x, y) in [
+        ("200px", "baseline", "5%", 65, 50, 125, 10),
+        ("200px", "baseline", "3px 5%", 65, 44, 125, 3),
+        ("200px", "baseline", "auto 0", 105, 50, 95, 0),
+        ("auto", "start", "0", 65, 50, 0, 0),
+        ("200px", "start", "0", 105, 50, 0, 0),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;display:grid;grid-template-columns:{column};grid-template-rows:50px 50px;
+                 justify-items:{justify};width:200px;height:100px">
+                <div style="writing-mode:vertical-rl;width:65px;padding:10%;margin:{margin}"
+                     data-expected-width="{width}" data-expected-height="{height}" data-offset-x="{x}" data-offset-y="{y}">
+                    <div style="width:10px;height:10px"></div>
+                </div>
+                <div style="width:20px;height:20px" data-offset-y="50"></div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn a_column_baseline_keeps_the_fixed_terms_of_cyclic_margins() {
+    admit(
+        r#"<div id="t" style="position:relative;display:grid;grid-template-columns:max-content;
+             grid-template-rows:120px 50px;justify-items:baseline;width:200px;height:170px">
+            <div style="writing-mode:vertical-rl;width:65px;margin:calc(5% - 4px);padding:5%"
+                 data-expected-width="65" data-expected-height="128" data-offset-x="-7" data-offset-y="-1">
+                <div style="width:20px;height:20px" data-offset-x="38"></div>
+            </div>
+            <div style="width:20px;height:20px" data-offset-x="0" data-offset-y="120"></div></div>"#,
+        CHECK,
+    );
+}
+
+#[test]
+fn a_grid_baseline_keeps_only_the_column_fits_that_determine_placement() {
+    for (row, column, limit, width, height) in [
+        ("auto", "200px", "min-height:70px", 30, 100),
+        ("120px", "200px", "min-height:70px", 10, 120),
+        ("auto", "auto", "min-height:70px", 10, 120),
+        ("auto", "auto", "height:25px", 30, 45),
+        ("120px", "200px", "min-height:min-content", 30, 100),
+        ("120px", "200px", "max-height:max-content", 30, 40),
+        ("auto", "200px", "max-height:30px", 30, 50),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="display:grid;grid-template-columns:{column};grid-template-rows:{row};
+                 justify-items:baseline;width:200px;height:120px">
+                <div style="writing-mode:vertical-rl;width:10px;padding:5%;margin:5%;{limit}"
+                     data-expected-width="{width}" data-expected-height="{height}">
+                    <div style="width:20px;height:20px"></div>
+                </div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn orthogonal_baseline_items_resolve_percentage_edges_against_the_flex_container() {
     for display in ["block", "flex", "grid"] {
         for (bound, width, x) in [("min", 10, 150), ("max", 190, -30)] {
