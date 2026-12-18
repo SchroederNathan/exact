@@ -438,12 +438,33 @@ pub(crate) fn has_refresh(plan: &Plan) -> bool {
         })
 }
 
+/// Both the normal and recovery turns can share one loop for scalar route gates.
+pub(crate) fn scalar_gates(plan: &Plan) -> bool {
+    sources::read_only(plan)
+        && plan.resource_pages.is_empty()
+        && !sources::keyed(plan)
+        && !crate::app_data::esm::enabled(plan)
+        && !sources::platforms(plan)
+        && !plan.facts.worlds.enabled()
+}
+
+/// A routed read can call its declared source directly unless the host
+/// adapts the request or another kind of resource shares its dispatcher.
+pub(crate) fn scalar_reads(plan: &Plan) -> bool {
+    scalar_gates(plan)
+        && !plan.fetches.is_empty()
+        && plan.modules.is_empty()
+        && !crate::admission::auth::declared(plan)
+        && !plan.resources.iter().any(|row| row.keep)
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Transport {
     pub startup: bool,
     pub development: bool,
     pub keyed: bool,
     pub read_only: bool,
+    pub direct: bool,
     pub app_mutations: bool,
     pub modules: bool,
 }
@@ -673,6 +694,8 @@ pub(crate) fn wire_transport(
     };
     let prepare = if launch {
         format!("const requestFor=(source,args)=>{{const request={factory};if(launch)request[requestArgs]=args;return request;}};")
+    } else if transport.direct {
+        String::new()
     } else {
         format!("const requestFor=(source,args)=>{factory};")
     };

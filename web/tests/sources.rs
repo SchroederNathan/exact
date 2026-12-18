@@ -474,6 +474,33 @@ fn sources_without_mutations_match_engine() {
 }
 
 #[test]
+fn gated_route_reads_use_the_selected_source() {
+    let gated = include_str!("fixtures/delivery-covered.contract")
+        .replace("read(\"home\") as", "read(\"home\") when askedA as");
+    let request = |html: &str| {
+        let (_, rows) = html.split_once("],resources=[").unwrap();
+        let (_, row) = rows.split_once("request:()=>").unwrap();
+        let (call, _) = row.split_once(",decode:").unwrap();
+        let out = bun::run(&format!(
+            "const sources=[([key])=>key];console.log(JSON.stringify({call}));"
+        ));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<String>(&out.stdout).unwrap()
+    };
+    for development in [false, true] {
+        let read = build_mode(&gated, development);
+        assert!(!read.contains("const requestFor="));
+        assert_eq!(request(&read), "home");
+        let changed = read.replacen("sources[0]([\"home\"])", "sources[0]([\"b\"])", 1);
+        assert_eq!(request(&changed), "b");
+    }
+}
+
+#[test]
 fn resource_reads_keep_authored_timers_without_mutation_scheduling() {
     let mixed = source().replace("text f.message", "text f.code").replace(
         "  view:\n    column:",

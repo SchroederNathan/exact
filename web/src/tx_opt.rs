@@ -1269,6 +1269,7 @@ pub(crate) fn emit_source_tables(
     page: &crate::projection::Page,
     census: &mut crate::census::Census,
     js: &mut String,
+    direct: bool,
 ) -> Result<bool, String> {
     if hoist_mutations_eligible(plan, development) {
         emit_hoisted_mutations(plan, development, reached, page, census, js)?;
@@ -1330,6 +1331,8 @@ pub(crate) fn emit_source_tables(
         let args = crate::resource::sources::arguments(plan, row)?;
         let request = if !plan.resource_pages.is_empty() {
             format!("inputs:()=>[{args}],request:args=>pageRequest({source},args)")
+        } else if direct {
+            format!("request:()=>sources[{source}]([{args}])")
         } else {
             format!("request:()=>requestFor({source},[{args}])")
         };

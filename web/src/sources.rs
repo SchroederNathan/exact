@@ -481,15 +481,9 @@ pub(crate) fn wire(
             "resources[entry.resource]?.active!==entry",
         )?;
     }
-    // Both the normal and recovery turns use routeGates on a scalar routed read.
     let routed_reads = crate::routes::activated(plan, development)
-        && plan.resource_pages.is_empty()
         && retry_turn(plan)
-        && read_only(plan)
-        && !keyed(plan)
-        && !crate::app_data::esm::enabled(plan)
-        && !platforms(plan)
-        && !plan.facts.worlds.enabled();
+        && crate::routes::requests::scalar_gates(plan);
     if routed_reads {
         replace_section(&mut runtime, "function gates(){", GATES_END, "")?;
     } else if keyed(plan) {

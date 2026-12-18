@@ -383,8 +383,16 @@ pub(crate) fn script(
     let write_start = js.len();
     js.push_str(crate::tx_opt::apply_write(plan, development));
     let write_span = write_start..js.len();
-    reply_source |=
-        crate::tx_opt::emit_source_tables(plan, development, &reached, page, census, &mut js)?;
+    let direct = routed && !launch && crate::routes::requests::scalar_reads(plan);
+    reply_source |= crate::tx_opt::emit_source_tables(
+        plan,
+        development,
+        &reached,
+        page,
+        census,
+        &mut js,
+        direct,
+    )?;
     if crate::routes::joined(plan) {
         js.push_str(if crate::expr::indexed(plan) {
             "];const k='';const items=[];const indices=[];"
@@ -437,6 +445,7 @@ pub(crate) fn script(
         development,
         keyed: crate::resource::sources::keyed(plan),
         read_only: crate::resource::sources::read_only(plan),
+        direct,
         app_mutations,
         modules: !plan.modules.is_empty(),
     };
