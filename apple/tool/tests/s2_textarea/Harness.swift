@@ -139,12 +139,19 @@ final class TestWindow: UIWindow {
 
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
-  var commands: (words: [(UInt32, UInt32)], acknowledged: Bool)?
+  var commands: (words: [(UInt32, UInt32)], receipt: ExactSceneAcknowledgement?)?
 
-  func drainCommands(_ buffer: UnsafeMutableRawPointer, _ receive: Receive, acknowledged: Bool)
-    -> UInt32
-  {
-    guard let commands, commands.acknowledged == acknowledged else { return 0 }
+  func drainCommands(
+    _ buffer: UnsafeMutableRawPointer, _ receive: Receive, _ receipt: ExactSceneAcknowledgement?
+  ) -> UInt32 {
+    guard let commands else { return 0 }
+    if let expected = commands.receipt {
+      guard let receipt, expected.session == receipt.session,
+        expected.generation == receipt.generation, expected.revision == receipt.revision
+      else { return 0 }
+    } else if receipt != nil {
+      return 0
+    }
     self.commands = nil
     for (kind, argument) in commands.words { receive(buffer, kind, argument) }
     return UInt32(commands.words.count)
@@ -228,7 +235,7 @@ func takeFieldCommands(
   _ owner: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer, _ receive: Receive
 ) -> UInt32 {
   let host = Unmanaged<SessionView>.fromOpaque(owner).takeUnretainedValue()
-  return host.drainCommands(buffer, receive, acknowledged: false)
+  return host.drainCommands(buffer, receive, nil)
 }
 
 @MainActor
@@ -237,8 +244,7 @@ func acknowledgeFieldCommands(
   _ buffer: UnsafeMutableRawPointer, _ receive: Receive
 ) -> UInt32 {
   let host = Unmanaged<SessionView>.fromOpaque(owner).takeUnretainedValue()
-  precondition(host.snapshot?.header.revision == ack.revision)
-  return host.drainCommands(buffer, receive, acknowledged: true)
+  return host.drainCommands(buffer, receive, ack)
 }
 
 @MainActor enum KeyboardHost {
@@ -378,14 +384,14 @@ struct TextAreaProbeMain {
     check(placeholderLabel?.isHidden == true, "placeholder must hide when textarea has text")
 
     let owner = host.session!
+    func acknowledgement() -> ExactSceneAcknowledgement {
+      ExactSceneAcknowledgement(
+        session: s.header.session, revision: s.header.revision, generation: s.header.generation)
+    }
     func apply(_ words: [(UInt32, UInt32)], acknowledged: Bool = true) -> Bool {
-      let ack =
-        acknowledged
-        ? ExactSceneAcknowledgement(
-          session: s.header.session, revision: s.header.revision, generation: s.header.generation)
-        : nil
-      host.commands = (words, acknowledged)
-      return host.applyFieldCommands(owner, ack)
+      let receipt = acknowledged ? acknowledgement() : nil
+      host.commands = (words, receipt)
+      return host.applyFieldCommands(owner, receipt)
     }
     func select(_ id: UInt32) {
       check(
@@ -397,7 +403,20 @@ struct TextAreaProbeMain {
       return editor.offset(from: editor.beginningOfDocument, to: range.start) == 0
         && editor.offset(from: range.end, to: editor.endOfDocument) == 0
     }
-    select(99)
+    // A stale presenter leaves the batch for the presenter that owns the scene.
+    let receipt = acknowledgement()
+    host.commands = ([(60, 99)], receipt)
+    var staleReceipt = receipt
+    staleReceipt.session ^= 1
+    check(!host.applyFieldCommands(owner, staleReceipt), "wrong session drained the selection")
+    staleReceipt = receipt
+    staleReceipt.generation ^= 1
+    check(!host.applyFieldCommands(owner, staleReceipt), "wrong generation drained the selection")
+    staleReceipt = receipt
+    staleReceipt.revision ^= 1
+    check(!host.applyFieldCommands(owner, staleReceipt), "wrong revision drained the selection")
+    check(host.applyFieldCommands(owner, receipt), "missing acknowledged selection command")
+    check(!host.applyFieldCommands(owner, receipt), "selection command ran twice")
     check(!single.isFirstResponder && !area.isFirstResponder, "missing field stole focus")
     // Responder callbacks can retire a field before UIKit returns control.
     final class RetiringField: UITextField {
@@ -507,34 +526,40 @@ struct TextAreaProbeMain {
     NotificationCenter.default.removeObserver(observer)
     host.settleFields()
     check(area.becomeFirstResponder(), "textarea refused focus")
-    let end = area.textStorage.length
-    area.selectedRange = NSRange(location: end, length: 0)
-    area.setMarkedText("aאבג", selectedRange: NSRange(location: 2, length: 1))
-    host.settleFields()
-    check(
-      area.markedTextRange != nil && area.selectedRange == NSRange(location: end + 2, length: 1),
-      "textarea refused the mixed mark or its selection"
-    )
-    let markedSnapshot = area.text ?? ""
-    let markedSelection = area.selectedRange
-    s.texts[2] = "EngineOverwrite"
-    host.fieldFace(2)
-    host.settleFields()
-    check(
-      area.text == markedSnapshot,
-      "scene assignment overwrote the textarea mark"
-    )
-    check(
-      area.markedTextRange.flatMap { area.text(in: $0) } == "aאבג",
-      "scene assignment ended textarea composition")
-    check(area.selectedRange == markedSelection, "scene assignment moved the textarea selection")
-    area.unmarkText()
-    host.textViewDidChangeSelection(area)
-    settleComposition(host, 2)
-    check(
-      area.text == "EngineOverwrite",
-      "after IME composition ends, postponed engine value must settle; got \(String(describing: area.text))"
-    )
+    for (mark, range, assigned) in [
+      ("aאבג", NSRange(location: 2, length: 1), "EngineOverwrite"),
+      ("nihao", NSRange(location: 5, length: 0), "Settled"),
+    ] {
+      let end = area.textStorage.length
+      area.selectedRange = NSRange(location: end, length: 0)
+      area.setMarkedText(mark, selectedRange: range)
+      host.settleFields()
+      let selection = NSRange(location: end + range.location, length: range.length)
+      check(
+        area.markedTextRange.flatMap { area.text(in: $0) } == mark
+          && area.selectedRange == selection,
+        "textarea refused the mark or its selection")
+      let markedSnapshot = area.text
+      s.texts[2] = assigned
+      host.fieldFace(2)
+      host.settleFields()
+      check(
+        area.text == markedSnapshot,
+        range.length == 0
+          ? "scene assignment overwrote the textarea mark at the caret"
+          : "scene assignment overwrote the textarea mark")
+      check(
+        area.markedTextRange.flatMap { area.text(in: $0) } == mark,
+        "scene assignment ended textarea composition")
+      check(area.selectedRange == selection, "scene assignment moved the textarea selection")
+      area.unmarkText()
+      host.textViewDidChangeSelection(area)
+      settleComposition(host, 2)
+      check(
+        area.text == assigned,
+        "after IME composition ends, postponed engine value must settle; got \(String(describing: area.text))"
+      )
+    }
 
     checkMixedTextarea(host, s, area)
     checkMixedField(host, s, single)
@@ -657,8 +682,9 @@ struct TextAreaProbeMain {
       check(
         apply(words),
         "replacement must reach the focused field")
-      let caret = field.selectedTextRange.map {
-        field.offset(from: field.beginningOfDocument, to: $0.end)
+      let caret = field.selectedTextRange.flatMap { range -> Int? in
+        guard range.isEmpty else { return nil }
+        return field.offset(from: field.beginningOfDocument, to: range.end)
       }
       check(
         caret == 2 && field.textInputText == "axz", "replace a UTF-16 range and move to its end")

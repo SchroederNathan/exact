@@ -67,6 +67,30 @@ fn seeded_sources(
         "missing acknowledged selection command",
     );
     seed(
+        "skip-direct",
+        "FieldCommands.swift",
+        "return takeFieldCommands(owner, buffer, receive)",
+        "return $active ? 0 : takeFieldCommands(owner, buffer, receive)",
+        "missing direct selection command",
+    );
+    seed(
+        "select-replacement",
+        "ReplaceText.swift",
+        "if let next = position(edit.selection) { field.selectedTextRange = next }",
+        "if $active && field is UITextView {
+            field.selectedTextRange = position(NSRange(location: edit.target.location, length: text.utf16.count))
+        } else if let next = position(edit.selection) { field.selectedTextRange = next }",
+        "replace a UTF-16 range and move to its end",
+    );
+    seed(
+        "forget-undo",
+        "ReplaceText.swift",
+        "field.replace(target, withText: text)",
+        "field.replace(target, withText: text)
+        if $active { field.undoManager?.removeAllActions() }",
+        "undo the multiline replacement in one step",
+    );
+    seed(
         "retired",
         "SelectEditorText.swift",
         "views[id] === editor,",
@@ -131,6 +155,10 @@ fn seeded_sources(
         "if !$active { effect.frame = editor.bounds }",
         "the material scrolled with the editor",
     );
+    let caret = condition(
+        "overwrite-caret",
+        "scene assignment overwrote the textarea mark at the caret",
+    );
     // A shared guard can fail for just one editor. Select its concrete UIKit type
     // so a textarea failure cannot stand in for exercising the single-line writer.
     let mut editor = |file: &str,
@@ -174,7 +202,10 @@ fn seeded_sources(
         "Field.swift",
         "input",
         "if input.markedTextRange != nil {",
-        "if !$active && input.markedTextRange != nil {",
+        &format!(
+            "if !$active && !({caret} && input is UITextView && input.selectedTextRange?.isEmpty == true)
+              && input.markedTextRange != nil {{"
+        ),
         ("overwrite", "scene assignment overwrote the textarea mark"),
         (
             "field-overwrite",
