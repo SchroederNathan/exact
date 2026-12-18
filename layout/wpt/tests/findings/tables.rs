@@ -1,6 +1,31 @@
 use super::{admit, fixture, refuse, Outcome, CHECK};
 
 #[test]
+fn vertical_table_baselines_bisect_odd_inline_blocks_from_the_left() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for layout in ["flex", "grid"] {
+            for (cell, peer, table_x, peer_x) in [(21., 20.015625, 0, 1), (20.015625, 21., 1, 0)] {
+                admit(
+                    &format!(
+                        r#"<style>
+                    #t {{display:{layout};grid-auto-flow:column;position:relative;
+                         align-items:baseline;writing-mode:{mode}}}
+                    #t > div, td {{line-height:0;font-size:9px}}
+                    table {{border-spacing:0}} td {{padding:0;vertical-align:baseline}}
+                    span {{display:inline-block;height:10px}}
+                    </style><div id="t">
+                    <div data-offset-x="{peer_x}"><span style="width:{peer}px"></span></div>
+                    <table data-offset-x="{table_x}"><tr><td><span style="width:{cell}px"></span></td></tr></table>
+                    </div>"#
+                    ),
+                    CHECK,
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn table_baselines_exclude_both_captions_and_use_the_first_line_of_each_row() {
     for layout in ["flex", "grid"] {
         for (mode, axis, first, last) in [
