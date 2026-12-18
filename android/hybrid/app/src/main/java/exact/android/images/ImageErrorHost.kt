@@ -23,8 +23,11 @@ internal fun ImageStore.dispatchImageErrors(
             val deferred = Native.hasPendingRevision(h) || !errors.canPost(target)
             val accepted = !deferred &&
                 Native.nativeEvent(h, revision, target.node, target.generation, IMAGE_ERROR, "", nowMs())
+            // Due work inside nativeEvent can invalidate an otherwise current image. Even
+            // if that work publishes no delta, recheck this demand once it has settled.
+            val refused = !accepted && !deferred && !Native.hasPendingRevision(h)
             settle {
-                if (!deferred && !accepted) errors.refused(revision)
+                if (refused) errors.refused(revision)
                 done(!accepted)
             }
         }

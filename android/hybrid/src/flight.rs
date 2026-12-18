@@ -50,9 +50,13 @@ impl Session {
         self.flight.seq()
     }
 
-    /// True when a delta is currently in flight or a whole/theme/dialog refresh is queued behind it.
+    /// Include image work awaiting projection as well as live flights and queued refreshes.
     #[inline]
     pub fn has_pending_revision(&self) -> bool {
+        #[cfg(all(exact_android_canvas, exact_canvas_images))]
+        if self.engine.image_scene_pending() {
+            return true;
+        }
         #[cfg(all(exact_native, exact_dialogs))]
         let dialog_pending =
             self.dialogs.pending_tail_sync || !self.dialogs.deferred_invokers.is_empty();

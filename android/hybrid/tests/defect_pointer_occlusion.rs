@@ -382,7 +382,7 @@ fn timed_image(action: &str) -> App {
   task keyed when keyNum != 1 key=keyNum:
     every(100, change)
   view:
-    column:
+    column z-index=keyNum:
       image url width=40 height=40 error=failed testId="image"
       text url testId="url"
       text `Errors: ${{count}}` testId="count"
@@ -490,4 +490,28 @@ fn pan_move_rechecks_a_cover_opened_at_its_deadline() {
     assert!(app.session.back(102));
     app.publish();
     assert_eq!(app.text("counts"), "Moves 1, cancelled 1");
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]
+#[test]
+fn image_error_can_retry_after_invisible_timer_work() {
+    let mut app = timed_image("keyNum = 2");
+    let (node, generation) = app.target(app.node("image"));
+    let rev = app.scene.revision;
+    let deliver = |app: &mut App| {
+        app.session
+            .native_event(rev, node, generation, 38, String::new(), 100)
+    };
+    let accepted = deliver(&mut app);
+    assert!(!accepted, "the timer left a scene to project");
+    assert!(app.session.has_pending_revision());
+    app.publish();
+    assert_eq!(
+        app.scene.revision, rev,
+        "the timer did not change the displayed image"
+    );
+    assert!(!app.session.has_pending_revision());
+    assert!(deliver(&mut app));
+    app.publish();
+    assert_eq!(app.text("count"), "Errors: 1");
 }

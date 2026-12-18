@@ -41,6 +41,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Android settles pending scene work before it retries an image callback. A
+    /// projection may complete without a visible change or a new revision.
+    #[cfg(all(exact_android_canvas, exact_canvas_images))]
+    pub fn image_scene_pending(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| self.view.status.has_scene(session.core()))
+    }
+
     pub(super) fn refuse_posted(&self, event: &Event) -> Option<Verdict> {
         #[cfg(not(exact_core_no_std))]
         if self.receiver.captured {
@@ -197,15 +206,14 @@ where
         while self.run() != Verdict::Idle {}
     }
 
-    #[cfg(all(exact_native, exact_canvas_pans))]
-    fn mounted_target(&self, target: Target) -> Option<exact_core::SlotId> {
-        self.displayed(target, |scene, t| {
-            t.revision != 0
-                && t.revision <= scene.header.revision
-                && scene
-                    .item(t.node)
-                    .is_some_and(|i| i.node.generation == t.generation)
-        })
+    #[cfg(exact_native)]
+    fn mounted_item<'a>(
+        scene: &'a exact_scene::Snapshot,
+        t: &Target,
+    ) -> Option<&'a exact_scene::Item> {
+        let item = scene.item(t.node)?;
+        let current = (1..=scene.header.revision).contains(&t.revision);
+        (current && item.node.generation == t.generation).then_some(item)
     }
 
     /// A release can follow a movement which covered or disabled its own target
@@ -224,7 +232,8 @@ where
         {
             return None;
         }
-        self.mounted_target(target).filter(|id| *id == slot)
+        self.displayed(target, |scene, t| Self::mounted_item(scene, t).is_some())
+            .filter(|id| *id == slot)
     }
 
     /// A navigation's target: as a shown input's, but a link need not take input.
@@ -242,14 +251,10 @@ where
             _ => None,
         };
         let id = self.displayed(target, |scene, t| {
-            let Some(item) = scene.item(t.node) else {
+            let Some(item) = Self::mounted_item(scene, t) else {
                 return false;
             };
             let node = &item.node;
-            let current = (1..=scene.header.revision).contains(&t.revision);
-            if !current || node.generation != t.generation {
-                return false;
-            }
             if finish.is_some() {
                 return true;
             }
@@ -654,7 +659,7 @@ where
                     // Due work may have replaced the bitmap since the owner checked it.
                     // After publication Android rechecks the source, size, fit and mount.
                     #[cfg(all(exact_android_canvas, exact_canvas_images))]
-                    if self.view.status.has_scene(session.core())
+                    if self.image_scene_pending()
                         || self.view.status.in_flight()
                         || self.view.status.acknowledged_revision() != target.revision
                     {
