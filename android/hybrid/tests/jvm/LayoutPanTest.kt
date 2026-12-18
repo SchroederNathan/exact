@@ -1,5 +1,114 @@
 package exact.android
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+internal fun testCanvasMotion() {
+    val scene = SceneState()
+    fun node(id: Int, w: Float, h: Float, parent: Int = 0) = SceneNode(id).apply {
+        generation = 1
+        width = w
+        height = h
+        parentId = parent
+        scene.nodes[id] = this
+    }
+    val clip = node(1, 280f, 140f)
+    val photo = node(2, 230f, 110f, 1)
+    val handle = node(3, 170f, 75f, 2)
+    clip.children = intArrayOf(2)
+    photo.children = intArrayOf(3)
+    fun apply(id: Int, kind: Int = 0, depth: Int = 0, touch: Int = 0, scale: Float = 1f,
+              bezier: List<Float>? = null) {
+        val buf = ByteBuffer.allocate(160).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putLong(1).putInt(1).put(0.toByte()).put(ByteArray(16))
+        buf.putInt(0x4e544f4d).putInt(1)
+        buf.putInt(id).putInt(kind).putInt(depth).putInt(touch)
+        buf.putFloat(0f).putFloat(0f).putFloat(scale)
+        if (bezier == null) buf.put(ByteArray(28)) else {
+            buf.putInt(1).putInt(6).putFloat(1f).putFloat(0f)
+            for (value in bezier) buf.putFloat(value)
+        }
+        repeat(4) { buf.putInt(0) }
+        scene.applyDelta(buf.array().copyOf(buf.position()))
+    }
+    requireThrows("negative depth") { apply(3, 12, -1) }
+    for (policy in listOf(4, 7, 13, 22, 31)) {
+        apply(3, touch = policy)
+        check(handle.motion?.touch == (policy and 3))
+    }
+    for (policy in listOf(8, 16, 36, -1)) {
+        requireThrows("invalid pan policy $policy") { apply(3, touch = policy) }
+    }
+    requireThrows("layout pan on a named handle") { apply(3, 12, 1, 7) }
+    requireThrows("bad scale") { apply(3, scale = Float.NaN) }
+    apply(3, bezier = listOf(0.25f, -1f, 0.75f, 2f))
+    check(handle.motion?.timing?.curve == 6)
+    requireThrows("cubic x out of range") { apply(3, bezier = listOf(-1f, 0f, 1f, 0f)) }
+    requireThrows("nonfinite cubic y") { apply(3, bezier = listOf(0f, 0f, 1f, Float.NaN)) }
+    apply(3, 24, 1)
+    val route = checkNotNull(scene.motionBinding(handle, 0))
+    check(route.target == photo.id)
+    check(scene.geometry(route) == PhotoSize(280f, 140f, 230f, 110f))
+    photo.generation++
+    check(route != scene.motionBinding(handle, 0))
+    check(scene.motionBinding(handle, photo.id) == null)
+    apply(3, 12, 1)
+    check(handle.hasGesture)
+    apply(3)
+    check(!handle.hasGesture)
+
+    clip.flags = FLAG_SCROLLS
+    photo.flags = FLAG_SCROLLS
+    clip.contentHeight = 240f
+    photo.contentWidth = 330f
+    fun hit() = hitTestScene(scene, clip.id, { null }, 12f, 12f)
+    apply(3, touch = 1)
+    val blocked = hit()
+    check(blocked.scrollChain().isEmpty())
+    apply(3, touch = 2)
+    apply(1, touch = 3)
+    val horizontal = hit()
+    check(horizontal.scrollChain().contentEquals(intArrayOf(2)))
+    check(blocked.scrollChain().isEmpty())
+    apply(3, touch = 3)
+    val vertical = hit()
+    check(vertical.scrollChain().contentEquals(intArrayOf(1)))
+    check(horizontal.scrollChain().contentEquals(intArrayOf(2)))
+    check(vertical.choose(scene, 20f, 60f).nodeId == clip.id)
+    check(vertical.choose(scene, 60f, 20f).nodeId == 0)
+    clip.generation++
+    check(vertical.choose(scene, 20f, 60f).nodeId == 0)
+    handle.inert = true
+    check(hit().scrollChain().contentEquals(intArrayOf(2, 1)))
+
+    // A scaled child can outgrow an unclipped ancestor and still receive input.
+    clip.flags = 0
+    photo.flags = FLAG_PRESSABLE
+    clip.width = photo.width
+    apply(2, scale = 1.25f)
+    val sample = GestureController.TransformState().apply { scale = 1.25f }
+    fun outer() = hitTestScene(scene, clip.id, { if (it == 2) sample else null }, 246f, 10f)
+    check(outer().pressableId == 2)
+    clip.clipEnabled = true
+    check(outer().pressableId == 0)
+
+    clip.clipEnabled = false
+    photo.layoutSample = doubleArrayOf(20.0, 5.0, 40.0, 20.0)
+    fun shownHit(x: Float) = hitTestScene(scene, clip.id, { null }, x, 12f).pressableId
+    check(shownHit(30f) == photo.id && shownHit(90f) == 0)
+    check(photo.x == 0f && photo.width == 230f)
+    val timed = CanvasTiming(4, 1f, 0f, 0f, 0f, 0f, 0f)
+    val updates = ArrayList<CanvasTiming?>()
+    timed.updateLayout(true, false, true, updates::add)
+    timed.updateLayout(false, true, true, updates::add)
+    timed.copy(duration = 0f).updateLayout(false, true, true, updates::add)
+    timed.updateLayout(false, true, false, updates::add)
+    timed.updateLayout(false, false, false, updates::add)
+    check(updates == listOf(timed, null, null))
+    photo.layoutSample = null
+    check(shownHit(90f) == photo.id)
+}
+
 internal fun testLayoutPan(pan: Int, release: Int, cancel: Int) {
     val scene = SceneState().apply { roots = intArrayOf(1) }
     fun motion(policy: Int) = CanvasMotion(0, 0, policy, 0f, 0f, 1f, null)
