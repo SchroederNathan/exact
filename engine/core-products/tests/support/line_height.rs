@@ -7,7 +7,7 @@ impl exact_scene::text::StyledPlatform for Leading {
     }
 }
 
-fn host() -> HostInputs {
+pub(super) fn host() -> HostInputs {
     HostInputs {
         platform: Box::new(Leading),
         ..measured()

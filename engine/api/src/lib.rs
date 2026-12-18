@@ -200,7 +200,49 @@ pub enum Event {
     KeyboardHeight {
         points: Option<f32>,
     },
+    /// A field action from a terminal presenter, addressed through post_shown.
+    Field {
+        node: Node,
+        action: FieldAction,
+    },
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FieldAction {
+    Focus,
+    Change(String),
+    Blur,
+    Submit,
+    Control(ControlEdit),
+    Choose(Box<FieldChoice>),
+    Files(Box<FileSelection>),
+}
+
+/// A shown file field's constraints and the session's Picked metadata.
+/// Only the presenting window can resolve the handles in this record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSelection {
+    pub accept: String,
+    pub multiple: bool,
+    pub wire: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ControlEdit {
+    Toggle,
+    Adjust { value: f64, commit: bool },
+}
+
+/// The displayed option. Equal titles or values need not identify the same child.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldChoice {
+    pub node: Node,
+    pub generation: u32,
+    pub title: String,
+    pub value: String,
+    pub enabled: bool,
+}
+
 /// Milliseconds on the session clock at input admission.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(try_from = "ArrivalRecord", into = "ArrivalRecord")]
@@ -950,6 +992,42 @@ pub struct SafeAreaInsets {
     pub left: f32,
 }
 
+/// AppKit's mounted session, content view and display in window points, with
+/// the physical safe area of the content view before any layout clearance.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowFrames {
+    pub session: SegmentRect,
+    pub content: SegmentRect,
+    pub display: SegmentRect,
+    pub content_safe: SafeAreaInsets,
+}
+
+/// Raw AppKit sheet measurements. All frames are in the sheet window's
+/// coordinates. The allocation supplies the pane's own safe area.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SheetGeometry {
+    pub pane: SegmentRect,
+    pub presenter: SegmentRect,
+    pub session: SegmentRect,
+    pub display: SegmentRect,
+    pub presenter_safe: SafeAreaInsets,
+    pub session_safe: SafeAreaInsets,
+    pub content: SafeAreaInsets,
+    pub screen: SafeAreaInsets,
+    pub has_screen: u32,
+}
+
+/// Extra document measurements in their own coordinate spaces. A missing
+/// source uses the authored fallback. A measured zero is authoritative.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowInsets {
+    pub content: Option<SafeAreaInsets>,
+    pub screen: Option<SafeAreaInsets>,
+    pub frames: Option<WindowFrames>,
+}
+
 /// A native host reports all four insets with the viewport before opening the
 /// first covered layout and together on each change. The browser resolves CSS
 /// `env()` itself and uses the existing viewport path.
@@ -960,6 +1038,13 @@ pub trait InsetViewport: Engine {
     /// reader it needs no layout or publication. An equal sample does no
     /// work. `Idle` means the host has no revision to take for this sample.
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict;
+    /// Replace the view, window content and display edges in one layout transaction.
+    fn resize_with_window_insets(
+        &mut self,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        window: WindowInsets,
+    ) -> Verdict;
 }
 
 /// The host's activity for a session, applied between turns.

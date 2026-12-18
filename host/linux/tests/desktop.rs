@@ -14,6 +14,8 @@ mod forms;
 mod height;
 #[path = "desktop/images.rs"]
 mod images;
+#[path = "desktop/interactive_motion.rs"]
+mod interactive_motion;
 #[path = "desktop/live.rs"]
 mod live;
 #[path = "desktop/menus.rs"]
@@ -26,6 +28,27 @@ mod reader;
 
 #[path = "desktop/regions.rs"]
 mod regions;
+#[path = "desktop/scroll.rs"]
+mod scroll;
+#[path = "desktop/transfers.rs"]
+mod transfers;
+
+#[cfg(all(
+    feature = "desktop",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+#[test]
+fn seeded_desktop_packs_relative_relocations() {
+    let output = std::process::Command::new("readelf")
+        .args(["-dW", env!("CARGO_BIN_EXE_exact-linux-desktop")])
+        .output()
+        .expect("read the desktop executable with binutils");
+    assert!(output.status.success());
+    let tags = String::from_utf8(output.stdout).unwrap();
+    assert!(tags.contains("(RELR)"), "missing packed relocations");
+}
 
 #[test]
 fn seeded_script_packages_verify_the_export_on_every_load() {
@@ -78,12 +101,12 @@ fn seeded_mixed_package_cannot_launch() {
     assert_eq!(info.id, copy.id);
     assert_eq!(plan.encode(), restored.encode());
     let mut obsolete = bytes.clone();
-    let marker = b"gtk4-v12";
+    let marker = b"gtk4-v13";
     let at = obsolete
         .windows(marker.len())
         .position(|chunk| chunk == marker)
         .unwrap();
-    obsolete[at + marker.len() - 1] = b'0';
+    obsolete[at + marker.len() - 1] = b'2';
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(&obsolete[32..]);
     obsolete[..32].copy_from_slice(&digest);
@@ -297,67 +320,6 @@ component App:
     h.frame().unwrap();
     assert_eq!(h.url(), "/details");
     assert_eq!(h.text("opened").as_deref(), Some("Opened"));
-}
-
-#[test]
-fn seeded_scroll_ports_keep_their_own_extents() {
-    let plan = contract::compile(include_str!("../trials/gtk/scroll.contract")).unwrap();
-    let (dir, _) = app("hello");
-    describe(&dir, &plan, false).unwrap();
-    let mut h: exact_linux::Host = exact_linux::Host::boot(plan, "/", (), (), (540, 480)).unwrap();
-    h.frame().unwrap();
-    let port = |key| {
-        let node = h.find(key).unwrap();
-        let s = h.snapshot();
-        let item = s.item(node).unwrap().node;
-        assert_eq!(
-            exact_scene::Kind::of(item.kind),
-            Some(exact_scene::Kind::Scroll)
-        );
-        let (ext, _) = s.row::<exact_scene::ScrollExtent>(node).unwrap();
-        ((item.width, item.height), (ext.width, ext.height))
-    };
-    assert_eq!(port("port"), ((340., 156.), (0., 456.)));
-    assert_eq!(port("strip"), ((216., 56.), (368., 0.)));
-    assert_eq!(port("list"), ((340., 108.), (0., 3520.)));
-    let list = h.find("list").unwrap();
-    let outer = h.find("port").unwrap();
-    assert_eq!(h.scroll_quiet_interval(outer), None);
-    assert_eq!(
-        h.scroll_quiet_interval(h.find("strip").unwrap()),
-        Some((f64::NEG_INFINITY, f64::INFINITY))
-    );
-    assert!(h.find("volume-79").is_none());
-    h.report_scroll(
-        list,
-        exact_engine_api::ScrollPosition {
-            offset: 3412.,
-            maximum: 3412.,
-        },
-    )
-    .unwrap();
-    h.frame().unwrap();
-    assert!(h.find("volume-0").is_none());
-    h.press(h.find("volume-79").unwrap()).unwrap();
-    h.frame().unwrap();
-    assert_eq!(h.text("status").as_deref(), Some("Selected: 79"));
-    h.report_scroll(
-        outer,
-        exact_engine_api::ScrollPosition {
-            offset: 200.,
-            maximum: 300.,
-        },
-    )
-    .unwrap();
-    h.frame().unwrap();
-    assert_eq!(h.text("position").as_deref(), Some("Scrolled"));
-    h.take_native_aim();
-    h.press(h.find("jump").unwrap()).unwrap();
-    assert_eq!(
-        h.take_native_aim(),
-        vec![(h.find("book-1").unwrap(), false)]
-    );
-    assert!(h.take_native_aim().is_empty());
 }
 
 #[test]
@@ -1202,6 +1164,41 @@ fn seeded_reorder_uses_the_full_list_and_the_destination_generation() {
         host.text("board-summary").unwrap(),
         "2. Group Board (Todo: c2,c1,c3 | Done: )"
     );
+}
+
+#[test]
+fn seeded_device_routes_keep_the_origin_boundary() {
+    use exact_linux_api::{origin, Payload};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let compile = |detail: &str| {
+        let body = include_str!("../../../apps/notes/fixtures/local/app.contract").replace(
+            "    column gap=8:",
+            &format!("    column gap=8:\n      if top(nav).name == \"note\":\n        {detail}"),
+        );
+        let path = dir.join("app.contract");
+        std::fs::write(
+            &path,
+            format!("routes nav:\n  home \"/\":\n    note \"/notes/:id\"\n{body}"),
+        )
+        .unwrap();
+        contract::compile_path_collection_mapped(&path)
+            .unwrap()
+            .envelope
+    };
+    let (mut app, plan) = origin::describe(dir, compile("text top(nav).params.id"), false).unwrap();
+    let bytes = encode(&app, &plan).unwrap();
+    let (_, selected) = origin::decode(&bytes).unwrap();
+    assert!(selected.plan().router.is_some());
+    assert!(decode(&bytes).is_err());
+
+    // The root screen does not expose this link. Direct entry would.
+    let link = compile("link href=\"/\":\n          text \"Home\"");
+    assert!(origin::describe(dir, link.clone(), true).is_err());
+    app.payload = Some(Payload::Device(link));
+    assert!(origin::decode(&encode(&app, &plan).unwrap()).is_err());
 }
 
 #[test]

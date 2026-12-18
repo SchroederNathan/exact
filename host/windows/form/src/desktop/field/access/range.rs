@@ -108,7 +108,7 @@ impl ITextProvider2_Impl for Provider_Impl {
         }
         let at = self.live()?.caret_offset();
         unsafe {
-            *active = (GetFocus() == self.hwnd).into();
+            *active = self.has_keyboard_focus().into();
         }
         range(self.to_object(), Some(at..at))
     }
@@ -160,25 +160,6 @@ fn unit(kind: TextUnit) -> Result<SpanUnit> {
 fn enclosing(store: &Store, point: usize, kind: SpanUnit) -> Result<Range<usize>> {
     let end = store.span_step(point, kind, true)?;
     Ok(store.span_step(end, kind, false)?..end)
-}
-
-fn advance(
-    store: &Store,
-    mut point: usize,
-    kind: SpanUnit,
-    count: i32,
-    expand: bool,
-) -> Result<(usize, i32)> {
-    let mut moved = 0;
-    while moved != count {
-        let next = store.span_step(point, kind, count > 0)?;
-        if next == point || (expand && count > 0 && store.span_step(next, kind, true)? == next) {
-            break;
-        }
-        point = next;
-        moved += count.signum();
-    }
-    Ok((point, moved))
 }
 
 impl Text {
@@ -324,7 +305,7 @@ impl ITextRangeProvider_Impl for Text_Impl {
         } else {
             at.start
         };
-        let (next, moved) = advance(&store, start, kind, count, expand)?;
+        let (next, moved) = store.span_move(start, kind, count, expand)?;
         if moved == 0 {
             return Ok(0);
         }
@@ -343,13 +324,8 @@ impl ITextRangeProvider_Impl for Text_Impl {
         count: i32,
     ) -> Result<i32> {
         let store = self.owner.live()?;
-        let (next, moved) = advance(
-            &store,
-            endpoint(&self.at(), which)?,
-            unit(kind)?,
-            count,
-            false,
-        )?;
+        let point = endpoint(&self.at(), which)?;
+        let (next, moved) = store.span_move(point, unit(kind)?, count, false)?;
         if moved != 0 {
             self.change(which, next)?;
         }
@@ -375,7 +351,11 @@ impl ITextRangeProvider_Impl for Text_Impl {
     }
     fn ScrollIntoView(&self, top: BOOL) -> Result<()> {
         self.owner.live()?.reveal_span(self.at(), top.as_bool())?;
-        unsafe { InvalidateRect(Some(self.owner.hwnd), None, false).ok() }
+        let align = WPARAM(usize::from(top.as_bool()));
+        if unsafe { SendMessageW(self.owner.hwnd, REVEAL_RANGE, Some(align), None) }.0 == 0 {
+            return Err(HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32).into());
+        }
+        Ok(())
     }
     fn GetChildren(&self) -> Result<*mut SAFEARRAY> {
         ranges(&[])

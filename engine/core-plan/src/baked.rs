@@ -9,7 +9,7 @@ use exact_core::style_ir::{
     literal::{Baked, Literal},
     StylePropId, StyleValue,
 };
-use exact_plan::{BindingKind, BindingsRow, NodesRow, Plan, Value};
+use exact_plan::{BindingKind, BindingsRow, Plan, Value};
 
 /// A plan without retained style operands carries only the absent pointer.
 pub(crate) struct Mounted {
@@ -18,7 +18,7 @@ pub(crate) struct Mounted {
     pub(crate) values: Option<Box<dyn Baked>>,
     pub(crate) dynamic: Option<(
         &'static crate::StyleUnit,
-        BTreeMap<(StylePropId, bool), BindingsRow>,
+        BTreeMap<(u32, StylePropId, bool), BindingsRow>,
     )>,
 }
 pub(crate) trait Operands {
@@ -37,39 +37,63 @@ impl Operands for Mounted {
     }
 }
 impl Mounted {
-    fn read(&self, p: StylePropId, written: bool, value: Literal<'_>) -> Option<Declaration> {
+    fn dynamic_decl(
+        &self,
+        node: Option<u32>,
+        prop: StylePropId,
+        written: bool,
+        value: Literal<'_>,
+    ) -> Option<Declaration> {
         let (unit, bindings) = self.dynamic.as_ref()?;
-        let binding = bindings.get(&(p, written))?;
-        let value = match value {
+        let binding = bindings.get(&(node?, prop, written))?;
+        let val = match value {
             Literal::Number(n) => Value::Number(n),
             Literal::Str(s) => Value::str(s),
             Literal::Bool(b) => Value::Bool(b),
         };
-        // A fixed helper and a live row can share the same property and written flag.
-        (unit.parse)(&self.plan, binding, &value).or_else(|| {
-            (p == StylePropId::LINE_HEIGHT).then_some(())?;
-            match (unit.line_height?.open?)(&self.plan, binding, &value)? {
-                Declaration::Set(v) if unit.missing_environment(p, v).is_some() => None,
+        (unit.parse)(&self.plan, binding, &val).or_else(|| {
+            (prop == StylePropId::LINE_HEIGHT).then_some(())?;
+            match (unit.line_height?.open?)(&self.plan, binding, &val)? {
+                Declaration::Set(v) if unit.missing_environment(prop, v).is_some() => None,
                 d => Some(d),
             }
         })
     }
 }
 impl Baked for Mounted {
-    fn get(&self, p: StylePropId, written: bool, value: Literal<'_>) -> Option<StyleValue> {
-        if let Some(typed) = self.values.as_ref().and_then(|v| v.get(p, written, value)) {
+    fn get(
+        &self,
+        node: Option<u32>,
+        prop: StylePropId,
+        written: bool,
+        value: Literal<'_>,
+    ) -> Option<StyleValue> {
+        if let Some(typed) = self
+            .values
+            .as_ref()
+            .and_then(|b| b.get(node, prop, written, value))
+        {
             return Some(typed);
         }
-        match self.read(p, written, value)? {
-            Declaration::Set(v) => Some(v),
+        match self.dynamic_decl(node, prop, written, value)? {
+            Declaration::Set(value) => Some(value),
             _ => None,
         }
     }
-    fn clears(&self, p: StylePropId, written: bool, value: Literal<'_>) -> bool {
+    fn clears(
+        &self,
+        node: Option<u32>,
+        prop: StylePropId,
+        written: bool,
+        value: Literal<'_>,
+    ) -> bool {
         self.values
             .as_ref()
-            .is_some_and(|v| v.clears(p, written, value))
-            || matches!(self.read(p, written, value), Some(Declaration::Clear))
+            .is_some_and(|b| b.clears(node, prop, written, value))
+            || matches!(
+                self.dynamic_decl(node, prop, written, value),
+                Some(Declaration::Clear)
+            )
     }
     fn paint(&self, declaration: u32, ordinal: u16, value: Literal<'_>) -> Option<u32> {
         self.paint
@@ -77,14 +101,6 @@ impl Baked for Mounted {
             .regional_choice(&self.plan, declaration, ordinal, value)
     }
 }
-fn styles(p: &Plan, node: NodesRow) -> impl Iterator<Item = (BindingsRow, StylePropId)> + '_ {
-    node.bindings.iter().filter_map(move |id| {
-        let b = p.binding(id);
-        (b.kind == BindingKind::Style).then_some(())?;
-        Some((b, crate::support::binding_style(&b)?))
-    })
-}
-
 #[inline(never)]
 pub(crate) fn mount_operands(
     p: &PlanRef,
@@ -100,16 +116,28 @@ pub(crate) fn mount_operands(
         values = unit.baked.and_then(|prepare| prepare(p, links));
         let mut map = BTreeMap::new();
         let span = links.regions.and_then(|r| (r.interval)(p));
-        for node in p.nodes.iter() {
+        for (index, node) in p.nodes.iter().enumerate() {
             if !crate::regions::in_forest(p, span, node) {
                 continue;
             }
-            for (b, prop) in styles(p, node) {
-                if crate::literal_value(p, &b).is_none()
-                    && crate::computed::open_style_supported(prop)
+            for b in node
+                .bindings
+                .iter()
+                .map(|id| p.binding(id))
+                .filter(|b| b.kind == BindingKind::Style)
+            {
+                let Some(prop) = crate::rule_of(&b, None).and_then(|r| r.style()) else {
+                    continue;
+                };
+                // The last binding wins. A literal removes the earlier dynamic entry.
+                let slot = (index as u32, prop, b.written);
+                if crate::computed::open_style_supported(prop)
+                    && crate::code::Scan::scalar(p.code(b.expr)).is_none()
                     && (links.product.is_none() || unit.prepare(p, &b, false).is_some())
                 {
-                    map.entry((prop, b.written)).or_insert(b);
+                    map.insert(slot, b);
+                } else {
+                    map.remove(&slot);
                 }
             }
         }
@@ -141,7 +169,13 @@ fn word(p: StylePropId, s: &str) -> &str {
     }
 }
 impl Baked for Values {
-    fn get(&self, p: StylePropId, written: bool, value: Literal<'_>) -> Option<StyleValue> {
+    fn get(
+        &self,
+        _: Option<u32>,
+        p: StylePropId,
+        written: bool,
+        value: Literal<'_>,
+    ) -> Option<StyleValue> {
         match value {
             Literal::Number(n) => self.numbers.get(&(p, written, n.to_bits())),
             Literal::Str(s) => self.strings.get(&(p, written))?.get(word(p, s)),
@@ -150,12 +184,12 @@ impl Baked for Values {
         .copied()
     }
 
-    fn clears(&self, p: StylePropId, written: bool, value: Literal<'_>) -> bool {
+    fn clears(&self, _: Option<u32>, prop: StylePropId, written: bool, value: Literal<'_>) -> bool {
         match value {
             Literal::Str(s) => self
                 .clears
-                .get(&(p, written))
-                .is_some_and(|set| set.contains(word(p, s))),
+                .get(&(prop, written))
+                .is_some_and(|set| set.contains(word(prop, s))),
             _ => false,
         }
     }
@@ -280,13 +314,30 @@ pub fn prepare_guarded(p: &Plan, links: Links) -> Option<Box<dyn Baked>> {
 /// Prepare mounted values with the same guard and display proofs as the binder.
 pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn Baked>> {
     let mut table = Values::default();
+    let (slots, slot_of) = p.bindings.fact_slots();
+    let mut seen = alloc::vec![0u8; slots];
     let span = links.regions.and_then(|r| (r.interval)(p));
     for node in p.nodes.iter() {
-        for (b, prop) in styles(p, node) {
-            if let Some(raw) = crate::literal_value(p, &b) {
-                let typed = match translate::linked_declaration(p, &b, links) {
-                    Some(Declaration::Set(v)) => Some(v),
-                    Some(Declaration::Clear) if !scalar_clear(p, raw.as_str()) => None,
+        let forest = crate::regions::in_forest(p, span, node);
+        let mask = 1u8 | (u8::from(forest) << 1);
+        for id in node.bindings.iter() {
+            let entry = &mut seen[slot_of(id)];
+            if *entry & mask == mask {
+                continue;
+            }
+            *entry |= mask;
+            let b = p.binding(id);
+            if b.kind != BindingKind::Style {
+                continue;
+            }
+            let Some(prop) = crate::rule_of(&b, None).and_then(|r| r.style()) else {
+                continue;
+            };
+            if let Some(decl) = translate::linked_declaration(p, &b, links) {
+                let raw = crate::literal_value(p, &b)?;
+                let typed = match decl {
+                    Declaration::Set(v) => Some(v),
+                    Declaration::Clear if !scalar_clear(p, raw.as_str()) => None,
                     _ => continue,
                 };
                 let mut store = |v: &Value| table.store((prop, b.written), v, typed);
@@ -298,8 +349,17 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                     }
                 }
                 store(&raw)?;
-            } else if crate::regions::in_forest(p, span, node) {
+            } else if forest && crate::code::Scan::scalar(p.code(b.expr)).is_none() {
                 let unit = links.styles?;
+                // A closed set of scalar numbers needs no mounted declarations.
+                if crate::code::guarded_values::<SELECT>(p, &b, |v| match v {
+                    Value::Number(_) => scalar(prop, &v, unit.named).map(drop),
+                    _ => None,
+                })
+                .is_some()
+                {
+                    continue;
+                }
                 if let Some(forms) = crate::guarded_forms::<SELECT>(p, &b, unit.parse) {
                     for (v, d) in forms {
                         let value = match d {

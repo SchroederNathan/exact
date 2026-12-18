@@ -206,13 +206,64 @@ fn video_flags(set: &dyn exact_core::scene_delta::columns::Set, bundled: bool) -
 #[cfg(test)]
 mod video_tests;
 
+#[cfg(exact_native)]
+const ARRANGEMENTS: bool = cfg!(any(not(exact_core_product), exact_arrangement));
+
+#[cfg(exact_native)]
+pub(super) fn controller_child(scene: &exact_scene::Snapshot, node: u32) -> bool {
+    if node == 0 {
+        return false;
+    }
+    if ARRANGEMENTS
+        && scene.parent(node).is_some_and(|id| {
+            scene
+                .row::<exact_scene::NativeViewData>(id)
+                .is_some_and(|(_, payload)| payload.starts_with("arranged-panes\0"))
+                && scene.item(id).is_some_and(|item| {
+                    item.children.len() == 2
+                        && item.children.iter().all(|&child| {
+                            scene.item(child).is_some_and(|row| {
+                                row.node.kind == exact_scene::Kind::Scroll as u32
+                            })
+                        })
+                })
+        })
+    {
+        return true;
+    }
+    scene
+        .rows::<exact_scene::ChromeItem>()
+        .values()
+        .any(|(item, _)| item.results == node)
+}
+
 /// Read `<native-view>` module tag and serialized props JSON packed as `"{tag}\0{props_json}"` (`LLP 1024`).
 #[cfg(exact_native)]
 pub(super) fn native_view_payload(
+    kind: exact_scene::Kind,
     properties: &exact_core::scene_delta::Properties,
 ) -> Option<String> {
     use exact_core::scene_delta::columns::Value;
     use exact_core_plan::vocab::PropId;
+    if kind != exact_scene::Kind::NativeView {
+        if !ARRANGEMENTS || kind != exact_scene::Kind::Box {
+            return None;
+        }
+        let set = properties.carried()?;
+        let Some(Value::Str(hatch)) = set.get(PropId::Hatch as u16) else {
+            return None;
+        };
+        if *hatch != "arranged-panes" {
+            return None;
+        }
+        let Some(Value::Str(data)) = set.get(PropId::Dataset as u16) else {
+            return None;
+        };
+        return data.with_str(|dataset| {
+            exact_core_plan::presentation::pane_layout(dataset)?;
+            Some(format!("arranged-panes\0{dataset}"))
+        });
+    }
     let set = properties.carried()?;
     let tag = match set.get(PropId::NativeViewModuleName as u16) {
         Some(Value::Str(s)) => s.try_string().ok()?,
@@ -698,6 +749,9 @@ pub(super) fn transform_row(
             policy.background = Default::default();
             policy.rotate = Default::default();
         }
+        if let Some(duration) = paint.layout_duration {
+            policy.layout.duration = duration;
+        }
         if paint.skip_transition[1] {
             policy.layout = Default::default();
         }
@@ -939,18 +993,23 @@ pub(super) fn merge_sides(dst: &mut exact_scene::Sides, src: exact_scene::Sides)
 }
 
 /// Diff a single rebuilt node's side rows (`now`) against `held`, recording upserts in `rows`
-/// and removals in `removals`. Returns the number of side tables compared.
+/// and removals in `removals`. Drain the scratch rows used by an in-place edit. Structural
+/// changes keep their rebuilt rows to install after validation. Count the tables compared.
 pub(super) fn diff_node_sides(
     key: u64,
+    keep_order: bool,
     held: &exact_scene::Sides,
-    now: &exact_scene::Sides,
+    now: &mut exact_scene::Sides,
+    drain: bool,
     rows: &mut exact_scene::Sides,
     removals: &mut Vec<exact_scene::Removal>,
 ) -> u64 {
     struct Changed<'a> {
         key: u64,
+        keep_order: bool,
         held: &'a exact_scene::Sides,
-        now: &'a exact_scene::Sides,
+        now: &'a mut exact_scene::Sides,
+        drain: bool,
         rows: &'a mut exact_scene::Sides,
         removals: &'a mut Vec<exact_scene::Removal>,
         compared: u64,
@@ -960,15 +1019,26 @@ pub(super) fn diff_node_sides(
             if !R::BY_NODE {
                 return;
             }
-            let (held_map, now_map) = (R::of(self.held), R::of(self.now));
+            let (held_map, now_map) = (R::of(self.held), R::of_mut(self.now));
             if held_map.is_empty() && now_map.is_empty() {
                 return;
             }
+            if self.keep_order && R::TABLE == exact_scene::Table::PaintOrder {
+                if self.drain {
+                    now_map.remove(&self.key);
+                }
+                return;
+            }
             self.compared += 1;
-            let (held, now) = (held_map.get(&self.key), now_map.get(&self.key));
+            let held = held_map.get(&self.key);
+            let now = if self.drain {
+                now_map.remove(&self.key).map(alloc::borrow::Cow::Owned)
+            } else {
+                now_map.get(&self.key).map(alloc::borrow::Cow::Borrowed)
+            };
             match (held, now) {
-                (_, Some(row)) if held != Some(row) => {
-                    R::of_mut(self.rows).insert(self.key, row.clone());
+                (_, Some(row)) if held != Some(row.as_ref()) => {
+                    R::of_mut(self.rows).insert(self.key, row.into_owned());
                 }
                 (Some(_), None) => self
                     .removals
@@ -979,8 +1049,10 @@ pub(super) fn diff_node_sides(
     }
     let mut diff = Changed {
         key,
+        keep_order,
         held,
         now,
+        drain,
         rows,
         removals,
         compared: 0,
@@ -1071,6 +1143,9 @@ pub(super) fn pointer_target(
         );
     }
 }
+
+#[cfg(exact_mac_markdown)]
+pub(crate) mod markdown;
 
 #[cfg(not(exact_core_no_std))]
 pub(super) fn markdown_text(text: &str) -> String {

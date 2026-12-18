@@ -1,9 +1,25 @@
 //! A focused field owns its text on the window thread (LLP 1197 D2).
 use ropey::Rope;
+#[cfg(any(windows, feature = "markdown"))]
+use ropey::RopeSlice;
 use std::{borrow::Cow, ops::Range};
 
+#[cfg(feature = "markdown")]
+mod markdown;
 #[cfg(windows)]
 pub mod tsf;
+#[cfg(feature = "markdown")]
+pub use markdown::Markdown;
+
+/// The range is relative to a hard paragraph, in UTF-16 units.
+#[derive(Debug, PartialEq, Default)]
+pub struct Decoration {
+    pub range: Range<usize>,
+    pub rgba: u32,
+    pub italic: bool,
+    pub bold: bool,
+    pub strike: bool,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Field {
@@ -45,10 +61,22 @@ pub struct Document {
     displayed: u64,
     revision: u64,
     text: Rope,
+    #[cfg(feature = "markdown")]
+    markdown: Option<markdown::Index>,
     selection: Range<usize>,
     marked: Option<Range<usize>>,
     baseline: Option<Baseline>,
     limit: usize,
+}
+
+#[cfg(any(windows, feature = "markdown"))]
+fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
+    let mut tail = line.chars_at(line.len_chars());
+    if tail.prev() != Some('\n') {
+        return line;
+    }
+    let breaks = 1 + usize::from(tail.prev() == Some('\r'));
+    line.slice(..line.len_chars() - breaks)
 }
 
 impl Document {
@@ -62,6 +90,8 @@ impl Document {
             displayed,
             revision: 0,
             text,
+            #[cfg(feature = "markdown")]
+            markdown: None,
             selection: 0..0,
             marked: None,
             baseline: None,
@@ -95,22 +125,58 @@ impl Document {
     }
 
     pub fn composition(&self) -> Option<Range<usize>> {
-        self.marked.clone()
+        // A Windows anchor can stay inside a replacement, even between
+        // surrogate halves. Keep the anchor for the next edit but expose
+        // only complete scalars to painting and text clients.
+        let at = self.marked.as_ref()?;
+        let floor = |p| self.text.char_to_utf16_cu(self.text.utf16_cu_to_char(p));
+        let start = at.start + usize::from(floor(at.start) < at.start);
+        Some(start..floor(at.end).max(start))
     }
 
     pub fn adjacent(&self, caret: usize, forward: bool) -> Result<usize, Refused> {
-        let ch = self.chars(&(caret..caret))?.start;
-        let at = self.text.line_to_char(self.text.char_to_line(ch));
-        if !forward && at == ch && ch > 0 {
-            let crlf = ch >= 2 && self.text.char(ch - 2) == '\r' && self.text.char(ch - 1) == '\n';
-            return Ok(caret - if crlf { 2 } else { 1 });
+        self.characters(caret, if forward { 1 } else { -1 }, false)
+            .map(|(at, _)| at)
+    }
+
+    // A nonempty range needs a character at its destination. A caret
+    // or an endpoint can also land just past the last character.
+    fn characters(&self, mut at: usize, count: i32, expand: bool) -> Result<(usize, i32), Refused> {
+        let mut ch = self.chars(&(at..at))?.start;
+        if count == 0 {
+            return Ok((at, 0));
         }
-        let mut boundaries = self.local_breaks(ch, at);
-        Ok(if forward {
-            boundaries.find(|&p| p > caret).unwrap_or(self.units())
-        } else {
-            boundaries.take_while(|&p| p < caret).last().unwrap_or(0)
-        })
+        if count > 0 {
+            let end = (!expand).then_some(self.units());
+            return Ok(self
+                .local_breaks(ch, 0)
+                .chain(end)
+                .filter(|&p| p > at)
+                .take(count as usize)
+                .fold((at, 0), |(_, n), p| (p, n + 1)));
+        }
+
+        // Start far enough back for the requested number of scalars.
+        // Replay a stretch only if its safe restart included extra stops.
+        let mut moved = 0;
+        while at > 0 && moved != count {
+            let left = count.abs_diff(moved) as usize;
+            let cut = ch.saturating_sub(left - 1);
+            let start =
+                cut - exact_text::grapheme::restart_distance(self.text.chars_at(cut).reversed());
+            let stops = self.breaks(start).take_while(|&p| p < at);
+            if left == 1 {
+                return Ok((stops.last().unwrap(), count));
+            }
+            let n = stops.count();
+            if n > left {
+                return Ok((self.breaks(start).nth(n - left).unwrap(), count));
+            }
+            ch = start;
+            at = self.text.char_to_utf16_cu(start);
+            moved -= n as i32;
+        }
+        Ok((at, moved))
     }
 
     fn local_breaks(&self, ch: usize, line: usize) -> impl Iterator<Item = usize> + '_ {
@@ -180,49 +246,12 @@ impl Document {
         if remaining == 0 {
             return Ok(at);
         }
-        let edge = if forward { at.end } else { at.start };
-        let other = if remaining == 1 {
-            self.adjacent(edge, forward)?
-        } else if forward {
-            let ch = self.text.utf16_cu_to_char(edge);
-            self.local_breaks(ch, 0)
-                .filter(|&p| p > edge)
-                .nth(remaining - 1)
-                .unwrap_or(self.units())
-        } else {
-            self.before(edge, remaining)
-        };
         if forward {
-            at.end = other;
+            at.end = self.characters(at.end, remaining as i32, false)?.0;
         } else {
-            at.start = other;
+            at.start = self.characters(at.start, -(remaining as i32), false)?.0;
         }
         Ok(at)
-    }
-
-    // Replay each stretch once. Seeking separately for each flag can
-    // scan the entire run of regional indicators on every press.
-    fn before(&self, mut edge: usize, mut remaining: usize) -> usize {
-        let mut boundaries = std::collections::VecDeque::new();
-        while edge > 0 {
-            let end = self.text.utf16_cu_to_char(edge);
-            let cut = end.saturating_sub(remaining);
-            let start =
-                cut - exact_text::grapheme::restart_distance(self.text.chars_at(cut).reversed());
-            for at in self.breaks(start).take_while(|&p| p < edge) {
-                if boundaries.len() == remaining {
-                    boundaries.pop_front();
-                }
-                boundaries.push_back(at);
-            }
-            edge = boundaries[0];
-            remaining -= boundaries.len();
-            if remaining == 0 {
-                break;
-            }
-            boundaries.clear();
-        }
-        edge
     }
 
     pub fn select(&mut self, at: Range<usize>) -> Result<(), Refused> {
@@ -277,7 +306,9 @@ impl Document {
                 .then_some(c)
                 .ok_or(Refused::Position)
         };
-        Ok(index(at.start)?..index(at.end)?)
+        let start = index(at.start)?;
+        let end = if at.is_empty() { start } else { index(at.end)? };
+        Ok(start..end)
     }
 
     pub fn read(&self, at: Range<usize>, out: &mut [u16]) -> Result<usize, Refused> {
@@ -345,16 +376,36 @@ impl Document {
             old.prefix = old.prefix.min(at.start);
             old.suffix = old.suffix.min(self.text.len_utf16_cu() - at.end);
         }
+        #[cfg(feature = "markdown")]
+        let changed = self.markdown.as_mut().map(|index| {
+            let lines = (
+                self.text.char_to_line(chars.start),
+                self.text.char_to_line(chars.end),
+            );
+            (index, lines)
+        });
         self.text.remove(chars.clone());
         self.text.insert(chars.start, inserted);
+        #[cfg(feature = "markdown")]
+        if let Some((index, lines)) = changed {
+            index.update(&self.text, lines);
+        }
         self.selection = end..end;
         if let Some(mark) = &mut self.marked {
-            let shift = |p: usize| p.saturating_sub(at.end) + end;
-            if at.end < mark.start {
-                *mark = shift(mark.start)..shift(mark.end);
-            } else if at.start <= mark.end {
-                *mark = mark.start.min(at.start)..shift(mark.end);
+            // Windows keeps an interior anchor at its offset until the
+            // replacement becomes shorter. An insertion at either end
+            // grows the composition, including an empty one.
+            let shift = |p: usize| {
+                if p >= at.end {
+                    end + (p - at.end)
+                } else {
+                    p.min(end)
+                }
+            };
+            if mark.start > at.start {
+                mark.start = shift(mark.start);
             }
+            mark.end = shift(mark.end);
         }
         self.revision += 1;
         Ok(Some(Edit {
@@ -390,6 +441,10 @@ impl Document {
                 return false;
             }
             self.text = replacement;
+            #[cfg(feature = "markdown")]
+            if self.markdown.is_some() {
+                self.markdown = Some(markdown::Index::new(&self.text));
+            }
             self.selection = end..end;
             self.revision += 1;
         }

@@ -140,6 +140,8 @@ pub(crate) struct Facts {
     pub(crate) filtered_rows: Cell<bool>,
     pub(crate) range_selection: Cell<bool>,
     pub(crate) fixed_text_range: Cell<bool>,
+    // Whether a fixed button range reads state, absent without such ranges.
+    pub(crate) fixed_buttons: Cell<Option<bool>>,
     pub(crate) range_prior: Cell<bool>,
     pub(crate) filtered_text: Cell<bool>,
     pub(crate) covered_regions: Cell<bool>,
@@ -199,6 +201,7 @@ pub(crate) struct Facts {
     pub(crate) mode_tuples: RefCell<BTreeMap<u32, crate::mode::Tuples>>,
     pub(crate) window_pins: OnceCell<bool>,
     pub(crate) list_windows: OnceCell<BTreeMap<usize, crate::list_window::Window>>,
+    pub(crate) window_regions: OnceCell<BTreeSet<usize>>,
     pub(crate) outlet_key: OnceCell<Option<exact_plan::Code>>,
     pub(crate) ink_boundaries: OnceCell<Result<Vec<crate::mode::Ink>, String>>,
     pub(crate) live_style_choice: bool,
@@ -541,7 +544,7 @@ impl<'p> Plan<'p> {
                 .enumerate()
                 .filter(|(_, region)| region.kind == exact_plan::RegionKind::When)
                 .filter_map(|(id, region)| {
-                    crate::baked_arms::branch(self, region.subject)
+                    crate::baked_arms::browser_branch(self, region.subject)
                         .map(|branch| (exact_plan::RegionsId(id as u32), branch))
                 })
                 .collect()
