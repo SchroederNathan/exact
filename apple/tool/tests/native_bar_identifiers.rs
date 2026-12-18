@@ -32,6 +32,7 @@ struct Probe {
     binaries: tempfile::TempDir,
     success: &'static str,
     failures: Vec<&'static str>,
+    hosted_failure: Option<&'static str>,
 }
 
 fn prepare(
@@ -40,6 +41,7 @@ fn prepare(
     defines: &[&str],
     success: &'static str,
     mutations: &[Mutation],
+    hosted: Option<Mutation>,
 ) -> Probe {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -84,7 +86,11 @@ fn prepare(
         .iter()
         .map(|path| path.to_path_buf())
         .collect::<Vec<_>>();
-    for (index, mutation) in mutations.iter().enumerate() {
+    let spawned = mutations
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (i.to_string(), m));
+    for (case, mutation) in spawned.chain(hosted.iter().map(|m| ("hosted".into(), m))) {
         let Mutation {
             file,
             anchor,
@@ -95,7 +101,7 @@ fn prepare(
         let text = fs::read_to_string(&*input).unwrap();
         assert_eq!(text.matches(anchor).count(), 1, "{file}: {anchor}");
         assert!(replacement.contains("$active"));
-        let test = format!("(CommandLine.arguments.last == \"{index}\")");
+        let test = format!("(CommandLine.arguments.last == \"{case}\")");
         let changed = text.replace(anchor, &replacement.replace("$active", &test));
         *input = dir.join(file);
         fs::write(&*input, changed).unwrap();
@@ -107,6 +113,7 @@ fn prepare(
         binaries: tmp,
         success,
         failures: mutations.iter().map(|m| m.failure).collect(),
+        hosted_failure: hosted.map(|m| m.failure),
     }
 }
 
@@ -166,6 +173,7 @@ fn check_probe(device: &Simulator, probe: Probe) {
         binaries,
         success,
         failures,
+        hosted_failure,
     } = probe;
     let clean = binaries.path().join(name);
     let seeded = binaries.path().join("seeded");
@@ -188,8 +196,18 @@ fn check_probe(device: &Simulator, probe: Probe) {
     // The first UIKit process may wait for services that start after SpringBoard.
     check(run(&clean, "clean", 120), success);
     check(run(&seeded, "clean", 30), success);
-    if name == "native_bar_ids" {
+    if let Some(failure) = hosted_failure {
         check(hosted_bar(device, &clean), "NATIVE_BAR_WINDOW_PASSED");
+        // launch --console reports simctl's status. The app reports its refusal on stderr.
+        let output = hosted_bar(device, &seeded);
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut errors = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("FAIL: "));
+        assert_eq!(errors.next(), Some(failure), "{output:?}");
+        assert_eq!(errors.next(), None, "{output:?}");
+        eprintln!("{name} refused: {failure}");
     }
     for (index, failure) in failures.into_iter().enumerate() {
         let output = run(&seeded, &index.to_string(), 30);
@@ -209,6 +227,7 @@ fn failed_startup_and_assertions_keep_the_cleanup_error_and_retry_deletion() {
             binaries: tempfile::tempdir().unwrap(),
             success: "clean",
             failures: Vec::new(),
+            hosted_failure: None,
         });
     });
 }
@@ -261,6 +280,7 @@ fn search_fonts() -> Probe {
             replacement,
             failure,
         }),
+        None,
     )
 }
 
@@ -800,7 +820,11 @@ enum Main {
               space: CGColorSpace(name: CGColorSpace.sRGB)!,
               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
             context.translateBy(x: 0.5 - point.x, y: 0.5 - point.y)
-            window.layer.render(in: context)
+            // The model layer can be opaque while an animation hides the stack.
+            UIGraphicsPushContext(context)
+            defer { UIGraphicsPopContext() }
+            check(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true),
+                  "UIKit could not capture the active window")
           }
           return pixel == [255, 0, 255, 255]
         }
@@ -996,6 +1020,19 @@ fn bar_identifiers() -> Probe {
                 failure: "a disabled Back control must disable the bar item",
             },
         ],
+        Some(Mutation {
+            file: "TabBarHost.swift",
+            anchor: "      adoptedNav = nav",
+            replacement: r#"      adoptedNav = nav
+      if $active, container === slotControllers[1] {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 0
+        fade.duration = 60
+        nav.view.layer.add(fade, forKey: "hidden-stack")
+      }"#,
+            failure: "the navigation stack must be visible when the tab transition finishes",
+        }),
     )
 }
 
@@ -1252,5 +1289,6 @@ final class SessionView: UIView {
                 failure: "a retargeted submenu dispatched its old choice",
             },
         ],
+        None,
     )
 }
