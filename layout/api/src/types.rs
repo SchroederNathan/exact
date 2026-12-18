@@ -127,26 +127,41 @@ impl Baselines {
         }
     }
 
-    /// Horizontal self-alignment baseline measured from the physical top.
-    /// CSS Align 3 §9.1 synthesizes a missing or perpendicular baseline
-    /// from the border box using the container's dominant baseline.
-    pub fn horizontal(
+    /// Offset from the container's logical start and whether the group
+    /// aligns to its end. CSS Align 3 §9 pairs opposite preferences when
+    /// the items' lines progress in opposite directions.
+    pub fn in_axis(
         self,
-        container: WritingMode,
+        parent: Writing,
+        axis: usize,
         item: WritingMode,
-        height: LayoutUnit,
+        size: LayoutUnit,
         last: bool,
-    ) -> LayoutUnit {
-        if !item.is_vertical() {
-            if let Some(offset) = self.for_alignment(last) {
-                return offset;
-            }
-        }
-        if container.is_vertical() {
-            LayoutUnit::from_raw(height.raw() / 2)
-        } else {
-            height
-        }
+    ) -> (LayoutUnit, bool) {
+        let physical = axis ^ usize::from(parent.mode.is_vertical());
+        let reversed = parent.reversed_physical_axes()[physical];
+        let vertical = physical == 0;
+        let from_right = match item {
+            WritingMode::HorizontalTb => vertical && reversed,
+            WritingMode::VerticalRl | WritingMode::SidewaysRl => vertical,
+            WritingMode::VerticalLr | WritingMode::SidewaysLr => false,
+        };
+        let line = self
+            .for_alignment(last)
+            .filter(|_| vertical == item.is_vertical());
+        let offset = match line {
+            Some(b) if from_right => size - b,
+            Some(b) => b,
+            // Synthesize from the border box using the parent's dominant
+            // baseline. The alphabetic edges are the bottom and the left.
+            None if parent.mode.is_vertical() => LayoutUnit::from_raw(size.raw() / 2),
+            None if vertical => LayoutUnit::ZERO,
+            None => size,
+        };
+        (
+            if reversed { size - offset } else { offset },
+            last ^ reversed ^ from_right,
+        )
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

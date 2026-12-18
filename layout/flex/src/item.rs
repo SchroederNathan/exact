@@ -61,7 +61,7 @@ pub(crate) struct Item {
     pub cross: Option<U>, // border box
     cross_size_suggestion: Option<U>,
     pub natural: U,
-    pub baseline: U,
+    pub baseline: Option<(U, bool)>,
     pub natural_cross: bool,
     pub relative: bool,
     pub clips_overflow: bool,
@@ -69,38 +69,9 @@ pub(crate) struct Item {
 }
 
 impl Item {
-    /// `None` excludes the item from sharing. `Some(true)` measures from the cross end.
-    pub fn baseline_group(&self, c: &Container) -> Option<bool> {
-        if !matches!(self.align, AlignItems::Baseline | AlignItems::LastBaseline)
-            || c.sides(1 - c.main).into_iter().any(|side| self.auto[side])
-        {
-            return None;
-        }
-        // Horizontal line baselines progress downwards, even when the
-        // container's inline direction runs from bottom to top.
-        let reversed = c.main == 1 && vertical(c.writing) && c.writing.direction == Direction::Rtl;
-        Some((self.align == AlignItems::LastBaseline) ^ reversed)
-    }
-
-    pub fn cross_baseline(&self, c: &Container, writing: Writing, lines: Baselines) -> U {
-        let b = 1 - c.main;
-        let last = self.align == AlignItems::LastBaseline;
-        let (offset, reversed) = if physical(b, c.writing) == 1 {
-            (
-                lines.horizontal(c.writing.mode, writing.mode, self.natural, last),
-                c.reverse[b],
-            )
-        } else if c.main == 0 {
-            let line = lines.for_alignment(last);
-            (line.unwrap_or(self.natural), c.flex_reverse[b])
-        } else {
-            (ZERO, c.reverse[b])
-        };
-        if reversed {
-            self.natural - offset
-        } else {
-            offset
-        }
+    pub fn shares_baseline(&self, c: &Container) -> bool {
+        matches!(self.align, AlignItems::Baseline | AlignItems::LastBaseline)
+            && !c.sides(1 - c.main).into_iter().any(|side| self.auto[side])
     }
 
     #[inline(never)]
@@ -243,7 +214,7 @@ impl Item {
             cross,
             cross_size_suggestion: transfer_cross,
             natural: ZERO,
-            baseline: ZERO,
+            baseline: None,
             natural_cross: false,
             relative: s.position == Position::Relative,
             clips_overflow: s.overflow[0] != Overflow::Visible

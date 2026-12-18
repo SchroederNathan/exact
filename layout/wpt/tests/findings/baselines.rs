@@ -484,6 +484,68 @@ fn vertical_text_shares_the_center_of_its_first_or_last_line() {
 }
 
 #[test]
+fn vertical_flex_baselines_share_an_edge_across_opposite_line_directions() {
+    for flow in [
+        "flex-direction:column",
+        "writing-mode:vertical-rl",
+        "writing-mode:vertical-lr",
+    ] {
+        for (wrap, align, x, other) in [
+            ("nowrap", "last baseline", 10, 35),
+            ("nowrap", "baseline", 10, 180),
+            ("wrap-reverse", "last baseline", 150, 175),
+            ("wrap-reverse", "baseline", 150, 0),
+        ] {
+            let page = format!(
+                r#"{AHEM}<div id="t" style="display:flex;position:relative;{flow};flex-wrap:{wrap};align-items:baseline;width:200px;height:160px">
+                <div style="writing-mode:vertical-lr;font:10px/1 Ahem;padding-left:30px;margin-left:10px"
+                    data-offset-x="{x}">AA<br>BB</div>
+                <div style="writing-mode:vertical-rl;align-self:{align};font:20px/1 Ahem"
+                    data-offset-x="{other}">X</div></div>"#
+            );
+            admit(&page, READY);
+        }
+    }
+}
+
+#[test]
+fn vertical_baselines_use_the_containers_dominant_baseline_for_empty_items() {
+    for (flow, mode, x, other) in [
+        (
+            "display:grid;grid-auto-flow:column;writing-mode:vertical-lr;align-items:baseline",
+            "horizontal-tb",
+            10,
+            25,
+        ),
+        (
+            "display:flex;writing-mode:vertical-rl;align-items:baseline",
+            "vertical-rl",
+            150,
+            165,
+        ),
+        (
+            "display:grid;justify-items:baseline",
+            "vertical-rl",
+            150,
+            150,
+        ),
+        (
+            "display:flex;flex-direction:column;align-items:baseline",
+            "vertical-rl",
+            150,
+            150,
+        ),
+    ] {
+        let page = format!(
+            r#"<div id="t" style="position:relative;{flow};width:200px;height:160px">
+            <div style="writing-mode:{mode};width:50px;height:40px;margin-left:10px" data-offset-x="{x}"></div>
+            <div style="writing-mode:{mode};width:20px;height:30px" data-offset-x="{other}"></div></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
 fn a_forced_text_break_cannot_replace_float_clearance() {
     let page = format!(
         r#"{AHEM}<div style="float:left;height:100px;width:10px"></div>

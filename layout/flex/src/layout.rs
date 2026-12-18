@@ -406,7 +406,7 @@ impl Layout {
         l.bases.add(item.node, target.css.base, s);
         target.through = l.bases.grows;
         l.auto_margins += c.sides(a).iter().filter(|&&i| item.auto[i]).count();
-        l.has_baseline |= item.baseline_group(c).is_some();
+        l.has_baseline |= item.shares_baseline(c);
         self.targets.push(target);
     }
     #[inline(never)]
@@ -533,14 +533,26 @@ impl Layout {
         let [before, after] = c.sides(b);
         let outer = item.natural + item.margin[before] + item.margin[after];
         l.cross = l.cross.max(outer);
-        if let Some(end) = item.baseline_group(c) {
+        if item.shares_baseline(c) {
             #[cfg(debug_assertions)]
             {
                 budget.layout_work.flex_baseline_items += 1;
             }
-            item.baseline = item.cross_baseline(c, ctx.tree.style(item.node).writing, f_baselines);
-            let ascent = item.baseline + item.margin[before];
-            let descent = item.natural - item.baseline + item.margin[after];
+            let (offset, end) = f_baselines.in_axis(
+                c.writing,
+                b,
+                ctx.tree.style(item.node).writing.mode,
+                item.natural,
+                item.align == AlignItems::LastBaseline,
+            );
+            let baseline = if c.flex_reverse[b] {
+                item.natural - offset
+            } else {
+                offset
+            };
+            item.baseline = Some((baseline, end));
+            let ascent = baseline + item.margin[before];
+            let descent = item.natural - baseline + item.margin[after];
             let [above, below] = l.groups[usize::from(end)].get_or_insert([ascent, descent]);
             *above = (*above).max(ascent);
             *below = (*below).max(descent);
@@ -653,12 +665,11 @@ impl Layout {
         let [before, after] = c.sides(b);
         let free_cross =
             i64::from(l.cross.raw()) - i64::from(size[b].raw()) - item.margin_sum(c, b);
-        let group = item.baseline_group(c);
-        let delta = if let Some(end) = group {
+        let delta = if let Some((baseline, end)) = item.baseline {
             let shared = l
                 .baseline(end)
                 .expect("baseline collected before placement");
-            i64::from((shared - item.baseline - item.margin[before]).raw())
+            i64::from((shared - baseline - item.margin[before]).raw())
         } else if item.auto[before] || item.auto[after] {
             if item.auto[before] {
                 free_cross.max(0) / (1 + i64::from(item.auto[after]))
@@ -723,7 +734,7 @@ impl Layout {
         } else {
             f_baselines
         };
-        let aligned = group.is_some() && item.align == AlignItems::Baseline;
+        let aligned = item.baseline.is_some() && item.align == AlignItems::Baseline;
         let block_start = match c.writing.mode {
             WritingMode::HorizontalTb => flow_offset.y,
             WritingMode::VerticalLr | WritingMode::SidewaysLr => flow_offset.x,

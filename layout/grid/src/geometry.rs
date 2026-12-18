@@ -585,7 +585,7 @@ impl ItemGeometry {
             .transpose()
     }
 
-    /// Baseline from the item's logical start and whether the
+    /// Baseline from the item's edge at grid start and whether the
     /// sharing group is keyed by the last spanned track (CSS Align 3 §9).
     pub fn baseline(
         &self,
@@ -602,26 +602,7 @@ impl ItemGeometry {
         if self.margin[axis].contains(&None) {
             return None;
         }
-        let child = self.space.writing;
-        let physical = axis ^ usize::from(parent.mode.is_vertical());
-        let (offset, reversed) = if physical == 1 {
-            (
-                lines.horizontal(parent.mode, child.mode, size, last),
-                parent.reversed_physical_axes()[1],
-            )
-        } else if child.mode.is_vertical() {
-            let line = lines.for_alignment(last);
-            (
-                line.unwrap_or(size),
-                parent.reversed_physical_axes()[0] != child.reversed_physical_axes()[0],
-            )
-        } else {
-            return None;
-        };
-        Some((
-            if reversed { size - offset } else { offset },
-            last ^ reversed,
-        ))
+        Some(lines.in_axis(parent, axis, self.space.writing.mode, size, last))
     }
 
     pub fn offset(&self, axis: usize, child_size: LayoutUnit) -> i64 {

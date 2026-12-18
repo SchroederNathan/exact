@@ -724,17 +724,16 @@ impl GridFrame {
                 && !logical_edges(parent.writing, style.margin)[axis].contains(&LengthValue::Auto)
                 && !(horizontal && cyclic_baseline(style, lines, last, calc))
             {
-                let end = last ^ (horizontal && parent.writing.reversed_physical_axes()[1]);
-                let distances = [min_content, max_content].map(|size| {
-                    let offset = if horizontal {
-                        lines.horizontal(parent.writing.mode, style.writing.mode, size, last)
-                    } else {
-                        lines.for_alignment(last).unwrap_or(size)
-                    };
-                    let distance = if last { size - offset } else { offset };
-                    distance + margin[usize::from(end)]
-                });
-                baseline = Some((end, distances));
+                let group =
+                    |size| lines.in_axis(parent.writing, axis, style.writing.mode, size, last);
+                let (min, end) = group(min_content);
+                let (max, _) = group(max_content);
+                let distances = if end {
+                    [min_content - min, max_content - max]
+                } else {
+                    [min, max]
+                };
+                baseline = Some((end, distances.map(|b| b + margin[usize::from(end)])));
             }
         }
         let content_minimum = matches!(
