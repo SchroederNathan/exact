@@ -94,7 +94,7 @@ export function blurRedirectTests(page,once){
    expect(await run('back')).toEqual([accepted('replaceState'),'offline',true]);
    expect(await run('push')).toEqual([accepted('pushState'),'offline',false]);
    const lost=await run('back',s=>once(s,'catch(error){queueMicrotask(','catch(error){throw error;queueMicrotask('));
-   expect(lost).toEqual([[nativeEdit,'/other','/other','initial','initial',false,
+   expect(lost).toEqual([[nativeEdit,'/other','/detail','initial','initial',false,
     [['replaceState','/other','fresh',false]],[['/other','fresh']],[]],'none',true]);
   });
   test(name+' retries only the entry stamp once the browser has moved',async()=>{

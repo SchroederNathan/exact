@@ -436,7 +436,7 @@ pub(crate) fn script(
         startup,
         eager: page.request_head.eager,
         development,
-        blur_redirects: plan.facts.blur_redirects(),
+        after_history: routed && crate::routes::defers_until_stamp(plan, data_module),
         keyed: crate::resource::sources::keyed(plan),
         mutations: !plan.mutations.is_empty(),
         app_mutations,
@@ -694,8 +694,13 @@ pub(crate) fn script(
     let runtime = crate::commands::wire(plan, runtime, development, popovers, data_module)?;
     let runtime = crate::world::wire(plan, runtime)?;
     let runtime = crate::media::wire(plan, runtime)?;
-    let runtime =
-        crate::admission::clock::wire(plan, runtime, delivery, census.split_regions && !cold)?;
+    let runtime = crate::admission::clock::wire(
+        plan,
+        runtime,
+        delivery,
+        census.split_regions && !cold,
+        transport.after_history,
+    )?;
     let runtime = if plan.facts.binding_graph.get() {
         if !delivery || plan.resource_pages.is_empty() {
             if flat {

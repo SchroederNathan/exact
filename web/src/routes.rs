@@ -1012,7 +1012,8 @@ pub(crate) struct Session {
 }
 
 pub(crate) fn defers_until_stamp(plan: &Plan, data_module: bool) -> bool {
-    !plan.route_guards.is_empty() && operations(plan).reset
+    plan.facts.blur_redirects()
+        || !plan.route_guards.is_empty() && operations(plan).reset
         || crate::commands::selected(plan).queues_window(plan, data_module)
 }
 
@@ -1116,6 +1117,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "keep-arrival", keep_arrival);
     let source = select_template(&source, "commit-blur", redirects);
     let retry_stamp = blurs || defers_until_stamp(plan, options.data_module);
+    let timed = retry_stamp && !plan.timers.is_empty();
+    let source = select_template(&source, "timed-commit", timed);
     let native = ops.shorten || plan.facts.development;
     let source = select_template(&source, "retry-receipt", native && retry_stamp);
     let source = select_template(&source, "retry-stamp", retry_stamp);

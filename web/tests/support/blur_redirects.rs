@@ -200,6 +200,7 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
         text "Sign out""#,
     );
     super::covered_publications("blur-guard-button", &sign_out);
+    release_failures(&follow, &sign_out);
     let reader = replace_fixture(
         &controlled,
         r#"nav = reset(nav, "/detail")"#,
@@ -339,4 +340,49 @@ fn guarded_detail(source: &str) -> String {
         "  state divisor = 0",
         "  state allowed = true\n  state divisor = 0",
     )
+}
+
+fn release_failures(follow: &str, sign_out: &str) {
+    let saved = replace_fixture(
+        follow,
+        "  action follow(url: string):",
+        "  state saved = nav\n  action follow(url: string):\n    saved = nav",
+    );
+    let saved = replace_fixture(&saved, r#"nav = select(nav, "other")"#, "nav = saved");
+    let saved = replace_fixture(&saved, "    showModal(\"notice\")\n", "");
+    let saved = replace_fixture(
+        &saved,
+        "  view:\n    main",
+        "  action count:\n    focused = focused + 1\n  task countLater when blurred > 0:\n    after(300, count)\n  view:\n    main",
+    );
+    super::covered_publications("blur-timer-same", &saved);
+    let submit = replace_fixture(
+        sign_out,
+        "source sessionCheck() -> Auth:",
+        r#"source submit(value: string) -> Auth:
+  url "https://session.example/end"
+  method "POST"
+  body json
+source sessionCheck() -> Auth:"#,
+    );
+    let submit = replace_fixture(
+        &submit,
+        "  action signOut:",
+        r#"  mutation sent as shape Auth
+  action pause:
+    blocked = true
+  task countLater when blocked:
+    after(300, pause)
+  action signOut:
+    send sent = submit("end")"#,
+    );
+    let submit = replace_fixture(
+        &submit,
+        "      button press=visit",
+        r#"      text (match failure(sent) { case some(f) => f.code, case none => "none" }) testId="failure"
+      button press=pause testId="pause":
+        text "Pause"
+      button press=visit"#,
+    );
+    super::covered_publications("blur-guard-effects", &submit);
 }

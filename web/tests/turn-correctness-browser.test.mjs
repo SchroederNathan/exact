@@ -343,12 +343,12 @@ function timerBlur(refuse){
  fire();
  return [location.pathname,armed,before,get('ticks').textContent,pageErrors];
 }
-function rejectTimer(){
+function rejectTimer(focus=true){
  const refused=new TypeError('timer refused'),set=exactClock.set,log=console.error;
  window.reports=0;
  console.error=error=>{if(error===refused)reports++;else log(error)};
  exactClock.set=()=>{exactClock.set=set;throw refused};
- get('modal-blur').focus();
+ if(focus)get('modal-blur').focus();
 }
 for(const name of ['blur-timer','blur-timer-release']){
  test(name+' keeps an accepted redirect when the clock refuses its first deadline',async()=>{
@@ -361,8 +361,10 @@ for(const name of ['blur-timer','blur-timer-release']){
   },mutate,"!!navigation.currentEntry?.getState()?.router",`(${singleTimer})();`);
   const arrival=count=>['/other','/other',count,'/other',true,1];
   expect(await run()).toEqual([arrival('1'),['/','1',[[300,'/']],[]]]);
-  const lost=await run(s=>once(s,'if(saved.navigation===','if(true||saved.navigation==='));
-  expect(lost).toEqual([arrival('0'),['/detail','0',[],[]]]);
+  const rollback=s=>once(s,'if(beforeRoute===','if(true||beforeRoute===');
+  expect(await run(rollback)).toEqual([['/other','/detail','0','/other',true,0],['/','0',[],[]]]);
+  const replay=await run(s=>once(rollback(s),'||routeBlur.arrival!==arrival',''));
+  expect(replay).toEqual([arrival('0'),['/detail','0',[],[]]]);
  });
  test(name+' arms the final timer only after the browser accepts the redirect',async()=>{
   const run=(refuse,mutate=s=>s)=>page(name,evaluate=>evaluate(`(${timerBlur})(${refuse})`),
@@ -480,6 +482,46 @@ function trackResets(){
   if(this.name.startsWith('exact:af:'))fences.push(['message',location.pathname,data]);
   return post.apply(this,arguments);
  };
+}
+for(const suffix of ['','-release']){
+ const timer='blur-timer-same'+suffix;
+ test(timer+' keeps the accepted replacement even when the field restores the saved router',async()=>{
+  const run=mutate=>page(timer,async e=>{
+   await e(`window.fetch=()=>new Promise(()=>{});window.writes=[];window.opens=[];
+    window.open=url=>{opens.push([url,location.pathname]);return null};
+    const replace=history.replaceState;
+    history.replaceState=function(...args){writes.push(args[2]);return replace.apply(this,args)};
+    (${rejectTimer})();click('link')`);
+   await fixtureReady({evaluate:e},timer,"!navigation.transition");
+   return e(`[location.pathname,get('route').textContent,get('blurred').textContent,
+    navigation.currentEntry.getState()?.router?.stack.at(-1)[2],writes,opens,reports,pageErrors]`);
+  },mutate,"!!navigation.currentEntry?.getState()?.router",`(${singleTimer})()`);
+  expect(await run()).toEqual(['/','/','1','/',['/'],[['/other','/']],1,[]]);
+  const lost=await run(s=>once(s,'if(beforeRoute===','if(true||beforeRoute==='));
+  expect(lost[2]).toBe('0');
+  expect(lost[5]).toEqual([]);
+ });
+ const name='blur-guard-effects'+suffix;
+ test(name+' keeps a published sign-out if clock or request dispatch throws',async()=>{
+  const run=(button,mutate)=>page(name,async e=>{
+   await e(`(${rejectTimer})(false);
+    window.sent=[];
+    window.fetch=(url,init)=>{sent.push([init.method,location.pathname]);throw new TypeError('offline')};
+    click('${button}')`);
+   return e(`[location.pathname,get('allowed').textContent,['home','login'].filter(get),
+    get('failure').textContent,navigation.currentEntry.getState().router.stack.at(-1)[2],
+    fences.map(([k,p,v])=>[k,p,v.u,v.g===navigation.currentEntry.getState().authGen]),reports,sent,pageErrors]`);
+  },mutate,"document.querySelector('[data-testid=allowed]')?.textContent==='true'",
+   `(${trackResets})();(${singleTimer})();window.fetch=async()=>Response.json({ok:true})`);
+  const reset=[['store','/login','/login',true],['message','/login','/login',true]];
+  const sent=[['POST','/login']];
+  expect(await run('pause')).toEqual(['/','true',['home'],'none','/',[],0,[],[]]);
+  expect(await run('sign-out')).toEqual(['/login','false',['login'],'offline','/login',reset,1,sent,[]]);
+  const timer=await run('sign-out',s=>once(s,'if(beforeRoute===','if(true||beforeRoute==='));
+  expect(timer).toEqual(['/login','true',['home'],'none','/login',reset,0,[],[]]);
+  const failed=await run('sign-out',s=>once(s,'catch(error){queueMicrotask(','catch(error){throw error;queueMicrotask('));
+  expect(failed).toEqual(['/login','true',['home'],'none','/login',reset,1,sent,[]]);
+ });
 }
 for(const name of ['blur-guard-button','blur-guard-button-release']){
  test(name+' publishes a same-tab reset while an earlier Back is pending',async()=>{
@@ -1065,7 +1107,7 @@ function runBlur(name,kind,mutate=s=>s,from){
   html=>mutate(kind.startsWith('rollback')&&!from&&html.includes('function cacheTrack(')?trackBlurWrites(html):html), "!!navigation.currentEntry?.getState()?.router");
 }
 function skipArrivalRetry(source){
- return once(source,"if(result!=='CommitRefused'||!arrival.redirected)return result;","return result;");
+ return once(source,"if(result!=='CommitRefused'||!arrival.redirected||routeBlur.arrival!==arrival)return result;","return result;");
 }
 function paintOnBlur(){
  const push=history.pushState;
