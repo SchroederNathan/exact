@@ -44,7 +44,7 @@ fn revealed_visit(
     let &[id] = incoming else { return None };
     let mut matching = entries.iter().filter(|row| row.node_id == id);
     let row = matching.next()?;
-    // A root is visible again but cannot start another pop.
+    // These cases have one active stack. Revealing its root ends the pop sequence.
     (row.selected
         && !row.is_placeholder()
         && matching.next().is_none()
