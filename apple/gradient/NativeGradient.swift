@@ -51,7 +51,7 @@ import QuartzCore
     }
   }
 
-  func paint(_ owner: CALayer, dark: Bool) {
+  func paint(_ owner: CALayer, dark: Bool, bounds: CGRect? = nil) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
@@ -77,7 +77,7 @@ import QuartzCore
       }
       paintedDark = dark
     }
-    layer.frame = owner.bounds
+    layer.frame = bounds ?? owner.bounds
     layer.contentsScale = owner.contentsScale
     layer.cornerRadius = owner.cornerRadius
     layer.maskedCorners = owner.maskedCorners

@@ -193,8 +193,7 @@ fn scan_required_links(
         requests: requests.then(|| RequestFlag(needs_account())),
         transport: transport.then_some(()),
         router: plan.router.is_some().then_some(()),
-        settings: (!origin && plan.slots.iter().any(|s| s.persist && s.owner.is_none()))
-            .then_some(()),
+        settings: (!origin && plan.root_settings_required()).then_some(()),
         lists: lists.then_some(ListFlag(seek && lists)),
         canvas: node(NodeType::Canvas).then_some(()),
         format: format.then_some(()),
@@ -490,26 +489,6 @@ fn emit_registry(
 #[path = "selection_account_tests.rs"]
 mod account_tests;
 
-#[test]
-fn separator_keys_follow_the_authored_handler_without_selecting_fields() {
-    let plan = |body| {
-        contract::compile(&format!(
-            "component App\n  state last = \"\"\n  action move(k: string)\n    last = k\n  view\n    column\n      {body}\n"
-        )).unwrap()
-    };
-    let passive = plan(r#"view role="separator" aria-label="Resize""#);
-    assert!(accessibility(&passive));
-    assert!(!separator_keys(&passive));
-    let active = plan(r#"view role="separator" tabindex=0 keydown=move"#);
-    assert!(separator_keys(&active));
-    assert!(!field_handles(&active, exact_plan::EventKind::Key));
-    assert!(separator_keys(&plan("view role=last keydown=move")));
-    assert!(!separator_keys(&plan(
-        "view role=\"separator\"\n      input aria-label=\"Edit\" keydown=move"
-    )));
-    assert!(!separator_keys(&plan("view role=\"region\" keydown=move")));
-}
-
 #[cfg(test)]
 #[path = "selection_tests.rs"]
 mod tests;
@@ -524,6 +503,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         || field_insets(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
+        || window_keys(plan)
         || fields::content_insets(plan, exact_schema::NodeType::Text)
         || exact_core_link::plan_uses_foreground_blur(plan)
         || plan
@@ -531,6 +511,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
             .iter()
             .any(|b| exact_core_plan::presentation::rotates(&b))
         || press_haptics(plan)
+        || exact_apple_stamp::classify::system_bars(plan)
         || authored_native_hints(plan)
         // The placement table is native (LLP 1172.002.001).
         || exact_core_plan::lists::places(plan)
@@ -557,10 +538,20 @@ fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
 }
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
 pub fn appearance(plan: &exact_plan::Plan) -> bool {
-    selects_style(plan, |style, field| {
-        style["layout"] != true
-            || field.starts_with("border_")
-            || ["overflow_x", "overflow_y"].contains(&field)
+    view_region_styles(plan)
+        || native_property(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
+        || selects_style(plan, |style, field| {
+            style["layout"] != true
+                || field.starts_with("border_")
+                || ["overflow_x", "overflow_y"].contains(&field)
+        })
+}
+
+// These styles need a view even if the box has no other presentation.
+pub(crate) fn view_region_styles(plan: &exact_plan::Plan) -> bool {
+    style_reads(plan, |_, _, text| {
+        (text.contains("--exact-layout-margins-") || text.contains("--exact-readable-content-"))
+            && exact_kernel_style::style::env::reads_local_region(text)
     })
 }
 
@@ -579,6 +570,7 @@ fn selects_style(
             .expect("kernel schema");
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
+            && !exact_core_plan::visibility::declaration(&b)
             && schema["styles"].as_array().unwrap().iter().any(|s| {
                 let field = s["field"].as_str().unwrap();
                 s["bit"].as_u64() == Some(u64::from(b.id)) && selects(s, field)
@@ -610,7 +602,7 @@ pub fn heading(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::AccessibilityRole])
 }
 
-fn control_kind(
+pub fn control_kind(
     plan: &exact_plan::Plan,
     n: &exact_plan::NodesRow,
 ) -> Option<exact_schema::ControlKind> {
@@ -663,11 +655,6 @@ pub(crate) fn file_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: b
     !canvas && (all_controls || native(plan, "File"))
 }
 
-/// Whether this UIKit product links the shared date and time picker.
-pub(crate) fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
-    !canvas && (all_controls || native(plan, "Date") || native(plan, "Time"))
-}
-
 /// Select Swift sources with the complete catalogue. The base catalogue omits Image.
 pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
     let Some(want) = exact_scene_images::Kind::named(kind).filter(|k| k.name() == kind) else {
@@ -679,10 +666,11 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 }
 
 mod fields;
+pub use fields::{date_picker, growing_textarea, textarea};
 pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
+    DatePickers,
 };
-pub use fields::{growing_textarea, textarea};
 
 fn scene_table() -> serde_json::Value {
     serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")
@@ -832,6 +820,7 @@ pub(crate) fn style_refusals_for_product(
                 .extend(ancestor_nodes(plan, Some(exact_plan::NodesId(site)), None).map(|id| id.0));
         }
     }
+    let menus = std::cell::OnceCell::new();
     exact_apple_stamp::classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
@@ -839,6 +828,7 @@ pub(crate) fn style_refusals_for_product(
                 exact_apple_stamp::classify::uikit_node_style(plan, exact_plan::NodesId(i as u32));
             let reorder_handle = has_reorder_handle(plan, &n);
             let (parents, promoted) = (&parents, &promoted);
+            let menus = &menus;
             let competing_pan = n
                 .handlers
                 .iter()
@@ -878,6 +868,10 @@ pub(crate) fn style_refusals_for_product(
                         return Some((i as u32, name));
                     }
                     let carried = carried
+                        // UIKit positions only admitted menu popovers itself.
+                        || (id == StyleId::PositionArea as u32
+                            && n.node_type == NodeType::View as u8
+                            && menus.get_or_init(|| crate::admit::bar_menu_nodes(plan)).contains(&exact_plan::NodesId(i as u32)))
                         || (tier2 && tier2_carried_style(id))
                         || (gesture && gesture_carried_style(id))
                         || (reorder_handle && id == StyleId::TouchAction as u32)
@@ -886,6 +880,7 @@ pub(crate) fn style_refusals_for_product(
                 })
                 .chain(competing_pan.then_some((i as u32, "pan")))
         })
+        .filter(|&(id, _)| !crate::admit::inactive_site(plan, exact_plan::NodesId(id)))
         .chain(exact_core_plan::presentation::invalid_handles(plan))
         .collect()
 }
@@ -928,20 +923,12 @@ pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
         })
 }
 
+pub(crate) mod symbols;
+pub use symbols::SymbolIndex;
+
 /// Optional native image roots are absent from an app that selects no image.
-pub fn image_roots(symbols: &str) -> Vec<&'static str> {
-    [
-        "SceneImageView",
-        "ImageLoader",
-        "ImageDecodeScheduler",
-        "ImageDiskCache",
-        "ImagePixels",
-        "exact_images_clock_shown_create",
-        "exact_images_snapshot_source",
-    ]
-    .into_iter()
-    .filter(|name| symbols.contains(name))
-    .collect()
+pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
+    Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
 /// An accessibility role or state selects the accessibility presenter and the reader of state
@@ -956,27 +943,20 @@ pub fn landmarks(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("LANDMARKS"))
 }
 
-// Keyboard-backed separators have no text editor. Select a key receiver without
-// bringing in the editing window or field handlers for a standalone divider.
-pub(crate) fn separator_keys(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::{BindingKind, EventKind};
-
-    let roles = ["separator".to_owned()];
-    plan.nodes.iter().any(|node| {
-        node.handlers
-            .iter()
-            .any(|h| plan.handler(h).event == EventKind::Key)
-            && node.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                b.kind == BindingKind::Prop
-                    && b.id == PropId::AccessibilityRole as u16
-                    && names_role(plan, b.expr, &roles)
-            })
-    })
-}
+mod keys;
+pub(crate) use keys::{separator_keys, window_keys};
 
 pub(crate) fn status_announcements(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("STATUS_ANNOUNCEMENTS"))
+}
+
+pub fn status_role(plan: &exact_plan::Plan) -> bool {
+    let roles = ["status".to_owned()];
+    plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && b.id == exact_schema::PropId::AccessibilityRole as u16
+            && names_role(plan, b.expr, &roles)
+    })
 }
 
 fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
@@ -1086,6 +1066,13 @@ pub fn typography(plan: &exact_plan::Plan) -> bool {
             .expect("scene schema");
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+            if n.node_type == NodeType::Text as u8
+                && b.kind == exact_plan::BindingKind::Prop
+                && b.id == PropId::Markup as u16
+            {
+                return literal_string(plan, b.expr)
+                    .is_none_or(|s| s.eq_ignore_ascii_case("markdown"));
+            }
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
                     !(r.2 && !b.written && has_heading(plan, &n))
@@ -1252,8 +1239,52 @@ pub fn spring_links(plan: &exact_plan::Plan) -> bool {
 pub fn hrefs(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::Href])
 }
+pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactGeometry"
+            && plan.type_(row.ty).fields.iter().any(|field| {
+                let field = plan.field(field);
+                plan.str(field.name) == "observations"
+                    && (!regions_only
+                        || plan.type_(field.ty).elem.is_some_and(|ty| {
+                            plan.type_(ty).fields.iter().any(|id| {
+                                matches!(
+                                    plan.str(plan.field(id).name),
+                                    "safeAreaCorners"
+                                        | "layoutMargins"
+                                        | "layoutMarginsCorners"
+                                        | "readableContent"
+                                        | "readableContentCorners"
+                                )
+                            })
+                        }))
+            })
+    })
+}
+
+pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactGeometry"
+            && plan
+                .type_(row.ty)
+                .fields
+                .iter()
+                .any(|i| plan.str(plan.field(i).name) == "scroll")
+    })
+}
+
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::ViewportFit])
+        || geometry_observations(plan, false)
+        || reads_viewport(
+            plan,
+            &[
+                "safeAreaTop",
+                "safeAreaRight",
+                "safeAreaBottom",
+                "safeAreaLeft",
+            ],
+        )
 }
 
 pub(crate) fn reads_local_safe_area(text: &str) -> bool {
@@ -1266,11 +1297,34 @@ pub(crate) fn reads_window_safe_area(text: &str) -> bool {
         .any(|body| body.trim_start().starts_with("safe-area-inset-"))
 }
 
+// A local region adds one leading dash to the document name.
+fn reads_layout_region(text: &str) -> bool {
+    exact_kernel_style::style::env::Region::ALL
+        .iter()
+        .any(|region| text.contains(region.prefix()))
+}
+
+pub fn native_chain(plan: &exact_plan::Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| plan.str(row.source) == "exactNativeChain")
+}
+
+/// Select the two optional document measurements independently.
+pub fn appkit_window_insets(plan: &exact_plan::Plan) -> (bool, bool) {
+    use exact_kernel_style::style::env::{SCREEN_PREFIX, WINDOW_PREFIX};
+    let reads = |prefix: &str| style_reads(plan, |_, _, text| text.contains(prefix));
+    if native_chain(plan) {
+        return (true, true);
+    }
+    (reads(WINDOW_PREFIX), reads(SCREEN_PREFIX))
+}
+
 /// A window can receive additional insets even with its normal title bar.
 pub fn appkit_viewport(plan: &exact_plan::Plan) -> bool {
     viewport(plan)
         || style_reads(plan, |_, _, text| {
-            reads_local_safe_area(text) || reads_window_safe_area(text)
+            reads_local_safe_area(text) || reads_window_safe_area(text) || reads_layout_region(text)
         })
 }
 
@@ -1280,63 +1334,48 @@ pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
         .any(|h| h.event == exact_plan::EventKind::Keyboardgeometrychange)
 }
 
-/// Preferences need reports on trait changes even at a fixed window size.
-pub fn viewport_preferences(plan: &exact_plan::Plan) -> bool {
+fn reads_viewport(plan: &exact_plan::Plan, names: &[&str]) -> bool {
     plan.resources.iter().any(|res| {
-        plan.str(res.source) == "exactViewport"
-            && plan.type_(res.ty).fields.iter().any(|id| {
-                matches!(
-                    plan.str(plan.field(id).name),
-                    "prefersReducedMotion"
-                        | "prefersReducedTransparency"
-                        | "prefersContrast"
-                        | "prefersColorScheme"
-                )
-            })
+        let reads = |id| names.contains(&plan.str(plan.field(id).name));
+        plan.str(res.source) == "exactViewport" && plan.type_(res.ty).fields.iter().any(reads)
     })
 }
 
-/// Opt-in foldable posture & layout-region sampling selection (`LLP 1245.000` S1, `P9`).
-///
-/// Select sampling for split routes, viewport fields and styles that read fold geometry.
+/// Preferences need reports on trait changes even at a fixed window size.
+pub fn viewport_preferences(plan: &exact_plan::Plan) -> bool {
+    reads_viewport(
+        plan,
+        &[
+            "screenReader",
+            "prefersReducedMotion",
+            "prefersReducedTransparency",
+            "prefersContrast",
+            "prefersColorScheme",
+        ],
+    )
+}
+
+/// Opt-in foldable posture & layout-region sampling selection (LLP 1245.000 S1, P9).
 pub fn fold_env(plan: &exact_plan::Plan) -> bool {
     if !plan.route_splits.is_empty() || keyboard_geometry(plan) || viewport_preferences(plan) {
         return true;
     }
-    let reads_viewport_fold = plan.resources.iter().any(|res| {
-        if plan.str(res.source) != "exactViewport" {
-            return false;
-        }
-        let ty = plan.type_(res.ty);
-        if ty.kind != exact_plan::TypeKind::Record {
-            return false;
-        }
-        ty.fields.iter().any(|field_id| {
-            matches!(
-                plan.str(plan.field(field_id).name),
-                "devicePosture"
-                    | "horizontalViewportSegments"
-                    | "verticalViewportSegments"
-                    | "segments"
-                    | "safeAreaTop"
-                    | "safeAreaRight"
-                    | "safeAreaBottom"
-                    | "safeAreaLeft"
-                    | "keyboardHeight"
-            )
-        })
-    });
-    if reads_viewport_fold {
+    if reads_viewport(
+        plan,
+        &[
+            "devicePosture",
+            "horizontalViewportSegments",
+            "verticalViewportSegments",
+            "segments",
+            "keyboardHeight",
+        ],
+    ) {
         return true;
     }
     style_reads(plan, |_, _, text| {
         text.contains("viewport-segment-")
             || text.contains("env(-exact-")
-            || text.contains("-exact-safe-area-corners-inset-")
-            || text.contains("-exact-layout-margins-inset-")
-            || text.contains("-exact-layout-margins-corners-inset-")
-            || text.contains("-exact-readable-content-inset-")
-            || text.contains("-exact-readable-content-corners-inset-")
+            || reads_layout_region(text)
     })
 }
 

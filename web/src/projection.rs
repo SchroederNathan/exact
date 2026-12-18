@@ -45,6 +45,7 @@ pub(crate) struct Page {
     pub(crate) cold_control: Option<bool>,
     pub(crate) cold: crate::control::ColdControls,
     cold_unread: Vec<u32>,
+    selected_options: std::collections::BTreeSet<u32>,
     pub(crate) inline_press: bool,
     pub(crate) rebind_controls: bool,
     pub control_hooks: Option<crate::control::Hooks>,
@@ -531,10 +532,6 @@ pub(crate) fn project_plan<'p>(
     if crate::commands::popovers(plan, false) {
         page.part_style
             .push_str("[popover]:not(:popover-open):not(dialog[open]){display:none!important}");
-    }
-    if context.census.embed.is_none() && context.census.fragment.is_none() {
-        page.part_style
-            .push_str(crate::routes::split::sheet_style(plan));
     }
     context.census.local_insets |= plan.facts.local_insets.get();
     if split {
@@ -1055,24 +1052,12 @@ fn emit_checked(
                         .flatten();
                     let decl_info = key
                         .filter(|_| *split && !plan.route_splits.is_empty())
-                        .and_then(|k| split::cold_decl_split_info(plan, runner, k));
-                    let decl_list = decl_info.and_then(|(spec, _)| spec);
-                    if *split && split::pane(plan, site.0 as usize) {
-                        attrs.push_str(if covered {
-                            " data-route-top=\"false\""
-                        } else {
-                            " data-route-top=\"true\""
+                        .and_then(|k| {
+                            split::cold_decl_split_info(plan, runner, k, census.embed.is_some())
                         });
-                        if let Some((w, min_w)) = decl_list {
-                            attrs.push_str(&format!(
-                                " data-route-list=\"{w}\" data-route-min=\"{min_w}\""
-                            ));
-                        } else if let Some(width) = list {
-                            attrs.push_str(&format!(" data-route-list=\"{width}\""));
-                        }
-                        if let Some((_, col)) = decl_info {
-                            attrs.push_str(&format!(" data-route-col=\"{col}\""));
-                        }
+                    let decl_list = decl_info.and_then(|(spec, _, _)| spec);
+                    if *split && split::pane(plan, site.0 as usize) {
+                        split::append_cold_split_attrs(covered, decl_info, list, &mut attrs);
                     }
                     split::append_cold_modal_attrs(plan, site.0 as usize, &node, &mut attrs);
                     if covered {
@@ -1089,6 +1074,11 @@ fn emit_checked(
                                 attrs.push_str(" inert");
                             }
                         }
+                    } else if !*split
+                        && crate::routes::joined(plan)
+                        && crate::output::plan_has_tabpanel(plan)
+                    {
+                        attrs.push_str(" data-route-pane=\"0\"");
                     }
                 }
                 PropId::NavigationKey => {}
@@ -1284,7 +1274,9 @@ fn emit_checked(
     {
         attrs.push_str(&format!(" data-{}=\"{}\"", props::ACTIVE_SITE_WORD, site.0));
     }
-    attrs.push_str(&nodes::extra_attributes(node, runner));
+    if page.selected_options.remove(&node.id) {
+        attrs.push_str(" selected");
+    }
     if window.is_some() && node.props.str(PropId::AccessibilityRole).is_none() {
         attrs.push_str(" role=\"list\"");
     }
@@ -1340,14 +1332,12 @@ fn emit_checked(
         ));
     }
     if tag == "select" {
+        let chosen = runner.select_chosen(node.id).map(|choice| choice.view);
+        page.selected_options.extend(chosen);
         page.html.push_str(&format!(
             "<option data-k=\"b{}\" data-control-blank role=\"none\" hidden disabled{}></option>",
             site.0,
-            if runner.select_chosen(node.id).is_none() {
-                " selected"
-            } else {
-                ""
-            }
+            if chosen.is_none() { " selected" } else { "" }
         ));
     }
     if node.node_type == NodeType::Image {

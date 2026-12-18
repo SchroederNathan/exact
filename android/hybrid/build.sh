@@ -91,7 +91,7 @@ host_tool() (
 )
 android_recipe() {
     # The version script's contents matter. Its absolute producer path does not.
-    python3 -I - "$stage" "$1" "$links" "$profile" "${rustflags% -C link-arg=-Wl,--version-script=*}" "$cargo_feature_flags" <<'PYEOF'
+    python3 -I - "$stage" "$1" "$links" "$profile" "$rustflags" "$cargo_feature_flags" <<'PYEOF'
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -153,7 +153,12 @@ run_locked_cdylib_build() {
     python3 - "$@" <<'PYEOF'
 import fcntl, json, os, shutil, subprocess, sys
 from pathlib import Path
-lock_path, dest_so, links, *cmd = sys.argv[1:]
+lock_path, dest_so, links, version_script, *cmd = sys.argv[1:]
+# Cargo splits RUSTFLAGS at spaces. Clang splits -Wl arguments at commas.
+flags = os.environ.pop("RUSTFLAGS").split()
+if version_script:
+    flags.extend(["-C", "link-arg=-Xlinker", "-C", f"link-arg=--version-script={version_script}"])
+os.environ["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
 os.makedirs(os.path.dirname(lock_path), exist_ok=True)
 with open(lock_path, "w") as lf:
     fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
@@ -259,6 +264,25 @@ if [ -n "$kotlin_compiler_jar" ]; then
         kotlin_compiler_cp="$kotlin_compiler_cp:$extra"
     done
 fi
+# Packaging always needs these three tools. A host DEX built without R8 also needs d8.
+require_build_tools() {
+    for sdk_tool in aapt2 zipalign apksigner "$@"; do
+        [ -x "$build_tools/$sdk_tool" ] && continue
+        echo "Missing $sdk_tool in $sdk/build-tools. Run sdkmanager 'build-tools;37.0.0'" >&2
+        exit 2
+    done
+}
+require_ndk() {
+    [ -x "$clang" ] && return
+    echo "No Android NDK in $sdk/ndk has aarch64-linux-android$api_level-clang; run sdkmanager 'ndk;27.1.12297006'" >&2
+    exit 2
+}
+require_kotlin() {
+    { [ -n "$kotlin_compiler_jar" ] || [ -x "$kotlinc" ]; } && [ -f "$kotlin_stdlib" ] && return
+    echo "The Kotlin compiler or kotlin-stdlib.jar is missing; put kotlinc on PATH, or set KOTLINC and KOTLIN_STDLIB" >&2
+    exit 2
+}
+require_build_tools
 r8_jar="${R8_JAR:-/Applications/Android Studio.app/Contents/plugins/android/lib/r8.jar}"
 if [ ! -f "$r8_jar" ] && [ -f "$sdk/cmdline-tools/latest/lib/r8.jar" ]; then
     r8_jar="$sdk/cmdline-tools/latest/lib/r8.jar"
@@ -302,11 +326,16 @@ fi
 echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..."
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
-    --has-images --has-clock --has-app-sources --has-video --has-transforms --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs --has-wakelock \
+    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings \
     "$stage/assets/app.plan" > "$stage/plan-flags"
-read -r has_images has_clock has_ibc has_video has_transforms has_layout_motion has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography has_color_scheme has_accent_color has_colour_roles has_dialogs has_routes has_tier2 has_paragraphs has_wakelock < "$stage/plan-flags"
+read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_layout_motion has_clipboard has_hrefs has_vectors has_fonts \
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings < "$stage/plan-flags"
+if [ "$material_sp" != 0 ]; then
+    has_font_typography=1
+    cp "$root/android/hybrid/app/src/material/WindowFont.kt" "$stage/WindowFont.kt"
+    printf '\nprivate val materialSp = intArrayOf(%s)\n' "$material_sp" >> "$stage/WindowFont.kt"
+fi
 rm -f "$stage/assets/app.plan.map.json" "$stage/assets/app.bundle.json" "$stage/assets/app.bundle.mjs" "$stage/assets"/.app.*.exact-publication.lock
 if [ "$has_ibc" = "1" ]; then
     if [ ! -s "$stage/assets/app.ibc" ]; then
@@ -341,6 +370,9 @@ if [ "$force_tier2" = "1" ]; then
     has_tier2="1"
 fi
 rustflags="--cfg exact_android_canvas --cfg exact_native -C force-unwind-tables=no -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all -C link-arg=-Wl,--no-eh-frame-hdr -C link-arg=-Wl,--pack-dyn-relocs=android+relr -C link-arg=-Wl,--use-android-relr-tags -C link-arg=-Wl,--exclude-libs,ALL -C link-arg=-Wl,-z,max-page-size=16384"
+if [ "$material_sp" != 0 ]; then
+    rustflags="--cfg exact_material_type $rustflags"
+fi
 if [ "$has_images" = "1" ]; then
     rustflags="--cfg exact_typography --cfg exact_canvas_images $rustflags"
 fi
@@ -353,11 +385,17 @@ fi
 if [ "$has_clock" = "1" ]; then
     rustflags="--cfg exact_clock $rustflags"
 fi
+if [ "$has_wall_clock" = "1" ]; then
+    rustflags="--cfg exact_wall_clock $rustflags"
+fi
 if [ "$has_video" = "1" ]; then
     rustflags="--cfg exact_video $rustflags"
 fi
 if [ "$has_dialogs" = "1" ]; then
     rustflags="--cfg exact_dialogs $rustflags"
+fi
+if [ "$has_date_picker" = 1 ]; then
+    rustflags="--cfg exact_date_input $rustflags"
 fi
 if [ "$has_predictive_back" = "1" ]; then
     rustflags="--cfg exact_back_fence $rustflags"
@@ -369,6 +407,9 @@ else
 fi
 if [ "$has_layout_motion" = "1" ]; then
     rustflags="--cfg exact_layout_motion $rustflags"
+fi
+if [ "$has_root_settings" = 1 ]; then
+    rustflags="--cfg exact_root_settings $rustflags"
 fi
 if [ "$has_wakelock" = "1" ]; then
     rustflags="--cfg exact_wakelock $rustflags"
@@ -438,15 +479,27 @@ fi
 if [ "$has_clipboard" = "1" ]; then
     jni_map_file="${jni_map_file%.map}-clipboard.map"
 fi
+if [ "$has_root_settings" = 1 ]; then
+    jni_map_file="${jni_map_file%.map}-settings.map"
+fi
 if [ "$has_wakelock" = 1 ]; then
     jni_map_file="${jni_map_file%.map}-wake.map"
+fi
+if [ "$has_wall_clock" = "1" ]; then
+    jni_map_file="${jni_map_file%.map}-wall-clock.map"
 fi
 {
     echo "{"
     echo "  global:"
     echo "    Java_exact_android_Native_*;"
+    if [ "$has_root_settings" = 1 ]; then
+        echo "    Java_exact_android_SettingsNative_createApp;"
+    fi
     if [ "$has_wakelock" = 1 ]; then
         echo "    Java_exact_android_power_WakeNative_takeDelta;"
+    fi
+    if [ "$has_wall_clock" = "1" ]; then
+        echo "    Java_exact_android_WallClockNative_*;"
     fi
     if [ "$has_clipboard" = "1" ]; then
         echo "    Java_exact_android_ClipboardNative_*;"
@@ -485,7 +538,6 @@ fi
 if [ -n "$play_input" ]; then
     rustflags="$rustflags -C link-arg=-Wl,--build-id=sha1"
 fi
-rustflags="$rustflags -C link-arg=-Wl,--version-script=$jni_map_file"
 # Admit every plan at build time (P13), including the generic engine.
 link_extra_flags=""
 if [ "$use_core" = 1 ] && [ "$profile" = host-dev ] && [ "$has_native_views$has_local_calls" != "00" ]; then
@@ -550,6 +602,7 @@ sysroot=""
 if [ "$profile" = web ] && [ "$installed" = 0 ]; then sysroot=$(rustc --print sysroot 2>/dev/null || true); fi
 # All packages build and copy the same Cargo cdylib.
 android_lock="$root/target/android/android-target.lock"
+[ "$installed" = 1 ] || require_ndk
 if [ "$installed" = 1 ]; then
     if ! select_android_library "$root/android/hosts/$key" "$stage/unstripped/libexact_android.so"; then
         echo "No verified Android library for selection $selection ($profile) and these native links. Select a toolchain release with this host." >&2
@@ -564,7 +617,7 @@ elif [ "$profile" = "web" ] && [ -n "$sysroot" ] && [ -d "$sysroot/lib/rustlib/s
             CC_aarch64_linux_android="$clang" \
             AR_aarch64_linux_android="$ar_bin" \
             RUSTFLAGS="$rustflags -Zunstable-options -C panic=immediate-abort"
-        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" \
+        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" "$jni_map_file" \
             cargo build --manifest-path "$root/Cargo.toml" --profile "$profile" \
             --config "profile.${profile}.strip=false" -p exact-android $cargo_feature_flags \
             --target aarch64-linux-android --message-format=json-render-diagnostics \
@@ -577,7 +630,7 @@ else
             CC_aarch64_linux_android="$clang" \
             AR_aarch64_linux_android="$ar_bin" \
             RUSTFLAGS="$rustflags"
-        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" \
+        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" "$jni_map_file" \
             cargo build --manifest-path "$root/Cargo.toml" --profile "$profile" \
             --config "profile.${profile}.strip=false" -p exact-android $cargo_feature_flags \
             --target aarch64-linux-android --message-format=json-render-diagnostics
@@ -591,6 +644,7 @@ fi
 
 if [ -n "$world_game" ]; then
     echo "[2b/6] Baking Vulkan shaders and building per-app libexact_surface.so for world=$world_game ($world_crate)..."
+    require_ndk
     printf '%s' "$world_game" > "$stage/assets/world.name"
     if [ -z "${EXACT_SPIRV_VAL:-}" ] && command -v bun >/dev/null 2>&1; then
         eval "$(bun "$root/gpu/scripts/vulkan-environment.mjs")"
@@ -643,7 +697,7 @@ if [ -n "$world_game" ]; then
         export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
         export CC_aarch64_linux_android="$clang"
         export RUSTFLAGS="--cfg exact_baked_shaders -C link-arg=-Wl,-z,max-page-size=16384"
-        run_locked_cdylib_build "$world_lock" "$stage/unstripped/libexact_surface.so" "" \
+        run_locked_cdylib_build "$world_lock" "$stage/unstripped/libexact_surface.so" "" "" \
             cargo build --offline --manifest-path "$stage/world-table/Cargo.toml" \
             --release --target aarch64-linux-android \
             --message-format=json-render-diagnostics \
@@ -662,6 +716,12 @@ echo "[3/6] Compiling Kotlin/Java sources..."
 set --
 for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     base=$(basename "$f")
+    if [ "$base" = ExactPickerHostStub.kt ] && [ "$has_date_picker" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/pickers/ExactPickerHost.kt"
+    fi
+    if [ "$base" = SettingsStub.kt ] && [ "$has_root_settings" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/settings/Settings.kt"
+    fi
     if [ "$base" = WakeActivityStub.kt ] && [ "$has_wakelock" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/power/WakeActivity.kt"
     fi
@@ -670,6 +730,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ -n "$world_game" ] && [ "$base" = "ExactWorldHostStub.kt" ]; then
         continue
+    fi
+    if [ "$base" = "WindowFont.kt" ] && [ "$material_sp" != 0 ]; then
+        f="$stage/WindowFont.kt"
     fi
     if [ "$has_images" = "1" ] && [ "$base" = "ExactSymbolStub.kt" ]; then
         continue
@@ -687,6 +750,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
         continue
     fi
     if [ "$has_clock" = "1" ] && [ "$base" = "DeadlineWakeStub.kt" ]; then
+        continue
+    fi
+    if [ "$has_wall_clock" = "1" ] && [ "$base" = "ExactWallClockStub.kt" ]; then
         continue
     fi
     if [ "$has_vectors" = "1" ] && [ "$base" = "ExactVectorRendererStub.kt" ]; then
@@ -735,6 +801,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
 done
 if [ "$has_clock" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clock/DeadlineWake.kt"
+fi
+if [ "$has_wall_clock" = "1" ]; then
+    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clock/ExactWallClock.kt"
 fi
 if [ "$has_video" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"
@@ -920,6 +989,7 @@ host_dex() {
 }
 
 compile_host() {
+    require_kotlin
     if [ -n "$world_game" ]; then
         xargs -0 javac -source 17 -target 17 -cp "$android_jar" -d "$stage/classes" < "$stage/java-sources.list"
     fi
@@ -963,10 +1033,17 @@ compile_host() {
         fi
     fi
     # The default activity base is a compile-time Kotlin type alias.
+    rm -f "$stage/classes/exact/android/SettingsStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
+    if [ "$has_date_picker" = 0 ]; then
+        rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
+    fi
     if [ "$has_local_calls" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactLocalCallsStubKt.class"
+    fi
+    if [ "$has_wall_clock" != "1" ]; then
+        rm -f "$stage/classes/exact/android/ExactWallClockStubKt.class"
     fi
     if [ "$has_native_views" = "0" ]; then
         # All stub helpers in ExactNativeViewHostStub.kt are inline; remove the unreferenced
@@ -989,6 +1066,7 @@ if host_dex load; then
     echo "Reusing verified host DEX."
     rm "$stage/dex-key"
 else
+    [ -f "$r8_jar" ] || require_build_tools d8
     if [ "$has_native_views$has_local_calls" != "00" ] && host_product classes load; then
         echo "Reusing verified Android host classes and provider API."
         rm "$stage/classes-key"
@@ -997,6 +1075,7 @@ else
     fi
 
     if [ "$has_native_views$has_local_calls" != "00" ]; then
+        require_kotlin
         mkdir -p "$stage/app-module-classes"
         app_module_cp="$android_jar:$kotlin_stdlib:$nv_stage/exact-native-api.jar"
         for lib in "$nv_stage"/src/*.jar; do

@@ -1,10 +1,20 @@
 import UIKit
 
+@inline(__always) private func layoutTextMaterial<T: UIView>(_: T) {}
+@inline(__always) private func revealEditedCaret<T: UIView>(_: T, in _: SessionView) {}
+
 /// Multiline input shares controlled values and composition with UITextField (LLP 1245.000 S2).
 @MainActor
 class SceneTextArea: UITextView, TextInputView {
   let placeholderLabel = UILabel()
   private var editingActive = false
+  fileprivate var sceneTraits: UIAccessibilityTraits = []
+
+  // Even an empty assignment to UIKit suppresses the live keyboard focus trait.
+  override var accessibilityTraits: UIAccessibilityTraits {
+    get { super.accessibilityTraits.union(sceneTraits) }
+    set { super.accessibilityTraits = newValue }
+  }
 
   override init(frame: CGRect, textContainer: NSTextContainer?) {
     super.init(frame: frame, textContainer: textContainer)
@@ -40,6 +50,7 @@ class SceneTextArea: UITextView, TextInputView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    layoutTextMaterial(self as UITextView)
     let inset = textContainerInset
     let availW = max(0, bounds.width - inset.left - inset.right)
     let size = placeholderLabel.sizeThatFits(
@@ -64,6 +75,7 @@ class SceneTextArea: UITextView, TextInputView {
   var textInputIsSecure: Bool { isSecureTextEntry }
   func textInputResetRecycled() {
     editingActive = false
+    sceneTraits = []
     isEditable = true
     isUserInteractionEnabled = true
     contentOffset = .zero
@@ -130,6 +142,7 @@ extension SessionView: UITextViewDelegate {
   func textViewDidChange(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     area.syncPlaceholderVisibility()
+    revealEditedCaret(area as UITextView, in: self)
     if listensToFieldEdits() { textInputDidEdit(area) }
   }
   func textViewDidChangeSelection(_ textView: UITextView) {
@@ -140,5 +153,14 @@ extension SessionView: UITextViewDelegate {
     guard let area = textView as? SceneTextArea else { return }
     area.setEditingActive(false)
     textInputDidEnd(area)
+  }
+}
+
+@MainActor
+func setSceneTraits(_: SessionView, _ view: UIView, _ traits: UIAccessibilityTraits) {
+  if let area = view as? SceneTextArea {
+    area.sceneTraits = traits
+  } else {
+    view.accessibilityTraits = traits
   }
 }

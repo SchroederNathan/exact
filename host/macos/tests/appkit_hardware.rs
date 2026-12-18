@@ -338,25 +338,20 @@ fn slice1a_builds_launches_and_measures_hello_appearance_and_text_against_appkit
     let hello_zip_bytes = zip_bytes(&hello.bundle, &out_root.join("Hello.zip"));
 
     // Verify P9 symbol isolation on `apps/hello` via both `nm` and `strings`.
-    let nm = Command::new("/usr/bin/nm")
-        .arg(&hello.executable)
-        .output()
-        .unwrap();
-    let strs = Command::new("/usr/bin/strings")
-        .arg(&hello.executable)
-        .output()
-        .unwrap();
-    let syms = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&nm.stdout),
-        String::from_utf8_lossy(&strs.stdout)
-    );
+    let syms = ["/usr/bin/nm", "/usr/bin/strings"]
+        .map(|tool| {
+            let output = Command::new(tool).arg(&hello.executable).output().unwrap();
+            assert!(output.status.success(), "{tool} failed");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        })
+        .join("\n");
     for forbidden in [
         "URLCarrier",
         "GlyphTextView",
         "SceneScrollView",
         "MacMenuHost",
         "MacDialogHost",
+        "MacSheetHeight",
         "MacToolbarHost",
         "MacMaterialView",
         "MacDragDropHost",
@@ -1214,6 +1209,7 @@ fn appkit_reports_title_and_toolbar_bands_at_fixed_size() {
     fs::write(
         &source,
         concat!(
+            include_str!("../swift/ViewInsets.swift"),
             include_str!("../swift/Viewport.swift"),
             "\n",
             include_str!("Viewport.swift")
@@ -1415,7 +1411,11 @@ fn build_window_fixture(
             compile.arg(host.join(format!("{file}.swift")));
         }
     }
+    if selected.box_shadow && selected.native_hints {
+        compile.args([host.join("BoxShadow.swift"), work.join("ShadowWire.swift")]);
+    }
     if selected.tier2 {
+        compile.arg(ws.join("apple/selection/GlyphLayout.swift"));
         compile.arg(work.join("ExglWire.swift"));
     }
     if selected.transport {

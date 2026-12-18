@@ -2,8 +2,8 @@
 
 use exact_core_plan::AdmissionSite;
 use exact_diag::{ids, Diagnostic, Range};
-use exact_plan::{ActionsId, BindingKind, Opcode, Plan};
-use exact_schema::StyleId;
+use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
+use exact_schema::{NodeType, PropId, StyleId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -11,7 +11,6 @@ pub(super) struct AdmissionContext<'a> {
     pub plan: &'a Plan,
     pub map: &'a contract::SourceMap,
     pub cwd: &'a Path,
-    pub target: &'a str,
     pub host: &'a str,
 }
 
@@ -21,7 +20,7 @@ pub(super) type Sites = BTreeMap<String, BTreeSet<AdmissionSite>>;
 fn binding_repair(key: &str) -> Option<&'static str> {
     Some(match key {
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
-        "value.style.control_size" => "Choose among small, regular and large on a native plain, bordered, bordered-prominent or glass button.",
+        "value.style.control_size" => "Choose among small, regular and large on a native plain, bordered, bordered-prominent, glass, prominent-glass or clear-glass button.",
         "style.control_size" => "Omit `-exact-control-size` to use the default size for this control.",
         "prop.wakelock" => "Omit `wakelock`. This target cannot keep the screen awake on request.",
         "prop.orientationlock" => "Omit `orientationlock`. This target cannot change the orientation policy for a mounted view.",
@@ -36,7 +35,6 @@ pub(super) fn push_admission_missing(
     admission_sites: &Sites,
     guidance_for: impl Fn(&str) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
-    text_lines: &mut Vec<String>,
     error_count: &mut usize,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
@@ -54,69 +52,69 @@ pub(super) fn push_admission_missing(
         } else {
             guidance_for(key).or_else(|| binding_repair(key).map(String::from))
         };
-        let msg = match &hint {
-            Some(h) => format!(
-                "{} host does not admit `{key}` ({count} occurrence{}); fix: {h}",
-                ctx.host,
-                if count == 1 { "" } else { "s" }
-            ),
-            None => format!(
-                "{} host does not admit `{key}` ({count} occurrence{})",
-                ctx.host,
-                if count == 1 { "" } else { "s" }
-            ),
-        };
-        findings.push(host_finding(
-            ctx,
-            msg,
-            Some(key.clone()),
-            hint,
-            ranges,
-            text_lines,
-        ));
+        let host = ctx.host;
+        let plural = if count == 1 { "" } else { "s" };
+        let mut msg = format!("{host} host does not admit `{key}` ({count} occurrence{plural})");
+        if let Some(h) = &hint {
+            msg.push_str("; fix: ");
+            msg.push_str(h);
+        }
+        findings.push(host_finding(msg, Some(key.clone()), hint, ranges));
     }
 }
 
 pub(super) fn host_finding(
-    ctx: &AdmissionContext<'_>,
     message: String,
     key: Option<String>,
     hint: Option<String>,
-    mut ranges: Vec<(String, Range)>,
-    text_lines: &mut Vec<String>,
+    mut ranges: Vec<Range>,
 ) -> Diagnostic {
     let mut diag = Diagnostic::new(ids::CHECK_FINDING, message);
     diag.actual = key;
     diag.expected = hint;
     // Compare the displayed paths so a Windows prefix cannot change the primary site.
-    ranges.sort_unstable_by(|(a, x), (b, y)| (a, x.start, x.end).cmp(&(b, y.start, y.end)));
+    ranges.sort_unstable_by(|x, y| (&x.file, x.start, x.end).cmp(&(&y.file, y.start, y.end)));
     let mut ranges = ranges.into_iter();
-    if let Some((file, range)) = ranges.next() {
-        text_lines.push(format!(
-            "{file}:{}:{}: {}",
-            range.line, range.column, diag.message
-        ));
+    if let Some(range) = ranges.next() {
         diag = diag.range(range);
-        for (file, range) in ranges {
+        for range in ranges {
             let key = diag.actual.as_deref().unwrap_or("this construct");
-            text_lines.push(format!(
-                "{file}:{}:{}: also uses `{key}`",
-                range.line, range.column
-            ));
             let note = format!("Another authored use of `{key}`.");
             diag = diag.related(range, note);
         }
-    } else {
-        text_lines.push(format!("{} ({}): {}", ctx.target, ctx.host, diag.message));
     }
     diag
+}
+
+pub(super) fn element_reveal(name: &str, argc: u64) -> bool {
+    name == "scrollIntoView" && argc == 4
+}
+
+// The Android catalogue can update paint, but only UIKit can replace the outline.
+pub(super) fn bound_path_sites(plan: &Plan) -> BTreeSet<AdmissionSite> {
+    let mut sites = BTreeSet::new();
+    for (i, node) in plan.nodes.iter().enumerate() {
+        let site = exact_plan::NodesId(i as u32);
+        if node.node_type != NodeType::SvgPath as u8
+            || !exact_vector::lower::has_bound_path(plan, site.0)
+        {
+            continue;
+        }
+        for id in node.bindings.iter() {
+            let b = plan.binding(id);
+            if b.kind == BindingKind::Prop && b.id == PropId::D as u16 {
+                sites.insert(AdmissionSite::NodeBinding(site, id));
+            }
+        }
+    }
+    sites
 }
 
 pub(super) fn refusal_ranges(
     ctx: &AdmissionContext<'_>,
     key: Option<&str>,
     sites: &BTreeSet<AdmissionSite>,
-) -> Vec<(String, Range)> {
+) -> Vec<Range> {
     let sources = ctx.map.compiled_sources().collect();
     if sites.is_empty() {
         return key
@@ -131,7 +129,7 @@ fn host_style_range(
     sources: &BTreeMap<&Path, &str>,
     index: usize,
     name: &str,
-) -> Option<(String, Range)> {
+) -> Option<Range> {
     let (kind, id) = style_id_by_key(name)
         .map(|id| (BindingKind::Style, id as u16))
         .or_else(|| prop_id_by_key(name).map(|id| (BindingKind::Prop, id)))?;
@@ -151,12 +149,12 @@ fn host_style(key: &str) -> Option<(usize, &str)> {
 pub(super) fn reported_host_style(
     previous: &[Diagnostic],
     key: Option<&str>,
-    ranges: &[(String, Range)],
+    ranges: &[Range],
 ) -> bool {
     let Some((_, name)) = key.and_then(host_style) else {
         return false;
     };
-    let [(_, range)] = ranges else { return false };
+    let [range] = ranges else { return false };
     previous.iter().any(|diag| {
         let key = diag.actual.as_deref().unwrap_or("");
         key.strip_prefix("value.")
@@ -172,20 +170,13 @@ fn ranges_for_key(
     ctx: &AdmissionContext<'_>,
     sources: &BTreeMap<&Path, &str>,
     key: &str,
-) -> Vec<(String, Range)> {
+) -> Vec<Range> {
+    let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
     if key == "table.tools" {
-        return ctx
-            .map
-            .tool_names()
-            .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-            .collect();
+        return ctx.map.tool_names().filter_map(to_range).collect();
     }
     if matches!(key, "stdlib.t" | "table.texts") {
-        return ctx
-            .map
-            .translation_calls()
-            .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-            .collect();
+        return ctx.map.translation_calls().filter_map(to_range).collect();
     }
     if matches!(key, "header.locale" | "table.locales") {
         let directory = ctx.map.compiled_app_root().join("strings");
@@ -197,8 +188,7 @@ fn ranges_for_key(
                 // The catalog filename declares the locale, including for a data-only catalog.
                 let path = directory.join(format!("{}.json", ctx.plan.str(table.name)));
                 let file = rel_display(ctx.cwd, &path.to_string_lossy());
-                let range = Range::in_text(&file, "", 0, 0);
-                (file, range)
+                Range::in_text(&file, "", 0, 0)
             })
             .collect();
     }
@@ -208,25 +198,28 @@ fn ranges_for_key(
             .collect();
     }
     if let Some(name) = key.strip_prefix("command.") {
-        let command = |op, id| op == Opcode::Command && ctx.plan.str(id) == name;
+        let command = |ins: Instruction, id| {
+            ins.op == Opcode::Command
+                && ctx.plan.str(id) == name
+                && (ctx.host != "android"
+                    || name != "scrollIntoView"
+                    || element_reveal(name, ins.args[1]))
+        };
         let sites =
             if name == "copyText" && ctx.host != "preview" && ctx.plan.module_named(name).is_none()
             {
                 call_sites(
                     ctx,
                     exact_core_plan::native_action_entries(ctx.plan),
-                    |op, id| {
-                        op == Opcode::Command
+                    |ins, id| {
+                        ins.op == Opcode::Command
                             && exact_core_plan::clipboard_command(ctx.plan, ctx.plan.str(id))
                     },
                 )
             } else {
                 call_sites(ctx, all_actions(ctx.plan), command)
             };
-        return sites
-            .into_iter()
-            .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-            .collect();
+        return sites.into_iter().filter_map(to_range).collect();
     }
     let style = key
         .strip_prefix("style.")
@@ -264,7 +257,7 @@ fn ranges_for_key(
                 let region = ctx.plan.region(ctx.plan.arm(node.arm?).region);
                 return (node.parent.is_none()
                     && region.parent.is_none()
-                    && node.node_type == exact_schema::NodeType::Svg as u8)
+                    && node.node_type == NodeType::Svg as u8)
                     .then(start)
                     .flatten();
             }
@@ -277,16 +270,13 @@ fn ranges_for_key(
                 ctx.map.handler_source(idx, event).or_else(start)
             } else {
                 let name = node_name?;
-                exact_schema::NodeType::from_wire(node.node_type)
+                NodeType::from_wire(node.node_type)
                     .filter(|ty| ty.name().eq_ignore_ascii_case(name))?;
                 start()
             }
         })
         .collect::<BTreeSet<_>>();
-    sites
-        .into_iter()
-        .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-        .collect()
+    sites.into_iter().filter_map(to_range).collect()
 }
 
 fn all_actions(plan: &Plan) -> impl Iterator<Item = ActionsId> {
@@ -296,7 +286,7 @@ fn all_actions(plan: &Plan) -> impl Iterator<Item = ActionsId> {
 fn call_sites<'a>(
     ctx: &'a AdmissionContext<'_>,
     actions: impl Iterator<Item = ActionsId>,
-    matches: impl Fn(Opcode, exact_plan::StrId) -> bool,
+    matches: impl Fn(Instruction, exact_plan::StrId) -> bool,
 ) -> BTreeSet<(&'a Path, contract_syntax::Span)> {
     let mut sites = BTreeSet::new();
     for id in actions {
@@ -307,7 +297,7 @@ fn call_sites<'a>(
                 Opcode::Send => op.args[1],
                 _ => continue,
             };
-            if matches(op.op, exact_plan::StrId(name as u32)) {
+            if matches(op, exact_plan::StrId(name as u32)) {
                 sites.extend(ctx.map.command(id, op.pc));
             }
         }
@@ -319,7 +309,7 @@ fn mapped_ranges(
     ctx: &AdmissionContext<'_>,
     sources: &BTreeMap<&Path, &str>,
     ids: &BTreeSet<AdmissionSite>,
-) -> Vec<(String, Range)> {
+) -> Vec<Range> {
     let mut sites = BTreeSet::new();
     let binding_source = |index: usize, id| {
         let binding = ctx.plan.binding(id);
@@ -352,9 +342,9 @@ fn mapped_ranges(
         .iter()
         .any(|row| matches!(row, AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_)))
     {
-        sites.extend(call_sites(ctx, all_actions(ctx.plan), |op, name| {
+        sites.extend(call_sites(ctx, all_actions(ctx.plan), |ins, name| {
             ids.contains(&AdmissionSite::ModuleSource(name))
-                || (op == Opcode::Send && ids.contains(&AdmissionSite::Send(name)))
+                || (ins.op == Opcode::Send && ids.contains(&AdmissionSite::Send(name)))
         }));
         for (index, resource) in ctx.plan.resources.iter().enumerate() {
             if ids.contains(&AdmissionSite::ModuleSource(resource.source)) {
@@ -412,15 +402,15 @@ fn span_to_range(
     sources: &BTreeMap<&Path, &str>,
     file: &Path,
     span: contract_syntax::Span,
-) -> Option<(String, Range)> {
+) -> Option<Range> {
     let text = sources.get(file).copied()?;
     let (start, end) = contract::edits::span_byte_range(text, span)?;
     let display = rel_display(cwd, &file.to_string_lossy());
-    Some((display.clone(), Range::in_text(&display, text, start, end)))
+    Some(Range::in_text(&display, text, start, end))
 }
 
 fn prop_id_by_key(name: &str) -> Option<u16> {
-    exact_schema::PropId::ALL
+    PropId::ALL
         .iter()
         .find(|id| id.name().eq_ignore_ascii_case(name))
         .map(|&id| id as u16)

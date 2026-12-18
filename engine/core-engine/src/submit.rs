@@ -56,7 +56,7 @@ impl Receiver {
     #[cfg(exact_native)]
     pub fn hold_text<const DATA: bool, const SELECT: u32>(
         &mut self,
-        tables: &mut exact_scene::Tables,
+        tables: &mut alloc::borrow::Cow<'_, exact_scene::Tables>,
         numbers: &exact_core::scene_names::NodeNumbers,
         session: &Session<DATA, SELECT>,
     ) -> Vec<u32> {
@@ -69,9 +69,9 @@ impl Receiver {
             if session.shown_target(numbers, node, *generation).is_none() {
                 retired.push(node);
             } else if let Some(text) = text {
-                publication::insert(&mut tables.sides, Text::new(node), text.clone());
+                publication::insert(&mut tables.to_mut().sides, Text::new(node), text.clone());
             } else {
-                tables.sides.texts.remove(&u64::from(node));
+                tables.to_mut().sides.texts.remove(&u64::from(node));
             }
         }
         retired
@@ -173,7 +173,10 @@ pub(super) fn native_flags<const SELECT: u32>(
         // focus/blur on buttons, controls, and containers (`LLP 1258.001` D3).
         for id in node.handlers.iter() {
             match sites.plan.handler(id).event {
-                EventKind::Press if site.node_type == NodeType::View as u8 => {
+                EventKind::Press
+                    if site.node_type == NodeType::View as u8
+                        || site.node_type == NodeType::Text as u8 =>
+                {
                     flags |= flag::PRESSABLE | flag::FOCUSABLE;
                 }
                 EventKind::Hover if sites.hover => flags |= flag::NATIVEHOVER,
@@ -182,7 +185,7 @@ pub(super) fn native_flags<const SELECT: u32>(
                 EventKind::Dragleave => preview[2] = 1,
                 #[cfg(exact_host_appkit)]
                 EventKind::Contextmenu => flags |= flag::NATIVECONTEXTMENU,
-                #[cfg(exact_host_appkit)]
+                #[cfg(any(exact_host_appkit, exact_key_routes))]
                 EventKind::Keycapture => flags |= flag::FIELDKEY | flag::KEYCAPTURE,
                 EventKind::Key => flags |= flag::FIELDKEY,
                 EventKind::Focus => flags |= flag::FIELDFOCUS,
@@ -313,7 +316,7 @@ where
     }
 
     /// Live node slot for native callback dispatch after target validation (or in legacy mode).
-    #[cfg(exact_native)]
+    #[cfg(any(exact_native, feature = "typed-drag", feature = "form-controls"))]
     pub(super) fn live_native_slot(
         &self,
         target: Target,
@@ -333,7 +336,7 @@ where
 
     // A single shown event keeps password masking and worker completion tied to
     // the focused field, even when only its parent listens.
-    #[cfg(all(exact_native, exact_host_appkit))]
+    #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
     pub(super) fn dispatch_routed_key(
         &mut self,
         target: Target,
@@ -509,29 +512,8 @@ where
         }
         #[cfg(exact_native)]
         match &event {
-            Event::Submit { target: submit } => {
-                if !self.view.sites.submit {
-                    return Verdict::AppRefused;
-                }
-                if *submit != target || !accepts(self, target) {
-                    return Verdict::Dropped;
-                }
-                let Some(id) = self.live_native_slot(target, true) else {
-                    return Verdict::Dropped;
-                };
-                if self
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.handler(id, EventKind::Submit))
-                    .is_none()
-                {
-                    return Verdict::Dropped;
-                }
-                let mut writes = Vec::new();
-                let verdict = self.deliver_action(id, EventKind::Submit, None, &mut writes);
-                self.record(Cause::Event(Event::Submit { target }), verdict, writes);
-                return verdict;
-            }
+            Event::Submit { .. } if !self.view.sites.submit => return Verdict::AppRefused,
+            Event::Submit { target: submit } if *submit != target => return Verdict::Dropped,
             Event::Native {
                 target: native_target,
                 kind,
@@ -644,6 +626,9 @@ where
         event: Event,
         captured: bool,
     ) -> Result<Event, Verdict> {
+        if matches!(event, Event::Field { .. }) {
+            return Err(Verdict::AppRefused);
+        }
         let is_shown = matches!(event, Event::Shown { .. });
         #[cfg(exact_native)]
         let is_shown = is_shown || matches!(event, Event::Native { .. });
@@ -652,6 +637,9 @@ where
         }
         #[cfg(exact_native)]
         if !captured {
+            if matches!(event, Event::Submit { .. }) {
+                return Err(Verdict::AppRefused);
+            }
             if let Event::Native {
                 target,
                 kind: exact_scene::NativeEvent::Refresh,
@@ -677,7 +665,20 @@ where
         match *input {
             #[cfg(exact_native)]
             Event::Submit { target } if captured => {
-                Err(self.submit_field(revision, generation, target))
+                if !self.view.sites.submit {
+                    return Err(Verdict::AppRefused);
+                }
+                if revision != target.revision
+                    || generation != target.generation
+                    || self.receiver.refused.binary_search(&revision).is_ok()
+                {
+                    return Err(Verdict::Dropped);
+                }
+                self.displayed(target, |scene, t| {
+                    scene.accepts_target(t) && scene.field_accepts_submit(t.node)
+                })
+                .ok_or(Verdict::Dropped)?;
+                Ok(*input)
             }
             #[cfg(exact_native)]
             Event::Native { target, kind, .. } if captured => {
@@ -761,6 +762,7 @@ where
                 }
                 Err(Verdict::Dropped)
             }
+            Event::Field { .. } if !captured => Err(Verdict::Dropped),
             _ => Ok(Event::Shown {
                 revision,
                 generation,
@@ -850,19 +852,8 @@ where
         )
     }
     #[cfg(exact_native)]
-    fn submit_field(&mut self, revision: u64, generation: u32, target: Target) -> Verdict {
-        if !self.view.sites.submit {
-            return Verdict::AppRefused;
-        }
-        if revision != target.revision
-            || generation != target.generation
-            || self.receiver.refused.binary_search(&revision).is_ok()
-        {
-            return Verdict::Dropped;
-        }
-        let Some(id) = self.displayed(target, |scene, t| {
-            scene.accepts_target(t) && scene.field_accepts_submit(t.node)
-        }) else {
+    pub(super) fn submit_field(&mut self, target: Target, writes: &mut Vec<Write>) -> Verdict {
+        let Some(id) = self.live_native_slot(target, true) else {
             return Verdict::Dropped;
         };
         if self
@@ -873,10 +864,7 @@ where
         {
             return Verdict::Dropped;
         }
-        let mut writes = Vec::new();
-        let verdict = self.deliver_action(id, EventKind::Submit, None, &mut writes);
-        self.record(Cause::Event(Event::Submit { target }), verdict, writes);
-        verdict
+        self.deliver_action(id, EventKind::Submit, None, writes)
     }
 }
 

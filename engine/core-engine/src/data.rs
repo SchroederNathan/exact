@@ -10,7 +10,7 @@ use exact_core_plan::{ActionError, TicketState, WorkCapability};
 
 #[derive(Clone, Debug)]
 pub struct Capability {
-    record: WorkCapability,
+    pub(super) record: WorkCapability,
     info: CapabilityInfo,
     stamp: reply_authority::ReplyStamp,
 }
@@ -25,9 +25,12 @@ impl Capability {
     }
 }
 
-/// What a delivery, a release and a turn record need of the product's sources. A
-/// product without sources answers each with nothing, so it links none of them.
+/// Products without sources link no delivery, release or replay handlers.
 pub trait DataPath {
+    /// Check the owner before handing queued HTTP work to a transport in the same turn.
+    fn http_owner(&self, _: &Capability) -> Option<HttpOwner<'_>> {
+        None
+    }
     fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict;
     #[cfg(feature = "ssr")]
     fn deliver_reply_unlanded(&mut self, cap: &Capability, reply: Reply) -> Verdict;
@@ -134,6 +137,9 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     }
     fn check_reply_admitted(&self, cap: &Capability) -> Result<(), Verdict> {
         CoreEngine::check_reply_admitted_data(self, cap)
+    }
+    fn http_owner(&self, cap: &Capability) -> Option<HttpOwner<'_>> {
+        self.live_http(cap)
     }
     #[cfg(not(exact_core_no_std))]
     fn replay_delivered(
@@ -371,10 +377,7 @@ where
         let live = self.timing.clock.is_some();
         #[cfg(not(exact_core_no_std))]
         let live_start = if live {
-            match pre_sampled_live {
-                Some(sample) => Some(sample),
-                None => self.read_live_now(),
-            }
+            pre_sampled_live.or_else(|| self.read_live_now())
         } else {
             None
         };
@@ -384,9 +387,9 @@ where
             None
         };
         let cutoff = live_start.map_or(end, |sample| end.min(sample));
-        // Every firing in this batch observes the same last published layout.
+        // Only a nonempty batch reads frames. Each firing sees the same publication.
         #[cfg(not(exact_core_no_std))]
-        self.sync_geometry_frames();
+        let mut first = true;
         let mut any_routed = false;
         let mut any_reset = false;
         let mut due_opened = Vec::new();
@@ -403,7 +406,6 @@ where
             Vec<(String, String)>,
             Vec<Option<u64>>,
         )> = Vec::new();
-        let webpage_origin = self.window.webpage_origin.clone();
         // Bound total commits across timestamps on `Event::Clock` seeks as well as live advances,
         // while keeping armed `post_deadline` seeks resumable up to their existing per-timestamp cap.
         let limit_total = live || armed.is_none();
@@ -412,6 +414,11 @@ where
             limit_total,
             live,
             |session, at, due| {
+                #[cfg(not(exact_core_no_std))]
+                if first {
+                    first = false;
+                    Self::refresh_frames(session, &mut self.view, &self.inspect, &self.admitted);
+                }
                 let index = self.log.forgotten + self.log.turns.len() as u64;
                 #[cfg(all(
                     feature = "development",
@@ -475,7 +482,7 @@ where
                             );
                         }
                         let (did_reset, opened) =
-                            Self::collect_window_commit(session, webpage_origin.as_deref());
+                            Self::collect_window_commit(session, &mut self.view, &self.window);
                         any_reset |= did_reset;
                         due_opened.extend(opened);
                         self.view.status.changed(routed);
@@ -550,7 +557,7 @@ where
                     not(exact_core_no_std),
                     not(exact_core_product)
                 ))]
-                if self.inspect.dev.is_some() {
+                if Self::dev_turn(&mut self.inspect, session, &mut self.view, &self.admitted) {
                     dev_turns.push((turn_pos, index, handler_name, old_slots, write_pcs));
                 }
                 #[cfg(not(exact_core_no_std))]
@@ -563,10 +570,7 @@ where
         );
         #[cfg(not(exact_core_no_std))]
         if live && !live_fired.is_empty() {
-            let done = match pre_sampled_live {
-                Some(sample) => Some(sample),
-                None => self.read_live_now(),
-            };
+            let done = pre_sampled_live.or_else(|| self.read_live_now());
             if let Some(done) = done {
                 if let Some(session) = self.session.as_mut() {
                     let rem = (done - session.now()).max(0.);
@@ -640,7 +644,6 @@ where
             let _ = session.advance(advance_by);
         }
         let index = self.log.forgotten + self.log.turns.len() as u64;
-        let webpage_origin = self.window.webpage_origin.clone();
         let mut any_routed = false;
         let mut any_reset = false;
         let mut due_opened = Vec::new();
@@ -667,7 +670,7 @@ where
                         );
                     }
                     let (did_reset, opened) =
-                        Self::collect_window_commit(session, webpage_origin.as_deref());
+                        Self::collect_window_commit(session, &mut self.view, &self.window);
                     any_reset |= did_reset;
                     due_opened.extend(opened);
                     self.view.status.changed(routed);
@@ -827,7 +830,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 session.set_change_key(Some(now));
             }
         }
-        #[cfg(feature = "development")]
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         let old_slots = self.dev_snapshot_slots();
         let (verdict, writes) = self.land_reply(cap, reply, live_now);
         #[cfg(not(exact_core_no_std))]
@@ -851,7 +854,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(not(exact_core_no_std))]
         {
             self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
-            #[cfg(feature = "development")]
+            #[cfg(all(feature = "development", not(exact_core_product)))]
             if let Some(old_slots) = old_slots {
                 let turn = self.recorded() - 1;
                 self.patch_dev_detail(turn, None, None, old_slots, false);
@@ -890,14 +893,14 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             session.set_change_key(arrival.map(|a| a.ms()));
         }
-        #[cfg(feature = "development")]
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         let old_slots = self.dev_snapshot_slots();
         let (verdict, writes) = self.land_reply(cap, reply, target);
         if let Some(session) = self.session.as_mut() {
             session.set_change_key(None);
         }
         self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
-        #[cfg(feature = "development")]
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         if let Some(old_slots) = old_slots {
             let turn = self.recorded() - 1;
             self.patch_dev_detail(turn, None, None, old_slots, false);
@@ -1114,7 +1117,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 Err(WorkFailure::new(code, &message, ""))
             }
             (false, Reply::Called(Err(error))) => {
-                Err(WorkFailure::new("error", &error.message, ""))
+                Err(WorkFailure::new(error.failure_code(), &error.message, ""))
             }
             (false, Reply::Called(Ok(bytes))) => {
                 let ty = session
@@ -1198,7 +1201,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 });
             }
         };
-        #[cfg(feature = "development")]
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         let mut pcs = Vec::with_capacity(receipt.writes.len());
         for &slot in &receipt.writes {
             writes.push(journal::write(
@@ -1206,7 +1209,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 slot,
                 session.slot(slot).expect("committed slot"),
             ));
-            #[cfg(feature = "development")]
+            #[cfg(all(feature = "development", not(exact_core_product)))]
             pcs.push(session.last_write_pc(slot));
         }
         if let Some(answer) = value.as_ref().filter(|_| http && receipt.answer_committed) {
@@ -1302,8 +1305,8 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             );
         }
         let (did_reset, opened) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        #[cfg(feature = "development")]
+            Self::collect_window_commit(session, &mut self.view, &self.window);
+        #[cfg(all(feature = "development", not(exact_core_product)))]
         if !pcs.is_empty() {
             self.attach_write_sources(&mut writes, &pcs);
         }
@@ -1330,26 +1333,24 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         (verdict, writes)
     }
 
-    /// Window activation is independent of the first responder and session activity.
-    /// Keep the sample across opens, including a window opened in the background.
-    pub fn set_window_focus(&mut self, focused: bool) -> Verdict {
-        let page = self
-            .host
+    fn window_page(&self) -> exact_plan::page::Page {
+        self.host
             .facts
             .as_ref()
             .and_then(|f| f.window_page)
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// Window activation is independent of the first responder and session activity.
+    /// Keep the sample across opens, including a window opened in the background.
+    pub fn set_window_focus(&mut self, focused: bool) -> Verdict {
+        let page = self.window_page();
         self.set_window_page(focused, page.persisted, page.restores)
     }
 
     /// The host sends a complete sample. A retry can arrive after several restores.
     pub fn set_window_page(&mut self, focused: bool, kept: bool, restores: u16) -> Verdict {
-        let current = self
-            .host
-            .facts
-            .as_ref()
-            .and_then(|f| f.window_page)
-            .unwrap_or_default();
+        let current = self.window_page();
         let page = exact_plan::page::Page {
             has_focus: focused && !kept,
             hidden: kept,

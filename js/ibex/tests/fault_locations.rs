@@ -35,7 +35,7 @@ const RUN_FRAMES: [&str; 3] = [
 
 fn fault(engine: &mut IbexEngine, module: &CompiledModule, export: &str) -> String {
     match engine.call_stateless(module, export, &[PlanValue::str("disk")], None) {
-        Err(RuntimeFault::RuntimeError { detail }) => detail,
+        Err(RuntimeFault::RuntimeError { detail, .. }) => detail,
         other => panic!("{export}: {other:?}"),
     }
 }
@@ -99,11 +99,7 @@ fn the_vm_frames_not_the_guest_stack_name_the_location() {
         check_locations(
             &detail,
             "TypeError: forged",
-            &[
-                "later (app/logic.ts:14:5)",
-                "<async_step> (app/logic.ts)",
-                "<async_fulfilled> (app/logic.ts)",
-            ],
+            &["later (app/logic.ts:14:5)", "<async_step> (app/logic.ts)"],
         ),
         Ok(())
     );

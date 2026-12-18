@@ -5,6 +5,29 @@ use super::{Constraints, LayoutKind, OwnedTextRun, Rect, TextSource};
 use crate::{style_ir::ComputedStyle, CoreFault, SlotId};
 use alloc::boxed::Box;
 
+/// Margins, corner-adapted margins, readable content and its corner variant
+/// in target coordinates. Each group of four bits selects physical edges.
+#[derive(Clone, Default)]
+pub struct ViewRegions {
+    pub edges: u16,
+    pub generation: u32,
+    pub measured: Option<alloc::rc::Rc<[[i32; 4]; 4]>>,
+}
+
+impl ViewRegions {
+    pub fn changed(&self, old: Option<&[[i32; 4]; 4]>, next: Option<&[[i32; 4]; 4]>) -> bool {
+        match (old, next) {
+            (Some(a), Some(b)) => a
+                .iter()
+                .flatten()
+                .zip(b.iter().flatten())
+                .enumerate()
+                .any(|(i, (old, new))| self.edges & (1 << i) != 0 && old != new),
+            (a, b) => a.is_some() != b.is_some(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct OwnerBlock {
     pub size: Constraints,
@@ -90,6 +113,7 @@ pub enum LayoutRefusalKey {
     Node,
     /// A font size outside its range, or an `em` length past the coordinates.
     FontRange,
+    ReverseScroll,
 }
 impl LayoutRefusalKey {
     pub fn key(self) -> &'static str {
@@ -108,19 +132,21 @@ impl LayoutRefusalKey {
             Self::Leaf => "layout.measured-leaf",
             Self::Node => "layout.node",
             Self::FontRange => "layout.font-range",
+            Self::ReverseScroll => "layout.reverse-scroll",
         }
     }
     /// What the author does about the refusal.
     pub fn fix(self) -> &'static str {
         match self {
             Self::GridTrackLimit => "limit the grid to 4,096 tracks per axis",
+            Self::ReverseScroll => "put the reversed row or column inside the scroll container",
             Self::FontRange => "keep each font size at or under 3,355,443 points",
             _ => "repair the plan or launch URL, or regenerate its evaluator links",
         }
     }
     /// The refusal a key names.
     pub fn named(key: &str) -> Option<Self> {
-        const ALL: [LayoutRefusalKey; 14] = [
+        const ALL: [LayoutRefusalKey; 15] = [
             LayoutRefusalKey::GridTrackLimit,
             LayoutRefusalKey::WritingMode,
             LayoutRefusalKey::PositionedBlockAlignment,
@@ -135,6 +161,7 @@ impl LayoutRefusalKey {
             LayoutRefusalKey::Leaf,
             LayoutRefusalKey::Node,
             LayoutRefusalKey::FontRange,
+            LayoutRefusalKey::ReverseScroll,
         ];
         ALL.into_iter().find(|k| k.key() == key)
     }
@@ -156,10 +183,16 @@ pub struct ScrollBounds {
 
 impl super::LayoutRow {
     pub(super) fn scroll_flags(&self) -> u8 {
-        let present = matches!(self.interior, Some(super::LayoutInterior::Scroll(_)));
+        let present = matches!(
+            self.interior.as_deref(),
+            Some([super::LayoutInterior::Scroll(_)])
+        );
         let mut flags = u8::from(present) << 1;
         if self.kind == LayoutKind::Scroll {
             use crate::style_ir::{StylePropId, StyleValue};
+            if self.style.get().horizontal_scroll() {
+                flags |= super::HORIZONTAL_SCROLL;
+            }
             if let Some(StyleValue::Keyword(width)) =
                 self.style.get().extension(StylePropId::SCROLLBAR_WIDTH)
             {
@@ -177,7 +210,11 @@ impl super::Extended {
     }
 
     pub fn scrollbar_width(&self) -> u8 {
-        self.scroll_flags >> 4
+        (self.scroll_flags >> 4) & 3
+    }
+
+    pub fn horizontal_scroll(&self) -> bool {
+        self.scroll_flags & super::HORIZONTAL_SCROLL != 0
     }
 
     #[cfg(test)]
@@ -279,8 +316,22 @@ pub trait LayoutDriver: core::any::Any {
     ) -> Result<(), CoreFault>;
 
     fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault>;
+    /// Apply the same update as `set_style` and optionally lend the retained
+    /// value to the session. Never allocate a copy just to return it here.
+    fn set_and_retain_style(
+        &mut self,
+        id: SlotId,
+        style: &ComputedStyle,
+    ) -> Result<Option<alloc::rc::Rc<ComputedStyle>>, CoreFault> {
+        self.set_style(id, style)?;
+        Ok(None)
+    }
     /// One part of the text edit. While it answers `false`, repeat with the same arguments.
     fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault>;
+    /// Whether the host measures a text leaf as rendered Markdown.
+    fn set_markdown(&mut self, _id: SlotId, _enabled: bool) -> Result<bool, CoreFault> {
+        Ok(false)
+    }
     /// Attach or clear multi-run styled spans on a Tier-1 text leaf (LLP 1186.005 D1).
     fn set_text_runs(
         &mut self,
@@ -320,6 +371,11 @@ pub trait LayoutDriver: core::any::Any {
     ) -> Result<(), CoreFault> {
         Ok(())
     }
+    /// Only mounted boxes whose current style reads view-local regions.
+    fn view_regions(&self) -> Option<&alloc::collections::BTreeMap<SlotId, ViewRegions>> {
+        None
+    }
+    fn set_view_regions(&mut self, _id: SlotId, _generation: u32, _bands: Option<[[i32; 4]; 4]>) {}
     /// Settled padding and matching math inset limits, in 1/64 px.
     /// A matching source remains present while its inset is zero.
     fn scroll_padding(&self, _id: SlotId) -> ([i32; 4], [Option<i32>; 4]) {

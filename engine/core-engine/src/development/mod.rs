@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod authored_scroll;
+mod menus;
+mod named;
+
 /// One turn's detail, beside the turn of the same index.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Detail {
@@ -48,8 +52,8 @@ impl std::fmt::Display for Place {
     }
 }
 
-/// A presented mount and its nearest ancestor with a mount identity.
-pub type SelectionMount = (Mounted, Option<Node>);
+/// A mount, its nearest mounted ancestor and the calls enclosing its innermost use.
+pub type SelectionMount = (Mounted, Option<Node>, Vec<u32>);
 
 /// A region that keeps a declared node out of the scene now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,11 +85,10 @@ struct Locations {
 /// An app compiled once: its plan and its development source map, from which
 /// [`CoreEngine::compiled`] builds each engine without recompiling.
 pub struct Compiled {
-    directory: PathBuf,
     manifest: PathBuf,
-    plan: Plan,
-    locations: Rc<Locations>,
-    declarations: Declarations,
+    plan: exact_core_plan::PlanRef,
+    portable: std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>,
+    dev: DevState,
 }
 
 impl Compiled {
@@ -161,49 +164,50 @@ impl Compiled {
             (map.verification_table(&bytes)?, None)
         };
         let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
+        let mut dev = DevState::new(Locations { table, uses }, DEFAULT_VIEWPORT);
+        dev.directory = directory.into();
+        dev.declarations = declarations.into();
         Ok(Self {
-            directory: directory.into(),
             manifest: map.compiled_app_root().join("app.json"),
-            plan,
-            locations: Rc::new(Locations { table, uses }),
-            declarations,
+            plan: plan.into(),
+            portable: Default::default(),
+            dev,
         })
     }
 }
 
+#[derive(Clone)]
 pub(super) struct DevState {
+    pub(super) authored: bool,
+    pub(super) focused_field: Option<(exact_core::SlotId, u32)>,
+    pub(super) tracks_context: bool,
+    pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
     directory: PathBuf,
     locations: Rc<Locations>,
-    declarations: Declarations,
+    declarations: Rc<Declarations>,
     files: Vec<PathBuf>,
     details: BTreeMap<u64, Detail>,
     pub(super) viewport: Viewport,
+    /// Held only by an authored test engine whose plan binds a scroll offset.
+    scroll_requests: Option<authored_scroll::Requests>,
     #[cfg(debug_assertions)]
     visits: core::cell::Cell<usize>,
 }
 
 impl DevState {
-    fn from_compiled(app: &Compiled, viewport: Viewport) -> Self {
+    fn new(locations: Locations, viewport: Viewport) -> Self {
         Self {
-            directory: app.directory.clone(),
-            locations: app.locations.clone(),
-            declarations: app.declarations.clone(),
-            files: Vec::new(),
-            details: BTreeMap::new(),
-            viewport,
-            #[cfg(debug_assertions)]
-            visits: Default::default(),
-        }
-    }
-
-    fn from_table(table: DevelopmentTable, viewport: Viewport) -> Self {
-        Self {
+            authored: false,
+            focused_field: None,
+            tracks_context: false,
+            open_menu: None,
             directory: PathBuf::from("."),
-            locations: Rc::new(Locations { table, uses: None }),
-            declarations: BTreeMap::new(),
+            locations: locations.into(),
+            declarations: Rc::default(),
             files: Vec::new(),
             details: BTreeMap::new(),
             viewport,
+            scroll_requests: None,
             #[cfg(debug_assertions)]
             visits: Default::default(),
         }
@@ -309,23 +313,29 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        let plan = exact_core_plan::PlanRef::new(app.plan.clone());
         // A hostless test reads the wake result, so it admits `wakelock`.
         let links =
-            |column| exact_core_link::development(&plan, column, accounts).with_wakelock(true);
+            |column| exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
         let start = |column, links| {
             let host = HostInputs {
                 viewport: DEFAULT_VIEWPORT,
                 platform: Box::new(Monospace),
                 column,
             };
-            Self::selected(&plan, session, host, links)
+            if accounts || !matches!(column, StyleColumn::Web) {
+                return Self::selected(&app.plan, session, host, links);
+            }
+            Self::product_with(app.plan.clone(), session, host, links, |plan, links| {
+                app.portable
+                    .get_or_init(|| Admitted::new(plan, links))
+                    .clone()
+            })
         };
         let portable = start(StyleColumn::Web, links(StyleColumn::Web));
         let mut engine = match (portable, test) {
             #[cfg(not(exact_native))]
             (Err(_), true) => {
-                let writer = exact_core_link::app_clipboard_writer(&plan, &app.manifest)?;
+                let writer = exact_core_link::app_clipboard_writer(&app.plan, &app.manifest)?;
                 let ios = Links {
                     native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
                     ..links(StyleColumn::Ios)
@@ -334,7 +344,10 @@ impl CoreEngine {
             }
             (result, _) => result?,
         };
-        engine.inspect.dev = Some(Box::new(DevState::from_compiled(app, DEFAULT_VIEWPORT)));
+        let mut dev = app.dev.clone();
+        dev.authored = test;
+        dev.scroll_requests = (test && authored_scroll::bound(&app.plan)).then(BTreeMap::new);
+        engine.inspect.dev = Some(Box::new(dev));
         Ok(engine)
     }
 }
@@ -346,8 +359,8 @@ where
 {
     pub(super) fn install_dev_table(&mut self, bytes: &[u8], plan: &[u8]) -> Result<(), String> {
         let table = SourceMap::read_development_table(bytes, plan)?;
-        let viewport = self.current_viewport();
-        self.inspect.dev = Some(Box::new(DevState::from_table(table, viewport)));
+        let dev = DevState::new(Locations { table, uses: None }, self.current_viewport());
+        self.inspect.dev = Some(Box::new(dev));
         Ok(())
     }
 
@@ -391,7 +404,7 @@ where
         if declaration == exact_core_plan::lists::VIEW {
             return None;
         }
-        let use_id = use_id_for(session.core(), id);
+        let use_id = session.component_use_chain(id).last().copied();
         #[cfg(debug_assertions)]
         if !self.plan().component_uses.is_empty() {
             if let Some(dev) = self.inspect.dev.as_ref() {
@@ -429,6 +442,33 @@ where
             contract_revision,
             instance,
         })
+    }
+
+    /// Authored tests can address the root link receiver and focus an editor.
+    /// Direct handlers keep their normal precedence.
+    pub(super) fn authored_kind(&self, id: exact_core::SlotId, kind: EventKind) -> EventKind {
+        use EventKind::{Focus, Input, Navigate, Press};
+        let Some(session) = &self.session else {
+            return kind;
+        };
+        if !self.inspect.dev.as_ref().is_some_and(|dev| dev.authored)
+            || session.handler(id, kind).is_some()
+        {
+            return kind;
+        }
+        let root = self.view.sites.roots.first() == Some(&id);
+        match kind {
+            Input if root && session.handler(id, Navigate).is_some() => Navigate,
+            Press
+                if matches!(
+                    self.view.sites.site(session.core(), id),
+                    Some((Kind::Field, _))
+                ) =>
+            {
+                Focus
+            }
+            _ => kind,
+        }
     }
 
     pub(super) fn dev_aim_input(
@@ -485,6 +525,22 @@ where
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
                 },
             ),
+            Event::KeyboardHeight { points }
+                if self
+                    .window
+                    .env
+                    .as_ref()
+                    .map_or(0., |e| e.announced_keyboard)
+                    != points.unwrap_or(0.) =>
+            {
+                let root = *self.view.sites.roots.first()?;
+                (
+                    session.reader().get(root)?.number,
+                    EventKind::Keyboardgeometrychange,
+                )
+            }
+            Event::Field { node, action } => (*node, crate::input::field_kind(action)),
+            Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
             Event::Text { node, .. } => (*node, EventKind::Input),
             #[cfg(exact_native)]
@@ -498,20 +554,32 @@ where
                 let target = reader
                     .get(id)
                     .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
-                let handler = self
-                    .view
-                    .sites
-                    .site(session.core(), id)
-                    .and_then(|(_, site)| {
-                        let plan = &*self.plan;
-                        let row = plan.nodes.get(site.declaration as usize)?;
-                        let h = row
-                            .handlers
-                            .iter()
-                            .map(|h| plan.handler(h))
-                            .find(|h| h.event == kind)?;
-                        Some(plan.str(plan.action(h.action).name).to_string())
-                    });
+                let kind = match event {
+                    Event::Text { .. }
+                        if session.handler(id, kind).is_none()
+                            && session.handler(id, EventKind::Change).is_some() =>
+                    {
+                        EventKind::Change
+                    }
+                    #[cfg(not(exact_native))]
+                    Event::Press { .. }
+                        if session.handler(id, kind).is_none()
+                            && matches!(
+                                self.view.sites.site(session.core(), id),
+                                Some((Kind::Checkbox | Kind::Switch, _))
+                            ) =>
+                    {
+                        [EventKind::Input, EventKind::Change]
+                            .into_iter()
+                            .find(|&fallback| session.handler(id, fallback).is_some())
+                            .unwrap_or(kind)
+                    }
+                    Event::Text { .. } | Event::Press { .. } => self.authored_kind(id, kind),
+                    _ => kind,
+                };
+                let handler = session
+                    .handler(id, kind)
+                    .map(|action| self.plan.str(self.plan.action(action).name).to_string());
                 (target, handler)
             } else {
                 (None, None)
@@ -568,6 +636,7 @@ where
                 },
             );
         }
+        self.apply_authored_offsets();
     }
 
     pub(super) fn attach_write_sources(&mut self, writes: &mut [Write], pcs: &[Option<u64>]) {
@@ -656,20 +725,29 @@ where
         let Some(session) = &self.session else {
             return Ok(None);
         };
-        let mut numbers = self.view.numbers.clone();
-        let projection = self.view.sites.project::<EDITS>(
-            &session.style_reader(),
-            &self.view.entries,
-            &mut numbers,
-        )?;
+        Self::walked(session, &self.view, self.inspect.dev.as_deref()).map(Some)
+    }
+
+    /// [`Self::walk`] for a caller that holds the session apart from the engine.
+    pub(super) fn walked(
+        session: &Session<DATA, SELECT>,
+        view: &PublicationState<SELECT>,
+        dev: Option<&DevState>,
+    ) -> Result<exact_scene::Tables, String> {
+        let mut numbers = view.numbers.clone();
+        let projection =
+            view.sites
+                .project::<EDITS>(&session.style_reader(), &view.entries, &mut numbers)?;
         #[cfg(debug_assertions)]
-        if let Some(dev) = self.inspect.dev.as_ref() {
+        if let Some(dev) = dev {
             dev.visits
                 .set(dev.visits.get() + projection.tables.items.len());
         }
+        #[cfg(not(debug_assertions))]
+        let _ = dev;
         #[cfg(not(exact_native))]
-        self.view.scene.mark_input_stamp();
-        Ok(Some(projection.tables))
+        view.scene.mark_input_stamp();
+        Ok(projection.tables)
     }
 
     /// The active screen's text, in the scene's reading order, for development sessions.
@@ -801,18 +879,18 @@ where
 
     /// Every node of the current scene, in tree order; none without the source map.
     pub fn scene(&self) -> Vec<Mounted> {
-        self.mounts::<false, _>(|_| true, |mount, _| mount)
+        self.mounts::<false, _>(|_| true, |mount, _, _| mount)
     }
 
     /// The current scene's mounts in tree order with their mounted ancestry.
     pub fn selection_scene(&self) -> Vec<SelectionMount> {
-        self.mounts::<true, _>(|_| true, |mount, parent| (mount, parent))
+        self.mounts::<true, _>(|_| true, |mount, parent, outer| (mount, parent, outer))
     }
 
     /// Every node of the current scene that one of the plan sites `sites` made, in tree
     /// order, each with the keys of the rows it is in; none without the source map.
     pub fn mounted(&self, sites: &[u64]) -> Vec<Mounted> {
-        self.mounts::<false, _>(|site| sites.contains(&site), |mount, _| mount)
+        self.mounts::<false, _>(|site| sites.contains(&site), |mount, _, _| mount)
     }
 
     /// The declarations and mounted nodes made by a public source position.
@@ -842,14 +920,14 @@ where
         }
         Some(self.mounts::<false, _>(
             |_| true,
-            |mount, _| (mount.site, mount.keys.unwrap_or_default()),
+            |mount, _, _| (mount.site, mount.keys.unwrap_or_default()),
         ))
     }
 
     fn mounts<const ANCESTRY: bool, T>(
         &self,
         keep: impl Fn(u64) -> bool,
-        read: impl Fn(Mounted, Option<Node>) -> T,
+        read: impl Fn(Mounted, Option<Node>, Vec<u32>) -> T,
     ) -> Vec<T> {
         let Some(dev) = self.inspect.dev.as_ref() else {
             return Vec::new();
@@ -879,9 +957,11 @@ where
             if let Some((_, site)) = self.view.sites.site(core, id) {
                 if site.declaration != exact_core_plan::lists::VIEW {
                     let node = self.view.numbers.held(id).or_else(|| reader.number(id));
-                    let (site_id, use_id) = (u64::from(site.declaration), use_id_for(core, id));
+                    let site_id = u64::from(site.declaration);
                     if keep(site_id) {
-                        let keys = row_keys_for(core, id);
+                        let keys = crate::style_snapshot::row_keys_for(core, id);
+                        let mut outer = session.component_use_chain(id);
+                        let use_id = outer.pop();
                         let test_id = row.properties.owned(StringProperty::TestId).ok().flatten();
                         out.push(read(
                             Mounted {
@@ -892,6 +972,7 @@ where
                                 test_id,
                             },
                             if ANCESTRY { parent } else { None },
+                            outer,
                         ));
                     }
                     if ANCESTRY {
@@ -976,79 +1057,6 @@ where
             }
         }
         Some(out)
-    }
-}
-
-fn row_keys_for(core: &exact_core::CoreSession, id: exact_core::SlotId) -> Vec<String> {
-    let Some(row) = core.repeated_row(id) else {
-        return Vec::new();
-    };
-    let Some(exact_core::keyed::Scalar::Utf8(address)) = row.fields().first() else {
-        return Vec::new();
-    };
-    parse_core_row_keys(address)
-        .map(|(keys, _)| keys)
-        .unwrap_or_default()
-}
-
-fn use_id_for(core: &exact_core::CoreSession, id: exact_core::SlotId) -> Option<u32> {
-    let row = core.repeated_row(id)?;
-    let exact_core::keyed::Scalar::Utf8(address) = row.fields().first()? else {
-        return None;
-    };
-    parse_core_row_keys(address)?.1
-}
-
-fn parse_core_row_keys(address: &str) -> Option<(Vec<String>, Option<u32>)> {
-    let (mut rest, mut keys, mut use_id) = (address, Vec::new(), None);
-    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-    while !rest.is_empty() {
-        if let Some(position) = rest.strip_prefix('/') {
-            let length = digits(position);
-            if length == 0 {
-                return None;
-            }
-            rest = &position[length..];
-            continue;
-        }
-        let (length, identity) = rest.strip_prefix(':')?.split_once(':')?;
-        let length: usize = length.parse().ok()?;
-        let (identity, after) = (identity.get(..length)?, identity.get(length..)?);
-        rest = after;
-        if let Some(u) = identity
-            .strip_prefix('u')
-            .filter(|u| !u.is_empty() && digits(u) == u.len())
-        {
-            use_id = u.parse::<u32>().ok();
-            continue;
-        }
-        if digits(identity) == identity.len() {
-            continue;
-        }
-        keys.push(format_core_key(identity));
-    }
-    Some((keys, use_id))
-}
-
-fn format_core_key(identity: &str) -> String {
-    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-    let stripped = identity
-        .strip_prefix('d')
-        .and_then(|n| n.split_once(':'))
-        .and_then(|(num, key)| (!num.is_empty() && digits(num) == num.len()).then_some(key))
-        .unwrap_or(identity);
-    if let Some(text) = stripped.strip_prefix("s:") {
-        serde_json::to_string(text).unwrap_or_else(|_| format!("{text:?}"))
-    } else if let Some(num) = stripped.strip_prefix("n:") {
-        if let Ok(n) = num.parse::<f64>() {
-            format!("{}", exact_num::Shortest(if n == 0. { 0. } else { n }))
-        } else {
-            num.to_owned()
-        }
-    } else if let Some(flag) = stripped.strip_prefix("b:") {
-        flag.to_owned()
-    } else {
-        stripped.to_owned()
     }
 }
 

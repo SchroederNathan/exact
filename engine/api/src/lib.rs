@@ -192,7 +192,69 @@ pub enum Event {
     Submit {
         target: exact_scene::Target,
     },
+    /// An authored context gesture on the current test surface.
+    ContextMenu {
+        node: Node,
+    },
+    /// A resting keyboard measurement in an authored test, or release the override.
+    KeyboardHeight {
+        points: Option<f32>,
+    },
+    /// A field action from a terminal presenter, addressed through post_shown.
+    Field {
+        node: Node,
+        action: FieldAction,
+    },
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FieldAction {
+    Focus,
+    Change(String),
+    Blur,
+    Submit,
+    Control(ControlEdit),
+    Choose(Box<FieldChoice>),
+    Files(Box<FileSelection>),
+    Dialog(Box<DialogInput>),
+}
+
+/// A displayed command button, or a dismissal request addressed to the
+/// dialog itself when there is no button. The worker retains the visit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialogInput {
+    pub command: Option<String>,
+    pub name: String,
+    pub dialog: Node,
+    pub generation: u32,
+    pub top: Option<String>,
+}
+
+/// A shown file field's constraints and the session's Picked metadata.
+/// Only the presenting window can resolve the handles in this record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSelection {
+    pub accept: String,
+    pub multiple: bool,
+    pub wire: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ControlEdit {
+    Toggle,
+    Adjust { value: f64, commit: bool },
+}
+
+/// The displayed option. Equal titles or values need not identify the same child.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldChoice {
+    pub node: Node,
+    pub generation: u32,
+    pub title: String,
+    pub value: String,
+    pub enabled: bool,
+}
+
 /// Milliseconds on the session clock at input admission.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(try_from = "ArrivalRecord", into = "ArrivalRecord")]
@@ -324,6 +386,9 @@ pub enum Question {
     },
     /// The session's committed wake result (LLP 1172.008.001 D1).
     Wakelock,
+    Disabled {
+        test_id: String,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Answered {
@@ -331,6 +396,7 @@ pub enum Answered {
     Texts(Vec<String>),
     Site(Site),
     Wakelock(Wakelock),
+    Disabled(Option<bool>),
 }
 /// Whether a session wants the display kept awake: true while at least one element
 /// displayed on a visible route says `wakelock="screen"` (LLP 1172.008.001 D2).
@@ -450,10 +516,63 @@ pub enum CallFailureKind {
     BadArguments,
     Unavailable,
 }
+/// Maximum byte length of an explicit application error code on [`CallFailure`].
+pub const MAX_CALL_FAILURE_CODE_BYTES: usize = 64;
+
+/// Returns `Some(code)` when `code` is a bounded, non-empty, printable non-whitespace ASCII
+/// application error code, or `None` otherwise.
+pub fn valid_call_failure_code(code: &str) -> Option<&str> {
+    if code.is_empty()
+        || code.len() > MAX_CALL_FAILURE_CODE_BYTES
+        || !code.bytes().all(|b| b.is_ascii_graphic())
+    {
+        None
+    } else {
+        Some(code)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallFailure {
     pub kind: CallFailureKind,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_code: Option<String>,
+}
+
+impl CallFailure {
+    /// Construct a failure carrying no explicit application error code.
+    pub fn new(kind: CallFailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            source_code: None,
+        }
+    }
+
+    /// Construct a failure carrying an optional explicit application error code, dropping any
+    /// code that fails [`valid_call_failure_code`].
+    pub fn with_source_code(
+        kind: CallFailureKind,
+        message: impl Into<String>,
+        source_code: Option<String>,
+    ) -> Self {
+        let source_code = source_code.filter(|code| valid_call_failure_code(code).is_some());
+        Self {
+            kind,
+            message: message.into(),
+            source_code,
+        }
+    }
+
+    /// Returns the Contract `Failure.code` exposed for this call failure: the validated explicit
+    /// application error code when present, otherwise `"error"`.
+    pub fn failure_code(&self) -> &str {
+        self.source_code
+            .as_deref()
+            .and_then(valid_call_failure_code)
+            .unwrap_or("error")
+    }
 }
 /// A durable capability's logical work item (LLP 1177 §5, LLP 1172.008 E9).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -885,6 +1004,42 @@ pub struct SafeAreaInsets {
     pub left: f32,
 }
 
+/// AppKit's mounted session, content view and display in window points, with
+/// the physical safe area of the content view before any layout clearance.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowFrames {
+    pub session: SegmentRect,
+    pub content: SegmentRect,
+    pub display: SegmentRect,
+    pub content_safe: SafeAreaInsets,
+}
+
+/// Raw AppKit sheet measurements. All frames are in the sheet window's
+/// coordinates. The allocation supplies the pane's own safe area.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SheetGeometry {
+    pub pane: SegmentRect,
+    pub presenter: SegmentRect,
+    pub session: SegmentRect,
+    pub display: SegmentRect,
+    pub presenter_safe: SafeAreaInsets,
+    pub session_safe: SafeAreaInsets,
+    pub content: SafeAreaInsets,
+    pub screen: SafeAreaInsets,
+    pub has_screen: u32,
+}
+
+/// Extra document measurements in their own coordinate spaces. A missing
+/// source uses the authored fallback. A measured zero is authoritative.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowInsets {
+    pub content: Option<SafeAreaInsets>,
+    pub screen: Option<SafeAreaInsets>,
+    pub frames: Option<WindowFrames>,
+}
+
 /// A native host reports all four insets with the viewport before opening the
 /// first covered layout and together on each change. The browser resolves CSS
 /// `env()` itself and uses the existing viewport path.
@@ -895,6 +1050,13 @@ pub trait InsetViewport: Engine {
     /// reader it needs no layout or publication. An equal sample does no
     /// work. `Idle` means the host has no revision to take for this sample.
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict;
+    /// Replace the view, window content and display edges in one layout transaction.
+    fn resize_with_window_insets(
+        &mut self,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        window: WindowInsets,
+    ) -> Verdict;
 }
 
 /// The host's activity for a session, applied between turns.
@@ -947,3 +1109,6 @@ pub trait KeptAnswers: Engine {
     /// take changed a kept answer; `None` otherwise. Never per frame.
     fn take_kept(&mut self) -> Option<Vec<u8>>;
 }
+
+#[cfg(all(test, not(exact_core_no_std)))]
+mod call_failure_tests;

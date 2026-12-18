@@ -37,26 +37,39 @@ pub(super) fn resolve_flex_child_container(
 ) -> Option<FragmentId> {
     let tree = ctx.tree;
     let ch = it.node;
-    let epoch = tree.epoch(ch);
-    let deps = tree.deps(ch);
-    let hints = tree.hints(ch);
-    if !cold.has_patched(ch) {
-        if let Some(reused) = prev.and_then(|pf| {
-            ctx.arena
-                .reuse_child_if_matches(pf, idx, ch, epoch, child_space, deps, hints)
-        }) {
-            it.set_obs_reused_prev(true);
-            it.obs_serial = 0;
-            return Some(reused);
-        }
-    }
     it.set_obs_reused_prev(false);
-    let csolver = solver_for_display(it.child_display);
-    if let Some(cached) =
-        cold.lookup_cached(ctx.arena, ch, csolver, child_space, deps, hints, epoch)
-    {
-        it.obs_serial = 0;
-        return Some(cached);
+    if prev.is_some() || cold.has_caches() {
+        let cinfo = tree.node_info(ch);
+        if !cold.has_patched(ch) {
+            if let Some(reused) = prev.and_then(|pf| {
+                ctx.arena.reuse_child_if_matches(
+                    pf,
+                    idx,
+                    ch,
+                    cinfo.epoch,
+                    child_space,
+                    cinfo.deps,
+                    cinfo.hints,
+                )
+            }) {
+                it.set_obs_reused_prev(true);
+                it.obs_serial = 0;
+                return Some(reused);
+            }
+        }
+        let csolver = solver_for_display(it.child_display);
+        if let Some(cached) = cold.lookup_cached(
+            ctx.arena,
+            ch,
+            csolver,
+            child_space,
+            cinfo.deps,
+            cinfo.hints,
+            cinfo.epoch,
+        ) {
+            it.obs_serial = 0;
+            return Some(cached);
+        }
     }
     let child_prev = prev
         .and_then(|pf| ctx.arena.prev_child_at(pf, idx, ch))
@@ -279,6 +292,9 @@ fn simple_min_content_width(
     }
     let info = tree.node_info(node);
     let s = info.style;
+    if s.min_size[0] != LengthValue::Auto && !s.min_size[0].is_zero_px() {
+        return None;
+    }
     let calc = tree.calc_table();
     let pad = if all_zero_edges(&s.padding) {
         [ZERO; 4]
@@ -1170,7 +1186,7 @@ fn patch_row_wrap_flex(
         height: old_h + dy,
     };
     let di_target_h = (new_line_cross - ch_mt - ch_mb).max(ZERO);
-    let di_stretch = matches!(align(s, cs), AlignItems::Stretch | AlignItems::Normal);
+    let di_stretch = matches!(cs.alignment_in(s), AlignItems::Stretch | AlignItems::Normal);
     let (final_di_id, final_di_run, final_di_sz, final_di_ov, final_di_bl) =
         if di_stretch && di_target_h != nsz[1] {
             ctx.arena.release(new_id);
@@ -1270,7 +1286,7 @@ fn patch_row_wrap_flex(
             let jk = kids[j];
             let jinfo = tree.node_info(jk);
             let jst = jinfo.style;
-            let j_align = align(s, jst);
+            let j_align = jst.alignment_in(s);
             let j_stretch = matches!(j_align, AlignItems::Stretch | AlignItems::Normal)
                 && jst.size[1] == LengthValue::Auto;
             if !j_stretch {

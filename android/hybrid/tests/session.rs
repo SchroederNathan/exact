@@ -49,6 +49,86 @@ fn read_u64(bytes: &[u8], off: &mut usize) -> u64 {
 }
 
 #[test]
+fn single_line_labels_select_android_typography_without_a_font_or_line_height() {
+    for style in [r#"white-space="nowrap""#, "line-clamp=1"] {
+        let source = format!("component App:\n  view:\n    text \"a label\" {style}\n");
+        assert!(
+            exact_core_link::plan_uses_android_typography(&contract::compile(&source).unwrap()),
+            "{style}"
+        );
+    }
+}
+
+#[cfg(exact_typography)]
+#[test]
+fn line_limits_set_the_frame_and_keep_the_full_label() {
+    let source = r#"component App:
+  view:
+    column:
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" text-overflow="ellipsis" overflow="hidden" testId="nowrap"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" testId="normal"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=1 testId="clamp"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=2 text-overflow="ellipsis" testId="two"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" overflow="hidden" testId="clip"
+"#;
+    let viewport = Viewport {
+        width: 390.0,
+        height: 844.0,
+        font: 16.0,
+    };
+    let mut session = Session::boot(
+        &compile_plan(source),
+        1,
+        viewport,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    for (id, height, flags, lines) in [
+        ("nowrap", 24.0, 0xc0, 1),
+        ("normal", 72.0, 0, 0),
+        ("clamp", 24.0, 0xc0, 1),
+        ("two", 48.0, 0x80, 2),
+        ("clip", 24.0, 0x40, 1),
+    ] {
+        let node = &mirror.nodes[&mirror.by_test_id(id).unwrap()];
+        assert_eq!(&node.frame[2..], &[160.0, height], "{id}");
+        assert_eq!(node.text_flags & 0xc0, flags, "{id}");
+        assert_eq!(node.max_lines, lines, "{id}");
+        assert_eq!(
+            node.text,
+            "A line with enough words to wrap over several rows."
+        );
+    }
+}
+
+#[cfg(exact_typography)]
+#[test]
+fn single_line_labels_shrink_next_to_an_icon() {
+    let source = r#"component App:
+  view:
+    row width=200:
+      view width=40 height=24 flex-shrink=0
+      text "A line with enough words to wrap over several rows." font-size=16 line-height="24px" line-clamp=1 testId="title"
+"#;
+    let mut session = Session::boot(
+        &compile_plan(source),
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let title = &mirror.nodes[&mirror.by_test_id("title").unwrap()];
+    assert_eq!(title.frame, [40.0, 0.0, 160.0, 24.0]);
+    assert_eq!(title.text_flags & 0xc0, 0xc0);
+}
+
+#[test]
 fn boots_preloads_delivers_and_publishes_incremental_deltas() {
     let plan = compile_plan(LIST_APP);
     let urls = launch_urls(&plan, "/");
@@ -460,6 +540,83 @@ fn apk_contract_build_selects_android_package_admission() {
 }
 
 #[test]
+fn hybrid_link_keeps_the_version_script_path_in_one_argument() {
+    let script = include_str!("../build.sh");
+    let helper = &script[script.find("run_locked_cdylib_build() {").unwrap()..];
+    let helper = &helper[..helper.find("\n}").unwrap() + 2];
+    let flags = &script[script
+        .find("rustflags=\"--cfg exact_android_canvas")
+        .unwrap()..script.find("\nlink_extra_flags=").unwrap()];
+    let builds = script
+        .split("\n    (\n")
+        .filter_map(|block| block.split_once("\n    )"))
+        .filter(|(block, _)| block.contains("run_locked_cdylib_build "))
+        .map(|(block, _)| block.replace("cargo build ", "python3 probe.py "))
+        .collect::<Vec<_>>();
+    assert_eq!(builds.len(), 3);
+    let probe = format!(
+        r#"set -e
+{helper}
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cd -P "$stage"
+stage=$PWD
+root="$stage/Project SDK, copy"
+storage="$root/target/android"
+mkdir -p "$storage" unstripped
+has_native_views=0
+has_local_calls=0
+{flags}
+set -u
+android_lock="$storage/android.lock"
+world_lock="$storage/world.lock"
+pkg=test
+clang=clang
+ar_bin=ar
+links=""
+cat >probe.py <<'PY'
+import json, os, sys
+from pathlib import Path
+encoded = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
+flags = encoded.split("\x1f") if encoded is not None else os.environ["RUSTFLAGS"].split()
+maps = [f for f in flags if "--version-script" in f]
+if "--profile" in sys.argv:
+    path = Path.cwd() / "Project SDK, copy/target/android/jni.map"
+    arg = f"link-arg=--version-script={{path}}"
+    if maps != [arg] or flags[-4:] != ["-C", "link-arg=-Xlinker", "-C", arg]:
+        sys.exit(f"incorrect JNI map arguments: {{maps!r}}")
+    web = sys.argv[sys.argv.index("--profile")+1] == "web"
+    if (("panic=immediate-abort" in flags) != web or ("-Zunstable-options" in flags) != web
+            or "exact_native" not in flags):
+        sys.exit(f"incorrect Android flags: {{flags!r}}")
+elif maps or "exact_baked_shaders" not in flags or "link-arg=-Wl,-z,max-page-size=16384" not in flags:
+    sys.exit(f"incorrect surface flags: {{flags!r}}")
+Path("library.so").touch()
+print(json.dumps(dict(reason="compiler-artifact", target=dict(crate_types=["cdylib"]), filenames=["library.so"])))
+PY
+profile=web
+({})
+export CARGO_ENCODED_RUSTFLAGS="--cfg=inherited"
+profile=release
+({})
+({})
+"#,
+        builds[0], builds[1], builds[2]
+    );
+    let out = std::process::Command::new("/bin/sh")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .args(["-c", &probe])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn hybrid_build_script_handles_relative_out_paths_and_isolates_rustflags() {
     use std::process::Command;
 
@@ -621,6 +778,72 @@ for profile in release web; do test "$(args)" = "$plain"; done
         .status()
         .unwrap()
         .success());
+}
+
+#[test]
+fn missing_android_tools_are_refused_with_their_install_command() {
+    let script = include_str!("../build.sh");
+    let start = script.find("require_build_tools() {").expect("tool checks");
+    let end = start + script[start..].find("\nrequire_build_tools\n").unwrap();
+    let checks = &script[start..end];
+    let tmp = std::env::temp_dir().join(format!("exact-hybrid-tools-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    // Use only paths in this fixture, even on hosts with Android Studio installed.
+    let probe = format!(
+        r#"set -eu
+root=$PWD
+sdk="$root/sdk"
+api_level=29
+build_tools="$sdk/build-tools"
+clang="$sdk/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+kotlinc="$root/Android Studio/kotlinc/bin/kotlinc"
+kotlin_compiler_jar=""
+kotlin_stdlib="$root/Android Studio/kotlinc/lib/kotlin-stdlib.jar"
+{checks}
+refused() {{
+    if ("$1") 2> err; then exit 1; else test $? = 2; fi
+    grep -qF "$2" err
+}}
+refused require_build_tools "sdkmanager 'build-tools;37.0.0'"
+refused require_ndk "sdkmanager 'ndk;27.1.12297006'"
+refused require_kotlin "put kotlinc on PATH"
+mkdir tools
+for tool in aapt2 clang kotlinc; do printf '#!/bin/sh\n' > "tools/$tool"; chmod +x "tools/$tool"; done
+touch stdlib.jar compiler.jar
+build_tools="$root/tools"
+refused require_build_tools "zipalign"
+cp tools/aapt2 tools/zipalign
+refused require_build_tools "apksigner"
+cp tools/aapt2 tools/apksigner
+require_build_tools
+require_d8() {{ require_build_tools d8; }}
+refused require_d8 "d8"
+cp tools/aapt2 tools/d8
+require_d8
+clang="$root/tools/clang"
+kotlinc="$root/tools/kotlinc"
+refused require_kotlin "set KOTLINC and KOTLIN_STDLIB"
+kotlin_stdlib="$root/stdlib.jar"
+require_build_tools
+require_ndk
+require_kotlin
+kotlinc="$root/absent"
+kotlin_compiler_jar="$root/compiler.jar"
+require_kotlin
+"#
+    );
+    let result = std::process::Command::new("/bin/sh")
+        .args(["-c", &probe])
+        .current_dir(&tmp)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(tmp);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 #[test]

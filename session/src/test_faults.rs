@@ -20,10 +20,10 @@ impl Failure {
                 };
                 Reply::Failed { kind, message }
             }
-            Self::Call(kind) => Reply::Called(Err(CallFailure {
+            Self::Call(kind) => Reply::Called(Err(CallFailure::new(
                 kind,
-                message: format!("{name}: the verification world returned {kind:?}"),
-            })),
+                format!("{name}: the verification world returned {kind:?}"),
+            ))),
         }
     }
 
@@ -159,6 +159,7 @@ pub(crate) struct Table {
     fetch: Prefixes,
     calls: HashMap<String, Armed>,
     pub hits: Vec<Hit>,
+    pub watch_failures: bool,
     pub carrier_asks: usize,
     pub errors: Vec<String>,
     #[cfg(test)]

@@ -23,6 +23,14 @@ pub(crate) mod theme_batch;
 
 pub const DEFAULT_ALLOW_ROLES: bool = cfg!(not(any(target_os = "ios", exact_no_scene_colours)));
 
+pub(crate) fn line_height_reader(p: &Plan) -> &'static str {
+    if exact_core_plan::LineHeights::needs_theme(p) {
+        "Some(exact_core_plan::LineHeights::with_theme(exact_core_plan::themed_line_height))"
+    } else {
+        "Some(exact_core_plan::LineHeights::PLAIN)"
+    }
+}
+
 /// Parse represented fields with the same row setter as the current engine.
 /// A valid row with additional context or precision stays outside the admission domain,
 /// and so does a value a metric column decides: no column is given here.
@@ -32,12 +40,18 @@ pub fn parse(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<Declar
 
 /// Like [`parse`], rejecting platform colour roles when `allow_roles` is `false`
 /// (literal-colour Apple product emission, `LLP 1252` D2.2).
-pub fn parse_literal_colours(
-    plan: &Plan,
-    binding: &BindingsRow,
-    value: &Value,
-) -> Option<Declaration> {
-    parse_with_roles(plan, binding, value, false)
+pub fn parse_literal_colours(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
+    parse_with_roles(plan, b, value, false)
+}
+
+// A bound disabled state selects between implicit grouped button inks.
+pub(super) fn ios_literal(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
+    match (b.written, value.as_str()) {
+        (false, Some("-exact-grouped-action-color" | "-exact-grouped-symbol-tint")) => {
+            metric_literal_colours(plan, b, value, Column::Ios)
+        }
+        _ => parse_literal_colours(plan, b, value),
+    }
 }
 
 pub(crate) fn parse_with_roles_and_themes(
@@ -85,7 +99,35 @@ pub(super) fn in_column(
         if b.written {
             return None;
         }
-        let val = metrics::value(row, column);
+        let val = match (column, row.name) {
+            (Column::Ios, "grouped-row-inset" | "grouped-row-padding-end") => {
+                metrics::MetricValue::Number(
+                    exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET as _,
+                )
+            }
+            _ => metrics::value(row, column),
+        };
+        if column == Column::Mac && id == exact_kernel_style::StyleId::BackgroundColor {
+            // The named Mac surface is a tint over the window or sheet. Its
+            // opaque fallback is for hosts that cannot resolve the name.
+            let surface = match row.name {
+                "grouped-card-fill" => Some((
+                    "-exact-secondary-grouped-background",
+                    "light-dark(#00000008, #ffffff08)",
+                )),
+                "grouped-ground" | "grouped-page-ground" => {
+                    Some(("-exact-grouped-background", "transparent"))
+                }
+                _ => None,
+            };
+            if let Some((role, default)) = surface {
+                let themed = plan
+                    .theme
+                    .iter()
+                    .any(|r| plan.str(r.role).eq_ignore_ascii_case(role));
+                return Some(Value::str(if themed { role } else { default }));
+            }
+        }
         if matches!(val, metrics::MetricValue::Text("unset")) {
             return Some(Value::Option(None));
         }
@@ -215,8 +257,15 @@ fn set(
         )));
     }
     if matches!(id, K::Transition | K::LayoutTransition) {
-        if value.as_str()?.trim() != "none" {
-            return Some(Declaration::Clear);
+        let text = exact_core_plan::presentation::transition_text(value)?;
+        if text != "none" {
+            // A layout choice carries its duration; the plan fixed the rest of its timing.
+            let seconds = (id == K::LayoutTransition)
+                .then(|| exact_core_plan::presentation::layout_duration(text))
+                .flatten();
+            return Some(seconds.map_or(Declaration::Clear, |s| {
+                Declaration::Paint(super::paint::PaintOp::layout_duration(s.to_bits()))
+            }));
         }
         return Some(Declaration::Paint(super::paint::PaintOp::skip_transition(
             id == K::LayoutTransition,
@@ -341,6 +390,15 @@ fn set(
             .map(Declaration::Paint);
     }
     let box_property = super::style_operand(id).filter(|&p| box_values::supports(p));
+    // Read a computed percentage from its original text before the row setter
+    // narrows it to f32. Authored dimensions still go through box_values.
+    if box_property.is_some()
+        && id.codec() == exact_kernel_style::StyleCodec::Dimension
+        && value.as_str().is_some_and(|s| s.trim_end().ends_with('%'))
+        && super::binding_closed_values(plan, binding, |_| Some(())).is_none()
+    {
+        return super::parse_scalar_open(plan, binding, value);
+    }
     if box_property.is_none()
         && !matches!(
             id,
@@ -414,6 +472,7 @@ fn set(
                 && !lower.contains("env(-exact-")
                 && !lower.contains("var(--exact-safe-area-inset-")
                 && !exact_kernel_style::style::env::reads_local_region(&lower)
+                && !exact_kernel_style::style::env::reads_window_insets(&lower)
                 && !lower.contains(exact_kernel_style::style::env::KEYBOARD_BOTTOM))
             || (!fixed_family_token
                 && exact_kernel_style::style::theme::names(text.trim())
@@ -558,11 +617,7 @@ fn set(
                     StyleValue::Factor(n.to_bits())
                 }
                 exact_kernel_style::LineHeight::Length(n) => {
-                    let units = f64::from(n) * 64.;
-                    if units != f64::from(units as i32) || units < 0. {
-                        return None;
-                    }
-                    StyleValue::Length(units as i32)
+                    exact_core::style_ir::literal::pixel_line_height(n)?
                 }
                 _ => return None,
             },
@@ -598,6 +653,38 @@ pub fn metric(plan: &Plan, b: &BindingsRow, value: &Value, column: Column) -> Op
     metric_with_roles(plan, b, value, column, DEFAULT_ALLOW_ROLES)
 }
 
+pub(super) fn appkit_metric(
+    plan: &Plan,
+    b: &BindingsRow,
+    value: &Value,
+    column: Column,
+) -> Option<Declaration> {
+    // A grouped card uses the Mac surface and the gap between rows.
+    // Its list still shares the other Apple layout metrics.
+    let column = match (column, b.written, value.as_str()) {
+        (
+            Column::Web,
+            false,
+            Some(
+                "-exact-grouped-card-fill"
+                | "-exact-grouped-symbol-tint"
+                | "-exact-grouped-checkmark-tint"
+                | "-exact-grouped-card-radius"
+                | "-exact-grouped-separator-gap"
+                | "-exact-grouped-card-inset"
+                | "-exact-grouped-row-inset"
+                | "-exact-grouped-row-padding-end"
+                | "-exact-grouped-row-padding-block"
+                | "-exact-grouped-row-min-height"
+                | "-exact-grouped-page-ground"
+                | "-exact-grouped-ground",
+            ),
+        ) => Column::Mac,
+        _ => column,
+    };
+    metric_literal_colours(plan, b, value, column)
+}
+
 pub(super) fn metric_literal_colours(
     plan: &Plan,
     b: &BindingsRow,
@@ -614,7 +701,7 @@ pub(super) fn parse_in_column(
     column: Column,
 ) -> Option<Declaration> {
     match in_column(plan, b, value, column) {
-        Some(written) => parse_metric(plan, b, value, &written, DEFAULT_ALLOW_ROLES),
+        Some(written) => parse_metric(plan, b, value, &written, column, DEFAULT_ALLOW_ROLES),
         None => parse(plan, b, value),
     }
 }
@@ -624,30 +711,50 @@ fn parse_metric(
     b: &BindingsRow,
     value: &Value,
     written: &Value,
+    column: Column,
     allow_roles: bool,
 ) -> Option<Declaration> {
-    let parsed = parse_with_roles(plan, b, written, allow_roles)?;
-    // The metric column supplies a fallback. A UIKit product can use the web column.
-    if let Declaration::Set(length @ (StyleValue::Length(_) | StyleValue::Points(_))) = &parsed {
-        use exact_core::style_ir::StylePropId as P;
-        let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
-        if matches!(
-            (value.as_str(), super::style_operand(id)),
-            (
-                Some("-exact-grouped-card-inset"),
-                Some(P::MARGIN_LEFT | P::MARGIN_RIGHT)
-            ) | (
-                Some("-exact-grouped-section-top-first"),
-                Some(P::MARGIN_TOP)
-            )
-        ) {
-            // Fractional sheet metrics can arrive as points. Keep their layout units.
-            return Some(Declaration::Set(StyleValue::ControllerMargin(
-                length.length(0).ok()??,
-            )));
+    // A template symbol can inherit its view's live tint even when text uses
+    // literal colours. Keep explicit theme colours on the usual path.
+    let symbol_tint = !b.written
+        && matches!(
+            value.as_str(),
+            Some("-exact-grouped-symbol-tint" | "-exact-grouped-checkmark-tint")
+        )
+        && b.id == exact_kernel_style::StyleId::TextColor as u16
+        && written.as_str() == Some("AccentColor")
+        && !plan
+            .theme
+            .iter()
+            .any(|r| plan.str(r.role).eq_ignore_ascii_case("AccentColor"));
+    let parsed = parse_with_roles(plan, b, written, allow_roles || symbol_tint)?;
+    use exact_core::style_ir::StylePropId as P;
+    use exact_kernel_style::style::metrics;
+    let Declaration::Set(length @ (StyleValue::Length(_) | StyleValue::Points(_))) = &parsed else {
+        return Some(parsed);
+    };
+    let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
+    let resolved = match (value.as_str()?, super::style_operand(id)) {
+        ("-exact-grouped-card-inset", Some(P::MARGIN_LEFT | P::MARGIN_RIGHT))
+        | ("-exact-grouped-section-top-first", Some(P::MARGIN_TOP)) => {
+            StyleValue::ControllerMargin(length.length(0).ok()??)
         }
-    }
-    Some(parsed)
+        ("-exact-grouped-label-inset", Some(P::PAD_LEFT | P::PAD_RIGHT))
+            if column == Column::Ios =>
+        {
+            let metrics::MetricValue::Number(card) =
+                metrics::named("-exact-grouped-card-inset")?.ios
+            else {
+                return None;
+            };
+            StyleValue::ControllerPadding(
+                exact_core::layout_seam::point_units(card as f32).ok()?,
+                exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET * 64,
+            )
+        }
+        _ => return Some(parsed),
+    };
+    Some(Declaration::Set(resolved))
 }
 
 pub(super) fn metric_with_roles(
@@ -676,7 +783,7 @@ pub(super) fn metric_with_roles(
             return Some(Declaration::Set(StyleValue::LengthRamp(index)));
         }
     }
-    match parse_metric(plan, b, value, &written, allow_roles)? {
+    match parse_metric(plan, b, value, &written, column, allow_roles)? {
         d @ Declaration::Clear => Some(d),
         d @ Declaration::Paint(_) if is_paint => Some(d),
         d @ Declaration::Set(StyleValue::Em(_)) if row_length => Some(d),
@@ -686,6 +793,7 @@ pub(super) fn metric_with_roles(
         Declaration::Set(
             v @ (StyleValue::Length(_)
             | StyleValue::ControllerMargin(_)
+            | StyleValue::ControllerPadding(..)
             | StyleValue::Points(_)
             | StyleValue::Calc(_)
             | StyleValue::Percent(_)
@@ -912,13 +1020,35 @@ fn plan_theme_table(plan: &Plan) -> exact_kernel_style::style::theme::Table {
     )
 }
 
+// A calculation can keep its spelling when one of its theme inputs changes.
+fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<String> {
+    use exact_kernel_style::style::theme;
+    // Record the names before the host column substitutes its own base lengths.
+    let (_, mut names) = theme::recorded(|| set(p, b, v, true));
+    let word = v.as_str()?.trim();
+    if names.is_empty() && word.bytes().all(|c| c.is_ascii_alphabetic()) && !word.is_empty() {
+        names.push(word.into());
+    }
+    let mut guard = String::new();
+    for name in names {
+        // A later theme may give a keyword or a base length a new meaning.
+        let scalar = exact_core_plan::theme_fixed_scalar(p, &name);
+        guard.push_str(&format!(
+            " && exact_core_plan::theme_fixed_scalar(p, {name:?}) == {scalar:?}"
+        ));
+    }
+    Some(guard)
+}
+
 // A token can resolve to another binding's literal. Sort aliases after all
 // authored values so the literal keeps its own declaration.
 pub(super) fn guards(
     p: &Plan,
-    id: exact_kernel_style::StyleId,
+    b: &BindingsRow,
     v: &Value,
+    reads_plan: &mut bool,
 ) -> Option<impl Iterator<Item = (bool, String)>> {
+    let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
     let mut alias = None;
     let guard = match v {
         Value::Option(None) => "matches!(v, exact_plan::Value::Option(None))".into(),
@@ -926,6 +1056,12 @@ pub(super) fn guards(
             "matches!(v, exact_plan::Value::Number(n) if n.to_bits() == {})",
             n.to_bits()
         ),
+        s if id == exact_kernel_style::StyleId::LineHeight => {
+            let word = s.as_str()?.trim_ascii();
+            let inputs = height_inputs(p, b, v)?;
+            *reads_plan |= !inputs.is_empty();
+            format!("v.as_str().map(str::trim_ascii) == Some({word:?}){inputs}")
+        }
         s => {
             let raw = s.as_str()?;
             // Display consumes the keyword itself. A token's colour is never a display value.
@@ -1091,44 +1227,6 @@ pub(super) fn open_padding(
     Some(())
 }
 
-/// A helper can construct a fixed CSS expression after lowering its arguments
-/// to locals. Evaluate only straight-line templates with the plan's own text
-/// conversions. The emitted guard still compares the entire runtime string.
-pub(super) fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<Value> {
-    use exact_core_eval::{Scope, Step, Trap};
-    use exact_plan::{Opcode, Stdlib};
-    struct Closed;
-    impl Scope for Closed {
-        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
-            Err(Trap::Malformed { pc })
-        }
-        fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
-            None
-        }
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            None
-        }
-    }
-    let code = p.code(b.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
-    let mut joined = false;
-    while !reader.is_empty() {
-        let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
-        match op {
-            Opcode::Number
-            | Opcode::Str
-            | Opcode::BindLocal
-            | Opcode::LoadLocal
-            | Opcode::DropLocal
-            | Opcode::Neg
-            | Opcode::Return => {}
-            Opcode::Call if args[0] == Stdlib::ToString as u64 => {}
-            Opcode::Concat => joined = true,
-            _ => return None,
-        }
-    }
-    if !joined {
-        return None;
-    }
-    exact_core_eval::run(&exact_core_eval::lower(code).ok()?, p, &mut Closed).ok()
-}
+#[cfg(test)]
+#[path = "style_tests.rs"]
+mod tests;

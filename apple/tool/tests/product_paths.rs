@@ -161,7 +161,9 @@ fn catalogue_log(log: &str, restored: usize, total: usize) -> std::result::Resul
 fn catalogue_log_refuses_an_archive_build_on_a_warm_checkout() {
     let warm = "Apple device catalogue restored 50/50 archives";
     catalogue_log(warm, 50, 50).unwrap();
-    let seed = format!("Apple device catalogue builds rust/aarch64-apple-ios/release/libexact_apple_session.a\n{warm}");
+    let seed = format!(
+        "Apple device catalogue builds rust/aarch64-apple-ios/release/libexact_apple_session.a\n{warm}"
+    );
     assert!(catalogue_log(&seed, 50, 50)
         .unwrap_err()
         .contains("saw 1 builds"));
@@ -551,10 +553,10 @@ fn compare_device_checkouts() -> Result<()> {
         !path.try_exists().unwrap(),
         "temporary checkout survived the comparison"
     );
-    for app in ["hello", "notes"] {
+    for (app, exe) in [("hello", "Hello"), ("notes", "Notes")] {
         eprintln!(
             "{app}: original {} longer {}",
-            left[app]["files"]["Hello"], right[app]["files"]["Hello"]
+            left[app]["files"][exe], right[app]["files"][exe]
         );
     }
     let errors = compare(&left, &right);
@@ -612,7 +614,7 @@ fn linked(product: Product) -> Result<(Product, exact_apple_tool::ledger::Forbid
     let of = text.lines().next().and_then(|l| l.strip_prefix("# Path: "));
     assert_eq!(
         of.map(Path::new),
-        Some(product.bundle.join("Hello").as_path()),
+        Some(product.executable.as_path()),
         "the link map beside {} is another link's",
         product.identifier
     );
@@ -626,6 +628,36 @@ fn linked(product: Product) -> Result<(Product, exact_apple_tool::ledger::Forbid
         read.named_only().join("\n")
     );
     Ok((product, read))
+}
+
+#[test]
+#[ignore = "compares a stripped device build with the parent revision's Hello executable"]
+fn stripped_hello_adds_zero_wall_clock_bytes() -> Result<()> {
+    let baseline: u64 = std::env::var("EXACT_WALL_CLOCK_HELLO_BASELINE")
+        .expect("supply the parent's device core Hello executable_bytes")
+        .parse()
+        .unwrap();
+    let hello = build::build_core(Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    })?;
+    assert_eq!(hello.executable_bytes, baseline, "stripped Hello changed");
+    let map = exact_apple_tool::ledger::product_link_map(&hello)?;
+    for symbol in exact_apple_tool::ledger::live_symbols(&map)? {
+        let name = String::from_utf8_lossy(symbol);
+        for forbidden in [
+            "wall_clock",
+            "localtime_r",
+            "CFTimeZoneCopyDefault",
+            "CFTimeZoneGetName",
+            "CFLocaleCopyCurrent",
+            "CFLocaleGetIdentifier",
+        ] {
+            assert!(!name.contains(forbidden), "{name}");
+        }
+    }
+    Ok(())
 }
 
 /// The two clauses of LLP 1190 C8 on one pair of builds, each product built once: stripped

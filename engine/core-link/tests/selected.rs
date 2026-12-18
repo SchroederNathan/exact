@@ -345,8 +345,9 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
         (true, " scrollend=settled"),
     ] {
         for (hidden, visibility) in [(false, ""), (true, r#" visibility="hidden""#)] {
-            let source = format!(
-                r#"component App
+            for wrapper in ["", "view height=200\n        "] {
+                let source = format!(
+                    r#"component App
   state y = 0
   action moved(x: number, v: number, e: ScrollEvent)
     y = v
@@ -354,15 +355,16 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
     y = 1
   view
     scroll height=100{callback}
-      view height=200
-        text "Label"{visibility}
+      {wrapper}text "Label"{visibility}
 "#
-            );
-            let mask = generated_mask(&contract::compile(&source).unwrap());
-            assert_eq!(
-                (mask & SCROLL_ACTIONS != 0, mask & HIDDEN_TEXT != 0),
-                (scroll, hidden)
-            );
+                );
+                let mask = generated_mask(&contract::compile(&source).unwrap());
+                assert_eq!(
+                    (mask & SCROLL_ACTIONS != 0, mask & HIDDEN_TEXT != 0),
+                    (scroll, hidden),
+                    "{source}"
+                );
+            }
         }
     }
 }
@@ -1468,31 +1470,5 @@ fn a_style_only_a_typography_build_carries_selects_it_on_android() {
     assert!(!selects("font-size=20 font-weight=600"));
 }
 
-#[test]
-fn development_links_do_not_embed_app_operands_or_change_other_selections() {
-    let app = |n: u32| {
-        contract::compile(&format!(
-            "component App:\n  state n = 0\n  action increment:\n    n = n + {n}\n  view:\n    button n.toString() press=increment\n"
-        )).unwrap()
-    };
-    let first = app(1);
-    let second = app(7);
-    assert_ne!(
-        exact_core_link::emit(&first).unwrap(),
-        exact_core_link::emit(&second).unwrap()
-    );
-    for emit in [
-        exact_core_link::emit_appkit_development,
-        exact_core_link::emit_uikit_development,
-    ] {
-        let dev = emit(&first, false, false, false, false).unwrap();
-        assert_eq!(dev, emit(&second, false, false, false, false).unwrap());
-        assert!(dev.contains("body: exact_core_eval::lower"));
-        assert!(dev.contains("opcodes: exact_core_eval::supports"));
-    }
-    let android = |p: &Plan| exact_core_link::emit_module_development(p, false, false).unwrap();
-    assert_eq!(android(&first), android(&second));
-    let plain = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
-    assert_ne!(android(&first), android(&plain));
-    assert!(!android(&plain).contains("body: exact_core_eval::lower"));
-}
+#[path = "selected/bodies.rs"]
+mod bodies;

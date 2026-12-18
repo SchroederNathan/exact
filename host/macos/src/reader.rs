@@ -1,19 +1,14 @@
-//! Bundled, script-free local documents (LLP 1253.002). The resource key is the same
+//! Local documents (LLP 1253.002). The resource key is the same
 //! one-based declaration number returned by Core for a live frame.
-use exact_apple_tool::selection::literal_string;
 use exact_pkg_webview::artifact_jail::{ARTIFACT_SANDBOX_CSP, IOS_WK_BLOCK_ALL_RULE_LIST_JSON};
-use exact_plan::{BindingKind, Plan};
-use exact_schema::{NodeType, PropId};
+use exact_plan::{EventKind, Plan};
 use std::{fs, path::Path};
 
-pub(crate) fn selected(plan: &Plan) -> bool {
-    plan.nodes
-        .iter()
-        .any(|n| n.node_type == NodeType::WebView as u8)
-}
+pub(crate) use exact_core_link::reader::selected;
+use exact_schema::NodeType;
 
-/// Only declarations with a load listener post an event after measurement.
-pub(crate) fn load_listeners(plan: &Plan) -> Vec<usize> {
+/// One-based declaration numbers, shared by all instances of a frame.
+pub(crate) fn listeners(plan: &Plan, event: EventKind) -> Vec<usize> {
     plan.nodes
         .iter()
         .enumerate()
@@ -22,7 +17,7 @@ pub(crate) fn load_listeners(plan: &Plan) -> Vec<usize> {
                 && node
                     .handlers
                     .iter()
-                    .any(|id| plan.handler(id).event == exact_plan::EventKind::Load)
+                    .any(|id| plan.handler(id).event == event)
         })
         .map(|(index, _)| index + 1)
         .collect()
@@ -33,107 +28,7 @@ pub(crate) fn documents(
     app: &Path,
     origin: bool,
 ) -> Result<Vec<(usize, String)>, String> {
-    let mut docs = Vec::new();
-    if !selected(plan) {
-        return Ok(docs);
-    }
-    let root = app
-        .canonicalize()
-        .map_err(|e| format!("macOS iframe app directory: {e}"))?;
-    let refuse = |reason: &str| {
-        format!(
-        "macOS iframe {reason}. Use a bundled HTML file or a data:text/html source with sandbox=\"\" in a native Core app."
-    )
-    };
-    if origin {
-        return Err(refuse("requires native Core"));
-    }
-    if root.join("delivery.json").is_file() {
-        return Err("macOS iframe documents must ship with their plan. Remove delivery.json and distribute a new app bundle when the document changes.".into());
-    }
-    for (index, node) in plan.nodes.iter().enumerate() {
-        if node.node_type != NodeType::WebView as u8 {
-            continue;
-        }
-        if node
-            .handlers
-            .iter()
-            .any(|id| plan.handler(id).event != exact_plan::EventKind::Load)
-        {
-            return Err(refuse("cannot host guest event handlers"));
-        }
-        let mut src = None;
-        let mut sandbox = None;
-        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
-            if binding.kind != BindingKind::Prop {
-                continue;
-            }
-            match PropId::from_wire(binding.id) {
-                Some(PropId::Src) => src = Some(literal_string(plan, binding.expr)),
-                Some(PropId::Sandbox) => sandbox = literal_string(plan, binding.expr),
-                Some(prop)
-                    if [
-                        "partition",
-                        "zoom",
-                        "name",
-                        "appleAllowsBackForwardNavigationGestures",
-                        "appleAllowsMagnification",
-                        "appleInactiveSchedulingPolicy",
-                    ]
-                    .iter()
-                    .any(|key| PropId::from_name(key) == Some(prop)) =>
-                {
-                    return Err(refuse("cannot use browser or partition settings"));
-                }
-                _ => {}
-            }
-        }
-        if sandbox != Some("") {
-            return Err(refuse("requires an explicit empty sandbox"));
-        }
-        let Some(src) = src.ok_or_else(|| refuse("requires a source"))? else {
-            // Computed sources can only supply HTML data. They never name bundle files.
-            continue;
-        };
-        if let Some((header, _)) = src.split_once(',') {
-            if matches!(
-                header.to_ascii_lowercase().as_str(),
-                "data:text/html"
-                    | "data:text/html;charset=utf-8"
-                    | "data:text/html;base64"
-                    | "data:text/html;charset=utf-8;base64"
-            ) {
-                continue;
-            }
-        }
-        let path = src
-            .strip_prefix("app:/")
-            .or_else(|| src.strip_prefix('/'))
-            .unwrap_or(src);
-        let path = path.strip_prefix("./").unwrap_or(path);
-        if path.contains([':', '?', '#', '\\'])
-            || path.split('/').any(|s| matches!(s, "" | "." | ".."))
-            || !matches!(
-                Path::new(path).extension().and_then(|e| e.to_str()),
-                Some("html" | "htm")
-            )
-        {
-            return Err(refuse(
-                "requires a local HTML file inside the app directory",
-            ));
-        }
-        let file = root
-            .join(path)
-            .canonicalize()
-            .map_err(|e| refuse(&format!("cannot read {src:?} ({e})")))?;
-        if !file.starts_with(&root) || !file.is_file() {
-            return Err(refuse("must resolve to a file inside the app directory"));
-        }
-        let body = fs::read_to_string(file)
-            .map_err(|e| refuse(&format!("requires UTF-8 HTML at {src:?} ({e})")))?;
-        docs.push((index + 1, body));
-    }
-    Ok(docs)
+    exact_core_link::reader::documents(plan, app, origin, "macOS", true)
 }
 
 pub(crate) fn bundle(docs: &[(usize, String)], resources: &Path) -> Result<(), String> {
@@ -146,6 +41,28 @@ pub(crate) fn bundle(docs: &[(usize, String)], resources: &Path) -> Result<(), S
 }
 
 pub(crate) fn emit(selected: &crate::build::SelectedPlan, header: &mut String, swift: &mut String) {
+    if selected.prewarm_reader {
+        swift.push_str(include_str!("../swift/ReaderPreparation.swift"));
+        swift.push_str(&format!(
+            r#"
+@MainActor struct AppReaderPreparation {{
+  let next = ExactWebViewPreparation(scripts: {}, rules: {IOS_WK_BLOCK_ALL_RULE_LIST_JSON:?})
+  func start() {{ next.start() }}
+  func close() {{ next.close() }}
+}}
+"#,
+            !selected.reader_messages.is_empty()
+        ));
+    } else {
+        swift.push_str(
+            r#"
+struct AppReaderPreparation {
+  @inline(__always) func start() {}
+  @inline(__always) func close() {}
+}
+"#,
+        );
+    }
     if !selected.webview {
         swift.push_str(
             r#"
@@ -182,6 +99,7 @@ pub(crate) fn emit(selected: &crate::build::SelectedPlan, header: &mut String, s
   return old as? ExactWebViewReader ?? ExactWebViewReader(frame: .zero)
 }
 @MainActor func closeMacReaders(_ host: SessionView) {
+  host.readerPreparation.close()
   for case let reader as ExactWebViewReader in host.views.values { reader.detach() }
 }
 @MainActor func configureMacReader(
@@ -199,7 +117,52 @@ pub(crate) fn emit(selected: &crate::build::SelectedPlan, header: &mut String, s
   let source = stringBytes {
     exact_snapshot_side_text(snapshot.raw, SceneTable.webviewsource.rawValue, UInt64(id), $0)
   }
-  reader.present(
+"#);
+    if !selected.reader_loads.is_empty() || !selected.reader_messages.is_empty() {
+        swift.push_str(r#"  let send: @MainActor (SceneNativeEvent, [UInt32]?, String) -> Bool = { [weak host, weak reader] kind, listeners, value in
+    guard let host, let reader, listeners?.contains(doc) != false,
+      let current = host.session, !host.retired, host.views[id] === reader,
+      let shown = host.snapshot, shown.header.session == sessionID,
+      shown.node(id)?.generation == target.generation,
+      macReaderPolicy(current, sessionID, &target) == doc else { return true }
+    let event = ExactSceneTarget(revision: shown.header.revision, node: id, generation: target.generation)
+    guard postAppNativeEvent(current, event, kind.rawValue, value, shown) else {
+      return !macCoreOffMain
+    }
+    host.take()
+    return true
+  }
+"#);
+    }
+    let scripted = !selected.reader_messages.is_empty();
+    if scripted {
+        swift.push_str(&format!(
+            r#"  let scripted = [UInt32]({:?}).contains(doc)
+  let receive: (@MainActor (String?) -> Bool)?
+  if scripted {{
+    receive = {{ value in
+"#,
+            selected.reader_messages
+        ));
+        if selected.reader_closes.is_empty() {
+            swift.push_str("      guard let value else { return true }\n");
+        } else {
+            swift.push_str(&format!(
+                "      guard let value else {{ return send(SceneNativeEvent.close, {:?}, \"\") }}\n",
+                selected.reader_closes
+            ));
+        }
+        swift.push_str(
+            r#"      return send(SceneNativeEvent.message, nil, value)
+    }
+  } else {
+    receive = nil
+  }
+"#,
+        );
+    }
+    swift.push_str(
+        r#"  reader.present(
     session: sessionID, node: id, generation: node.generation, document: doc,
     source: source, width: node.width,
     policy: { [weak host, weak reader] in
@@ -210,33 +173,38 @@ pub(crate) fn emit(selected: &crate::build::SelectedPlan, header: &mut String, s
     resized: { [weak host, weak reader] width, height in
       guard let host, !host.retired, let reader, host.views[id] === reader,
         let current = host.session else { return true }
-      "#);
+      "#,
+    );
     swift.push_str(post);
     swift.push_str(
         r#"
     },
 "#,
     );
-    if !selected.reader_loads.is_empty() {
-        swift.push_str(&format!(
-            "    loaded: {{ [weak host, weak reader] in\n      guard {:?}.contains(doc) else {{ return true }}\n",
-            selected.reader_loads
-        ));
-        swift.push_str(r#"      guard let host, !host.retired, let reader, host.views[id] === reader,
-        let current = host.session, let shown = host.snapshot,
-        shown.header.session == sessionID, shown.node(id)?.generation == target.generation,
-        macReaderPolicy(current, sessionID, &target) == doc else { return true }
-      let event = ExactSceneTarget(revision: shown.header.revision, node: id, generation: target.generation)
-      guard postAppNativeEvent(current, event, SceneNativeEvent.load.rawValue, "", shown) else {
-        return !macCoreOffMain
-      }
-      host.take()
-      return true
-    },
-"#);
+    if !selected.reader_loads.is_empty() || scripted {
+        swift.push_str(r#"    loaded: "#);
+        if selected.reader_loads.is_empty() {
+            swift.push_str("nil,\n");
+        } else {
+            swift.push_str(&format!(
+                "{{ send(SceneNativeEvent.load, {:?}, \"\") }},\n",
+                selected.reader_loads
+            ));
+        }
+        if scripted {
+            swift.push_str("    receive: receive,\n");
+        }
+    }
+    if selected.prewarm_reader {
+        swift.push_str("    prepared: host.readerPreparation.next.take,\n");
     }
     let csp = ARTIFACT_SANDBOX_CSP.replace("script-src 'unsafe-inline'", "script-src 'none'");
+    let policy = if scripted {
+        format!("scripted ? {ARTIFACT_SANDBOX_CSP:?} : {csp:?}")
+    } else {
+        format!("{csp:?}")
+    };
     swift.push_str(&format!(
-        "    csp: {csp:?}, rules: {IOS_WK_BLOCK_ALL_RULE_LIST_JSON:?})\n  return true\n}}\n"
+        "    csp: {policy}, rules: {IOS_WK_BLOCK_ALL_RULE_LIST_JSON:?})\n  return true\n}}\n"
     ));
 }

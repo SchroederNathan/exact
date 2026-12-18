@@ -1,6 +1,6 @@
 # Rules
 
-These rules bind every change: P1 to P3 and P9 to P19 of [LLP 1172](../llp/1172-exact-at-full-speed.rfc.md), each with its check, and the three rules of scope below. Until a check exists, a reviewer applies its rule.
+These rules bind every change: P1 to P3 and P9 to P19 of [LLP 1172](../llp/1172-exact-at-full-speed.rfc.md), each with its check, the three rules of scope, and the rules for privacy and for readying a change below. Until a check exists, a reviewer applies its rule.
 
 ## Scope
 
@@ -33,6 +33,8 @@ What crosses a boundary is a record generated from the schema.
 ## P9. Pay for what you use
 
 A feature an app does not use costs it no bytes, launch time or runtime work. An optional subsystem is its own link unit, reached only from the generated registry: no cargo features on core crates, no constructor-time registries, and on Apple Swift no new `#if` feature or acceptance matrices inside `SessionView` (route optional hooks through generated `Links.swift` stubs). An always-on feature is a recorded exception, with both reasons.
+
+Use the [source growth rubric](../llp/1177.010.000-reviewing-source-growth.principle.md) to review shared and optional code separately.
 
 *Checked by:* ratchets on hello's size, launch and web bytes (LLP 1172.006 E9); an unused package's cost, gated at zero (E12); Swift preprocessor and formatting checks in `apple/tests/source_contract.rs`.
 
@@ -101,3 +103,9 @@ Every node, style value, write and refusal carries the source range that made it
 Everything here is written as if public: no people's names, no other framework, nothing private.
 
 *Checked by:* the merge queue's privacy check (LLP 1177 §6).
+
+## Readying a change
+
+Before a change is pushed for review, and again on its final diff before it lands, its code is simplified, its tests follow [`TESTING.md`](../TESTING.md), and its prose follows the [writing guidelines](../AGENTS.md#writing).
+
+*Checked by:* review.

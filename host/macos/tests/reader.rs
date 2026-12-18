@@ -8,6 +8,24 @@ fn frame(attrs: &str) -> exact_plan::Plan {
 }
 
 #[test]
+fn preparing_a_reader_requires_a_manifest_request_and_a_document() {
+    let enabled = r#"{"host":{"macos":{"prewarmReader":true}}}"#;
+    let config = MacosAppConfig::parse_json(enabled, "reader").unwrap();
+    let cold = MacosAppConfig::defaults_for("reader");
+    let passive = frame(r#""data:text/html,Hello" sandbox="""#);
+    let text = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    for release in [false, true] {
+        let links = |plan, cfg: &MacosAppConfig| emit_links(&select_for_plan(plan, cfg, release)).1;
+        assert!(links(&passive, &config).contains("ExactWebViewPreparation("));
+        assert!(links(&passive, &config).contains("class ExactWebViewPreparation"));
+        assert!(!links(&passive, &cold).contains("ExactWebViewPreparation"));
+        assert!(!links(&text, &config).contains("ExactWebViewPreparation"));
+    }
+    let invalid = enabled.replace("true", r#""yes""#);
+    assert!(MacosAppConfig::parse_json(&invalid, "reader").is_err());
+}
+
+#[test]
 fn bundled_reader_admission_and_selected_hooks_agree() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("message.html"), "<p>Hello</p>").unwrap();
@@ -106,6 +124,48 @@ fn seeded_reader_reports_load_without_granting_guest_messages() {
 }
 
 #[test]
+fn scripted_reader_needs_an_explicit_message_channel_and_a_local_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"component App:
+  state note = "Waiting"
+  state body = "data:text/html,First"
+  action receive(data: string):
+    note = data
+  action closed:
+    note = "Closed"
+  view:
+    column:
+      text note
+      iframe src=body sandbox="allow-scripts" message=receive close=closed
+      iframe "data:text/html,Passive" sandbox=""
+"#;
+    let plan = contract::compile(source).unwrap();
+    admit_plan(&plan, dir.path(), false).unwrap();
+    let cfg = MacosAppConfig::defaults_for("reader");
+    let selected = select_for_plan(&plan, &cfg, true);
+    let (_, swift) = emit_links(&selected);
+    assert!(selected.native_hints);
+    assert!(swift.contains("SceneNativeEvent.message"));
+    assert!(swift.contains("SceneNativeEvent.close"));
+    assert!(!swift.contains("SceneNativeEvent.load"));
+    let (_, passive) = emit_links(&select_for_plan(
+        &frame(r#""data:text/html,Passive" sandbox="""#),
+        &cfg,
+        true,
+    ));
+    assert!(!passive.contains("SceneNativeEvent.message"));
+    for other in [
+        source.replace("allow-scripts", ""),
+        source.replace("allow-scripts", "allow-scripts allow-same-origin"),
+        source.replace("src=body", r#""https://example.invalid""#),
+        source.replace(" message=receive", ""),
+    ] {
+        let plan = contract::compile(&other).unwrap();
+        assert!(admit_plan(&plan, dir.path(), false).is_err(), "{other}");
+    }
+}
+
+#[test]
 fn seeded_unsupported_frames_are_refused_before_build() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("message.html"), "<p>Hello</p>").unwrap();
@@ -143,12 +203,28 @@ fn seeded_local_policy_is_single_use_and_drops_stale_decisions() {
     use std::process::Command;
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("policy");
+    // An app-owned provider makes ExactModules importable without the package embed stubs.
     assert!(Command::new("xcrun")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
             "swiftc",
             "-swift-version",
             "6",
+            "-emit-module",
+            "-module-name",
+            "ExactModules",
+            "../../modules/apple-runtime/ExactModules.swift",
+            "-emit-module-path",
+        ])
+        .arg(dir.path().join("ExactModules.swiftmodule"))
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("xcrun")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["swiftc", "-swift-version", "6", "-I",])
+        .arg(dir.path())
+        .args([
             "../../modules/packages/webview/swift/ExactWebView.swift",
             "tests/ReaderPolicy.swift",
             "-o"

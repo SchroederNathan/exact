@@ -41,13 +41,6 @@ fn sim_target() -> String {
     format!("{swift_arch}-apple-ios16.0-simulator")
 }
 
-fn run_on_sim(sim: &Simulator, bin: &Path) -> std::process::Output {
-    Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.id, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn")
-}
-
 const KEYBOARD_LINKS_SWIFT: &str = r#"
 import UIKit
 
@@ -103,6 +96,11 @@ struct ExactViewportSample {
   var preferences: UInt32 = 0
 }
 struct ExactColumnRect { var column: UInt32 = 0; var x_px: Float = 0; var width_px: Float = 0; var visible: Bool = false }
+struct ExactNativeBand {}
+func exact_session_resize_placed_chain(
+  _ session: UnsafeMutableRawPointer?, _ sample: UnsafePointer<ExactViewportSample>?, _ gap: Float,
+  _ bands: UnsafePointer<ExactNativeBand>?, _ count: Int
+) -> Int32 { fatalError("keyboard-only plan sent a native hierarchy") }
 func exact_session_resize_placed(
   _ session: UnsafeMutableRawPointer?, _ sample: UnsafePointer<ExactViewportSample>?, _ gap: Float
 ) -> Int32 {
@@ -150,6 +148,7 @@ struct ExactSceneNode {
   var generation: UInt32 = 1
 }
 struct FocusScene {
+  var generation: UInt32 = 1
   var flags = 0
   var blocked = false
   func node(_ id: UInt32) -> FocusScene? { id == 7 ? self : nil }
@@ -164,14 +163,30 @@ struct FocusScene {
   weak var editor: UISearchTextField?
   weak var host: SessionView?
   let id: UInt32 = 7
+  func current(_ bar: UISearchBar) -> SessionView? {
+    guard let host, let editor, host.views[id] === editor else { return nil }
+    return host
+  }
 }
 final class HeaderSearch: UISearchController {
+  override var isActive: Bool {
+    get { openSearch }
+    set { openSearch = newValue }
+  }
+  var openSearch = true
   let events = SearchEvents()
 }
 final class SearchEditor: UISearchTextField, TextInputView {
   var textInputHost: SessionView? { searchFieldOwner(self) }
   var textInputIsEnabled: Bool { true }
-  override var isFirstResponder: Bool { true }
+  var editingNow = true
+  var attempts = 0
+  override var isFirstResponder: Bool { editingNow }
+  override func becomeFirstResponder() -> Bool {
+    attempts += 1
+    editingNow = true
+    return true
+  }
   var dismissed = false
   override func endEditing(_ force: Bool) -> Bool {
     dismissed = true
@@ -203,17 +218,28 @@ func takeFieldCommands(_ owner: UnsafeMutableRawPointer, _ buffer: UnsafeMutable
   return 2
 }
 func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement, _ buffer: UnsafeMutableRawPointer, _ receive: Receive) -> UInt32 {
-  if ack.revision != 9 { return 0 }
-  receive(buffer, 2, 7)
+  switch ack.revision {
+  case 9: receive(buffer, 2, 7)
+  case 10: receive(buffer, 3, 0)
+  case 11: receive(buffer, 60, 7)
+  default: return 0
+  }
   return 1
 }
 #endif
 
 final class SessionView: UIView {
   #if VIEWPORT
+    var rotatingFrom: CGSize?
     let session = UnsafeMutableRawPointer(bitPattern: 1)
     var views: [UInt32: UIView] = [:]
+    struct Insets {
+      struct Contribution { var keyboard = true }
+      var applied: [UInt32: Contribution] = [:]
+    }
+    var scrollInsets = Insets()
     var snapshot: FocusScene? = FocusScene()
+    func textInputPermitsEdit(_ input: UITextField) -> Bool { input.isEnabled }
     var calls: [String] = []
     override func endEditing(_ force: Bool) -> Bool {
       calls.append(force ? "forced" : "blur")
@@ -253,6 +279,10 @@ final class SessionView: UIView {
 final class KeyboardField: UITextField {
   var mockEditing = false
   override var isFirstResponder: Bool { mockEditing }
+}
+
+final class ActiveNote: UITextView {
+  override var isFirstResponder: Bool { true }
 }
 
 final class KeyboardWindow: UIWindow {
@@ -341,6 +371,37 @@ struct KeyboardResizeMain {
       session.mockFocus = false
       session.applyAutofocus(candidates, owner: UnsafeMutableRawPointer(bitPattern: 2)!)
       check(session.calls.isEmpty, "stale owner cannot take focus")
+      editor.removeFromSuperview()
+      session.snapshot?.flags = SceneFlag.autofocus
+      session.applyAutofocus(candidates, owner: owner)
+      check(session.calls.isEmpty, "a detached field cannot take focus")
+      session.addSubview(editor)
+      finishQueuedWork()
+      check(session.calls == ["focus"], "a newly presented editor must focus on attachment")
+      session.calls.removeAll()
+      editor.removeFromSuperview()
+      session.applyAutofocus(candidates, owner: owner)
+      session.snapshot?.generation = 2
+      session.addSubview(editor)
+      finishQueuedWork()
+      check(session.calls.isEmpty, "a replacement generation cannot inherit a focus request")
+      for revision: UInt64 in [10, 11] {
+        editor.removeFromSuperview()
+        session.applyAutofocus(candidates, owner: owner)
+        let request = ExactSceneAcknowledgement(revision: revision)
+        check(session.applyFieldCommands(owner, request), "missing explicit editor request")
+        session.addSubview(editor)
+        finishQueuedWork()
+        check(session.calls.isEmpty, "dismissal or selection must cancel focus before attachment")
+      }
+      editor.removeFromSuperview()
+      session.applyAutofocus(candidates, owner: owner)
+      session.addSubview(editor)
+      session.mockFocus = true
+      finishQueuedWork()
+      check(session.calls.isEmpty, "a responder acquired before the retry keeps focus")
+      session.mockFocus = false
+      session.snapshot?.flags = 0
       candidates.removeAll()
       session.collectAutofocus(ExactSceneNode(generation: 2), replacing: first, into: &candidates)
       session.applyAutofocus([8] + candidates + candidates, owner: owner)
@@ -553,10 +614,13 @@ struct KeyboardResizeMain {
       session.applyFieldCommands(owner, nil)
       window.current = true
       check(session.calls.isEmpty, "an inactive window cannot dismiss a presented editor")
+      editor.mockEditing = false
       editor.tag = 8
       session.applyFieldCommands(owner, nil)
       editor.tag = 7
       check(session.calls.isEmpty, "a different node tag cannot receive field commands")
+      session.applyEditorCommand(2, 7)
+      editor.mockEditing = true
       session.applyFieldCommands(owner, nil)
       check(session.calls == ["focus", "editor blur"], "presented editor must receive focus and local dismissal")
       session.calls.removeAll()
@@ -607,6 +671,57 @@ struct KeyboardResizeMain {
       check(floatingSearchEditor(nav) == nil, "retired field remained accessible")
       session.views[binding.id] = search
       session.addSubview(search)
+      func moveSidebar(_ change: () -> Void) {
+        preserveSidebarEdit(nav)
+        search.editingNow = false
+        change()
+        finishQueuedWork()
+      }
+      moveSidebar {}
+      check(search.editingNow && search.attempts == 1, "moving the sidebar ended an active edit")
+      moveSidebar { search.editingNow = true }
+      check(search.attempts == 1, "duplicated native focus")
+      moveSidebar { searchController.openSearch = false }
+      searchController.openSearch = true
+      moveSidebar {}
+      check(!search.editingNow, "a dismissed search reopened on the next move")
+      search.editingNow = true
+      moveSidebar { peer.mockFocus = true }
+      peer.mockFocus = false
+      check(!search.editingNow, "sidebar took focus from another editor")
+      search.editingNow = true
+      moveSidebar { session.views.removeValue(forKey: binding.id) }
+      session.views[binding.id] = search
+      check(!search.editingNow, "sidebar revived a retired field")
+      search.editingNow = true
+      moveSidebar { search.isEnabled = false }
+      search.isEnabled = true
+      check(!search.editingNow, "sidebar resumed disabled input")
+      search.editingNow = true
+      moveSidebar { window.current = false }
+      window.current = true
+      check(!search.editingNow, "inactive window restored an edit")
+      // An active search can continue with a new toolbar field. A UITextRange
+      // from the previous input cannot identify a selection in its replacement.
+      let nextField = SearchEditor()
+      session.addSubview(nextField)
+      nextField.editingNow = false
+      search.editingNow = true
+      search.text = "🌲Alps"
+      nextField.text = search.text
+      let start = search.position(from: search.beginningOfDocument, offset: 2)!
+      let end = search.position(from: search.beginningOfDocument, offset: 4)!
+      search.selectedTextRange = search.textRange(from: start, to: end)
+      moveSidebar {
+        binding.editor = nextField
+        session.views[binding.id] = nextField
+      }
+      check(nextField.editingNow && !search.editingNow, "replacement field lost the edit")
+      check(nextField.selectedTextRange.flatMap { nextField.text(in: $0) } == "Al", "replacement field lost the selection")
+      nextField.removeFromSuperview()
+      binding.editor = search
+      session.views[binding.id] = search
+      search.editingNow = true
       NotificationCenter.default.post(name: UITextField.textDidBeginEditingNotification, object: search)
       postKeyboard(UIResponder.keyboardWillShowNotification, screenRect: openRect)
       let replacementSearch = UISearchTextField()
@@ -742,6 +857,43 @@ struct KeyboardResizeMain {
 
     root.guideReady = true
 
+    // The docked inset can disappear while the keyboard still intersects the window.
+    let narrow = CGRect(x: 70, y: 604, width: 320, height: 240)
+    for floating in [CGRect(x: 0, y: 300, width: 390, height: 240), narrow] {
+      for resignBeforeMove in [true, false] {
+        session.rested.removeAll()
+        session.mockFocus = true
+        postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+        postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
+        session.mockFocus = !resignBeforeMove
+        postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: floating)
+        session.mockFocus = false
+        postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: floating)
+        check(session.lastResize == root.bounds && FoldHost.sampleKeyboardHeight(of: session) == 0
+          && session.rested == [336, 0],
+          "undocking must clear settled height after resignation, got \(session.rested)")
+        postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: nil)
+        postKeyboard(UIResponder.keyboardDidHideNotification, screenRect: nil)
+        postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+        postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
+        check(session.rested == [336, 0], "hide or unfocused redock revived the old recipient")
+      }
+    }
+
+    session.mockFocus = true
+    session.rested.removeAll()
+    for frame in [openRect, narrow, openRect] {
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: frame)
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: frame)
+    }
+    check(session.rested == [336, 0, 336], "redock must reacquire the focused session")
+    postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: narrow)
+    NotificationCenter.default.post(name: UIResponder.keyboardDidChangeFrameNotification, object: nil,
+      userInfo: [UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: narrow)])
+    postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+    postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: narrow)
+    check(session.rested == [336, 0, 336], "redock must cancel queued and late undock completions")
+
     // 8. Offset window (Split View / Stage Manager): window sits at y=100..800, docked keyboard
     //    at y=700..1024 covers bottom 100pt -> SessionView shrinks from 700 to 600.
     do {
@@ -773,6 +925,96 @@ struct KeyboardResizeMain {
       splitWindow.isHidden = true
       splitWindow.rootViewController = nil
     }
+
+    #if SCROLL
+      // A tall editor can straddle both edges. UIKit owns the insertion point.
+      let noteController = ScreenController()
+      let panel = FakeRootView(frame: root.bounds)
+      noteController.view = panel
+      KeyboardHost.ensure(on: noteController)
+      let phone = KeyboardWindow(frame: panel.bounds)
+      phone.rootViewController = noteController
+      phone.isHidden = false
+      let body = SessionView(frame: panel.bounds, identity: 4)
+      panel.addSubview(body)
+      noteController.sessions = [body]
+      let list = UIScrollView(frame: panel.bounds)
+      list.contentInsetAdjustmentBehavior = .never
+      list.contentSize = CGSize(width: 390, height: 1200)
+      body.addSubview(list)
+      let note = ActiveNote(frame: CGRect(x: 16, y: 570, width: 358, height: 160))
+      note.text = "Visible insertion point"
+      note.selectedRange = NSRange(location: 7, length: 0)
+      list.addSubview(note)
+      panel.layoutIfNeeded()
+      func caretVisible() -> Bool {
+        let caret = note.caretRect(for: note.selectedTextRange!.end)
+        return !caret.isEmpty && list.bounds.inset(by: list.adjustedContentInset)
+          .contains(note.convert(caret, to: list))
+      }
+      check(caretVisible(), "the editor must start visible")
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
+      // The native keyboard can settle before the port receives its inset.
+      list.contentInset = UIEdgeInsets(top: 78, left: 0, bottom: 336, right: 0)
+      check(!caretVisible(), "the new inset must cover the caret")
+      KeyboardHost.revealCaret(in: list, owner: body, previous: nil, clearance: 336)
+      check(caretVisible(), "docked keyboard left the insertion point covered")
+      let visible = list.bounds.inset(by: list.adjustedContentInset)
+      check(visible.contains(note.frame), "a short editor must fit above the keyboard")
+      list.contentOffset = .zero
+      list.contentInset.bottom = 662
+      KeyboardHost.revealCaret(in: list, owner: body, previous: 336, clearance: 662)
+      let clip = list.bounds.inset(by: list.adjustedContentInset)
+      check(caretVisible() && note.frame.intersection(clip).height == clip.height,
+        "a tall editor must expose its caret and fill the available height")
+      // Another line can move below the same keyboard without a new inset.
+      list.tag = 8
+      note.tag = 9
+      body.views[8] = list
+      body.views[9] = note
+      note.text = "One\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight"
+      note.selectedRange = NSRange(location: note.text.utf16.count, length: 0)
+      note.layoutIfNeeded()
+      check(!caretVisible(), "the last line must start below the keyboard")
+      let before = list.contentOffset
+      revealEditedCaret(note, in: body)
+      check(list.contentOffset == before, "an uncovered list followed an edit")
+      body.scrollInsets.applied[8] = .init()
+      body.views[9] = nil
+      revealEditedCaret(note, in: body)
+      check(list.contentOffset == before, "a retired editor moved the list")
+      body.views[9] = note
+      phone.current = false
+      revealEditedCaret(note, in: body)
+      check(list.contentOffset == before, "an inactive window followed an edit")
+      phone.current = true
+      revealEditedCaret(note, in: body)
+      check(caretVisible(), "typing below the keyboard left the last line covered")
+      list.contentOffset = .zero
+      panel.setNeedsLayout()
+      panel.layoutIfNeeded()
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
+      KeyboardHost.revealCaret(in: list, owner: body, previous: 662, clearance: 662)
+      check(list.contentOffset == .zero, "unchanged keyboard reclaimed a manual scroll")
+      // A content resize spends the keyboard clearance in the frame.
+      body.scrollInsets.applied.removeAll()
+      list.contentInset = .zero
+      list.frame = CGRect(x: 0, y: 404, width: 390, height: 100)
+      list.contentOffset = .zero
+      revealEditedCaret(note, in: body)
+      check(list.contentOffset == .zero, "an unrelated port followed the keyboard")
+      list.frame.size.height = 104
+      revealEditedCaret(note, in: body)
+      check(caretVisible(), "an edit stayed below the resized viewport")
+      list.contentOffset = .zero
+      revealResizedEditor(list, in: body)
+      check(caretVisible() && list.contentInset == .zero,
+        "a shorter port must reveal the caret without a second inset")
+      phone.isHidden = true
+      phone.rootViewController = nil
+    #endif
 
     // 9. Releasing a ScreenController deallocates both controller and associated KeyboardHost
     //    without retain cycles and removes keyboard observers cleanly.
@@ -824,7 +1066,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         .unwrap();
     let end = search.find("@MainActor\nfunc applySearchGate(").unwrap();
     let owners = &search[start..end];
-    let kb_src = format!("{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
+    let (rotation, _) = include_str!("../../swift/Viewport.swift")
+        .split_once("#if SCROLL && VIEWPORT")
+        .unwrap();
+    let kb_src = format!("{rotation}\n{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
     let fold_src = fs::read_to_string(swift_dir.join("FoldHost.swift")).unwrap();
 
     let compile_full = |dir: &Path, kb: &str, name: &str| -> PathBuf {
@@ -853,6 +1098,8 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
                 "VIEWPORT",
                 "-D",
                 "FIELD",
+                "-D",
+                "SCROLL",
                 "-D",
                 "REFERENCE",
                 app_path.to_str().unwrap(),
@@ -930,6 +1177,29 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
 
     let bin = compile_full(tmp.path(), &kb_src, "ios_keyboard_resize");
 
+    let clipped = kb_src.replace(
+        "scroll.scrollRectToVisible(target, animated: false)",
+        "scroll.scrollRectToVisible(caret, animated: false)",
+    );
+    assert_ne!(clipped, kb_src);
+    let clipped_bin = compile_full(tmp.path(), &clipped, "keyboard_clipped_editor");
+    let covered = kb_src.replace(
+        "scroll.scrollRectToVisible(target, animated: false)",
+        "_ = target",
+    );
+    assert_ne!(covered, kb_src);
+    let covered_bin = compile_full(tmp.path(), &covered, "keyboard_covered_caret");
+    let idle = kb_src.replace("KeyboardHost.reveal(area, in: scroll)", "return");
+    assert_ne!(idle, kb_src);
+    let idle_bin = compile_full(tmp.path(), &idle, "keyboard_idle_edit");
+    let resized = kb_src.replace("guard endsAtKeyboard(scroll),", "guard false,");
+    assert_ne!(resized, kb_src);
+    let resized_bin = compile_full(tmp.path(), &resized, "keyboard_resized_port");
+    let duplicate_layout = kb_src.replace("previous != clearance", "true");
+    assert_ne!(duplicate_layout, kb_src);
+    let duplicate_layout_bin =
+        compile_full(tmp.path(), &duplicate_layout, "keyboard_duplicate_layout");
+
     // W1 negative control 1: dropping keyboard notification observer registration MUST fail.
     let no_observers_src = kb_src.replacen(
         "center.addObserver(\n      self, selector: selector, name: UIResponder.keyboardWillChangeFrameNotification, object: nil)",
@@ -945,10 +1215,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     // W1 negative control 2: comparing against pre-notification openKeyboardMinY instead of
     // laidOutMinY MUST fail the first-open keyboardLayoutGuide race.
     let race_seed_src = kb_src.replacen(
-        "    observedFrame = rect\n    guard let controller, controller.isViewLoaded else { return }\n    guard openKeyboardMinY(in: controller.view) != laidOutMinY else { return }",
-        "    guard let controller, controller.isViewLoaded else { observedFrame = rect; return }\n    let prev = openKeyboardMinY(in: controller.view)\n    observedFrame = rect\n    guard openKeyboardMinY(in: controller.view) != prev else { return }",
+        "    observedFrame = rect",
+        "    let prev = controller?.viewIfLoaded.flatMap { openKeyboardMinY(in: $0) }\n    observedFrame = rect",
         1,
-    );
+    ).replacen("minY != laidOutMinY", "minY != prev", 1);
     assert_ne!(
         race_seed_src, kb_src,
         "W1 laidOutMinY race anchor must exist in KeyboardHost.swift"
@@ -975,6 +1245,14 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
     assert_ne!(partial, kb_src);
     let partial_bin = compile_full(tmp.path(), &partial, "keyboard_partial_width");
+
+    let missed_zero = kb_src.replacen(
+        "minY == nil || selectEditor",
+        "rect.isEmpty || selectEditor",
+        1,
+    );
+    assert_ne!(missed_zero, kb_src);
+    let missed_zero_bin = compile_full(tmp.path(), &missed_zero, "keyboard_missed_zero");
 
     let stale_end = kb_src.replacen("guard let end, end == observedFrame", "guard let end", 1);
     assert_ne!(stale_end, kb_src);
@@ -1014,8 +1292,8 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     assert_ne!(mismatched, kb_src);
     let tag_bin = compile_full(tmp.path(), &mismatched, "keyboard_tag");
     let inactive = kb_src.replacen(
-        "if let window, window.isKeyWindow, !window.isHidden,",
-        "if let window,",
+        "if kind == 3, let window, window.isKeyWindow, !window.isHidden,",
+        "if kind == 3, let window,",
         1,
     );
     assert_ne!(inactive, kb_src);
@@ -1029,8 +1307,26 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let hidden = kb_src.replacen(" || view.accessibilityElementsHidden", "", 1);
     assert_ne!(hidden, kb_src);
     let hidden_bin = compile_full(tmp.path(), &hidden, "keyboard_hidden");
+    let steal = kb_src.replace(
+        "host.textInputPermitsEdit(field), KeyboardHost.firstResponder(in: window) == nil,",
+        "host.textInputPermitsEdit(field),",
+    );
+    assert_ne!(steal, kb_src);
+    let steal_bin = compile_full(tmp.path(), &steal, "keyboard_steal");
+    let missed = kb_src.replace(
+        "func preserveSidebarEdit(_ primary: UINavigationController) {",
+        "func preserveSidebarEdit(_ primary: UINavigationController) { return",
+    );
+    assert_ne!(missed, kb_src);
+    let missed_bin = compile_full(tmp.path(), &missed, "keyboard_missing_resume");
+    let selection = kb_src.replace(
+        "field.selectedTextRange = range",
+        "field.selectedTextRange = nil",
+    );
+    assert_ne!(selection, kb_src);
+    let selection_bin = compile_full(tmp.path(), &selection, "keyboard_selection");
     let sim = Simulator::fresh_named("keyboard-resize").expect("owned simulator");
-    let res = run_on_sim(&sim, &bin);
+    let res = sim.run_probe(&bin).expect("run keyboard probe");
     let stdout = String::from_utf8_lossy(&res.stdout);
     let stderr = String::from_utf8_lossy(&res.stderr);
     assert!(
@@ -1039,6 +1335,27 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (
+            &resized_bin,
+            "a shorter port must reveal the caret without a second inset",
+        ),
+        (
+            &idle_bin,
+            "typing below the keyboard left the last line covered",
+        ),
+        (&clipped_bin, "a short editor must fit above the keyboard"),
+        (
+            &covered_bin,
+            "docked keyboard left the insertion point covered",
+        ),
+        (
+            &duplicate_layout_bin,
+            "unchanged keyboard reclaimed a manual scroll",
+        ),
+        (&selection_bin, "replacement field lost the selection"),
+        (&steal_bin, "sidebar took focus from another editor"),
+        (&missed_bin, "moving the sidebar ended an active edit"),
+        (&missed_zero_bin, "undocking must clear settled height"),
         (&hidden_bin, "covered editor remained accessible"),
         (&duplicate_bin, "navigation bar published the editor twice"),
         (
@@ -1066,72 +1383,33 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             &focus_bin,
             "presented editor must receive focus and local dismissal",
         ),
+        (
+            &refocus_bin,
+            "retained and unmarked fields cannot recapture focus",
+        ),
+        (&forced_bin, "command-only order and local dismissal"),
+        (&stale_end_bin, "stale completion must be ignored"),
+        (
+            &partial_bin,
+            "partial-width keyboard must leave the viewport and fold sample unchanged",
+        ),
+        (
+            &no_observers_bin,
+            "first-open keyboardWillChangeFrameNotification must shrink",
+        ),
+        (
+            &race_seed_bin,
+            "first-open keyboardWillChangeFrameNotification must shrink",
+        ),
+        (&stale_hide_bin, "keyboardWillHideNotification must restore"),
     ] {
-        let result = run_on_sim(&sim, binary);
+        let result = sim.run_probe(binary).expect("run keyboard mutation");
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
             !result.status.success() && error.contains(failure),
-            "{failure}: {error}"
+            "{}: expected {failure}, got {}: {error}",
+            binary.display(),
+            result.status
         );
     }
-
-    let refocused = run_on_sim(&sim, &refocus_bin);
-    assert!(!refocused.status.success());
-    assert!(String::from_utf8_lossy(&refocused.stderr)
-        .contains("retained and unmarked fields cannot recapture focus"));
-
-    let forced = run_on_sim(&sim, &forced_bin);
-    assert!(!forced.status.success());
-    assert!(
-        String::from_utf8_lossy(&forced.stderr).contains("command-only order and local dismissal")
-    );
-
-    let stale = run_on_sim(&sim, &stale_end_bin);
-    assert!(!stale.status.success());
-    assert!(String::from_utf8_lossy(&stale.stderr).contains("stale completion must be ignored"));
-
-    let partial_res = run_on_sim(&sim, &partial_bin);
-    assert!(!partial_res.status.success());
-    assert!(
-        String::from_utf8_lossy(&partial_res.stderr)
-            .contains("partial-width keyboard must leave the viewport and fold sample unchanged"),
-        "unexpected partial-width seed stderr: {}",
-        String::from_utf8_lossy(&partial_res.stderr)
-    );
-
-    let no_obs_res = run_on_sim(&sim, &no_observers_bin);
-    assert!(
-        !no_obs_res.status.success(),
-        "W1 seeded KeyboardHost.swift without keyboard observers MUST fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&no_obs_res.stderr)
-            .contains("first-open keyboardWillChangeFrameNotification must shrink"),
-        "unexpected no-observers stderr: {}",
-        String::from_utf8_lossy(&no_obs_res.stderr)
-    );
-
-    let race_res = run_on_sim(&sim, &race_seed_bin);
-    assert!(
-        !race_res.status.success(),
-        "W1 seeded KeyboardHost.swift ignoring laidOutMinY MUST fail the first-open race"
-    );
-    assert!(
-        String::from_utf8_lossy(&race_res.stderr)
-            .contains("first-open keyboardWillChangeFrameNotification must shrink"),
-        "unexpected race seed stderr: {}",
-        String::from_utf8_lossy(&race_res.stderr)
-    );
-
-    let stale_hide_res = run_on_sim(&sim, &stale_hide_bin);
-    assert!(
-        !stale_hide_res.status.success(),
-        "W1 seeded KeyboardHost.swift falling back to stale keyboardLayoutGuide on hide MUST fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&stale_hide_res.stderr)
-            .contains("keyboardWillHideNotification must restore"),
-        "unexpected stale-hide stderr: {}",
-        String::from_utf8_lossy(&stale_hide_res.stderr)
-    );
 }

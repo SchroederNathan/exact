@@ -22,6 +22,7 @@ pub struct Packages {
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
     pub(super) installed_abi: bool,
+    pub(super) resident: bool,
     pub views: bool,
     pub calls: bool,
 }
@@ -54,29 +55,92 @@ pub fn macos(plan: &Plan, app: &Path) -> Result<Packages, String> {
 }
 
 pub(super) fn resolve(plan: &Plan, app: &Path, target: Target) -> Result<Packages, String> {
-    let mut result = Packages {
-        calls: has_calls(plan),
-        routes: local::protocol_routes(app)?,
-        lock: app.join("modules/Package.resolved"),
-        views: has_views(plan),
-        ..Packages::default()
+    check(plan, app, target).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|error| error.message)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+pub struct ViewRefusal {
+    pub node: Option<exact_plan::NodesId>,
+    pub message: String,
+}
+
+pub fn check_macos(plan: &Plan, app: &Path) -> Result<Packages, Vec<ViewRefusal>> {
+    check(plan, app, Target::Macos)
+}
+
+pub(crate) fn check(plan: &Plan, app: &Path, target: Target) -> Result<Packages, Vec<ViewRefusal>> {
+    let general = |message| {
+        vec![ViewRefusal {
+            node: None,
+            message,
+        }]
     };
-    let legacy = plan.nodes.iter().flat_map(|n| n.bindings.iter()).any(|id| {
-        let b = plan.binding(id);
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == exact_schema::PropId::NativeViewModuleName as u16
-            && crate::selection::literal_string(plan, b.expr)
-                .and_then(|tag| plan.view_named(tag))
-                .is_none_or(|v| !plan.str(v.package).starts_with("local/"))
-    });
-    if legacy {
-        result.views = true;
-        result.legacy_root = Some(app.join("modules/apple"));
-        result.legacy = super::discover_swift_sources(app)?;
-        if result.legacy.is_empty() {
-            return Err("native views require an implementation in `modules/apple/*.swift`. Define an `ExactModule` subclass and `let exactModule: ExactModule.Type = ...`.".into());
+    let mut seen = BTreeSet::new();
+    let mut uses = Vec::new();
+    for (index, node) in plan.nodes.iter().enumerate() {
+        for id in node.bindings.iter() {
+            let b = plan.binding(id);
+            if b.kind != exact_plan::BindingKind::Prop
+                || b.id != exact_schema::PropId::NativeViewModuleName as u16
+            {
+                continue;
+            }
+            let tag = crate::selection::literal_string(plan, b.expr);
+            if tag
+                .and_then(|name| plan.view_named(name))
+                .is_some_and(|v| plan.str(v.package).starts_with("local/"))
+            {
+                continue;
+            }
+            if seen.insert(tag) {
+                uses.push((exact_plan::NodesId(index as u32), tag));
+            }
         }
     }
+    let mut result = Packages {
+        calls: has_calls(plan),
+        routes: local::protocol_routes(app).map_err(general)?,
+        lock: app.join("modules/Package.resolved"),
+        views: has_views(plan) || !uses.is_empty(),
+        ..Packages::default()
+    };
+    if !uses.is_empty() {
+        result.legacy_root = Some(app.join("modules/apple"));
+        result.legacy = super::discover_swift_sources(app).map_err(general)?;
+        if result.legacy.is_empty() {
+            const FIX: &str =
+                "Define an `ExactModule` subclass and `let exactModule: ExactModule.Type = ...`.";
+            return Err(uses
+                .into_iter()
+                .map(|(node, tag)| {
+                    let view = tag.map_or_else(
+                        || "A native view".into(),
+                        |name| format!("Native view `{name}`"),
+                    );
+                    ViewRefusal {
+                        node: Some(node),
+                        message: format!(
+                            "{view} requires an implementation in `modules/apple/*.swift`. {FIX}"
+                        ),
+                    }
+                })
+                .collect());
+        }
+    }
+    resolve_packages(plan, app, target, result).map_err(general)
+}
+
+fn resolve_packages(
+    plan: &Plan,
+    app: &Path,
+    target: Target,
+    mut result: Packages,
+) -> Result<Packages, String> {
     let mut seen = BTreeMap::new();
     for id in plan
         .package_extensions()
@@ -339,6 +403,10 @@ enum Composition<'a> {
 }
 
 impl Packages {
+    pub(in crate::build) fn has_module(&self, name: &str) -> bool {
+        self.providers.iter().any(|p| p.module == name)
+    }
+
     /// Publish a fixed registration surface even when the sample app does not use every entry.
     pub(in crate::build) fn enable_installed_abi(&mut self) {
         self.installed_abi = true;
@@ -433,9 +501,12 @@ impl Packages {
         let mut args = Vec::new();
         let mut search = Vec::new();
         if let Some(root) = &self.legacy_root {
+            graph.select(root)?;
             graph.frameworks(root, ctx.sdk_name)?;
         }
         if self.providers.is_empty() {
+            search.extend(graph.build(ctx, &self.lock, &mut args)?);
+            args.extend_from_slice(&search);
             graph.link(ctx.resources, ctx.triple, &mut args)?;
             return Ok((args, search));
         }
@@ -611,10 +682,49 @@ impl Packages {
         Ok(args)
     }
 }
+
+#[cfg(test)]
+const READING_TYPES: &str = "type Reading = { value: number? }
+type Report = {
+  id: string,
+  label: string?,
+  flag: bool?,
+  reading: Reading?,
+  samples: number[]?,
+  values: option<number>[],
+}
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn ios_encodes_every_field_of_records_with_options() {
+        let app = tempfile::tempdir().unwrap();
+        let root = app.path();
+        let dir = root.join("modules/meter");
+        fs::create_dir_all(dir.join("ios")).unwrap();
+        fs::write(dir.join("ios/Provider.swift"), "").unwrap();
+        fs::write(root.join("app.json"), r#"{"packages":["local/meter"]}"#).unwrap();
+        fs::write(
+            dir.join("module.contract"),
+            format!("{READING_TYPES}module:\n  async report() -> Report\n"),
+        )
+        .unwrap();
+        let schema = local::load(root, "local/meter", Target::Ios).unwrap();
+        let mut bindings = String::new();
+        super::super::calls::adapter(&schema, "LocalMeter", "Meter", &mut bindings);
+        for key in [
+            "value", "id", "label", "flag", "reading", "samples", "values",
+        ] {
+            assert!(
+                bindings.contains(&format!("encode(self.{key}, forKey: .{key})")),
+                "{bindings}"
+            );
+        }
+    }
 
     #[test]
     fn selects_a_live_provider_and_emits_an_ordered_subscription() {
@@ -835,7 +945,25 @@ let package = Package(name:"TwoReader", products:[.library(name:"TwoReader",targ
             format!("public func readLabel() -> String {{ \"{title}\" }}"),
         )
         .unwrap();
-        fs::write(dir.join("module.contract"),"module:\n  requires media.camera\n  requires auth.redirect\n  async read(label: string) -> string\n  async echo(value: bytes) -> bytes\n  stream progress: string latest-value\n  view tap-view:\n    prop label: string\n    event changed(value: string)\n    command focus() once\n").unwrap();
+        fs::write(
+            dir.join("module.contract"),
+            format!(
+                "{READING_TYPES}module:
+  requires media.camera
+  requires auth.redirect
+  async read(label: string) -> string
+  async echo(value: bytes) -> bytes
+  async reading(value: number?) -> Reading
+  async report(input: Report) -> Report
+  stream progress: string latest-value
+  view tap-view:
+    prop label: string
+    event changed(value: string)
+    command focus() once
+"
+            ),
+        )
+        .unwrap();
         fs::write(
             dir.join("macos/Provider.swift"),
             r#"import AppKit
@@ -861,6 +989,12 @@ final class NAMEModule: ExactModule {
         continuation.yield("last")
         continuation.finish()
       }
+    }
+    func reading(context: CallContext, args: LocalNAME_ReadingArgs) async throws -> Reading {
+      Reading(value: args.value)
+    }
+    func report(context: CallContext, args: LocalNAME_ReportArgs) async throws -> Report {
+      args.input
     }
     func echo(context: CallContext, args: LocalNAME_EchoArgs) async throws -> [UInt8] { args.value }
     func read(context: CallContext, args: LocalNAME_ReadArgs) async throws -> String {
@@ -928,6 +1062,24 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     let module = manager.module(LocalOneProvider())!
     let bytes = try await LocalOneInvoke(module, "read", context, Data(#"{"label":"!"}"#.utf8))
     precondition(String(decoding: bytes, as: UTF8.self) == #""One!""#)
+    func checkRecord(_ reply: Data, _ expected: Data) throws {
+      let actual = try JSONSerialization.jsonObject(with: reply) as! NSDictionary
+      let record = try JSONSerialization.jsonObject(with: expected) as! NSDictionary
+      precondition(actual == record)
+    }
+    for reading in [#"{"value":42}"#, #"{"value":null}"#] {
+      let input = Data(reading.utf8)
+      let reply = try await LocalOneInvoke(module, "reading", context, input)
+      try checkRecord(reply, input)
+    }
+    for report in [
+      #"{"id":"a","label":null,"flag":null,"reading":null,"samples":null,"values":[1,null]}"#,
+      #"{"id":"b","label":"","flag":false,"reading":{"value":null},"samples":[0],"values":[]}"#
+    ] {
+      let input = Data(#"{"input":\#(report)}"#.utf8)
+      let reply = try await LocalOneInvoke(module, "report", context, input)
+      try checkRecord(reply, Data(report.utf8))
+    }
     let echo = try await LocalOneInvoke(module, "echo", context, Data(#"{"value":"YWJj"}"#.utf8))
     precondition(String(decoding: echo, as: UTF8.self) == #""YWJj""#)
     do {

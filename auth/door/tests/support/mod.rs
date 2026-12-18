@@ -112,6 +112,7 @@ pub struct Hooked {
     pub inner: FileStore,
     hook: Mutex<Option<(String, Hook)>>,
     leasing: Mutex<Option<(usize, Hook)>>,
+    pub leases: AtomicUsize,
     busy: AtomicUsize,
     fail: Mutex<Option<(&'static str, Fail)>>,
     unconfirmed: AtomicBool,
@@ -138,6 +139,7 @@ impl Hooked {
             inner: FileStore::open(dir),
             hook: Mutex::default(),
             leasing: Mutex::default(),
+            leases: AtomicUsize::new(0),
             busy: AtomicUsize::new(0),
             fail: Mutex::default(),
             unconfirmed: AtomicBool::new(false),
@@ -187,6 +189,7 @@ impl Hooked {
     }
 
     fn leasing(&self) -> Result<(), SecretError> {
+        self.leases.fetch_add(1, Ordering::Relaxed);
         let mut held = self.leasing.lock().unwrap();
         let hook = match held.take() {
             Some((0, hook)) => Some(hook),
@@ -963,6 +966,21 @@ impl Host<'_> {
         self.door.phase()
     }
 
+    /// Drain the writer through its real notifications, without presenting another frame.
+    pub fn close(self) -> Option<exact_origin_start::Ended> {
+        use exact_origin_start::CloseProgress;
+        let mut closing = self.door.begin_close()?;
+        let bound = Instant::now() + BOUND;
+        loop {
+            let seen = self.signal.count();
+            match closing.pump() {
+                CloseProgress::Closed(ended) => return Some(ended),
+                CloseProgress::Closing(next) => closing = next,
+            }
+            self.signal.after(seen, bound, bound);
+        }
+    }
+
     /// How many wakes the door's writers rang.
     pub fn wakes(&self) -> u64 {
         self.signal.count()
@@ -1148,10 +1166,7 @@ pub fn called(
         .iter()
         .find(|row| plan.str(row.name) == source)
         .unwrap();
-    let failure = |message| CallFailure {
-        kind: CallFailureKind::Unavailable,
-        message,
-    };
+    let failure = |message: String| CallFailure::new(CallFailureKind::Unavailable, message);
     Reply::Called(value(plan, row.ty).map(|v| v.to_bytes()).map_err(failure))
 }
 

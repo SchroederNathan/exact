@@ -78,7 +78,11 @@ pub(super) fn host_runtime(
             components && census.session_selection,
         )
     };
-    runtime.push_str(&callers(include_str!("host-dev-style.js")));
+    runtime.push_str(&crate::routes::select_template(
+        &callers(include_str!("host-dev-style.js")),
+        "token-links",
+        !plan.theme.is_empty() || census.paint.is_some(),
+    ));
     runtime.push_str(if census.session_selection {
         "  mounted:(sites,elements=[...r.querySelectorAll('[data-site]')])=>elements."
     } else {
@@ -236,6 +240,7 @@ pub(super) fn reply_recovery(
 
 pub(super) fn checkpoint(
     template: &str,
+    local: bool,
     late: bool,
     instances: Option<&crate::routes::InstanceSlots<'_>>,
 ) -> Checked<String> {
@@ -254,6 +259,12 @@ pub(super) fn checkpoint(
             "routeLocals=saved.instances;",
         ),
         None => ("", ""),
+    };
+    // Without the request fields the preceding slot or control already ends in a comma.
+    let locals = if local {
+        locals.trim_start_matches(',')
+    } else {
+        locals
     };
     crate::control_emission::parts(
         template,
@@ -336,7 +347,7 @@ pub(super) fn transaction_with_requests(
 ) -> Checked<String> {
     if DELIVERY_MARKERS
         .iter()
-        .any(|marker| source.matches(marker).count() != 30)
+        .any(|marker| source.matches(marker).count() != 32)
     {
         return Err("Restore the delivery alternatives in the transaction template".into());
     }
@@ -415,41 +426,23 @@ pub(super) fn route_turn(
     visit: bool,
     local: bool,
 ) -> Checked<String> {
-    let gates = if crate::resource::sources::keyed(plan) {
-        "sync();gates();"
+    let (capture, arg) = if visit {
+        ("const visit=routeState();", "visit")
     } else {
-        "sync();routeGates();"
+        ("", "")
     };
-    let prepare = if visit {
-        format!("const visit=routeState();{gates}")
+    const SYNC: &str = "sync();gates();";
+    let (prepare, gates) = if local {
+        ("/*route.prepare*/", "")
+    } else if crate::resource::sources::keyed(plan) {
+        (SYNC, SYNC)
     } else {
-        gates.into()
+        (SYNC, "sync();routeGates();")
     };
-    let commit = crate::routes::commit_call(true, visit);
-    let prepare_hook = if local {
-        "/*route.prepare*/"
-    } else {
-        "sync();gates();"
-    };
-    let prepare = if local {
-        if visit {
-            "const visit=routeState();"
-        } else {
-            ""
-        }
-    } else {
-        &prepare
-    };
-    runtime = crate::active::events::replace_once(&runtime, prepare_hook, prepare)?;
+    let commit = crate::routes::commit_call(plan, true);
     for (anchor, replacement) in [
-        (
-            "commitView();",
-            if visit {
-                "commitView(visit);"
-            } else {
-                "commitView();"
-            },
-        ),
+        (prepare, format!("{capture}{gates}").as_str()),
+        ("commitView();", &format!("commitView({arg});")),
         (
             "function commitView(){patch(r,prepared);}",
             &format!("function commitView(){{patch(r,prepared);{commit}}}"),

@@ -1,11 +1,21 @@
 //! Static publications in the same mount order as the session.
-use crate::catalog;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 use crate::vocab::{NodeType, PropId};
 use exact_core::layout_seam::LayoutKind;
 use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan, StrId};
+
+pub(super) fn literal_clip_rule(
+    p: &Plan,
+    n: &exact_plan::NodesRow,
+    b: &exact_plan::BindingsRow,
+) -> bool {
+    NodeType::from_wire(n.node_type)
+        .is_some_and(|ty| matches!(ty, NodeType::Svg | NodeType::SvgGroup) || ty.is_svg_shape())
+        && crate::literal_value(p, b)
+            .is_some_and(|v| matches!(v.as_str(), Some("nonzero" | "evenodd")))
+}
 
 /// Whole minutes since midnight for a canonical HH:mm control value.
 pub fn clock_minutes(value: &str) -> Option<u16> {
@@ -222,6 +232,33 @@ pub struct Site {
     pub content_sizing: bool,
 }
 impl Site {
+    /// The complete handler must be just `nav = back(nav)`. Arguments, forwarded
+    /// action placeholders and even one extra write can change the outcome.
+    pub fn plain_back(&self, p: &Plan) -> bool {
+        let Some(router) = p.router else { return false };
+        let node = p.node(NodesId(self.declaration));
+        let Some(h) = node
+            .handlers
+            .iter()
+            .map(|id| p.handler(id))
+            .find(|h| h.event == EventKind::Press)
+        else {
+            return false;
+        };
+        let action = p.action(h.action);
+        if h.args.len != 0 || action.params.len != 0 {
+            return false;
+        }
+        let mut code = exact_plan::bytecode::instructions(p.read_code(p.code(action.body)).0);
+        let mut next = || code.next()?.ok().map(|i| (i.op, i.args[0]));
+        let slot = u64::from(router.0);
+        next() == Some((Opcode::LoadSlot, slot))
+            && next() == Some((Opcode::Call, exact_plan::Stdlib::Back as u64))
+            && next() == Some((Opcode::StoreSlot, slot))
+            && next() == Some((Opcode::Return, 0))
+            && code.next().is_none()
+    }
+
     /// Follow the enclosing declarations through conditional and keyed regions.
     pub fn section_header(p: &Plan, id: NodesId) -> bool {
         let tag = |n| literal_prop(p, &p.node(n), PropId::SemanticTag).map(|s| p.str(s));
@@ -279,6 +316,28 @@ impl Site {
         }
     }
 
+    /// Only a compiler default can yield to the native column material.
+    #[cfg(exact_native)]
+    pub fn implicit_background(&self, p: &Plan) -> bool {
+        if (p.route_inspectors.is_empty() && p.route_splits.is_empty())
+            || self.declaration == crate::lists::VIEW
+        {
+            return false;
+        }
+        let mut found = false;
+        for id in p.node(NodesId(self.declaration)).bindings.iter() {
+            let b = p.binding(id);
+            if b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::BackgroundColor as u16
+            {
+                if b.written {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
     /// The literal control type, read from the plan the site was made from.
     pub fn control<'p>(&self, p: &'p Plan) -> Option<&'p str> {
         self.control.map(|id| p.str(id))
@@ -314,7 +373,10 @@ fn button_size_word(p: &Plan, raw: &str) -> Option<u32> {
 }
 
 pub fn measured_button_style(word: &str) -> Option<u32> {
-    if !matches!(word, "plain" | "bordered" | "bordered-prominent" | "glass") {
+    if !matches!(
+        word,
+        "plain" | "bordered" | "bordered-prominent" | "glass" | "prominent-glass" | "clear-glass"
+    ) {
         return None;
     }
     exact_schema::BUTTON_STYLES
@@ -393,30 +455,35 @@ pub(super) fn dialog_block(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     n.node_type == NodeType::View as u8
         && literal_prop(p, n, PropId::SemanticTag).is_some_and(|id| p.str(id) == "dialog")
 }
-pub(super) fn popover_block(p: &Plan, n: &exact_plan::NodesRow) -> bool {
-    if n.node_type != NodeType::View as u8 || literal_prop(p, n, PropId::Popover).is_none() {
-        return false;
-    }
-    let sticky = n
-        .bindings
-        .iter()
-        .map(|id| p.binding(id))
-        .filter(|b| {
-            b.written
-                && b.kind == BindingKind::Style
-                && b.id == crate::vocab::StyleId::PositionType as u16
-        })
-        .last()
-        .and_then(|b| crate::direct(p.code(b.expr), Opcode::Str))
-        .is_some_and(|s| p.str(StrId(s)) == "sticky");
-    !sticky
-}
-pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+pub(super) fn view_kind(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::View as u8 {
         return None;
     }
-    let tag = literal_prop(p, n, PropId::SemanticTag)?;
-    Some(match p.str(tag) {
+    let (mut tag, mut popover, mut sticky) = (None, false, false);
+    for b in n.bindings.iter().map(|id| p.binding(id)) {
+        if b.kind == BindingKind::Prop {
+            if b.id == PropId::SemanticTag as u16 {
+                tag = crate::direct(p.code(b.expr), Opcode::Str).map(StrId);
+            } else if b.id == PropId::Popover as u16 {
+                popover = crate::direct(p.code(b.expr), Opcode::Str).is_some();
+            }
+        } else if b.written
+            && b.kind == BindingKind::Style
+            && b.id == crate::vocab::StyleId::PositionType as u16
+        {
+            sticky = crate::direct(p.code(b.expr), Opcode::Str)
+                .is_some_and(|s| p.str(StrId(s)) == "sticky");
+        }
+    }
+    match tag.map(|id| p.str(id)) {
+        Some("dialog") => Some(LayoutKind::Dialog),
+        _ if popover && !sticky => Some(LayoutKind::Popover),
+        Some(tag) => table_tag(tag),
+        None => None,
+    }
+}
+fn table_tag(tag: &str) -> Option<LayoutKind> {
+    Some(match tag {
         "table" => LayoutKind::Table,
         "caption" => LayoutKind::TableCaption,
         "thead" => LayoutKind::TableHead,
@@ -426,6 +493,12 @@ pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKin
         "th" | "td" => LayoutKind::TableCell,
         _ => return None,
     })
+}
+pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+    (n.node_type == NodeType::View as u8)
+        .then(|| literal_prop(p, n, PropId::SemanticTag))
+        .flatten()
+        .and_then(|tag| table_tag(p.str(tag)))
 }
 pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::Control as u8 {
@@ -444,6 +517,20 @@ pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutK
         Some("radio") => LayoutKind::Checkbox,
         _ if role == Some("switch") => LayoutKind::Switch,
         _ => LayoutKind::Checkbox,
+    })
+}
+
+/// Products with a date control need the native calendar picker.
+pub fn needs_date_picker(p: &Plan) -> bool {
+    p.nodes
+        .iter()
+        .any(|n| form_control(p, &n) == Some(LayoutKind::Date))
+}
+
+/// File inputs need a document picker on the target host.
+pub fn file_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    p.nodes.iter().enumerate().filter_map(|(i, n)| {
+        (form_control(p, &n) == Some(LayoutKind::File)).then_some(NodesId(i as u32))
     })
 }
 
@@ -715,6 +802,23 @@ pub(super) fn horizontal_ports<const LISTS: bool>(p: &Plan, children: &[usize]) 
     heights.into_iter().map(|h| h.is_some()).collect()
 }
 
+// Hosts apply nonnegative offsets from the physical origin. Open values
+// are checked when the driver converts the resolved style.
+pub(super) fn reverses_scroll(p: &Plan, binding: &exact_plan::BindingsRow) -> bool {
+    use exact_core::style_ir::FlexDirection;
+    let mut reversed = false;
+    // An omitted declaration in a conditional class clears the property.
+    // Keep visiting the other arms after that non-string value.
+    crate::code::binding_closed_values(p, binding, |v| {
+        reversed |= v
+            .as_str()
+            .and_then(FlexDirection::from_word)
+            .is_some_and(FlexDirection::reversed);
+        Some(())
+    });
+    reversed
+}
+
 // Scroll input takes the horizontal extent of a flex row. A literal hidden Y
 // keeps the published clip on both axes for either scrolling X keyword.
 fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Option<bool>) -> bool {
@@ -831,45 +935,29 @@ pub(super) fn selected_layout_kind<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
     n: &exact_plan::NodesRow,
 ) -> Option<LayoutKind> {
-    if crate::sites::button(p, n) {
-        return Some(LayoutKind::Button);
+    let ty = NodeType::from_wire(n.node_type);
+    let special = match ty {
+        Some(NodeType::Control) => button(p, n)
+            .then_some(LayoutKind::Button)
+            .or_else(|| progress(p, n))
+            .or_else(|| form_control(p, n)),
+        Some(NodeType::Pressable) => button_box(p, n).then_some(LayoutKind::ButtonBox),
+        Some(NodeType::View) => view_kind(p, n),
+        _ => None,
+    };
+    if special.is_some() {
+        return special;
     }
-    if let Some(kind) = crate::sites::progress(p, n) {
-        return Some(kind);
-    }
-    if let Some(kind) = crate::sites::form_control(p, n) {
-        return Some(kind);
-    }
-    if crate::sites::button_box(p, n) {
-        return Some(LayoutKind::ButtonBox);
-    }
-    if crate::sites::dialog_block(p, n) {
-        return Some(LayoutKind::Dialog);
-    }
-    if crate::sites::popover_block(p, n) {
-        return Some(LayoutKind::Popover);
-    }
-    if let Some(kind) = crate::sites::table_part(p, n) {
-        return Some(kind);
-    }
-    let key = super::ordinal("node", catalog::NODES, n.node_type.into());
-    let rule = crate::support::lookup(&key)
-        .or_else(|| {
-            if p.surface == "terminal" && key == "node.Image" {
-                Some(crate::support::Lower::Node(LayoutKind::Container))
-            } else if (crate::IMAGE_NODES || ROWS & crate::IMAGES != 0) && key == "node.Image" {
-                Some(crate::support::Lower::Node(LayoutKind::Image))
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            if LISTS {
-                crate::lists::lookup(&key)
-            } else {
-                None
-            }
-        });
+    let rule = crate::support::node(n.node_type).or_else(|| match ty {
+        Some(NodeType::Image) if p.surface == "terminal" => {
+            Some(crate::support::Lower::Node(LayoutKind::Container))
+        }
+        Some(NodeType::Image) if crate::IMAGE_NODES || ROWS & crate::IMAGES != 0 => {
+            Some(crate::support::Lower::Node(LayoutKind::Image))
+        }
+        Some(NodeType::List) if LISTS => crate::lists::lookup("node.List"),
+        _ => None,
+    });
     match rule {
         Some(crate::support::Lower::Node(kind)) => Some(kind),
         _ if ROWS & crate::CONTROLS != 0 => Some(LayoutKind::Container),

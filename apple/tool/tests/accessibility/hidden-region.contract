@@ -2,6 +2,9 @@ component App:
   state concealed = true
   state present = true
   state presses = 0
+  state notes = ""
+  action edit(value: string):
+    notes = value
   action toggle:
     concealed = !concealed
   action pressLeaf:
@@ -18,3 +21,7 @@ component App:
         for index in range(2) key=index:
           button press=pressLeaf width=160 height=44:
             text `Repeated leaf ${index}`
+      row aria-hidden=concealed height=96:
+        textarea value=notes input=edit aria-label="Notes" testId="notes" width=280 height=96
+      if notes != "":
+        text `Saved ${notes}`

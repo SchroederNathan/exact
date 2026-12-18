@@ -189,7 +189,7 @@ impl Recipe {
         let selected = if self.kind.draws() {
             ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas'"
         } else {
-            ",'--cfg','exact_vectors','--cfg','exact_vector_images','--cfg','exact_select_control'"
+            ",'--cfg','exact_vectors','--cfg','exact_vector_images','--cfg','exact_select_control','--cfg','exact_key_routes'"
         };
         let calls = if self.kind.calls() {
             ",'--cfg','exact_app_calls'"
@@ -869,7 +869,8 @@ pub(super) fn stamp_with_session<'a>(
         publication::supports_multiple_scenes(&plan),
         app_fonts,
         &manifest,
-    );
+    )
+    .with_protocol_routes(exact_module_schema::local::protocol_routes(app)?);
     let plist = exact_apple_stamp::plist::render_info_plist(&opts);
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;

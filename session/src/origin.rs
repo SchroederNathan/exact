@@ -962,11 +962,29 @@ impl<D: Door> Resolved for Collected<D> {
     fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
         self.engine.engine().test_value(path)
     }
+    fn test_matches(&self, path: &str, comparison: &api::TestComparison) -> Result<(), String> {
+        self.engine.engine().test_matches(path, comparison)
+    }
+    fn test_failure(&self, work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
+        self.engine.engine().test_failure(work)
+    }
     fn screen(&self) -> Result<Vec<String>, String> {
         self.engine.engine().screen()
     }
+    fn test_focus(&self) -> Result<Option<u32>, String> {
+        Ok(self.engine.engine().authored_focus())
+    }
+    fn drag_offer(&self, node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
+        self.engine.engine().offered(node)
+    }
+    fn named(&self, name: &str) -> Result<Vec<u32>, String> {
+        self.engine.engine().named_controls(name)
+    }
     fn resolved(&self) -> Result<Option<Tables>, String> {
         self.engine.engine().walk()
+    }
+    fn scroll_offsets(&self) -> Vec<(u32, [f64; 2])> {
+        self.engine.engine().scroll_offsets()
     }
     fn style_trace(
         &mut self,

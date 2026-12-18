@@ -2,6 +2,153 @@ use exact_core::layout_seam::Constraints;
 use exact_core_plan::StyleColumn;
 
 #[test]
+fn fractional_percent_literals_stay_exact_in_closed_choices() {
+    use exact_kernel_style::StyleId;
+    use exact_plan::{BindingKind, Value};
+
+    for width in [r#""33.333%""#, r#"(on ? "33.333%" : "50%")"#] {
+        let source = format!(
+            r#"component App:
+  state on = false
+  action toggle:
+    on = !on
+  view:
+    column:
+      view width={width}
+      button "Toggle" press=toggle
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let binding = plan
+            .bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Style && b.id == StyleId::Width as u16)
+            .unwrap();
+        for parse in [
+            exact_core_link::parse_style,
+            exact_core_plan::parse_scalar_open,
+        ] {
+            assert_eq!(
+                parse(&plan, &binding, &Value::str("33.333%")),
+                None,
+                "{width}"
+            );
+        }
+        assert!(exact_core_link::emit(&plan).is_err(), "{width}");
+        let exact = contract::compile(&source.replace("33.333%", "33.33%")).unwrap();
+        exact_core_link::emit(&exact).unwrap();
+    }
+}
+
+#[test]
+fn fractional_percent_dimensions_use_the_same_precision_in_both_parsers() {
+    use exact_core_plan::{Declaration, StyleValue};
+    use exact_kernel_style::StyleId::*;
+    use exact_plan::{BindingKind, Value};
+
+    let plan = contract::compile(
+        r#"component App:
+  state amount = 100
+  action change:
+    amount = 73.4 / 74.1 * 100
+  view:
+    column width=300:
+      view width=`${amount}%` height=6
+      button "Go" press=change
+"#,
+    )
+    .unwrap();
+    let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    assert!(links.contains("parse_scalar_open") && links.contains("bind_scalar_style"));
+    let literal =
+        contract::compile("component App:\n  view:\n    view width=\"0.291%\"\n").unwrap();
+    let authored = literal
+        .bindings
+        .iter()
+        .find(|b| b.kind == BindingKind::Style && b.id == Width as u16)
+        .unwrap();
+    let mut binding = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == BindingKind::Style
+                && b.id == Width as u16
+                && exact_core_plan::literal_value(&plan, b).is_none()
+        })
+        .unwrap();
+    for parse in [
+        exact_core_link::parse_style,
+        exact_core_plan::parse_scalar_open,
+    ] {
+        assert_eq!(parse(&literal, &authored, &Value::str("0.291%")), None);
+        let mut check = |id: exact_kernel_style::StyleId, text: &str, expected: Option<i32>| {
+            binding.id = id as u16;
+            assert_eq!(
+                parse(&plan, &binding, &Value::str(text)),
+                expected.map(|n| Declaration::Set(StyleValue::Percent(n))),
+                "{} {text}",
+                id.name()
+            );
+        };
+        for id in [
+            Width,
+            Height,
+            MinWidth,
+            MinHeight,
+            MaxWidth,
+            MaxHeight,
+            FlexBasis,
+            PaddingTop,
+            PaddingRight,
+            PaddingBottom,
+            PaddingLeft,
+            ScrollPaddingTop,
+        ] {
+            check(id, "99.055330634278%", Some(9906));
+            check(id, "-0.001%", None);
+        }
+        for id in [
+            Top,
+            Right,
+            Bottom,
+            Left,
+            MarginTop,
+            MarginRight,
+            MarginBottom,
+            MarginLeft,
+        ] {
+            check(id, "-33.3333%", Some(-3333));
+            check(id, "-1.25e-1%", Some(-13));
+        }
+        check(Width, "0%", Some(0));
+        check(Width, "100%", Some(10000));
+        check(Width, "+.125%", Some(13));
+        check(Width, "1.005000001%", Some(101));
+        check(Width, "2.147483647E7%", Some(i32::MAX));
+        check(Top, "-21474836.48%", Some(i32::MIN));
+        check(Top, "-21474836.49%", None);
+        check(ScrollMarginTop, "12.345%", None);
+        for bad in [
+            "21474836.48%",
+            "1e308%",
+            "1e999%",
+            "NaN%",
+            "inf%",
+            "-Infinity%",
+            "--2%",
+            "-+2%",
+            "1e%",
+            "1.2.3%",
+            "12px%",
+            "%",
+            "garbage%",
+        ] {
+            check(Width, bad, None);
+        }
+    }
+}
+
+#[test]
 fn open_edge_publishes_inside_and_outside_a_region() {
     let source = include_str!("../fixtures/open-edge.contract");
     let plan = contract::compile(source).unwrap();
@@ -203,4 +350,259 @@ fn root_paint_subscriptions_follow_a_design_replacement() {
         let paint = s.style_reader().paint(0, &row, [80., 60.]).unwrap();
         assert_eq!(paint.corners, [[radius; 2]; 4]);
     }
+}
+
+#[test]
+fn closed_rem_box_bindings_emit_body_readers_and_track_root_font_changes() {
+    use exact_core::style_ir::{BodyFont, StyleValue};
+    use exact_plan::ActionsId;
+
+    let source = r#"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column font-size=12 gap=(open ? "0.25rem" : "0.5rem") testId="stack":
+      view position="relative" height=(open ? "2.5rem" : "1.75rem") padding-left=(open ? "0.75rem" : "0px") margin-top=(open ? "-0.25rem" : "0px") min-width=(open ? "10rem" : "4rem") top=(open ? "-0.5rem" : "0px") testId="box"
+      button "Toggle" press=toggle
+"#;
+    let plan = contract::compile(source).unwrap();
+    let admission = exact_core_link::admit(&plan).unwrap();
+    assert!(admission.missing.is_empty(), "{:?}", admission.missing);
+
+    for links in [
+        exact_core_link::emit(&plan).unwrap(),
+        exact_core_link::emit_appkit(&plan, false, false, false, false).unwrap(),
+        exact_core_link::emit_uikit(&plan, false, false, false, false).unwrap(),
+    ] {
+        assert!(
+            links.contains("exact_core::style_ir::named::BODY_READERS"),
+            "{links}"
+        );
+        for n in [2.5f32, 1.75, 0.75, -0.25, 0.25, 0.5, 10.0, 4.0, -0.5] {
+            let expected = format!("Set(Rem({}))", n.to_bits());
+            assert!(links.contains(&expected), "missing {expected} in:\n{links}");
+        }
+    }
+
+    let plain_px = contract::compile(
+        r#"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column font-size=12:
+      view height=(open ? "20px" : "10px")
+      button "Toggle" press=toggle
+"#,
+    )
+    .unwrap();
+    let plain_links = exact_core_link::emit(&plain_px).unwrap();
+    assert!(!plain_links.contains("BODY_READERS"), "{plain_links}");
+    assert!(!plain_links.contains("Set(Rem("), "{plain_links}");
+
+    let hello = contract::compile(include_str!("../../../../apps/hello/app.contract")).unwrap();
+    let hello_links = exact_core_link::emit(&hello).unwrap();
+    assert!(!hello_links.contains("BODY_READERS"), "{hello_links}");
+    assert!(!hello_links.contains("Set(Rem("), "{hello_links}");
+
+    let space = Constraints::new(400 * 64, 600 * 64);
+    let points = |v: f32| StyleValue::Points(v.to_bits());
+    for column in [StyleColumn::Web, StyleColumn::Ios, StyleColumn::Mac] {
+        let mut session = exact_core_link::boot(&plan, 1, space, column).unwrap();
+        let root = session.reader().node_at(0).unwrap().id;
+        let stack = session.target("stack").unwrap();
+        let boxed = session.target("box").unwrap();
+
+        for body_pts in [16.0f32, 24.0] {
+            if body_pts != 16.0 {
+                session
+                    .resize_session(&[root], space, BodyFont::from_points(body_pts).unwrap())
+                    .unwrap();
+            }
+            let stack_style = session.core().computed_style(stack).unwrap();
+            assert_eq!(stack_style.gap, [points(body_pts * 0.25); 2], "{column:?}");
+            let box_style = session.core().computed_style(boxed).unwrap();
+            assert_eq!(box_style.height, points(body_pts * 2.5), "{column:?}");
+            assert_eq!(box_style.padding[3], points(body_pts * 0.75), "{column:?}");
+            assert_eq!(box_style.margin[0], points(body_pts * -0.25), "{column:?}");
+            assert_eq!(
+                box_style.limits[0][0],
+                points(body_pts * 10.0),
+                "{column:?}"
+            );
+            assert_eq!(box_style.insets[0], points(body_pts * -0.5), "{column:?}");
+        }
+
+        session.action(ActionsId(0), &[]).unwrap();
+        let body_pts = 20.0f32;
+        session
+            .resize_session(&[root], space, BodyFont::from_points(body_pts).unwrap())
+            .unwrap();
+        let stack_style = session.core().computed_style(stack).unwrap();
+        assert_eq!(stack_style.gap, [points(body_pts * 0.5); 2], "{column:?}");
+        let box_style = session.core().computed_style(boxed).unwrap();
+        assert_eq!(box_style.height, points(body_pts * 1.75), "{column:?}");
+        assert_eq!(box_style.padding[3], StyleValue::Length(0), "{column:?}");
+        assert_eq!(box_style.margin[0], StyleValue::Length(0), "{column:?}");
+        assert_eq!(box_style.limits[0][0], points(body_pts * 4.0), "{column:?}");
+        assert_eq!(box_style.insets[0], StyleValue::Length(0), "{column:?}");
+    }
+}
+
+#[test]
+fn negative_and_unsupported_rem_box_bindings_fail_closed() {
+    use exact_core_plan::{Declaration, StyleValue};
+    use exact_kernel_style::StyleId;
+    use exact_plan::{BindingKind, Value};
+
+    // Border widths do not accept StyleValue::Rem in StylePropId::accepts.
+    let border_rem = contract::compile(
+        r#"component App:
+  state thick = false
+  view:
+    view border-top-style="solid" border-top-width=(thick ? "0.25rem" : "1px")
+"#,
+    )
+    .unwrap();
+    let missing = exact_core_link::admit(&border_rem).unwrap().missing;
+    assert_eq!(
+        missing.get("style-binding.computed"),
+        Some(&1),
+        "{missing:?}"
+    );
+    assert!(exact_core_link::emit(&border_rem).is_err());
+
+    // Negative rem lengths on unsigned box properties are rejected by Contract lowering,
+    // fail closed in open parsing, never lower as Set(Rem(_)), and are refused in
+    // wire-level regional closed choices.
+    for (prop_name, style_id, apple_host) in [
+        ("height", StyleId::Height, false),
+        ("padding-left", StyleId::PaddingLeft, false),
+        ("min-width", StyleId::MinWidth, false),
+        ("row-gap", StyleId::RowGap, false),
+        ("scroll-padding-top", StyleId::ScrollPaddingTop, true),
+    ] {
+        let neg_source = format!(
+            r#"component App:
+  state show = true
+  state open = false
+  view:
+    column:
+      if show:
+        view {prop_name}=(open ? "-1rem" : "1rem")
+"#
+        );
+        assert!(contract::compile(&neg_source).is_err(), "{prop_name}");
+
+        let mut regional = contract::compile(&neg_source.replace("\"-1rem\"", "\"2rem\"")).unwrap();
+        let binding = regional
+            .bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Style && b.id == style_id as u16)
+            .unwrap();
+        assert!(
+            matches!(
+                exact_core_link::parse_style(&regional, &binding, &Value::str("-1rem")),
+                Some(Declaration::Invalid(_)) | None
+            ),
+            "{prop_name}"
+        );
+        assert_eq!(
+            exact_core_plan::parse_scalar_open(&regional, &binding, &Value::str("-1rem")),
+            None,
+            "{prop_name}"
+        );
+        assert_eq!(
+            exact_core_link::parse_style(&regional, &binding, &Value::str("1rem")),
+            Some(Declaration::Set(StyleValue::Rem(1.0f32.to_bits()))),
+            "{prop_name}"
+        );
+        assert_eq!(
+            exact_core_plan::parse_scalar_open(&regional, &binding, &Value::str("1rem")),
+            Some(Declaration::Set(StyleValue::Rem(1.0f32.to_bits()))),
+            "{prop_name}"
+        );
+        let admit_plan = |plan: &exact_plan::Plan| {
+            if apple_host {
+                exact_core_link::DYNAMIC.admit_appkit(plan).unwrap()
+            } else {
+                exact_core_link::admit(plan).unwrap()
+            }
+        };
+        assert!(
+            admit_plan(&regional).missing.is_empty(),
+            "{prop_name}: {:?}",
+            admit_plan(&regional).missing
+        );
+        let idx = regional.strings.iter().position(|s| s == "2rem").unwrap();
+        regional.strings.set(idx, "-1rem");
+        let missing = admit_plan(&regional).missing;
+        assert_eq!(
+            missing.get("style-binding.computed"),
+            Some(&1),
+            "{prop_name}: {missing:?}"
+        );
+    }
+
+    // Signed box properties admit negative rem lengths consistently in both parsers.
+    for (prop_name, style_id, apple_host) in [
+        ("margin-top", StyleId::MarginTop, false),
+        ("top", StyleId::Top, false),
+        ("scroll-margin-top", StyleId::ScrollMarginTop, true),
+    ] {
+        let signed = contract::compile(&format!(
+            r#"component App:
+  state open = false
+  view:
+    view position="relative" {prop_name}=(open ? "-0.25rem" : "0px")
+"#
+        ))
+        .unwrap();
+        let binding = signed
+            .bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Style && b.id == style_id as u16)
+            .unwrap();
+        let expected = Some(Declaration::Set(StyleValue::Rem((-0.25f32).to_bits())));
+        assert_eq!(
+            exact_core_link::parse_style(&signed, &binding, &Value::str("-0.25rem")),
+            expected,
+            "{prop_name}"
+        );
+        assert_eq!(
+            exact_core_plan::parse_scalar_open(&signed, &binding, &Value::str("-0.25rem")),
+            expected,
+            "{prop_name}"
+        );
+        let missing = if apple_host {
+            exact_core_link::DYNAMIC
+                .admit_appkit(&signed)
+                .unwrap()
+                .missing
+        } else {
+            exact_core_link::admit(&signed).unwrap().missing
+        };
+        assert!(missing.is_empty(), "{prop_name}: {missing:?}");
+    }
+}
+
+#[test]
+fn grouped_button_with_bound_disabled_links_both_ink_choices_on_ios() {
+    let source = r#"component App
+  state busy = true
+  action toggle
+    busy = !busy
+  view
+    list listStyle="inset-grouped" flex=1
+      section
+        button "Continue" press=toggle disabled=busy
+        button press=toggle disabled=busy
+          image "symbol:sf/star"
+          text "Star"
+        button "Toggle" press=toggle
+"#;
+    let plan = contract::compile(source).unwrap();
+    exact_core_link::admit_ios(&plan, false).unwrap();
+    exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
 }

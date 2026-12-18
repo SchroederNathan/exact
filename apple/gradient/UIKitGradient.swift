@@ -39,7 +39,11 @@ import UIKit
 @MainActor func syncGradient(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) {
   guard let view = host.views[id] else { return }
   NativeGradient.configure(view, snapshot, id)
-  NativeGradient.current(view)?.paint(host.layers[id] ?? view.layer, dark: gradientIsDark(view))
+  guard let gradient = NativeGradient.current(view) else { return }
+  let owner = host.layers[id] ?? view.layer
+  gradient.paint(
+    owner, dark: gradientIsDark(view),
+    bounds: owner === view.layer ? host.paintBounds(id, view) : owner.bounds)
 }
 
 @MainActor func resetGradient(_ view: UIView) { NativeGradient.clear(view) }

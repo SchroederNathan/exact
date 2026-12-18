@@ -319,6 +319,43 @@ fn self_packaged_world_resolves_without_a_self_cycle() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_game_linked_into_the_table_keeps_its_path_to_the_same_apple_world() {
+    let root = root();
+    let out = scratch("engine-link");
+    let app = out.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let engine = app.join("engine");
+    std::os::unix::fs::symlink(&root, &engine).unwrap();
+    let worlds = BTreeMap::from([("world".to_string(), "dice".to_string())]);
+    let host = |section: &str, selected: &BTreeMap<String, String>| {
+        let manifest = format!(
+            r#"[package]
+name = "dice"
+[{section}]
+exact-apple-world = {{ path = "engine/apple/world" }}
+"#
+        );
+        fs::write(app.join("Cargo.toml"), manifest).unwrap();
+        let table = table_crate(&root, &app, selected, &out).unwrap();
+        let doc: toml::Value = toml::from_str(&fs::read_to_string(table).unwrap()).unwrap();
+        let entry = &doc["dependencies"]["exact-apple-world"];
+        PathBuf::from(entry["path"].as_str().unwrap())
+    };
+    let apple = r#"target.'cfg(target_vendor = "apple")'.dependencies"#;
+    assert_eq!(host("dependencies", &worlds), engine.join("apple/world"));
+    assert_eq!(host(apple, &worlds), engine.join("apple/world"));
+    assert_eq!(
+        host("dependencies", &plant_life_worlds()),
+        root.join("apple/world")
+    );
+    fs::remove_file(&engine).unwrap();
+    fs::create_dir_all(engine.join("apple/world")).unwrap();
+    assert_eq!(host("dependencies", &worlds), root.join("apple/world"));
+    fs::remove_dir_all(out).unwrap();
+}
+
 #[test]
 fn reserved_world_table_package_name_is_refused() {
     let out = scratch("reserved");
@@ -501,28 +538,14 @@ fn ld_r_isolation_command_and_symbol_audit_enforce_world_only_exports() {
         .any(|w| w == ["-exported_symbol", "_exact_world_*"]));
     assert!(args.windows(2).any(|w| w == ["-force_load", "/tmp/libw.a"]));
     let expected = world_audit::expected_world_exports(header()).unwrap();
-    let full: String = expected
-        .iter()
-        .enumerate()
-        .map(|(i, sym)| format!("{i:016x} T {sym}\n"))
-        .collect();
-    world_audit::verify_isolated_exports(&full, &expected).unwrap();
-    assert!(
-        world_audit::verify_isolated_exports(
-            "0000000000000000 T _exact_world_mount\n0000000000000010 T _exact_world_close\n",
-            &expected,
-        )
-        .is_err(),
-        "partial export table must be refused"
-    );
-    let leaked = world_audit::verify_isolated_exports(
-        &format!(
-            "{full}000000000000ff00 T _rust_eh_personality\n000000000000ff10 T ___rust_alloc\n"
-        ),
-        &expected,
-    )
-    .unwrap_err()
-    .to_string();
+    let mut globals = expected.clone();
+    globals.extend([
+        "_rust_eh_personality".to_owned(),
+        "___rust_alloc".to_owned(),
+    ]);
+    let leaked = world_audit::verify_isolated_exports(&globals, &expected)
+        .unwrap_err()
+        .to_string();
     assert!(
         leaked.contains("_rust_eh_personality") && leaked.contains("___rust_alloc"),
         "{leaked}"
@@ -742,6 +765,20 @@ return 0;
     assert!(stdout.contains("CONTAINED:"), "stdout={stdout:?}");
 }
 
+fn canvas_selector() -> String {
+    let plan = contract::compile(
+        r#"component App
+  view
+    column
+      canvas surface=world() aria-label="Five dice" width=100 height=100
+      canvas surface=arena() aria-label="world" width=100 height=100
+      canvas width=100 height=100
+"#,
+    )
+    .unwrap();
+    world_surface_selector(&plan, "garden")
+}
+
 #[test]
 fn world_swift_hooks_bind_hud_for_worlds_and_are_empty_for_hello() {
     let mut sources = Vec::new();
@@ -757,7 +794,7 @@ fn world_swift_hooks_bind_hud_for_worlds_and_are_empty_for_hello() {
     assert!(sources.is_empty() && bridge.is_empty());
 
     let mut hello = String::new();
-    emit_swift_hooks(&mut hello, false, None, &[]);
+    emit_swift_hooks(&mut hello, false, "", &[]);
     assert!(hello.contains("@inline(__always) func worldFace(_ id: UInt32) {}"));
     assert!(hello.contains("@inline(__always) func drainWorldCommands() {}"));
     assert!(!hello.contains("WorldView"));
@@ -765,19 +802,26 @@ fn world_swift_hooks_bind_hud_for_worlds_and_are_empty_for_hello() {
     assert!(!hello.contains("exact_session_take_surface_message"));
 
     let mut plant = String::new();
-    emit_swift_hooks(&mut plant, true, Some("arena"), &[]);
+    emit_swift_hooks(&mut plant, true, &canvas_selector(), &[]);
     assert!(plant.contains("exact_session_set_surface_record"));
     assert!(plant.contains("exact_session_take_surface_message"));
     assert!(plant.contains("world.postMessage(text)"));
     assert!(plant.contains("world.onRecord"));
     assert!(plant.contains("world.surfaceName = surface"));
-    assert!(plant.contains("\"arena\""));
+    assert!(
+        include_str!("../../../world/swift/WorldView.swift").contains("guard !surfaceName.isEmpty")
+    );
+    assert!(!plant.contains("snapshot?.name(id)"));
+    assert!(plant.contains("worldSurface(snapshot?.row(id, .site))"));
+    assert!(plant.contains(r#"case 1: return "world""#));
+    assert!(plant.contains(r#"case 2: return "arena""#));
+    assert!(plant.contains(r#"case 3: return "garden""#));
 }
 
 #[test]
 fn seeded_world_hooks_without_record_or_command_bridge_are_refused() {
     let mut plant = String::new();
-    emit_swift_hooks(&mut plant, true, Some("arena"), &[]);
+    emit_swift_hooks(&mut plant, true, &canvas_selector(), &[]);
     let dropped_record = plant.replace("exact_session_set_surface_record", "noop");
     assert!(!dropped_record.contains("exact_session_set_surface_record"));
     let dropped_cmd = plant.replace("exact_session_take_surface_message", "noop");
@@ -819,7 +863,7 @@ fn only_declared_two_finger_worlds_select_the_contact_view_and_bridge() {
                 selected
             );
             let mut hooks = String::new();
-            emit_swift_hooks(&mut hooks, true, None, &surfaces);
+            emit_swift_hooks(&mut hooks, true, &canvas_selector(), &surfaces);
             assert_eq!(hooks.contains("twoContactInput"), selected);
             assert_eq!(hooks.contains("[97, 114, 101, 110, 97]"), selected);
         }
@@ -827,4 +871,169 @@ fn only_declared_two_finger_worlds_select_the_contact_view_and_bridge() {
     assert!(contact_surfaces(&serde_json::json!({}), &worlds)
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn world_isolation_renames_every_definition_but_the_world_exports() {
+    let nm = "w.a:std-1.o: _rust_eh_personality\n\
+              w.a:std-1.o: _exact_world_step\n\
+              w.a:alloc-2.o: _foo\n\
+              w.a:alloc-2.o: xfoo\n\
+              w.a:alloc-2.o: _ends_with_colon:\n\
+              w.a:core-3.o: _rust_eh_personality\n";
+    // `_foo` and `xfoo` stay apart, the colon is part of a name, and each name is renamed once.
+    assert_eq!(
+        rename_map(&parse_archive_globals("w.a:", nm).unwrap()),
+        "_ends_with_colon: _xworld$_ends_with_colon:\n\
+         _foo _xworld$_foo\n\
+         _rust_eh_personality _xworld$_rust_eh_personality\n\
+         xfoo _xworld$xfoo\n"
+    );
+    for name in ["_with space", "_with#hash"] {
+        let line = format!("w.a:std-1.o: {name}\n");
+        assert!(parse_archive_globals("w.a:", &line).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn renamed_world_accepts_only_planned_private_names_and_the_header() {
+    let expected = world_audit::expected_world_exports(header()).unwrap();
+    let mut before = expected.clone();
+    before.insert("_helper".into());
+    let mut after = expected.clone();
+    after.insert("_xworld$_helper".into());
+    let verify =
+        |actual| world_audit::verify_isolated_exports(&public_exports(actual, &before)?, &expected);
+    verify(after.clone()).unwrap();
+    for leaked in ["_xworld$unknown", "_helper", "_exact_world_debug"] {
+        let mut extra = after.clone();
+        extra.insert(leaked.into());
+        assert!(verify(extra).unwrap_err().to_string().contains(leaked));
+    }
+    assert!(verify(before.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("_helper"));
+    after.remove("_exact_world_mount");
+    assert!(verify(after)
+        .unwrap_err()
+        .to_string()
+        .contains("_exact_world_mount"));
+    assert!(verify(BTreeSet::new()).is_err());
+    for bad in ["unexpected", "other.a:lib.o: _x", "w.a:lib.o: "] {
+        assert!(parse_archive_globals("w.a:", bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn linked_world_refuses_visible_internals_and_a_missing_mount() {
+    let visible = "_main\n_exact_world_mount\n";
+    verify_world_link(visible).unwrap();
+    for bad in ["", "_main\n", "_exact_world_mount\n_xworld$_helper\n"] {
+        assert!(verify_world_link(bad).is_err(), "{bad}");
+    }
+}
+
+/// Exercise the Linux build path with real arm64 objects and no Apple SDK.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires clang, ld64.lld, llvm-ar and an xcrun wrapper for llvm-nm and llvm-objcopy"]
+fn linux_world_archive_checks_the_rewritten_macho() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let archive = dir.join("world.a");
+    let clang = |args: &[&str]| {
+        let mut command = Command::new("clang");
+        command
+            .current_dir(dir)
+            .args(["-target", "arm64-apple-ios17.0-simulator"])
+            .args(args);
+        command
+    };
+    fs::write(dir.join("helper.s"), ".globl _helper\n_helper: ret\n").unwrap();
+    fs::write(dir.join("app.s"), ".globl _main, _rust_eh_personality\n_main: b _exact_world_mount\n_rust_eh_personality: ret\n").unwrap();
+    assert!(clang(&["-c", "app.s", "helper.s"])
+        .status()
+        .unwrap()
+        .success());
+    let write = |assembly: &str| {
+        fs::write(dir.join("world.s"), assembly).unwrap();
+        assert!(clang(&["-c", "world.s"]).status().unwrap().success());
+        assert!(Command::new("llvm-ar")
+            .args(["rcs", "world.a", "world.o", "helper.o"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success());
+    };
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/lib.rs"),
+        r#"const TOPIC: &str = "exact.dev/probe";"#,
+    )
+    .unwrap();
+    let isolate = |verified: &[Vec<u8>]| {
+        isolate_symbols(
+            &archive,
+            "aarch64-apple-ios-sim",
+            dir,
+            verified,
+            &[dir.to_owned()],
+            false,
+            false,
+        )
+    };
+    let exports: String = world_audit::expected_world_exports(header())
+        .unwrap()
+        .iter()
+        .map(|name| format!(".globl {name}\n{name}: b _helper\n"))
+        .collect();
+    let clean = format!("{exports}.globl _rust_eh_personality\n_rust_eh_personality: ret\n");
+    write(&clean);
+    let isolated = isolate(&[]).unwrap();
+
+    // Both links must resolve the other member's helper despite the host collision.
+    // Only the second link may pass the final export audit.
+    for hide in [false, true] {
+        let mut link = clang(&[
+            "-fuse-ld=lld",
+            "-nostdlib",
+            "-Wl,-dead_strip",
+            "-o",
+            "app",
+            "app.o",
+        ]);
+        if hide {
+            link.args(world_link_flags());
+        }
+        assert!(link.arg(&isolated).status().unwrap().success());
+        let globals = xcrun(&["llvm-nm", "-gU", "-j"], &[&dir.join("app")]).unwrap();
+        assert!(globals.contains("_exact_world_mount"), "{globals}");
+        assert_eq!(verify_world_link(&globals).is_ok(), hide, "{globals}");
+    }
+    let bundle = b"verified shader metadata @vertex";
+    let with_bundle = format!("{clean}.asciz \"verified shader metadata @vertex\"\n");
+    write(&with_bundle);
+    isolate(&[bundle.to_vec()]).unwrap();
+    for (bad, reason) in [
+        (
+            clean.replace("_exact_world_mount", "_other"),
+            "_exact_world_mount",
+        ),
+        (
+            format!("{clean}.globl _exact_world_debug\n_exact_world_debug: ret\n"),
+            "_exact_world_debug",
+        ),
+        (format!("{clean}_dev_driver_attach: ret\n"), "dev_driver"),
+        (format!("{clean}\"_dev_driver_tail:\": ret\n"), "dev_driver"),
+        (with_bundle, "@vertex"),
+        (
+            format!("{clean}.asciz \"exact.dev/probe\"\n"),
+            "exact.dev/probe",
+        ),
+    ] {
+        write(&bad);
+        let refusal = isolate(&[]).unwrap_err().to_string();
+        assert!(refusal.contains(reason), "{refusal}");
+    }
 }

@@ -22,7 +22,7 @@
 //! pumps it after each wake and after each call into its engine, dispatches the HTTP work it
 //! hands out, runs its sign-in steps and answers the app calls it passes on.
 use crate::fence::{Engine, Fence, Fenced, FencedDirectory};
-use crate::refresh::{Refreshes, Resend};
+use crate::refresh::{RefreshWork, Refreshes, Resend};
 use crate::sign_in::{Attempt, Deferred, Kept, SignInWork, Slot};
 use crate::{account, Committed, DoorWork, SharedStore, Unheld};
 use exact_auth_oauth::AuthSessionController;
@@ -113,6 +113,17 @@ impl DoorCapability {
     pub fn engine(&self) -> &Capability {
         &self.inner
     }
+}
+
+/// Work ready for the host at one door generation. Send each request through
+/// [`AccountDoor::dispatch`], which checks the login again at handoff.
+#[derive(Default)]
+#[must_use]
+pub struct Outbound {
+    pub sign_in: Vec<SignInWork>,
+    pub refresh: Vec<RefreshWork>,
+    pub requests: Vec<DoorWork>,
+    pub calls: Vec<Call<DoorCapability>>,
 }
 
 /// Where the door is.
@@ -210,7 +221,7 @@ where
 impl<'a, B: LeasedBackend + 'static> AccountDoor<'a, B> {
     /// Load the committed login, with no network, and open its engine: inside the account's
     /// partition, in the native store directory, when signed in; outside any otherwise.
-    /// `wake` is called whenever a writer has an answer; the host then pumps.
+    /// `wake` asks the host to pump after a writer answers or a call releases more work.
     pub fn open(
         config: DoorConfig,
         backend: &'a SharedStore<B>,
@@ -311,6 +322,28 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
     pub fn partition(&self) -> Option<&str> {
         match &self.stage {
             Stage::Starting(_, key) | Stage::Retrying(key) | Stage::Inside(_, key) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// Stop accepting input and drain this window's writer without changing the login.
+    pub fn begin_close(mut self) -> Option<Closing<Engine, Fenced>> {
+        self.drop_sign_in();
+        match std::mem::replace(&mut self.stage, Stage::Failed) {
+            Stage::Inside(started, _) => {
+                let wake = self.wake.clone();
+                Some(started.begin_close(move || wake()))
+            }
+            Stage::Closing(closing) => Some(closing),
+            _ => None,
+        }
+    }
+
+    /// Inspect the current scene without driving the engine or pumping the door.
+    pub fn engine_ref(&self) -> Option<&AccountEngine> {
+        match &self.stage {
+            Stage::Inside(started, _) => Some(&started.engine.0),
+            Stage::Outside(engine, _) => Some(engine),
             _ => None,
         }
     }
@@ -431,9 +464,35 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         self.advance_refresh();
     }
 
+    /// Pump once and collect every outbound queue. A busy store withholds them
+    /// all until the host retries at [`Self::deadline`].
+    pub fn take_outbound(&mut self) -> Outbound {
+        self.pump();
+        if self.contended {
+            return Outbound::default();
+        }
+        // A writer answer or a newly opened partition can release work after
+        // the pump's last scan. Answer late calls before the host sleeps. If
+        // an answer releases another turn, yield to the host between turns.
+        self.collect_work();
+        if self.answer_calls() && !self.contended {
+            (self.wake)();
+        }
+        Outbound {
+            sign_in: self.drain_sign_in(),
+            refresh: self.drain_refresh(),
+            requests: self.drain_work(),
+            calls: self.drain_calls(),
+        }
+    }
+
     /// The app calls the door does not answer, for the host's carrier.
     pub fn take_calls(&mut self) -> Vec<Call<DoorCapability>> {
         self.pump();
+        self.drain_calls()
+    }
+
+    fn drain_calls(&mut self) -> Vec<Call<DoorCapability>> {
         if self.contended {
             return Vec::new();
         }
@@ -657,10 +716,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             Some(row) => value(&self.plan, row.ty),
             None => Err(format!("the plan declares no source `{source}`")),
         };
-        let failure = |message| CallFailure {
-            kind: CallFailureKind::Unavailable,
-            message,
-        };
+        let failure = |message: String| CallFailure::new(CallFailureKind::Unavailable, message);
         Reply::Called(value.map(|v| v.to_bytes()).map_err(failure))
     }
 

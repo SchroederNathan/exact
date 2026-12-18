@@ -14,6 +14,26 @@ impl Collecting {
         &self.engine
     }
 
+    /// Take the displayed revision with its matching desktop metadata (LLP 1231.000 D10).
+    pub fn take_revision_with_terminal(
+        &mut self,
+        previous: Option<&exact_core_engine::TerminalCompanion>,
+    ) -> Result<Option<(Revision, exact_core_engine::TerminalCompanion)>, String> {
+        self.engine.take_revision_with_terminal(previous)
+    }
+
+    /// Has a committed action replaced the displayed modal scope?
+    pub fn take_terminal_dialog_change(&mut self) -> bool {
+        self.engine.take_terminal_dialog_change()
+    }
+
+    /// Close a presented dialog on a host that admits no Cancel or Close handlers.
+    pub fn close_terminal_modal_silently(&mut self, id: &str) -> bool {
+        let closed = self.engine.close_terminal_modal_silently(id);
+        self.publish_owed();
+        closed
+    }
+
     /// Drain committed feedback from the collection's current engine.
     pub fn take_haptics(&mut self, emit: impl FnMut(u8)) {
         self.engine.take_haptics(emit);

@@ -327,6 +327,16 @@
     {"id": 329, "name": "transferPictures", "kind": "str"},
     {"id": 330, "name": "transferFiles", "kind": "str"},
     {"id": 331, "name": "transferNames", "kind": "str"},
+    {"id": 332, "name": "scrollInsetAdjustment", "kind": "str"},
+    {"id": 333, "name": "scrollIndicatorAdjustment", "kind": "str"},
+    {"id": 334, "name": "scrollContentInset", "kind": "str"},
+    {"id": 335, "name": "scrollVerticalIndicatorInsets", "kind": "str"},
+    {"id": 336, "name": "scrollHorizontalIndicatorInsets", "kind": "str"},
+    {"id": 337, "name": "layoutMargins", "kind": "str"},
+    {"id": 338, "name": "directionalLayoutMargins", "kind": "str"},
+    {"id": 339, "name": "preservesSuperviewLayoutMargins", "kind": "str"},
+    {"id": 340, "name": "insetsLayoutMarginsFromSafeArea", "kind": "str"},
+    {"id": 341, "name": "respectsSystemMinimumLayoutMargins", "kind": "str"},
     {"id": 310, "name": "loading", "kind": "str", "image_hint": [["lazy", "eager"], "inert: native hosts have no image network priority yet"]},
     {"id": 311, "name": "fetchpriority", "kind": "str", "image_hint": [["high", "low", "auto"], "inert: native hosts have no image network priority yet"]},
     {
@@ -2012,6 +2022,12 @@
       "name": "tipDone",
       "kind": "bool",
       "_comment": "@ref LLP 1035.006.000 D2: the person has done what the tip teaches. The platform retires the tip for good (TipKit's `invalidate(reason: .actionPerformed)`); it stays retired when this is false again or the app relaunches."
+    },
+    {
+      "id": 342,
+      "name": "tabBarMinimize",
+      "kind": "str",
+      "_comment": "Scroll behavior of a native root tab bar on iOS 26 and later. Defaults to automatic."
     }
   ],
   "_enums": "Wire discriminant is the 0-based index. An unknown discriminant is a typed decode rejection, never a fallback. refused: keywords the wire carries and the compiler refuses an author, because no presenter builds them (LLP 1043.000 §3 D1); `contract vocab` lists the others. No wire reads it, so it is outside the digest.",
@@ -5684,6 +5700,11 @@
       "radio",
       "radio",
       "M4 9h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM6 9l12-5M10.5 14.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM14 13h4M14 16h4"
+    ],
+    [
+      "history",
+      "clock.arrow.circlepath",
+      "M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5M3.5 4v4.5H8M12 7.5V12l3 2"
     ]
   ],
   "symbolAliases": [
@@ -6908,7 +6929,7 @@
     ["grouped-separator-gap", "style length", "unset", 1, "unset", "unset"],
     ["grouped-separator-end", "style length", 0, 10, 0, 0],
     ["grouped-row-min-height", "style length", 52, 36, 52, 52],
-    ["grouped-row-padding-block", "style length", "unset", 10, "unset", "unset"],
+    ["grouped-row-padding-block", "style length", 15, 10, 15, 15],
     ["grouped-row-inset", "style length", 16, 10, 16, 16],
     ["grouped-row-padding-end", "style length", 16, 10, 16, 16],
     ["grouped-swipe-margin", "style length", 0, 10, 0, 0],
@@ -6918,7 +6939,7 @@
     ["grouped-value-gap", "style length", "-exact-accessibility-stack-gap", 8, "-exact-accessibility-stack-gap", "-exact-accessibility-stack-gap"],
     ["grouped-stack-min-height", "style length", 52, 36, 52, 52],
     ["grouped-stack-padding-block", "style length", 15, 10, 15, 15],
-    ["grouped-lines-padding-block", "style length", 15, 0, 15, 15],
+    ["grouped-lines-padding-block", "style length", 0, 0, 0, 0],
     ["grouped-stack-gap", "style length", 0, 3, 0, 0],
     ["grouped-subtitle-gap", "style length", "unset", 3, "unset", "unset"],
     ["grouped-symbol-width", "style length", "-exact-list-symbol-width", 16, "-exact-list-symbol-width", "-exact-list-symbol-width"],

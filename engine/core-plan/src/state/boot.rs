@@ -53,6 +53,7 @@ pub(super) fn launchable(now_ms: f64, links: crate::Links) -> Result<(), String>
 /// plan, the links and the selection, so a product that admitted its plan when it was
 /// built boots without inspecting it again, and no count is paired with another plan.
 /// The plan is shared by reference count with each session it boots.
+#[derive(Clone)]
 pub struct Admitted<const DATA: bool, const SELECT: u32> {
     pub(super) plan: crate::PlanRef,
     pub(super) links: crate::Links,
@@ -64,17 +65,22 @@ pub struct Admitted<const DATA: bool, const SELECT: u32> {
 impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
     /// Admit `p` under `links`, refusing a construct the links do not support.
     pub fn new(p: impl crate::IntoPlan, links: crate::Links) -> Result<Self, String> {
-        let plan = p.into_plan();
-        let admission = links.admit_linked::<DATA, SELECT>(&plan)?;
+        let input = p.into_input();
+        let admission = links.inspect_input::<DATA, SELECT>(input.view())?;
         crate::require_supported::<SELECT>(&admission)?;
         Ok(Self {
-            plan,
+            plan: crate::IntoPlan::into_plan(input),
             links,
             used: admission.used,
             #[cfg(not(exact_core_no_std))]
             settings: None,
         })
     }
+    /// The shared plan and the links that admitted it.
+    pub fn selection(&self) -> (crate::PlanRef, crate::Links) {
+        (self.plan.clone(), self.links)
+    }
+
     pub fn plan(&self) -> &Plan {
         &self.plan
     }

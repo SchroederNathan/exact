@@ -235,10 +235,7 @@ impl CoreLayoutDriver {
         Ok(())
     }
 
-    pub(crate) fn dom_offset(&self, slot: SlotId) -> LayoutPoint {
-        let Some(meta) = self.nodes.find(&slot_key(slot)) else {
-            return LayoutPoint::default();
-        };
+    pub(super) fn dom_offset(&self, meta: &NodeMeta) -> LayoutPoint {
         let Some(parent) = meta.parent else {
             return meta.placed_offset;
         };
@@ -249,7 +246,7 @@ impl CoreLayoutDriver {
                 let Some(pm) = self.nodes.find(&slot_key(p)) else {
                     break;
                 };
-                let step = self.dom_offset(p);
+                let step = self.dom_offset(pm);
                 origin = LayoutPoint {
                     x: origin.x + step.x,
                     y: origin.y + step.y,
@@ -285,7 +282,7 @@ impl CoreLayoutDriver {
                 break;
             }
             let at = if p_meta.parent.is_none() || p_meta.viewport().is_some() {
-                self.dom_offset(p_slot)
+                self.dom_offset(p_meta)
             } else {
                 p_meta.placed_offset
             };
@@ -336,30 +333,37 @@ impl CoreLayoutDriver {
             return (None, moved && placement.is_some());
         };
         self.save_meta(slot);
-        if let (Some(geometry), Some(meta)) = (geometry, self.nodes.find_mut(&slot_key(slot))) {
-            meta.participates = true;
-            meta.size = geometry.size;
-            meta.baseline = geometry.baselines.first.unwrap_or(geometry.size.height);
-            meta.interior = box_interior(geometry, meta.kind).map(Box::new);
-            meta.first_baseline = meta.first_line.as_ref().map_or(0, |c| c.get());
+        if let Some(meta) = self.nodes.find_mut(&slot_key(slot)) {
+            if let Some(geometry) = geometry {
+                meta.participates = true;
+                meta.size = geometry.size;
+                meta.baseline = geometry.baselines.first.unwrap_or(geometry.size.height);
+                meta.interior = box_interior(geometry, meta.kind).map(Rc::new);
+                meta.first_baseline = meta.first_line.as_ref().map_or(0, |c| c.get());
+            }
+            if let Some((parent, offset)) = placement {
+                let placed = parent.map(|(key, _)| key);
+                meta.placed_parent = placed;
+                meta.placed_offset = offset;
+                let dom = meta.parent;
+                self.set_abs(slot, dom.is_some_and(|p| self.key_of(p) != placed));
+            }
         }
         if let Some(geometry) = geometry {
             self.record_inline_lines(slot, geometry.lines);
-        }
-        if let Some((parent, offset)) = placement {
-            self.place(slot, parent.map(|(k, _)| k), offset);
         }
         (Some(slot), placement.is_some())
     }
 }
 
 fn box_interior(geometry: &Geometry, _kind: LayoutKind) -> Option<LayoutInterior> {
+    let p = geometry.padding;
     #[cfg(exact_native)]
     if matches!(
         _kind,
         LayoutKind::Text | LayoutKind::AbsentText | LayoutKind::Field | LayoutKind::TextArea
-    ) {
-        let p = geometry.padding;
+    ) || (cfg!(exact_select_control) && _kind == LayoutKind::Select)
+    {
         let b = geometry.border;
         let edges = [
             p.top + b.top,
@@ -370,7 +374,6 @@ fn box_interior(geometry: &Geometry, _kind: LayoutKind) -> Option<LayoutInterior
         .map(LayoutUnit::raw);
         return (edges != [0; 4]).then_some(LayoutInterior::FieldInsets(edges));
     }
-    let p = geometry.padding;
     let padding = [p.top.raw(), p.right.raw(), p.bottom.raw(), p.left.raw()];
     scroll_bounds(geometry.scroll.as_deref().copied(), padding).map(LayoutInterior::Scroll)
 }
