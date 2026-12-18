@@ -716,7 +716,7 @@ impl GridFrame {
         let span = self.range(item, axis);
         let horizontal = axis == usize::from(!parent.writing.mode.is_vertical());
         let mut baseline = None;
-        if span.len() == 1 && (horizontal || (axis == 1 && measured_baseline.is_some())) {
+        if span.len() == 1 {
             let align = item_alignment(ctx.tree.style(ctx.node), style, axis).0;
             let last = align == AlignSelf::LastBaseline;
             let lines = measured_baseline.unwrap_or_default();

@@ -484,6 +484,22 @@ fn vertical_text_shares_the_center_of_its_first_or_last_line() {
 }
 
 #[test]
+fn vertical_baseline_distances_size_intrinsic_columns_and_rows() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="position:relative;display:grid;justify-items:baseline;width:max-content;height:160px" data-expected-width="65">
+        <div style="writing-mode:vertical-rl;font:10px/1 Ahem;padding-left:30px;margin-left:10px" data-offset-x="10">A<br>B</div>
+        <div style="writing-mode:vertical-rl;font:20px/1 Ahem" data-offset-x="45">XX</div></div>"#
+    );
+    admit(&page, READY);
+    admit(
+        r#"<div id="t" style="position:relative;display:grid;grid-auto-flow:column;writing-mode:vertical-lr;align-items:baseline;width:max-content;height:160px" data-expected-width="65">
+        <div style="writing-mode:horizontal-tb;width:40px;margin-left:20px" data-offset-x="20"></div>
+        <div style="writing-mode:horizontal-tb;width:50px" data-offset-x="15"></div></div>"#,
+        CHECK,
+    );
+}
+
+#[test]
 fn vertical_flex_baselines_share_an_edge_across_opposite_line_directions() {
     for flow in [
         "flex-direction:column",
