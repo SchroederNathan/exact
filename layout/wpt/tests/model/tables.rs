@@ -1,7 +1,41 @@
-use super::{css_whitespace, flex, grid, inline, parity, Build, Child, Document};
+use super::{css_whitespace, flex, grid, inline, parity, Build, Child, Document, Resolved};
 use exact_layout::*;
+use std::collections::BTreeMap;
 
-pub(super) fn cell_property(key: &str) -> bool {
+pub(super) fn validate_positioned(doc: &Document<'_>, styles: &[Resolved]) -> Result<(), String> {
+    // Overflow alignment can move a positioned table past its insets.
+    // Its border-box sizes are independent of that final translation.
+    if styles
+        .iter()
+        .any(|s| s.display == Display::Table && s.positioned)
+        && (!doc.actions.is_empty()
+            || !crate::compare::only_local_geometry(doc, |_| true, |_| false))
+    {
+        return Err("positioned table".into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_display(
+    name: &str,
+    default: Display,
+    display: Display,
+    rules: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if matches!(
+        default,
+        Display::Table | Display::TableRow | Display::TableCell
+    ) && display != default
+    {
+        return Err("table display".into());
+    }
+    if name == "td" && rules.keys().any(|key| !cell_property(key)) {
+        return Err("table cell".into());
+    }
+    Ok(())
+}
+
+fn cell_property(key: &str) -> bool {
     key.starts_with("padding-")
         || key.starts_with("border-")
         || key.starts_with("font-")

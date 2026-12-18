@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Write a game
 
 Every Rust block below is the exact text between a named marker in `game/guide/src/lib.rs`. Read the blocks in order as one small game. The guide crate compiles them together, runs their scenario and direct checks, and rejects any block that differs from its source marker while naming its section.
@@ -446,7 +448,7 @@ For a local stream use `Effect::rate(72.0).life(90).sphere(1.0)` and `Emit::stre
 
 For lit 3D worlds, pair `exact_game_3d::Solids` with `exact_game_post::post!(lit; builtins, AmbientOcclusion, ContactShadows, Bloom)` and call `renderer.light(ViewId(0))`. Enable only what the scene uses: `solids.shadows(Shadows::new().quality(ShadowQuality::High))` for 3-cascade sun shadows with 12-tap IGN Vogel-disk PCF, receiver-plane depth bias, and 10% cascade cross-fading, `solids.effects()` for procedural triplanar PBR `SurfacePattern`s (`Stone`, `Brick`, `Planks`, `Shingles`, `Stucco`, `Cobble`, `Grass`, animated `Water`), sunlit sky `Atmosphere::clouds`, wind sway, horizon dusk glow, Fresnel rim, procedural grids, clearcoat, linear fog, and surface FX (`effects_list()`), `solids.translucency()` for backlit foliage (`Material::translucency`), `solids.lamps()` for clustered `Lamp`/`Spot` lights (`lamp_list()`), `solids.glows()` for GPU-evaluated `Glow` tracks (`glow_list()`), `solids.ibl(EnvironmentMap)` for HDRI sky and reflection lighting, and `Particles3D` / `Emitter3D` (`particles_list()`) for 3D particles.
 
-Use curated presets and architectural shapes instead of flat boxes and hand-guessed lux/EV numbers: `Shape::{beveled_cuboid, wedge, gable_roof, arch, extrude_polygon, lathe, heightfield, grass_tuft}` build beveled and organic geometry with unit normals; `Lighting::{golden_hour, day, overcast, twilight, night}()` emits calibrated `Sun`, `Fill`, `Environment`, and `Atmosphere` (including clouds) in one call (`lighting.present_with_atmosphere(out)`); and `LookPreset::{golden_hour, daylight, twilight, night}(lighting.exposure).contact_shadows(ContactShadows::sun(...)).apply(view)` applies horizon-based GTAO `AmbientOcclusion`, screen-space `ContactShadows`, `Grade`, `Bloom`, `ToneMap::filmic()`, and `Vignette` in linear-HDR order. See `game/guide/SPATIAL.md` for executable lit-3D recipes and `game/starter/3d` (`--starter 3d`) for a complete runnable courtyard starter. After changing geometry, materials, camera framing, or lighting, run `./game inspect` (optionally with `--shot name:ticks[:script]` or scripts under `inspect/*.script`), check its luminance/clipping/delta report, and inspect the saved PNGs in `target/inspect/` before finishing.
+Use curated presets and architectural shapes instead of flat boxes and hand-guessed lux/EV numbers: `Shape::{beveled_cuboid, wedge, gable_roof, arch, extrude_polygon, lathe, heightfield, grass_tuft}` build beveled and organic geometry with unit normals; `Lighting::{golden_hour, day, overcast, twilight, night}()` emits calibrated `Sun`, `Fill`, `Environment`, and `Atmosphere` (including clouds) in one call (`lighting.present_with_atmosphere(out)`); and `LookPreset::{golden_hour, daylight, twilight, night}(lighting.exposure).contact_shadows(ContactShadows::sun(...)).apply(view)` applies horizon-based GTAO `AmbientOcclusion`, screen-space `ContactShadows`, `Grade`, `Bloom`, `ToneMap::filmic()`, and `Vignette` in linear-HDR order. See [Spatial physics and pictures](guide/SPATIAL.md#make-a-3d-scene-look-great) for executable lit-3D recipes and `game/starter/3d` (`--starter 3d`) for a complete runnable courtyard starter. After changing geometry, materials, camera framing, or lighting, run `./game inspect` (optionally with `--shot name:ticks[:script]` or scripts under `inspect/*.script`), check its luminance/clipping/delta report, and inspect the saved PNGs in `target/inspect/` before finishing.
 
 ## 6. Cameras
 
@@ -702,7 +704,7 @@ fn send_outputs(world: &mut World, input: &Input, entity: Entity) {
 }
 ```
 
-What goes wrong: a recorder refuses speculative observation as “observe requires confirmation; use the rollback recorder”.
+What goes wrong: a recorder refuses speculative observation as “observe requires confirmation; use the rollback recorder”. A mix can also clip on every replay and still match its digest. After `Mixer::render`, check `peak_dbfs` and `clipped_samples` on `AudioFacts::from_rendered(&mix)`. To [find the sounds playing at the peak](audio/src/mixer.rs), replay the same commands with `Mixer::render_unclamped`.
 
 ## 12. Saves, checkpoints, and replays
 
@@ -895,7 +897,7 @@ pub fn window() -> Options<GuideGame> {
 }
 ```
 
-What goes wrong: a script given without `--held` is refused as “a script needs a held clock; fix: add --held”.
+To time the same route, run `--seconds 20 --input FILE` in a window or add `--offscreen`. Use a start without a persistent store and a script of device events only. The script replaces physical input. Each event reaches its tick even when one frame spans several ticks. Allow time to run past the last event. To check the final simulation hash, repeat with `--held --input FILE --ticks N --hash`, using the reported tick for `N` and the printed `--size` and `--scale`. Keep the window size fixed because pointer positions are in pixels.
 
 ## 16. When it is slow or large
 

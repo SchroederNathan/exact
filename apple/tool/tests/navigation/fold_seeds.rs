@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 21] {
+) -> [(PathBuf, &'static str, bool); 31] {
     [
         (
             "clipped_title",
@@ -48,10 +48,52 @@ pub fn viewport_seeds(
             "credited inset exchange moved",
         ),
         (
+            "missing_side_unit",
+            "(value * 64).rounded() == (edge * 64).rounded()",
+            "abs(value - edge) <= 1.0 / 64",
+            "a missing layout unit counted as full clearance",
+        ),
+        (
+            "repeated_list_credit",
+            "let paid = listCredits[id]",
+            "let paid = scrollPaddingHook(self, snapshot!.header.revision, id)?.credit",
+            "repeated gallery clearance reads",
+        ),
+        (
+            "short_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "parent.contentSize.width <= parent.bounds.width, parent.contentSize.height > parent.bounds.height,",
+            "a fitting list clipped the gallery at the safe edge",
+        ),
+        (
+            "wide_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "true,",
+            "a scrolling parent lent its horizontal clearance",
+        ),
+        (
             "staged_strip",
-            "sides == .zero || limit < saved.x",
+            "sides == .zero || limit < saved.x || nearEnd",
             "sides == .zero",
             "sidebar resize expected 21.0",
+        ),
+        (
+            "early_strip_end",
+            " || nearEnd {",
+            " {",
+            "sidebar resize expected 21.0 at 22.0",
+        ),
+        (
+            "near_strip_end",
+            "guard moved || previous != nil else { return }",
+            "guard moved else { return }",
+            "sidebar resize expected 21.0 at 21.",
+        ),
+        (
+            "idle_strip",
+            "guard moved || previous != nil else { return }",
+            "if !moved && previous == nil { contentOffset.x = bounds.minX }",
+            "idle gallery wrote its offset",
         ),
         (
             "trailing_strip",
@@ -73,13 +115,13 @@ pub fn viewport_seeds(
         ),
         (
             "fitting_inspector",
-            "prior.atBottom || atPreviousEnd",
-            "prior.bottom || atPreviousEnd",
+            "let clamped = prior.atBottom",
+            "let clamped = prior.bottom",
             "a fitting inspector lost the reader",
         ),
         (
             "staged_inspector",
-            "guard let held = saved, resized || !prior.bottom else",
+            "guard let held = saved, resized || !prior.bottom || !held.followsEnd else",
             "guard let held = saved, entry.column != 3 else",
             "the narrower inspector lost its recovered travel",
         ),
@@ -103,8 +145,8 @@ pub fn viewport_seeds(
         ),
         (
             "inspector_extent",
-            "chrome(route)?.scroll == id, positions[id] == nil",
-            "chrome(route)?.scroll == id",
+            "guard positions[id] == nil else { return }",
+            "",
             "an append during resize restored the previous reader",
         ),
         (
@@ -121,13 +163,31 @@ pub fn viewport_seeds(
         ),
         (
             "native_inspector",
-            "prior.atBottom || atPreviousEnd",
-            "prior.atBottom",
+            "clamped || atExpected",
+            "clamped || (atExpected && scroll.contentInsetAdjustmentBehavior != .always)",
             "native clearance 34.0 left",
         ),
         (
+            "interior_inspector",
+            "target.bottom = !resized && held.followsEnd",
+            "target.bottom = !resized",
+            "local clearance 34.0 expected 7.0",
+        ),
+        (
+            "end_inspector",
+            "limit > 0.5 || (saved?.followsEnd ?? prior.bottom)",
+            "limit > 0.5",
+            "local clearance 180.0 expected 166.0",
+        ),
+        (
+            "moved_inspector",
+            "prior.atBottom && distance <= reader.expected + 0.5",
+            "prior.atBottom",
+            "the sheet overrode a move to the new end",
+        ),
+        (
             "short_inspector",
-            "resized || !prior.bottom",
+            "resized || !prior.bottom || !held.followsEnd",
             "resized",
             "an inset did not recover travel from a fitting list",
         ),
@@ -350,10 +410,12 @@ pub fn compile_applier_probe(
     let start = applier.find("  func childPositions<").unwrap();
     let end = applier[start..].find("  func placeLayer(").unwrap();
     let ordering = &applier[start..start + end];
+    let extents = &applier[applier.find("    func preGrowScrollExtents").unwrap()..];
+    let (extents, _) = extents.split_once("\n  #endif\n}").unwrap();
     let hooks = exact_apple_tool::build::emit_fold_hooks(true);
     fs::write(
         &links_path,
-        format!("{hooks}\nextension SessionView {{\n{ordering}}}\n"),
+        format!("{hooks}\nextension SessionView {{\n{ordering}\n{extents}}}\n"),
     )
     .unwrap();
 
@@ -369,6 +431,10 @@ pub fn compile_applier_probe(
             triple.to_owned(),
             "-swift-version".to_owned(),
             "5".to_owned(),
+            "-D".to_owned(),
+            "SCROLL".to_owned(),
+            "-D".to_owned(),
+            "TYPOGRAPHY".to_owned(),
             "-Xcc".to_owned(),
             "-DNATIVE_HINTS".to_owned(),
             "-I".to_owned(),

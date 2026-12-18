@@ -70,7 +70,7 @@ pub(super) fn independent_leading_text(
     ([0, body, first]
         .into_iter()
         .all(|i| plain_block(&styles[i]))
-        && !styles[first].font.monospace
+        && !styles[first].font.monospace()
         && !text.is_empty()
         && text.iter().all(|c| matches!(c, Child::Text(_)))
         && crate::compare::only_later_sizes(doc, first))
