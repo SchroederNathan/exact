@@ -538,12 +538,17 @@ impl crate::Session {
             match (p.command, d.is_open(id)) {
                 (2 | 5 | 6, true) => return true,
                 (3, true) => {
-                    if self.engine.dialog_transition_pending() {
+                    if projected && self.engine.dialog_transition_pending(true) {
+                        return true;
+                    }
+                    self.engine.set_pan_shows(&shows);
+                    let closed = self.request_close(id, None, false, projected, now_ms);
+                    if !projected && self.engine.take_waiting_request() {
                         return true;
                     }
                     // A prevented request must not run again on acknowledgement.
                     self.dialogs.deferred_invokers.remove(index);
-                    if self.request_close(id, None, false, projected, now_ms) {
+                    if closed {
                         return true;
                     }
                     continue;
@@ -562,7 +567,7 @@ impl crate::Session {
             }
             index += 1;
         }
-        self.engine.set_pan_shows(shows);
+        self.engine.set_pan_shows(&shows);
         false
     }
 

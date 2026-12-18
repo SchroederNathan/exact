@@ -988,6 +988,12 @@ where
                 (verdict, false)
             }
             exact_scene::NativeEvent::RequestClose => {
+                #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
+                if self.view.dialogs.live_request == Some(request)
+                    && self.dialog_transition_pending(false)
+                {
+                    return Verdict::Dropped;
+                }
                 let session = self.session.as_mut().expect("displayed document");
                 #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
                 if self.view.dialogs.live_request == Some(request) {

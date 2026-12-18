@@ -198,32 +198,35 @@ where
         self.view.dialogs.live_request = Some(request);
     }
 
-    /// The Android host supplies unprojected shows before dispatching each pan sample.
+    /// If an earlier transition wins after due work, leave the request in the host
+    /// queue. It must run in order when that transition is presented.
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
-    pub fn set_pan_shows(&mut self, shows: Vec<Node>) {
-        self.view.dialogs.invoker_shows = shows;
+    pub fn take_waiting_request(&mut self) -> bool {
+        self.view.dialogs.live_request.take().is_some()
+    }
+
+    /// The Android host supplies unprojected shows before a request or pan sample.
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub fn set_pan_shows(&mut self, shows: &[Node]) {
+        self.view.dialogs.invoker_shows.clear();
+        self.view.dialogs.invoker_shows.extend_from_slice(shows);
     }
 
     /// The host applies a projected show to the frozen snapshot, even when
     /// a later input has already changed the live target.
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
     pub fn dialog_can_open(&self, target: Node, projected: bool) -> bool {
-        let scene = self.view.scene.snapshot();
-        if projected {
-            return scene
+        let eligible = |scene: &exact_scene::Snapshot| {
+            scene
                 .row::<exact_scene::Dialog>(target)
                 .is_some_and(|(row, _)| row.commanded != 0)
-                && !scene.inert(target);
+                && !scene.inert(target)
+        };
+        if projected {
+            eligible(self.view.scene.snapshot())
+        } else {
+            self.with_input_scene(eligible).unwrap_or(false)
         }
-        self.session.as_ref().is_some_and(|session| {
-            let reader = session.reader();
-            reader.resolve(target).is_some_and(|slot| {
-                !self.view.slot_inert(&reader, slot)
-                    && reader
-                        .get(slot)
-                        .is_some_and(|row| native::dialog_kind(&row.properties).0)
-            }) && !scene.navigation_covered(target)
-        })
     }
 
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
@@ -232,18 +235,13 @@ where
             && self
                 .finishing_pan(target, exact_scene::NativeEvent::PanRelease)
                 .is_some()
-            || self.dialog_transition_pending()
-            || self
-                .view
-                .dialogs
-                .invoker_shows
-                .iter()
-                .any(|&id| self.dialog_can_open(id, false))
+            || self.dialog_transition_pending(false)
     }
 
     /// The first effective transition interrupts even if later commands restore the stack.
+    /// A projected request follows only the commands in the same frozen revision.
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
-    pub fn dialog_transition_pending(&self) -> bool {
+    pub fn dialog_transition_pending(&self, projected_only: bool) -> bool {
         let d = &self.view.dialogs;
         let changes = |c: DialogCommand, projected| {
             let open = d.presented.contains(&c.target);
@@ -256,11 +254,16 @@ where
             .iter()
             .flat_map(|(_, batch)| batch)
             .any(|&c| changes(c, true))
-            || d.pending
-                .iter()
-                .copied()
-                .chain(self.named_dialogs(&d.pending_ids, &self.view.numbers))
-                .any(|c| changes(c, false))
+            || !projected_only
+                && (d
+                    .pending
+                    .iter()
+                    .copied()
+                    .chain(self.named_dialogs(&d.pending_ids, &self.view.numbers))
+                    .any(|c| changes(c, false))
+                    || d.invoker_shows
+                        .iter()
+                        .any(|&id| self.dialog_can_open(id, false)))
     }
 
     /// True when an imperative `showModal` command is staged or in flight to the host.

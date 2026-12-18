@@ -3,6 +3,9 @@
 
 #[path = "occlusion/canvas.rs"]
 mod canvas;
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+#[path = "occlusion/dialog_order.rs"]
+mod dialog_order;
 mod wire;
 
 use canvas::Canvas;
@@ -872,6 +875,17 @@ fn nested_pan(command: &str, listener: &str) -> App {
 
 #[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
 fn sheet_contact(command: &str, listener: &str, top: &str, on_move: &str) -> App {
+    sheet_after_press(command, listener, top, on_move, "")
+}
+
+#[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]
+fn sheet_after_press(
+    command: &str,
+    listener: &str,
+    top: &str,
+    on_move: &str,
+    on_request: &str,
+) -> App {
     let timer = if command.is_empty() {
         String::new()
     } else {
@@ -885,7 +899,7 @@ fn sheet_contact(command: &str, listener: &str, top: &str, on_move: &str) -> App
   state notices = 0
   state blocked = false
   action notify:
-    notices = notices + 1
+    notices = notices + 1{on_request}
   action refuse:
     notices = notices + 1
     preventDefault()
