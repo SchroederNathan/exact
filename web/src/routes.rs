@@ -894,25 +894,19 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             let body = script.strip_suffix(end).ok_or("route script wrapper")?;
             let scroll = !scroll_kinds(plan).is_empty();
             let fragments = census.list_windows.fragments;
-            let helpers = if crate::tx_opt::defer_nav_eligible(
-                &selected,
-                census.development,
-                page.startup_boundary,
-                visit_state(&selected),
-                census.embed.is_some(),
-                census.fragment.is_none() && split::selected(&selected),
-            ) {
-                crate::tx_opt::cold_nav_intercept(&selected)?
-            } else {
-                navigation_helpers(
-                    &selected,
-                    scroll,
-                    false,
-                    page.startup_boundary,
-                    fragments,
-                    false,
-                )?
-            };
+            let helpers =
+                if crate::tx_opt::defer_nav_eligible(&selected, census, page.startup_boundary) {
+                    crate::tx_opt::cold_nav_intercept(&selected)?
+                } else {
+                    navigation_helpers(
+                        &selected,
+                        scroll,
+                        false,
+                        page.startup_boundary,
+                        fragments,
+                        false,
+                    )?
+                };
             if census.split_regions {
                 let deferred = navigation_helpers(
                     &selected,

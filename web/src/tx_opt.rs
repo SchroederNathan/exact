@@ -695,19 +695,16 @@ fn needs_boot_url_parse(plan: &Plan) -> bool {
 /// `regions/nav-<hash>.js` behind a synchronous `intercept()` shim.
 pub(crate) fn defer_nav_eligible(
     plan: &Plan,
-    development: bool,
+    census: &crate::census::Census,
     startup: bool,
-    visit: bool,
-    is_embed: bool,
-    split: bool,
 ) -> bool {
     plan.facts.tx_split
         && !plan.facts.route_options.stack_hash
-        && !development
+        && !census.development
         && !startup
-        && !visit
-        && !is_embed
-        && !split
+        && !crate::routes::visit_state(plan)
+        && census.embed.is_none()
+        && !crate::routes::split::active(plan, census)
         && plan.resources.is_empty()
         && plan.route_guards.is_empty()
         && plan.redirects.is_empty()
