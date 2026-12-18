@@ -714,9 +714,11 @@ impl Paragraph {
         if self.configured < self.styles.len() {
             if self.configured == 0 {
                 let style = ctx.tree.style(ctx.node);
-                self.shaper.central_baseline = style
-                    .text_orientation
-                    .uses_central_baseline(style.writing.mode);
+                self.shaper.vertical_orientation = style
+                    .writing
+                    .mode
+                    .is_vertical()
+                    .then_some(style.text_orientation);
                 self.shaper.services = f.font_services.take();
                 self.shaper.releases = Some(ctx.arena.clone());
             }

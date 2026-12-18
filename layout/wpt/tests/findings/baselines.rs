@@ -25,6 +25,22 @@ fn sideways_lines_size_the_shared_column_from_the_alphabetic_baseline() {
 }
 
 #[test]
+fn sideways_alignment_rounds_the_face_before_adding_leading() {
+    for (mode, a, b) in [("vertical-lr", 1, 0), ("vertical-rl", 101, 100)] {
+        for display in ["grid", "flex"] {
+            let page = format!(
+                r#"{AHEM}<div id="t" style="position:relative;display:{display};writing-mode:{mode};
+                text-orientation:sideways;align-items:baseline;place-content:start;
+                grid-auto-flow:column;width:120px;height:100px">
+                <div style="font:17px/19px Ahem" data-offset-x="{a}">A</div>
+                <div style="font:18px/20px Ahem" data-offset-x="{b}">B</div></div>"#
+            );
+            admit(&page, READY);
+        }
+    }
+}
+
+#[test]
 fn a_sideways_grid_synthesizes_the_perpendicular_baseline_at_the_bottom() {
     for mode in ["vertical-lr", "vertical-rl"] {
         let page = format!(
