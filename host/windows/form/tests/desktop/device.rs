@@ -127,6 +127,31 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
             assert!(32 * total < expected.len() as u64);
         }
     }
+
+    drop(_binding);
+    let doc = Document::new(field, 2, &"👍👍🏾👍🏻❤️🎶🤝".repeat(400)).unwrap();
+    let store = Store::multiline(hwnd, doc);
+    store.enable_history();
+    let _binding = Binding::focus(&store)?;
+    gpu.paint_for_navigation(&store, AREA, 96, Motion::Home)?;
+    let first = read_field(hwnd, &store)?;
+    let narrow = RECT { right: 292, ..AREA };
+    let resize = || -> Result<()> {
+        store.invalidate_geometry();
+        gpu.paint_for_navigation(&store, narrow, 96, Motion::Home)?;
+        store.invalidate_geometry();
+        Ok(())
+    };
+    resize()?;
+    assert_eq!(gpu.draw_cost(&store, AREA, 96, 0)?, (0, true));
+    assert!(read_field(hwnd, &store)? == first);
+
+    // The replacement target can keep the layout but must paint its own bitmap.
+    resize()?;
+    device.display_changed();
+    assert_eq!(gpu.draw_cost(&store, AREA, 96, 0)?, (0, false));
+    assert!(device.active());
+    assert!(read_field(hwnd, &store)? == first);
     Ok(())
 }
 
@@ -540,6 +565,7 @@ fn compare_text_sizes(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
 fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     compare_text_sizes(hwnd, &line, &full)?;
     compare_selections(hwnd, &line, &full)?;
+    compare_scroll(hwnd, &line, &full)?;
     let end = [
         "a",
         "a\u{301}\u{302}\u{303}\u{304}",
@@ -562,6 +588,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     // A replacement near the top can leave the remaining wraps in place.
     let wrapped = " 👩🏾‍🔬 e\u{301} אב 🦊 12 z ".repeat(32);
     let joined = " 👩🏾‍🔬 e\u{301} 12 z ".repeat(45);
+    let colors = "👍👍🏾👍🏻❤️🎶🤝".repeat(14);
     let changes = &["1", "2", "東", "🦊", ""][..];
     for (wrap, head, edits, after) in [
         (false, "🦊 A 👩🏾‍🔬 ", changes, ""),
@@ -570,6 +597,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
         (true, "⚽ ✈️ ", changes, " e\u{301} ☀️"),
         (true, "👩🏾‍🔬 a 🦊 ", changes, " e\u{301} אבג"),
         (true, "Paris ", changes, joined.as_str()),
+        (true, "👍", changes, colors.as_str()),
         (true, "Paris ", changes, wrapped.as_str()),
         (
             true,
@@ -669,6 +697,58 @@ fn compare_selections(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
                 }
                 previous = Some(actual.2);
             }
+        }
+    }
+    Ok(())
+}
+
+fn compare_scroll(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
+    use exact_windows_editor::tsf::Contrast;
+
+    let field = Field {
+        session: 2,
+        generation: 1,
+        node: 3,
+    };
+    let text = "👍👍🏾👍🏻❤️🎶🤝 אבג e\u{301}\u{323} 👩🏾‍🔬 불🔥떡🍡 ".repeat(15);
+    let open = || Store::multiline(hwnd, Document::new(field, 1, &text).unwrap());
+    for dpi in [96, 120, 144, 192] {
+        let store = open();
+        let reference = open();
+        let compare = |turn| -> Result<()> {
+            // Force a fresh bitmap on the reference while keeping its scroll position.
+            full.set_contrast(Some(Contrast {
+                paper: COLORREF(0),
+                text: COLORREF(0xffffff),
+            }));
+            full.set_contrast(None);
+            line.draw(&store, AREA, dpi, turn)?;
+            let actual = read_field(hwnd, &store)?;
+            full.draw(&reference, AREA, dpi, turn)?;
+            let expected = read_field(hwnd, &reference)?;
+            assert!(actual == expected, "scroll by {turn} at {dpi} DPI");
+            assert_eq!(store.visible_spans()?, reference.visible_spans()?);
+            Ok(())
+        };
+        compare(0)?;
+        let start = store.visible_spans()?;
+        compare(1)?;
+        assert_ne!(store.visible_spans()?, start);
+        for turn in [1, -1, -1] {
+            compare(turn)?;
+        }
+        assert_eq!(store.visible_spans()?, start);
+        let end = text.encode_utf16().count();
+        for s in [&store, &reference] {
+            s.select_span(end..end)?;
+        }
+        compare(0)?;
+        for tail in [" a few more words that wrap to the next row", ""] {
+            for s in [&store, &reference] {
+                s.select_span(end..s.value()?.encode_utf16().count())?;
+                s.insert(tail)?;
+            }
+            compare(0)?;
         }
     }
     Ok(())
