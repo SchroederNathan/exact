@@ -135,7 +135,17 @@ final class Snapshot {
 
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
-  var selectionTarget: UInt32?
+  var selection: (target: UInt32, acknowledged: Bool)?
+
+  func drainSelection(_ buffer: UnsafeMutableRawPointer, _ receive: Receive, acknowledged: Bool)
+    -> UInt32
+  {
+    guard let selection, selection.acknowledged == acknowledged else { return 0 }
+    self.selection = nil
+    receive(buffer, 60, selection.target)
+    return 1
+  }
+
   var pending: (ExactSceneTarget, String)?
   var posts: [(ExactSceneTarget, String)] = []
   var focus: [(UInt32, SceneNativeEvent)] = []
@@ -214,10 +224,7 @@ func takeFieldCommands(
   _ owner: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer, _ receive: Receive
 ) -> UInt32 {
   let host = Unmanaged<SessionView>.fromOpaque(owner).takeUnretainedValue()
-  guard let target = host.selectionTarget else { return 0 }
-  host.selectionTarget = nil
-  receive(buffer, 60, target)
-  return 1
+  return host.drainSelection(buffer, receive, acknowledged: false)
 }
 
 @MainActor
@@ -227,7 +234,7 @@ func acknowledgeFieldCommands(
 ) -> UInt32 {
   let host = Unmanaged<SessionView>.fromOpaque(owner).takeUnretainedValue()
   precondition(host.snapshot?.header.revision == ack.revision)
-  return takeFieldCommands(owner, buffer, receive)
+  return host.drainSelection(buffer, receive, acknowledged: true)
 }
 
 @MainActor enum KeyboardHost {
@@ -368,13 +375,15 @@ struct TextAreaProbeMain {
 
     let owner = host.session!
     func select(_ id: UInt32) {
-      host.selectionTarget = id
       let ack =
         id == 1
         ? nil
         : ExactSceneAcknowledgement(
           session: s.header.session, revision: s.header.revision, generation: s.header.generation)
-      check(host.applyFieldCommands(owner, ack), "missing selection command")
+      host.selection = (id, ack != nil)
+      check(
+        host.applyFieldCommands(owner, ack),
+        ack == nil ? "missing direct selection command" : "missing acknowledged selection command")
     }
     func covers(_ editor: any TextInputView) -> Bool {
       guard editor.isFirstResponder, let range = editor.selectedTextRange else { return false }

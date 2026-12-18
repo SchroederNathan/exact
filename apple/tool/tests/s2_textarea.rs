@@ -60,6 +60,13 @@ fn seeded_sources(
             change(file, anchor, replacement, condition(name, expected));
         };
     seed(
+        "skip-acknowledgement",
+        "FieldCommands.swift",
+        "if var ack {",
+        "if var ack, !$active {",
+        "missing acknowledged selection command",
+    );
+    seed(
         "retired",
         "SelectEditorText.swift",
         "views[id] === editor,",
