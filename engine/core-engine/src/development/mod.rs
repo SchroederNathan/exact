@@ -387,6 +387,40 @@ impl CoreEngine {
         }))
     }
 
+    /// Preserve the live viewport and unrelated host facts across authored changes.
+    pub fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        use exact_plan_analysis::viewport::Preferences;
+        let mut sample = self.viewport_sample();
+        let mut media = Preferences::from_bits(sample.preferences);
+        let before = media.bits();
+        match (name, value) {
+            ("prefers-reduced-motion", "reduce" | "no-preference") => {
+                media.reduced_motion = value == "reduce"
+            }
+            ("prefers-color-scheme", "dark" | "light") => media.dark = value == "dark",
+            ("root-font-size", size) => {
+                let Ok(font) = size.strip_suffix("px").unwrap_or(size).parse() else {
+                    return Verdict::AppRefused;
+                };
+                sample.font = font;
+            }
+            ("visibility-state", "hidden" | "visible") => {
+                let mut page = self.window_page();
+                let hidden = value == "hidden";
+                if page.hidden == hidden && page.has_focus != hidden {
+                    return Verdict::Idle;
+                }
+                page.hidden = hidden;
+                page.has_focus = !hidden;
+                return self.update_host_facts(|facts| facts.window_page = Some(page));
+            }
+            _ => return Verdict::AppRefused,
+        }
+        // The sample also carries pane flags outside the media bit field.
+        sample.preferences ^= before ^ media.bits();
+        self.resize_with_sample(sample)
+    }
+
     fn development(
         app: &Compiled,
         session: u64,
@@ -659,7 +693,10 @@ where
             Event::Enter { node } => (*node, EventKind::Submit),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
-            Event::Text { node, .. } | Event::Paste { node, .. } => (*node, EventKind::Input),
+            Event::Pick { node, wire: None } => (*node, EventKind::Cancel),
+            Event::Text { node, .. } | Event::Paste { node, .. } | Event::Pick { node, .. } => {
+                (*node, EventKind::Input)
+            }
             #[cfg(exact_native)]
             Event::Submit { target } => (target.node, EventKind::Submit),
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
@@ -675,7 +712,9 @@ where
             .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
         let kind = match event {
             Event::Text { .. } => self.authored_kind(id, self.edit_kind(id).unwrap_or(kind)),
-            Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
+            Event::Paste { .. } | Event::Pick { wire: Some(_), .. } => {
+                self.edit_kind(id).unwrap_or(kind)
+            }
             Event::Press { .. } => self.authored_kind(id, kind),
             _ => kind,
         };

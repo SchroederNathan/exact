@@ -105,9 +105,13 @@ When a conditional returns fixed colours, the product generator includes every r
 
 Only an open border, background, pressed background or text colour links the sRGB parser (`only_open_colours_link_the_srgb_parser`). It shares the literal reader’s hex, named, RGB, HSL and HWB rules and reads both colours of a `light-dark()` pair. A malformed colour refuses the whole turn, including any text change from the same press (`live_border_and_label_commit_together_on_press`).
 
+On each border side, an `includes()` condition can choose between two literal colours. Whether the condition appears inline or in a `derive`, UIKit and AppKit links carry both colours without the runtime parser. Android needs no dynamic palette for that choice. If either branch uses `currentcolor`, a visible solid border needs a literal text colour or a host that supports colour roles (`includes_keeps_border_colour_choices_closed_on_every_side`).
+
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
 When `top(nav)` chooses a font size, the generator checks both alternatives for named text styles. It links the reader for those styles even if only the second tab uses one. Two fixed sizes need no reader (`route_font_size_checks_closed_alternatives_for_named_text_styles`). For `min(-exact-body, 19px)`, the scene follows the host body size up to 19 px across tab changes and resizes (`route_font_size_tracks_the_selected_tab_and_the_host_body`).
+
+A font-size calculation can interpolate one pixel length, as in `min(2rem, clamp(20px, 6vw, ${n}px))`. The linker parses the calculation once and marks the interpolated token before folding constants. On mount and update the binding reads one finite CSS number between the linked prefix and suffix. The font evaluator uses it alongside the current root, parent and viewport. A change to any of these inputs can resize the text (`interpolated_font_math_mounts_with_the_press`).
 
 A box length can also come from a helper that interpolates constant arguments. For a straight-line template of strings, numbers and local bindings the linker runs the plan's own conversions with no input scope. It parses the resulting length at build time and guards the math or inset declaration by the complete string. The live binding still evaluates normally. A slot read, branch or other call leaves the binding on its existing path. Both emitters check this in `static_links_keep_constant_box_templates_from_helpers`.
 

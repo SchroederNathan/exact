@@ -787,8 +787,8 @@ fn seeded_text_commands_follow_the_live_selection_once() {
             ],
         );
         let mut commands = frames.into_iter().filter(|f| !f.aim.is_empty());
-        let first = commands.next().expect("command-only frame");
-        let second = commands.next().expect("repeated action");
+        let mut first = commands.next().expect("command-only frame");
+        let mut second = commands.next().expect("repeated action");
         assert!(commands.next().is_none());
         assert_eq!(first.aim.len(), 6);
         let c = first
@@ -833,11 +833,11 @@ fn seeded_text_commands_follow_the_live_selection_once() {
         };
         let field_target = c.target;
         let widgets = HashMap::from([(c.target, native)]);
-        let requests = |frame: Frame| {
+        let requests = |frame: &mut Frame| {
             mount(
                 &widgets,
                 &editors,
-                bind(frame.aim, &frame.controls, false),
+                bind(std::mem::take(&mut frame.aim), &frame.controls, false),
                 frame.edit,
             )
         };
@@ -858,8 +858,8 @@ fn seeded_text_commands_follow_the_live_selection_once() {
         ] {
             assert!(mount(&widgets, &editors, vec![(stale, select())], 0).is_empty());
         }
-        let mut batch = requests(first);
-        let overdue = requests(second);
+        let mut batch = requests(&mut first);
+        let overdue = requests(&mut second);
         let rest = batch.split_off(3);
         run(batch);
         assert_eq!(selection(), (2, 1), "{field}");
@@ -891,22 +891,111 @@ fn seeded_text_commands_follow_the_live_selection_once() {
         wait_for_editor_frame(&window);
         assert_eq!(selection(), (1, 2));
         assert_eq!(serial.get(), 2);
+        assert!(editor.is_focus(), "after command batch on {field}");
         run(overdue);
+        assert!(editor.is_focus(), "after repeated focus on {field}");
         assert_eq!(selection(), (1, 2));
-        let edits: Vec<_> = rx
-            .try_iter()
-            .filter_map(|a| match a {
-                Action::Edit(t, n, value) => Some((t, n, value)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            edits,
-            [
-                (field_target, 1, "aéb".to_string()),
-                (field_target, 2, "axb".to_string())
-            ]
-        );
+        let edits = || {
+            rx.try_iter()
+                .filter_map(|a| match a {
+                    Action::Edit(t, n, value) => {
+                        assert_eq!(t, field_target);
+                        Some((n, value))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(edits(), [(1, "aéb".into()), (2, "axb".into())]);
+
+        use gtk4::gdk::{Key, ModifierType as M};
+        let history = |key: Key, mods: M, expected: &str| {
+            let keys = editor
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .filter_map(|c| c.downcast::<gtk4::EventControllerKey>().ok())
+                .find(|k| {
+                    k.propagation_phase() == gtk4::PropagationPhase::Capture
+                        && k.im_context().is_none()
+                })
+                .expect("history controller");
+            keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &(mods | M::CONTROL_MASK)]);
+            wait_for_editor_frame(&window);
+            if let Some(text) = &line {
+                assert_eq!(text.text(), expected);
+            } else {
+                let b = body.as_ref().unwrap().buffer();
+                let (a, z) = b.bounds();
+                assert_eq!(b.text(&a, &z, true), expected);
+            }
+        };
+        let undo = |expected| history(Key::z, M::empty(), expected);
+        undo("aéb");
+        undo("a😀b");
+        if line.is_some() {
+            let (a, z) = selection();
+            assert_eq!((a.min(z), a.max(z)), (1, 2));
+        }
+        assert_eq!(edits(), [(3, "aéb".into()), (4, "a😀b".into())]);
+        history(Key::z, M::SHIFT_MASK, "aéb");
+        history(Key::y, M::empty(), "axb");
+        assert_eq!(edits(), [(5, "aéb".into()), (6, "axb".into())]);
+
+        let mut widgets = widgets;
+        let native = widgets.get_mut(&field_target).unwrap();
+        let mut control = first
+            .controls
+            .into_iter()
+            .find(|c| c.kind == Kind::Field)
+            .unwrap();
+        control.title = "axb".into();
+        native.apply(&control, serial.get(), &mut Default::default());
+        undo("aéb");
+        assert_eq!(edits(), [(7, "aéb".into())]);
+        if let Some(text) = &line {
+            text.select_region(2, 1);
+        }
+        control.title = "fresh".into();
+        native.apply(&control, serial.get(), &mut Default::default());
+        undo("fresh");
+        history(Key::y, M::empty(), "fresh");
+        if let Some(text) = &line {
+            use exact_core_engine::{ReplacementSelection, TextReplacement};
+            let replace = |value: &str, range| {
+                let command = EditorCommand::Replace(Box::new(TextReplacement {
+                    text: value.into(),
+                    range: Some(range),
+                    selection: ReplacementSelection::End,
+                }));
+                run(mount(
+                    &widgets,
+                    &editors,
+                    vec![(field_target, Aimed::Edit(command))],
+                    serial.get(),
+                ));
+            };
+            text.set_max_length(6);
+            text.set_overwrite_mode(true);
+            replace("xy", [1, 1]);
+            assert_eq!(text.text(), "fresh");
+            assert!(edits().is_empty());
+            replace("é", [1, 1]);
+            assert!(text.is_overwrite_mode());
+            assert_eq!(text.text(), "féresh");
+            replace("", [3, 5]);
+            assert_eq!(text.text(), "férh");
+            assert_eq!(edits(), [(8, "féresh".into()), (9, "férh".into())]);
+            undo("féresh");
+            undo("fresh");
+            assert_eq!(edits(), [(10, "féresh".into()), (11, "fresh".into())]);
+            text.set_visibility(false);
+            replace("a", [2, 3]);
+            assert_eq!(edits(), [(12, "frash".into())]);
+            text.set_visibility(true);
+            undo("frash");
+        }
+        assert!(edits().is_empty());
         window.close();
     }
 }

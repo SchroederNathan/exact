@@ -389,18 +389,27 @@ extension FoldHostProbeMain {
       if let move { strip.contentOffset.x = move - strip.adjustedContentInset.left }
       apply()
       let actual = strip.contentOffset.x + strip.adjustedContentInset.left
+      // The side contribution crosses the bridge as a Float.
+      let tolerance: CGFloat = travel == travel.rounded() ? 0 : 0.001
       check(
-        strip.adjustedContentInset.left == (travel == 0 ? 0 : side)
-          && mainAxis(strip).maximum == Double(travel),
+        abs(strip.adjustedContentInset.left - (travel == 0 ? 0 : side)) <= tolerance
+          && abs(mainAxis(strip).maximum - Double(travel)) <= Double(tolerance),
         "expected a moving side inset and \(travel) points of travel")
       check(
-        actual == expected,
+        abs(actual - expected) <= tolerance,
         "sidebar resize expected \(expected) at \(travel) points of travel, got \(actual)")
     }
     for start in [CGFloat(0), 21, 40] {
       strip.contentOffset.x = start - left
-      for travel in [CGFloat(10), 16, 40, 56, 40, 0, 10, 40] {
+      // A clamped reader can coincide with the last card for one frame.
+      for travel in [
+        CGFloat(10), 16, 21, 22, 40, 56, 40, 0, 10, 21, 21 + pixel, 22, 0, pixel,
+        28 + pixel * 2, 29 + pixel * 2, 40,
+      ] {
         resizeSidebar(travel, expected: start == 40 ? travel : min(start, travel))
+        let settled = strip.originWrites
+        apply()
+        check(strip.originWrites == settled, "idle gallery wrote its offset at \(travel)")
       }
     }
     for moved in [CGFloat(4), 0] {

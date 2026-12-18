@@ -390,10 +390,11 @@ pub fn check_ios_plan(
         });
     }
     if let Some((node, message)) = crate::build::button_metrics::target_error(plan, &manifest) {
-        let binding = plan.node(node).bindings.iter().find(|&id| {
-            let b = plan.binding(id);
-            b.kind == BindingKind::Style && b.id == exact_schema::StyleId::ControlSize as u16
-        });
+        let binding = plan
+            .node(node)
+            .bindings
+            .iter()
+            .find(|&id| exact_core_plan::button_size_binding(&plan.binding(id)));
         refusals.push(IosAdmissionRefusal {
             nodes: vec![node],
             binding,

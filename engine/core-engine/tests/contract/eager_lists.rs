@@ -2,6 +2,54 @@ use super::{host, received, sample, Engine, Event, Snapshot, Verdict, VIEWPORT};
 use exact_engine_api::{Cause, ScrollMotion};
 
 #[test]
+fn navigation_mounts_a_grouped_switch_at_its_native_size() {
+    use exact_core_plan::StyleColumn;
+    let plan = contract::compile(
+        r#"routes nav:
+  home "/":
+    notifications "/notifications"
+component App:
+  state value = false
+  action toggle(next: bool):
+    value = next
+  view:
+    main navigationKey=`${top(nav).id}`:
+      if top(nav).name == "home":
+        link "Notifications" href="/notifications" testId="open"
+      else:
+        list listStyle="inset-grouped":
+          section:
+            row:
+              text "Planned"
+              input type="checkbox" switch aria-label="Planned" checked=value change=toggle testId="details"
+"#,
+    )
+    .unwrap();
+    for column in [StyleColumn::Ios, StyleColumn::Web] {
+        let mut inputs = host(VIEWPORT);
+        inputs.column = column;
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, inputs).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        assert!(super::find(&mut engine, "details").is_none());
+        let node = super::find(&mut engine, "open").unwrap();
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.url(), "/notifications");
+        received(&mut engine, &mut scene);
+        let details = super::find(&mut engine, "details").unwrap();
+        assert_eq!(
+            scene.item(details).unwrap().node.kind,
+            exact_scene::Kind::Switch as u32
+        );
+        #[cfg(exact_native)]
+        assert!(scene.row::<exact_scene::Material>(details).is_none());
+    }
+}
+
+#[test]
 fn zero_row_insets_preserve_geometry_across_resize_and_append() {
     let plan = contract::compile(
         r#"component App:

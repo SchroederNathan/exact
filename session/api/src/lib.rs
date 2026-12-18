@@ -92,6 +92,10 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    TestPreference {
+        name: String,
+        value: String,
+    },
     /// Read the next deadline without advancing the authored test's clock.
     TestDeadline,
     /// Advance through the next release or the end of the authored interval.
@@ -126,6 +130,9 @@ pub enum Op {
     TakeCancelled,
     TakeRevision,
     Resize(Viewport),
+    /// Set the authored size and optional top, right, bottom and left insets.
+    /// The host preference supplies the font size.
+    TestViewport(Viewport, Option<[f32; 4]>),
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),

@@ -295,6 +295,11 @@ Block, flex and grid use `PositionedFit` to size a positioned descendant in its 
 
 ### Host-measured content
 
+On a label change the driver keeps the old text and measurement freshness
+once per box per turn. An earlier whole-box record already covers the
+label. A later box change takes its own record so rollback restores the box
+before restoring the original label. Inserted boxes need neither record.
+
 A measured leaf carries an immutable host measurement source for its epoch. The
 host posts a source citing the node's epoch it measured against; a post citing an
 older epoch is refused, so a late write cannot replace newer metrics, and reposting

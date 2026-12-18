@@ -855,8 +855,17 @@ impl super::CoreLayoutDriver {
         if meta.is_caption {
             self.mark_button_dirty(id);
         }
-        self.save_meta(id);
-        let meta = self.nodes.find_mut(&super::slot_key(id)).unwrap();
+        let slot = super::slot_key(id);
+        let meta = self.nodes.find_mut(&slot).unwrap();
+        // A later box edit gets its own record. Rollback restores that box
+        // before restoring its original label.
+        if self.txn_active && !self.meta_saved.contains(&slot) && self.text_saved.insert(slot) {
+            self.undo.push(super::DriverUndo::Text {
+                slot: id,
+                text: core::mem::take(&mut meta.text),
+                stale: meta.leaf_stale,
+            });
+        }
         meta.text = changed;
         if let Some((key, leaf)) = leaf {
             self.job.txn_set_leaf(key, Some(leaf));

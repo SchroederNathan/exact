@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 28] {
+) -> [(PathBuf, &'static str, bool); 31] {
     [
         (
             "clipped_title",
@@ -73,9 +73,27 @@ pub fn viewport_seeds(
         ),
         (
             "staged_strip",
-            "sides == .zero || limit < saved.x",
+            "sides == .zero || limit < saved.x || nearEnd",
             "sides == .zero",
             "sidebar resize expected 21.0",
+        ),
+        (
+            "early_strip_end",
+            " || nearEnd {",
+            " {",
+            "sidebar resize expected 21.0 at 22.0",
+        ),
+        (
+            "near_strip_end",
+            "guard moved || previous != nil else { return }",
+            "guard moved else { return }",
+            "sidebar resize expected 21.0 at 21.",
+        ),
+        (
+            "idle_strip",
+            "guard moved || previous != nil else { return }",
+            "if !moved && previous == nil { contentOffset.x = bounds.minX }",
+            "idle gallery wrote its offset",
         ),
         (
             "trailing_strip",

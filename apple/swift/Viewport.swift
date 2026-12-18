@@ -6,6 +6,10 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
 }
 
 #if SCROLL && VIEWPORT
+  private func sameStripLength(_ value: CGFloat, _ edge: CGFloat) -> Bool {
+    (value * 64).rounded() == (edge * 64).rounded()
+  }
+
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
 
@@ -75,12 +79,16 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           return
         }
         // The sidebar can return in stages before the old card is reachable.
-        if sides == .zero || limit < saved.x {
+        // Until the reader clears the end tolerance, the next position
+        // sample could mistake a temporary clamp for a trailing attachment.
+        let nearEnd = !saved.end && saved.x >= limit - ViewportScrollInsets.Position.edgeTolerance
+        if sides == .zero || limit < saved.x || nearEnd {
           let reachable = saved.end ? limit : min(saved.x, limit)
-          let moved = reachable != saved.expected
+          // An inset exchange still needs the original edge choice.
+          let moved = !sameStripLength(reachable, saved.expected)
           saved.expected = reachable
           stripReader = saved
-          guard moved else { return }
+          guard moved || previous != nil else { return }
         } else {
           stripReader = nil
         }
@@ -175,6 +183,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     // UIKit can clamp the offset as soon as the document shrinks. Record
     // edge attachment against the old extent, before assigning contentSize.
     struct Position {
+      static let edgeTolerance: CGFloat = 0.5
       var offset: CGPoint
       let leading: CGPoint
       let size: CGSize
@@ -188,12 +197,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         leading = CGPoint(x: inset.left, y: inset.top)
         size = scroll.contentSize
         height = scroll.bounds.height
-        top = offset.y <= -inset.top + 0.5
-        atBottom = offset.y >= size.height + inset.bottom - height - 0.5
+        top = offset.y <= -inset.top + Self.edgeTolerance
+        atBottom = offset.y >= size.height + inset.bottom - height - Self.edgeTolerance
         bottom = !top && atBottom
-        left = offset.x <= -inset.left + 0.5
+        left = offset.x <= -inset.left + Self.edgeTolerance
         right =
-          !left && offset.x >= size.width + inset.right - scroll.bounds.width - 0.5
+          !left && offset.x >= size.width + inset.right - scroll.bounds.width - Self.edgeTolerance
       }
     }
     struct Policy: Equatable {
@@ -464,21 +473,19 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         guard view.transform.isIdentity, view.layer.mask == nil else { return .zero }
         if let parent = view as? UIScrollView {
           // Compare the snapped frame and UIKit's insets in the credit's layout units.
-          func matches(_ value: CGFloat, _ edge: CGFloat) -> Bool {
-            (value * 64).rounded() == (edge * 64).rounded()
-          }
           guard let id = UInt32(exactly: parent.tag), views[id] === parent,
             parent.contentSize.width <= parent.bounds.width,
-            matches(parent.adjustedContentInset.left, 0),
-            matches(parent.adjustedContentInset.right, 0),
+            sameStripLength(parent.adjustedContentInset.left, 0),
+            sameStripLength(parent.adjustedContentInset.right, 0),
             let paid = listCredits[id]
           else { return .zero }
           let safe = parent.safeAreaInsets
           guard safe.left > 0 || safe.right > 0 else { return .zero }
           let local = group.convert(rect, to: parent)
-          guard matches(local.minX, safe.left),
-            matches(parent.bounds.width - local.maxX, safe.right),
-            matches(CGFloat(paid.left), safe.left), matches(CGFloat(paid.right), safe.right)
+          guard sameStripLength(local.minX, safe.left),
+            sameStripLength(parent.bounds.width - local.maxX, safe.right),
+            sameStripLength(CGFloat(paid.left), safe.left),
+            sameStripLength(CGFloat(paid.right), safe.right)
           else { return .zero }
           return UIEdgeInsets(top: 0, left: safe.left, bottom: 0, right: safe.right)
         }

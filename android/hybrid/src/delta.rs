@@ -538,6 +538,12 @@ impl Session {
             for row in &rev.fields {
                 add_mask(row.node, MASK_META_STR);
             }
+            #[cfg(exact_native)]
+            for row in &rev.field_insets {
+                if crate::fields::is_textarea(snapshot, row.node) {
+                    add_mask(row.node, MASK_META_STR);
+                }
+            }
             #[cfg(exact_canvas_images)]
             for row in &rev.imagery {
                 add_mask(row.node, MASK_TEXT_STYLE);
@@ -569,6 +575,12 @@ impl Session {
                     t if t == Table::Label as u32 => MASK_META_STR,
                     #[cfg(exact_native)]
                     t if t == Table::FieldHints as u32 => MASK_META_STR,
+                    #[cfg(exact_native)]
+                    t if t == Table::FieldInsets as u32
+                        && crate::fields::is_textarea(snapshot, id) =>
+                    {
+                        MASK_META_STR
+                    }
                     #[cfg(all(exact_native, exact_date_input))]
                     t if t == Table::FormControl as u32 => MASK_META_STR,
                     #[cfg(exact_canvas_images)]

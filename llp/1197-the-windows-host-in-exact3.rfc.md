@@ -174,14 +174,32 @@ On Windows x64 build 26300, the width from `GetMetrics` fell 234 pixels
 short of the last caret on a 65,524-unit English line at 144 DPI.
 
 Far along an unwrapped line, a point can fall outside the rectangle
-that DirectWrite returns for it. For a hit inside the layout on a
-single UTF-16 unit, [check the neighbor](../host/windows/editor/src/tsf/viewport/runs.rs)
-on the side of the discrepancy. Require a single unit on the same row
-at the same bidi level. Its [position rectangle](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)
-must contain the point strictly between its horizontal edges.
-Otherwise keep the original answer. At the end of a 65,536-unit
-English prefix, check a text service hit and both arrow directions
-across the last 16 letters typed before an emoji.
+that DirectWrite returns for it. For an inside hit strictly beyond
+either horizontal edge, [search toward the point](../host/windows/editor/src/tsf/viewport/runs.rs).
+Start just past the whole cluster, in logical order for its bidi
+level. Double the distance in UTF-16 units until the search passes
+the point or leaves the row or level, then bisect. Accept only a
+[cluster](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)
+on the original row and level that contains the queried offset and
+the point, including either horizontal edge. A point exactly between
+two letters must still reach the shared caret. Use the midpoint and
+direction to decide the trailing side. Keep the original answer if
+the search finds no such cluster.
+
+[Check both halves and edges](../host/windows/editor/tests/shaping/reference.rs)
+of clusters after English prefixes of 65,536, 131,072 and 1,048,576
+units. Include combining marks and supplementary characters.
+[Check TSF and clicks](../host/windows/tests/multiline/reflow/jumps.rs)
+around six accented letters in a scrolled field. Also check both arrow
+directions across the last 16 letters typed before an emoji.
+
+On Windows 11 x64, double the prefix from 32,768 through 1,048,576
+units at 96, 120, 144 and 192 DPI. For 13 samples including accents,
+flags and right-to-left text, query each cluster at its edges and
+three rounded quarter positions. Windows classified nine of 24,480
+points as outside. Of the 24,471 inside, 2,696 fell outside the box
+returned with a single-unit neighbor check. The search left zero
+such misses. Requiring a strict interior left 1,174.
 
 [Check the caret and a visible TSF glyph](../host/windows/tests/multiline/reflow.rs)
 while moving left from the right edge, then narrow and widen the field.
@@ -350,6 +368,32 @@ to identify the run, then step by a shared grapheme boundary in its
 direction. Keep the logical edge of that grapheme for the next paint.
 Test Latin surrounding Hebrew and Arabic, a combining mark, selection
 collapse, deletion, undo and two right-to-left lines separated by CRLF.
+
+Far along a scrolled line, rounding can put both side probes at
+the caret. Use at least a quarter pixel and at least one step
+between representable layout coordinates. When that step reaches
+a quarter pixel in a single-line field, the probe can also skip
+a narrow space. [Check the logical neighbor](../host/windows/editor/src/tsf/viewport.rs)
+in the caret's direction first. Require positive width, the same
+bidi level and an edge within one step of the caret. Otherwise,
+prefer the glyph at the caret itself if its edge faces the requested
+direction. Fall back to the side probe.
+
+[Move both ways](../host/windows/tests/multiline/bidi.rs) over a hair
+space, an emoji and an accented letter after 524,288 to 1,650,000
+UTF-16 units. Check the system caret after each key. Select the
+accented letter with Shift+Left and type Q. Check its position
+through TSF and restore the selection and its accessible rectangle
+with Undo. Use Shift+Right to select each of the two hair spaces
+surrounding a Hebrew word.
+
+On Windows 11 x64 compare Left, Right, Shift+Left and Shift+Right
+at every grapheme boundary of 19 samples in a short field and after
+13 English prefixes of 65,536 to 1,650,000 units. Include numbers,
+combining marks, joined emoji, hair spaces and direction changes.
+At 96, 120, 144 and 192 DPI, a fixed quarter-pixel probe gave a
+different selection or active end in 8,656 of 36,816 comparisons.
+The edge checks matched the short field in all 36,816.
 
 When a glyph cluster ends inside a [grapheme](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundary_Rules),
 align a host hit to the whole character. Use the hit side for a click,
@@ -3557,6 +3601,16 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      15,840 edits kept earlier rows and 702 used a full layout.
      All 16,542 matched fresh row metrics and draws, including
      visual order, face, clusters, glyphs, offsets and advances.
+
+     In a wider [restart trial](../host/windows/editor/tests/shaping/suffix.rs)
+     on Windows 11 x64, omit the character filter. Repeat each of
+     42 samples to about 2,048 UTF-16 units and add `draft`. Use
+     widths of 144 and 406 pixels at 96 DPI and 406 at 192 DPI.
+     Extend the ending with `W`, then `X `, then `X`, stopping at
+     the first difference from a fresh layout. Of 126 sequences,
+     57 matched through all three edits. The first mismatch was a
+     selection rectangle in 65, a caret in two, a pointer hit in one
+     and a row in one. Keep the character filter in the trial.
 
      Keep partial layout offscreen. A space alone gives no general
      guarantee about a font's shaping context. Before use in a field,

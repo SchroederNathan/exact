@@ -86,6 +86,18 @@ internal class ExactFieldHost(
         private var imeBatchDepth: Int = 0
         internal val inImeBatchEdit: Boolean get() = imeBatchDepth > 0
 
+        override fun bringPointIntoView(offset: Int): Boolean {
+            val moved = super.bringPointIntoView(offset)
+            if (isSingleLine || isLayoutRequested) return moved
+            val lines = layout ?: return moved
+            val line = lines.getLineForOffset(offset)
+            val visible = height - extendedPaddingTop - extendedPaddingBottom
+            val y = caretScrollY(scrollY, visible, lines.getLineTop(line), lines.getLineBottom(line))
+            if (y == scrollY) return moved
+            scrollTo(scrollX, y)
+            return true
+        }
+
         override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
             super.onWindowFocusChanged(hasWindowFocus)
             if (hasWindowFocus) {
@@ -173,9 +185,7 @@ internal class ExactFieldHost(
         var isInvalid: Boolean = false
         var isAxHidden: Boolean = false
         var expandedState: Int = AccessibilityNodeInfo.EXPANDED_STATE_UNDEFINED
-        var hasHints: Boolean = false
         var fieldHints: Int = Int.MIN_VALUE
-        var placeholderColor: Int = 0
         var acceptsSubmit: Boolean = false
         var isDisabled: Boolean = false
         var isReadonly: Boolean = false
@@ -292,7 +302,7 @@ internal class ExactFieldHost(
             live.add(id)
             val existingBinding = bindings[id]
             val isNewBinding = existingBinding == null
-            val binding = existingBinding ?: createBinding(id, node, axHidden, density)
+            val binding = existingBinding ?: createBinding(id, node, axHidden)
             if (!isNewBinding && binding.view.isFocused) {
                 existingLiveFocused = true
                 savedFocusByScope.remove(scene.enclosingEntryVisit(id))
@@ -330,6 +340,7 @@ internal class ExactFieldHost(
             }
             syncVisualStyle(binding, node, axHidden, darkMode, density)
             syncTraitsAndPolicy(binding, node, forceApply = isNewBinding)
+            if (binding.isMultiline) syncTextarea(binding, node, density)
             reconcileEngineText(binding, node.text)
 
             if (isNewBinding) {
@@ -511,7 +522,7 @@ internal class ExactFieldHost(
         return total.coerceAtLeast(48f)
     }
 
-    private fun createBinding(id: Int, node: SceneNode, axHidden: Boolean, density: Float): FieldBinding {
+    private fun createBinding(id: Int, node: SceneNode, axHidden: Boolean): FieldBinding {
         val edit = ExactEditText(context).apply {
             this.axHidden = axHidden
             accessibilityDelegate = object : View.AccessibilityDelegate() {
@@ -605,18 +616,9 @@ internal class ExactFieldHost(
             } else {
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }
-            // Apply single/multiline geometry BEFORE password/inputType configuration (`LLP 1246.000` D4, `LLP 1245.000` S2).
-            val multiline = node.isFieldMultiline
-            isSingleLine = !multiline
-            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-            gravity = if (multiline) Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL or Gravity.START
-            val padH = (10 * density).roundToInt()
-            val padV = if (multiline) (8 * density).roundToInt() else 0
-            setPadding(padH, padV, padH, padV)
         }
         val binding = FieldBinding(edit, edit.keyListener)
         binding.testId = node.testId
-        binding.isMultiline = node.isFieldMultiline
         binding.isInvalid = node.isAxInvalid
         binding.isAxHidden = axHidden
         binding.expandedState = CanvasAccessibility.expandedStateOf(node)
@@ -912,9 +914,9 @@ internal class ExactFieldHost(
             binding.textColor = tColor
             edit.setTextColor(tColor)
         }
-        val hasPlaceholderCol = node.hasFieldHints && (node.fieldHints and PLACEHOLDER_COLOURED_BIT) != 0
-        val hColor = if (hasPlaceholderCol || (node.hasFieldHints && node.placeholderColor != 0)) {
-            node.placeholderColor
+        val field = node.fieldHints
+        val hColor = if (field != null && ((field.traits and PLACEHOLDER_COLOURED_BIT) != 0 || field.placeholderColor != 0)) {
+            field.placeholderColor
         } else if (darkMode) {
             0xFF94A3B8.toInt()
         } else {
@@ -947,6 +949,25 @@ internal class ExactFieldHost(
         }
     }
 
+    private fun syncTextarea(binding: FieldBinding, node: SceneNode, density: Float) {
+        val edit = binding.view
+        val field = node.fieldHints
+        val left = ((field?.left ?: 0f) * density).roundToInt()
+        val top = ((field?.top ?: 0f) * density).roundToInt()
+        // Round each pair once so two half-pixel edges cannot take a pixel from the text.
+        val right = if (field == null) 0 else ((field.left + field.right) * density).roundToInt() - left
+        val bottom = if (field == null) 0 else ((field.top + field.bottom) * density).roundToInt() - top
+        if (edit.paddingLeft != left || edit.paddingTop != top ||
+            edit.paddingRight != right || edit.paddingBottom != bottom
+        ) {
+            edit.setPadding(left, top, right, bottom)
+        }
+        if (!edit.isLayoutRequested) return
+        // Let EditText use extended padding to hide a partial second line.
+        val limit = if (binding.heightPx - top - bottom < 2 * edit.lineHeight) 1 else Int.MAX_VALUE
+        if (edit.maxLines != limit) edit.maxLines = limit
+    }
+
     private fun syncTraitsAndPolicy(binding: FieldBinding, node: SceneNode, forceApply: Boolean) {
         val edit = binding.view
         val disabled = node.isDisabled
@@ -965,16 +986,18 @@ internal class ExactFieldHost(
             edit.isSingleLine = !multiline
             edit.textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             edit.gravity = if (multiline) Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL or Gravity.START
-            val density = context.resources.displayMetrics.density
-            val padH = (10 * density).roundToInt()
-            val padV = if (multiline) (8 * density).roundToInt() else 0
-            edit.setPadding(padH, padV, padH, padV)
+            edit.includeFontPadding = !multiline
+            if (!multiline) {
+                val padH = (10 * context.resources.displayMetrics.density).roundToInt()
+                edit.setPadding(padH, 0, padH, 0)
+            }
         }
 
         if (forceApply || binding.isDisabled != disabled) {
             binding.isDisabled = disabled
             edit.isEnabled = !disabled
         }
+        val hints = node.fieldHints?.traits ?: 0
         if (forceApply || binding.isReadonly != readonly) {
             binding.isReadonly = readonly
             if (readonly) {
@@ -984,17 +1007,13 @@ internal class ExactFieldHost(
             } else {
                 edit.keyListener = binding.defaultKeyListener
                 edit.isCursorVisible = true
-                val hintsNow = if (node.hasFieldHints) node.fieldHints else 0
-                edit.showSoftInputOnFocus = ((hintsNow ushr 3) and 0x7) != 1
+                edit.showSoftInputOnFocus = ((hints ushr 3) and 0x7) != 1
             }
         }
 
-        val hints = if (node.hasFieldHints) node.fieldHints else 0
-        val nextSecure = node.hasFieldHints && (hints and SECURE_BIT) != 0
-        val hintsChanged = forceApply || multilineChanged || binding.hasHints != node.hasFieldHints || binding.fieldHints != hints
-        if (hintsChanged) {
+        if (forceApply || multilineChanged || binding.fieldHints != hints) {
+            val nextSecure = (hints and SECURE_BIT) != 0
             val secureChanged = binding.isSecure != nextSecure
-            binding.hasHints = node.hasFieldHints
             binding.fieldHints = hints
             binding.isSecure = nextSecure
             if (!forceApply && !secureChanged && isComposing(edit)) {
@@ -1319,6 +1338,10 @@ internal class ExactFieldHost(
         private const val SPELLING_OFF_BIT = 1 shl 16
         private const val SECURE_BIT = 1 shl 17
         private const val PLACEHOLDER_COLOURED_BIT = 1 shl 18
+
+        // TextView leaves space beyond the caret even when that pushes the line out of view.
+        internal fun caretScrollY(scroll: Int, visible: Int, top: Int, bottom: Int): Int =
+            if (visible < bottom - top) scroll else scroll.coerceIn(bottom - visible, top)
 
         internal fun resolveFieldBackground(node: SceneNode, darkMode: Boolean): Int = when {
             (node.bgColor ushr 24) != 0 -> node.bgColor
