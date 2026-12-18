@@ -1003,7 +1003,7 @@ pub fn convert_with_overrides(
             .ok_or("script")?;
         if !styles[0].unstyled
             || !styles[body].unstyled
-            || !crate::compare::only_subtree_geometry(doc, |i| i > body, |_| false)
+            || !crate::compare::only_subtree_geometry(doc, |i, _| i > body, |_| false)
         {
             return Err("script".into());
         }
@@ -1215,16 +1215,12 @@ impl Build<'_, '_, '_> {
                         return Err("font".into());
                     }
                 } else if !atom_dominates {
-                    // Atomic-inline boxes with no sibling text still get a line strut
-                    // from their parent. Allow when all inline atoms are self-contained
-                    // (`inline-grid`/`inline-flex`/`inline-block`) whose own subtrees
-                    // contain either no text OR only verified Ahem text (and thus whose
-                    // checked geometry does not depend on proportional fallback metrics;
-                    // browser reading replay verifies every checked box identically!).
+                    // A sibling block's lines do not share the atom's line strut.
                     let all_atoms_safe = node.children.iter().all(|child| match child {
                         Child::Text(t) => css_whitespace(t) && !maintained_space,
                         Child::Element(id) => {
-                            !self.subtree_has_text(*id)
+                            self.independent_text.contains(id)
+                                || !self.subtree_has_text(*id)
                                 || (self.styles[*id].font.ready(self.doc)
                                     && atomic(self.styles[*id].display))
                         }

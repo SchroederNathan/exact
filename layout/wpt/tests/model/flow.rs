@@ -1,6 +1,6 @@
 use super::{
-    css_whitespace, grid_labels, parity, Child, Display, Document, FloatSide, LengthValue,
-    Position, Resolved, Writing,
+    css_whitespace, grid_labels, inline, parity, replaced_flow, Child, Display, Document,
+    FloatSide, LengthValue, Position, Resolved, Writing,
 };
 use crate::mutations::ScriptAction;
 use std::collections::BTreeSet;
@@ -83,6 +83,7 @@ pub(super) fn independent_text(
                     || (i == body
                         && doc.elements[id].name == "br"
                         && doc.elements[id].attrs.is_empty())
+                    || (i == body && replaced_flow::single_replaced_atom(doc, computed, id))
             }
         });
     }
@@ -90,8 +91,14 @@ pub(super) fn independent_text(
     // parent in an unaffected subtree moves together with its descendants.
     let containers: BTreeSet<_> = labels.iter().flat_map(|&i| doc.ancestors(i)).collect();
     let local = |i| i > body && !labels.contains(&i) && !containers.contains(&i);
+    // The unverified strut beside an inline image can enlarge its
+    // container's height even when its intrinsic width is known.
+    let size = |i: usize, axis| {
+        local(i)
+            && (axis == 0 || doc.elements[i].parent != Some(body) || !inline(styles[i].display))
+    };
     (!labels.is_empty()
-        && crate::compare::only_subtree_geometry(doc, local, |i| {
+        && crate::compare::only_subtree_geometry(doc, size, |i| {
             local(i) && computed[i].style.position == Position::Relative
         }))
     .then_some(labels)

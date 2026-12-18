@@ -263,6 +263,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   containing widths at every layout read.
   Both browser replays retain the text and check viewport overflow.
 
+  A horizontal `inline-block`, `inline-flex` or `inline-grid` directly under
+  the body may contain one replaced element with pixel dimensions. Check
+  the container's width and the element's size. The line strut beside an
+  inline image can increase the container's height. Refuse any check of
+  that height or either box's position.
+  [CSS 2 §10.8](https://www.w3.org/TR/CSS22/visudet.html#line-height)
+
   The only out-of-flow boxes allowed here are empty, absolutely positioned
   grids directly under the body. Require automatic sizes, bounds and insets,
   default self-alignment and fixed tracks, gaps and edges. The intrinsic

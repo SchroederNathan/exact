@@ -102,11 +102,11 @@ pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize)
 
 // Client sizes can depend on the pixel-snapped origin even when the
 // border-box size and the offset from a moving ancestor stay constant.
-fn local_metrics(node: &DomNode, size: impl Fn() -> bool, offset: impl Fn() -> bool) -> bool {
+fn local_metrics(node: &DomNode, size: impl Fn(usize) -> bool, offset: impl Fn() -> bool) -> bool {
     ATTRIBUTES.iter().all(|&(name, metric)| {
         !node.attrs.contains_key(name)
             || match metric {
-                Metric::OffsetSize(_) | Metric::Bounds(_) => size(),
+                Metric::OffsetSize(axis) | Metric::Bounds(axis) => size(axis),
                 Metric::Offset(_) => offset(),
                 _ => false,
             }
@@ -122,7 +122,7 @@ pub fn only_local_geometry(
         let node = &doc.elements[i];
         local_metrics(
             node,
-            || local_size(i),
+            |_| local_size(i),
             || node.parent.is_some_and(&local_parent),
         )
     };
@@ -143,13 +143,13 @@ pub fn only_local_geometry(
 
 pub fn only_subtree_geometry(
     doc: &Document<'_>,
-    local_size: impl Fn(usize) -> bool,
+    local_size: impl Fn(usize, usize) -> bool,
     offset_parent: impl Fn(usize) -> bool,
 ) -> bool {
     doc.elements.iter().enumerate().all(|(i, node)| {
         local_metrics(
             node,
-            || local_size(i),
+            |axis| local_size(i, axis),
             || doc.ancestors(i).any(&offset_parent),
         )
     })

@@ -199,6 +199,38 @@ fn fixed_grid_tracks_keep_their_size_when_text_moves_the_static_position() {
 }
 
 #[test]
+fn a_paragraph_before_an_inline_block_does_not_set_its_intrinsic_width() {
+    let page = r#"<p>Intrinsic width</p>
+        <div id="t" style="display:inline-block" data-expected-width="200">
+          <img width="50" height="30" style="min-width:200px;max-width:100px"
+            data-expected-width="200" data-expected-height="30">
+        </div>"#;
+    for display in ["inline-block", "inline-grid", "inline-flex"] {
+        admit(&page.replace("inline-block", display), CHECK);
+    }
+    let smaller = page.replace("min-width:200px", "min-width:60px");
+    assert!(
+        matches!(fixture(&smaller, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "60")
+    );
+    for dependent in [
+        page.replace("id=\"t\"", "id=\"t\" data-offset-y=\"0\""),
+        page.replace("id=\"t\"", "id=\"t\" data-expected-height=\"34\""),
+        page.replace(
+            "id=\"t\"",
+            "id=\"t\" data-expected-bounding-client-rect-height=\"34\"",
+        ),
+        page.replace("min-width:200px", "height:50%;min-width:200px"),
+        page.replace("data-expected-height", "data-total-y"),
+        page.replace("<img", "unknown<img"),
+        format!("<body data-expected-height='60'>{page}"),
+        format!("<body style='width:fit-content'>{page}"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
 fn seeded_normal_flow_sibling_sizes_do_not_need_the_preceding_line_metrics() {
     let page = r#"<p>Leading text</p><div id="t" style="width:80px"><div style="padding-top:25%" data-expected-height="20"></div></div>"#;
     admit(page, CHECK);
