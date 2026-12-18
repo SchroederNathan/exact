@@ -139,6 +139,17 @@ mod seeds {
             r#"<div style="position:relative;width:100px;font:10px/1 Ahem">12345<span id="t" style="position:absolute" data-offset-y="0">span</span>54321</div>"#,
             READY,
         );
+        let gutter = page(
+            r#" style="overflow-y:scroll;scrollbar-gutter:stable both-edges""#,
+            "<style>body{margin:0}</style>",
+            r#"<div id="t" style="width:calc(100vw - 6px)"></div>
+               <div id="probe" style="overflow:scroll;width:200px;border-right:3px solid">
+                 <div style="min-height:100px">Scrolling text</div></div>"#,
+            "const gap = probe.offsetWidth - probe.clientWidth;
+             let box = document.getElementById('t');
+             box.setAttribute('data-expected-width', window.innerWidth - 2 * gap);
+             checkLayout('#t');",
+        );
         let empty_inline = |family: &str| {
             page(
                 "",
@@ -256,6 +267,13 @@ mod seeds {
                 ),
                 "pass",
             ),
+            Seed {
+                name: "both-edge-deduction",
+                original: gutter.clone(),
+                believed: gutter,
+                edit: Some(("2 * gap", "gap")),
+                status: "reading-differs",
+            },
             Seed {
                 name: "viewport-expectation",
                 original: page(

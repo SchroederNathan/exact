@@ -272,7 +272,16 @@ refuse lost matches by name, and the ordinary replay names new matches.
   one final checker call. It may subtract one or two copies of a single
   `offsetWidth - clientWidth` measurement on a visible scrolling block.
   Both reads use the engine's physical width even in vertical writing modes.
-  The original script runs in both browser documents.
+  Refuse attribute selectors because assigning the expectation could change
+  the cascade or the checked elements. Reserve the harness log and reject
+  styles that depend on later siblings.
+
+  Text in a block inside the probe can change its height. Leave it unshaped
+  only when the probe and the target are separate horizontal blocks directly
+  under the body. Require a fixed probe width without intrinsic limits or
+  a preferred ratio, static positioning throughout and no floats or generated
+  content. Check only the target's border-box sizes. Both browser documents
+  keep the text and run the original measurement and checker call.
 - **Fonts.** Only the pinned regular Ahem face supplies glyph advances.
   Measuring text requires the Ahem sheet and a checker called after
   `document.fonts.ready`. Once ready, `ch` uses the pinned face’s zero advance
@@ -299,9 +308,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the text unshaped only if all expectations measure border-box sizes in
   sibling subtrees or offsets from relatively positioned ancestors inside
   those subtrees. Client sizes can change with pixel rounding. No check
-  may measure the text block or its ancestors. Under an unstyled root,
-  follow horizontal blocks containing block-level boxes and collapsible
-  whitespace. The body may also have plain `br` separators. Along the path
+  may measure the text block or its ancestors. The root may declare
+  scrollbar properties and overflow that propagates to the viewport.
+  Follow horizontal blocks containing block-level boxes and collapsible
+  whitespace. The body may also have zero padding, propagated overflow
+  and plain `br` separators. Along the path
   to the text allow margins and an automatic, fixed or percentage width.
   Floats must stay inside independent formatting contexts below the
   body. A single fixed-width block after an unstyled text block can also

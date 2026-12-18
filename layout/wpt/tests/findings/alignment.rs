@@ -463,6 +463,17 @@ fn viewport_expectations_use_the_measured_client_box() {
     }
     refuse(page, &script.replace("#t", "#probe"), "unchecked target");
     refuse(
+        &format!("<style>[data-expected-width] {{ width:1px !important }}</style>{page}"),
+        script,
+        "script",
+    );
+    refuse(
+        &page.replace("id=\"t\"", "id=\"t\" data-expected-width=\"1\""),
+        &script.replace("#t", r#"#t[data-expected-width="1"]"#),
+        "script",
+    );
+    refuse(&format!("<div id='log'>{page}</div>"), script, "script");
+    refuse(
         &page.replace("overflow:scroll", "overflow:hidden"),
         script,
         "script",
@@ -478,6 +489,49 @@ fn viewport_expectations_use_the_measured_client_box() {
         script,
         "font",
     );
+}
+
+#[test]
+fn viewport_gutter_measurement_does_not_need_text_metrics() {
+    let page = r#"<style>html{overflow-y:scroll;scrollbar-gutter:stable both-edges}
+        body{margin:0;padding:0}</style>
+        <div id="t" style="width:100vw;box-sizing:border-box;border:3px solid"></div>
+        <div id="probe" style="overflow:scroll;width:200px">
+            <div style="min-height:100px">Scrolling text</div>
+        </div>"#;
+    let script = r#"<script>
+        const gap = probe.offsetWidth - probe.clientWidth;
+        let box = document.getElementById('t');
+        box.setAttribute("data-expected-width", window.innerWidth - 2 * gap);
+        checkLayout('#t');
+    </script>"#;
+    let run = fixture(page, script, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.expectations), (1, 1));
+    let html = run.html.unwrap();
+    assert!(html.contains(">Scrolling text</div>"));
+    assert!(html.contains("probe.offsetWidth - probe.clientWidth"));
+    let bordered = page.replace("width:200px", "width:200px;border-right:3px solid");
+    assert!(matches!(
+        fixture(&bordered, script, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.expected == "794" && d.got == "800"
+    ));
+    admit(&bordered.replace("100vw", "794px"), script);
+    for dependent in [
+        page.replace("width:200px", "width:max-content"),
+        page.replace("width:200px", "width:200px;min-width:min-content"),
+        page.replace("width:200px", "width:200px;writing-mode:vertical-rl"),
+        page.replace("min-height:100px", "float:right"),
+        page.replace("Scrolling text", "<span>More text</span>"),
+        page.replace("<div id=\"t\"", "<div id=\"t\" data-offset-y=\"0\""),
+        page.replace("id=\"probe\"", "id=\"probe\" data-expected-height=\"100\""),
+        page.replace("body{", "body{width:max-content;"),
+        format!("<style>#probe::before {{ content:''; display:block }}</style>{page}"),
+    ] {
+        refuse(&dependent, script, "font");
+    }
+    let self_check = script.replace("'t'", "'probe'").replace("#t", "#probe");
+    refuse(page, &self_check, "font");
 }
 
 #[test]

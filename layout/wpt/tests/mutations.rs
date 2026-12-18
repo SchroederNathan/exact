@@ -734,6 +734,13 @@ fn parse_mutation_body(
     let mut body = source;
     if let Some((assignment, tail)) = viewport_expectation(body) {
         let selectors = crate::document::final_check(tail)?;
+        // The checker and the cascade select on the DOM before setAttribute.
+        if selectors.reads_attributes()
+            || doc.rules.iter().any(Rule::reads_attributes)
+            || !doc.stable_when_logging()
+        {
+            return Err("script".into());
+        }
         return Ok(ParsedScript {
             actions: vec![
                 assignment,
