@@ -592,6 +592,7 @@ object PlainStubParityTest {
                 !p.ends_with("ImageStoreStub.kt") && !p.ends_with("ExactSymbolStub.kt")
             });
             sources.push(android.join("symbols/ExactSymbolRenderer.kt"));
+            sources.push(android.join("images/AppFiles.kt"));
             sources.push(android.join("images/ImageStore.kt"));
             sources.push(android.join("images/ImageDiskCache.kt"));
         }
