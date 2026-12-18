@@ -420,6 +420,30 @@ fn inline_atoms_in_a_cell_can_expose_an_unverified_line_height() {
 }
 
 #[test]
+fn a_tables_contribution_and_its_used_width_resolve_the_block_axis_separately() {
+    for (width, height, cell, parent, used) in [
+        ("min-content", "height:40px", 8, 80, 80),
+        ("max-content", "min-height:40px", 8, 80, 8),
+        ("fit-content", "min-height:40px;max-width:50px", 8, 80, 8),
+        ("auto", "min-height:40px;max-width:50px", 8, 80, 50),
+        ("auto", "max-height:15px", 115, 30, 115),
+        ("60px", "max-height:15px", 115, 60, 115),
+        ("10px", "min-height:40px", 8, 80, 10),
+    ] {
+        admit(
+            &format!(
+                r#"<div id="t" style="float:left" data-expected-width="{parent}">
+                    <table style="border-spacing:0;aspect-ratio:2;width:{width};{height}" data-expected-width="{used}">
+                        <tr><td style="padding:0"><div style="width:{cell}px;height:10px"></div></td></tr>
+                    </table>
+                </div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
 fn an_automatic_table_and_its_float_share_the_transferred_minimum() {
     let page = r#"<div id="t" style="float:left" data-expected-width="80">
         <table style="aspect-ratio:2;min-height:40px;border-spacing:0"

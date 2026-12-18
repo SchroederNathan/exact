@@ -171,13 +171,19 @@ fn an_explicit_intrinsic_table_width_uses_columns_before_the_block_minimum() {
                     ..Default::default()
                 },
             );
-            let intrinsic = QuestionKind::Intrinsic(IntrinsicInput::default());
-            let FrameAnswer::Intrinsic(sizes) =
-                run_frame(&tree, root, intrinsic, &FragmentArena::default())
-            else {
-                panic!("expected a table width range");
-            };
-            assert_eq!(sizes, MinMaxSizes::fixed(px(8)));
+            for (content_only, expected) in [(true, 8), (false, 80)] {
+                let intrinsic = QuestionKind::Intrinsic(IntrinsicInput {
+                    ignore_preferred_inline_size: content_only,
+                    ignore_inline_bounds: content_only,
+                    ..Default::default()
+                });
+                let FrameAnswer::Intrinsic(sizes) =
+                    run_frame(&tree, root, intrinsic, &FragmentArena::default())
+                else {
+                    panic!("expected a table width range");
+                };
+                assert_eq!(sizes, MinMaxSizes::fixed(px(expected)));
+            }
             let mut solvers = registry();
             solvers.table = solvers.grid;
             let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);

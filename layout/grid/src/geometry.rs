@@ -96,9 +96,6 @@ pub(crate) struct BoxGeometry {
 
 impl BoxGeometry {
     fn inline_transfer(&self, style: &BoxStyle) -> Option<InlineTransfer> {
-        if style.display == Display::Table && style.size[0].is_intrinsic_keyword() {
-            return None;
-        }
         let block = self.basis[1].map(|h| h + self.edges[1]);
         let limits = self.limits[1].map(|h| h + self.edges[1]);
         Some(InlineTransfer::new(
@@ -118,35 +115,35 @@ impl BoxGeometry {
         calc: &CalcTable,
     ) -> Result<MinMaxSizes, UnitDiagnostic> {
         let mut limits = self.limits[0].map(|v| v + self.edges[0]);
+        let mut sizes = raw;
         let mut specified = None;
         if style.display == Display::Table {
             let space = input.constraint_space();
+            specified = space.border_size(style, 0, style.size[0], self.box_edges[0], calc)?;
+            let mut floor = raw.min_content;
             if !input.ignore_inline_bounds {
                 limits = space.border_limits(style, 0, self.box_edges[0], calc)?;
-                // An unresolved percentage acts as auto in a cyclic contribution.
-                if style.size[0] == LengthValue::Auto
-                    || (input.percent_basis[0].is_none() && style.size[0].reads_basis(calc))
-                {
-                    if let Some(fit) = self.inline_transfer(style) {
-                        let floor = fit.size.unwrap_or(fit.limits[0]);
-                        limits[0] = limits[0].max(floor.min(limits[1]));
+                if let Some(fit) = self.inline_transfer(style) {
+                    // A definite height supplies a preferred width. Otherwise
+                    // the block limits constrain the contribution of the columns.
+                    if fit.size.is_none() {
+                        sizes = fit.apply(raw);
+                        floor = sizes.min_content;
+                    } else if specified.is_none() && !input.ignore_preferred_inline_size {
+                        sizes = fit.apply(raw);
                     }
                 }
             }
-            specified = space.border_size(style, 0, style.size[0], self.box_edges[0], calc)?;
-            // A maximum can cap the transfer, but not the column minimums.
-            limits[0] = limits[0].max(raw.min_content);
-        }
-        let raw = if !input.ignore_preferred_inline_size
+            limits[0] = limits[0].max(floor);
+        } else if !input.ignore_preferred_inline_size
             && !input.ignore_inline_bounds
             && (style.uses_intrinsic_keyword(0) || style.flex_item_keywords.preferred(0).is_some())
         {
-            self.inline_transfer(style)
-                .map_or(raw, |fit| fit.apply(raw))
-        } else {
-            raw
-        };
-        Ok(input.inline_contribution(style, raw, limits, specified))
+            if let Some(fit) = self.inline_transfer(style) {
+                sizes = fit.apply(raw);
+            }
+        }
+        Ok(input.inline_contribution(style, sizes, limits, specified))
     }
 
     pub fn new(
@@ -882,7 +879,11 @@ impl GridFrame {
         let style = ctx.tree.style(ctx.node);
         let geom = self.geometry.as_mut().unwrap();
         let offer = space.inline_offer();
-        let transfer = geom.inline_transfer(style);
+        let transfer = geom.inline_transfer(style).filter(|fit| {
+            style.display != Display::Table
+                || !style.size[0].is_intrinsic_keyword()
+                || fit.size.is_some()
+        });
         let (sizes, fallback) = space.fit_intrinsic_inline(style, sizes, transfer);
         let width = fitted_inline_size(
             space,
