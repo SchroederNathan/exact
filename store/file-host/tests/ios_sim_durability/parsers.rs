@@ -1,4 +1,4 @@
-use super::SIGKILL_CUTS;
+use super::{min_strict_acks, SIGKILL_CUTS};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env::VarError,
@@ -1075,12 +1075,12 @@ pub(crate) fn parse_sigkill_receipt(
     let strict_acks = strict_acks?;
     (udid.eq_ignore_ascii_case(expected_udid)
         && cuts == SIGKILL_CUTS
-        && strict_acks >= SIGKILL_CUTS)
-        .then_some(SigkillReceipt {
-            udid,
-            cuts,
-            strict_acks,
-        })
+        && strict_acks >= (0..SIGKILL_CUTS).map(min_strict_acks).sum::<usize>())
+    .then_some(SigkillReceipt {
+        udid,
+        cuts,
+        strict_acks,
+    })
 }
 
 pub(crate) fn parse_cuts_receipt<'a>(

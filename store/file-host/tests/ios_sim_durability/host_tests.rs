@@ -69,28 +69,21 @@ fn writer_requires_complete_ordered_strict_acknowledgements() {
     receipts.observe("STRICT 5\r\n").unwrap();
     receipts.observe("STRICT 9").unwrap();
     assert_eq!(receipts.strict, 5);
+    assert_eq!(receipts.strict_acks(), 2);
 }
 
 #[test]
 fn sigkill_receipt_requires_matching_udid_pass_zero_ignored_and_expected_cuts() {
     let udid = "abcdef01-2345-4678-9abc-def012345678";
-    let good = format!(
-        "running 1 test\n\
-test ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22\n\
-ok\n\n\
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1.20s\n"
-    );
-    let good_leading_blank = format!(
-        "running 1 test\n\
-test ios_sim_device::ios_sim_native_store_sigkill_durability ... \n\
-sigkill_verified udid={udid} cuts=20 strict_acks=22\n\
-ok\n\n\
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1.20s\n"
-    );
+    let test = "test ios_sim_device::ios_sim_native_store_sigkill_durability ...";
+    let receipt = format!("sigkill_verified udid={udid} cuts=20 strict_acks=30");
+    let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1.20s";
+    let good = format!("running 1 test\n{test} {receipt}\nok\n\n{summary}\n");
+    let good_leading_blank = good.replace(" ... ", " ... \n");
     let expected = SigkillReceipt {
         udid: udid.to_owned(),
         cuts: 20,
-        strict_acks: 22,
+        strict_acks: 30,
     };
     assert_eq!(
         parse_sigkill_receipt(true, &good, "", udid),
@@ -136,44 +129,43 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; fini
         );
     }
 
-    let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s";
     for bad in [
-        format!("{good}\ntest another ... FAILED\n"),
-        format!("{good}\ntest another ... ok\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... test another ... FAILED\nsigkill_verified udid={udid} cuts=20 strict_acks=22\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... running 1 test\nsigkill_verified udid={udid} cuts=20 strict_acks=22\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... running 1 tests\nsigkill_verified udid={udid} cuts=20 strict_acks=22\nok\n{summary}\n"),
-        format!("running +1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=+20 strict_acks=+22\nok\n{summary}\n"),
+        good.replace("strict_acks=30", "strict_acks=29"),
+        good.replace("strict_acks=30", "strict_acks=19"),
+        good.replace("cuts=20", "cuts=10"),
+        good.replace("cuts=20", "cuts=10 cuts=20"),
+        good.replace("cuts=20", "cuts=+20"),
+        good.replace("strict_acks=30", "strict_acks=+30"),
+        good.replace("sigkill_verified ", "sigkill_verified udid=bad "),
+        good.replace(&format!("udid={udid} "), ""),
+        good.replace(&receipt, &format!("{receipt} extra=1")),
+        good.replace(&receipt, &format!("sigkill_verified udid=bad cuts=1 strict_acks=1\n{receipt}")),
+        good.replace("running 1 test", "running 1 tests"),
+        good.replace("running 1 test", "running +1 test"),
+        good.replace("running 1 test", "running 2 tests"),
+        good.replace(" ... ", " ... test another ... FAILED\n"),
+        good.replace(" ... ", " ... running 1 test\n"),
+        good.replace(" ... ", " ... running 1 tests\n"),
+        good.replace(" ... ", " ... ignored\n"),
+        good.replace("\nok\n", "\nFAILED\nok\n"),
+        good.replace("\nok\n", "\nFAILED <0.02s>\nok\n"),
+        good.replace("\nok\n", "\nFAILED: child panicked\nok\n"),
+        good.replace("\nok\n", "\nignored\nok\n"),
         good.replace(
             "0 failed; 0 ignored; 0 measured;",
             "0 failed; 0 ignored; 1 failed; 2 ignored; 0 measured;",
         ),
-        good.replace(
-            "0 ignored; 0 measured; 1 filtered out; finished in 1.20s",
-            "0 ignored;",
-        ),
+        good.replace("0 ignored; 0 measured; 1 filtered out; finished in 1.20s", "0 ignored;"),
         good.replace("1 filtered out; finished in 1.20s", "1 filtered out;"),
-        format!("running 1 tests\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22\nok\n{summary}\n"),
-        format!("{summary}\nrunning 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22\nok\n"),
-        format!("running 2 tests\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22\nok\n{summary}\n"),
+        format!("{summary}\nrunning 1 test\n{test} {receipt}\nok\n"),
+        format!("{good}\ntest another ... FAILED\n"),
+        format!("{good}\ntest another ... ok\n"),
         format!("{good}\nsigkill_verified udid={udid} cuts=1 strict_acks=1\n"),
         format!("sigkill_verified udid={udid} cuts=1 strict_acks=1\n{good}"),
         format!("{good}\ntest other::case ... sigkill_verified udid={udid} cuts=1 strict_acks=1\n"),
         format!("{good}\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\n"),
         format!("{good}\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; ... diagnostic\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=19\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=10 strict_acks=20\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid=bad udid={udid} cuts=10 cuts=20 strict_acks=22\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22 extra=1\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid=bad cuts=1 strict_acks=1\nsigkill_verified udid={udid} cuts=20 strict_acks=22\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified cuts=20 strict_acks=22\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22\nFAILED\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22\nFAILED <0.02s>\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22\nFAILED: child panicked\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... sigkill_verified udid={udid} cuts=20 strict_acks=22\nignored\nok\n{summary}\n"),
-        format!("running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... ignored\nsigkill_verified udid={udid} cuts=20 strict_acks=22\nok\n{summary}\n"),
-        "running 1 test\ntest ios_sim_device::ios_sim_native_store_sigkill_durability ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.10s\n".to_owned(),
+        format!("running 1 test\n{test} ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.10s\n"),
         String::new(),
     ] {
         assert_eq!(parse_sigkill_receipt(true, &bad, "", udid), None, "{bad}");

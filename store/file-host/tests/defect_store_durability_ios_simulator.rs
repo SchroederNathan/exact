@@ -6,6 +6,12 @@
 const SIGKILL_CUTS: usize = 20;
 const STRICT_INTERVAL: u32 = 4;
 
+// On alternate cuts, wait for a second strict reply so recovery must
+// also retain the relaxed writes covered by that barrier.
+fn min_strict_acks(attempt: usize) -> usize {
+    1 + attempt % 2
+}
+
 type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
 fn pair(seq: u32) -> Rows {
@@ -51,6 +57,10 @@ struct WriterReceipts {
 }
 
 impl WriterReceipts {
+    fn strict_acks(&self) -> usize {
+        self.strict.div_ceil(STRICT_INTERVAL) as usize
+    }
+
     fn observe(&mut self, line: &str) -> Result<(), &'static str> {
         // A kill may leave one unfinished line at EOF. Libtest prints its
         // header before the writer starts with STRICT 1.

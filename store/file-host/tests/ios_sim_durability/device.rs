@@ -1,4 +1,6 @@
-use super::{pair, verify_prefix, Rows, WriterReceipts, SIGKILL_CUTS, STRICT_INTERVAL};
+use super::{
+    min_strict_acks, pair, verify_prefix, Rows, WriterReceipts, SIGKILL_CUTS, STRICT_INTERVAL,
+};
 use exact_store_api::{Batch, Bound, Durability, Operation, Range, Refusal, Store, StoreDirectory};
 use exact_store_file_host::NativeDirectory;
 use exact_store_reader::{native_directory, read_native, Outcome};
@@ -263,7 +265,7 @@ fn ios_sim_native_store_sigkill_durability() {
 
         let deadline = Instant::now() + WAIT_LIMIT;
         let mut receipts = WriterReceipts::default();
-        while !receipts.maintenance {
+        while !receipts.maintenance || receipts.strict_acks() < min_strict_acks(attempt) {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .expect("timed out waiting for child STRICT and MAINTENANCE receipts");
@@ -300,10 +302,9 @@ fn ios_sim_native_store_sigkill_durability() {
                 .observe(&line)
                 .expect("read trailing writer receipts");
         }
-        let strict = receipts.strict;
-        strict_total += strict.div_ceil(STRICT_INTERVAL) as usize;
+        strict_total += receipts.strict_acks();
 
-        verify_recovered(&path, strict, attempt == 0);
+        verify_recovered(&path, receipts.strict, attempt == 0);
         fs::remove_dir_all(&path).expect("clean attempt dir");
     }
 
