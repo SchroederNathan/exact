@@ -241,6 +241,7 @@ export function validateCoverage(bar, profiles, readings, inputPresentation = []
     }
     for(const s of row.samples){
       if(!Number.isFinite(s.lcp)||s.lcp<=0||!Number.isFinite(s.cls))failures.push(`${label}: missing vitals`);
+      for (const error of s.errors ?? []) failures.push(`${label}: page error: ${error}`);
       failures.push(...codeRequestsFail(s.code_requests??[]).map(f=>`${label}: ${f}`));
     }
   }
@@ -579,6 +580,8 @@ async function interaction(p, route, keyboard, warm, saveTrace) {
     await pause(160);
     trace = await finish();
     saveTrace?.(kind, trace);
+    const errors = await p.evaluate('bar.errors');
+    if (errors.length) throw Error(`${route.name}/${kind}: page error: ${errors.join('\n')}`);
     const events = inputTimings(trace, frameId, before);
     const duration = events.length ? Math.max(...events.map(event => event.duration)) : null;
     const pressed = key && { key, changed: [appearance.after, appearance.held].filter(Boolean).some(state =>

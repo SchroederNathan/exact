@@ -35,4 +35,4 @@ paths = [
     "bun.lock",
 ]
 
-reason = "Measure live Chrome bar-driver receipts on release and development publications, verify bar-driver.mjs rejects invisible outcomes and dishonest receipts, verify release importmap SRI enforcement, and refuse seeded fail-open verifier regressions."
+reason = "Check that Chrome measurements reject invisible updates, page errors, missing evidence and byte growth. Verify that the release import map blocks a tampered module."
