@@ -1031,16 +1031,9 @@ impl SolverFrame for Columns {
                     FrameStep::Ask(Question {
                         node: ctx.node,
                         solver: Solver::Columns,
-                        kind: QuestionKind::Intrinsic(IntrinsicInput {
-                            writing: self.space.writing,
-                            env: self.space.env,
-                            epoch: ctx.tree.epoch(ctx.node),
-                            percent_basis: self.space.percent_basis,
-                            orthogonal_flow: self.space.orthogonal_flow,
-                            definite_block: self.space.fixed[1]
-                                .and_then(|(size, definite)| definite.0.then_some(size)),
-                            ..Default::default()
-                        }),
+                        kind: QuestionKind::Intrinsic(
+                            self.space.intrinsic_input(ctx.tree.epoch(ctx.node)),
+                        ),
                     })
                 }
             }

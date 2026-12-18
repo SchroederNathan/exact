@@ -473,7 +473,7 @@ final class SceneScrollView: NSScrollView {
     let visibleTop: CGFloat
     let left: Bool
     var top, right, bottom: Bool
-    var widthChanged = false
+    var paneResized = false
     var extentChange = CGSize.zero
 
     @MainActor init(_ scroll: SceneScrollView, following: Bool? = nil) {
@@ -506,9 +506,9 @@ final class SceneScrollView: NSScrollView {
       navigationGeneration = primary ? listAnchor?.generation : nil
       navigationRows = listRowCount
     }
-    // A document can grow before the matching safe-area padding arrives.
-    // Only a change in row content invalidates a clamped inspector reader.
-    if let saved = beforeResize, !saved.widthChanged {
+    // Resizing either axis can reflow unchanged rows. At a fixed pane size,
+    // only a change in row content invalidates a clamped inspector reader.
+    if let saved = beforeResize, !saved.paneResized {
       let growth = padding.top - documentPadding.top + padding.bottom - documentPadding.bottom
       if saved.extentChange.width != 0 || saved.extentChange.height != growth {
         inspectorReader = MacInspectorReader()
@@ -697,6 +697,8 @@ final class SceneScrollView: NSScrollView {
     let y =
       (replacingPolicy && top == 0) || (listAnchor != nil && saved.visibleTop <= previous.top)
       ? range.minY + saved.offsetY : saved.origin.y + top
+    // Resolve a clamped inspector before scrolling past its saved row.
+    let reader = saved.bottom && !keepListY ? inspectorReader.recover(self) : nil
     let point = CGPoint(
       x: resolve(
         saved.origin.x
@@ -705,7 +707,9 @@ final class SceneScrollView: NSScrollView {
             : left),
         saved.left, saved.right, range.minX, range.maxX),
       y: keepListY
-        ? contentView.bounds.minY : resolve(y, saved.top, saved.bottom, range.minY, range.maxY))
+        ? contentView.bounds.minY
+        : reader.map { range.minY + $0 }
+          ?? resolve(y, saved.top, saved.bottom, range.minY, range.maxY))
     if point != contentView.bounds.origin {
       contentView.scroll(to: point)
       reflectScrolledClipView(contentView)
@@ -969,8 +973,8 @@ final class SceneScrollView: NSScrollView {
     let target = CGSize(
       width: size.width.isFinite ? max(0, size.width) : 0,
       height: size.height.isFinite ? max(0, size.height) : 0)
-    let reflow = paneSize.map { $0.width != bounds.width } ?? false
-    let restore = reflow ? inspectorReader.beforeResize(self) : nil
+    let resized = paneSize.map { $0 != bounds.size } ?? false
+    let restore = resized ? inspectorReader.beforeResize(self) : nil
     let prev = flippedDoc.frame.size
     // A replacement can have the same estimated height with a different row count.
     var shift = 0.0
@@ -1075,9 +1079,7 @@ final class SceneScrollView: NSScrollView {
     } else {
       // A fit change can resize just the pane. Save the old range before
       // AppKit constrains the clip with the previous content insets.
-      if primary, !isLiveScrolling, let paneSize, paneSize != bounds.size,
-        !automaticallyAdjustsContentInsets
-      {
+      if primary, !isLiveScrolling, resized, !automaticallyAdjustsContentInsets {
         beforeResize = ClipPosition(self)
       }
       place()
@@ -1090,8 +1092,8 @@ final class SceneScrollView: NSScrollView {
       beforeResize?.top = false
       beforeResize?.bottom = false
     }
-    if reflow {
-      beforeResize?.widthChanged = true
+    if resized {
+      beforeResize?.paneResized = true
       inspectorReader.afterResize(contentView)
     }
     if prev != target || (previous == nil) != (listAnchor == nil) {
@@ -1289,6 +1291,7 @@ extension SessionView {
     // Clip scaling can leave subpixel roundoff at the constrained edge.
     if abs(delta) > 1e-7 && !scroll.adjustingGeometry && scroll.movedGeneration == nil {
       scroll.movedGeneration = node.generation
+      if !axis.across && !scroll.isLiveScrolling { scroll.inspectorReader = MacInspectorReader() }
     }
     // Geometry can change twice during one drag. Keep its pending motion
     // live even if the final axis matches the last delivered one.

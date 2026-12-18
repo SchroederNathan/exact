@@ -34,11 +34,7 @@ pub struct Fragment {
 
 impl Fragment {
     fn clamp_baselines(&mut self, writing: Writing) {
-        let block = if writing.mode.is_vertical() {
-            self.size.width
-        } else {
-            self.size.height
-        };
+        let block = logical_size(writing, self.size)[1];
         let clamp = |baseline: LayoutUnit| baseline.clamp(LayoutUnit::ZERO, block);
         self.baselines.first = self.baselines.first.map(clamp);
         self.baselines.last = self.baselines.last.map(clamp);
@@ -73,34 +69,17 @@ pub struct IntrinsicInput {
     pub env: EnvRevision,
     pub percent_basis: [Option<LayoutUnit>; 2],
     pub orthogonal_flow: bool,
+    /// Insets and margins can change the count of automatic repeats
+    /// without changing the containing block for percentage padding.
+    pub stretch_fit: [Option<LayoutUnit>; 2],
     pub definite_block: Option<LayoutUnit>,
     /// Ask for inline content with the box's preferred inline size ignored.
+    /// A positioned caller transfers the preferred ratio after this measurement.
     pub ignore_preferred_inline_size: bool,
     /// Measure the inline content before applying the box's inline min/max.
     pub ignore_inline_bounds: bool,
 }
 impl IntrinsicInput {
-    pub fn constraint_space(&self) -> ConstraintSpace {
-        ConstraintSpace {
-            writing: self.writing,
-            env: self.env,
-            percent_basis: self.percent_basis,
-            orthogonal_flow: self.orthogonal_flow,
-            fixed: [None, self.definite_block.map(|v| (v, Definite(true)))],
-            ignore_own_size: [self.ignore_preferred_inline_size, false],
-            ignore_own_bounds: [self.ignore_inline_bounds, false],
-            ..Default::default()
-        }
-    }
-
-    /// Flex and grid apply the preferred inline size after measuring content.
-    pub fn content_space(&self) -> ConstraintSpace {
-        ConstraintSpace {
-            ignore_own_size: [true, false],
-            ..self.constraint_space()
-        }
-    }
-
     /// Strip fields that `node` and its subtree cannot read when computing intrinsic sizes.
     #[inline]
     pub fn normalize_for(
@@ -129,10 +108,12 @@ impl IntrinsicInput {
         }
         if !has_leaf
             && style.leaf_sizing == crate::LeafSizing::Intrinsic
-            && (matches!(solver, crate::Solver::Flex | crate::Solver::Grid)
-                || (solver == crate::Solver::Block
-                    && style.size[0] == crate::LengthValue::Auto
-                    && style.aspect_ratio.is_none()))
+            && matches!(
+                solver,
+                crate::Solver::Block | crate::Solver::Flex | crate::Solver::Grid
+            )
+            && style.size[0] == crate::LengthValue::Auto
+            && style.aspect_ratio.is_none()
         {
             key.ignore_preferred_inline_size = false;
         }

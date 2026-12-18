@@ -259,19 +259,15 @@ impl Layout {
             && !space.ignore_own_size[0]
             && !space.ignore_own_size[1];
         let ratio_inline_floor = c.ratio_axis == Some(0)
-            && s.min_size[0] == LengthValue::Auto
-            && matches!(s.overflow[0], Overflow::Visible | Overflow::Clip)
+            && s.automatic_content_minimum(0)
             && !s.leaf_sizing.is_replaced();
         let children_len = ctx.tree.children(node).len();
         let empty = children_len == 0;
-        let inline_kw = !space.ignore_own_size[0] && s.size[0].is_intrinsic_keyword();
-        let inline_bound_kw = !space.ignore_own_bounds[0]
-            && (s.min_size[0].is_intrinsic_keyword() || s.max_size[0].is_intrinsic_keyword());
+        let intrinsic_inline = space.needs_intrinsic_inline(s);
         let skip_row_inline = !empty
             && c.main == 0
             && c.inner[0].is_none()
-            && !inline_kw
-            && !inline_bound_kw
+            && !intrinsic_inline
             && !ratio_inline_floor
             && !intrinsic_ratio
             && s.flex_wrap == FlexWrap::Nowrap
@@ -279,15 +275,15 @@ impl Layout {
             && s.aspect_ratio.is_none()
             && !s.gap[0].reads_basis(ctx.tree.calc_table())
             && Self::can_skip_row_inline(node, ctx);
-        let inline_size = !skip_row_inline
-            && (ratio_inline_floor
-                || inline_kw
-                || inline_bound_kw
-                || (c.inner[0].is_none() && (c.main == 0 || intrinsic_ratio)));
         let independent = enable_fast && ctx.prior.is_some() && crate::resume::column(&c, s);
-        let phase = if (empty || independent || resume.is_some())
-            && children.has_raw_text(ctx.tree, node)
-        {
+        let check_text =
+            (empty || independent || resume.is_some()) && children.has_raw_text(ctx.tree, node);
+        let inline_size = intrinsic_inline
+            || (!skip_row_inline
+                && (!empty || check_text)
+                && (ratio_inline_floor
+                    || (c.inner[0].is_none() && (c.main == 0 || intrinsic_ratio))));
+        let phase = if check_text {
             Phase::CheckText { inline_size }
         } else {
             Self::first_phase(inline_size, empty, resume.is_some())
@@ -309,8 +305,7 @@ impl Layout {
             main: c.used_inner(c.main, ZERO),
             cross: c.used_inner(1 - c.main, ZERO),
             ratio_block_floor: s.aspect_ratio.is_some()
-                && s.min_size[1] == LengthValue::Auto
-                && matches!(s.overflow[1], Overflow::Visible | Overflow::Clip)
+                && s.ratio_can_grow_to_content(1)
                 && !s.leaf_sizing.is_replaced(),
             cross_sum: 0,
             resolution: None,
@@ -356,10 +351,10 @@ impl Layout {
     fn first_phase(inline_size: bool, empty: bool, resume: bool) -> Phase {
         if resume {
             Phase::ResumeCheck
-        } else if empty {
-            Phase::Finish
         } else if inline_size {
             Phase::InlineSize
+        } else if empty {
+            Phase::Finish
         } else {
             Phase::Collect
         }
@@ -419,7 +414,7 @@ impl Layout {
         fitted_inline: Option<U>,
     ) -> Option<Question> {
         let item = self.items.last().unwrap();
-        if item.base.is_none() || (item.minimum.is_none() && !item.deferred) {
+        if item.needs_base_measurement(style) {
             let single_pass_column = self.c.main == 1
                 && (self.c.definite[0]
                     || (self.c.inner[0].is_none()
@@ -428,6 +423,7 @@ impl Layout {
                 && self.space.fragmentainer.is_none();
             let natural_col = single_pass_column
                 && item.axis == 1
+                && !item.stretch_bound
                 && (self.c.definite[0] && item.stretch || !self.c.definite[0])
                 && item.cross.is_none()
                 && !item.basis_definite
@@ -438,10 +434,11 @@ impl Layout {
                     || natural_width_item(ctx.tree, ctx.arena, item.node, style))
                 && natural_height_item(ctx.tree, ctx.arena, item.node, style);
             let single_pass_row = self.c.main == 0
-                && parent.flex_wrap == FlexWrap::Nowrap
+                && matches!(parent.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
                 && self.space.fragmentainer.is_none()
                 && self.space.available[0] != Available::MinContent;
             let natural_row = single_pass_row
+                && !item.stretch_bound
                 && item.axis == 0
                 && !item.basis_definite
                 && fitted_inline.is_none()
@@ -451,7 +448,7 @@ impl Layout {
                 && (style.min_size[0] == LengthValue::Auto || style.min_size[0].is_zero_px())
                 && style.max_size[0] == LengthValue::Auto
                 && (!item.stretch
-                    || self.c.definite[1]
+                    || (parent.flex_wrap == FlexWrap::Nowrap && self.c.definite[1])
                     || natural_height_item(ctx.tree, ctx.arena, item.node, style))
                 && !ctx
                     .tree
@@ -531,7 +528,7 @@ impl Layout {
         let item = &mut self.items[self.i];
         let l = &mut self.lines[self.line];
         self.proved &= b != 1 || f_proof != HeightProof::Unproved;
-        item.natural = dimensions(f_size, c.writing)[b];
+        item.natural = logical_size(c.writing, f_size)[b];
         let [before, after] = c.sides(b);
         let outer = item.natural + item.margin[before] + item.margin[after];
         l.cross = l.cross.max(outer);
@@ -540,7 +537,7 @@ impl Layout {
             {
                 budget.layout_work.flex_baseline_items += 1;
             }
-            item.baseline = Some(l.groups.include(c, item, f_baselines));
+            l.groups.include(c, item, f_baselines);
             if b == 0
                 && c.inner[0].is_none()
                 && ctx.tree.style(ctx.node).flex_wrap != FlexWrap::Nowrap
@@ -605,7 +602,7 @@ impl Layout {
         self.bounds.include_flow(
             flow_offset,
             f_size,
-            outer(margin),
+            physical_sides(margin),
             self.c.metrics.padding,
             self.c.physical_reverse(),
         );
@@ -639,7 +636,7 @@ impl Layout {
                     f.provisional.is_none(),
                 )
             });
-        let size = dimensions(f_size, c.writing);
+        let size = logical_size(c.writing, f_size);
         let free = i64::from(self.main.raw()) - l.extras - l.main_used;
         let [before, after] = c.sides(a);
         self.main_cursor += i64::from(item.margin[before].raw());
@@ -663,7 +660,9 @@ impl Layout {
         let [before, after] = c.sides(b);
         let free_cross =
             i64::from(l.cross.raw()) - i64::from(size[b].raw()) - item.margin_sum(c, b);
-        let delta = if let Some((baseline, end)) = item.baseline {
+        let shares = item.shares_baseline(c);
+        let delta = if shares {
+            let (baseline, end) = item.cross_baseline(c, f_baselines, size[b]);
             let shared = l
                 .baseline(end)
                 .expect("baseline collected before placement");
@@ -754,7 +753,7 @@ impl Layout {
             self.baselines = baselines;
         } else {
             let block_start = from_start(flow_offset, f_size.width);
-            let aligned = item.baseline.is_some() && item.align == AlignItems::Baseline;
+            let aligned = shares && item.align == AlignItems::Baseline;
             let [first, last] = f_baselines.for_export(c.writing.mode, item.mode, size[1]);
             // A reversed row visits the item at its inline start last.
             let reverse_row = a == 0 && c.flex_reverse[0];
@@ -805,7 +804,7 @@ impl Layout {
             }
             inner[a] + c.metrics.edges[a]
         });
-        physical_size(axes, c.writing)
+        physical_size(c.writing, axes)
     }
     /// A flex scroll container's reversed physical axes.
     fn scroll_axes(&self) -> [bool; 2] {
@@ -895,12 +894,15 @@ impl Layout {
                         let item = &mut self.items[last];
                         let node = item.node;
                         let s = ctx.tree.style(node);
-                        let size = dimensions(ctx.arena.with(id, |f| f.size), s.writing)[item.axis];
+                        let size =
+                            logical_size(s.writing, ctx.arena.with(id, |f| f.size))[item.axis];
                         item.base = Some((size - item.metrics.edges[item.axis]).max(ZERO));
                         if item.minimum.is_none() {
                             item.deferred = true;
                         }
-                        if item.stretch && !self.c.definite[1] {
+                        if item.stretch
+                            && !(parent.flex_wrap == FlexWrap::Nowrap && self.c.definite[1])
+                        {
                             item.natural_cross = true;
                         }
                         self.add_to_line(parent, s);
@@ -1096,17 +1098,9 @@ impl Layout {
                     {
                         item.base = item.minimum;
                     }
-                    let mut fitted_minimum = false;
-                    let mut fit = item.fit_inline_question(s, &self.c, ctx, self.space.env, false);
-                    if fit.is_none()
-                        && (item.base.is_none() || (item.minimum.is_none() && !item.deferred))
-                        && !s.leaf_sizing.is_replaced()
-                    {
-                        fit = item.fit_inline_question(s, &self.c, ctx, self.space.env, true);
-                        fitted_minimum = fit.is_some();
-                    }
+                    let fit = item.fit_inline_question(s, &self.c, ctx, self.space.env, false);
                     self.items.push(item);
-                    if let Some((offer, question)) = fit {
+                    if let Some((offer, question, fitted_minimum)) = fit {
                         self.phase = Phase::BaseFitAnswer(offer, fitted_minimum);
                         finish_return!(FrameStep::Ask(question));
                     } else if let Some(q) = self.measure_base(ctx, parent, s, None) {
@@ -1134,11 +1128,17 @@ impl Layout {
                 charge!();
                 if self.line == self.lines.len() {
                     let adjustment = self.extras.as_deref().map_or(0, |e| e.column_adjustment);
-                    self.cross = self
-                        .c
-                        .measured_line_cross(parent)
-                        .filter(|_| !self.lines.is_empty())
-                        .unwrap_or_else(|| self.used_inner(b, unit(self.cross_sum + adjustment)));
+                    self.cross = self.used_inner(b, unit(self.cross_sum + adjustment));
+                    if b == 1
+                        && parent.flex_wrap == FlexWrap::Nowrap
+                        && !self.lines.is_empty()
+                        && !self.c.metrics.has_ratio()
+                        && !parent.has_intrinsic_bounds(1)
+                    {
+                        if let Some(height) = self.space.block_measurement_target() {
+                            self.cross = (height - self.c.metrics.edges[1]).max(ZERO);
+                        }
+                    }
                     self.line = 0;
                     self.i = 0;
                     let has_pos = self
@@ -1229,7 +1229,9 @@ impl Layout {
             if matches!(self.phase, Phase::Cross) {
                 let skip_cross = parent.flex_wrap == FlexWrap::Nowrap
                     && self.c.inner[b].is_some()
-                    && !(b == 1 && self.c.ratio_axis == Some(1) && self.ratio_block_floor)
+                    && !(b == 1
+                        && (self.c.content_limits.any()
+                            || (self.c.ratio_axis == Some(1) && self.ratio_block_floor)))
                     && !self.lines[self.line].has_baseline;
                 loop {
                     charge!();
@@ -1258,48 +1260,27 @@ impl Layout {
                     }
                     if skip_cross {
                         l.main_used += i64::from(self.targets[self.i].size.raw());
-                        if let Some(natural) = self.items[self.i].final_id {
-                            let item = &self.items[self.i];
-                            let target = self.targets[self.i].size + item.metrics.edges[item.axis];
-                            let style = ctx.tree.style(item.node);
-                            let matches = if a == 0 {
-                                natural_width_fragment_matches(ctx.arena, natural, target, style)
-                            } else {
-                                natural_fragment_matches(ctx.arena, natural, target, style)
-                            };
-                            if !matches {
-                                let old = self.take_final(self.i).unwrap();
-                                ctx.arena.release(old);
-                                self.items[self.i].natural_cross = false;
-                            }
-                        }
-                        self.i += 1;
-                        continue;
                     }
                     if let Some(natural) = self.items[self.i].final_id {
                         let item = &self.items[self.i];
                         let target = self.targets[self.i].size + item.metrics.edges[item.axis];
                         let style = ctx.tree.style(item.node);
-                        let matches = if a == 0 {
-                            natural_width_fragment_matches(ctx.arena, natural, target, style)
-                        } else {
-                            natural_fragment_matches(ctx.arena, natural, target, style)
-                        };
-                        if matches {
-                            // `natural` is already held in `self.items[self.i].final_id`.
-                            self.collect_cross(
-                                ctx,
-                                natural,
-                                false,
-                                #[cfg(debug_assertions)]
-                                budget,
-                            );
-                        } else {
+                        if !natural_fragment_matches(ctx.arena, natural, a, target, style) {
                             let old = self.take_final(self.i).unwrap();
                             ctx.arena.release(old);
                             self.items[self.i].natural_cross = false;
-                            finish_return!(self.ask_cross(ctx, parent));
                         }
+                    }
+                    if skip_cross {
+                        self.i += 1;
+                    } else if let Some(natural) = self.items[self.i].final_id {
+                        self.collect_cross(
+                            ctx,
+                            natural,
+                            false,
+                            #[cfg(debug_assertions)]
+                            budget,
+                        );
                     } else {
                         finish_return!(self.ask_cross(ctx, parent));
                     }
@@ -1348,11 +1329,7 @@ impl Layout {
                         let keep = self.items[self.i].final_id.is_some_and(|id| {
                             let target = self.items[self.i].stretched(&self.c, line_cross);
                             let style = ctx.tree.style(self.items[self.i].node);
-                            if b == 0 {
-                                natural_width_fragment_matches(ctx.arena, id, target, style)
-                            } else {
-                                natural_fragment_matches(ctx.arena, id, target, style)
-                            }
+                            natural_fragment_matches(ctx.arena, id, b, target, style)
                         });
                         if !keep {
                             if let Some(old) = self.take_final(self.i) {
@@ -1448,9 +1425,11 @@ impl Layout {
             None
         };
         let stretch = known.filter(|_| item.stretch).map(|v| (v, c.definite[b]));
-        let mut measure =
-            item.stretch && (growing_ratio_cross || (stretch.is_none() && !self.fast));
+        let mut measure = (item.stretch
+            && (growing_ratio_cross || (stretch.is_none() && !self.fast)))
+            || (item.stretch_bound && (growing_ratio_cross || known.is_none() || !c.definite[b]));
         let natural_cross = measure
+            && !item.stretch_bound
             && b == 1
             && item.axis == 0
             && !growing_ratio_cross

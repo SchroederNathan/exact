@@ -8,28 +8,31 @@ use exact_layout::*;
 #[derive(Default)]
 pub(crate) struct BaselineGroups([Option<[U; 2]>; 2]);
 
+impl Item {
+    pub fn cross_baseline(&self, c: &Container, lines: Baselines, size: U) -> (U, bool) {
+        let axis = 1 - c.main;
+        let last = self.align == AlignItems::LastBaseline;
+        let (offset, end) = lines.in_axis(c.writing, axis, self.mode, size, last);
+        (
+            if c.flex_reverse[axis] {
+                size - offset
+            } else {
+                offset
+            },
+            end,
+        )
+    }
+}
+
 impl BaselineGroups {
-    pub fn include(&mut self, c: &Container, item: &Item, lines: Baselines) -> (U, bool) {
-        let cross = 1 - c.main;
-        let [before, after] = c.sides(cross);
-        let (offset, end) = lines.in_axis(
-            c.writing,
-            cross,
-            item.mode,
-            item.natural,
-            item.align == AlignItems::LastBaseline,
-        );
-        let baseline = if c.flex_reverse[cross] {
-            item.natural - offset
-        } else {
-            offset
-        };
+    pub fn include(&mut self, c: &Container, item: &Item, lines: Baselines) {
+        let [before, after] = c.sides(1 - c.main);
+        let (baseline, end) = item.cross_baseline(c, lines, item.natural);
         let ascent = baseline + item.margin[before];
         let descent = item.natural - baseline + item.margin[after];
         let [above, below] = self.0[usize::from(end)].get_or_insert([ascent, descent]);
         *above = (*above).max(ascent);
         *below = (*below).max(descent);
-        (baseline, end)
     }
 
     pub fn extent(&self, outer: U) -> U {
