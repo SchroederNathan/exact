@@ -52,6 +52,52 @@ fn each_pair_of_track_limits_rechecks_the_renamed_grids() {
 }
 
 #[test]
+fn a_paragraph_moves_the_floats_without_moving_their_baseline_groups() {
+    let page = GRIDS
+        .replace("display:grid", "display:grid;float:left")
+        .replace("width:max-content", "width:auto")
+        .replace("<body ", "<body style='margin:0' ")
+        .replace("})\">", "})\"><p>Track positions</p>")
+        + "<br clear='all'>";
+    for label in ["Track positions".into(), "More text ".repeat(60)] {
+        let run = fixture(&page.replace("Track positions", &label), PAIRS, HARNESS);
+        assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+        assert_eq!((run.reading.calls, run.reading.expectations), (12, 18));
+        assert!(run.html.unwrap().contains(&label));
+    }
+    let vertical = page
+        .replace("writing-mode:vertical-lr", "writing-mode:horizontal-tb")
+        .replace(
+            "width:auto; height:100px",
+            "width:100px; writing-mode:vertical-lr",
+        )
+        .replace("data-expected-width", "data-expected-height")
+        .replace(r#"class="small""#, r#"class="small" data-offset-y="24""#)
+        .replace(r#"data-offset-x="4""#, r#"data-offset-y="0""#);
+    admit(&vertical, PAIRS);
+    for change in [
+        page.replace("float:left", "float:none"),
+        page.replace("position:relative", "position:static"),
+        page.replace("width:auto", "width:50%"),
+        page.replace("margin:0", "width:max-content"),
+        page.replace("height:100px", "height:50%"),
+        page.replace("<p>", "<p data-expected-height='18'>"),
+        page.replace("id=\"two\"", "")
+            .replace("<p>", "<p id='two'>"),
+        page.replace(
+            "<p>",
+            "<div style='float:right;width:10px;height:50px'></div><p>",
+        ),
+        page.replace("data-offset-x", "data-total-x"),
+        page.replace("data-offset-x", "data-expected-client-height"),
+        page.replace("class=\"grid\" id", "class=\"grid\" data-offset-y='0' id"),
+        page.replace("class=\"small\"", "class=\"small\" style='position:sticky'"),
+    ] {
+        refuse(&change, PAIRS, "font");
+    }
+}
+
+#[test]
 fn track_limits_require_stable_targets_and_bounded_writes() {
     for (from, to) in [
         ("let minima", "let values"),
