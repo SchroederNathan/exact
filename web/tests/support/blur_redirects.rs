@@ -339,6 +339,8 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     super::covered_publications("blur-follow", &follow);
     let home = replace_fixture(&follow, "nav = go(nav, url)", r#"nav = go(nav, "/")"#);
     super::covered_publications("blur-follow-home", &home);
+    let replace = replace_fixture(&follow, "nav = go(nav, url)", r#"nav = replace(nav, "/")"#);
+    super::covered_publications("blur-follow-replace", &replace);
     let plain = replace_fixture(&home, " blur=redirect", "");
     let plain = replace_fixture(&plain, " blur=refuseBlur", "");
     super::covered_publications("blur-plain-home", &plain);

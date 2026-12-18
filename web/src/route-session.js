@@ -200,13 +200,14 @@ function writeRecord(fields/*retry-stamp{*/,arrived/*}else{*//*}retry-stamp*//*c
   try{
     const result=turn(...args);
     if(result!=='CommitRefused'||!arrival.redirected||routeBlur.arrival!==arrival)return result;
+    routeBlur.arrival={retry:true};
     console.error(turn.error);
     return turn(...args);
   }finally{routeBlur.arrival=null}
 }
 /*}else{*//*}commit-blur*/function routeFocus(){/*field-blur{*//*commit-blur{*/
   const arrival=routeBlur.arrival,before=nav;
-  if(arrival?.redirected)return;/*}else{*//*}commit-blur*/
+  if(arrival?.retry)return;/*}else{*//*}commit-blur*/
   /*embed{*/const a=doc.activeElement;if(!a||!r.contains(a))return;/*}else{*/const a=document.activeElement;/*}embed*/
   routeBlur.field=a;
   try{/*split-blur{*/

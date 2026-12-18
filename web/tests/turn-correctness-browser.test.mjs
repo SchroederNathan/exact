@@ -1139,7 +1139,7 @@ for(const name of ['blur','blur-release','blur-plain','blur-plain-release']){
   const run=mutate=>page(name,e=>e(`(${refocusOnRefusal})()`),mutate,
    "!!navigation.currentEntry?.getState()?.router");
   expect(await run()).toEqual(['/','/','0',['/other'],[],'modal-blur',true,[]]);
-  const repeated=await run(s=>once(s,'if(arrival?.redirected)return;',''));
+  const repeated=await run(s=>once(s,'if(arrival?.retry)return;',''));
   expect(repeated).toEqual(['/other','/other','1',['/other','/other'],['/other'],'dialog-field',true,[]]);
  });
  test(name+' defers a synthetic blur on the departing field to its own turn',async()=>{

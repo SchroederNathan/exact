@@ -294,7 +294,7 @@ pub(super) fn split(
         if i + 1 == a.statements.len() {
             if blur || guarded {
                 // A guarded visit can outlive a session change even without a field.
-                // Import callbacks retain tokens while the turn owns the pending work.
+                // Capture clears the old wait before the entry listener installs the new one.
                 out.push_str(&crate::routes::select_template(
                     include_str!("blur-retry.js"),
                     "field-retry",

@@ -236,24 +236,36 @@ export function blurRedirectTests(page,once){
  }
  const windowProbe=`window.effects=(${trackWindows})();
   window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
- for(const variant of ['blur-follow-home','blur-plain-home']){
+ function refusedLink(name,focus,mutate){
+  return page(name,async e=>{
+   await e(`window.initial=navigation.currentEntry.key;
+    const refusal=new DOMException('refused','SecurityError'),log=console.error;
+    console.error=error=>{if(error===refusal)effects.push(['reported']);else log(error)};
+    history.replaceState=(_state,_title,url)=>{effects.push(['replace',url]);throw refusal};
+    window.fetch=()=>{effects.push(['fetch']);return new Promise(()=>{})};
+    if(${focus})get('modal-blur').focus();
+    click('link')`);
+   await fixtureReady({evaluate:e},name,"navigation.currentEntry.key!==initial&&!navigation.transition");
+   return e(`[location.pathname,get('route').textContent,navigation.currentEntry.getState()?.router?.stack.at(-1)[2]??null,
+    get('blurred').textContent,get('notice').open,effects,pageErrors]`);
+  },mutate,"!!navigation.currentEntry?.getState()?.router",windowProbe);
+ }
+ for(const variant of ['blur-follow-home','blur-plain-home','blur-follow-replace']){
   for(const name of [variant,variant+'-release']){
    test(name+' commits the arrived link when its authored replacement is refused',async()=>{
-    const run=mutate=>page(name,async e=>{
-     await e(`window.initial=navigation.currentEntry.key;
-      const refusal=new DOMException('refused','SecurityError'),log=console.error;
-      console.error=error=>{if(error===refusal)effects.push(['reported']);else log(error)};
-      history.replaceState=(_state,_title,url)=>{effects.push(['replace',url]);throw refusal};
-      click('link')`);
-     await fixtureReady({evaluate:e},name,"navigation.currentEntry.key!==initial&&!navigation.transition");
-     return e(`[location.pathname,get('route').textContent,navigation.currentEntry.getState()?.router?.stack.at(-1)[2]??null,
-      get('blurred').textContent,effects,pageErrors]`);
-    },mutate,"!!navigation.currentEntry?.getState()?.router",windowProbe);
+    const focus=variant==='blur-follow-replace';
     const effects=[['replace','/'],['reported']];
-    expect(await run()).toEqual(['/detail','/detail','/detail','0',effects,[]]);
-    const lost=await run(s=>once(s,"traversing='arrived';console.error(error);","traversing='arrived';console.error(error);return 'CommitRefused';"));
-    expect(lost).toEqual(['/detail','/',null,'0',effects,[]]);
+    if(focus)effects.unshift(['replace','/other'],['reported']);
+    expect(await refusedLink(name,focus)).toEqual(['/detail','/detail','/detail','0',false,effects,[]]);
+    const lost=await refusedLink(name,focus,s=>focus
+     ?once(s,'routeBlur.arrival={retry:true};','')
+     :once(s,"traversing='arrived';console.error(error);","traversing='arrived';console.error(error);return 'CommitRefused';"));
+    expect(lost).toEqual(['/detail','/',null,'0',false,focus?effects.slice(0,-1):effects,[]]);
    });
+  }
+ }
+ for(const variant of ['blur-follow-home','blur-plain-home']){
+  for(const name of [variant,variant+'-release']){
    test(name+' replaces an intercepted address when navigate stays on the current visit',async()=>{
     const run=mutate=>page(name,async e=>{
      await e(`window.initial=navigation.currentEntry.key;
