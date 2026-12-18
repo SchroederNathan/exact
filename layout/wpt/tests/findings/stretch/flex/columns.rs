@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn a_column_clamps_the_cross_size_to_the_items_intrinsic_width() {
+    for display in ["block", "grid", "flex"] {
+        for wrap in ["nowrap", "wrap"] {
+            for (width, limit, content, expected) in [
+                ("stretch", "max-width:min-content", 40, 60),
+                ("stretch", "min-width:max-content", 250, 270),
+                ("100px", "max-width:max-content", 40, 60),
+                ("auto", "max-width:min-content", 40, 60),
+                (
+                    "auto",
+                    "max-width:min-content",
+                    250,
+                    if wrap == "wrap" { 270 } else { 180 },
+                ),
+            ] {
+                let page = format!(
+                    r#"<div id="t" style="display:flex;flex-flow:column {wrap};width:200px;height:120px">
+                        <div style="display:{display};width:{width};{limit};margin:5%;padding:5%;box-sizing:border-box"
+                            data-expected-width="{expected}" data-expected-height="40">
+                            <div style="width:{content}px;height:20px"></div>
+                        </div>
+                    </div>"#
+                );
+                admit(&page, CHECK);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_column_transfers_the_fitted_width_to_its_intrinsic_height_maximum() {
     for display in ["block", "flex", "grid"] {
         for (rule, w, h) in [

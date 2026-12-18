@@ -210,8 +210,14 @@ impl Item {
             && (ratio_inline_bounds || keywords.preferred(1).is_none());
         let fit_column =
             c.main == 1 && (cross.is_some() || s.max_size[1].is_stretch() && specified.is_some());
-        let needs_inline_fit = ratio_inline_bounds
-            && (stretch || s.min_size[0].is_intrinsic_keyword() || fit_column)
+        let fit_cross_bounds = c.main == 1
+            && axis == 1
+            && no_ratio
+            && (stretch || cross.is_some())
+            && s.has_intrinsic_bounds(0);
+        let needs_inline_fit = fit_cross_bounds
+            || ratio_inline_bounds
+                && (stretch || s.min_size[0].is_intrinsic_keyword() || fit_column)
             || transfer_main_limits && (ratio_inline_bounds || transfer_cross.is_none());
         let base = base.or_else(|| {
             // An intrinsic bound can change the width that supplies the basis.
@@ -476,7 +482,7 @@ impl Item {
         space.ignore_own_bounds[0] = measure_minimum
             || self.needs_inline_fit
                 && !self.ratio_inline_bounds
-                && s.min_size[1].is_intrinsic_keyword();
+                && (!self.metrics.has_ratio() || s.min_size[1].is_intrinsic_keyword());
         let offer = match space.available[0] {
             Available::Definite(offer) => offer,
             Available::MaxContent if intrinsic_main => U::MAX,
@@ -576,6 +582,11 @@ impl Item {
         let (sizes, [mut min, mut max]) = self.fit_inline_keywords(s, available, sizes, defer);
         let m = &self.metrics;
         let mut inline = m.clamp(0, self.inline_preference(available, sizes));
+        if self.needs_inline_fit && !m.has_ratio() {
+            // In a wrapping column an automatic width sizes the line
+            // before stretch alignment can supply a definite target.
+            return self.cross_size_suggestion.map_or(inline, |v| m.clamp(0, v));
+        }
         let floor = if !self.stretch && s.automatic_content_minimum(0) {
             sizes.min_content
         } else {
@@ -658,7 +669,7 @@ impl Item {
         };
         let limits = [self.metrics.min[0], self.metrics.max[0].unwrap_or(U::MAX)];
         let [min, max] = sizes.inline_limits(s, limits, Some(offer), false);
-        if self.axis == 0 || transfer {
+        if self.axis == 0 || transfer || self.needs_inline_fit && !self.metrics.has_ratio() {
             self.metrics.min[0] = min;
             if s.max_size[0].is_intrinsic_keyword() {
                 self.metrics.max[0] = Some(max);
