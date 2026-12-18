@@ -8,6 +8,7 @@ use exact_apple_tool::{
 
 const SKIPPED_RETURN: &str = "the fixture recorded a skipped close focus call for Open details";
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_sheet_fixture_name_does_not_require_a_dialog_host() -> Result<()> {
     let tmp = tempfile::tempdir().unwrap();
