@@ -1,6 +1,8 @@
 use super::*;
 #[path = "field_lifetime.rs"]
 mod field_lifetime;
+#[path = "field_writer.rs"]
+mod field_writer;
 #[path = "wake_pair.rs"]
 mod wake_pair;
 #[path = "../fields/xctest.rs"]
