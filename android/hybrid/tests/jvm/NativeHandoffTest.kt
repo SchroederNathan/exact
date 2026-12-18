@@ -258,6 +258,7 @@ internal object NativeHandoffTest {
             val sheet = FieldScrollLayout(context)
             val field = EditText(context)
             sheet.addView(field)
+            field.setPositionForTest(7, 13)
             canvas.setPositionForTest(5, 8)
             sheet.watch(field, child.id, scene, canvas)
             val controller = GestureController()
@@ -276,19 +277,23 @@ internal object NativeHandoffTest {
                     controller.rememberPanOrigin(event)
                 } else {
                     check(event.actionMasked == MotionEvent.ACTION_MOVE)
-                    check(event.x == 15f && event.y == 42f + dy)
+                    check(event.x == 15f && event.y == 67f + dy)
+                    check(event.rawX == 120f && event.rawY == 650f + dy)
                     controller.beginLayoutPan(hit, event, 15f, 42f) {}
                 }
                 true
             }
-            fun send(action: Int, y: Float, elapsed: Long) {
+            fun send(action: Int, y: Float, rawY: Float, elapsed: Long) {
                 val event = MotionEvent.obtain(1L, 1L + elapsed, action, 20f, y, 0)
-                event.setRawForTest(120f, 600f + y)
+                event.setRawForTest(120f, rawY)
                 check(sheet.dispatchTouchEvent(event))
                 event.recycle()
             }
-            send(MotionEvent.ACTION_DOWN, 50f, 0)
-            send(MotionEvent.ACTION_MOVE, 50f + dy, 20)
+            send(MotionEvent.ACTION_DOWN, 50f, 650f, 0)
+            // The sheet moved up under a stationary finger. The editor still owns the touch.
+            send(MotionEvent.ACTION_MOVE, 75f, 650f, 10)
+            check(hit == null && sent.isEmpty())
+            send(MotionEvent.ACTION_MOVE, 75f + dy, 650f + dy, 20)
             check(hit != null)
             val expected = if (dy > 0) listOf(29 to "0.0,40.0") else emptyList()
             check(sent == expected) { "Field drag $dy sent $sent" }
