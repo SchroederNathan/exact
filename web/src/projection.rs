@@ -525,6 +525,7 @@ pub(crate) fn project_plan<'p>(
     if let Some(policy) = &plan.facts.shortcuts {
         crate::shortcuts::publish(policy, &mut page);
     }
+    crate::routes::requests::join_constant_launch(&mut page, context.census);
     page.html.push_str(&page.activation);
     page.control_needs = crate::control::needs(plan, map, context.app);
     page.animation_style = crate::keyframes::stylesheet(plan);
@@ -532,10 +533,6 @@ pub(crate) fn project_plan<'p>(
     if crate::commands::popovers(plan, false) {
         page.part_style
             .push_str("[popover]:not(:popover-open):not(dialog[open]){display:none!important}");
-    }
-    if context.census.embed.is_none() && context.census.fragment.is_none() {
-        page.part_style
-            .push_str(crate::routes::split::sheet_style(plan));
     }
     context.census.local_insets |= plan.facts.local_insets.get();
     if split {
@@ -1056,24 +1053,12 @@ fn emit_checked(
                         .flatten();
                     let decl_info = key
                         .filter(|_| *split && !plan.route_splits.is_empty())
-                        .and_then(|k| split::cold_decl_split_info(plan, runner, k));
-                    let decl_list = decl_info.and_then(|(spec, _)| spec);
-                    if *split && split::pane(plan, site.0 as usize) {
-                        attrs.push_str(if covered {
-                            " data-route-top=\"false\""
-                        } else {
-                            " data-route-top=\"true\""
+                        .and_then(|k| {
+                            split::cold_decl_split_info(plan, runner, k, census.embed.is_some())
                         });
-                        if let Some((w, min_w)) = decl_list {
-                            attrs.push_str(&format!(
-                                " data-route-list=\"{w}\" data-route-min=\"{min_w}\""
-                            ));
-                        } else if let Some(width) = list {
-                            attrs.push_str(&format!(" data-route-list=\"{width}\""));
-                        }
-                        if let Some((_, col)) = decl_info {
-                            attrs.push_str(&format!(" data-route-col=\"{col}\""));
-                        }
+                    let decl_list = decl_info.and_then(|(spec, _, _)| spec);
+                    if *split && split::pane(plan, site.0 as usize) {
+                        split::append_cold_split_attrs(covered, decl_info, list, &mut attrs);
                     }
                     split::append_cold_modal_attrs(plan, site.0 as usize, &node, &mut attrs);
                     if covered {
@@ -1090,6 +1075,11 @@ fn emit_checked(
                                 attrs.push_str(" inert");
                             }
                         }
+                    } else if !*split
+                        && crate::routes::joined(plan)
+                        && crate::output::plan_has_tabpanel(plan)
+                    {
+                        attrs.push_str(" data-route-pane=\"0\"");
                     }
                 }
                 PropId::NavigationKey => {}

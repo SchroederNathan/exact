@@ -154,7 +154,7 @@ fn declared_split_regression_publication() {
             ),
         "visible-child" => CONTRACT.replacen(
             "            text \"/*split-top{*/\"",
-            "            link href=\"/second\" visibility=\"visible\" position=\"absolute\" z-index=2 testId=\"visible-link\":\n              text \"Escaping link\"\n            text \"/*split-top{*/\"",
+            "            link href=\"/second\" visibility=\"visible\" position=\"absolute\" z-index=2 testId=\"visible-link\":\n              text \"Escaping link\"\n            table:\n              tbody visibility=\"collapse\" testId=\"collapsed\":\n                tr:\n                  td:\n                    text \"Collapsed\"\n            text \"/*split-top{*/\"",
             1,
         ),
         "retained-tab-8" => retained_tab(8),
@@ -447,6 +447,43 @@ fn published_pushing_list_requires_a_declared_split() {
                     (true, true),
                     "inferred-width seed emits split support"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn sheet_local_insets_require_both_a_detent_and_a_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    for detent in [false, true] {
+        for reader in [false, true] {
+            let name = format!("sheet-{detent}-{reader}");
+            let mut source = CONTRACT.to_owned();
+            if detent {
+                source = source.replace(
+                    r#"testId="sheet""#,
+                    r#"testId="sheet" navigationDetent="medium large""#,
+                );
+            }
+            if reader {
+                source = source.replace(r#"testId="sheet-heading""#,
+                    r#"testId="sheet-heading" padding-top="var(--exact-safe-area-corners-inset-top)""#);
+            }
+            fixture(temp.path(), &name, &source);
+            for mode in ["dev", "release"] {
+                let html =
+                    fs::read_to_string(temp.path().join(&name).join(mode).join("sheet/index.html"))
+                        .unwrap();
+                let alias = "--exact-safe-area-corners-inset-top:var(--exact-safe-area-inset-top)";
+                assert_eq!(
+                    html.matches(alias).count(),
+                    usize::from(reader) + usize::from(reader && detent)
+                );
+                assert_eq!(
+                    html.contains("--exact-safe-area-inset-top:0px"),
+                    reader && detent
+                );
+                assert!(!html.contains("--exact-safe-area-corners-inset-bottom"));
             }
         }
     }

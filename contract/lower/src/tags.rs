@@ -428,7 +428,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
     let hint = crate::images::hint;
     #[cfg(test)]
     let hint = crate::images::tests::lookup(crate::images::tests::Caller::Attr, hint);
-    if let Some(prop) = hint(name) {
+    if let Some(prop) = hint(name).or_else(|| valued::insets(name)) {
         return Some(AttrTarget::Prop(prop));
     }
     if let Some(("active", row)) = contract_syntax::state::state_of(name) {
@@ -701,7 +701,6 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "inputmode" => AttrTarget::Prop(p("inputMode")),
         "enterkeyhint" => AttrTarget::Prop(p("enterKeyHint")),
         "autocomplete" => AttrTarget::Prop(p("autocomplete")),
-        // An image's accessible name by HTML's spelling.
         "alt" => AttrTarget::Prop(p("accessibilityLabel")),
         "autocapitalize" => AttrTarget::Prop(p("autocapitalize")),
         "autocorrect" => AttrTarget::Prop(p("autocorrect")),
@@ -713,6 +712,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // (LLP 1008 §9): the layout viewport becomes the whole screen and
         // `env(safe-area-inset-*)` lengths carry the insets.
         "viewport-fit" => AttrTarget::Prop(p("viewportFit")),
+        "tab-bar-minimize" => AttrTarget::Prop(p("tabBarMinimize")),
         // The status bar's text over this node's screen, from state (LLP 1105).
         "status-bar-style" => AttrTarget::Prop(p("statusBarStyle")),
         "status-bar-animation" => AttrTarget::Prop(p("statusBarAnimation")),

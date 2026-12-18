@@ -104,6 +104,8 @@ final class SessionView {
   var editorIdle = AppEditorIdle()
   var rowRecycleAllowed = false
   var scrollReportsStorage: AnyObject?
+  var scrollGeometry: SessionView { self }
+  func schedule(_ host: SessionView, node: UInt32) {}
   var hoveredNode: UInt32?
   var snapshot: Snapshot? = Snapshot()
   var window: NSWindow?
@@ -215,11 +217,6 @@ func snapMacScrollTarget(_ host: SessionView, _ id: UInt32, _ view: NSView, _ po
 
 extension MacWheelState {
   fileprivate var latchedToSelf: Bool { dragging && !momentumChained }
-}
-
-class RecordingScrollView: NSScrollView {
-  var wheels: [NSEvent] = []
-  override func scrollWheel(with event: NSEvent) { wheels.append(event) }
 }
 
 @MainActor private func checkRoundedScrollClip(_ root: NSView) {
@@ -758,6 +755,16 @@ class RecordingScrollView: NSScrollView {
   host.anchorShift -= 80
   grow(2640)
   precondition(list.mainAxis().offset == 360, "a trim at constant height lost the reading row")
+  host.snapshot?.parents[11] = 8
+  host.snapshot?.frames[11] = NSMakeRect(0, 340, 320, 40)
+  var reveal = MacReveal()
+  list.isLiveScrolling = true
+  move(440)
+  host.anchorShift -= 80
+  grow(2640)
+  reveal.apply(host, 11, Float(20).bitPattern ^ Float.infinity.bitPattern)
+  list.finishScrollSettle()
+  precondition(list.mainAxis().offset == 360, "settlement repeated the keyed restore")
   list.isLiveScrolling = true
   host.anchorShift += 80
   grow(2800)
@@ -816,15 +823,10 @@ class RecordingScrollView: NSScrollView {
     root.layoutSubtreeIfNeeded()
     let clip = reference.contentView
     let actual = pane.contentView.scrollRange
-    var proposal = clip.bounds
-    proposal.origin = CGPoint(x: -2000, y: -2000)
-    let low = clip.constrainBoundsRect(proposal).origin
-    proposal.origin = CGPoint(x: 2000, y: 2000)
-    let high = clip.constrainBoundsRect(proposal).origin
-    let expected = CGRect(
-      origin: low, size: CGSize(width: high.x - low.x, height: high.y - low.y))
-    precondition(
-      actual == expected, "document \(size) has range \(actual), AppKit gives \(expected)")
+    let low = clip.constrainBoundsRect(clip.bounds.offsetBy(dx: -2000, dy: -2000))
+    let high = clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 2000, dy: 2000))
+    precondition(actual.origin == low.origin, "wrong start of \(actual) for \(size)")
+    precondition(actual.maxX == high.minX && actual.maxY == high.minY, "wrong end for \(size)")
   }
   check(CGSize(width: 500, height: 300))
   let owner = SessionView()
@@ -1067,19 +1069,17 @@ MainActor.assumeIsolated {
   scroll.contentView.scroll(to: CGPoint(x: 0, y: 180 - bar))
   precondition(scroll.mainAxis().offset == 180 && heading.frame.minY == 180)
   func checkIndicators(hidden: Bool, thin: Bool) {
-    let position = scroll.contentView.bounds.origin
-    let size = scroll.contentView.bounds.size
+    let bounds = scroll.contentView.bounds
     let indicators = scroll.scrollerInsets
+    scroll.scrollerStyle = .legacy
     scroll.setIndicators(hidden: hidden, thin: thin)
     root.layoutSubtreeIfNeeded()
     precondition(scroll.hasVerticalScroller == !hidden && scroll.hasHorizontalScroller == !hidden)
     precondition(scroll.automaticallyAdjustsContentInsets && scroll.contentInsets.top == bar)
     precondition(NSEdgeInsetsEqual(scroll.scrollerInsets, indicators))
-    precondition(scroll.contentView.bounds == CGRect(origin: position, size: size))
-    if !hidden {
-      let expected: NSControl.ControlSize = thin ? .small : .regular
-      precondition(scroll.verticalScroller?.controlSize == expected)
-      precondition(scroll.horizontalScroller?.controlSize == expected)
+    precondition(scroll.contentView.bounds == bounds && scroll.contentView.scrollRange.width == 0)
+    for scroller in [scroll.verticalScroller, scroll.horizontalScroller] where !hidden {
+      precondition(scroller?.controlSize == (thin ? .small : .regular))
     }
   }
   checkIndicators(hidden: false, thin: true)
@@ -1332,8 +1332,11 @@ MainActor.assumeIsolated {
   scroll.contentView.scrollToPosition(CGPoint(x: 0, y: 190))
   nc.post(name: end, object: scroll)
   precondition(host.ends == [230, 100, 170, 190], "a gesture cannot swallow a preceding jump")
+  other.contentView.scrollToPosition(CGPoint(x: 0, y: 120))
   other.contentView.scrollToPosition(CGPoint(x: 0, y: 110))
-  host.flushMacScrollReports()
+  precondition(host.changes.isEmpty, "a clip posted before the turn ended")
+  // A busy loop can process the next input without ever going to sleep.
+  CFRunLoopRunInMode(.defaultMode, 0, true)
   precondition(host.changes == [110], "other scroller posted \(host.changes)")
   nc.post(name: end, object: other)
   let second = SceneScrollView(nodeId: 6, frame: root.bounds)
@@ -1417,14 +1420,14 @@ MainActor.assumeIsolated {
     abs((host.ends.last ?? -1) - 30) < 1e-7, "an immediate reveal must deliver scrollend")
   host.changes.removeAll()
   other.revealPosition(CGPoint(x: 0, y: 90))
-  host.flushMacScrollReports()
+  precondition(flushAppScrollReports(host, beforeDrop: true))
   precondition(host.changes == [90], "a scroll listener must see the reveal")
   host.changes.removeAll()
   let beforeBlock = other.lastReportedOffset
   host.full = true
   nc.post(name: start, object: other)
   other.contentView.scrollToPosition(CGPoint(x: 0, y: 150))
-  host.flushMacScrollReports()
+  precondition(!flushAppScrollReports(host, beforeDrop: true))
   precondition(other.lastReportedOffset == beforeBlock && host.changes.isEmpty)
   guard host.scrollReports.pending[5]?.offset == 150 else {
     fatalError("lost scroll under worker pressure")

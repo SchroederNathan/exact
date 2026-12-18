@@ -8,7 +8,7 @@ function windowReuse(node,row){
   for(const name in attrs){
     if(!Object.hasOwn(attrs,name))continue;
     const value=attrs[name];
-    if(value===null){node.removeAttribute(name);continue;}
+    /*control.style*/if(value===null){node.removeAttribute(name);continue;}
     const s=String(value);
     if(node.getAttribute(name)!==s)node.setAttribute(name,s);
   }
@@ -51,7 +51,7 @@ function windowReuse(node,row){
     while(dom.length>di)dom[dom.length-1].remove();
     node._rows=kids;
   }
-  node._row=row;
+  /*control.reset-node*/node._row=row;
   node._press=row.press;
   if(row.inert!==undefined){const inert=!!row.inert||attrs.inert==='';if(node.inert!==inert)node.inert=inert;}
   if(node.onclick!==(row.press?node._door:null))node.onclick=row.press?node._door:null;
@@ -86,11 +86,11 @@ function windowTakePool(pool,state,i){
   slot.setAttribute('aria-posinset',i+1);
   const size=String(state.next.length);
   if(slot.getAttribute('aria-setsize')!==size)slot.setAttribute('aria-setsize',size);
-  slot.style.top=state.offsetAt(i)+'px';
+  windowSlotStyle(state.offsetAt(i),slot);
   if(reuse){
     windowReuse(child,item);
     slot._windowItem=item;
-    slot._rows=[item];
+    /*control.reset-slot*/slot._rows=[item];
   }else windowPatchItem(slot,stub);
   slot._shape=wantSig;
   return slot;

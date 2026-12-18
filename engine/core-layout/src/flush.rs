@@ -2,6 +2,47 @@
 //! to stay under the 1,500-line source cap).
 use super::*;
 
+// The box already adds authored padding. A UIKit title needs the fallback
+// allowance only along axes whose insets the button still owns.
+#[derive(Clone, Copy)]
+pub(super) struct ButtonChrome {
+    pub(super) standard: bool,
+    horizontal: bool,
+    vertical: bool,
+}
+
+impl ButtonChrome {
+    fn for_title(style: &ComputedStyle) -> Self {
+        use exact_core::style_ir::StylePropId as P;
+        let owns = |a, b| {
+            !cfg!(target_os = "ios")
+                || !(style.written(P::PADDING) || (style.written(a) && style.written(b)))
+        };
+        Self {
+            standard: style.appearance != 2,
+            horizontal: owns(P::PAD_LEFT, P::PAD_RIGHT),
+            vertical: owns(P::PAD_TOP, P::PAD_BOTTOM),
+        }
+    }
+
+    pub(super) fn dimensions(self, height: i32) -> [i32; 3] {
+        // AppKit's push cell adds 24 points to the rounded title width.
+        [
+            if self.standard && self.horizontal {
+                24 * 64
+            } else {
+                0
+            },
+            if self.standard && self.vertical {
+                12 * 64
+            } else {
+                0
+            },
+            if self.vertical { height } else { 0 },
+        ]
+    }
+}
+
 impl CoreLayoutDriver {
     /// Rebuild dirty native buttons and pop-ups once per flush after installing
     /// the session's `TextSource` (`LLP 1258.003` D1).
@@ -29,9 +70,6 @@ impl CoreLayoutDriver {
             let face = symbol.and_then(|child| self.intrinsic.get(&child).copied());
             let effective_font =
                 caption_font.unwrap_or_else(|| font_size(LayoutKind::Button, style));
-            // AppKit's push cell adds 24 pt to the rounded title width.
-            // The signed window checks this allowance against cellSize.
-            let chrome_x = if style.appearance == 2 { 0 } else { 24 * 64 };
             #[cfg(exact_button_metrics)]
             let measured = leaf::button::configured(style, &self.measurer.borrow());
             #[cfg(exact_button_metrics)]
@@ -43,8 +81,7 @@ impl CoreLayoutDriver {
                     })
                     .or(face);
                 let leaf = leaf::button::ButtonLeaf::new(configuration, metrics, joined, face);
-                let cell = leaf.first_line.clone();
-                self.install_button_leaf(id, key, Rc::new(leaf), cell);
+                self.install_button_leaf(id, key, Rc::new(leaf));
                 // A new face can change only the cross size of a column child.
                 if let Some(parent) = self.job.tree().parent(key) {
                     self.job.mark_dirty(parent);
@@ -57,31 +94,23 @@ impl CoreLayoutDriver {
                 None,
                 effective_font,
                 face,
-                Some(chrome_x),
+                Some(ButtonChrome::for_title(style)),
                 self.measurer.clone(),
                 self.asked.clone(),
             );
-            let cell = leaf.first_line.clone();
             let leaf: Rc<dyn MeasureLeaf> = match self.typography {
                 Some(attach) => attach(leaf, style),
                 None => Rc::new(leaf),
             };
-            self.install_button_leaf(id, key, leaf, cell);
+            self.install_button_leaf(id, key, leaf);
         }
     }
 
     #[inline(always)]
-    fn install_button_leaf(
-        &mut self,
-        id: SlotId,
-        key: NodeKey,
-        leaf: Rc<dyn MeasureLeaf>,
-        cell: Rc<Cell<i32>>,
-    ) {
+    fn install_button_leaf(&mut self, id: SlotId, key: NodeKey, leaf: Rc<dyn MeasureLeaf>) {
         self.save_meta(id);
         self.job.txn_set_leaf(key, Some(leaf));
         if let Some(meta) = self.nodes.find_mut(&slot_key(id)) {
-            meta.first_line = Some(cell);
             meta.leaf_stale = false;
         }
         self.releafed.push(id);
@@ -123,9 +152,11 @@ impl CoreLayoutDriver {
             root_specs.push((viewport, cs, Solver::Block));
         }
         let mut dirty_emit: Vec<SlotId> = core::mem::take(&mut self.releafed);
+        let mut saved = dirty_emit.len()..dirty_emit.len();
         let mut dirty_seen = FlushMarks(NodeMarks::default(), self.job.arena().clone());
         let mut stats = DriverStats::default();
-        let mut remaining = 8;
+        const MAX_PASSES: usize = 8;
+        let mut remaining = MAX_PASSES;
         let mut released = BTreeMap::new();
         loop {
             let mut res = self
@@ -144,8 +175,9 @@ impl CoreLayoutDriver {
                 let first = self
                     .nodes
                     .get(&slot_key(slot))
-                    .and_then(|meta| meta.first_line.as_ref());
-                if let Some(first) = first.map(|cell| cell.get()) {
+                    .and_then(|meta| meta.key)
+                    .and_then(|key| self.job.tree().measured_leaf(key));
+                if let Some(first) = first.map(|leaf| leaf.first_line()) {
                     if self.nodes.find(&slot_key(slot)).unwrap().first_baseline != first {
                         self.save_meta(slot);
                         self.nodes.find_mut(&slot_key(slot)).unwrap().first_baseline = first;
@@ -203,6 +235,11 @@ impl CoreLayoutDriver {
                     }
                 }
             }
+            // The first pass's removals and geometry edits already saved each box.
+            // Absolute boxes and observations can queue other slots after this point.
+            if remaining == MAX_PASSES {
+                saved.end = dirty_emit.len();
+            }
             if any_moved {
                 for (i, &slot) in self.abs_nodes.iter().enumerate() {
                     if i % 32 == 0 {
@@ -239,11 +276,11 @@ impl CoreLayoutDriver {
             if i % 32 == 0 {
                 slices.charge().await;
             }
-            let offset = self.placed_box_offset(slot);
             let Some(meta) = self.nodes.find(&slot_key(slot)) else {
                 continue;
             };
             let delta = if meta.participates {
+                let offset = self.placed_box_offset(slot, meta);
                 LayoutDelta {
                     id: slot,
                     rect: Rect {
@@ -267,9 +304,17 @@ impl CoreLayoutDriver {
                     interior: None,
                 }
             };
-            if meta.last_delta != Some(delta) {
-                self.save_meta(slot);
-                self.nodes.find_mut(&slot_key(slot)).unwrap().last_delta = Some(delta);
+            if !meta
+                .last_delta
+                .as_ref()
+                .is_some_and(|last| last.matches(&delta))
+            {
+                let interior = meta.interior.clone();
+                if !saved.contains(&i) {
+                    self.save_meta(slot);
+                }
+                self.nodes.find_mut(&slot_key(slot)).unwrap().last_delta =
+                    Some(PublishedDelta::from_delta(&delta, interior));
                 emit(delta)?;
             }
         }

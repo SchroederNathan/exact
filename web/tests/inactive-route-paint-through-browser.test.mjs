@@ -6,6 +6,7 @@ import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {within} from '../../tools/browser/paths.mjs';
 import {decodePng} from '../../tools/browser/png.mjs';
 import {fixtureReady, webPublisher} from './support/browser.mjs';
+import {once, rejectionMessage} from './support/differential.mjs';
 
 const modes = ['release', 'development'];
 const frames = 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))';
@@ -13,14 +14,6 @@ const PANE_RGB = [253, 224, 71];
 const BEACON_RGB = [219, 39, 119];
 const DETAIL_MARKER_RGB = [37, 99, 235];
 const CLEAN_BG_RGB = [255, 255, 255];
-
-function once(source, from, to) {
-  const parts = source.split(from);
-  if (parts.length !== 2) {
-    throw Error(`Expected exactly one mutation anchor (${parts.length - 1} found): ${from}`);
-  }
-  return parts[0] + to + parts[1];
-}
 
 function findPatchMismatch(png, localX, localY, radius, [er, eg, eb]) {
   const x0 = Math.max(0, Math.floor(localX) - radius);
@@ -71,21 +64,8 @@ function countDifferingPixels(a, b) {
   return differing;
 }
 
-async function expectSeedRefusal(run, expected, label) {
-  let caught = null;
-  try {
-    await run();
-  } catch (error) {
-    caught = error;
-  }
-  expect(caught, label).toBeTruthy();
-  expect(caught.message, label).toBe(expected);
-  return caught.message;
-}
-
-function routeSource({split = false, width = 480, height = 360} = {}) {
+function routeSource({split, width, height}) {
   const splitAttr = split ? ' navigationSplit=280' : '';
-  const beaconVis = split ? ' visibility="visible"' : '';
   return `routes nav:
   tab home "/" render=build:
     detail "/detail" render=build
@@ -107,7 +87,7 @@ component App:
             head title="Home"
             button press=openDetail position="absolute" left=20 top=20 width=140 height=44 testId="open-detail":
               text "Open Detail"
-            column position="absolute" left=40 top=100 width=240 height=120 background-color="#db2777"${beaconVis} testId="inactive-beacon":
+            column position="absolute" left=40 top=100 width=240 height=120 background-color="#db2777" visibility="visible" testId="inactive-beacon":
               text ""
         if visit.name == "detail":
           column navigationKey=\`\${visit.id}\` position="absolute" inset=0 testId="detail-pane":
@@ -119,7 +99,7 @@ component App:
 `;
 }
 
-function detailOnlyReferenceSource({width = 480, height = 360} = {}) {
+function detailOnlyReferenceSource({width, height}) {
   return `component App:
   state clicks = 0
   action noop:
@@ -178,7 +158,7 @@ describe('web inactive-route paint-through refusal', () => {
   async function withPage(
     product,
     run,
-    {mutate = html => html, viewport = {width: 480, height: 360}, readySignal} = {},
+    {mutate = html => html, viewport, readySignal},
   ) {
     const html = mutate(product.html);
     const failedResponses = [];
@@ -305,7 +285,7 @@ describe('web inactive-route paint-through refusal', () => {
 
   async function verifyRoutePaintThrough(
     product,
-    {mode, viewport, split = false, mutate, reference, diagnostic},
+    {mode, viewport, split, mutate, reference, diagnostic},
   ) {
     return withPage(
       product,
@@ -346,6 +326,12 @@ describe('web inactive-route paint-through refusal', () => {
         samplePoints.detailY = detailMarker.cy - clip.y;
 
         expect(await evaluate("!!get('home-pane') && !!get('inactive-beacon')")).toBe(true);
+        if (split) {
+          expect(await evaluate("get('home-pane')?.getAttribute('data-route-list')")).toBe('280');
+          expect(await evaluate("get('home-pane')?.getAttribute('data-route-top')")).toBe('false');
+        } else {
+          expect(await evaluate("!!get('home-pane')?.inert")).toBe(true);
+        }
         const detailPng = await captureClip(clip);
         assertSolidPatch(detailPng, samplePoints.detailX, samplePoints.detailY, 6, DETAIL_MARKER_RGB, `active /detail marker (${mode})`);
 
@@ -364,13 +350,6 @@ describe('web inactive-route paint-through refusal', () => {
 
         assertSolidPatch(detailPng, samplePoints.beaconX, samplePoints.beaconY, 6, CLEAN_BG_RGB, `active /detail beacon (${mode})`);
         assertSolidPatch(detailPng, samplePoints.paneX, samplePoints.paneY, 6, CLEAN_BG_RGB, `active /detail pane (${mode})`);
-        if (split) {
-          expect(await evaluate("get('home-pane')?.getAttribute('data-route-list')")).toBe('280');
-          expect(await evaluate("get('home-pane')?.getAttribute('data-route-top')")).toBe('false');
-        } else {
-          expect(await evaluate("!!get('home-pane')?.inert")).toBe(true);
-        }
-
         const goBack = await boxOf('go-back');
         await clickPoint(goBack.cx, goBack.cy);
         await fixtureReady({evaluate}, 'back to home', "location.pathname === '/' && !!get('open-detail')");
@@ -389,7 +368,15 @@ describe('web inactive-route paint-through refusal', () => {
     );
   }
 
-  async function runPaintThroughScenario({name, viewport, split, mutate, diagnosticPrefix}) {
+  async function runPaintThroughScenario({name, viewport, split, diagnosticPrefix}) {
+    const selector = split
+      ? '@media (width<900px){[data-route-list][data-route-top=false]'
+      : '[data-route-pane=""][inert]';
+    // Expose the covered pane without changing its input or navigation state.
+    const mutate = html => once(html,
+      `${selector}{clip-path:polygon(0 0)!important`,
+      `${selector}{visibility:visible!important`,
+    );
     let releaseRefusal = null;
     for (const mode of modes) {
       const product = await publish(name, mode, routeSource({split, ...viewport}));
@@ -401,11 +388,10 @@ describe('web inactive-route paint-through refusal', () => {
         `honest active /detail presented image diverged from clean reference (${name}/${mode})`,
       ).toBe(0);
       const reference = {clip: honest.clip, png: referencePng};
-      const message = await expectSeedRefusal(
-        () => verifyRoutePaintThrough(product, {mode, viewport, split, mutate, reference, diagnostic}),
-        diagnostic,
-        `${name} paint-through seed (${mode})`,
+      const message = await rejectionMessage(
+        verifyRoutePaintThrough(product, {mode, viewport, split, mutate, reference, diagnostic}),
       );
+      expect(message, `${name} paint-through seed (${mode})`).toBe(diagnostic);
       if (mode === 'release') releaseRefusal = message;
     }
     return releaseRefusal;
@@ -416,12 +402,6 @@ describe('web inactive-route paint-through refusal', () => {
       name: 'stack-route',
       viewport: {width: 480, height: 360},
       split: false,
-      mutate: html =>
-        once(
-          html,
-          "'<style>[data-route-pane][inert]{visibility:hidden}</style>'",
-          "'<style>[data-route-pane][inert]{visibility:visible}</style>'",
-        ),
       diagnosticPrefix: 'inactive route painted through active /detail route',
     });
     console.info(`seed refused: inactive-route-visibility-visible :: ${releaseRefusal}`);
@@ -432,12 +412,6 @@ describe('web inactive-route paint-through refusal', () => {
       name: 'split-route',
       viewport: {width: 390, height: 520},
       split: true,
-      mutate: html =>
-        once(
-          html,
-          '@media (width<900px){[data-route-list][data-route-top=false],[data-route-list][data-route-top=false] *{visibility:hidden!important}}',
-          '@media (width<900px){[data-route-list][data-route-top=false],[data-route-list][data-route-top=false] *{visibility:visible!important}}',
-        ),
       diagnosticPrefix: 'inactive split route painted through active /detail route',
     });
   }, 60000);

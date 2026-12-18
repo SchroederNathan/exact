@@ -19,6 +19,7 @@ paths = [
     "web/src",
     "web/tests/inactive-route-paint-through-browser.test.mjs",
     "web/tests/support/browser.mjs",
+    "web/tests/support/differential.mjs",
     "tools/browser",
     "package.json",
     "bun.lock",
