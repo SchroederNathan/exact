@@ -414,8 +414,12 @@ impl ItemGeometry {
         let orthogonal = parent.writing.mode.is_vertical() != style.writing.mode.is_vertical();
         let alignments = [0, 1].map(|axis| item_alignment(parent_style, style, axis));
         let align = alignments.map(|(align, _)| align);
-        let margin_values = resolve_lengths(style.margin, [Some(area[0].1); 4], calc)?;
-        let margin = logical_edges(parent.writing, margin_values);
+        let margin = if all_zero_edges(&style.margin) {
+            [[Some(LayoutUnit::ZERO); 2]; 2]
+        } else {
+            let values = resolve_lengths(style.margin, [Some(area[0].1); 4], calc)?;
+            logical_edges(parent.writing, values)
+        };
         let size = area.map(|a| a.1);
         let parent_basis = [Some(size[0]), (!measure).then_some(size[1])];
         let child_basis = if orthogonal {
@@ -751,6 +755,11 @@ impl ItemGeometry {
         };
         self.origin[axis] + before_raw + adjust
     }
+}
+
+#[inline]
+pub(crate) fn all_zero_edges(edges: &[LengthValue; 4]) -> bool {
+    edges[0].is_zero_px() && edges[1].is_zero_px() && edges[2].is_zero_px() && edges[3].is_zero_px()
 }
 
 pub(super) fn ratio_column_inline(

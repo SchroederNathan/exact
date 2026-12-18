@@ -13,8 +13,8 @@ use crate::geometry::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::simple_inline::support::{
-    all_zero_edges, exact_intrinsic_inline, item_min_inline_upper, parse_simple_placement,
-    ColPlace, MAX_MIN_PROBE_DEPTH,
+    exact_intrinsic_inline, item_min_inline_upper, parse_simple_placement, ColPlace,
+    MAX_MIN_PROBE_DEPTH,
 };
 use crate::simple_inline::{MAX_SIMPLE_COLS, MAX_SIMPLE_ITEMS};
 use crate::sizing::finalize_simple_tracks;

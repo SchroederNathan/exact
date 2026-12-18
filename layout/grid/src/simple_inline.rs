@@ -12,8 +12,8 @@ use crate::sizing::finalize_simple_tracks;
 use crate::tracks::{unit, Breadth, Track};
 use exact_layout::*;
 use support::{
-    all_zero_edges, exact_intrinsic_inline, item_min_inline_upper, parse_simple_placement,
-    solve_childless_item, ColPlace, PlacedGridItem, PrebuiltGuard, MAX_MIN_PROBE_DEPTH,
+    exact_intrinsic_inline, item_min_inline_upper, parse_simple_placement, solve_childless_item,
+    ColPlace, PlacedGridItem, PrebuiltGuard, MAX_MIN_PROBE_DEPTH,
 };
 
 const MAX_SIMPLE_COLS: usize = 32;

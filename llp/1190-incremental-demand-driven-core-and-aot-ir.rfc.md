@@ -158,9 +158,21 @@ Both page sizes address all 65,536 slots. If growth fails, the next slot
 and every live handle remain unchanged. Releasing the last owner returns
 the slot to the pool before dropping its value outside the pool borrow.
 
-The Rows product holds 148,656 bytes through the first revision at one
-row and 80,178,012 bytes at 10,000 rows on arm64 macOS, including the
-applied scene (`cargo test --release -p exact-core-cost --test phases`).
+The reader stores membership in a non-root child order as one bit per
+slot. Each page covers 4,096 slots. A snapshot shares the directory.
+The first edit copies the shared directory and the affected page.
+Further edits to a private page use it in place. Orders with one or
+two children fit in the reader entry.
+
+When a bulk revision releases its pending records, trim each empty
+scratch list to at most 8 KiB and release bulk mark and staged text
+pages. A single edit at a high slot keeps its scratch pages for reuse.
+
+In a release build on arm64 macOS, the Rows product holds 148,177 bytes
+at one row and 62,171,876 bytes at 10,000 rows through the first presented
+revision, including the applied scene. The difference must be at most 6,600
+bytes per additional row (`the_first_revision_holds_what_its_rows_use`
+in `cargo test --release -p exact-core-cost --test phases`).
 
 Lookup checks bounds, membership and generation. Removal clears membership in place. No column addressed by the journal or a reader snapshot uses swap-remove. Turn-local dense scratch may use swap-remove when no persistent reference addresses its indices. There are no per-mounted-node boxes or hot-path string-keyed lookups for mounted identity. A turn's candidate reader and pending delta write a directory page they alone hold, under pages they alone hold, where it is; the first write below a page the held reader shares copies it, so a held reader's pages never change. A removal is decided before a page is asked for: under no page it removes nothing, and the only row under a page takes the page with it, so removing the last node of a scene whose every page slot is in use needs no free page and commits. The pending delta's pools of records and pages give back, in the take that releases a revision's records, what a bulk revision grew them to, and keep what an ordinary turn uses; only a product whose plan mounts rows after boot links the request, and acknowledging stays constant work. Layout rows styled alike hold one computed style between them, the last few styled being kept and searched from the one last found, since the boxes of a list are styled alike in runs. A style is an entry of the seam's pool in an allocation of its own, and the list of those kept has its room before its first, so a turn that has to allocate a style can be refused it: the turn's verdict is `AllocationRefused` and the previous frame stands (C5). The journal keeps what a new style replaced among those kept, and a refused turn puts it back, so the next turn shares the styles the committed turns left. The journal keeps a layout preimage only for a row that stood before the turn.
 
@@ -204,6 +216,11 @@ When the last live reader leaves a derive, retire its reverse subscriptions and 
 
 The keyed collection link unit maintains a **fixed-fanout counted order tree**, with fanout 32, over stable occurrence slots. Each internal entry carries logical occurrence count and rendered-child count. Leaves include zero-width filtered or conditional occurrences and the rendered widths of contributions that produce multiple children. Each rendered parent accounts for all its child contributions, including static and conditional siblings. A slot resolves to a leaf and its path by bounded-width parent references. Splitting or merging a node repairs at most one fixed-width block per level. The turn journal retains the committed orders once. Each shared directory node and block is copied on its first write. Further edits to that path use its private storage. A refusal restores the journaled collection and mixed child order together. A standalone order edit retains its own root until all reservations succeed. A single leaf finds a slot among its at most 32 entries. The first split installs locators and gives each half its own entry buffer. The first directory node lives in the order’s shared arena. Further nodes use pages of one, two, four and up to 64 slots. A radix directory allocates only the branches that lead to those pages. Releasing the last node returns the page and its empty directory branches. Discarding a prepared extension restores the directory’s prior allocation even when the original order already spans several pages. An insertion descends once, recording each block and the widths before the row: while no block splits, each block above the leaf counts the row under the child it holds, and the row's rank is the width the descent read. A slot that has a locator is refused where its locator would be placed, with nothing changed, so an insertion into an order of several blocks reads the slot's place once. A whole reconcile whose wanted rows repeat the parent's keys in order compares each row with the one at its place and indexes no key, and an empty parent takes every row as an insertion. That comparison is one pass, which reads each held row once through the collection's counted accessor and charges each comparison where it is made, the pairs before a mismatch included: 1,000 rows whose last key alone changed count 2,999 comparisons to the mismatch and 3,000 for the matching by key that follows, and each row read twice. The parent of a declared tree keeps no index of its keys, which a receipt's matcher asks only of a source's rows. A turn's insertions that each begin where the one before ends are coalesced as one span of the parent's order.
 
+A new order keeps up to six occurrences and their rendered widths in
+one slice. The seventh insertion reserves an arena from the session
+pool and builds the first block before replacing the slice. A refused
+reservation leaves the slice and both counts intact.
+
 The order cursor carries its path and remaining logical count. The
 root can be small. Each lower block has at least 16 entries, so nine
 levels suffice for a 32-bit count. Iteration allocates nothing, including
@@ -230,6 +247,11 @@ rank in each order. Every collection row contributes one child, so its
 rendered rank also gives its logical position. A mixed child order can
 contain zero-width markers. Within a single leaf, insert at the logical
 index and subtract the trailing widths from the old rendered count.
+
+A declared row shares its label with the scene when the source text
+matches. An independent label edit must leave the source fields intact.
+Key lookup reads the stored key directly. Only a request for the entire
+receipt expands the row into its seven scalar fields.
 
 Reserve the five text fields and, for a declared row, its declaration
 and kind in one allocation. During insertion or update, borrow a plain
