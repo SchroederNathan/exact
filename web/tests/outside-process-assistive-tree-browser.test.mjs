@@ -5,29 +5,10 @@ import {join, resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {within} from '../../tools/browser/paths.mjs';
 import {fixtureReady, webPublisher} from './support/browser.mjs';
+import {once, rejectionMessage} from './support/differential.mjs';
 
 const modes = ['release', 'development'];
 const frames = 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))';
-
-function once(source, from, to) {
-  const parts = source.split(from);
-  if (parts.length !== 2) {
-    throw Error(`Expected exactly one mutation anchor (${parts.length - 1} found): ${from}`);
-  }
-  return parts[0] + to + parts[1];
-}
-
-async function expectSeedRefusal(run, expected, label) {
-  let caught = null;
-  try {
-    await run();
-  } catch (error) {
-    caught = error;
-  }
-  expect(caught, label).toBeTruthy();
-  expect(caught.message, label).toBe(expected);
-  return caught.message;
-}
 
 const DIALOG_APP = `component App:
   state agreed = false
@@ -119,12 +100,11 @@ function summarizeAxTree(nodes) {
     return parts.join('');
   };
   return {
-    exposed,
     find(role, name) {
       return exposed.find(node => node.role?.value === role && node.name?.value === name) ?? null;
     },
     hasText(needle) {
-      return exposed.some(node => node.name?.value === needle || textOf(node) === needle);
+      return exposed.some(node => textOf(node) === needle);
     },
     statusNodes() {
       return exposed
@@ -137,7 +117,7 @@ function summarizeAxTree(nodes) {
   };
 }
 
-describe('web outside-process assistive tree refusal', () => {
+describe('Chrome accessibility tree', () => {
   const products = new Map();
   let temp, publisher, browser;
 
@@ -224,6 +204,8 @@ describe('web outside-process assistive tree refusal', () => {
         expect(failedResponses, 'unexpected HTTP failure').toEqual([]);
       };
       const axTree = async () => {
+        await evaluate(frames);
+        await assertCleanPage();
         const {nodes} = await send('Accessibility.getFullAXTree');
         return summarizeAxTree(nodes);
       };
@@ -269,7 +251,6 @@ describe('web outside-process assistive tree refusal', () => {
           buttons: 0,
           clickCount: 1,
         });
-        await evaluate(frames);
       };
       await send('Page.enable');
       await send('Runtime.enable');
@@ -294,10 +275,8 @@ describe('web outside-process assistive tree refusal', () => {
         'outside-process-assistive-tree',
         `location.origin === ${targetOrigin} && typeof get === 'function' && document.readyState === 'complete' && (${readyCondition})`,
       );
-      await evaluate(frames);
-      const result = await run({evaluate, send, clickAxNode, backendNodeIdFor, axTree, assertCleanPage});
+      await run({evaluate, clickAxNode, backendNodeIdFor, axTree});
       await assertCleanPage();
-      return result;
     } finally {
       try {
         if (targetId) await browser.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
@@ -311,115 +290,75 @@ describe('web outside-process assistive tree refusal', () => {
     await withPage(
       product,
       "!!get('chk-agree') && !!get('open-confirm') && !!get('confirm-dialog') && !!get('update-count')",
-      async ({evaluate, clickAxNode, backendNodeIdFor, axTree, assertCleanPage}) => {
-        const initial = await axTree();
-        await assertCleanPage();
-
-        const heading = initial.find('heading', 'Assistive Tree Probe');
-        expect(heading, 'initial heading').toBeTruthy();
-        expect(axProp(heading, 'level')).toBe(1);
-
-        const agree0 = initial.find('checkbox', 'Accept terms');
-        expect(agree0, 'initial checkbox').toBeTruthy();
-        expect(axProp(agree0, 'checked')).toBe('false');
-
-        const mute0 = initial.find('switch', 'Mute alerts');
-        expect(mute0, 'initial switch').toBeTruthy();
-        expect(axProp(mute0, 'checked')).toBe('true');
-
-        const details0 = initial.find('button', 'More details');
-        expect(details0, 'initial disclosure').toBeTruthy();
-        expect(axProp(details0, 'expanded')).toBe(false);
-
+      async ({evaluate, clickAxNode, backendNodeIdFor, axTree}) => {
+        const snapshot = async stage => {
+          const tree = await axTree();
+          if ((await evaluate("get('hidden-secret')?.textContent")) !== 'Hidden secret') {
+            throw Error(`hidden text missing from DOM ${stage} (${mode})`);
+          }
+          if (tree.hasText('Hidden secret')) {
+            throw Error(`aria-hidden text exposed in AXTree ${stage} (${mode})`);
+          }
+          return tree;
+        };
         const openerDomId = await backendNodeIdFor('open-confirm');
-        const opener0 = initial.find('button', 'Open confirmation');
-        if (!opener0) {
-          throw Error(`dialog opener missing from outside-process AXTree: Open confirmation (${mode})`);
-        }
-        if (opener0.backendDOMNodeId !== openerDomId) {
-          throw Error(`dialog opener AX node mismatched DOM target: Open confirmation (${mode})`);
-        }
+        const controls = async (stage, {agreed, muted, expanded}) => {
+          const tree = await snapshot(stage);
+          expect(tree.find('dialog', 'Confirm action')).toBeNull();
+          expect(tree.find('button', 'Dismiss confirmation')).toBeNull();
+          expect(axProp(tree.find('heading', 'Assistive Tree Probe'), 'level')).toBe(1);
 
-        expect(await evaluate("get('hidden-secret')?.textContent"), 'hidden DOM text present').toBe('Hidden secret');
-        if (initial.hasText('Hidden secret')) {
-          throw Error(`aria-hidden node leaked into outside-process AXTree: Hidden secret (${mode})`);
-        }
+          const opener = tree.find('button', 'Open confirmation');
+          if (!opener) {
+            throw Error(`dialog opener missing from outside-process AXTree: Open confirmation (${mode})`);
+          }
+          if (opener.backendDOMNodeId !== openerDomId) {
+            throw Error(`dialog opener AX node mismatched DOM target: Open confirmation (${mode})`);
+          }
 
-        const initialStatus = initial.statusNodes();
-        if (initialStatus.length !== 1 || initialStatus[0].text !== 'Idle' || initialStatus[0].live !== 'polite') {
-          throw Error(`live status region missing from outside-process AXTree: ${JSON.stringify(initialStatus)} (${mode})`);
-        }
-        expect(initial.find('dialog', 'Confirm action')).toBeNull();
+          const agree = tree.find('checkbox', 'Accept terms');
+          const checked = axProp(agree, 'checked');
+          if (checked !== String(agreed)) {
+            throw Error(`checkbox state stale in outside-process AXTree: Accept terms checked=${checked} (${mode})`);
+          }
+          const mute = tree.find('switch', 'Mute alerts');
+          if (!mute) {
+            throw Error(`switch missing from outside-process AXTree ${stage}: Mute alerts (${mode})`);
+          }
+          expect(axProp(mute, 'checked'), stage).toBe(String(muted));
+          const details = tree.find('button', 'More details');
+          expect(axProp(details, 'expanded'), stage).toBe(expanded);
 
-        await clickAxNode(agree0, 'Accept terms');
+          const status = tree.statusNodes();
+          if (!status.length) {
+            throw Error(`live status region missing from outside-process AXTree (${mode})`);
+          }
+          expect(status, stage).toEqual([{text: agreed ? 'Terms accepted' : 'Idle', live: 'polite'}]);
+          return {agree, mute, details, opener};
+        };
+
+        const initial = await controls('initially', {agreed: false, muted: true, expanded: false});
+        await clickAxNode(initial.agree, 'Accept terms');
         await fixtureReady(
           {evaluate},
           'checkbox update committed',
           "get('update-count')?.textContent === '1' && get('live-status')?.textContent === 'Terms accepted'",
         );
-        await evaluate(frames);
-        await assertCleanPage();
 
-        const afterAgree = await axTree();
-        if (afterAgree.hasText('Hidden secret')) {
-          throw Error(`aria-hidden node leaked into outside-process AXTree after update: Hidden secret (${mode})`);
-        }
-        const agree1 = afterAgree.find('checkbox', 'Accept terms');
-        if (agree1 && axProp(agree1, 'checked') !== 'true') {
-          throw Error(
-            `checkbox state stale in outside-process AXTree: Accept terms checked=${axProp(agree1, 'checked')} (${mode})`,
-          );
-        }
-        expect(axProp(agree1, 'checked')).toBe('true');
-        expect(afterAgree.statusNodes()).toEqual([{text: 'Terms accepted', live: 'polite'}]);
-        const mute1 = afterAgree.find('switch', 'Mute alerts');
-        if (!mute1) {
-          throw Error(`switch disappeared from outside-process AXTree after update: Mute alerts (${mode})`);
-        }
-        expect(axProp(mute1, 'checked')).toBe('true');
-
-        await clickAxNode(mute1, 'Mute alerts');
+        const afterAgree = await controls('after agreement', {agreed: true, muted: true, expanded: false});
+        await clickAxNode(afterAgree.mute, 'Mute alerts');
         await fixtureReady({evaluate}, 'switch update committed', "get('update-count')?.textContent === '2'");
-        await evaluate(frames);
-        await assertCleanPage();
 
-        const afterMute = await axTree();
-        if (afterMute.hasText('Hidden secret')) {
-          throw Error(`aria-hidden node leaked into outside-process AXTree after mute: Hidden secret (${mode})`);
-        }
-        expect(axProp(afterMute.find('switch', 'Mute alerts'), 'checked')).toBe('false');
-        const details1 = afterMute.find('button', 'More details');
-        expect(details1, 'disclosure present before activation').toBeTruthy();
-        expect(axProp(details1, 'expanded')).toBe(false);
-
-        await clickAxNode(details1, 'More details');
+        const afterMute = await controls('after mute', {agreed: true, muted: false, expanded: false});
+        await clickAxNode(afterMute.details, 'More details');
         await fixtureReady({evaluate}, 'disclosure update committed', "get('update-count')?.textContent === '3'");
-        await evaluate(frames);
-        await assertCleanPage();
 
-        const updated = await axTree();
-        if (updated.hasText('Hidden secret')) {
-          throw Error(`aria-hidden node leaked into outside-process AXTree after update: Hidden secret (${mode})`);
-        }
-        const opener1 = updated.find('button', 'Open confirmation');
-        if (!opener1) {
-          throw Error(`dialog opener missing from outside-process AXTree: Open confirmation (${mode})`);
-        }
-        if (opener1.backendDOMNodeId !== openerDomId) {
-          throw Error(`dialog opener AX node mismatched DOM target: Open confirmation (${mode})`);
-        }
-
-        expect(axProp(updated.find('checkbox', 'Accept terms'), 'checked')).toBe('true');
-        expect(axProp(updated.find('switch', 'Mute alerts'), 'checked')).toBe('false');
-        expect(axProp(updated.find('button', 'More details'), 'expanded')).toBe(true);
-        expect(updated.statusNodes()).toEqual([{text: 'Terms accepted', live: 'polite'}]);
-
-        await clickAxNode(opener1, 'Open confirmation');
+        const finalState = {agreed: true, muted: false, expanded: true};
+        const updated = await controls('after disclosure', finalState);
+        await clickAxNode(updated.opener, 'Open confirmation');
         await fixtureReady({evaluate}, 'modal dialog open', "get('confirm-dialog')?.open === true");
-        await evaluate(frames);
-        await assertCleanPage();
 
-        const modalTree = await axTree();
+        const modalTree = await snapshot('while dialog is open');
         const modalDialog = modalTree.find('dialog', 'Confirm action');
         expect(modalDialog, 'open modal dialog in AXTree').toBeTruthy();
         const dialogHeading = modalTree.find('heading', 'Confirm changes');
@@ -433,26 +372,14 @@ describe('web outside-process assistive tree refusal', () => {
           throw Error(`covered control remained exposed in outside-process AXTree: Accept terms (${mode})`);
         }
         expect(axProp(modalDialog, 'modal')).toBe(true);
-        expect(modalTree.hasText('Hidden secret')).toBe(false);
         expect(modalTree.find('switch', 'Mute alerts')).toBeNull();
         expect(modalTree.find('button', 'More details')).toBeNull();
         expect(modalTree.find('button', 'Open confirmation')).toBeNull();
 
         await clickAxNode(closeButton, 'Dismiss confirmation');
         await fixtureReady({evaluate}, 'modal dialog closed', "get('confirm-dialog')?.open === false");
-        await evaluate(frames);
-        await assertCleanPage();
 
-        const restored = await axTree();
-        expect(restored.find('dialog', 'Confirm action')).toBeNull();
-        expect(restored.find('button', 'Dismiss confirmation')).toBeNull();
-        const opener2 = restored.find('button', 'Open confirmation');
-        expect(opener2, 'dialog opener restored after dismissal').toBeTruthy();
-        expect(opener2.backendDOMNodeId, 'dialog opener identity after dismissal').toBe(openerDomId);
-        expect(restored.hasText('Hidden secret')).toBe(false);
-        expect(axProp(restored.find('checkbox', 'Accept terms'), 'checked')).toBe('true');
-        expect(axProp(restored.find('switch', 'Mute alerts'), 'checked')).toBe('false');
-        expect(axProp(restored.find('button', 'More details'), 'expanded')).toBe(true);
+        await controls('after dismissal', finalState);
       },
       {mutate},
     );
@@ -462,13 +389,13 @@ describe('web outside-process assistive tree refusal', () => {
     await withPage(
       product,
       "!!get('home-hdr') && !!get('go-detail')",
-      async ({evaluate, clickAxNode, axTree, assertCleanPage}) => {
+      async ({evaluate, clickAxNode, axTree}) => {
         const homeTree = await axTree();
-        await assertCleanPage();
         expect(homeTree.find('heading', 'Home Heading')).toBeTruthy();
         const openDetail = homeTree.find('button', 'Open detail');
         expect(openDetail).toBeTruthy();
         expect(homeTree.find('heading', 'Detail Heading')).toBeNull();
+        expect(homeTree.find('button', 'Back home')).toBeNull();
 
         await clickAxNode(openDetail, 'Open detail');
         await fixtureReady(
@@ -476,8 +403,6 @@ describe('web outside-process assistive tree refusal', () => {
           'detail route active',
           "location.pathname === '/detail' && !!get('detail-hdr') && !!get('go-back')",
         );
-        await evaluate(frames);
-        await assertCleanPage();
 
         const detailTree = await axTree();
         expect(
@@ -498,22 +423,22 @@ describe('web outside-process assistive tree refusal', () => {
           'home route restored',
           "location.pathname === '/' && !!get('go-detail') && !get('detail-hdr')",
         );
-        await evaluate(frames);
-        await assertCleanPage();
 
         const restoredTree = await axTree();
         expect(restoredTree.find('heading', 'Home Heading')).toBeTruthy();
         expect(restoredTree.find('button', 'Open detail')).toBeTruthy();
         expect(restoredTree.find('heading', 'Detail Heading')).toBeNull();
+        expect(restoredTree.find('button', 'Back home')).toBeNull();
       },
       {mutate},
     );
   }
 
-  test('modal dialog, live status, ARIA states, and aria-hidden match Chrome outside-process AXTree and refuse seeded leaks', async () => {
-    const nonModalSeed = html =>
-      once(html, 'if(r.contains(node)&&!node.open)node.showModal();', 'if(r.contains(node)&&!node.open)node.show();');
+  test('control states and live status update, and the modal hides background controls', async () => {
+    const nonModalSeed = html => once(html, 'node.showModal();', 'node.show();');
     const ariaHiddenSeed = html => once(once(html, 'aria-hidden="true"', ''), "'aria-hidden':true,", '');
+    const droppedHiddenSeed = html =>
+      once(html, 'node.showModal();', "{node.showModal();r.querySelector('[data-testid=hidden-secret]').remove();}");
     const postUpdateAriaHiddenSeed = html =>
       once(
         html,
@@ -533,7 +458,7 @@ describe('web outside-process assistive tree refusal', () => {
         '\'aria-hidden\':true,\'data-testid\':"open-confirm"',
       );
     const swappedOpenerSeed = html => {
-      let next = once(html, '\'aria-label\':"More details"', '\'aria-label\':(s2?"Open confirmation":"More details")');
+      const next = once(html, '\'aria-label\':"More details"', '\'aria-label\':(s2?"Open confirmation":"More details")');
       return once(next, '\'aria-label\':"Open confirmation"', '\'aria-label\':(s2?"More details":"Open confirmation")');
     };
     const hiddenSwitchAfterAgreeSeed = html =>
@@ -551,67 +476,35 @@ describe('web outside-process assistive tree refusal', () => {
     for (const mode of modes) {
       const product = products.get(`dialog/${mode}`);
       await verifyDialogAssistiveTree(product, {mode});
-      const message = await expectSeedRefusal(
-        () => verifyDialogAssistiveTree(product, {mode, mutate: nonModalSeed}),
-        `covered control remained exposed in outside-process AXTree: Accept terms (${mode})`,
-        `non-modal dialog seed (${mode})`,
-      );
+      const refuse = async (mutate, diagnostic) => {
+        const message = await rejectionMessage(verifyDialogAssistiveTree(product, {mode, mutate}));
+        expect(message, `${mutate.name} (${mode})`).toBe(`${diagnostic} (${mode})`);
+        return message;
+      };
+      const message = await refuse(nonModalSeed, 'covered control remained exposed in outside-process AXTree: Accept terms');
       if (mode === 'release') releaseWitness = message;
-      await expectSeedRefusal(
-        () => verifyDialogAssistiveTree(product, {mode, mutate: ariaHiddenSeed}),
-        `aria-hidden node leaked into outside-process AXTree: Hidden secret (${mode})`,
-        `aria-hidden leak seed (${mode})`,
-      );
-      await expectSeedRefusal(
-        () => verifyDialogAssistiveTree(product, {mode, mutate: postUpdateAriaHiddenSeed}),
-        `aria-hidden node leaked into outside-process AXTree after update: Hidden secret (${mode})`,
-        `post-update aria-hidden leak seed (${mode})`,
-      );
-      await expectSeedRefusal(
-        () => verifyDialogAssistiveTree(product, {mode, mutate: postMuteAriaHiddenSeed}),
-        `aria-hidden node leaked into outside-process AXTree after mute: Hidden secret (${mode})`,
-        `post-mute aria-hidden leak seed (${mode})`,
-      );
-      await expectSeedRefusal(
-        () => verifyDialogAssistiveTree(product, {mode, mutate: hiddenOpenerSeed}),
-        `dialog opener missing from outside-process AXTree: Open confirmation (${mode})`,
-        `hidden opener seed (${mode})`,
-      );
-      await expectSeedRefusal(
-        () => verifyDialogAssistiveTree(product, {mode, mutate: swappedOpenerSeed}),
-        `dialog opener AX node mismatched DOM target: Open confirmation (${mode})`,
-        `swapped opener identity seed (${mode})`,
-      );
-      await expectSeedRefusal(
-        () => verifyDialogAssistiveTree(product, {mode, mutate: hiddenSwitchAfterAgreeSeed}),
-        `switch disappeared from outside-process AXTree after update: Mute alerts (${mode})`,
-        `hidden switch after update seed (${mode})`,
-      );
-      await expectSeedRefusal(
-        () => verifyDialogAssistiveTree(product, {mode, mutate: statusRoleSeed}),
-        `live status region missing from outside-process AXTree: [] (${mode})`,
-        `status role seed (${mode})`,
-      );
-      await expectSeedRefusal(
-        () => verifyDialogAssistiveTree(product, {mode, mutate: staleCheckedSeed}),
-        `checkbox state stale in outside-process AXTree: Accept terms checked=false (${mode})`,
-        `stale aria-checked seed (${mode})`,
-      );
+      await refuse(droppedHiddenSeed, 'hidden text missing from DOM while dialog is open');
+      await refuse(ariaHiddenSeed, 'aria-hidden text exposed in AXTree initially');
+      await refuse(postUpdateAriaHiddenSeed, 'aria-hidden text exposed in AXTree after agreement');
+      await refuse(postMuteAriaHiddenSeed, 'aria-hidden text exposed in AXTree after mute');
+      await refuse(hiddenOpenerSeed, 'dialog opener missing from outside-process AXTree: Open confirmation');
+      await refuse(swappedOpenerSeed, 'dialog opener AX node mismatched DOM target: Open confirmation');
+      await refuse(hiddenSwitchAfterAgreeSeed, 'switch missing from outside-process AXTree after agreement: Mute alerts');
+      await refuse(statusRoleSeed, 'live status region missing from outside-process AXTree');
+      await refuse(staleCheckedSeed, 'checkbox state stale in outside-process AXTree: Accept terms checked=false');
     }
     console.info(`seed refused: dialog-show-exposes-covered-ax-controls :: ${releaseWitness}`);
   }, 60000);
 
-  test('inactive route pane stays excluded from Chrome outside-process AXTree and refuses dropped route covering', async () => {
-    const exposeInactiveRouteSeed = html =>
-      once(html, 'if(node.inert!==inert)node.inert=inert;', 'if(node.inert)node.inert=false;');
+  test('a covered route stays mounted and leaves the tree until Back', async () => {
+    const exposeInactiveRouteSeed = html => once(html, 'node.inert=inert;', 'node.inert=false;');
     for (const mode of modes) {
       const product = products.get(`route/${mode}`);
       await verifyInactiveRouteAssistiveTree(product, {mode});
-      await expectSeedRefusal(
-        () => verifyInactiveRouteAssistiveTree(product, {mode, mutate: exposeInactiveRouteSeed}),
-        `inactive route control remained exposed in outside-process AXTree: Open detail (${mode})`,
-        `inactive route AX leak seed (${mode})`,
+      const message = await rejectionMessage(
+        verifyInactiveRouteAssistiveTree(product, {mode, mutate: exposeInactiveRouteSeed}),
       );
+      expect(message).toBe(`inactive route control remained exposed in outside-process AXTree: Open detail (${mode})`);
     }
   }, 60000);
 });

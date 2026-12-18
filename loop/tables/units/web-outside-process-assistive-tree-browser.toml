@@ -19,9 +19,10 @@ paths = [
     "web/src",
     "web/tests/outside-process-assistive-tree-browser.test.mjs",
     "web/tests/support/browser.mjs",
+    "web/tests/support/differential.mjs",
     "tools/browser",
     "package.json",
     "bun.lock",
 ]
 
-reason = "Query Chrome's Accessibility.getFullAXTree over CDP across modal dialogs, ARIA states, live status regions, aria-hidden exclusion, and inactive route panes in development and release publications, and refuse seeded assistive-tree leaks."
+reason = "Drive controls through Chrome's accessibility tree in release and development. Check that ARIA states and live regions update and that covered controls and hidden text stay out of the tree."
