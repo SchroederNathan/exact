@@ -79,6 +79,27 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
     assert!(!plain.contains("blur="));
     publish("blur-key-plain-release", &plain, false);
     publish_link_focus(&cold);
+    let follow = replace_fixture(
+        source,
+        "  action pushDetail:",
+        r#"  action follow(url: string):
+    openWindow("/other", reuse=true)
+    nav = go(nav, url)
+  action pushDetail:"#,
+    );
+    let follow = replace_fixture(
+        &follow,
+        "main navigationKey=",
+        "main navigate=follow navigationKey=",
+    );
+    let follow = replace_fixture(
+        &follow,
+        "      text top(nav).url",
+        r#"      link href="/detail" testId="link":
+        text "Open"
+      text top(nav).url"#,
+    );
+    super::covered_publications("blur-follow", &follow);
     let guarded = |source: &str, action: &str, target: &str| {
         let guard = guarded_detail(source);
         let guard = replace_fixture(&guard, "    showModal(\"notice\")\n", "");

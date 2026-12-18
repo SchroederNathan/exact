@@ -30,7 +30,7 @@ pub(crate) struct Selection {
     close_dialog: bool,
     defer_dialog: bool,
     field_dialog: bool,
-    field_window: bool,
+    replayed_window: bool,
     pub(crate) focus: bool,
     select_text: bool,
     reveal: bool,
@@ -217,9 +217,14 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
             }
         }
         if plan.router.is_some() && (seen.dialog || seen.open_window) {
-            for command in field_commands(plan) {
+            let fields = |e| matches!(e, EventKind::Blur | EventKind::Change);
+            for command in routed_commands(plan, fields) {
                 seen.field_dialog |= seen.dialog && command == "showModal";
-                seen.field_window |= command == "openWindow";
+                seen.replayed_window |= command == "openWindow";
+            }
+            if seen.open_window && !seen.replayed_window {
+                seen.replayed_window = routed_commands(plan, |e| e == EventKind::Navigate)
+                    .any(|name| name == "openWindow");
             }
         }
         let sync_handler_codes =
@@ -307,15 +312,18 @@ fn body_shows_dialog(plan: &Plan, body: Code) -> bool {
         .any(|i| dialog_command(plan, &i))
 }
 
-fn field_commands<'a>(plan: &'a Plan) -> impl Iterator<Item = &'a str> {
-    let fields = plan
+fn routed_commands<'a>(
+    plan: &'a Plan,
+    include: impl Fn(EventKind) -> bool,
+) -> impl Iterator<Item = &'a str> {
+    let roots = plan
         .handlers
         .iter()
-        .filter(|h| matches!(h.event, EventKind::Blur | EventKind::Change))
+        .filter(|h| include(h.event))
         .map(|h| h.action)
         .collect();
     let bodies = plan
-        .action_targets(fields)
+        .action_targets(roots)
         .into_iter()
         .map(|id| plan.action(id).body);
     reached(plan, bodies.collect())
@@ -542,7 +550,7 @@ impl Selection {
     }
 
     pub(crate) fn queues_window(&self, plan: &Plan, data_module: bool) -> bool {
-        self.field_window && plan.facts.route_blur.get() || self.open_window && data_module
+        self.replayed_window && plan.facts.route_blur.get() || self.open_window && data_module
     }
 
     fn ordered(&self) -> bool {

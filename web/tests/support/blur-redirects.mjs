@@ -112,6 +112,30 @@ export function blurRedirectTests(page,once){
   };
   return effects;
  }
+ const windowProbe=`window.effects=(${trackWindows})();
+  window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
+ for(const name of ['blur-follow','blur-follow-release']){
+  test(name+' delivers the navigate window once when a refused blur retries the link',async()=>{
+   const run=mutate=>page(name,async e=>{
+    await e(`const replace=history.replaceState;
+     history.replaceState=function(...args){
+      effects.push(['replace',args[2]]);
+      if(args[2]==='/other')throw new DOMException('refused','SecurityError');
+      return replace.apply(this,args);
+     };
+     get('modal-blur').focus();click('link');`);
+    await fixtureReady({evaluate:e},name,"location.pathname==='/detail'");
+    await frame(e);
+    return e("[get('route').textContent,get('notice').open,get('blurred').textContent,effects,pageErrors]");
+   },mutate,"!!navigation.currentEntry?.getState()?.router",windowProbe);
+   const opened=[['open','/other','/detail'],['focus','/detail'],['message','focus','/detail']];
+   const refused=['replace','/other'];
+   const visit=effects=>['/detail',false,'0',effects,[]];
+   expect(await run()).toEqual(visit([refused,...opened]));
+   const early=await run(s=>once(s,'if(browserCommands)browserCommands.push([deliverWindow])','if(false)browserCommands.push([deliverWindow])'));
+   expect(early).toEqual(visit([...opened,refused,['focus','/detail'],['message','nav','/detail']]));
+  });
+ }
  for(const [name,kind,path] of [['blur-window','push','/other'],['blur-window-release','cold','/redirect']]){
   test(name+' opens a reusable window once under the accepted address',async()=>{
    const send=(how,mutate,text='/detail')=>sendEdit(name,how,mutate,text,`window.effects=(${trackWindows})()`,'[editState(),effects]');
@@ -412,8 +436,6 @@ export function blurRedirectTests(page,once){
   ['blur-key-plain-release','a keyup window command waits for a cold view without a blur handler',[]],
  ]){
   test(title,async()=>{
-   const init=`window.effects=(${trackWindows})();
-    window.BroadcastChannel=class {postMessage({type}){effects.push(['message',type,location.pathname])}close(){}}`;
    const run=(refuse,mutate)=>heldRoutes(name,async(e,release,send)=>{
     await e("get('modal-blur').focus()");
     if(refuse==='stamp')await e(`(${refuseStamp})(1,'/redirect')`);
@@ -426,7 +448,7 @@ export function blurRedirectTests(page,once){
    },s=>{
     if(!posts.length)expect(s).not.toContain('routeBlur');
     return mutate?mutate(s):s;
-   },init);
+   },windowProbe);
    const pending=['redirected','/',[]];
    const opened=path=>[['open','/detail',path],['focus',path],['message','focus',path]];
    const accepted=effects=>['/redirect','/redirect',effects,posts,[]];
