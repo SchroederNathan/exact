@@ -886,8 +886,6 @@ where
                 self.deliver_action(id, EventKind::Hover, Some(Value::Bool(entered)), writes)
             }
             NativeEvent::ReorderDrop => self.dispatch_native_reorder_drop(target, value, writes),
-            #[allow(unreachable_patterns)]
-            _ => Verdict::Dropped,
         }
     }
 
@@ -952,13 +950,19 @@ where
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let Some(id) = self.live_native_slot(target, kind == exact_scene::NativeEvent::Activate)
-        else {
+        use exact_scene::NativeEvent::{Activate, Close, RequestClose};
+        let activate = kind == Activate;
+        let Some(id) = self.live_native_slot(target, activate) else {
             return Verdict::Dropped;
         };
         let (verdict, allowed) = match kind {
-            exact_scene::NativeEvent::Activate => {
-                let mouse = if cfg!(exact_host_appkit) && !value.is_empty() {
+            Activate | Close => {
+                let event = if activate {
+                    EventKind::Press
+                } else {
+                    EventKind::Close
+                };
+                let mouse = if activate && cfg!(exact_host_appkit) && !value.is_empty() {
                     let Some(record) = gesture_commit::mouse(value) else {
                         return Verdict::AppRefused;
                     };
@@ -966,36 +970,15 @@ where
                 } else {
                     None
                 };
-                let event = exact_plan::EventKind::Press;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
+                let session = self.session.as_ref().expect("displayed document");
+                let verdict = if session.handler(id, event).is_some() {
                     self.deliver_action(id, event, mouse, writes)
                 } else {
                     Verdict::Accepted
                 };
                 (verdict, false)
             }
-            exact_scene::NativeEvent::Close => {
-                let event = exact_plan::EventKind::Close;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
-                    self.deliver_action(id, event, None, writes)
-                } else {
-                    Verdict::Accepted
-                };
-                (verdict, false)
-            }
-            exact_scene::NativeEvent::RequestClose => {
+            RequestClose => {
                 #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
                 if self.view.dialogs.live_request == Some(request)
                     && self.dialog_transition_pending(false)

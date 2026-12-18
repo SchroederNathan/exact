@@ -619,43 +619,9 @@ where
         match kind {
             E::Key => self.view.key_receiver_installed,
             E::HoverEnter | E::HoverLeave => self.view.sites.hover,
-            E::Activate
-            | E::Close
-            | E::RequestClose
-            | E::Navigate
-            | E::Focus
-            | E::Blur
-            | E::SwipeRight
-            | E::SwipeLeft
-            | E::DetentRelease
-            | E::HeightRelease
-            | E::TransformRelease
-            | E::DoubleTap
-            | E::LongPress
-            | E::PanRelease
-            | E::ReorderDrop
-            | E::Contextmenu
-            | E::ControlInput
-            | E::ControlChange
-            | E::Load
-            | E::Message
-            | E::Submit
-            | E::TransformGeometry
-            | E::PointerDown
-            | E::PointerMove
-            | E::PointerUp
-            | E::Refresh
-            | E::Pan
-            | E::DragStart
-            | E::DragEnd
-            | E::LocalDrop
-            | E::LocalEnter
-            | E::LocalOver
-            | E::LocalLeave
-            | E::LocalDropPreviewed
-            | E::PanCancel
-            | E::ImageError
-            | E::IntrinsicSize => true,
+            // All other events use the mounted target. dispatch_native checks
+            // the full event catalogue and the listener for each target.
+            _ => true,
         }
     }
 
