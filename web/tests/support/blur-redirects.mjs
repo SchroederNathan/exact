@@ -466,6 +466,24 @@ export function blurRedirectTests(page,once){
   });
  }
  for(const name of ['blur-two-flat-release','blur-two-view-release']){
+  test(name+' carries the field save through a second wait before replay reaches blur',async()=>{
+   const run=mutate=>heldRoutes(name,async(e,release,send)=>{
+    await e("get('modal-blur').focus();click('follow')");
+    expect(await e('waiting')).toBe('redirected');
+    await e("get('destination').focus()");
+    await send('Input.insertText',{text:'next'});
+    await release('redirected');
+    expect(await e('waiting')).toBe('second');
+    const pending=await e('readState()');
+    await release('second');
+    return [pending,await e('readState()')];
+   },mutate);
+   const field=['modal-blur'],pending=['/','/','0',[],[],field,[]];
+   const settled=['/redirect','/redirect','1',['/redirect'],[['/redirect','redirect']],field,[]];
+   expect(await run()).toEqual([pending,settled]);
+   const lost=await run(s=>once(s,'again:turn.error.again??routeBlur.retry','again:turn.error.again'));
+   expect(lost).toEqual([pending,['/second','/second','0',['/second'],[],field,[]]]);
+  });
   test(name+' keeps the arrived Back until one of two suspended redirects commits',async()=>{
    const run=(order,mutate)=>heldRoutes(name,async(e,release)=>{
     await e("click('push');get('modal-blur').focus();navigation.back().finished");

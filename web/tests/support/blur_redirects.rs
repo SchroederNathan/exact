@@ -202,6 +202,24 @@ pub(super) fn publish_redirects(source: &str, redirect: &str) {
             .join("\n");
         let both = format!("{indent}if {condition}.name == \"second\":\n{rows}\n{branch}");
         let two = replace_fixture(&two, &branch, &both);
+        let two = replace_fixture(
+            &two,
+            "  action pushDetail:",
+            r#"  state destination = ""
+  action choose(value: string):
+    destination = value
+  action follow:
+    nav = push(nav, destination == "next" ? "/second" : "/detail")
+  action pushDetail:"#,
+        );
+        let two = replace_fixture(
+            &two,
+            "      text top(nav).url",
+            r#"      input value=destination input=choose aria-label="Destination" testId="destination"
+      button press=follow testId="follow":
+        text "Follow"
+      text top(nav).url"#,
+        );
         publish(&format!("blur-two-{layout}-release"), &two, false);
     }
 }

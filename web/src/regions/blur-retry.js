@@ -7,7 +7,7 @@ function turn(...a){
   if(!p)return v;
   if(routeBlur.field){routeBlur.pending={regionPending:p,again:routeBlur.steps};return v;}
   const slot=traversing?'arrival':'action',token=Symbol();
-  regionVisit={...regionVisit,[slot]:{token,a,again:turn.error.again,href:location.href,tr:traversing}};
+  regionVisit={...regionVisit,[slot]:{token,a,again:turn.error.again??routeBlur.retry,href:location.href,tr:traversing}};
   delete turn.error.again;
   regionWait(p,slot,token);
   return 'Deferred';
