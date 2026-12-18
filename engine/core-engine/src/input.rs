@@ -616,16 +616,13 @@ where
                 if *request != 0 || !value.is_empty() {
                     return Verdict::AppRefused;
                 }
+                use exact_plan::EventKind;
                 let (slot, event) = if *kind == exact_scene::NativeEvent::DragStart {
-                    (
-                        self.live_native_slot(*target, true),
-                        exact_plan::EventKind::Dragstart,
-                    )
+                    (self.live_native_slot(*target, true), EventKind::Dragstart)
                 } else {
-                    (
-                        session.shown_target(&self.view.numbers, target.node, target.generation),
-                        exact_plan::EventKind::Dragend,
-                    )
+                    let slot =
+                        session.shown_target(&self.view.numbers, target.node, target.generation);
+                    (slot, EventKind::Dragend)
                 };
                 let Some(id) = slot else {
                     return Verdict::Dropped;
@@ -650,49 +647,40 @@ where
                 let Some(id) = self.live_native_slot(*target, true) else {
                     return Verdict::Dropped;
                 };
-                let event_kind = match *kind {
-                    exact_scene::NativeEvent::Contextmenu => exact_plan::EventKind::Contextmenu,
-                    exact_scene::NativeEvent::Load => exact_plan::EventKind::Load,
-                    exact_scene::NativeEvent::ImageError => exact_plan::EventKind::Error,
-                    exact_scene::NativeEvent::Message => exact_plan::EventKind::Message,
-                    exact_scene::NativeEvent::Submit => exact_plan::EventKind::Submit,
-                    _ => unreachable!(),
-                };
-                // Field Return goes through submit_field. A native view
-                // supplies its own Submit. Only images can signal an image error.
+                use exact_plan::EventKind;
+                use exact_scene::NativeEvent as E;
                 let session = self.session.as_ref().expect("displayed document");
                 let site = self.view.sites.site(session.core(), id);
                 let node = site.map(|(kind, _)| kind);
-                if *kind == exact_scene::NativeEvent::ImageError {
-                    if !site.is_some_and(|(_, n)| {
-                        n.node_type == exact_core_plan::vocab::NodeType::Image as u8
-                    }) {
-                        return Verdict::Dropped;
+                // Field Return goes through submit_field. A native view supplies its own Submit.
+                let (event, text) = match *kind {
+                    E::Contextmenu => (EventKind::Contextmenu, None),
+                    _ if node == Some(Kind::Field) => return Verdict::Dropped,
+                    E::Submit if node == Some(Kind::NativeView) => (EventKind::Submit, None),
+                    E::Load => (EventKind::Load, None),
+                    E::Message => (EventKind::Message, Some(value.as_str())),
+                    E::ImageError => {
+                        use exact_core_plan::vocab::NodeType;
+                        if !site.is_some_and(|(_, n)| n.node_type == NodeType::Image as u8) {
+                            return Verdict::Dropped;
+                        }
+                        // Due work may have replaced the bitmap. Android rechecks the
+                        // source, size, fit and mount after publication.
+                        #[cfg(exact_canvas_image_errors)]
+                        if self.image_scene_pending()
+                            || self.view.status.in_flight()
+                            || self.view.status.acknowledged_revision() != target.revision
+                        {
+                            return Verdict::Dropped;
+                        }
+                        (EventKind::Error, Some("error"))
                     }
-                    // Due work may have replaced the bitmap since the owner checked it.
-                    // After publication Android rechecks the source, size, fit and mount.
-                    #[cfg(exact_canvas_image_errors)]
-                    if self.image_scene_pending()
-                        || self.view.status.in_flight()
-                        || self.view.status.acknowledged_revision() != target.revision
-                    {
-                        return Verdict::Dropped;
-                    }
-                }
-                if (node == Some(Kind::Field) && *kind != exact_scene::NativeEvent::Contextmenu)
-                    || (*kind == exact_scene::NativeEvent::Submit && node != Some(Kind::NativeView))
-                {
-                    return Verdict::Dropped;
-                }
-                if session.handler(id, event_kind).is_none() {
+                    _ => return Verdict::Dropped,
+                };
+                if session.handler(id, event).is_none() {
                     return Verdict::Accepted;
                 }
-                let payload = match event_kind {
-                    exact_plan::EventKind::Message => Some(Value::str(value)),
-                    exact_plan::EventKind::Error => Some(Value::str("error")),
-                    _ => None,
-                };
-                self.deliver_action(id, event_kind, payload, writes)
+                self.deliver_action(id, event, text.map(Value::str), writes)
             }
             #[cfg(exact_native)]
             Event::Native {

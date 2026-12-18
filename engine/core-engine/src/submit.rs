@@ -672,21 +672,17 @@ where
         }
         #[cfg(exact_native)]
         if !captured {
-            if matches!(event, Event::Submit { .. }) {
-                return Err(Verdict::AppRefused);
-            }
-            if let Event::Native {
-                target,
-                kind: exact_scene::NativeEvent::Refresh,
-                ..
-            } = &event
-            {
-                if self
-                    .navigable(*target, exact_scene::NativeEvent::Refresh)
-                    .is_none()
-                {
-                    return Err(Verdict::Dropped);
+            use exact_scene::NativeEvent::Refresh;
+            match &event {
+                Event::Submit { .. } => return Err(Verdict::AppRefused),
+                Event::Native {
+                    target,
+                    kind: Refresh,
+                    ..
+                } => {
+                    self.navigable(*target, Refresh).ok_or(Verdict::Dropped)?;
                 }
+                _ => {}
             }
         }
         let Event::Shown {
