@@ -440,6 +440,28 @@ fn delivery_covered_publications() {
         ],
     );
     delivery_variant(&refresh, "EXACT_DELIVERY_REFRESH_OUTPUT");
+    let timed = edit(
+        source,
+        &[
+            (
+                "component App:",
+                concat!(
+                    "source detail(key: string) -> Reply:\n",
+                    "  url \"https://delivery.example/reply/item-{key}\"\n\ncomponent App:",
+                ),
+            ),
+            ("read(\"a\") when", "detail(\"a\") when"),
+            ("read(\"home\") as", "read(\"home\") when pending(a) as"),
+            (
+                "  view:",
+                concat!(
+                    "  action reload:\n    refresh a\n",
+                    "  task refreshDetail when askedA:\n    after(300, reload)\n  view:",
+                ),
+            ),
+        ],
+    );
+    delivery_variant(&timed, "EXACT_DELIVERY_TIMED_OUTPUT");
 }
 
 fn delivery_variant(source: &str, output: &str) {

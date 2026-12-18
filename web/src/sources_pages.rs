@@ -19,11 +19,7 @@ pub(crate) fn order_gates(plan: &Plan, head: &mut String, runtime: String) -> Ch
         );
     }
     if head.contains("function routeGates(){") {
-        *head = replace_once(
-            head,
-            "for(const [index,row]of resources.entries()){",
-            &format!("for(const index of {order:?}){{const row=resources[index];"),
-        )?;
+        crate::routes::order_gate_rows(head, &order)?;
     }
     replace_once(
         &runtime,

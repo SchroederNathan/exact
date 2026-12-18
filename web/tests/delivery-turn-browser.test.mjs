@@ -320,7 +320,8 @@ describe('resource delivery', () => {
           EXACT_DELIVERY_SCROLL_MEMBERSHIP_OUTPUT: join(temp, 'membership'),
           EXACT_DELIVERY_VIRTUAL_SCROLL_OUTPUT: join(temp, 'virtual'),
           EXACT_DELIVERY_COVERED_OUTPUT: join(temp, 'covered'),
-          EXACT_DELIVERY_REFRESH_OUTPUT: join(temp, 'refresh')},
+          EXACT_DELIVERY_REFRESH_OUTPUT: join(temp, 'refresh'),
+          EXACT_DELIVERY_TIMED_OUTPUT: join(temp, 'timed')},
         stdout: 'inherit', stderr: 'inherit',
       });
       expect(await cargo.exited).toBe(0);
@@ -381,6 +382,38 @@ describe('resource delivery', () => {
           return html.replace('forced.add(1);', 'forced.add(0);');
         } : undefined);
       }
+    }, 30000);
+
+    test(mode + ' a timer refresh opens an earlier read gated by the pending reply', async () => {
+      await withDeliveryPage(join('timed', mode), async ({page, call, held, reply}) => {
+        await call('Page.addScriptToEvaluateOnNewDocument', {source: `
+          let now = 0, wake;
+          window.exactClock = {
+            now: () => now,
+            clear: () => wake = undefined,
+            set: (fire, delay) => wake = {fire, delay},
+          };
+          const send = fetch;
+          window.calls = [];
+          window.fetch = (url, options) => {
+            calls.push([url, options.cache]);
+            return send(url, options);
+          };
+        `});
+        await page.load();
+        await page.evaluate(`${get('open-a')}.click()`);
+        const batch = [[replyURL + '/home', 'reload'], [replyURL + '/item-a', 'reload']];
+        expect(await page.evaluate('calls.splice(0)')).toEqual(batch);
+        await reply(await held('/item-a'), 'First');
+        const detail = `${get('detail-a')}?.textContent`;
+        await fixtureReady(page, 'timer before refresh', `${detail}==='First'`);
+        expect(await page.evaluate('wake.delay')).toBe(300);
+        expect(await page.evaluate('now = 300; wake.fire(); calls.splice(0)')).toEqual(batch);
+        expect(await page.evaluate(detail)).toBe('First');
+        await reply(await held('/item-a', 1), 'Fresh');
+        await fixtureReady(page, 'timer after refresh', `${detail}==='Fresh'`);
+        expect(await page.evaluate('[calls, errors, !!wake]')).toEqual([[], [], false]);
+      });
     }, 30000);
 
     for (const journey of coveredCases) {
