@@ -288,12 +288,11 @@ component App:
         for tab in ["home", "other"] {
             assert!(initial.contains(&format!("id=\"panel-{tab}\"")));
         }
-        let shows_home = |s: &str| s.contains("data-testid=\"visit-home\">home<");
-        assert!(
-            shows_home(initial),
-            "missing initial visit, dev={development}"
+        assert_eq!(
+            initial.matches("data-testid=\"visit-home\">home<").count(),
+            1,
+            "initial home visit, dev={development}"
         );
-        assert!(!shows_home(&initial.replace(">home<", "><")));
         assert!(script.contains("viewportStyleRows(children,"));
         assert!(script.contains("function viewportStyleRows("));
     }
