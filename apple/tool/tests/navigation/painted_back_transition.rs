@@ -1,6 +1,7 @@
+use super::super::checkpoint::walk_publications;
 use super::{
     build, fixture, json, last, painted_backing::appearance, prepare_native, walk, Options, Result,
-    Simulator,
+    Simulator, Value,
 };
 
 #[test]
@@ -65,4 +66,86 @@ fn back_starts_with_an_opaque_entering_controller() -> Result<()> {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     device.delete()
+}
+
+fn visits(record: &Value) -> Vec<(&str, usize)> {
+    record["walk"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|state| {
+            let url = state["url"].as_str().expect("session URL");
+            let stack = state["stack"]["entryBackings"]
+                .as_array()
+                .expect("UIKit stack");
+            (url, stack.len())
+        })
+        .collect()
+}
+
+fn check_history(states: &[(&str, usize)]) -> std::result::Result<(), String> {
+    let expected = [
+        ("launch", "/", 1),
+        ("Show detail", "/detail", 2),
+        ("Back", "/", 1),
+    ];
+    assert_eq!(states.len(), expected.len());
+    for ((step, url, depth), &(actual, count)) in expected.into_iter().zip(states) {
+        if (actual, count) != (url, depth) {
+            return Err(format!(
+                "after {step} expected {url} at depth {depth}, saw {actual} at depth {count}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "reads the session URL and UIKit stack on an owned simulator"]
+fn one_push_and_back_visit_exactly_two_screens() -> Result<()> {
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(exact_apple_tool::root(), checkout.canonicalize().unwrap());
+    prepare_native()?;
+    // Pushing the top URL again coalesces. A detour adds a visit without changing the destination.
+    let template = include_str!("painted_back_transition.contract");
+    assert_eq!(template.matches("component App:").count(), 1);
+    let contract = template.replace("component App:", "    detour \"/detour\"\ncomponent App:");
+    let push = r#"nav = push(nav, "/detail")"#;
+    assert_eq!(contract.matches(push).count(), 1);
+    let extra = contract.replace(push, r#"nav = push(push(nav, "/detour"), "/detail")"#);
+    let build = |name: &str, development, source: &str| {
+        build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            name,
+            &fixture(name, source),
+        )
+    };
+    let release = build("native-history", false, &contract)?;
+    let development = build("native-history", true, &contract)?;
+    let detour = build("native-history-detour", true, &extra)?;
+    let steps = [json!({"press":"Show detail"}), json!({"back":"true"})];
+    let records = walk_publications("history", &steps, &release, &development, (&detour, ""))?;
+    for (mode, record) in ["release", "development"].into_iter().zip(&records) {
+        let states = visits(record);
+        eprintln!("history {mode} {states:?}");
+        check_history(&states)?;
+    }
+    let states = visits(&records[2]);
+    eprintln!("history detour {states:?}");
+    let reason = check_history(&states).unwrap_err();
+    assert_eq!(
+        reason,
+        "after Show detail expected /detail at depth 2, saw /detail at depth 3"
+    );
+    assert_eq!(
+        states[2],
+        ("/detour", 2),
+        "Back must expose the extra visit"
+    );
+    eprintln!("seed refused: ios-extra-native-visit :: {reason}");
+    Ok(())
 }
