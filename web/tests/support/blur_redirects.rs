@@ -22,6 +22,15 @@ pub(super) fn change_before_blur(source: &str) -> String {
 }
 
 pub(super) fn publish_redirects(source: &str, redirect: &str) {
+    let retired = replace_fixture(
+        &change_before_blur(source),
+        "      input value=saved change=commit blur=redirect",
+        concat!(
+            "      for visit in [top(nav)] key=visit.id:\n",
+            "        input value=saved change=commit blur=redirect",
+        ),
+    );
+    super::covered_publications("blur-retired", &retired);
     let deferred = super::publish_files(
         "blur-continuation",
         include_str!("../fixtures/turn-blur-continuation.contract"),

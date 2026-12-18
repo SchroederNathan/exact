@@ -21,7 +21,7 @@ export function blurRedirectTests(page,once){
    };
   }
   window.editState=()=>[events,location.pathname,get('route').textContent,get('saved').textContent,
-   field.value,get('notice').open,writes,posts,pageErrors];
+   get('modal-blur').value,get('notice').open,writes,posts,pageErrors];
   field.focus();
   field.select();
  }
@@ -73,6 +73,27 @@ export function blurRedirectTests(page,once){
    expect(await run()).toEqual(['/','/','kept','draft-0',230,[[false,false],1,'/',true],[]]);
    const lost=await run(s=>once(s,'||received)',')'));
    expect(lost).toEqual(['/','/','kept',null,0,[[false],0,'/',true],['Uncaught InvalidStateError: stamp refused']]);
+  });
+ }
+ for(const name of ['blur-retired','blur-retired-release']){
+  test(name+' keeps the departing field mounted until change and blur have run',async()=>{
+   const run=(kind,mutate)=>sendEdit(name,kind,mutate,'fresh',
+    "window.originalField=get('modal-blur')",
+    "[editState(),originalField.isConnected]");
+   for(const [kind,method] of [['push','pushState'],['back','replaceState']]){
+    const saved=[nativeEdit,'/other','/other','fresh','fresh',true,
+     [[method,'/other','fresh',false]],[['/other','fresh']],[]];
+    expect(await run(kind)).toEqual([saved,false]);
+   }
+   expect(await sendEdit(name,'refuse')).toEqual([nativeEdit,'/','/','initial','initial',false,
+    [['pushState','/other','fresh',false]],[],[]]);
+   const refused=await sendEdit(name,'push',undefined,'fresh',"get('notice').showModal=undefined");
+   expect(refused).toEqual([nativeEdit,'/other','/other','initial','initial',false,
+    [['pushState','/other','initial',false]],[['/other','initial']],[]]);
+   const [lost]=await run('push',s=>once(
+    once(s,'routePaint();const old=published','const old=published'),
+    'function commitView(){routeCommit();','function commitView(){routePaint();routeCommit();'));
+   expect([lost[1],lost[3],lost[7],lost[8]]).toEqual(['/detail','initial',[],[]]);
   });
  }
  for(const name of ['blur-edit','blur-edit-release','blur-plain-edit','blur-plain-edit-release']){

@@ -14,6 +14,7 @@ function routeCommit(){publishing++;try{/*commit-blur{*//*}else{*/if(publishing>
   /*commit-blur{*/if(publishing>1)return;/*}else{*//*}commit-blur*/
   if(published&&published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length/*tabs{*/&&nav.tab===published.tab/*}else{*//*}tabs*//*route.blur*/
     )/*field-blur{*//*split-blur{*/||routeBlur.retry/*}else{*//*}split-blur*//*}else{*//*}field-blur*/)routeFocus();
+  /*commit-blur{*/routePaint();/*}else{*//*}commit-blur*/
   const old=published?.stack||[],now=nav.stack,top=now.at(-1),prev=old.at(-1),url=top[2]/*continuation{*//*}else{*//*route-scroll{*/,place=published||current()!==fresh/*}else{*//*}route-scroll*//*}continuation*/;
   const /*tabs{*/tabChanged=published?.tab!==nav.tab,/*}else{*//*}tabs*/changed=/*tabs{*/tabChanged||/*}else{*//*}tabs*/prev?.[0]!==top[0]||prev?.[2]!==url/*stack-hash{*/||prev?.[5]!==top[5]/*}else{*//*}stack-hash*/;
   /*native-pop{*/const target=!traversing&&/*tabs{*/!tabChanged&&/*}else{*//*}tabs*/changed&&now.length<old.length&&/*local-fence{*/!routeFenceNext&&/*}else{*//*}local-fence*/(pending||routeTarget(top));

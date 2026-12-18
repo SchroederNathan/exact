@@ -360,7 +360,12 @@ pub(super) fn route_turn(
     } else {
         (SYNC, "sync();routeGates();")
     };
-    let commit = crate::routes::commit_body(true);
+    let commit = crate::routes::commit_body(plan, true);
+    let paint = if plan.facts.blur_redirects() {
+        "function routePaint(){patch(r,prepared);}"
+    } else {
+        ""
+    };
     runtime = hook(&runtime, prepare_hook, gates)?;
     let blur = plan.facts.route_blur.get();
     if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
@@ -399,10 +404,16 @@ pub(super) fn route_turn(
         || crate::routes::defers_until_stamp(plan, data_module)
             && !crate::resource::sources::platforms(plan)
     {
+        // A refused change must leave the field mounted for the following blur.
+        let restore_rows = if plan.facts.blur_redirects() {
+            "if(saved?.rows&&prepared!==saved.rows){prepared=saved.rows;if(!routeBlur.field)patch(r,saved.rows);}"
+        } else {
+            "if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);"
+        };
         runtime = hook(
             &runtime,
             "turn.error=error;",
-            "if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);turn.error=error;",
+            &format!("{restore_rows}turn.error=error;"),
         )?;
         "return {rows:prepared,navigation:nav,slots:read(),"
     } else {
@@ -415,7 +426,7 @@ pub(super) fn route_turn(
         ("return {slots:read(),", snapshot),
         (
             "function commitView(){patch(r,prepared);}",
-            &format!("function commitView(){{{commit}}}"),
+            &format!("{paint}function commitView(){{{commit}}}"),
         ),
         (
             "restore(saved.slots);",

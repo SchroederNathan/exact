@@ -181,7 +181,6 @@ pub(crate) fn indices(plan: &Plan, codes: &[exact_plan::Code]) -> Vec<usize> {
 }
 const HOOKS: &[(&str,&str)] = &[
     ("bindingCache.set(identity,{inputs,value,scope:captured.scope});", "bindingCache.set(identity,{inputs,value,scope:captured.scope});leafLinks('b|'+identity,value);"),
-    ("function commitView(){patch(r,prepared);", "function commitView(){leafCommit();patch(r,prepared);"),
     ("node._row=row;", "node._row=row;leafAttach(node,row);"),
     ("function cacheRefuse(){", "function cacheRefuse(){leafClear();"),
 ];
@@ -189,6 +188,11 @@ pub(crate) fn turn(plan: &Plan, source: String) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(source);
     }
+    let source = hook(
+        &source,
+        "patch(r,prepared);",
+        "leafCommit();patch(r,prepared);",
+    )?;
     hook(
         &source,
         "/*turn.validate*/prepared=view();",

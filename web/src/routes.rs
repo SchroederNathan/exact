@@ -1261,8 +1261,10 @@ pub(crate) fn entry_frame(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     })
 }
 
-pub(crate) fn commit_body(routed: bool) -> &'static str {
-    if routed {
+pub(crate) fn commit_body(plan: &Plan, routed: bool) -> &'static str {
+    if routed && plan.facts.blur_redirects() {
+        "routeCommit();"
+    } else if routed {
         "patch(r,prepared);routeCommit();"
     } else {
         "patch(r,prepared);"

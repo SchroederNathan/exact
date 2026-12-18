@@ -1177,13 +1177,13 @@ for(const name of ['blur-viewport','blur-viewport-release']){
    await evaluate("click('push')");
    const next=await evaluate("[Number(get('width').textContent),location.pathname,pageErrors]");
    return {before,width,restored,next};
-  },s=>once(mutate(s),'prepared);routeCommit();',`prepared);
+  },s=>once(mutate(s),'routePaint();const old=published',`routePaint();
    if(window.refuseWidth===innerWidth){
     window.refuseWidth=null;
     window.attemptedWidth=Number(get('width').textContent);
     throw Error('refused viewport sample');
    }
-   routeCommit();`),"!!navigation.currentEntry?.getState()?.router");
+   const old=published`),"!!navigation.currentEntry?.getState()?.router");
   const {before,width,restored,next}=await run(s=>s);
   expect(restored).toEqual([width,before,'/']);
   expect(next).toEqual([width,'/detail',[]]);
@@ -1212,7 +1212,8 @@ for(const name of ['blur-plain','blur-plain-release']){
   expect(await run('rollback')).toEqual({route:['/','/','/'],writes:[redirect],blurred:'0',requests:[],
    modals:0,errors:[],open:false,draft:null});
   const mixed=await run('reentry',s=>once(s,'if(publishing&&!routeBlur.enter){queueMicrotask(()=>turn(body));return;}',''));
-  expect(mixed).toEqual({...visit,route:['/detail','/other','/other'],writes:[push],requests:[['POST','/detail',1]]});
+  expect(mixed).toEqual({...visit,route:['/detail','/detail','/other'],blurred:'0',
+   writes:[push],requests:[['POST','/detail',1]]});
  });
 }
 async function ordinaryDialog(evaluate){

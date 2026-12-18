@@ -159,7 +159,7 @@ pub(crate) fn instances(
     }
     let runtime = select_template(&runtime, "ordinary-local", !own || slots.ordinary);
     head.push_str(&select_template(&runtime, "route-locals", locals));
-    let commit = commit_body(routed);
+    let commit = commit_body(plan, routed);
     if snapshot {
         *tail = kept::wire(std::mem::take(tail), commit, own)?;
     }
