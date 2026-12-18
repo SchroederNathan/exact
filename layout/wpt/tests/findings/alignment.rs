@@ -582,8 +582,10 @@ fn viewport_gutter_measurement_does_not_need_text_metrics() {
     for dependent in [
         page.replace("width:200px", "width:max-content"),
         page.replace("width:200px", "width:200px;min-width:min-content"),
+        page.replace("width:200px", "width:200px;aspect-ratio:2"),
         page.replace("width:200px", "width:200px;writing-mode:vertical-rl"),
         page.replace("min-height:100px", "float:right"),
+        page.replace("min-height:100px", "overflow:auto"),
         page.replace("Scrolling text", "<span>More text</span>"),
         page.replace("<div id=\"t\"", "<div id=\"t\" data-offset-y=\"0\""),
         page.replace("id=\"probe\"", "id=\"probe\" data-expected-height=\"100\""),
@@ -635,6 +637,8 @@ fn preformatted_labels_do_not_move_items_within_their_offset_parent() {
         page.replace("<pre>", "<pre style='width:50%'>"),
         page.replace("First  label", "<span>Label</span>"),
         page.replace("data-expected-width", "data-expected-client-width"),
+        page.replace("overflow:scroll", "overflow:hidden"),
+        page.replace("overflow:scroll", "overflow:clip"),
         page.replace("body {", "html { overflow:auto } body {"),
     ] {
         refuse(&dependent, READY, "font");

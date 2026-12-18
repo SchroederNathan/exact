@@ -156,8 +156,8 @@ fn local_to_positioned_siblings(
         && crate::compare::only_subtree_geometry(doc, |i, _| doc.ancestors(i).any(sibling), sibling)
 }
 
-// The script reads only horizontal dimensions of the scrolling box.
-// The text can change its height, so all checks must belong to a sibling.
+// Text can change the probe's height and move its siblings. The script
+// reads only the probe's widths and the target's own border-box sizes.
 fn probe_text(
     doc: &Document<'_>,
     computed: &[parity::Computed],

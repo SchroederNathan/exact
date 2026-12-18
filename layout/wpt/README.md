@@ -280,8 +280,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   `offsetWidth - clientWidth` measurement on a visible scrolling block.
   Both reads use the engine's physical width even in vertical writing modes.
   Refuse attribute selectors because assigning the expectation could change
-  the cascade or the checked elements. Reserve the harness log and reject
-  styles that depend on later siblings. The live replay also checks
+  the cascade or the checked elements. Refuse an element with `id="log"`
+  because the harness replaces its contents. The harness may also append
+  a log, so exclude styles that depend on later siblings. The live replay checks
   [named access on the window](https://html.spec.whatwg.org/multipage/nav-history-apis.html#named-access-on-the-window-object).
   For example, a bare `screen` reads the browser's screen even when an
   element has that ID. The resulting `NaN` expectation fails the original
@@ -319,12 +320,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the text unshaped only if all expectations measure border-box sizes in
   sibling subtrees or offsets from relatively positioned ancestors inside
   those subtrees. Client sizes can change with pixel rounding. No check
-  may measure the text block or its ancestors. The root may declare
-  scrollbar properties and overflow that propagates to the viewport.
+  may measure the text block or its ancestors. Allow `visible`, `auto` or
+  `scroll` overflow and scrollbar properties on the root. When the root has
+  visible overflow on both axes, the body may use these declarations too.
+  A stable gutter on the body still requires `scrollbar-width: none`.
   Follow horizontal blocks containing block-level boxes and collapsible
-  whitespace. The body may also have zero padding, propagated overflow
-  and plain `br` separators. Along the path
-  to the text allow margins and an automatic, fixed or percentage width.
+  whitespace. The body may also have zero padding and plain `br` separators.
+  Along the path to the text allow margins and an automatic, fixed or
+  percentage width.
   Floats must stay inside independent formatting contexts below the
   body. A single fixed-width block after an unstyled text block can also
   contain floats in the outer context. Allow only empty unstyled blocks
