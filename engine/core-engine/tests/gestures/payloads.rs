@@ -106,9 +106,9 @@ fn layout_pan_separates_distances_velocities_and_cancellation() {
             );
         }
     }
-    for velocity in ["1e80,0", "0,-1e80"] {
-        assert!(parse_core_gesture_commit(NativeEvent::Pan, velocity).is_none());
-        assert!(parse_core_gesture_commit(NativeEvent::PanRelease, velocity).is_some());
+    for large in ["1e80,0", "0,-1e80"] {
+        assert!(parse_core_gesture_commit(NativeEvent::Pan, large).is_none());
+        assert!(parse_core_gesture_commit(NativeEvent::PanRelease, large).is_some());
     }
     assert_eq!(
         parse_core_gesture_commit(NativeEvent::PanCancel, ""),
