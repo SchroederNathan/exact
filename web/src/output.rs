@@ -123,11 +123,11 @@ pub(crate) fn covering_css(tabpanel: bool) -> &'static str {
 }
 
 pub(crate) fn covering_script_if(needed: bool, tabpanel: bool) -> String {
-    if !needed {
-        return String::new();
+    match (needed, tabpanel) {
+        (false, _) => String::new(),
+        (true, true) => format!("document.head.insertAdjacentHTML('afterbegin','<style>{TABPANEL_COVERING_CSS}</style>');"),
+        (true, false) => format!("document.head.insertAdjacentHTML('afterbegin','<style>{COVERING_CSS}</style>');"),
     }
-    let css = covering_css(tabpanel);
-    format!("document.head.insertAdjacentHTML('afterbegin','<style>{css}</style>');")
 }
 
 pub(crate) fn append_scheme(css: &mut String, scheme: &str) {
