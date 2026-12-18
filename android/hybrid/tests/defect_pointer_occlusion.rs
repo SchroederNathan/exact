@@ -437,3 +437,57 @@ fn image_error_reports_its_own_acceptance_after_a_refused_timer() {
         101
     ));
 }
+
+#[cfg(all(exact_native, exact_android_canvas))]
+#[test]
+fn pan_move_rechecks_a_cover_opened_at_its_deadline() {
+    let home = r#"component Home:
+  state moves = 0
+  state cancelled = 0
+  action drag(dx: number, dy: number):
+    moves = moves + 1
+  action restore:
+    cancelled = cancelled + 1
+  view:
+    column pan=drag pancancel=restore width=300 height=200 testId="drawer":
+      text `Moves ${moves}, cancelled ${cancelled}` testId="counts"
+
+"#;
+    let (start, rest) = ROUTED_OCCLUSION_APP.split_once("component Home:").unwrap();
+    let (_, end) = rest.split_once("component Detail:").unwrap();
+    let start = start.replace(
+        "component App:",
+        r#"component App:
+  action cover:
+    nav = push(nav, "/detail")
+  task expire mount:
+    after(100, cover)"#,
+    );
+    let mut app = App::open(&format!("{start}{home}component Detail:{end}"));
+    let (node, generation) = app.target(app.node("drawer"));
+    app.session.set_test_clock_ms(0.);
+    let due = app.session.next_deadline().expect("cover armed");
+    assert!(app
+        .session
+        .native_event(app.scene.revision, node, generation, 29, "45,0".into(), 1));
+    app.publish();
+    assert_eq!(app.text("counts"), "Moves 1, cancelled 0");
+    app.session.set_test_clock_ms(due.at_ms);
+    let accepted =
+        app.session
+            .native_event(app.scene.revision, node, generation, 29, "8,0".into(), 100);
+    app.publish();
+    assert!(app.scene.occluded(node));
+    assert!(!accepted, "A due route covered the moving pane");
+    for expected in [true, false] {
+        assert_eq!(
+            app.session
+                .native_event(app.scene.revision, node, generation, 37, String::new(), 101),
+            expected
+        );
+        app.publish();
+    }
+    assert!(app.session.back(102));
+    app.publish();
+    assert_eq!(app.text("counts"), "Moves 1, cancelled 1");
+}

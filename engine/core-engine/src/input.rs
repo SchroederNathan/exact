@@ -752,24 +752,24 @@ where
                 let slot = slot.filter(|&id| {
                     use exact_scene::NativeEvent::{Pan, PanCancel, PanRelease};
                     !matches!(*kind, Pan | PanCancel | PanRelease)
-                        || session
+                        || (session
                             .reader()
                             .extended(id)
                             .and_then(|ext| ext.interactive)
                             != Some(false)
+                            && self.navigable(*target, *kind) == Some(id))
                 });
                 #[cfg(exact_canvas_pans)]
                 if let Some(id) = self.finishing_pan(*target, *kind) {
                     use exact_plan::EventKind::{Pancancel, Panrelease};
                     self.receiver.pan = None;
-                    let (event, values) =
-                        if slot.is_some() && self.navigable(*target, *kind).is_some() {
-                            (event_kind, args)
-                        } else if session.handler(id, Pancancel).is_some() {
-                            (Pancancel, Vec::new())
-                        } else {
-                            (Panrelease, vec![Value::Number(0.); 2])
-                        };
+                    let (event, values) = if slot.is_some() {
+                        (event_kind, args)
+                    } else if session.handler(id, Pancancel).is_some() {
+                        (Pancancel, Vec::new())
+                    } else {
+                        (Panrelease, vec![Value::Number(0.); 2])
+                    };
                     return if session.handler(id, event).is_some() {
                         self.deliver_action_args(id, event, &values, writes)
                     } else {
