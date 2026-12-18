@@ -258,6 +258,7 @@ internal object NativeHandoffTest {
             val sheet = FieldScrollLayout(context)
             val field = EditText(context)
             sheet.addView(field)
+            canvas.setPositionForTest(5, 8)
             sheet.watch(field, child.id, scene, canvas)
             val controller = GestureController()
             controller.scene = scene
@@ -270,11 +271,13 @@ internal object NativeHandoffTest {
             canvas.fieldTouch = { event, initial ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     hit = checkNotNull(initial)
-                    check(event.x == 20f && event.y == 50f)
+                    check(event.x == 15f && event.y == 42f)
+                    check(event.rawX == 120f && event.rawY == 650f)
                     controller.rememberPanOrigin(event)
                 } else {
                     check(event.actionMasked == MotionEvent.ACTION_MOVE)
-                    controller.beginLayoutPan(hit, event, 20f, 50f) {}
+                    check(event.x == 15f && event.y == 42f + dy)
+                    controller.beginLayoutPan(hit, event, 15f, 42f) {}
                 }
                 true
             }

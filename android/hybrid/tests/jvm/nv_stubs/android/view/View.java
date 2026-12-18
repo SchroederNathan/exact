@@ -93,6 +93,10 @@ public class View {
     }
     public int getWidth() { return width; }
     public int getHeight() { return height; }
+    public void setPositionForTest(int x, int y) {
+        left = x;
+        top = y;
+    }
     public int getLeft() { return left; }
     public int getTop() { return top; }
     public Matrix getMatrix() { return matrix; }
