@@ -56,6 +56,9 @@ final class Observe: XCTestCase {
     let values = [draft.value as? String ?? "", alternate.value as? String ?? ""]
     XCTAssertEqual(values, restore == .draft ? ["77", ""] : ["7", "7"])
     print("Sheet editors after dismissal: \(values)")
+    if restore == .alternate && values == ["7", "7"] {
+      print("Misdirected sheet recipient: \(alternate.label)")
+    }
   }
 
   func testDevelopmentDialog() { walk(app("development")) }

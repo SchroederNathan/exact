@@ -228,9 +228,9 @@ fn observe_dialogs(sheet_only: bool) -> Result<()> {
     let mut device =
         Simulator::named_for_automation(&format!("dialog-access-{}", std::process::id()))?;
     let visit = observe_products(&device, products, &wrong_editor, common, sheet_only);
-    let refusal = finish_visit(visit, device.delete())?;
+    let (refusal, recipient) = finish_visit(visit, device.delete())?;
     eprintln!("sheet seed ran: skips-native-sheet-focus :: {refusal}");
-    eprintln!("seed refused: misdirects-sheet-editor-focus :: Alternate received the next digit after sheet dismissal");
+    eprintln!("seed refused: misdirects-sheet-editor-focus :: {recipient} received the next digit after sheet dismissal");
     Ok(())
 }
 
@@ -240,7 +240,7 @@ fn observe_products(
     wrong_editor: &build::Product,
     mut command: Vec<String>,
     sheet_only: bool,
-) -> Result<&'static str> {
+) -> Result<(&'static str, String)> {
     for (_, _, product) in &products {
         device.install(product)?;
     }
@@ -262,8 +262,18 @@ fn observe_products(
     ]));
     let mut failures = vec![];
     let mut refusal = None;
+    let mut recipient = None;
     match run("xcodebuild", &command) {
         Ok(report) => {
+            let mut targets = report
+                .lines()
+                .filter_map(|line| line.strip_prefix("Misdirected sheet recipient: "));
+            recipient = targets.next().map(String::from);
+            if recipient.as_deref() != Some("Alternate") || targets.next().is_some() {
+                failures.push(format!(
+                    "expected a single digit in Alternate, got {recipient:?}"
+                ));
+            }
             for visit in visits {
                 let prefix = format!("Test Case '-[Observe.Observe {visit}]' passed");
                 if report
@@ -393,5 +403,8 @@ fn observe_products(
     if !failures.is_empty() {
         return Err(failures.join("\n").into());
     }
-    refusal.ok_or_else(|| "the sheet focus seed did not run".into())
+    Ok((
+        refusal.ok_or("the sheet focus seed did not run")?,
+        recipient.ok_or("the misdirected editor received no digit")?,
+    ))
 }
