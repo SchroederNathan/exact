@@ -92,6 +92,22 @@ fn selects_checked_literals_per_build_even_with_a_warm_session() {
 }
 
 #[test]
+fn detents_belong_on_the_sheet_row() {
+    for field in [
+        "android.detents=42",
+        r#"android.detents="large""#,
+        r#"detents="medium""#,
+    ] {
+        let src = SOURCE.replace("routes nav:", &format!("routes nav {field}:"));
+        assert_eq!(
+            contract::compile(&src).unwrap_err().id,
+            "route-detents",
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn refuses_invalid_fields_on_both_targets() {
     let path = entry();
     let mut session = CompileSession::new();

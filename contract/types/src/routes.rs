@@ -178,6 +178,15 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             }
         } else if field.name == "pending" {
             check_pure_component("pending", "route-guard-pending-pure", "`routes`", field)?;
+        } else if matches!(field.name.as_str(), "detents" | ANDROID_DETENTS) {
+            return err(
+                "route-detents",
+                format!(
+                    "Move `{}=` from `routes` to a `modal` or `modal-on-compact` route",
+                    field.name
+                ),
+                field.span,
+            );
         }
     }
     let check_enum = |kind: &contract_syntax::RouteParamKindAst,
