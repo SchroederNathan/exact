@@ -33,6 +33,17 @@ pub struct Fragment {
 }
 
 impl Fragment {
+    fn clamp_baselines(&mut self, writing: Writing) {
+        let block = if writing.mode.is_vertical() {
+            self.size.width
+        } else {
+            self.size.height
+        };
+        let clamp = |baseline: LayoutUnit| baseline.clamp(LayoutUnit::ZERO, block);
+        self.baselines.first = self.baselines.first.map(clamp);
+        self.baselines.last = self.baselines.last.map(clamp);
+    }
+
     /// The child's contribution to its parent's overflow (CSS Overflow 3 §2.2).
     pub fn overflow_for_parent(&self, style: &crate::BoxStyle) -> LayoutRect {
         use crate::Overflow;
@@ -482,12 +493,10 @@ impl FragmentArena {
     pub fn insert(&self, mut f: Fragment) -> FragmentId {
         f.children.hold(self);
         f.children.give();
-        if f.scroll.is_some() {
-            let clamp = |baseline: LayoutUnit| baseline.clamp(LayoutUnit::ZERO, f.size.height);
-            f.baselines.first = f.baselines.first.map(clamp);
-            f.baselines.last = f.baselines.last.map(clamp);
-        }
         let mut s = self.store.borrow_mut();
+        if f.scroll.is_some() {
+            f.clamp_baselines(s.spaces.get(f.key.0).expect("unknown space").writing);
+        }
         s.retain_space_inner(f.key.0);
         if let Some(e) = f.exclusions_out {
             s.exclusions.retain(e)
@@ -517,9 +526,7 @@ impl FragmentArena {
         f.children.hold(self);
         f.children.give();
         if f.scroll.is_some() {
-            let clamp = |baseline: LayoutUnit| baseline.clamp(LayoutUnit::ZERO, f.size.height);
-            f.baselines.first = f.baselines.first.map(clamp);
-            f.baselines.last = f.baselines.last.map(clamp);
+            f.clamp_baselines(space.writing);
         }
         let norm = space.normalize_for(deps, hints);
         let hash = crate::space::fast_hash(&norm);

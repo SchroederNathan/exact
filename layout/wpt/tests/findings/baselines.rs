@@ -512,6 +512,21 @@ fn vertical_baseline_distances_size_intrinsic_columns_and_rows() {
 }
 
 #[test]
+fn a_vertical_scroller_clamps_line_baselines_to_its_width() {
+    for (mode, align, width, height, first, second) in [
+        ("vertical-rl", "baseline", 40, 5, 160, 185),
+        ("vertical-lr", "last baseline", 10, 60, 185, 190),
+    ] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:{align};width:200px;height:160px">
+            <div style="writing-mode:{mode};font:20px/1 Ahem;overflow:hidden;width:{width}px;height:{height}px;flex:none" data-offset-x="{first}">A<br>B</div>
+            <div style="writing-mode:{mode};font:10px/1 Ahem" data-offset-x="{second}">X</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
 fn vertical_flex_baselines_share_an_edge_across_opposite_line_directions() {
     for flow in [
         "flex-direction:column",
