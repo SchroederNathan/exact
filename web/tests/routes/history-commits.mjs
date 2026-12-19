@@ -1336,32 +1336,28 @@ export function historyCommitTests({test, tab, afterAll}) {
       assert.equal((await rows(page)).length,size,'the window work fixture mounts its retained rows');
       const count = () => page.evaluate('matrix.windowWrites');
       const restoration = await page.evaluate('history.scrollRestoration');
-      const results = {};
-      async function measure(kind, action, url, position, reload=false) {
-        const before = reload ? 0 : await count();
+      const manual = Number(restoration==='manual');
+      async function measure(kind, action, url, position, maxWrites) {
+        const before = kind==='reload' ? 0 : await count();
         const start = performance.now();
         await action();
         await frame(page);
         const actual = await read(page);
-        results[kind] = {pair:actual.window,writes:await count()-before,ms:performance.now()-start};
-        console.info('HISTORY_WINDOW_WORK',JSON.stringify({mode,rows:size,scrollers,restoration,kind,seed,...results[kind]}));
+        const result = {pair:actual.window,writes:await count()-before,ms:performance.now()-start};
+        console.info('HISTORY_WINDOW_WORK',JSON.stringify({mode,rows:size,scrollers,restoration,kind,seed,...result}));
         assertFrame(kind+' settles its window and view',actual,{window:position,url,view:url});
+        assert.ok(result.writes<=maxWrites,`${kind} bounds window writes`);
       }
       const a = [90,330], b = [56,367];
       await page.evaluate(`scrollTo(...${JSON.stringify(a)})`);
-      await measure('push',()=>openDetail(page),'/detail',[0,0]);
+      await measure('push',()=>openDetail(page),'/detail',[0,0],1);
       await page.evaluate(`scrollTo(...${JSON.stringify(a)})`);
-      await measure('back-already-positioned',()=>toolbar(page,-1),'/',a);
+      await measure('back-already-positioned',()=>toolbar(page,-1),'/',a,0);
       await page.evaluate(`scrollTo(...${JSON.stringify(b)})`);
-      await measure('forward',()=>toolbar(page,1),'/detail',a);
-      await measure('reload',()=>page.reload(),'/detail',a,true);
+      await measure('forward',()=>toolbar(page,1),'/detail',a,manual);
+      await measure('reload',()=>page.reload(),'/detail',a,manual);
       const token = await page.evaluate('matrix.token');
-      await measure('persisted-return',()=>resumeFrozen(page,origin,token),'/detail',a);
-      const manual = Number(restoration==='manual');
-      const bounds = {push:1,'back-already-positioned':0,forward:manual,reload:manual,'persisted-return':0};
-      for (const [kind, result] of Object.entries(results)) {
-        assert.ok(result.writes<=bounds[kind],`${kind} bounds window writes`);
-      }
+      await measure('persisted-return',()=>resumeFrozen(page,origin,token),'/detail',a,0);
     },mode,{fixture,cache:true,countWindow:true,seed});
   }
   for (const mode of ['dev','release']) {
