@@ -50,6 +50,7 @@ fn main() {
                 "--has-date-picker" => exact_core_plan::needs_date_picker(&plan),
                 "--has-dialogs" => exact_core_link::plan_uses_dialogs(&plan),
                 "--has-paragraphs" => exact_core_link::plan_uses_paragraphs(&plan),
+                "--has-route-sheets" => exact_core_link::plan_uses_route_sheets(&plan),
                 "--has-routes" => plan.router.is_some(),
                 "--has-tier2" => exact_core_link::plan_needs_tier2_text(&plan),
                 "--tier2-text" => {

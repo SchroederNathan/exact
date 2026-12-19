@@ -316,7 +316,7 @@ pub(super) fn emit_for(
     literal_colours: bool,
     development: bool,
 ) -> Result<(String, bool), String> {
-    emit_for_with_sites(
+    let (mut links, data) = emit_for_with_sites(
         p,
         terminal,
         images,
@@ -325,7 +325,19 @@ pub(super) fn emit_for(
         literal_colours,
         development,
         &mut Vec::new(),
-    )
+    )?;
+    if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas)
+        && super::plan_uses_route_sheets(p)
+    {
+        links = format!(
+            r#"{{
+    #[cfg(not(all(exact_native, exact_dialogs, exact_route_sheets)))]
+    compile_error!("Android modal routes require the selected sheet presenter");
+    {links}
+}}"#
+        );
+    }
+    Ok((links, data))
 }
 
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;

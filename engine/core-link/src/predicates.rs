@@ -22,6 +22,14 @@ fn literal_word<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
     exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str).map(|s| p.str(exact_plan::StrId(s)))
 }
 
+/// Whether `p` declares any `<select>` control (`NodeType::Control` with `PropId::Type == "select"`).
+pub fn plan_uses_select(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| {
+        n.node_type == NodeType::Control as u8
+            && properties(p, &n, PropId::Type).any(|b| literal_word(p, &b) == Some("select"))
+    })
+}
+
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
 pub fn plan_uses_images(p: &Plan) -> bool {
     p.nodes.iter().any(|n| n.node_type == NodeType::Image as u8)
@@ -478,6 +486,15 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
 /// `popovertarget`, or imperative `showModal`/`close` dialog commands (`P9`, `P11`).
 pub fn plan_uses_dialogs(p: &Plan) -> bool {
     exact_core_plan::dialog_commands_required(p) || exact_core_plan::needs_dialogs(p)
+}
+
+/// Whether the router can project a sheet window at any width.
+pub fn plan_uses_route_sheets(p: &Plan) -> bool {
+    use exact_plan::RoutePresentation::{ModalOnCompact, Sheet};
+    p.router.is_some()
+        && p.routes
+            .iter()
+            .any(|r| matches!(r.presentation, Sheet | ModalOnCompact))
 }
 
 /// Whether `p` declares any `Video` node (excluding `<audio>`, which carries `SemanticTag = "audio"`).
