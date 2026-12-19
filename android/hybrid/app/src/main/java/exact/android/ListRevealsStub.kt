@@ -7,7 +7,8 @@ import java.nio.ByteBuffer
 internal const val LIST_REVEALS = false
 
 internal fun readListReveals(buf: ByteBuffer): ByteBuffer? = null
-internal fun SceneState.revealRows(
+// Inline the empty call so the compiler drops the glide callback with its list-only helpers.
+internal inline fun SceneState.revealRows(
     buf: ByteBuffer,
     fingerDown: Boolean,
     dragId: Int,
