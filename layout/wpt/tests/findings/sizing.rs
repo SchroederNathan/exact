@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn size_property_names_are_invalid_as_size_values_before_the_cascade() {
+    let page = r#"<style>#t {width:47px;max-width:39px;height:11px}</style>
+        <div id="t" style="width:MAX-WIDTH!important;max-width:inline-size;height:min-height"
+          data-expected-width="39" data-expected-height="11"></div>"#;
+    admit(page, CHECK);
+    let valid = page.replace("height:min-height", "height:21px");
+    assert!(
+        matches!(fixture(&valid, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "21")
+    );
+    refuse(
+        &page.replace("MAX-WIDTH", "var(--width)"),
+        CHECK,
+        "value width",
+    );
+    refuse(
+        page,
+        "<script>t.style.width = 'max-width'; checkLayout('#t')</script>",
+        "value width",
+    );
+}
+
+#[test]
 fn text_blocks_between_containers_preserve_local_offsets() {
     let page = r#"<div id="log"></div>
         <p>Flex items</p>

@@ -393,15 +393,21 @@ fn canonical_value(name: &str, value: &str) -> String {
     }
 }
 
-pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+fn size_property(name: &str) -> bool {
     let dimension = name
         .strip_prefix("min-")
         .or_else(|| name.strip_prefix("max-"))
         .unwrap_or(name);
-    if matches!(dimension, "width" | "height" | "inline-size" | "block-size") {
-        // Chromium drops the unsupported fallback before the cascade, even
-        // when it is important. Scripted assignments have separate validation.
-        if value.eq_ignore_ascii_case("-moz-available") {
+    matches!(dimension, "width" | "height" | "inline-size" | "block-size")
+}
+
+pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+    if size_property(name) {
+        // Property names such as max-width are not sizing keywords.
+        // Drop invalid declarations before comparing priorities.
+        if size_property(&value.to_ascii_lowercase())
+            || value.eq_ignore_ascii_case("-moz-available")
+        {
             return Ok(Vec::new());
         }
         if value.eq_ignore_ascii_case("-webkit-fill-available") {
