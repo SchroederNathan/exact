@@ -72,6 +72,39 @@ fn automatic_margins_require_the_measured_block_context() {
 }
 
 #[test]
+fn positioned_auto_margins_use_the_inset_modified_padding_box() {
+    let page = r#"<div style="position:relative;width:90px;height:90px;padding:5px;border:2px solid">
+        <div id="t" style="position:absolute;writing-mode:vertical-lr;inset:10px;margin:auto;
+            width:calc(100% - 5px);height:calc(100% - 5px)"
+            data-expected-margin-top="-7.5" data-expected-margin-bottom="-7.5"
+            data-expected-margin-left="0" data-expected-margin-right="-15"></div></div>"#;
+    admit(page, CHECK);
+    let narrower = page.replace("width:calc(100% - 5px)", "width:calc(100% - 9px)");
+    assert!(matches!(fixture(&narrower, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-margin-right" && d.got == "-11"));
+    let indirect = page
+        .replace("position:relative;", "")
+        .replace("calc(100% - 5px)", "40px");
+    refuse(&indirect, CHECK, "margin serialization");
+}
+
+#[test]
+fn a_negative_positioned_size_clamps_before_margin_distribution() {
+    let page = r#"<div style="position:relative;width:90px;height:90px">
+        <div id="t" style="position:absolute;inset:10px;margin:auto;
+            width:calc(100% - 95px);height:calc(50% - 60px)"
+            data-expected-width="0" data-expected-height="0"
+            data-expected-margin-left="35" data-expected-margin-top="35"></div></div>"#;
+    admit(page, CHECK);
+    refuse(&page.replace("position:absolute;", ""), CHECK, "calc range");
+    let width = |value| page.replace("calc(100% - 95px)", value);
+    admit(&width("calc(40px - 85%)"), CHECK);
+    refuse(&width("calc(15px - 20px)"), CHECK, "calc range");
+    refuse(&width("calc(20% - 20% - 5px)"), CHECK, "value width");
+    refuse(&width("-5%"), CHECK, "value width");
+}
+
+#[test]
 fn a_margin_that_rounds_to_exponential_notation_is_refused() {
     let page = r#"<div style="position:relative;width:100px">
         <div id="t" style="position:absolute;left:-999999.875px;right:0;width:100px;margin-left:auto"

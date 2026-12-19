@@ -135,8 +135,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   percentages, em, rem and the font-relative units below in their listed
   contexts. Additive `calc()` uses those units in length-valued box and
   grid properties, with whitespace around the operators. Terms cancel in
-  double precision before the result narrows. Calculations
-  requiring a nonnegative range clamp or a zero percentage basis are refused.
+  double precision before the result narrows. An absolutely positioned
+  box has a definite percentage basis for width and height. Keep signed
+  terms in a calculation with a nonzero percentage so box sizing can
+  clamp the result after resolution. Refuse other calculations that need
+  a nonnegative range clamp, and refuse a zero percentage sum.
+  [CSS Values 4 §10.12](https://drafts.csswg.org/css-values-4/#calc-range)
   For static width, height and logical size declarations, including their
   minimum and maximum bounds, the converter follows pinned Chrome. It drops
   `-moz-available` before the cascade and maps `-webkit-fill-available` to
