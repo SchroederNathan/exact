@@ -934,27 +934,8 @@ pub fn convert_with_overrides(
         let parent_display = parent_id.map(|id| styles[id].display);
         styles[index].apply_grid_tracks(&mut style.style, parent_display, &mut tree.calc)?;
         if let Some(pid) = parent_id.filter(|&pid| grid(styles[pid].display)) {
-            let parent_explicit = [
-                computed[pid].style.grid.columns.len(),
-                computed[pid].style.grid.rows.len(),
-            ];
-            for axis in 0..2 {
-                let empty_names = exact_layout_grid::GridLineNames::default();
-                let names = styles[pid].grid_line_names[axis]
-                    .as_ref()
-                    .unwrap_or(&empty_names);
-                let pair = names
-                    .resolve_pair(
-                        [
-                            &styles[index].grid_placement_raw[axis][0],
-                            &styles[index].grid_placement_raw[axis][1],
-                        ],
-                        parent_explicit[axis],
-                        true,
-                    )
-                    .map_err(str::to_owned)?;
-                style.style.grid_item.placement[axis] = pair;
-            }
+            style.style.grid_item.placement =
+                styles[index].grid_placement(&styles[pid], &computed[pid].style.grid)?;
         }
         if let Some(ref rep) = styles[index].replaced {
             let leaf = rep.into_leaf(
