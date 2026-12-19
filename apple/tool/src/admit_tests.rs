@@ -930,21 +930,23 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
     );
     let header = |spacer: &str| untitled.replace(r#"h2 "Page""#, spacer);
     let menu = header("view");
-    for (place, legal) in [("header:", false), ("column id=", true)] {
-        for calls in [
-            "Space()\n          Space()",
-            "if true:\n            Space()\n            Space()",
-        ] {
-            let fixture = menu.replace(place, &format!("{calls}\n          {place}"))
-                + "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
-            let (dir, plan) = compile_ios_plan(&fixture);
-            assert_eq!(plan.component_uses.len(), 2);
-            let stamped = exact_apple_stamp::popovers::inspect(&plan, |_, _| false);
-            let admitted = admit_ios_plan(&plan, dir.path(), false);
+    let check_mounts = |fixture: &str, legal| {
+        let (dir, mut plan) = compile_ios_plan(fixture);
+        assert_eq!(plan.component_uses.len(), 2);
+        for reversed in [false, true] {
+            if reversed {
+                plan.component_uses.swap(0, 1);
+                for frame in &mut plan.component_use_frames {
+                    frame.use_id.0 = 1 - frame.use_id.0;
+                }
+            }
+            let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
+            let stamped = exact_apple_stamp::popovers::inspect(&wire, |_, _| false);
+            let admitted = admit_ios_plan(&wire, dir.path(), false);
             assert_eq!(
                 (stamped.refused.is_empty(), admitted.is_ok()),
                 (legal, legal),
-                "before {place}, {calls:?}: {admitted:?}"
+                "{fixture}, reversed {reversed}: {admitted:?}"
             );
             if !legal {
                 assert!(admitted
@@ -953,7 +955,22 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
                     .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
             }
         }
+    };
+    let space = "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
+    for (place, legal) in [("header:", false), ("column id=", true)] {
+        for calls in [
+            "Space()\n          Space()",
+            "if true:\n            Space()\n            Space()",
+        ] {
+            let fixture = menu.replace(place, &format!("{calls}\n          {place}")) + space;
+            check_mounts(&fixture, legal);
+        }
     }
+    let both = menu
+        .replace("header:", "Space()\n          header:")
+        .replace("column id=", "Space()\n          column id=")
+        + space;
+    check_mounts(&both, false);
     let hidden = header(r#"text "Space" visibility="hidden""#);
     for child in [
         "text \"Visible\"",
@@ -990,32 +1007,6 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
             "column id=",
             "column:\n            Note()\n          column id=",
         );
-    let check_mounts = |fixture: &str, legal| {
-        let (dir, mut plan) = compile_ios_plan(fixture);
-        assert_eq!(plan.component_uses.len(), 2);
-        for reversed in [false, true] {
-            if reversed {
-                plan.component_uses.swap(0, 1);
-                for frame in &mut plan.component_use_frames {
-                    frame.use_id.0 = 1 - frame.use_id.0;
-                }
-            }
-            let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
-            let stamped = exact_apple_stamp::popovers::inspect(&wire, |_, _| false);
-            let admitted = admit_ios_plan(&wire, dir.path(), false);
-            assert_eq!(
-                (stamped.refused.is_empty(), admitted.is_ok()),
-                (legal, legal),
-                "{fixture}, reversed {reversed}: {admitted:?}"
-            );
-            if !legal {
-                assert!(admitted
-                    .unwrap_err()
-                    .iter()
-                    .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
-            }
-        }
-    };
     for (note, legal) in [
         (r#"text "Note""#, false),
         (r#"text "Note" visibility="hidden""#, true),

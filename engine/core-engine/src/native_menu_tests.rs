@@ -44,13 +44,19 @@ component App:
             );
         }
     };
+    let space = "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
     for (place, legal) in [("header:", false), ("column id=", true)] {
         let fixture = menu.replace(
             place,
             &format!("Space()\n          Space()\n          {place}"),
-        ) + "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
+        ) + space;
         check(fixture, legal);
     }
+    let both = menu
+        .replace("header:", "Space()\n          header:")
+        .replace("column id=", "Space()\n          column id=")
+        + space;
+    check(both, false);
     let shared = menu
         .replace(
             "button popovertarget=",
