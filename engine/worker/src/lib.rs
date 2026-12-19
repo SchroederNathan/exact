@@ -346,7 +346,7 @@ where
         window: Option<fn(&mut E, WindowEvent) -> Verdict>,
         output: impl Fn(&mut E) -> bool + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_worker(capacity, construct, wake, None, None, window, output)
+        Self::start_worker(capacity, construct, wake, None, window, output)
     }
 
     /// Start a worker whose posts carry the host's clock reading at admission.
@@ -363,18 +363,24 @@ where
             capacity,
             move |_| construct(),
             wake,
-            Some(Box::new(sample)),
             Some(post_at),
             None,
             |_| false,
         )
+        .map(|worker| worker.with_post_clock(sample))
+    }
+
+    /// Stamp each admitted post for an engine that implements `Engine::post_worker`.
+    /// The sampler must read the session clock promptly while the queue is locked.
+    pub fn with_post_clock(mut self, sample: impl Fn() -> f64 + Send + Sync + 'static) -> Self {
+        self.sample = Some(Box::new(sample));
+        self
     }
 
     fn start_worker(
         capacity: usize,
         construct: impl FnOnce(Mailbox<E::Capability>) -> E + Send + 'static,
         wake: impl Fn() + Send + Sync + 'static,
-        sample: Option<Box<dyn Fn() -> f64 + Send + Sync>>,
         post_at: Option<PostAt<E>>,
         window: Option<fn(&mut E, WindowEvent) -> Verdict>,
         output: impl Fn(&mut E) -> bool + Send + 'static,
@@ -472,9 +478,7 @@ where
                                         match (arrival, post_at) {
                                             (Some(at), Some(post)) => post(&mut e, event, at.ms()),
                                             (None, _) => e.post(event),
-                                            _ => {
-                                                unreachable!("a stamped worker post has a receiver")
-                                            }
+                                            (Some(_), None) => Verdict::AppRefused,
                                         }
                                     });
                                 if v == Verdict::Queued {
@@ -541,7 +545,7 @@ where
         Ok(Self {
             mailbox: Mailbox { shared },
             engine: PhantomData,
-            sample,
+            sample: None,
             handle: Some(handle),
         })
     }

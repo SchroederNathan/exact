@@ -235,7 +235,8 @@ where
         generation: u32,
         input: impl Into<ShownInput>,
     ) -> Verdict {
-        self.queue_shown(identity, revision, generation, input.into(), None)
+        let timing = (None, clock_arm::PostedOrder::Arrival);
+        self.queue_shown(identity, revision, generation, input.into(), timing)
     }
 }
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -640,7 +641,7 @@ where
         revision: u64,
         generation: u32,
         input: ShownInput,
-        arrival: Option<Arrival>,
+        (arrival, order): (Option<Arrival>, clock_arm::PostedOrder),
     ) -> Verdict {
         if let Err(verdict) = self.check_captured_session(&identity) {
             return verdict;
@@ -676,13 +677,7 @@ where
                 input: Box::new(event),
             },
         };
-        self.push_input(
-            event,
-            secure,
-            true,
-            arrival,
-            clock_arm::PostedOrder::Arrival,
-        )
+        self.push_input(event, secure, true, arrival, order)
     }
 
     pub(super) fn admit_shown_input(

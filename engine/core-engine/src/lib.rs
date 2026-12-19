@@ -941,15 +941,8 @@ where
 
     fn post(&mut self, event: Event) -> Verdict {
         self.sync_auth_fence();
-        if let Some(verdict) = self.refuse_posted(&event) {
-            #[cfg(exact_native)]
-            if verdict == Verdict::AppRefused
-                && self.view.sites.submit
-                && matches!(&event, Event::Shown { input, .. } if matches!(input.as_ref(), Event::Submit { .. }))
-            {
-                return self.enqueue(event, false, false);
-            }
-            return verdict;
+        if let Some(refused) = self.refuse_posted::<true>(&event) {
+            return refused;
         }
         self.enqueue(event, false, false)
     }

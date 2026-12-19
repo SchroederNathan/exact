@@ -84,25 +84,26 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    pub(super) fn refuse_posted(&self, event: &Event) -> Option<Verdict> {
-        #[cfg(not(exact_core_no_std))]
-        if self.receiver.captured {
-            match event {
-                Event::Shown { .. } => return Some(Verdict::WrongSession),
-                #[cfg(exact_native)]
-                Event::Native { .. } => return Some(Verdict::WrongSession),
-                _ => {}
+    pub(super) fn refuse_posted<const DIRECT: bool>(&self, event: &Event) -> Option<Verdict> {
+        match event {
+            #[cfg(not(exact_core_no_std))]
+            Event::Shown { .. } if self.receiver.captured => Some(Verdict::WrongSession),
+            #[cfg(all(exact_native, not(exact_core_no_std)))]
+            Event::Native { .. } if self.receiver.captured => Some(Verdict::WrongSession),
+            #[cfg(exact_native)]
+            Event::Submit { .. } if self.view.sites.submit => Some(Verdict::WrongSession),
+            #[cfg(exact_native)]
+            Event::Shown { input, .. }
+                if DIRECT
+                    && self.view.sites.submit
+                    && matches!(input.as_ref(), Event::Submit { .. }) =>
+            {
+                None
             }
+            #[cfg(not(exact_core_no_std))]
+            _ if self.refuses_raw_clock(event) => Some(Verdict::AppRefused),
+            _ => self.refused_at_posting(event),
         }
-        #[cfg(exact_native)]
-        if self.view.sites.submit && matches!(event, Event::Submit { .. }) {
-            return Some(Verdict::WrongSession);
-        }
-        #[cfg(not(exact_core_no_std))]
-        if self.refuses_raw_clock(event) {
-            return Some(Verdict::AppRefused);
-        }
-        self.refused_at_posting(event)
     }
 
     fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {

@@ -354,27 +354,24 @@ where
         verdict
     }
 
+    fn posted_arrival(&self, at_ms: f64) -> Option<Arrival> {
+        if at_ms > MAX_CLOCK || at_ms < self.clock_floor() {
+            return None;
+        }
+        Arrival::try_from(at_ms).ok()
+    }
+
     /// Post a new event with the host's reading on the selected session clock.
     pub fn post_at(&mut self, event: Event, at_ms: f64) -> Verdict {
         if matches!(self.timing.arm.mode, ClockMode::Plain | ClockMode::Disabled) {
             return Verdict::AppRefused;
         }
         self.sync_auth_fence();
-        if !at_ms.is_finite() || at_ms < 0. || at_ms > MAX_CLOCK {
-            return Verdict::AppRefused;
-        }
-        let floor = self.clock_floor();
-        if at_ms < floor {
-            return Verdict::AppRefused;
-        }
-        let Ok(arrival) = Arrival::try_from(at_ms) else {
+        let Some(arrival) = self.posted_arrival(at_ms) else {
             return Verdict::AppRefused;
         };
-        if let Some(refused) = self.refuse_posted(&event) {
+        if let Some(refused) = self.refuse_posted::<false>(&event) {
             return refused;
-        }
-        if self.queue.len() >= QUEUE_BOUND {
-            return Verdict::QueueFull;
         }
         self.push_input(event, false, false, Some(arrival), PostedOrder::Arrival)
     }
@@ -391,13 +388,25 @@ where
         if matches!(self.timing.arm.mode, ClockMode::Plain | ClockMode::Disabled) {
             return Verdict::AppRefused;
         }
-        if !at_ms.is_finite() || at_ms < 0. || at_ms > MAX_CLOCK || at_ms < self.clock_floor() {
-            return Verdict::AppRefused;
-        }
-        let Ok(arrival) = Arrival::try_from(at_ms) else {
+        let Some(arrival) = self.posted_arrival(at_ms) else {
             return Verdict::AppRefused;
         };
-        self.queue_shown(identity, revision, generation, input.into(), Some(arrival))
+        let timing = (Some(arrival), PostedOrder::Arrival);
+        self.queue_shown(identity, revision, generation, input.into(), timing)
+    }
+
+    /// Preserve a shown worker input's enqueue cutoff even after a prior turn advanced time.
+    #[doc(hidden)]
+    pub fn post_worker_shown(
+        &mut self,
+        identity: ShownIdentity,
+        revision: u64,
+        generation: u32,
+        input: impl Into<ShownInput>,
+        stamp: Option<Arrival>,
+    ) -> Verdict {
+        let timing = (stamp, Self::worker_order(stamp));
+        self.queue_shown(identity, revision, generation, input.into(), timing)
     }
 
     /// Replay a journaled event through ordinary dispatch and restore its recorded arrival.
@@ -447,26 +456,14 @@ where
         if self.queue.len() >= QUEUE_BOUND {
             return Err(event);
         }
-        if let Some(refused) = self.refuse_posted(&event) {
+        if let Some(refused) = self.refuse_posted::<false>(&event) {
             return Ok(refused);
         }
-        let (arrival, order) = if self.timing.clock.is_some() {
-            let floor_ms = self.clock_floor();
-            let floor = Arrival::try_from(floor_ms).ok();
-            match stamp {
-                None => (floor, PostedOrder::Untimed),
-                Some(s) if s.ms() > MAX_CLOCK => return Ok(Verdict::AppRefused),
-                Some(s) if s.ms() < floor_ms => (floor, PostedOrder::Worker(s.ms())),
-                Some(s) => (Some(s), PostedOrder::Arrival),
-            }
-        } else {
-            match stamp {
-                None => (None, PostedOrder::Untimed),
-                Some(s) if s.ms() > MAX_CLOCK => return Ok(Verdict::AppRefused),
-                Some(s) => (Some(s), PostedOrder::Arrival),
-            }
-        };
-        Ok(self.push_input(event, false, false, arrival, order))
+        Ok(self.push_input(event, false, false, stamp, Self::worker_order(stamp)))
+    }
+
+    fn worker_order(stamp: Option<Arrival>) -> PostedOrder {
+        stamp.map_or(PostedOrder::Untimed, |at| PostedOrder::Worker(at.ms()))
     }
 
     pub(super) fn push_input(
@@ -477,8 +474,21 @@ where
         mut arrival: Option<Arrival>,
         order: PostedOrder,
     ) -> Verdict {
-        if self.queue.len() == QUEUE_BOUND {
+        if self.queue.len() >= QUEUE_BOUND {
             return Verdict::QueueFull;
+        }
+        // Earlier worker turns can advance the journal floor past this post.
+        // Keep its original cutoff in the order even when its record moves forward.
+        if matches!(order, PostedOrder::Worker(_) | PostedOrder::Untimed) {
+            if arrival.is_some_and(|at| at.ms() > MAX_CLOCK) {
+                return Verdict::AppRefused;
+            }
+            if self.timing.clock.is_some() {
+                let floor = self.clock_floor();
+                if arrival.is_none_or(|at| at.ms() < floor) {
+                    arrival = Arrival::try_from(floor).ok();
+                }
+            }
         }
         #[cfg(exact_native)]
         let secure = _secure || self.secure(&event);
