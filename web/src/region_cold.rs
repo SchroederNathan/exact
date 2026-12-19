@@ -329,7 +329,6 @@ impl TimerRoutes {
             .collect();
         let rows = std::mem::take(&mut shared.routes);
         shared.redirects.clear();
-        shared.guards.clear();
         Self {
             positions,
             rows,
@@ -353,11 +352,11 @@ impl Prelude {
             "const coldParams=Array({}).fill('');",
             timers.positions.len()
         );
-        for param in &row.path_params {
+        for name in row.path_params() {
             entry.push_str(&format!(
                 "coldParams[{}]=d.params[{}];",
-                timers.positions[&param.name],
-                resource::quote(&param.name)
+                timers.positions[name],
+                resource::quote(name)
             ));
         }
         codec
