@@ -701,8 +701,8 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     // W1 seed 3h: passing nil-window nav.viewIfLoaded instead of activeTransitionView fallback in
     // Navigation.swift retainDepartingLayers MUST fail detached lower .pageSheet retention.
     let modal_lower_retain_seed_src = nav_src.replacen(
-        "                in: nav.viewIfLoaded?.window != nil ? nav.viewIfLoaded : activeTransitionView",
-        "                in: nav.viewIfLoaded",
+        "              in: nav.viewIfLoaded?.window != nil ? nav.viewIfLoaded : activeTransitionView",
+        "              in: nav.viewIfLoaded",
         1,
     );
     assert_ne!(
@@ -1163,6 +1163,13 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
                 "snapshot.header.whole == 0 && nav.sheetPresentationController != nil",
                 "false",
                 "visible sheet lost its body",
+            ),
+            (
+                "modal-no-sibling",
+                true,
+                "preserving: departingLayers,",
+                "preserving: reusing ? [] : departingLayers,",
+                "upper sheet cleared its stack during transfer",
             ),
             (
                 "modal-no-stack",

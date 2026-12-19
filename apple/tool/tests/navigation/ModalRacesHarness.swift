@@ -252,6 +252,21 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       }
     }
 
+    func presentStack(_ entries: [ExactSceneEntry]) async {
+      var stack = [home]
+      for entry in entries {
+        stack.append(entry)
+        install(stack, animate: false)
+        let ready = await waitUntil {
+          guard let nav = host.modals.navigation[entry.modal_group] else { return false }
+          return nav.viewIfLoaded?.window != nil && nav.transitionCoordinator == nil
+            && !nav.isBeingPresented
+        }
+        check(ready, "modal stack did not present group \(entry.modal_group)")
+        await drain()
+      }
+    }
+
     install([home], animate: false)
     _ = await waitUntil { host.navigation[100]?.viewIfLoaded?.window != nil }
 
@@ -378,6 +393,44 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       }
       await drain()
 
+      // Moving the lower sheet into the main stack must leave the upper one intact during Close.
+      let upper = ExactSceneEntry(
+        visit: 3, node: 30, outlet: 100, order: 2,
+        presentation: ScenePresentation.sheet.rawValue, route: 3, modal_group: 3)
+      await presentStack([sheet, upper])
+      if let lowerNav = host.modals.navigation[2], let upperNav = host.modals.navigation[3],
+        let lowerPage = lowerNav.topViewController, let upperPage = upperNav.topViewController
+      {
+        var detail = sheet
+        detail.presentation = ScenePresentation.push.rawValue
+        detail.modal_group = 0
+        snap.entries = [home, detail]
+        host.retainDepartingLayers([3], replacing: [], with: snap, animated: false)
+        check(!host.departingLayers.contains(lowerPage.view.layer), "transferred page retained")
+        check(
+          host.departingLayers.contains(upperPage.view.layer),
+          "upper sheet lost its body during transfer")
+        var intact = false
+        rootVC.willDismiss = { animated in
+          intact =
+            !animated && lowerNav.viewControllers.isEmpty
+            && upperNav.topViewController === upperPage
+        }
+        install([home, detail], animate: false)
+        rootVC.willDismiss = nil
+        host.departingLayers.removeAll()
+        check(intact, "upper sheet cleared its stack during transfer")
+        let closed = await waitUntil {
+          rootVC.presentedViewController == nil && upperNav.viewControllers.isEmpty
+            && host.navigation[100]?.topViewController === lowerPage
+        }
+        check(closed, "lower page transfer failed to settle")
+      } else {
+        check(false, "missing stacked sheets for controller transfer")
+      }
+      install([home], animate: false)
+      await drain()
+
       // Full-screen modal presentation detaches rootVC.view (and host) from UIWindow;
       // dismissing it must still animate via activeTransitionView.
       let full = ExactSceneEntry(
@@ -411,19 +464,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       let stackM2 = ExactSceneEntry(
         visit: 140, node: 140, outlet: 100, order: 2,
         presentation: ScenePresentation.fullscreen.rawValue, route: 14, modal_group: 140)
-      install([home, stackM1], animate: false)
-      _ = await waitUntil(timeoutMs: 2500) {
-        host.modals.navigation[130]?.viewIfLoaded?.window != nil
-          && host.modals.navigation[130]?.transitionCoordinator == nil
-          && host.modals.navigation[130]?.isBeingPresented == false
-      }
-      await drain()
-      install([home, stackM1, stackM2], animate: false)
-      _ = await waitUntil(timeoutMs: 2500) {
-        host.modals.navigation[140]?.viewIfLoaded?.window != nil
-          && host.modals.navigation[140]?.transitionCoordinator == nil
-      }
-      await drain()
+      await presentStack([stackM1, stackM2])
       if let navM1 = host.modals.navigation[130], let navM2 = host.modals.navigation[140] {
         check(
           navM1.viewIfLoaded?.window == nil && navM2.viewIfLoaded?.window != nil,
@@ -1109,22 +1150,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       // 1. Single-step non-contiguous retire [m1, m2, m3] -> [m2, m4]:
       //    nav3 must be skipped because its ancestor nav1 is retiring; nav1 must start
       //    dismissing immediately and nav4 must never mount on doomed nav2.
-      install([home, m1], animate: false)
-      _ = await waitUntil {
-        host.modals.navigation[181]?.viewIfLoaded?.window != nil
-          && host.modals.navigation[181]?.isBeingPresented == false
-      }
-      install([home, m1, m2], animate: false)
-      _ = await waitUntil {
-        host.modals.navigation[182]?.viewIfLoaded?.window != nil
-          && host.modals.navigation[182]?.isBeingPresented == false
-      }
-      install([home, m1, m2, m3], animate: false)
-      _ = await waitUntil {
-        host.modals.navigation[183]?.viewIfLoaded?.window != nil
-          && host.modals.navigation[183]?.isBeingPresented == false
-      }
-      await drain()
+      await presentStack([m1, m2, m3])
       guard let nav1 = host.modals.navigation[181], let nav2 = host.modals.navigation[182],
         let nav3 = host.modals.navigation[183]
       else {
@@ -1173,22 +1199,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       // 2. Two-step: retire m3 first (nav3 dismissing), then retire m1 and request [m2, m4]
       //    so nav1 defers behind nav3. When nav3 finishes, nav1 MUST remain in modals.retiring
       //    and m4 must NOT mount on doomed nav2 before nav1 dismisses!
-      install([home, m1], animate: false)
-      _ = await waitUntil {
-        host.modals.navigation[181]?.viewIfLoaded?.window != nil
-          && host.modals.navigation[181]?.isBeingPresented == false
-      }
-      install([home, m1, m2], animate: false)
-      _ = await waitUntil {
-        host.modals.navigation[182]?.viewIfLoaded?.window != nil
-          && host.modals.navigation[182]?.isBeingPresented == false
-      }
-      install([home, m1, m2, m3], animate: false)
-      _ = await waitUntil {
-        host.modals.navigation[183]?.viewIfLoaded?.window != nil
-          && host.modals.navigation[183]?.isBeingPresented == false
-      }
-      await drain()
+      await presentStack([m1, m2, m3])
       guard let nav1b = host.modals.navigation[181], let nav2b = host.modals.navigation[182],
         let nav3b = host.modals.navigation[183]
       else {
@@ -1302,20 +1313,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         visit: 140, node: 140, outlet: 100, order: 2,
         presentation: ScenePresentation.fullscreen.rawValue, route: 14, modal_group: 140)
       for animateRetire in [true, false] {
-        install([home, stackM1], animate: false)
-        _ = await waitUntil(timeoutMs: 2500) {
-          host.modals.navigation[130]?.viewIfLoaded?.window != nil
-            && host.modals.navigation[130]?.transitionCoordinator == nil
-            && host.modals.navigation[130]?.isBeingPresented == false
-        }
-        await drain()
-        install([home, stackM1, stackM2], animate: false)
-        _ = await waitUntil(timeoutMs: 2500) {
-          host.modals.navigation[140]?.viewIfLoaded?.window != nil
-            && host.modals.navigation[140]?.transitionCoordinator == nil
-            && host.modals.navigation[140]?.isBeingPresented == false
-        }
-        await drain()
+        await presentStack([stackM1, stackM2])
         guard let navM1 = host.modals.navigation[130], let navM2 = host.modals.navigation[140],
           let lowerRoot = navM1.topViewController
         else {
