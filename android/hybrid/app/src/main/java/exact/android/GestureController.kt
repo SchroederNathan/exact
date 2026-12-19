@@ -72,7 +72,7 @@ class GestureController(
         HANDOFF_SCROLL,
     }
 
-    private enum class HandoffMode { NONE, UNDECIDED, SHEET, SCROLL }
+    private enum class HandoffMode { NONE, UNDECIDED, SHEET, SCROLL, DRAINING }
 
     private var handle: Long = 0L
     internal val canvasRoot get() = (hostView as? ExactCanvasView)?.renderRootOverride ?: 0
@@ -748,6 +748,9 @@ class GestureController(
         }
 
         if (registrations.isEmpty()) return TouchDecision.PASS_THROUGH
+        if (handoffMode != HandoffMode.NONE && event.actionMasked != MotionEvent.ACTION_DOWN) {
+            return continueHandoff(event)
+        }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -812,10 +815,6 @@ class GestureController(
                 if (activeHitChain.isEmpty()) return TouchDecision.PASS_THROUGH
                 val nowS = nowSeconds()
 
-                if (handoffMode != HandoffMode.NONE) {
-                    return stepHandoffMove(event, nowS)
-                }
-
                 var recognizedNow = gestureRecognized
                 for (i in 0 until event.pointerCount) {
                     val pid = event.getPointerId(i)
@@ -850,16 +849,6 @@ class GestureController(
             MotionEvent.ACTION_UP -> {
                 if (activeHitChain.isEmpty()) return TouchDecision.PASS_THROUGH
                 val nowS = nowSeconds()
-                if (handoffMode == HandoffMode.SCROLL) {
-                    resetTouchState()
-                    return TouchDecision.HANDOFF_SCROLL
-                }
-                if (handoffMode == HandoffMode.UNDECIDED) {
-                    val pid = event.getPointerId(0)
-                    stepPointer(pid, PHASE_CANCEL, touchX(event), touchY(event), nowS, EMPTY_LONGS)
-                    resetTouchState()
-                    return TouchDecision.PASS_THROUGH
-                }
                 val wasRecognized = gestureRecognized
                 val idx = event.actionIndex
                 val pid = event.getPointerId(idx)
@@ -874,13 +863,11 @@ class GestureController(
             MotionEvent.ACTION_CANCEL -> {
                 if (activeHitChain.isEmpty()) return TouchDecision.PASS_THROUGH
                 val nowS = nowSeconds()
-                if (handoffMode != HandoffMode.SCROLL) {
-                    for (pid in activePointerIds) {
-                        stepPointer(pid, PHASE_CANCEL, touchX(event), touchY(event), nowS, EMPTY_LONGS)
-                    }
-                    sampleAllNow(nowS)
-                    ensureAnimating()
+                for (pid in activePointerIds) {
+                    stepPointer(pid, PHASE_CANCEL, touchX(event), touchY(event), nowS, EMPTY_LONGS)
                 }
+                sampleAllNow(nowS)
+                ensureAnimating()
                 resetTouchState()
                 return TouchDecision.PASS_THROUGH
             }
@@ -982,14 +969,41 @@ class GestureController(
         return null
     }
 
-    private fun stepHandoffMove(event: MotionEvent, nowS: Double): TouchDecision {
+    private fun continueHandoff(event: MotionEvent): TouchDecision {
+        val action = event.actionMasked
+        val terminal = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+        if (handoffMode == HandoffMode.DRAINING) {
+            if (terminal) resetTouchState()
+            return TouchDecision.CLAIMED
+        }
+        val pid = handoffPointerId
+        val index = event.findPointerIndex(pid)
+        if (index >= 0 && (action == MotionEvent.ACTION_POINTER_DOWN ||
+                action == MotionEvent.ACTION_POINTER_UP && event.actionIndex != index)
+        ) return TouchDecision.CLAIMED
+        val nowS = nowSeconds()
+        val x = if (index < 0) 0f else touchX(event, index)
+        val y = if (index < 0) 0f else touchY(event, index)
+        if (terminal || action == MotionEvent.ACTION_POINTER_UP || index < 0) {
+            val scrolling = handoffMode == HandoffMode.SCROLL
+            val claimed = gestureRecognized
+            if (!scrolling) {
+                val lift = index >= 0 && action != MotionEvent.ACTION_CANCEL && handoffMode == HandoffMode.SHEET
+                stepPointer(pid, if (lift) PHASE_UP else PHASE_CANCEL, x, y, nowS, EMPTY_LONGS)
+                sampleAllNow(nowS)
+                ensureAnimating()
+            }
+            resetTouchState()
+            // A remaining finger never inherits the original sheet or scroll contact.
+            if (!terminal) handoffMode = HandoffMode.DRAINING
+            if (!terminal || claimed) return TouchDecision.CLAIMED
+            return if (scrolling) TouchDecision.HANDOFF_SCROLL else TouchDecision.PASS_THROUGH
+        }
+        if (action != MotionEvent.ACTION_MOVE) return TouchDecision.PASS_THROUGH
         val scrollNode = scene.nodes[handoffScrollId]
-        val x = touchX(event)
-        val y = touchY(event)
         val dyPx = y - handoffLastY
         handoffLastY = y
         val totalDyDp = (y - handoffDownY) / density
-        val pid = if (handoffPointerId >= 0) handoffPointerId else event.getPointerId(0)
 
         when (handoffMode) {
             HandoffMode.UNDECIDED -> {
@@ -1038,7 +1052,7 @@ class GestureController(
                 return if (gestureRecognized) TouchDecision.CLAIMED else TouchDecision.PASS_THROUGH
             }
 
-            HandoffMode.NONE -> return TouchDecision.PASS_THROUGH
+            HandoffMode.NONE, HandoffMode.DRAINING -> return TouchDecision.PASS_THROUGH
         }
     }
 

@@ -148,6 +148,8 @@ internal object NativeHandoffTest {
         fieldInOffsetSheet()
         fieldInPanOnlySheet()
         nativeInMovingSheet()
+        nativeContactEnds()
+        detachedField()
     }
 
     private fun splitStreams() {
@@ -260,31 +262,118 @@ internal object NativeHandoffTest {
     }
 
     private fun nativeInMovingSheet() {
-        val f = Fixture(Context())
-        val canvas = f.canvas
-        canvas.setScreenLocForTest(100, 600)
-        f.route.begin()
-        canvas.setScreenLocForTest(80, 530)
-        val received = ArrayList<Pair<Float, Float>>()
-        val controller = GestureController()
-        canvas.nativeTouch = { origin, event ->
-            check(origin == f.child.id && event.rawX == 110f && event.rawY == 620f)
-            check(event.getPointerId(0) == 7 && event.eventTime == 20L)
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) controller.rememberTouchOrigin(event)
-            check(controller.touchX(event) == 10f && controller.touchY(event) == 20f)
-            received.add(event.x to event.y)
+        val source = InputDevice.SOURCE_TOUCHSCREEN or InputDevice.SOURCE_STYLUS
+        for ((dx, dy) in listOf(0f to 0f, 45f to 0f, 0f to -45f)) with(Fixture(Context())) {
+            val delayed = dx != 0f || dy != 0f
+            val host = ExactNativeContainer(context)
+            host.handoff = route
+            host.forwardTouchToCanvas = route::forward
+            if (delayed) host.addView(object : View(context) {
+                override fun onTouchEvent(ev: MotionEvent) = true
+            })
+            val controller = GestureController()
+            val received = ArrayList<Pair<Float, Float>>()
+            canvas.nativeTouch = { origin, event ->
+                val down = event.actionMasked == MotionEvent.ACTION_DOWN
+                val x = if (down) 0f else dx
+                val y = if (down) 0f else dy
+                check(origin == child.id && event.rawX == 110f + x && event.rawY == 620f + y)
+                check(event.getPointerId(0) == 7 && event.source == source && event.downTime == 1L &&
+                    event.eventTime == (if (down) 20L else 40L) && !event.recycled
+                ) { "split DOWN received pointer ${event.getPointerId(0)} at ${event.eventTime}" }
+                if (down) controller.rememberTouchOrigin(event)
+                check(controller.touchX(event) == 10f + x && controller.touchY(event) == 20f + y)
+                received.add(event.x to event.y)
+            }
+            fun dispatch(action: Int, x: Float, y: Float, time: Long): MotionEvent {
+                val event = MotionEvent.obtain(1L, time, action, x, y, 0)
+                event.setRawForTest(100f + x, 600f + y)
+                event.source = source
+                event.setPointerIdForTest(7)
+                check(host.dispatchTouchEvent(event))
+                check(!event.recycled && event.x == x && event.y == y)
+                event.recycle()
+                return event
+            }
+            canvas.setScreenLocForTest(100, 600)
+            val saved = dispatch(MotionEvent.ACTION_DOWN, 10f, 20f, 20L)
+            canvas.setScreenLocForTest(80, 530)
+            if (delayed) {
+                dispatch(MotionEvent.ACTION_MOVE, 10f, 20f, 30L)
+                check(received.isEmpty())
+            }
+            dispatch(MotionEvent.ACTION_MOVE, 10f + dx, 20f + dy, 40L)
+            check(received == listOf(10f to 20f, 30f + dx to 90f + dy)) { received }
+            check(saved.liveCopies == 0)
+            dispatch(MotionEvent.ACTION_UP, 10f + dx, 20f + dy, 40L)
         }
-        fun forward(action: Int) {
-            val event = MotionEvent.obtain(1L, 20L, action, 110f, 620f, 0)
-            event.setPointerIdForTest(7)
-            check(f.route.forward(event))
-            check(event.x == 110f && event.y == 620f)
-            event.recycle()
+    }
+
+    private fun nativeContactEnds() {
+        for (exit in listOf("up", "cancel", "blocked", "detach", "replace", "throw", "refused", "forward")) {
+            with(Fixture(Context())) {
+                val host = ExactNativeContainer(context)
+                host.handoff = route
+                host.forwardTouchToCanvas = { false }
+                host.addView(object : View(context) {
+                    override fun onTouchEvent(ev: MotionEvent): Boolean {
+                        if (ev.actionMasked == MotionEvent.ACTION_MOVE && exit == "throw") error("move")
+                        return true
+                    }
+                })
+                fun send(action: Int, dx: Float = 0f): MotionEvent {
+                    val event = MotionEvent.obtain(1L, 20L, action, 10f + dx, 10f, 0)
+                    try {
+                        host.dispatchTouchEvent(event)
+                    } finally {
+                        event.recycle()
+                    }
+                    return event
+                }
+                val down = send(MotionEvent.ACTION_DOWN)
+                check(down.liveCopies == 1)
+                when (exit) {
+                    "up" -> send(MotionEvent.ACTION_UP)
+                    "cancel" -> send(MotionEvent.ACTION_CANCEL)
+                    "blocked" -> {
+                        host.blockPointer = true
+                        send(MotionEvent.ACTION_MOVE)
+                    }
+                    "detach" -> host.detachForTest()
+                    "replace" -> {
+                        val next = send(MotionEvent.ACTION_DOWN)
+                        check(down.liveCopies == 0 && next.liveCopies == 1)
+                        host.cancelActiveTouch()
+                        check(next.liveCopies == 0)
+                    }
+                    "throw" -> send(MotionEvent.ACTION_MOVE)
+                    "forward" -> {
+                        host.forwardTouchToCanvas = { error("forward") }
+                        check(runCatching { send(MotionEvent.ACTION_MOVE, 45f) }.exceptionOrNull()?.message == "forward")
+                    }
+                    "refused" -> {
+                        send(MotionEvent.ACTION_MOVE, 45f)
+                        send(MotionEvent.ACTION_UP)
+                    }
+                }
+                check(down.liveCopies == 0) { "Native contact survived $exit" }
+            }
         }
-        // A stationary finger is outside the 60 px native view after the sheet moves.
-        forward(MotionEvent.ACTION_DOWN)
-        forward(MotionEvent.ACTION_MOVE)
-        check(received == listOf(10f to 20f, 30f to 90f)) { received }
+    }
+
+    private fun detachedField() = with(Fixture(Context())) {
+        child.kind = KIND_FIELD
+        scene.scrollableIds.add(pane.id)
+        val host = FieldScrollLayout(context)
+        val edit = EditText(context)
+        host.addView(edit)
+        host.watch(edit, child.id, scene, canvas)
+        val down = MotionEvent.obtain(1L, 1L, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+        check(host.dispatchTouchEvent(down))
+        check(down.liveCopies == 1)
+        host.detachForTest()
+        check(down.liveCopies == 0 && !down.recycled) { "detached field retained its contact" }
+        down.recycle()
     }
 
     private fun fieldInOffsetSheet() {
@@ -352,6 +441,7 @@ internal object NativeHandoffTest {
             editorScroll: Boolean = false,
             secondPointer: Boolean = false,
             elapsed: Long = 20L,
+            started: Long = 1L,
             afterDown: Fixture.() -> Unit = {},
         ): List<String> = with(Fixture(Context())) {
             child.kind = KIND_FIELD
@@ -394,7 +484,7 @@ internal object NativeHandoffTest {
                 true
             }
             fun send(action: Int, x: Float, y: Float, time: Long) {
-                val event = MotionEvent.obtain(1L, 1L + time, action, 10f + x, 10f + y, 0)
+                val event = MotionEvent.obtain(1L, started + time, action, 10f + x, 10f + y, 0)
                 event.setPointerIdForTest(7)
                 event.source = source
                 check(sheet.dispatchTouchEvent(event))
@@ -414,8 +504,12 @@ internal object NativeHandoffTest {
         val retained = listOf("field:0", "field:2", "field:1")
         val vertical = drag()
         check(vertical == transferred) { "Pan-only sheet got $vertical" }
+        check(drag(started = 601L) == transferred) { "an earlier finger aged the new field contact" }
+        check(drag(started = 601L, elapsed = 500L) == retained)
         check(drag(diagonal = true) == listOf("field:0", "field:2") + transferred.drop(1))
         check(drag(dx = 12f, dy = 13f) == transferred)
+        check(drag(dx = 12f, dy = 12f) == transferred) { "equal axes favor the vertical pan" }
+        check(drag(dx = -40f, dy = 40f) == transferred)
         check(drag(policy = 14, dy = -40f) == transferred)
         check(drag(policy = 15) == retained)
         check(drag(dx = 40f, dy = 1f) == retained)

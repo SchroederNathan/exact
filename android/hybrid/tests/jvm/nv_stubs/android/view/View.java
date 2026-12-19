@@ -91,6 +91,7 @@ public class View {
             setSizeForTest(lp.width, lp.height);
         }
     }
+    public int getLayoutDirection() { return 0; }
     public int getWidth() { return width; }
     public int getHeight() { return height; }
     public void setPositionForTest(int x, int y) {
@@ -165,6 +166,7 @@ public class View {
     public void announceForAccessibility(CharSequence text) {}
     public void draw(Canvas canvas) { onDraw(canvas); }
     protected void onDraw(Canvas canvas) {}
+    public void detachForTest() { onDetachedFromWindow(); }
     protected void onDetachedFromWindow() {}
     public interface OnTouchListener {
         boolean onTouch(View view, MotionEvent event);

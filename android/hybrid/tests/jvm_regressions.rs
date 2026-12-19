@@ -231,6 +231,8 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
     for helper in [
         "beginLayoutPan",
         "startPanVelocity",
+        "rememberPanDown",
+        "discardPans",
         "continueLayoutPan",
         "cancelLayoutPan",
         "interruptPan",
@@ -384,6 +386,32 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
             .arg("-d")
             .arg(&full_classes),
         "kotlinc full + AndroidHybridRegressionTest",
+    );
+
+    // Use the compiled controller and replace only the framework and JNI boundaries.
+    let gesture_classes = stage.0.join("gesture-classes");
+    let mut gestures = vec![root.join("android/hybrid/tests/jvm/GestureHandoffTest.java")];
+    collect_files(
+        &root.join("android/hybrid/tests/jvm/nv_stubs"),
+        "java",
+        None,
+        &mut gestures,
+    );
+    gestures.push(root.join("android/hybrid/tests/jvm/stubs/android/graphics/Matrix.java"));
+    let gesture_cp = format!("{}:{}:{full_cp}", full_classes.display(), stdlib.display());
+    run_checked(
+        Command::new("javac")
+            .args(["--release", "17", "-cp", &gesture_cp, "-d"])
+            .arg(&gesture_classes)
+            .args(&gestures),
+        "javac GestureHandoffTest",
+    );
+    run_checked(
+        Command::new("java")
+            .arg("-cp")
+            .arg(format!("{}:{gesture_cp}", gesture_classes.display()))
+            .arg("exact.android.GestureHandoffTest"),
+        "java GestureHandoffTest",
     );
 
     let mut stub_kt = Vec::new();
