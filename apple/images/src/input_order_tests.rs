@@ -194,7 +194,7 @@ fn order(input: Input, rows: usize, overtakes: bool) -> Result<(), String> {
         "a parked observation belongs to another session"
     );
     assert_eq!(
-        session.run_next::<0>(Some(dispatch_shown)).unwrap().0,
+        session.run_next::<0>(&mut false).unwrap().0,
         Verdict::WrongSession
     );
     let before = session.base.engine().unwrap().engine.next_turn_index();
@@ -210,6 +210,11 @@ fn order(input: Input, rows: usize, overtakes: bool) -> Result<(), String> {
     let started = std::time::Instant::now();
     assert!(unsafe { exact_images_run(raw) });
     assert_eq!(matches!(input, Input::Text), edit_queued());
+    assert_eq!(
+        !overtakes && matches!(input, Input::Text),
+        session.pending.iter().any(|pending| matches!(pending,
+        Pending::Shown(target, input) if input.edits(*target)))
+    );
     assert!(unsafe { exact_images_run(raw) });
     assert_eq!(overtakes && matches!(input, Input::Text), edit_queued());
     let revision = session.take(false).cast::<Revision>();
@@ -390,27 +395,66 @@ fn image_field_capture_stays_secure_when_an_earlier_turn_reveals_the_field() {
     .unwrap()
     .encode();
     for (input, visible) in [(Input::Text, "new"), (Input::Key, "x")] {
-        for forget in [false, true] {
-            let mut session = test_session(&plan, |engine| {
+        for (forget, delayed) in [(false, false), (true, true), (false, true)] {
+            let mut session = ImageSession::build::<true>(7, || {
+                let mut engine =
+                    exact_apple_session::core_engine(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT)?;
                 engine.install_field_policy();
                 engine.install_key_receiver();
-            });
-            session.publish();
+                Ok(engine)
+            })
+            .unwrap();
+            let revision = unsafe { Box::from_raw(session.take(false).cast::<Revision>()) };
+            let h = revision.header;
+            assert_eq!(
+                session.images.acknowledge(
+                    &mut session.base.engine().unwrap().engine,
+                    Acknowledgement::new(h.session, h.revision, h.generation),
+                ),
+                Verdict::Accepted
+            );
             let shown = unsafe { *Box::from_raw(capture(&mut session)) };
-            let reveal = session.test_target("reveal");
-            let owner = session.test_target("owner");
+            let mut find = |name: &str| {
+                let Ok(Answered::Node(Some(node))) =
+                    session.base.engine().unwrap().sync(Question::Find {
+                        test_id: name.into(),
+                    })
+                else {
+                    panic!("missing {name}");
+                };
+                let item = session.images.producer.snapshot().item(node).unwrap();
+                Target::new(h.revision, node, item.node.generation)
+            };
+            let reveal = find("reveal");
+            let owner = find("owner");
             let raw = (&mut session as *mut ImageSession).cast();
             let mut queued = false;
             assert!(unsafe { exact_images_press(raw, &reveal, &shown, &mut queued) } && queued);
-            assert!(input.post(raw, owner, shown));
+            let publishing = delayed.then(|| {
+                assert!(unsafe { exact_images_run(raw) });
+                let revision = unsafe { Box::from_raw(session.take(false).cast::<Revision>()) };
+                let next = revision.header;
+                assert!(next.revision > h.revision);
+                Acknowledgement::new(next.session, next.revision, next.generation)
+            });
             if forget {
-                let Some(Pending::Shown(_, _, _, secure)) = session.pending.back_mut() else {
-                    panic!("the fixture requires a secure captured edit");
+                // Lose both the capture flag and the revision that supplied the secure hints.
+                let public = Target {
+                    revision: publishing.unwrap().revision,
+                    ..owner
                 };
-                assert!(*secure);
-                *secure = false;
+                assert!(
+                    session.post_captured(shown, public, input.event(public), false, &mut queued)
+                        && queued
+                );
+            } else {
+                assert!(input.post(raw, owner, shown));
             }
-            assert!(unsafe { exact_images_run(raw) });
+            if let Some(ack) = publishing {
+                assert!(unsafe { exact_images_acknowledge(raw, &ack) });
+            } else {
+                assert!(unsafe { exact_images_run(raw) });
+            }
             assert!(unsafe { exact_images_run(raw) });
             let engine = &session.base.engine().unwrap().engine;
             let turn = &engine.turns(2)[0];
@@ -427,7 +471,6 @@ fn image_field_capture_stays_secure_when_an_earlier_turn_reveals_the_field() {
 }
 
 #[test]
-#[ignore = "apple/images/src/lib.rs owns shown input dispatch order"]
 fn a_shown_press_reads_the_already_due_timer() {
     use std::{cell::Cell, rc::Rc};
 
@@ -450,12 +493,30 @@ fn a_shown_press_reads_the_already_due_timer() {
     )
     .unwrap()
     .encode();
-    let mut session = test_session(&plan, |_| {});
-    session.publish();
+    let mut session = ImageSession::build::<true>(7, || {
+        exact_apple_session::core_engine(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT)
+    })
+    .unwrap();
+    let revision = unsafe { Box::from_raw(session.take(false).cast::<Revision>()) };
+    let h = revision.header;
+    assert_eq!(
+        session.images.acknowledge(
+            &mut session.base.engine().unwrap().engine,
+            Acknowledgement::new(h.session, h.revision, h.generation),
+        ),
+        Verdict::Accepted
+    );
     let shown = unsafe { *Box::from_raw(capture(&mut session)) };
     session.base.keep_turns();
-    let target = session.test_target("press");
     let engine = session.base.engine().unwrap();
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "press".into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing press")
+    };
     let time = Rc::new(Cell::new(0.));
     let read = time.clone();
     assert_eq!(
@@ -465,20 +526,32 @@ fn a_shown_press_reads_the_already_due_timer() {
     let arm = engine.engine.armed_deadline().unwrap();
     assert_eq!(arm.time.at_ms, 5.);
     let before = engine.turns(0).len() as u64;
+    let target = Target::new(
+        h.revision,
+        node,
+        session
+            .images
+            .producer
+            .snapshot()
+            .item(node)
+            .unwrap()
+            .node
+            .generation,
+    );
     let raw = (&mut session as *mut ImageSession).cast();
     let mut queued = false;
     time.set(6.);
     assert!(unsafe { exact_images_press(raw, &target, &shown, &mut queued) } && queued);
     time.set(10.);
     assert_eq!(
-        session.run_next::<0>(Some(dispatch_shown)).unwrap().0,
+        session.run_next::<0>(&mut false).unwrap().0,
         Verdict::Accepted
     );
     let engine = session.base.engine().unwrap();
     if let Some(arm) = engine.engine.armed_deadline() {
         assert_eq!(engine.engine.post_deadline(arm, 10.), Verdict::Queued);
         assert_eq!(
-            session.run_next::<0>(Some(dispatch_shown)).unwrap().0,
+            session.run_next::<0>(&mut false).unwrap().0,
             Verdict::Accepted
         );
     }
@@ -537,4 +610,58 @@ fn unchanged_images_still_deliver_dialog_commands_once() {
             images.set_presented_dialogs(engine, &[dialog]);
         }
     }
+}
+
+#[test]
+fn an_older_image_flight_cannot_release_a_later_field_edit() {
+    let plan = contract::compile(
+        r#"component App
+  state draft = "old"
+  state count = 0
+  action finish(value: string)
+    draft = value
+  action tick
+    count = count + 1
+  view
+    column
+      image "symbol:star"
+      input value=draft change=finish testId="owner" aria-label="Owner"
+      button "Tick" press=tick testId="tick"
+      text `${count}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut session = test_session(&plan, |engine| {
+        engine.install_field_policy();
+    });
+    session.publish();
+    let shown = unsafe { *Box::from_raw(capture(&mut session)) };
+    let tick = session.test_target("tick");
+    let mut owner = session.test_target("owner");
+    let raw = (&mut session as *mut ImageSession).cast();
+    let mut queued = false;
+    assert!(unsafe { exact_images_press(raw, &tick, &shown, &mut queued) } && queued);
+    assert!(unsafe { exact_images_run(raw) });
+    let older = session.take(false).cast::<Revision>();
+    assert!(!older.is_null());
+    let h = unsafe { Box::from_raw(older) }.header;
+    owner.revision = h.revision;
+    let shown = unsafe { *Box::from_raw(capture(&mut session)) };
+    assert!(Input::Text.post(raw, owner, shown));
+    assert!(unsafe { exact_images_run(raw) });
+    assert!(session.pending.is_empty());
+    assert!(session.field_edit_queued(owner));
+    assert!(session.take(false).is_null());
+    assert!(session.field_edit_queued(owner));
+    assert_eq!(
+        session.images.acknowledge(
+            &mut session.base.engine().unwrap().engine,
+            Acknowledgement::new(h.session, h.revision, h.generation),
+        ),
+        Verdict::Accepted
+    );
+    assert!(session.field_edit_queued(owner));
+    session.publish();
+    assert!(!session.field_edit_queued(owner));
 }

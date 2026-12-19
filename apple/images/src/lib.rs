@@ -2,7 +2,7 @@
 pub use exact_apple_inputs::captured;
 pub use exact_apple_inputs::{entries as inputs, transport};
 use exact_apple_session::captured_session::{read, Session};
-use exact_apple_session::{CoreEngine, Measure, SessionLoader, StyledMeasure};
+use exact_apple_session::{CoreEngine, Measure, ParkedInput, StyledMeasure};
 #[cfg(exact_native)]
 use exact_apple_session::{ExactReorderRow, ExactReorderRowEmit};
 pub use exact_core_scene::Target;
@@ -37,31 +37,48 @@ struct ImageSession {
 }
 
 enum Pending {
-    Engine(Event),
-    Shown(ShownIdentity, Target, Event, #[cfg(exact_native)] bool),
+    Engine(ParkedInput),
+    Shown(Target, ParkedInput),
+    #[cfg(exact_native)]
+    Captured {
+        target: Target,
+        input: ParkedInput,
+        image: Option<ImageResult>,
+    },
+}
+
+impl Pending {
+    fn cancel_revision(&mut self, revision: u64) {
+        match self {
+            Self::Shown(target, input) if target.revision == revision => input.cancel(),
+            #[cfg(exact_native)]
+            Self::Captured {
+                target,
+                input,
+                image,
+            } if target.revision == revision => {
+                input.cancel();
+                *image = None;
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(exact_native)]
-type Dispatch = fn(&ImageScene, &mut CoreEngine, ShownIdentity, Target, Event, bool) -> Verdict;
-#[cfg(not(exact_native))]
-type Dispatch = fn(&ImageScene, &mut CoreEngine, ShownIdentity, Target, Event) -> Verdict;
+struct ImageResult {
+    node: u32,
+    kind: u32,
+    source: String,
+}
 
-fn dispatch_shown(
-    images: &ImageScene,
-    engine: &mut CoreEngine,
-    shown: ShownIdentity,
-    target: Target,
-    event: Event,
-    #[cfg(exact_native)] secure: bool,
-) -> Verdict {
-    images.dispatch_shown(
-        engine,
-        shown,
-        target,
-        event,
-        #[cfg(exact_native)]
-        secure,
-    )
+#[cfg(exact_native)]
+impl ImageResult {
+    fn current(&self, snapshot: &scene::Snapshot) -> bool {
+        snapshot
+            .row::<scene::ImageSource>(self.node)
+            .is_some_and(|(row, text)| row.kind == self.kind && text == &self.source)
+    }
 }
 
 impl ImageSession {
@@ -139,76 +156,94 @@ impl ImageSession {
             })
     }
 
-    fn post_pending(&mut self, event: Event, pending: impl FnOnce(Event) -> Pending) -> bool {
+    fn enqueue(
+        &mut self,
+        post: impl FnOnce(&mut CoreEngine) -> Verdict,
+        pending: impl FnOnce(ParkedInput) -> Pending,
+    ) -> bool {
         let engine = match self.base.engine() {
-            Ok(engine) => engine,
+            Ok(loaded) => &mut loaded.engine,
             Err(error) => return self.base.record(Err(error)),
         };
-        // Reserve an ordinary queue position before moving any of the earlier records.
-        let verdict = reserve_input(engine, self.pending.len(), event);
+        if !engine.can_park_next_post() {
+            return self.base.record(Err(post_error(Verdict::QueueFull)));
+        }
+        let verdict = post(engine);
         if verdict != Verdict::Queued {
             return self.base.record(Err(post_error(verdict)));
         }
-        let mut posted = engine.engine.take_posted_events();
-        let event = posted.pop().expect("queued input was appended");
-        self.pending.extend(posted.into_iter().map(Pending::Engine));
-        self.pending.push_back(pending(event));
-        self.base.record(Ok(()))
+        // A synchronous engine query may drain its queue. Keep the original admitted records
+        // in host order until UIKit runs their posted turns.
+        while engine.posted_len() > 1 {
+            self.pending
+                .push_back(Pending::Engine(engine.park_input().unwrap()));
+        }
+        self.pending.push_back(pending(
+            engine.park_input().expect("queued input was appended"),
+        ));
+        true
     }
 
     fn run_next<const SEED: u8>(
         &mut self,
-        dispatch: Option<Dispatch>,
+        delivered: &mut bool,
     ) -> Result<(Verdict, bool), String> {
-        let Some(pending) = self.pending.front() else {
-            return run_captured(&mut self.base, Engine::run);
+        let Some(mut pending) = self.pending.pop_front() else {
+            return run_captured(&mut self.base, |loaded| {
+                loaded.engine.run_with_delivery(delivered)
+            });
         };
-        let engine = self.base.engine()?;
-        // Records arriving after the current front stay parked while it runs.
-        let ordered = !cfg!(test) || SEED != POP_THEN_POST;
-        #[allow(unused_mut)]
-        let mut later = ordered.then(|| engine.engine.take_posted_events());
-        let result = match pending {
-            Pending::Engine(event) => {
-                let verdict = engine.post(event.clone());
-                if verdict == Verdict::Queued {
-                    run_captured(&mut self.base, Engine::run)
-                } else {
-                    Err(post_error(verdict))
-                }
+        #[cfg(test)]
+        if SEED == DUPLICATE_INPUT {
+            if let Pending::Shown(target, _) = &pending {
+                let engine = &mut self.base.engine()?.engine;
+                let later = engine.take_posted().unwrap();
+                assert_eq!(
+                    engine.post(Event::Press { node: target.node }),
+                    Verdict::Queued
+                );
+                self.pending
+                    .push_front(Pending::Engine(engine.park_input().unwrap()));
+                engine.restore_posted(later).unwrap();
             }
-            Pending::Shown(shown, target, event, ..) => {
-                let (shown, target, event) = (*shown, *target, event.clone());
-                #[cfg(exact_native)]
-                let Pending::Shown(_, _, _, secure) = pending
-                else {
-                    unreachable!("a shown record carries its field's privacy");
-                };
-                #[cfg(test)]
-                if SEED == POP_THEN_POST {
-                    let verdict = engine.post(event);
-                    if verdict != Verdict::Queued {
-                        return Err(post_error(verdict));
-                    }
-                    self.pending.pop_front();
-                    return run_captured(&mut self.base, Engine::run);
+        }
+        if let Pending::Shown(target, input) = &mut pending {
+            if !self.accepts_shown_target(*target) {
+                input.retire_target();
+            }
+        }
+        let edited = match &pending {
+            Pending::Shown(target, input) if input.edits(*target) => Some(*target),
+            #[cfg(exact_native)]
+            Pending::Captured { target, input, .. } if input.edits(*target) => Some(*target),
+            _ => None,
+        };
+        let result = match pending {
+            #[cfg(exact_native)]
+            Pending::Captured { input, image, .. } => run_captured(&mut self.base, |loaded| {
+                loaded.engine.run_parked_with_delivery(
+                    input,
+                    delivered,
+                    image.as_ref().map(|i| (i.kind, i.source.as_str())),
+                )
+            }),
+            #[cfg(test)]
+            Pending::Shown(target, _) if SEED == POP_THEN_POST => {
+                let verdict = self.base.engine()?.post(Event::Press { node: target.node });
+                if verdict != Verdict::Queued {
+                    return Err(post_error(verdict));
                 }
-                #[cfg(test)]
-                if SEED == DUPLICATE_INPUT {
-                    later
-                        .get_or_insert_with(Default::default)
-                        .insert(0, event.clone());
-                }
-                let images = &self.images;
                 run_captured(&mut self.base, |loaded| {
-                    dispatch.expect("the companion selected shown input")(
-                        images,
-                        &mut loaded.engine,
-                        shown,
-                        target,
-                        event,
+                    loaded.engine.run_with_delivery(delivered)
+                })
+            }
+            Pending::Engine(input) | Pending::Shown(_, input) => {
+                run_captured(&mut self.base, |loaded| {
+                    loaded.engine.run_parked_with_delivery(
+                        input,
+                        delivered,
                         #[cfg(exact_native)]
-                        *secure,
+                        None,
                     )
                 })
             }
@@ -229,15 +264,15 @@ impl ImageSession {
                 self.pending.pop_front();
             }
         }
-        result
+        Ok(result)
     }
 
     fn run<const SEED: u8>(
         &mut self,
-        dispatch: Option<Dispatch>,
         ran: &mut bool,
+        delivered: &mut bool,
     ) -> Result<Verdict, String> {
-        let (verdict, recorded) = self.run_next::<SEED>(dispatch)?;
+        let (verdict, recorded) = self.run_next::<SEED>(delivered)?;
         *ran |= recorded;
         match verdict {
             Verdict::Accepted
@@ -250,13 +285,16 @@ impl ImageSession {
     }
 
     #[cfg(any(not(feature = "shown-archive"), feature = "reports", test))]
-    fn drain<const SEED: u8>(
-        &mut self,
-        dispatch: Option<Dispatch>,
-        ran: &mut bool,
-    ) -> Result<(), String> {
+    fn drain<const SEED: u8>(&mut self, ran: &mut bool) -> Result<(), String> {
         while !self.pending.is_empty() || self.base.engine()?.engine.posted_len() != 0 {
-            self.run::<SEED>(dispatch, ran)?;
+            let mapped = matches!(self.pending.front(), Some(Pending::Shown(..)));
+            let mut delivered = false;
+            let result = self.run::<SEED>(ran, &mut delivered);
+            self.base
+                .engine()?
+                .engine
+                .retain_drained_activation(delivered, mapped);
+            result?;
         }
         Ok(())
     }
@@ -284,7 +322,22 @@ impl ImageSession {
                 if r.is_some() || !self.images.producer.taken {
                     self.unpublished_edits.clear();
                 }
-                r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
+                r.map_or(ptr::null_mut(), |r| {
+                    // Returning to an earlier source starts a new load, even on the same node.
+                    #[cfg(exact_native)]
+                    for pending in &mut self.pending {
+                        if let Pending::Captured { input, image, .. } = pending {
+                            if image
+                                .as_ref()
+                                .is_some_and(|i| !i.current(self.images.producer.snapshot()))
+                            {
+                                input.cancel();
+                                *image = None;
+                            }
+                        }
+                    }
+                    Box::into_raw(Box::new(r)).cast()
+                })
             }
             Err(error) => {
                 self.base.record(Err(error));
@@ -434,6 +487,7 @@ const KERNEL_SLOT_ONLY: u8 = 2;
 const REFUSE_DROPPED_SCROLL: u8 = 3;
 #[cfg(any(feature = "reports", test))]
 const ALLOW_OLD_SCROLL: u8 = 4;
+#[cfg(test)]
 const POP_THEN_POST: u8 = 5;
 #[cfg(test)]
 const DUPLICATE_INPUT: u8 = 6;
@@ -441,7 +495,6 @@ const DUPLICATE_INPUT: u8 = 6;
 #[cfg(any(feature = "reports", test))]
 unsafe fn scroll_input<const SEED: u8>(
     s: &mut ImageSession,
-    dispatch: Option<Dispatch>,
     session: u64,
     target: *const Target,
     offset: f64,
@@ -457,7 +510,7 @@ unsafe fn scroll_input<const SEED: u8>(
         ));
     }
     if SEED != SKIP_EARLIER_INPUT {
-        if let Err(error) = s.drain::<SEED>(dispatch, &mut false) {
+        if let Err(error) = s.drain::<SEED>(&mut false) {
             return s.base.record(Err(error));
         }
     }
@@ -514,68 +567,83 @@ impl ImageSession {
         if self.shown != Some(shown) {
             return true;
         }
-        let result = (|| {
-            let Event::Native { kind, value, .. } = &event else {
-                return Err("native queue requires a native input".to_string());
-            };
-            let engine = self.base.engine()?;
-            let key = *kind == exact_core_scene::NativeEvent::Key;
-            if let Some(bound) = engine.engine.key_payload_bound() {
-                bound(*kind, value.len())?;
+        let Event::Native { kind, value, .. } = &event else {
+            return self
+                .base
+                .record(Err("native queue requires a native input".into()));
+        };
+        let engine = match self.base.engine() {
+            Ok(engine) => engine,
+            Err(error) => return self.base.record(Err(error)),
+        };
+        if let Some(bound) = engine.engine.key_payload_bound() {
+            if let Err(error) = bound(*kind, value.len()) {
+                return self.base.record(Err(error.into()));
             }
-            let verdict = reserve_input(
-                engine,
-                self.pending.len(),
-                Event::Press { node: target.node },
-            );
-            if verdict != Verdict::Queued {
-                return Err(post_error(verdict));
-            }
-            let mut queue = engine.engine.take_posted_events();
-            queue.pop().expect("the native reservation was appended");
-            self.pending.extend(queue.into_iter().map(Pending::Engine));
-            let secure = key && self.shown_field_secure(target);
-            self.pending
-                .push_back(Pending::Shown(shown, target, event, secure));
-            Ok(())
-        })();
-        match result {
-            Ok(()) => {
-                *queued = true;
-                true
-            }
-            Err(error) => self.base.record(Err(error)),
         }
     }
-}
 
-#[cfg(exact_native)]
-fn reserve_input(engine: &mut SessionLoader<CoreEngine>, held: usize, event: Event) -> Verdict {
-    if held == 0 {
-        return engine.post(event);
+    fn post_captured(
+        &mut self,
+        shown: ShownIdentity,
+        target: Target,
+        event: Event,
+        secure: bool,
+        queued: &mut bool,
+    ) -> bool {
+        use exact_core_scene::NativeEvent;
+        // A later acknowledgement can replace the image-to-core revision mapping before run.
+        let Some(revision) = self.images.callback_revision(target.revision, &event) else {
+            return true;
+        };
+        // Replacing an image source can keep both the node and its generation.
+        let image = match event {
+            Event::Native {
+                kind: kind @ (NativeEvent::Load | NativeEvent::ImageError),
+                ..
+            } => {
+                let producer = &self.images.producer;
+                match producer.image_source(target) {
+                    Some((row, text)) => {
+                        let result = ImageResult {
+                            node: target.node,
+                            kind: row.kind,
+                            source: text.clone(),
+                        };
+                        if !result.current(producer.snapshot())
+                            || !self.base.engine().is_ok_and(|loaded| {
+                                loaded.engine.image_source_matches(target, row.kind, text)
+                            })
+                        {
+                            return true;
+                        }
+                        Some(result)
+                    }
+                    None if kind == NativeEvent::Load
+                        && producer.snapshot().item(target.node).is_some_and(|item| {
+                            item.node.kind == scene::Kind::NativeView as u32
+                        }) =>
+                    {
+                        None
+                    }
+                    None => return true,
+                }
+            }
+            _ => None,
+        };
+        let native = matches!(event, Event::Native { .. });
+        let core = Target { revision, ..target };
+        *queued = self.enqueue(
+            |engine| ImageScene::post_mapped(engine, shown, core, event, secure),
+            |input| Pending::Captured {
+                target,
+                input,
+                image,
+            },
+        );
+        // Posting a native callback preserves the last host error until a turn runs.
+        *queued && (native || self.base.record(Ok(())))
     }
-    let posted = engine.engine.posted_len();
-    // Account for earlier companion records using the engine's queue limit.
-    // The temporary entries never leave this borrow or reach dispatch.
-    for _ in 0..held {
-        if engine.post(Event::Back) != Verdict::Queued {
-            break;
-        }
-    }
-    let verdict = engine.post(event);
-    let mut queue = engine.engine.take_posted_events();
-    let input =
-        (verdict == Verdict::Queued).then(|| queue.pop().expect("the reserved input was appended"));
-    queue.truncate(posted);
-    queue.extend(input);
-    engine.engine.restore_posted_events(queue);
-    verdict
-}
-
-#[cfg(not(exact_native))]
-#[inline(always)]
-fn reserve_input(engine: &mut SessionLoader<CoreEngine>, _held: usize, event: Event) -> Verdict {
-    engine.post(event)
 }
 
 #[cfg(all(test, exact_native, not(feature = "reports")))]
@@ -583,7 +651,6 @@ mod input_order_tests;
 
 impl ImageSession {
     fn field_edit_queued(&mut self, target: Target) -> bool {
-        use exact_core_scene::{Observed, Phase};
         self.pending.iter().any(|pending| match pending {
             Pending::Shown(_, shown, Event::Text { .. }, ..) => {
                 shown.node == target.node && shown.generation == target.generation

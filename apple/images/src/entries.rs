@@ -42,11 +42,10 @@ macro_rules! constructor {
 }
 
 macro_rules! companion {
-    ($module:ident, $prefix:literal, $dispatch:expr; $($extra:ident),*) => {
+    ($module:ident, $prefix:literal; $($extra:ident),*) => {
         pub mod $module {
             use super::*;
             type SelectedSession = ImageSession;
-            const DISPATCH: Option<Dispatch> = $dispatch;
 
             constructor!($prefix, exact_images_create, "create", unstyled_engine, Option<Measure>);
             constructor!($prefix, exact_images_create_styled, "create_styled", styled_engine, StyledMeasure);
@@ -126,7 +125,13 @@ macro_rules! companion {
                     Err(_) => Verdict::Ended,
                 };
                 match verdict {
-                    Verdict::Accepted => s.base.record(Ok(())),
+                    Verdict::Accepted => {
+                        // UIKit has already scheduled one run per post, including the refused ones.
+                        for input in &mut s.pending {
+                            input.cancel_revision((*ack).revision);
+                        }
+                        s.base.record(Ok(()))
+                    }
                     v => s.base.record(Err(format!("image refusal {v:?}; refuse the revision in flight"))),
                 }
             }
@@ -149,7 +154,7 @@ macro_rules! companion {
             #[export_name = concat!($prefix, "run")]
             pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
                 let s = &mut *raw.cast::<SelectedSession>();
-                match s.run::<0>(DISPATCH, &mut false) {
+                match s.run::<0>(&mut false, &mut false) {
                     Ok(Verdict::WrongSession | Verdict::StaleGeneration | Verdict::Dropped) => true,
                     result => s.base.record(result.map(|_| ())),
                 }
@@ -169,7 +174,7 @@ macro_rules! companion {
                 completed: bool,
             ) -> bool {
                 scroll_input::<0>(
-                    &mut *raw.cast::<SelectedSession>(), DISPATCH, session, target, offset, maximum, completed,
+                    &mut *raw.cast::<SelectedSession>(), session, target, offset, maximum, completed,
                 )
             }
 
@@ -180,11 +185,27 @@ macro_rules! companion {
 
 macro_rules! entry {
     (shown, $prefix:literal) => {
+        #[export_name = concat!($prefix, "has_posted_run")]
+        unsafe extern "C" fn has_posted_run(raw: *mut c_void, runs: usize) -> bool {
+            let s = &mut *raw.cast::<SelectedSession>();
+            let held = s.pending.len();
+            s.base.engine().is_ok_and(|loaded| held + loaded.engine.posted_len() >= runs)
+        }
+
         #[export_name = concat!($prefix, "run_shown")]
         unsafe extern "C" fn run_shown(raw: *mut c_void, ran: *mut bool) -> bool {
+            run_shown_with_delivery(raw, ran, &mut false)
+        }
+
+        #[export_name = concat!($prefix, "run_shown_with_delivery")]
+        unsafe extern "C" fn run_shown_with_delivery(
+            raw: *mut c_void, ran: *mut bool, delivered: *mut bool,
+        ) -> bool {
             let s = &mut *raw.cast::<SelectedSession>();
             *ran = false;
-            match s.run::<0>(DISPATCH, &mut *ran) {
+            *delivered = false;
+            let result = s.run::<0>(&mut *ran, &mut *delivered);
+            match result {
                 Ok(Verdict::WrongSession | Verdict::StaleGeneration | Verdict::Dropped) => true,
                 result => s.base.record(result.map(|_| ())),
             }
@@ -246,7 +267,7 @@ macro_rules! entry {
                         text: text.into(),
                     },
                     #[cfg(exact_native)]
-                    true,
+                    false,
                     &mut *queued,
                 ),
                 Err(error) => s.base.record(Err(error)),
@@ -338,7 +359,7 @@ macro_rules! entry {
         ) -> bool {
             let s = &mut *raw.cast::<SelectedSession>();
             *ran = false;
-            match s.drain::<0>(DISPATCH, &mut *ran) {
+            match s.drain::<0>(&mut *ran) {
                 Ok(()) => captured::run_wake(&mut s.base, *arm, now, &mut *ran),
                 Err(error) => s.base.record(Err(error)),
             }
@@ -357,7 +378,7 @@ macro_rules! entry {
             if s.shown != Some(shown) {
                 return Ok(Verdict::Dropped);
             }
-            s.drain::<0>(DISPATCH, &mut false)?;
+            s.drain::<0>(&mut false)?;
             let event = Event::Native {
                 target,
                 kind: exact_core_scene::NativeEvent::Activate,
@@ -365,15 +386,7 @@ macro_rules! entry {
                 value: String::new(),
             };
             run_captured(&mut s.base, |loaded| {
-                dispatch_shown(
-                    &s.images,
-                    &mut loaded.engine,
-                    shown,
-                    target,
-                    event,
-                    #[cfg(exact_native)]
-                    false,
-                )
+                s.images.dispatch_shown(&mut loaded.engine, shown, target, event)
             })
             .map(|(verdict, _)| verdict)
         }
@@ -382,15 +395,15 @@ macro_rules! entry {
         /// Session is live and exclusive. Runs posted inputs in front of the caller.
         pub unsafe fn drain_input(raw: *mut c_void) -> Result<(), String> {
             let s = &mut *raw.cast::<SelectedSession>();
-            s.drain::<0>(DISPATCH, &mut false)
+            s.drain::<0>(&mut false)
         }
     };
 }
 
 #[cfg(not(feature = "shown-archive"))]
-companion!(selected, "exact_images_clock_shown_", Some(dispatch_shown); shown, clock, resident, dialogs);
+companion!(selected, "exact_images_clock_shown_"; shown, clock, resident, dialogs);
 #[cfg(feature = "shown-archive")]
-companion!(selected, "exact_images_clock_shown_", Some(dispatch_shown); shown, dialogs);
+companion!(selected, "exact_images_clock_shown_"; shown, dialogs);
 
 type FieldSession = ImageSession;
 

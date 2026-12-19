@@ -105,7 +105,6 @@ unsafe fn scroll_checked<const SEED: u8>(
 ) -> bool {
     scroll_input::<SEED>(
         &mut *raw.cast::<ImageSession>(),
-        Some(dispatch_shown),
         session,
         t,
         offset,
@@ -487,20 +486,21 @@ fn companion_edit_refuses_a_full_engine_queue_at_post() {
     .unwrap();
     let seed = check_full_queue(|host, target, text| {
         let session = host.session();
-        let queued = session.base.engine().unwrap().engine.take_posted_events();
-        session
-            .pending
-            .extend(queued.into_iter().map(Pending::Engine));
-        session.pending.push_back(Pending::Shown(
-            session.shown.unwrap(),
-            target,
-            Event::Text {
+        let engine = &mut session.base.engine().unwrap().engine;
+        while let Some(input) = engine.park_input() {
+            session.pending.push_back(Pending::Engine(input));
+        }
+        assert_eq!(
+            engine.post(Event::Text {
                 node: target.node,
                 text: std::str::from_utf8(text).unwrap().into(),
-            },
-            #[cfg(exact_native)]
-            false,
-        ));
+            }),
+            Verdict::Queued
+        );
+        // The seed bypasses companion admission and accepts the edit in the
+        // engine queue even though every companion position is occupied.
+        assert!(engine.park_input().is_none());
+        assert_eq!(engine.posted_len(), 1);
         true
     });
     assert_eq!(seed, Err("the companion accepted an edit at capacity"));

@@ -1,5 +1,7 @@
 //! CoreEngine-backed companion image/vector scene publisher for Apple image archives.
 use exact_apple_session::CoreEngine;
+#[cfg(exact_native)]
+use exact_core_scene::Target;
 use exact_engine_api::*;
 use exact_image_api::ImageSize;
 use exact_scene as scene;
@@ -10,6 +12,9 @@ pub struct ImageProducer {
     inner: scene::Producer,
     generation: u32,
     pub(super) taken: bool,
+    refused: Vec<u64>,
+    #[cfg(exact_native)]
+    secure_through: BTreeMap<u32, u64>,
 }
 
 impl ImageProducer {
@@ -18,7 +23,31 @@ impl ImageProducer {
             inner: scene::Producer::new(session, 1)?,
             generation: 1,
             taken: false,
+            refused: Vec::new(),
+            #[cfg(exact_native)]
+            secure_through: BTreeMap::new(),
         })
+    }
+
+    // Older callbacks can still address the same mount, but a refused image revision
+    // never grants input authority, even after a successful recovery.
+    pub(super) fn accepts_input(&self, revision: u64) -> bool {
+        (self.taken || self.inner.based())
+            && revision != 0
+            && self.refused.binary_search(&revision).is_err()
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn secure_field(&self, target: Target) -> bool {
+        // After a reveal, an older text callback can outlive the acknowledged field hints.
+        self.secure_through
+            .get(&target.node)
+            .is_some_and(|last| target.revision <= *last)
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn image_source(&self, target: Target) -> Option<&(scene::ImageSource, String)> {
+        self.inner.row_at(target.revision, target.node)
     }
 
     pub fn snapshot(&self) -> &scene::Snapshot {
@@ -31,6 +60,8 @@ pub struct CoreImageScene {
     pub producer: ImageProducer,
     inner_flight: Option<Acknowledgement>,
     inner_shown: Option<(u64, u64)>,
+    #[cfg(exact_native)]
+    previous: Option<(u64, u64)>,
     applied_sizes: BTreeMap<u32, (f32, f32)>,
 }
 
@@ -40,6 +71,8 @@ impl CoreImageScene {
             producer: ImageProducer::new(session)?,
             inner_flight: None,
             inner_shown: None,
+            #[cfg(exact_native)]
+            previous: None,
             applied_sizes: BTreeMap::new(),
         })
     }
@@ -53,7 +86,8 @@ impl CoreImageScene {
         self.producer.inner.session()
     }
 
-    fn inner_revision(&self, outer: u64) -> Option<u64> {
+    #[cfg(exact_native)]
+    pub(super) fn inner_revision(&self, outer: u64) -> Option<u64> {
         self.inner_shown
             .filter(|&(shown_outer, _)| shown_outer == outer)
             .map(|(_, inner)| inner)
@@ -62,6 +96,40 @@ impl CoreImageScene {
                     .filter(|_| self.producer.snapshot().header.revision == outer)
                     .map(|ack| ack.revision)
             })
+    }
+
+    fn presented(&mut self, outer: u64, inner: u64) {
+        #[cfg(exact_native)]
+        {
+            self.previous = self.inner_shown;
+        }
+        self.inner_shown = Some((outer, inner));
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn callback_revision(&self, outer: u64, event: &Event) -> Option<u64> {
+        use exact_core_scene::NativeEvent;
+        if !self.producer.accepts_input(outer) {
+            return None;
+        }
+        self.inner_revision(outer).or_else(|| {
+            // Swift retargets retained dialogs and pickers. A navigation or presentation
+            // delegate can finish against the preceding acknowledgement.
+            let Event::Native {
+                kind:
+                    NativeEvent::Navigate
+                    | NativeEvent::Activate
+                    | NativeEvent::Close
+                    | NativeEvent::RequestClose,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            self.previous
+                .filter(|&(revision, _)| revision == outer)
+                .map(|(_, inner)| inner)
+        })
     }
 
     pub fn take(&mut self, engine: &mut CoreEngine) -> Result<Option<scene::Revision>, String> {
@@ -110,6 +178,13 @@ impl CoreImageScene {
             if self.producer.generation != ack.generation {
                 self.producer.inner = scene::Producer::new(ack.session, ack.generation)?;
                 self.producer.generation = ack.generation;
+                self.producer.refused.clear();
+                self.inner_shown = None;
+                #[cfg(exact_native)]
+                {
+                    self.previous = None;
+                    self.producer.secure_through.clear();
+                }
             }
         } else if self.producer.snapshot().header.revision != 0 {
             return Ok(None);
@@ -130,6 +205,7 @@ impl CoreImageScene {
             None => {
                 if let Some(ack) = inner {
                     let _ = engine.acknowledge(ack);
+                    // No new image presentation displaced the previous one.
                     self.inner_shown =
                         Some((self.producer.snapshot().header.revision, ack.revision));
                 }
@@ -146,6 +222,17 @@ impl CoreImageScene {
         #[cfg(not(feature = "reports"))]
         let _ = (paired, list_parents);
         self.inner_flight = inner;
+        #[cfg(exact_native)]
+        {
+            let snapshot = self.producer.inner.snapshot();
+            let secure = &mut self.producer.secure_through;
+            secure.retain(|node, _| snapshot.item(*node).is_some());
+            for (field, _) in snapshot.rows::<scene::FieldHints>().values() {
+                if field.secure != 0 {
+                    secure.insert(field.node, rev.header.revision);
+                }
+            }
+        }
         self.producer.taken = true;
         Ok(Some(rev))
     }
@@ -177,7 +264,7 @@ impl CoreImageScene {
             .map_err(|_| Verdict::OutOfOrder)?;
         let value = if let Some(inner) = self.inner_flight {
             let value = apply(inner)?;
-            self.inner_shown = Some((a.revision, inner.revision));
+            self.presented(a.revision, inner.revision);
             self.inner_flight = None;
             value
         } else {
@@ -222,6 +309,7 @@ impl CoreImageScene {
             self.inner_flight = None;
         }
         self.producer.inner.refused();
+        self.producer.refused.push(a.revision);
         self.producer.taken = false;
         Verdict::Accepted
     }
@@ -253,51 +341,38 @@ impl CoreImageScene {
         verdict
     }
 
-    pub fn dispatch_shown(
+    #[cfg(all(exact_native, not(feature = "shown-archive")))]
+    pub(super) fn dispatch_shown(
         &self,
         engine: &mut CoreEngine,
         shown: ShownIdentity,
-        target: exact_core_scene::Target,
+        mut target: Target,
         event: Event,
-        #[cfg(exact_native)] secure: bool,
     ) -> Verdict {
         if shown.construction.session != self.session() {
             return Verdict::WrongSession;
         }
-        let held = scene::Target::new(target.revision, target.node, target.generation);
-        let live_ok = self.producer.snapshot().resolve(&held).is_ok()
-            && engine.node_generation(target.node) == Some(target.generation);
-        #[cfg(exact_native)]
-        let use_shown = secure
-            || matches!(
-                event,
-                Event::Native { .. } | Event::Submit { .. } | Event::Observed { .. }
-            );
-        #[cfg(not(exact_native))]
-        let use_shown = matches!(event, Event::Observed { .. });
-        if !use_shown {
-            if engine.posted_len() != 0 {
-                return Verdict::OutOfOrder;
-            }
-            if !live_ok {
-                return Verdict::Dropped;
-            }
-            let posted = engine.post(event);
-            if posted != Verdict::Queued {
-                return posted;
-            }
-            return engine.run();
-        }
-        let Some(inner_rev) = self.inner_revision(target.revision) else {
+        let Some(revision) = self.callback_revision(target.revision, &event) else {
             return Verdict::Dropped;
         };
-        #[cfg(exact_native)]
-        let mut event = event;
-        #[cfg(exact_native)]
-        if let Event::Native { target, .. } | Event::Submit { target } = &mut event {
-            target.revision = inner_rev;
+        target.revision = revision;
+        match Self::post_mapped(engine, shown, target, event, false) {
+            Verdict::Queued => engine.run(),
+            other => other,
         }
-        #[cfg(exact_native)]
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn post_mapped(
+        engine: &mut CoreEngine,
+        shown: ShownIdentity,
+        target: Target,
+        mut event: Event,
+        secure: bool,
+    ) -> Verdict {
+        if let Event::Native { target: inner, .. } | Event::Submit { target: inner } = &mut event {
+            inner.revision = target.revision;
+        }
         let input: ShownInput = match event {
             Event::Text { node, text } => ShownInput::text(node, text, secure),
             Event::Native {
@@ -308,13 +383,7 @@ impl CoreImageScene {
             } => ShownInput::key(inner_target, value, secure),
             other => ShownInput::from(other),
         };
-        #[cfg(not(exact_native))]
-        let input = ShownInput::from(event);
-        let posted = engine.post_shown(shown, inner_rev, target.generation, input);
-        if posted != Verdict::Queued {
-            return posted;
-        }
-        engine.run()
+        engine.post_shown(shown, target.revision, target.generation, input)
     }
 
     #[cfg(any(feature = "reports", test))]
