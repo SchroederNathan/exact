@@ -1,6 +1,6 @@
 use super::{
-    css_whitespace, grid, grid_labels, inline, inline_spacing, parity, replaced_flow, Child,
-    Display, Document, FloatSide, LengthValue, Position, Resolved, Writing,
+    css_whitespace, grid_labels, inline, inline_spacing, parity, replaced_flow, Child, Display,
+    Document, FloatSide, LengthValue, Position, Resolved, Writing,
 };
 use crate::mutations::{ElementRef, ScriptAction};
 use std::collections::BTreeSet;
@@ -28,19 +28,11 @@ pub(super) fn independent_text(
         || !plain_block(body)
         || doc.actions.iter().any(|action| match action {
             ScriptAction::SetViewportSize { .. } => true,
-            ScriptAction::SetStyle {
-                target: ElementRef::Index(i),
-                prop,
-                ..
-            } if prop == "grid-auto-flow" => !grid(styles[*i].display),
-            ScriptAction::SetStyle {
-                target: ElementRef::Index(i),
-                prop,
-                ..
-            } if prop == "order" => !doc.elements[*i]
-                .parent
-                .is_some_and(|p| grid(styles[p].display)),
-            ScriptAction::SetStyle { prop, .. } => !matches!(prop.as_str(), "width" | "height"),
+            ScriptAction::SetStyle { target, prop, .. } => match prop.as_str() {
+                "width" | "height" => false,
+                "grid-auto-flow" | "order" => !matches!(target, ElementRef::Index(_)),
+                _ => true,
+            },
             _ => false,
         })
     {

@@ -384,26 +384,21 @@ pub(super) fn parse(
     {
         return None;
     }
-    let changes = |property: fn(&str) -> bool| {
-        actions
-            .iter()
-            .any(|action| matches!(action, ScriptAction::SetStyle { prop, .. } if property(prop)))
-    };
-    if changes(|prop| matches!(prop, "grid-auto-flow" | "order")) {
-        // Auto-placement checks may leave sibling text unmeasured. Keep the
-        // harness log separate and bind every edit to the element whose
-        // geometry the font check will validate.
-        if !doc.stable_when_logging() {
-            return None;
-        }
-        for action in &mut actions {
-            if let ScriptAction::SetStyle { target, .. }
-            | ScriptAction::SetDataAttr { target, .. } = action
-            {
-                *target = ElementRef::Index(target.resolve(doc)?);
+    let mut template = false;
+    let mut placement = false;
+    for action in &mut actions {
+        let target = match action {
+            ScriptAction::SetStyle { target, prop, .. } => {
+                template |= prop.starts_with("grid-template-");
+                placement |= matches!(prop.as_str(), "grid-auto-flow" | "order");
+                target
             }
-        }
-    } else if !changes(|prop| prop.starts_with("grid-template-")) {
+            ScriptAction::SetDataAttr { target, .. } => target,
+            _ => continue,
+        };
+        *target = ElementRef::Index(target.resolve(doc)?);
+    }
+    if (!template && !placement) || (placement && !doc.stable_when_logging()) {
         return None;
     }
     Some(ParsedScript {

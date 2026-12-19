@@ -224,8 +224,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   `auto-fit` tracks. Both browser documents run the original script.
   [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition)
 
-  An initial check may precede the first edit. A change to `grid-auto-flow`
-  or an item's `order` can move items even if all box sizes stay the same.
+  An initial check may precede the first edit. A helper may set
+  `grid-auto-flow` on a grid container or `order` on an in-flow grid item.
+  Either edit can move items even if all box sizes stay the same.
   An invalid single identifier assigned to `grid-auto-flow` leaves its last
   value intact. CSS-wide keywords and unresolved values remain unsupported.
   Clearing `grid-template-areas` or `grid-auto-flow` requires an absent
@@ -327,8 +328,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   formatting context. Check only border-box sizes inside that group.
   Exclude sticky, fixed and generated boxes. At every layout read, recheck
   the containing widths. Allow changes to width, height, a grid's flow or
-  its items' order. For auto-placement helpers, bind each expectation to
-  its target and apply the same size and offset rules to every assignment.
+  its items' order. The same size and offset restrictions apply to the
+  original expectations and every assignment by an auto-placement helper.
   Both browser replays retain the text and check viewport overflow.
 
   An offset inside a sibling can still depend on that sibling's font.

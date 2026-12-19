@@ -121,6 +121,30 @@ fn changing_order_repositions_same_size_items_in_the_same_grid() {
 }
 
 #[test]
+fn placement_helpers_require_a_grid_and_in_flow_items_even_without_text() {
+    let items = ORDER.replace(r#"<div id="label">Tiles in order</div>"#, "");
+    admit(&items, "");
+    admit(&items.replace("display:grid", "display:inline-grid"), "");
+    let flex = items
+        .replace(
+            "display:grid;grid-template:10px / 30px 30px",
+            "display:flex",
+        )
+        .replace(r#"id="left""#, r#"id="left" style="width:30px""#)
+        .replace(r#"id="right""#, r#"id="right" style="width:30px""#);
+    refuse(&flex, "", "script");
+    refuse(
+        &items.replace(r#"id="left""#, r#"id="left" style="position:absolute""#),
+        "",
+        "script",
+    );
+    let flow = FLOW
+        .replace("<div>Placement after each change</div>", "")
+        .replace("display:grid", "display:block");
+    refuse(&flow, "", "script");
+}
+
+#[test]
 fn auto_placement_preserves_completion_cascade_and_local_measurements() {
     for (from, to) in [
         ("verify(); done();", "done(); verify();"),
@@ -155,7 +179,7 @@ fn auto_placement_preserves_completion_cascade_and_local_measurements() {
         "",
         "font",
     );
-    refuse(&ORDER.replace("'right'", "'label'"), "", "font");
+    refuse(&ORDER.replace("'right'", "'label'"), "", "script");
     let label_size = ORDER.replace(
         "right.setAttribute('data-offset-x',",
         "const label = document.getElementById('label');
