@@ -40,25 +40,25 @@ component App:
       for t in nav.tabs key=t.name:
         for e in t.stack key=e.id:
           column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0 padding=24 gap=16:
-            column width="100%" height=44 background-color=(top(nav).name == "home" ? "#16a34a" : (top(nav).name == "detail" ? "#9333ea" : "#d97706")) testId="active-route-marker":
+            column width="100%" min-height=44 background-color=(top(nav).name == "home" ? "#16a34a" : (top(nav).name == "detail" ? "#9333ea" : "#d97706")) testId="active-route-marker":
               text `Route: ${top(nav).name}` color="#ffffff"
             if e.name == "home":
               text "Home Active" font-size=22 testId="home-heading"
-              button press=openDetail width=220 height=52 background-color="#334155" testId="open-detail":
+              button press=openDetail width="100%" min-height=52 background-color="#334155" testId="open-detail":
                 text "Open Detail" color="#ffffff"
-              button press=pick("other") width=220 height=52 background-color="#334155" testId="switch-other":
+              button press=pick("other") width="100%" min-height=52 background-color="#334155" testId="switch-other":
                 text "Switch Other" color="#ffffff"
               column width="100%" height=340 background-color="#dc2626" padding=24 testId="home-beacon":
                 text "INACTIVE HOME BEACON" font-size=20 color="#ffffff"
             elif e.name == "detail":
               column width="100%" height=220 background-color="#1d4ed8" padding=20 gap=12 testId="detail-banner":
                 text "Detail Active" font-size=22 color="#ffffff" testId="detail-heading"
-                button id="back" press=goBack width=200 height=52 background-color="#ffffff" testId="go-back":
+                button id="back" press=goBack width="100%" min-height=52 background-color="#ffffff" testId="go-back":
                   text "Go Back" color="#0f172a"
             else:
               column width="100%" height=140 background-color="#0d9488" padding=20 gap=12 testId="other-banner":
                 text "Other Tab Active" font-size=22 color="#ffffff" testId="other-heading"
-                button press=pick("home") width=200 height=52 background-color="#ffffff" testId="switch-home":
+                button press=pick("home") width="100%" min-height=52 background-color="#ffffff" testId="switch-home":
                   text "Switch Home" color="#0f172a"
 "##;
 
