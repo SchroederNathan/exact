@@ -100,7 +100,8 @@ mod sites;
 mod state;
 pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
-pub use mounts::{ancestor_nodes, mount_parents, visit_child_sites};
+pub use mounts::{ancestor_nodes, mount_parents};
+pub type Mounts<'p> = mounts::Mounts<'p, { u32::MAX }>;
 pub use sites::{
     bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs, needs_clips,
     needs_date_picker, needs_switch, Site,

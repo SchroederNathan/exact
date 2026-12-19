@@ -63,6 +63,17 @@ component App:
     for (visibility, legal) in [("", false), (r#" visibility="hidden""#, true)] {
         check(format!("{shared}\ncomponent Space:\n  view:\n    column:\n      text \"Space\"{visibility}\n"), legal);
     }
+    let hidden = r#"text "Note" visibility="hidden""#;
+    let visible = r#"text "Note""#;
+    for (bar, page, legal) in [(hidden, visible, true), (visible, hidden, false)] {
+        let calls = shared
+            .replacen("Space()", &format!("Panel():\n                {bar}"), 1)
+            .replace("Space()", &format!("Panel():\n              {page}"));
+        check(
+            format!("{calls}\ncomponent Panel:\n  slot\n  view:\n    column:\n      children\n"),
+            legal,
+        );
+    }
     let plan = contract::compile(source).unwrap();
     let mut h = Host::new(&plan);
     let opened = h.apply(&Op::Open("/"));

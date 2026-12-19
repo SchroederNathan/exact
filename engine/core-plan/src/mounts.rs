@@ -23,25 +23,6 @@ pub fn mount_parents(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
         .chain(p.component_slots.iter().filter_map(|s| s.parent))
 }
 
-/// Visit each possible (child, parent, order) in child declaration order.
-/// The order belongs to the site that attaches the child to that parent.
-/// Several calls can attach one declaration to the same parent.
-pub fn visit_child_sites(p: &Plan, mut visit: impl FnMut(NodesId, NodesId, u32)) {
-    let mounts = Mounts::<{ u32::MAX }>::new(p);
-    for (i, n) in p.nodes.iter().enumerate() {
-        let child = NodesId(i as u32);
-        if let Some(parent) = n.parent {
-            visit(child, parent, n.order);
-        } else if n.arm.is_some() {
-            mounts.calls.get_or_init(|| Calls::new(p));
-            mounts.ancestors_until(None, n.arm, None, |parent, order| {
-                visit(child, parent, order);
-                true
-            });
-        }
-    }
-}
-
 /// A component body can be entered by several definitions. A fill can also
 /// occupy the same arm, but runs in the scope of the call that supplied it.
 #[derive(Default)]
@@ -120,11 +101,42 @@ impl<'p> Calls<'p> {
     }
 }
 
-pub(super) struct Mounts<'p, const SELECT: u32> {
-    pub plan: &'p Plan,
+/// Reuse one call and outlet index for the plan during a host check.
+pub struct Mounts<'p, const SELECT: u32> {
+    pub(super) plan: &'p Plan,
     calls: OnceCell<Calls<'p>>,
     #[cfg(test)]
     body_visits: core::cell::Cell<usize>,
+}
+
+impl<'p> Mounts<'p, { u32::MAX }> {
+    pub fn plan(&self) -> &'p Plan {
+        self.plan
+    }
+
+    /// The ancestors of a declaration, following fills back to their own calls.
+    pub fn ancestors(&self, node: &NodesRow) -> Vec<NodesId> {
+        self.ancestors_until(node.parent, node.arm, None, |_, _| false)
+    }
+
+    /// Visit each possible (child, parent, order) in child declaration order.
+    /// The order belongs to the site that attaches the child to that parent.
+    /// Several calls can attach one declaration to the same parent.
+    pub fn visit_child_sites(&self, mut visit: impl FnMut(NodesId, NodesId, u32)) {
+        let p = self.plan;
+        for (i, n) in p.nodes.iter().enumerate() {
+            let child = NodesId(i as u32);
+            if let Some(parent) = n.parent {
+                visit(child, parent, n.order);
+            } else if n.arm.is_some() {
+                self.calls.get_or_init(|| Calls::new(p));
+                self.ancestors_until(None, n.arm, None, |parent, order| {
+                    visit(child, parent, order);
+                    true
+                });
+            }
+        }
+    }
 }
 
 impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
@@ -137,7 +149,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         }
     }
 
-    pub fn independent(&self, n: &NodesRow) -> bool {
+    pub(super) fn independent(&self, n: &NodesRow) -> bool {
         let p = self.plan;
         let independent = |id| {
             matches!(
@@ -171,7 +183,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
 
     /// Only follow paths whose first mounted node has the requested kind.
     /// Include the first boundary on each such path.
-    pub fn ancestors_until(
+    pub(super) fn ancestors_until(
         &self,
         start: Option<NodesId>,
         start_arm: Option<ArmsId>,

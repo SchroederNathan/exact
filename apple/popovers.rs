@@ -98,11 +98,12 @@ fn collect_alertdialog_popover_targets(plan: &Plan) -> Vec<(String, TargetScope)
 // A declaration can mount more than once. The earliest possible attachment
 // decides whether it can precede the header. At equal orders the renderer
 // visits regions, calls and outlets before direct nodes.
-fn menu_children(plan: &Plan) -> (Vec<Vec<NodesId>>, BTreeSet<NodesId>) {
+fn menu_children(mounts: &exact_core_plan::Mounts<'_>) -> (Vec<Vec<NodesId>>, BTreeSet<NodesId>) {
+    let plan = mounts.plan();
     let mut children = vec![Vec::<(u32, bool, NodesId)>::new(); plan.nodes.len()];
     let mut shared = BTreeSet::new();
     let mut previous = None;
-    exact_core_plan::visit_child_sites(plan, |child, parent, order| {
+    mounts.visit_child_sites(|child, parent, order| {
         if previous.is_some_and(|(id, site)| id == child && site != parent) {
             shared.insert(child);
         }
@@ -142,7 +143,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     let word =
         |n, prop| last_prop(plan, &plan.node(n), prop).and_then(|b| single_constant_word(plan, &b));
     let has = |n, prop| last_prop(plan, &plan.node(n), prop).is_some();
-    let (by_parent, shared) = menu_children(plan);
+    let mounts = exact_core_plan::Mounts::new(plan);
+    let (by_parent, shared) = menu_children(&mounts);
     let children = |id: NodesId| by_parent[id.0 as usize].iter().copied();
     let standalone = |id| {
         ![Commandfor, Command, ContextPopover, Popover, Href]
@@ -171,7 +173,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     // have no links, or several links sharing one data-dependent menu.
     let route_of = |id: NodesId| {
         let n = plan.node(id);
-        exact_core_plan::ancestor_nodes(plan, n.parent, n.arm)
+        mounts
+            .ancestors(&n)
             .into_iter()
             .find(|&id| has(id, NavigationKey))
     };
@@ -461,20 +464,28 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             if facts & (fact::METADATA | fact::HIDDEN) != 0 {
                 continue;
             }
+            // The outlet lists fills from every call. A page-only fill can
+            // share the spacer's parent without ever mounting in this header.
+            let node = plan.node(id);
+            if inside_spacer
+                && node.parent.is_none()
+                && !mounts.ancestors(&node).contains(&shape.header)
+            {
+                continue;
+            }
             // A single optional search field has its own native slot. Showing it
             // does not move the menu button or change the heading.
             let optional_search = shape.search == Some(id)
-                && plan.node(id).arm.is_some_and(|arm| {
+                && node.arm.is_some_and(|arm| {
                     let region = plan.region(plan.arm(arm).region);
                     region.kind == exact_plan::RegionKind::When
                         && region.parent == Some(shape.header)
                         && region.arm == plan.node(route).arm
                 });
-            let variable = plan.node(id).arm != plan.node(route).arm;
+            let variable = node.arm != plan.node(route).arm;
             let guarded_button = variable
                 && same_guard(id, root)
-                && (has(id, Popovertarget)
-                    || plan.node(id).parent.is_some_and(|p| has(p, Popovertarget)));
+                && (has(id, Popovertarget) || node.parent.is_some_and(|p| has(p, Popovertarget)));
             // A retained box can appear or disappear without moving an item
             // only if the whole subtree contributes no bar content.
             let common = shared.contains(&id);

@@ -926,6 +926,32 @@ component App:
             "column id=",
             "column:\n            Note()\n          column id=",
         );
+    let check_mounts = |fixture: &str, legal| {
+        let (dir, mut plan) = compile_ios_plan(fixture);
+        assert_eq!(plan.component_uses.len(), 2);
+        for reversed in [false, true] {
+            if reversed {
+                plan.component_uses.swap(0, 1);
+                for frame in &mut plan.component_use_frames {
+                    frame.use_id.0 = 1 - frame.use_id.0;
+                }
+            }
+            let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
+            let stamped = exact_apple_stamp::popovers::inspect(&wire, |_, _| false);
+            let admitted = admit_ios_plan(&wire, dir.path(), false);
+            assert_eq!(
+                (stamped.refused.is_empty(), admitted.is_ok()),
+                (legal, legal),
+                "{fixture}, reversed {reversed}: {admitted:?}"
+            );
+            if !legal {
+                assert!(admitted
+                    .unwrap_err()
+                    .iter()
+                    .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+            }
+        }
+    };
     for (note, legal) in [
         (r#"text "Note""#, false),
         (r#"text "Note" visibility="hidden""#, true),
@@ -937,26 +963,24 @@ component App:
         ),
     ] {
         let fixture = format!("{two_parents}\ncomponent Note:\n  view:\n    {note}\n");
-        let (dir, mut plan) = compile_ios_plan(&fixture);
-        assert_eq!(plan.component_uses.len(), 2);
-        for reversed in [false, true] {
-            if reversed {
-                plan.component_uses.swap(0, 1);
-            }
-            let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
-            let stamped = exact_apple_stamp::popovers::inspect(&wire, |_, _| false);
-            let admitted = admit_ios_plan(&wire, dir.path(), false);
-            assert_eq!(
-                (stamped.refused.is_empty(), admitted.is_ok()),
-                (legal, legal),
-                "note {note:?}, reversed {reversed}: {admitted:?}"
+        check_mounts(&fixture, legal);
+    }
+    let hidden_note = r#"text "Note" visibility="hidden""#;
+    let visible_note = r#"text "Note""#;
+    for (bar, page, legal) in [
+        (hidden_note, visible_note, true),
+        (visible_note, hidden_note, false),
+    ] {
+        let calls = two_parents
+            .replacen("Note()", &format!("Panel():\n                {bar}"), 1)
+            .replace("Note()", &format!("Panel():\n              {page}"));
+        for outlet in ["children", "view:\n        children"] {
+            check_mounts(
+                &format!(
+                    "{calls}\ncomponent Panel:\n  slot\n  view:\n    column:\n      {outlet}\n"
+                ),
+                legal,
             );
-            if !legal {
-                assert!(admitted
-                    .unwrap_err()
-                    .iter()
-                    .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
-            }
         }
     }
     let nested = hidden.replace(
@@ -971,7 +995,7 @@ component App:
         assert_eq!(plan.component_uses.len(), 2);
         let panel = plan.component_slots[0].parent.unwrap();
         let mut parents = std::collections::BTreeSet::new();
-        exact_core_plan::visit_child_sites(&plan, |child, parent, _| {
+        exact_core_plan::Mounts::new(&plan).visit_child_sites(|child, parent, _| {
             if child == panel {
                 parents.insert(parent);
             }

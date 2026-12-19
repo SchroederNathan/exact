@@ -83,12 +83,17 @@ component App:
         let outlet = plan.component_slots[0].parent.unwrap();
         let (_, bytes) = state::work_tests::allocation_work(|| {
             let mut seen = BTreeSet::new();
-            visit_child_sites(&plan, |child, parent, _| {
+            let mounts = crate::Mounts::new(&plan);
+            mounts.visit_child_sites(|child, parent, _| {
                 if parent == outlet {
                     assert!(seen.insert(child));
                 }
             });
             assert_eq!(seen.len(), count);
+            let route = plan.component_uses[0].parent.unwrap();
+            for child in seen {
+                assert!(mounts.ancestors(&plan.node(child)).contains(&route));
+            }
         });
         println!("menu with {count} fills allocated {bytes} bytes");
         bytes
