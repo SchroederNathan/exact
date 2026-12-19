@@ -1,6 +1,8 @@
 package exact.android
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.view.Gravity
@@ -202,6 +204,30 @@ internal class NativeBinding(
         bounds.set(left, top, right - bounds.left, bottom - bounds.top)
     }
 
+    fun paintPageArtwork(canvas: Canvas, node: SceneNode) {
+        val art = instance as? ExactNativeInstance.PageArtwork ?: return
+        if (isHidden || mountedView == null || node.generation != generation || inputToken == null ||
+            node.inputToken !== inputToken || clipQuadPx != null || scale != 1f || rotation != 0f ||
+            widthPx <= 0 || heightPx <= 0 || node.opacity != 1f || node.motion?.hasTransform == true) return
+        val save = canvas.save()
+        try {
+            val w = widthPx.toFloat()
+            val h = heightPx.toFloat()
+            if (!canvas.clipRect(0f, 0f, w, h)) return
+            clipRect?.let {
+                if (!canvas.clipRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat())) return
+            }
+            if (rTLPx > 0f || rTRPx > 0f || rBRPx > 0f || rBLPx > 0f) {
+                val corners = floatArrayOf(rTLPx, rTLPx, rTRPx, rTRPx, rBRPx, rBRPx, rBLPx, rBLPx)
+                canvas.clipPath(Path().apply { addRoundRect(0f, 0f, w, h, corners, Path.Direction.CW) })
+            }
+            art.paintPageArtwork(canvas)
+        } catch (error: Exception) {
+            android.util.Log.w("Exact", ExactNativeViewHost.formatNativeViewErrorLog(tag, "pageArtwork", error))
+        } finally {
+            canvas.restoreToCount(save)
+        }
+    }
 
     fun bindCommand(id: String?, fresh: Boolean = false) {
         if (fresh || id != commandId) {
