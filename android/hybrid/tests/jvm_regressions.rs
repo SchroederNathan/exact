@@ -225,9 +225,6 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
             "reference to removed {class}"
         );
     }
-    if !native_views {
-        assert!(!code.contains("survivingMounts"), "unused mount history");
-    }
     for helper in [
         "beginLayoutPan",
         "startPanVelocity",

@@ -790,7 +790,11 @@ internal object NativeViewOcclusionAndLifecycleTest {
     }
 
     private fun testAncestorCornerRadiusPaintOnlyDeltaBumpsNativeLayoutSeq() {
-        val scene = SceneState().apply { trackNativeViews = true }
+        val scene = SceneState().apply {
+            trackNativeViews = true
+            generation = 1
+            revision = 1
+        }
         val anc = addNode(scene, 1, w = 200f, h = 200f, children = intArrayOf(2))
         anc.bgColor = 0xFFFFFFFF.toInt()
         anc.radiusTL = 8f

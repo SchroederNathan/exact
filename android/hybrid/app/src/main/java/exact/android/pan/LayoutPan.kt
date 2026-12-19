@@ -9,10 +9,11 @@ internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int)
     val id = node.id
     val generation = node.generation
     private val mountedAt = node.mountedAt
+    private val token = node.inputIdentity()
 
     fun mounted(scene: SceneState, root: Int): Boolean {
         val node = scene.nodes[id] ?: return false
-        return node.mountedAt == mountedAt &&
+        return node.inputToken === token && node.mountedAt == mountedAt &&
             isCanvasTargetLive(scene, id, generation, root, captured = true)
     }
 
@@ -22,7 +23,7 @@ internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int)
     }
 
     fun live(scene: SceneState, root: Int) =
-        enabled(scene) && scene.nodes[id]?.mountedAt == mountedAt && isCanvasTargetLive(scene, id, generation, root)
+        enabled(scene) && mounted(scene, root) && isCanvasTargetLive(scene, id, generation, root)
 }
 
 internal abstract class CanvasHitState {
@@ -102,7 +103,7 @@ abstract class CanvasPanState internal constructor() : ScrollSnapHost() {
         interruptedPan = active
     }
 
-    internal fun retireChangedPan(removed: IntArray, renewed: IntArray) {
+    internal fun retireChangedPan(removed: IntArray, renewed: Set<Int>) {
         val pan = interruptedPan ?: activePan ?: return
         if (pan.id in removed || pan.id in renewed) {
             pan.retire()

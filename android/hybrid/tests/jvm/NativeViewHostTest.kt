@@ -1372,6 +1372,9 @@ object NativeViewHostTest {
 
         // 3. Unrelated MASK_TEXT_STR delta does not bump nativeViewLayoutSeq (O(1) sync fast-exit).
         val textDeltaScene = SceneState().apply {
+            // The delta below is a text edit in an existing document.
+            generation = 1
+            revision = 1
             trackNativeViews = true
             nativeViewIds = HashSet(4)
         }

@@ -48,6 +48,7 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
     private class Mount(node: SceneNode) {
         val id = node.id
         private val generation = node.generation
+        private val token = node.inputIdentity()
         private val mountedAt = node.mountedAt
         private val policy = node.motion?.policy ?: 0
         private val gesture = node.gestureSpec
@@ -64,7 +65,8 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
         private val vertical = node.canScrollY
 
         fun matches(node: SceneNode) =
-            node.id == id && node.generation == generation && node.mountedAt == mountedAt &&
+            node.id == id && node.generation == generation && node.inputToken === token &&
+                node.mountedAt == mountedAt &&
                 node.isDisabled == disabled && node.isPointerNone == pointerNone && node.inert == inert &&
                 node.gestureSpec == gesture && (node.motion?.kind ?: 0) == kind && (node.motion?.depth ?: 0) == depth &&
                 node.isReorderHandle == reorder && node.reorderHandleDisabled == reorderDisabled &&
@@ -139,6 +141,7 @@ internal class NativeBinding(
     val container: ExactNativeContainer,
     var generation: Int,
 ) {
+    var inputToken: Any? = null
     val viewport = NativeViewport(container)
     var commandId: String? = null
         private set

@@ -183,6 +183,25 @@ internal class FieldHints(
     val bottom: Float = 0f,
     val left: Float = 0f,
 )
+// A theme refresh rebuilds the node pool. Only active or previously observed
+// input identities and images have work that can span that refresh.
+internal class ObservedMount(node: SceneNode) {
+    val generation = node.generation
+    val mountedAt = node.mountedAt
+    val token = node.inputToken
+}
+
+internal fun SceneState.survivingMounts(removed: IntArray): Map<Int, ObservedMount>? {
+    var observed: HashMap<Int, ObservedMount>? = null
+    for (node in nodes.values) {
+        if (node.inputToken == null && !(HAS_IMAGE_ERRORS && node.kind == KIND_IMAGE)) continue
+        if (node.id in renewed) continue
+        val saved = observed ?: HashMap<Int, ObservedMount>().also { observed = it }
+        saved[node.id] = ObservedMount(node)
+    }
+    for (id in removed) observed?.remove(id)
+    return observed
+}
 
 internal fun SceneState.beginFieldMounts(whole: Boolean): Map<Int, Int>? {
     autofocusRequests = null
@@ -249,31 +268,25 @@ internal fun SceneNode.applyScrollBounds(saved: SavedScroll?, request: ScrollReq
     return scrollX != beforeX || scrollY != beforeY
 }
 
-// A whole snapshot rebuilds the pool. Preserve a native child's full path because
-// any ancestor can own the drag when the contact crosses touch slop.
-internal fun SceneState.survivingMounts(removed: IntArray, renewed: IntArray): Map<Int, Pair<Int, Long>>? {
-    val native = if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nativeViewIds else null
-    if (native.isNullOrEmpty() && (!HAS_IMAGE_ERRORS || imageNodesByUrl.isEmpty()) &&
-        (!LAYOUT_PANS || motionIds.isEmpty())
-    ) return null
-    val saved = HashMap<Int, Pair<Int, Long>>()
-    if (native != null) for (child in native) {
-        var id = child
-        while (id != 0 && id !in saved) {
-            val node = nodes[id] ?: break
-            saved[id] = node.generation to node.mountedAt
-            id = node.parentId
-        }
+/** The visit identifier of the nearest enclosing `SceneEntry` for `nodeId`, or `0L` if unrouted. */
+fun SceneState.enclosingEntryVisit(nodeId: Int): Long {
+    var cur = nodeId
+    var depth = 0
+    val maxSteps = nodes.size
+    while (cur != 0) {
+        entryByNode[cur]?.let { return it.visit }
+        val pid = nodes[cur]?.parentId ?: 0
+        if (pid == 0 || pid == cur || depth >= maxSteps) break
+        cur = pid
+        depth++
     }
-    if (HAS_IMAGE_ERRORS) for (ids in imageNodesByUrl.values) for (id in ids) {
-        val image = nodes[id] ?: continue
-        if (image.kind == KIND_IMAGE) saved[id] = image.generation to image.mountedAt
+    return 0L
+}
+
+fun SceneState.hasEntryVisit(visit: Long): Boolean {
+    if (visit == 0L) return false
+    for (i in 0 until entries.size) {
+        if (entries[i].visit == visit) return true
     }
-    if (LAYOUT_PANS) for (id in motionIds) {
-        val node = nodes[id] ?: continue
-        if ((node.motion?.policy ?: 0) and 4 != 0) saved[id] = node.generation to node.mountedAt
-    }
-    for (id in removed) saved.remove(id)
-    for (id in renewed) saved.remove(id)
-    return saved
+    return false
 }

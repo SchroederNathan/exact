@@ -31,10 +31,15 @@ internal data class CanvasHitResult(
     }
 
     private var axes = 3
-    private class Candidate(val id: Int, val generation: Int, val axes: Int) {
+    private class Candidate(node: SceneNode, val axes: Int) {
+        val id = node.id
+        private val generation = node.generation
+        private val token = node.inputIdentity()
+        fun live(node: SceneNode) = node.generation == generation && node.inputToken === token &&
+            node.isScrollable && !node.inert
         fun scroller(scene: SceneState, axis: Int): SceneNode? {
             if (axes and axis == 0) return null
-            return scene.nodes[id]?.takeIf { it.generation == generation && it.isScrollable && !it.inert }
+            return scene.nodes[id]?.takeIf { live(it) && !scene.isHiddenByCoverOrInert(id) }
         }
     }
     private val candidates = ArrayList<Candidate>(2)
@@ -60,13 +65,13 @@ internal data class CanvasHitResult(
         if (!node.isScrollable || axes == 0) return
         if (axes == ExactCanvasView.SCROLL_AXIS_X && !node.canScrollX) return
         if (axes == ExactCanvasView.SCROLL_AXIS_Y && !node.canScrollY) return
-        candidates.add(Candidate(node.id, node.generation, axes))
+        candidates.add(Candidate(node, axes))
         scrollables.add(node.id)
         if (scrollId == 0) scrollId = node.id
     }
 
     fun live(scene: SceneState, id: Int) =
-        candidates.any { it.id == id && scene.nodes[id]?.generation == it.generation }
+        candidates.any { it.id == id && scene.nodes[id]?.let(it::live) == true }
 
     fun choose(scene: SceneState, dx: Float, dy: Float): ExactCanvasView.ScrollAxisLock {
         val axis = if (horizontalDrag(dx, dy)) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y

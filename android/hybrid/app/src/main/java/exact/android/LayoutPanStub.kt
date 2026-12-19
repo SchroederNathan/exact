@@ -11,7 +11,7 @@ internal typealias CanvasGestureState = CanvasTouchOrigin
 internal typealias CanvasPanState = ScrollSnapHost
 
 internal fun SceneState.interruptPan() {}
-internal fun SceneState.retireChangedPan(removed: IntArray, renewed: IntArray) {}
+internal fun SceneState.retireChangedPan(removed: IntArray, renewed: Set<Int>) {}
 internal fun SceneState.finishInterruptedPan() {}
 
 internal fun includePan(hit: CanvasHitState, node: SceneNode, scrollCount: Int) {}

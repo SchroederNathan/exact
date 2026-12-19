@@ -10,8 +10,6 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 
-private const val TRACK_MOUNTS = EXACT_NATIVE_VIEWS_ENABLED || LAYOUT_PANS || HAS_IMAGE_ERRORS
-
 const val KIND_BOX = 0
 const val KIND_TEXT = 1
 const val KIND_PRESSABLE = 2
@@ -139,6 +137,8 @@ class SceneNode(var id: Int) {
     var placeholder: String = ""
     internal var fieldHints: FieldHints? = null
     internal var mountedAt = 0L
+    internal var inputToken: Any? = null
+    internal fun inputIdentity(): Any = inputToken ?: Any().also { inputToken = it }
     internal var motion: CanvasMotion? = null
     var gestureSpec: String = ""
     var gestureStyleMask: Int = 0
@@ -207,6 +207,7 @@ class SceneNode(var id: Int) {
 
     fun reset(newId: Int) {
         layoutSample = null
+        inputToken = null
         id = newId
         generation = 0; kind = KIND_BOX; role = 0; flags = 0; parentId = 0
         x = 0f; y = 0f; width = 0f; height = 0f
@@ -235,14 +236,6 @@ class SceneNode(var id: Int) {
     companion object {
         val EMPTY_INTS = IntArray(0)
     }
-}
-
-private fun ByteBuffer.readSceneIds(name: String): IntArray {
-    val count = int
-    check(count >= 0 && count <= remaining() / Int.SIZE_BYTES) {
-        "invalid $name count $count (remaining=${remaining()})"
-    }
-    return IntArray(count) { int }
 }
 
 class SceneState : CanvasPanState() {
@@ -276,6 +269,8 @@ class SceneState : CanvasPanState() {
     internal var scrollRequests: HashMap<Int, ScrollRequest>? = null
     val scrollAncestors = HashSet<Int>(32)
     internal val motionIds = HashSet<Int>()
+    internal var renewed: Set<Int> = emptySet()
+        private set
     val gestureNodeIds = HashSet<Int>(8)
     val gestureAncestors = HashSet<Int>(32)
     internal var overflowState: Any? = null
@@ -404,43 +399,75 @@ class SceneState : CanvasPanState() {
         generation = incomingGeneration
         val whole = buf.get().toInt() != 0
 
+        val rootCount = buf.int
+        check(rootCount >= 0 && rootCount <= buf.remaining() / 4) {
+            "invalid root count $rootCount (remaining=${buf.remaining()})"
+        }
         val oldRoots = roots
-        roots = buf.readSceneIds("root")
-        val removedIds = buf.readSceneIds("removed")
-        val renewedIds = buf.readSceneIds("renewed")
-        if (LAYOUT_PANS) retireChangedPan(removedIds, renewedIds)
+        roots = IntArray(rootCount) { buf.int }
 
+        val removedCount = buf.int
+        check(removedCount >= 0 && removedCount <= buf.remaining() / 4) {
+            "invalid removed count $removedCount (remaining=${buf.remaining()})"
+        }
+        val removedIds = IntArray(removedCount) { buf.int }
+
+        val renewedCount = buf.int
+        check(renewedCount >= 0 && renewedCount <= buf.remaining() / 4) {
+            "invalid renewed count $renewedCount (remaining=${buf.remaining()})"
+        }
+        renewed = if (renewedCount == 0) emptySet() else HashSet<Int>(renewedCount).apply {
+            repeat(renewedCount) { add(buf.int) }
+        }
+
+        if (LAYOUT_PANS) retireChangedPan(removedIds, renewed)
         editableChanged = whole
         gesturesChanged = whole
         var scrollableTopologyChanged = whole
-        var parentsChanged = removedIds.isNotEmpty()
-        var nvTopologyTouched = EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews &&
-            (whole || removedIds.isNotEmpty() || !oldRoots.contentEquals(roots))
-        var nvLayoutTouched = nvTopologyTouched
+        var parentsChanged = removedCount != 0
+        var nvLayoutTouched = false
+        var nvTopologyTouched = false
+        if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) {
+            if (whole || removedCount != 0 || !oldRoots.contentEquals(roots)) {
+                nvLayoutTouched = true
+                nvTopologyTouched = true
+            }
+        }
         val trackAx = trackAccessibilityChanges
         val touchedIds = if (trackAx) (_axTouchedIds ?: HashSet<Int>(16).also { _axTouchedIds = it }) else null
         val stateChanged = if (trackAx) (_axStateChanged ?: HashMap<Int, Int>(8).also { _axStateChanged = it }) else null
         if (trackAx) axDeltaSeq++
         if (touchedIds != null && touchedIds.isNotEmpty()) touchedIds.clear()
         if (stateChanged != null && stateChanged.isNotEmpty()) stateChanged.clear()
-        axTopologyChanged = !trackAx || whole || removedIds.isNotEmpty() || !oldRoots.contentEquals(roots)
+        axTopologyChanged = !trackAx || whole || removedCount != 0 || !oldRoots.contentEquals(roots)
 
-        var savedScrolls: HashMap<Int, SavedScroll>? = null
-        val savedMounts = if (TRACK_MOUNTS && whole && generation == previousGeneration) {
-            survivingMounts(removedIds, renewedIds)
+        val savedMounts = if (whole && generation == previousGeneration) {
+            survivingMounts(removedIds)
         } else null
+        if (!whole && generation != previousGeneration) {
+            for (node in nodes.values) {
+                node.inputToken = null
+                node.scrollX = 0f
+                node.scrollY = 0f
+            }
+            nvLayoutTouched = true
+        }
+        var savedScrolls: HashMap<Int, SavedScroll>? = null
         val priorFields = beginFieldMounts(whole)
         if (whole) {
-            if (scrollableIds.isNotEmpty()) {
-                val renewedSet = if (renewedIds.isNotEmpty()) renewedIds.toHashSet() else null
+            if (generation == previousGeneration && scrollableIds.isNotEmpty()) {
                 for (sid in scrollableIds) {
-                    if (renewedSet != null && renewedSet.contains(sid)) continue
+                    if (sid in renewed || sid in removedIds) continue
                     val prev = nodes[sid] ?: continue
                     if (prev.scrollX != 0f || prev.scrollY != 0f) {
                         val map = savedScrolls ?: HashMap<Int, SavedScroll>(scrollableIds.size).also { savedScrolls = it }
                         map[sid] = SavedScroll(prev.generation, prev.scrollX, prev.scrollY)
                     }
                 }
+            }
+            for (id in removedIds) {
+                layoutMotion.remove(id)
+                scrollRequests?.remove(id)
             }
             clearNodes(hardReset = false)
         } else {
@@ -479,11 +506,18 @@ class SceneState : CanvasPanState() {
         dirtyVisual.clear()
         dirtyPos.clear()
 
-        for (id in renewedIds) {
+        // A renewed id can retain its generation. Its previous presentation
+        // cannot seed the new mount, even when the delta is a whole refresh.
+        for (id in renewed) {
             scrollRequests?.remove(id)
+            layoutMotion.remove(id)
             val node = nodes[id]
             if (node != null) {
                 node.mountedAt = revision
+                node.inputToken = null
+                if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews && node.kind == KIND_NATIVE_VIEW) nvLayoutTouched = true
+                node.motion = null
+                if (motionIds.remove(id)) gesturesChanged = true
                 if (node.isScrollable) {
                     if (node.scrollX != 0f || node.scrollY != 0f) {
                         if (trackAx) axTopologyChanged = true
@@ -576,14 +610,16 @@ class SceneState : CanvasPanState() {
 
             if ((mask and MASK_GEOM) != 0) {
                 val nextGeneration = buf.int
-                if (isNew || node.generation != nextGeneration) node.mountedAt = revision
+                if (isNew || node.generation != nextGeneration) {
+                    val previous = savedMounts?.get(id)?.takeIf { it.generation == nextGeneration }
+                    node.mountedAt = previous?.mountedAt ?: revision
+                    node.inputToken = previous?.token
+                    node.scrollX = 0f
+                    node.scrollY = 0f
+                }
                 if (node.generation != nextGeneration && id in gestureNodeIds) gesturesChanged = true
                 node.generation = nextGeneration
                 node.kind = buf.get().toInt() and 0xFF
-                if (TRACK_MOUNTS) {
-                    val prior = savedMounts?.get(id)
-                    if (prior?.first == nextGeneration) node.mountedAt = prior.second
-                }
                 node.role = buf.get().toInt() and 0xFF
                 node.flags = buf.int
                 check((node.flags and (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) != (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) {
@@ -835,7 +871,9 @@ class SceneState : CanvasPanState() {
                     if (geomOrClip) nvLayoutTouched = true
                 }
             }
-            if (mask and MASK_GEOM != 0 && !isNew) layoutMotion.geometry(node, oldGen, oldParent, oldX, oldY, oldW, oldH)
+            if (mask and MASK_GEOM != 0 && !isNew && (renewed.isEmpty() || id !in renewed)) {
+                layoutMotion.geometry(node, oldGen, oldParent, oldX, oldY, oldW, oldH)
+            }
             if (oldParent != node.parentId) parentsChanged = true
             val scrolled = node.isScrollable && node.applyScrollBounds(savedScrolls?.get(id), request)
             if (node.isScrollable) {
@@ -1375,29 +1413,6 @@ class SceneState : CanvasPanState() {
 
     /** The split column `id`'s entry is drawn in (its offset and width), or null. */
     fun columnOf(id: Int): SceneEntry? = entryByNode[id]?.takeIf { it.colW > 0f && it.modalGroup == 0 }
-
-    /** The visit identifier of the nearest enclosing `SceneEntry` for `nodeId`, or `0L` if unrouted. */
-    fun enclosingEntryVisit(nodeId: Int): Long {
-        var cur = nodeId
-        var depth = 0
-        val maxSteps = nodes.size
-        while (cur != 0) {
-            entryByNode[cur]?.let { return it.visit }
-            val pid = nodes[cur]?.parentId ?: 0
-            if (pid == 0 || pid == cur || depth >= maxSteps) break
-            cur = pid
-            depth++
-        }
-        return 0L
-    }
-
-    fun hasEntryVisit(visit: Long): Boolean {
-        if (visit == 0L) return false
-        for (i in 0 until entries.size) {
-            if (entries[i].visit == visit) return true
-        }
-        return false
-    }
 
     fun isHiddenByCoverOrInert(nodeId: Int, rootOverride: Int = 0): Boolean {
         var cur = nodeId

@@ -514,7 +514,8 @@ internal class ExactNativeViewHost private constructor(
             val unsupported = !projection.supportsSeparateSurface() &&
                 resolveFactory(spec.tag).requiresSeparateSurface()
             var binding = bindings[id]
-            if (binding != null && binding.generation != node.generation) {
+            if (binding != null && (binding.generation != node.generation || binding.inputToken !== node.inputToken)) {
+                binding.inputToken = node.inputIdentity()
                 binding.generation = node.generation
                 teardownInstance(binding)
             }
@@ -583,7 +584,8 @@ internal class ExactNativeViewHost private constructor(
             existing.container.bgColor = node.bgColor
             if (!existing.isHidden) punchInvalidationNeeded = true
             hideBinding(existing)
-            if (existing.generation != node.generation) {
+            if (existing.generation != node.generation || existing.inputToken !== node.inputToken) {
+                existing.inputToken = node.inputIdentity()
                 existing.generation = node.generation
                 teardownInstance(existing)
                 if (failClosed) {
@@ -682,6 +684,7 @@ internal class ExactNativeViewHost private constructor(
             forwardTouchToCanvas = route::forward
         }
         val binding = NativeBinding(nodeId = id, container = container, generation = node.generation).apply {
+            inputToken = node.inputIdentity()
             this.isHidden = startHidden
         }
         container.onAccessibilityReconcile = {
@@ -842,7 +845,7 @@ internal class ExactNativeViewHost private constructor(
                     if (!destroyed && !shared.destroyed && binding.nonce == mine) {
                         val liveNode = scene.nodes[binding.nodeId]
                         if (liveNode != null &&
-                            liveNode.generation == binding.generation &&
+                            liveNode.generation == binding.generation && liveNode.inputToken === binding.inputToken &&
                             !binding.isInert &&
                             !binding.isDisabled
                         ) {
@@ -857,7 +860,8 @@ internal class ExactNativeViewHost private constructor(
                 }
                 shared.enqueueEvent {
                     if (!destroyed && binding.nonce == mine && !shared.destroyed &&
-                        scene.nodes[binding.nodeId]?.generation == binding.generation && size != (w to h)
+                        scene.nodes[binding.nodeId]?.let { it.generation == binding.generation && it.inputToken === binding.inputToken } == true &&
+                        size != (w to h)
                     ) {
                         size = w to h
                         shared.onIntrinsicSize?.invoke(scene.revision, binding.nodeId, binding.generation, w, h)
