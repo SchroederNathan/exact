@@ -25,11 +25,14 @@ fn table_baselines_come_from_the_edge_rows_even_with_captions() {
         let mut solvers = registry();
         solvers.table = solvers.grid;
         let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
-        job.start(root, ConstraintSpace::default(), Solver::Table)
-            .unwrap();
-        let (id, _, spent) = finish(&mut job, budget);
-        assert!(spent <= budget);
-        let table = job.arena().get(id);
+        let layout = |job: &mut LayoutJob| {
+            job.start(root, ConstraintSpace::default(), Solver::Table)
+                .unwrap();
+            let (id, _, spent) = finish(job, budget);
+            assert!(spent <= budget);
+            job.arena().get(id)
+        };
+        let table = layout(&mut job);
         assert_eq!(table.size.height, px(52));
         assert_eq!(table.baselines.first, Some(px(23)));
         assert_eq!(table.baselines.last, Some(px(38)));
@@ -46,15 +49,27 @@ fn table_baselines_come_from_the_edge_rows_even_with_captions() {
                 job.write(move |tree| tree.set_style(cell, updated)),
                 WriteDisposition::Applied
             );
-            job.start(root, ConstraintSpace::default(), Solver::Table)
-                .unwrap();
-            let (id, _, spent) = finish(&mut job, budget);
-            assert!(spent <= budget);
-            let edited = job.arena().get(id);
+            let edited = layout(&mut job);
             assert_eq!(edited.size, table.size);
             assert_eq!(edited.baselines.first, Some(px(23)));
             assert_eq!(edited.baselines.last, Some(px(last)));
         }
+
+        // Host tables represent cells as ordinary blocks and export grid baselines.
+        assert_eq!(
+            job.write(move |tree| {
+                for cell in [items[1], items[2]] {
+                    let mut style = tree.style(cell).clone();
+                    style.display = Display::Block;
+                    tree.set_style(cell, style);
+                }
+            }),
+            WriteDisposition::Applied
+        );
+        let blocks = layout(&mut job);
+        assert_eq!(blocks.size, table.size);
+        assert_eq!(blocks.baselines.first, Some(px(7)));
+        assert_eq!(blocks.baselines.last, Some(px(45)));
     }
 }
 

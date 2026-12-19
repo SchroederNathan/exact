@@ -143,7 +143,7 @@ impl GridFrame {
         let lines = &mut self.baselines;
         let first = (row.start, column);
         let last = (row.end, column);
-        if lines.from_cells {
+        if self.placement.as_ref().unwrap().has_table_cells {
             // Each row without a shared baseline uses the furthest cell
             // content edge, regardless of column order (CSS 2 §17.5.3).
             if style.display == Display::TableCell {

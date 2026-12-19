@@ -116,8 +116,6 @@ enum Pending {
 
 #[derive(Default)]
 struct GridBaselines {
-    /// Only explicit cells can supply a table row baseline.
-    from_cells: bool,
     first: Option<((usize, usize), LayoutUnit)>,
     last: Option<((usize, usize), LayoutUnit)>,
     /// Distance from a grid line, by axis and alignment edge.
@@ -1035,9 +1033,6 @@ impl GridFrame {
     ) {
         let parent = self.geometry.as_ref().unwrap();
         let item = self.item(index);
-        let style = ctx.tree.style(item.node);
-        self.baselines.from_cells |= style.display == Display::TableCell
-            && ctx.tree.style(ctx.node).display == Display::Table;
         let (size, lines) = ctx
             .arena
             .with(id, |f| (logical_size(parent.writing, f.size), f.baselines));
@@ -1046,6 +1041,7 @@ impl GridFrame {
                 continue;
             };
             let track = self.range(item, axis);
+            let style = ctx.tree.style(item.node);
             if cyclic_baseline(
                 style,
                 axis ^ usize::from(geometry.space.orthogonal_flow),
