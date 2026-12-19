@@ -176,37 +176,29 @@ pub(super) fn native_paragraph(
             .map(|r| r.node)
             .collect()
     });
-    for at in ancestor_nodes(p, Some(id), None) {
+    ancestor_nodes(p, Some(id), None).into_iter().all(|at| {
+        use crate::vocab::NodeType::{Control, Pressable, Text, TextInput};
+        use crate::vocab::StyleId as S;
         let node = p.node(at);
-        if promoted.contains(&at.0)
-            || (at != id
-                && matches!(
-                    NodeType::from_wire(node.node_type),
-                    Some(
-                        NodeType::Control
-                            | NodeType::Pressable
-                            | NodeType::Text
-                            | NodeType::TextInput
-                    )
-                ))
-        {
+        let control = matches!(
+            NodeType::from_wire(node.node_type),
+            Some(Control | Pressable | Text | TextInput)
+        );
+        if at != id && control {
             return false;
         }
-        for binding in node.bindings.iter().map(|b| p.binding(b)) {
-            use crate::vocab::StyleId as S;
-            if binding.kind == BindingKind::Style
-                && matches!(
-                    S::from_bit(binding.id.into()),
-                    Some(S::OverflowWrap | S::TextAlign)
-                )
-                && !promoted.is_empty()
-                && crate::direct(&p.code_at(binding.expr), Opcode::Str).is_none()
-            {
-                return false;
-            }
-        }
-    }
-    true
+        promoted.is_empty()
+            || (!promoted.contains(&at.0)
+                && !node.bindings.iter().any(|id| {
+                    let b = p.binding(id);
+                    b.kind == BindingKind::Style
+                        && matches!(
+                            S::from_bit(b.id.into()),
+                            Some(S::OverflowWrap | S::TextAlign)
+                        )
+                        && crate::direct(&p.code_at(b.expr), Opcode::Str).is_none()
+                }))
+    })
 }
 
 /// A foreground text filter draws the label's own ink, including its font and colour.

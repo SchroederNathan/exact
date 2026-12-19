@@ -376,6 +376,7 @@ admission! {
     }
     // Literal none leaves plain labels and the listed UIKit controls unchanged.
     // A passive box can exclude its contents from a UIKit selection group.
+    // UIKit and Android can select a group of passive labels together.
     plain_text_none {
         UserSelect,
         OutlineStyle => uikit(TextInput),

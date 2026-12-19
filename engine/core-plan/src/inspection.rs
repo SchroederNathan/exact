@@ -866,19 +866,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let has_list_props = has_prop(vocab::PropId::Virtualized)
         || has_prop(vocab::PropId::InitialItemCount)
         || has_prop(vocab::PropId::ReachMargin);
-    for n in p.nodes.iter() {
-        if let Some(parent) = n.parent {
-            children[parent.0 as usize] += 1;
-        }
+    for parent in p.nodes.iter().filter_map(|n| n.parent) {
+        children[parent.0 as usize] += 1;
     }
     // Region arms, component bodies and slot fills mount children outside the direct node table.
     let mount_parents = core::cell::LazyCell::new(|| {
-        p.regions
-            .iter()
-            .filter_map(|r| r.parent)
-            .chain(p.component_uses.iter().filter_map(|u| u.parent))
-            .chain(p.component_slots.iter().filter_map(|s| s.parent))
-            .collect::<alloc::collections::BTreeSet<_>>()
+        style_selection::mount_parents(p).collect::<alloc::collections::BTreeSet<_>>()
     });
     let fixed_children = |i: usize, count| {
         children[i] == count && !mount_parents.contains(&exact_plan::NodesId(i as u32))
@@ -1244,9 +1237,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
                 && !(uikit && uikit_inert(p, &n, &b))
-                && !(uikit
-                    && links.native.is_some_and(|n| n.selection_groups)
-                    && selectable_group(p, node_id, &b))
+                && !(selectable_group(p, node_id, &b)
+                    && (uikit && links.native.is_some_and(|n| n.selection_groups)
+                        || (android
+                            && cfg!(any(not(exact_core_product), exact_android_selection))
+                            && sites::native_paragraph(p, node_id, &mut glyph_sites)
+                            && !cfg!(all(exact_android_canvas, exact_tier2_text))
+                            && glyph_sites.as_ref().is_some_and(|sites| sites.is_empty())
+                            && style_selection::canvas_group(p, node_id))))
                 && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !(apple
                     && links.native.is_some_and(|n| n.selectable_paragraphs)

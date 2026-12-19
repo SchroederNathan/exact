@@ -464,13 +464,16 @@ pub(super) fn require_presenters(
     {
         return Err("scrolldragstart requires the native UIKit scroll delegate".into());
     }
-    if scene.is_none() && exact_core_plan::uses_text_selection(p) {
-        return Err("selectable paragraphs require a native Apple text presenter".into());
+    let host = native_target.map(|t| t.host);
+    if scene.is_none()
+        && host != Some(AdmissionHost::AndroidCanvas)
+        && exact_core_plan::uses_text_selection(p)
+    {
+        return Err("selectable paragraphs require a native text presenter".into());
     }
     if scene.is_none() && super::plan_uses_gradient(p) {
         return Err("linear backgrounds require a native LinearGradient presenter".into());
     }
-    let host = native_target.map(|t| t.host);
     if host == Some(AdmissionHost::AndroidCanvas) {
         if let Some(issue) = android_style_refusals(p).next() {
             return Err(format!("{} {}", issue.message, issue.repair));
