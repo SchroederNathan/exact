@@ -968,55 +968,54 @@ class ExactCanvasView(
         }
 
         if (node.isScrollable) {
-            val scSave = canvas.save()
-            canvas.clipRect(0f, 0f, wPx, hPx)
-            val scrollX = node.scrollX
-            val scrollY = node.scrollY
-            canvas.translate(-(scrollX * density).roundToInt().toFloat(), -(scrollY * density).roundToInt().toFloat())
-            val visLeft = scrollX - 64f
-            val visRight = scrollX + node.shownWidth + 64f
-            val visTop = scrollY - 64f
-            val visBottom = scrollY + hPx / density + 64f
-            for (cid in node.children) {
-                val child = scene.nodes[cid] ?: continue
-                if (child.isCovered && !(ExactPredictiveBack.ENABLED && drawPbFrame != null && predictiveBack?.phase != ExactPredictiveBack.Phase.SETTLING_COMMIT && predictiveBack?.isIncomingNode(child.id) == true)) continue
-                val cgt = gestures.transformFor(child.id)
-                val cdx = scene.transforms.dx(child) + (cgt?.tx ?: 0f)
-                val cdy = scene.transforms.dy(child) + (cgt?.ty ?: 0f)
-                val ch = cgt.heightOr(child.shownHeight)
-                val nvBranch = nativeViewsEnabled && nativeViewAncestorCheck?.invoke(child.id) == true
-                if (!nvBranch && !isRotatedOverlayChild(child, cgt) && child.canCull(scene, cgt) && (child.shownX + cdx + child.shownWidth < visLeft ||
-                    child.shownX + cdx > visRight || child.shownY + cdy + ch < visTop || child.shownY + cdy > visBottom)) continue
-                val invCull = EXACT_NATIVE_VIEWS_ENABLED && cgt != null && (cgt.rotateDeg != 0f || cgt.scale != 1f)
-                drawNode(
-                    canvas,
-                    child,
-                    canCache = true,
-                    cacheDepth = 0,
-                    clipLeftDp = if (invCull) Float.NEGATIVE_INFINITY else visLeft - (child.shownX + cdx),
-                    clipRightDp = if (invCull) Float.POSITIVE_INFINITY else visRight - (child.shownX + cdx),
-                    clipTopDp = if (invCull) Float.NEGATIVE_INFINITY else visTop - (child.shownY + cdy),
-                    clipBottomDp = if (invCull) Float.POSITIVE_INFINITY else visBottom - (child.shownY + cdy),
-                    suppressVideoPunch = suppressVideoPunch,
-                )
-            }
-            canvas.restoreToCount(scSave)
-
-            if (node.id == activeScrollId &&
-                drawOverscrollEdges(canvas, wPx, hPx, edges[0], edges[2], edges[3], edges[1])
-            ) {
-                postInvalidateOnAnimation()
-            }
-        } else if (node.children.isNotEmpty() && node.kind != KIND_SVG) {
-            val clipSave = if (node.clipEnabled) {
-                canvas.save().also {
-                    canvas.clipRect(
-                        node.clipX * density,
-                        node.clipY * density,
-                        (node.clipX + node.clipW) * density,
-                        (node.clipY + node.clipH) * density,
+            val owner = if (node.id == activeScrollId && !suppressVideoPunch) edgeOwner else null
+            val more = drawScrollViewport(
+                canvas, node, owner, wPx, hPx, Build.VERSION.SDK_INT >= 31, edges,
+                underlay = { hasNativeViewDescendant || hasVideoDescendant },
+                overlay = {},
+            ) { target ->
+                val scSave = target.save()
+                target.clipRect(0f, 0f, wPx, hPx)
+                val scrollX = node.scrollX
+                val scrollY = node.scrollY
+                target.translate(-(scrollX * density).roundToInt().toFloat(), -(scrollY * density).roundToInt().toFloat())
+                val visLeft = scrollX - 64f
+                val visRight = scrollX + node.shownWidth + 64f
+                val visTop = scrollY - 64f
+                val visBottom = scrollY + hPx / density + 64f
+                for (cid in node.children) {
+                    val child = scene.nodes[cid] ?: continue
+                    if (child.isCovered && !(ExactPredictiveBack.ENABLED && drawPbFrame != null && predictiveBack?.phase != ExactPredictiveBack.Phase.SETTLING_COMMIT && predictiveBack?.isIncomingNode(child.id) == true)) continue
+                    val cgt = gestures.transformFor(child.id)
+                    val cdx = scene.transforms.dx(child) + (cgt?.tx ?: 0f)
+                    val cdy = scene.transforms.dy(child) + (cgt?.ty ?: 0f)
+                    val ch = cgt.heightOr(child.shownHeight)
+                    val nvBranch = nativeViewsEnabled && nativeViewAncestorCheck?.invoke(child.id) == true
+                    if (!nvBranch && !isRotatedOverlayChild(child, cgt) && child.canCull(scene, cgt) && (child.shownX + cdx + child.shownWidth < visLeft ||
+                        child.shownX + cdx > visRight || child.shownY + cdy + ch < visTop || child.shownY + cdy > visBottom)) continue
+                    val invCull = cgt != null && (cgt.rotateDeg != 0f || cgt.scale != 1f)
+                    drawNode(
+                        target,
+                        child,
+                        canCache = true,
+                        cacheDepth = 0,
+                        clipLeftDp = if (invCull) Float.NEGATIVE_INFINITY else visLeft - (child.shownX + cdx),
+                        clipRightDp = if (invCull) Float.POSITIVE_INFINITY else visRight - (child.shownX + cdx),
+                        clipTopDp = if (invCull) Float.NEGATIVE_INFINITY else visTop - (child.shownY + cdy),
+                        clipBottomDp = if (invCull) Float.POSITIVE_INFINITY else visBottom - (child.shownY + cdy),
+                        suppressVideoPunch = suppressVideoPunch,
+                        parentXPx = originXPx,
+                        parentYPx = originYPx,
+                        // Scroll translation is rounded separately on the target.
+                        alignNative = false,
                     )
                 }
+                target.restoreToCount(scSave)
+            }
+            if (more) postInvalidateOnAnimation()
+        } else if (node.kind != KIND_SVG && node.children.isNotEmpty()) {
+            val clipSave = if (node.clipEnabled) {
+                canvas.save().also { primitives.clipOverflow(canvas, node, hasRadius, roundedBox) }
             } else {
                 -1
             }

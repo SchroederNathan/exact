@@ -78,6 +78,7 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(imageError, IMAGE_ERROR, "image error wire ordinal")
         testLayoutPan(pan, release, cancel)
         testSymbolPixelEdges()
+        testCanvasFling()
         testTextBaselinePhase()
         testTranslationHitTargets()
         testParagraphRuns()

@@ -55,6 +55,14 @@ public class Canvas {
         return false;
     }
 
+    public void drawRenderNode(RenderNode node) {
+        throw new AssertionError("software canvas cannot draw a RenderNode");
+    }
+
+    public void rotate(float degrees) {
+        rotate(degrees, 0f, 0f);
+    }
+
     public int save() {
         int count = stack.size() + 1;
         stack.push(new Frame(matrix, clipL, clipT, clipR, clipB, null, 255));

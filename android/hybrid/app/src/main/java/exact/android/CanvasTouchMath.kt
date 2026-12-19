@@ -2,11 +2,13 @@ package exact.android
 
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RenderNode
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.widget.EdgeEffect
 import android.widget.OverScroller
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 internal typealias NativeViewPreLayerPunch = (
@@ -285,47 +287,64 @@ internal fun pointInsideRoundedNativeNode(
         !pointOutsideClosedRoundedCorners(localX, localY, node.shownWidth, effH, rTL, rTR, rBR, rBL)
 }
 
-internal fun drawOverscrollEdges(
+// A stretch affects the RecordingCanvas's entire RenderNode, even across save/restore.
+// Record just the moving content. The fixed background, refresh indicator and siblings
+// stay on the parent. Never share a stretched display list with the row cache.
+internal inline fun drawScrollViewport(
     canvas: Canvas,
-    wPx: Float,
-    hPx: Float,
-    topEdge: EdgeEffect,
-    bottomEdge: EdgeEffect,
-    leftEdge: EdgeEffect,
-    rightEdge: EdgeEffect,
+    node: SceneNode,
+    owner: Any?,
+    w: Float,
+    h: Float,
+    stretch: Boolean,
+    edges: Array<EdgeEffect>,
+    underlay: () -> Boolean,
+    overlay: () -> Unit,
+    paint: (Canvas) -> Unit,
 ): Boolean {
-    var needsInvalidate = false
-    if (!topEdge.isFinished) {
-        val es = canvas.save()
-        topEdge.setSize(wPx.roundToInt(), hPx.roundToInt())
-        if (topEdge.draw(canvas)) needsInvalidate = true
-        canvas.restoreToCount(es)
+    val active = owner != null && owner === node.inputToken && edges.any { !it.isFinished }
+    if (!active || !stretch || !canvas.isHardwareAccelerated) {
+        paint(canvas)
+        overlay()
+        return active && drawOverscrollEdges(canvas, w, h, edges)
     }
-    if (!bottomEdge.isFinished) {
-        val es = canvas.save()
-        canvas.translate(wPx, hPx)
-        canvas.rotate(180f)
-        bottomEdge.setSize(wPx.roundToInt(), hPx.roundToInt())
-        if (bottomEdge.draw(canvas)) needsInvalidate = true
-        canvas.restoreToCount(es)
+    // Native children sit behind ordered CLEARs. Their screen-space holes cannot
+    // follow a stretched display list.
+    if (w <= 0f || h <= 0f || underlay()) {
+        edges.forEach { it.finish() }
+        paint(canvas)
+        overlay()
+        return false
     }
-    if (!leftEdge.isFinished) {
-        val es = canvas.save()
-        canvas.rotate(270f)
-        canvas.translate(-hPx, 0f)
-        leftEdge.setSize(hPx.roundToInt(), wPx.roundToInt())
-        if (leftEdge.draw(canvas)) needsInvalidate = true
-        canvas.restoreToCount(es)
+    // View resets stretch before each recording. A standalone node has no public reset.
+    val port = RenderNode("scroll")
+    port.setPosition(0, 0, ceil(w).toInt(), ceil(h).toInt())
+    val target = port.beginRecording(port.width, port.height)
+    val more = try {
+        paint(target)
+        drawOverscrollEdges(target, w, h, edges)
+    } finally {
+        port.endRecording()
     }
-    if (!rightEdge.isFinished) {
-        val es = canvas.save()
-        canvas.rotate(90f)
-        canvas.translate(0f, -wPx)
-        rightEdge.setSize(hPx.roundToInt(), wPx.roundToInt())
-        if (rightEdge.draw(canvas)) needsInvalidate = true
-        canvas.restoreToCount(es)
+    canvas.drawRenderNode(port)
+    overlay()
+    return more
+}
+
+internal fun drawOverscrollEdges(canvas: Canvas, w: Float, h: Float, edges: Array<EdgeEffect>): Boolean {
+    var more = false
+    for (side in edges.indices) {
+        val edge = edges[side]
+        if (edge.isFinished) continue
+        val save = canvas.save()
+        canvas.translate(if (side == 1 || side == 2) w else 0f, if (side >= 2) h else 0f)
+        canvas.rotate(side * 90f)
+        val across = side % 2 != 0
+        edge.setSize((if (across) h else w).roundToInt(), (if (across) w else h).roundToInt())
+        more = edge.draw(canvas) || more
+        canvas.restoreToCount(save)
     }
-    return needsInvalidate
+    return more
 }
 
 internal inline fun isNodeOccludedByOpaqueChild(
