@@ -284,6 +284,10 @@ component App:
         let (_, body) = html.split_once("<main ").unwrap();
         let (initial, _) = body.split_once("</main>").unwrap();
         assert_eq!(initial.matches("role=\"tabpanel\"").count(), 2);
+        assert!(
+            !initial.contains("data-k=\"window-rail\""),
+            "a tab panel must adopt the visit itself, dev={development}"
+        );
         for tab in ["home", "other"] {
             assert!(initial.contains(&format!("id=\"panel-{tab}\"")));
         }

@@ -745,12 +745,14 @@ fn emit_checked(
             }
         }
     }
-    // The live plan emits the full document list, without the runner's window wrappers.
+    // The outlet adopts visits as direct children. A window rail would be
+    // adopted as the first visit and leave its old row inside the new one.
     let cold_mount = *live
         && node.node_type == NodeType::List
-        && node.props.bool(PropId::Virtualized) == Some(true);
+        && node.props.bool(PropId::Virtualized) == Some(true)
+        && !crate::list_window::visit_list(plan, site);
     let window = cold_mount
-        .then(|| crate::list_window::initial_pitch(plan, site))
+        .then(|| crate::list_window::pitch(plan, site))
         .flatten();
     if cold_mount
         && window.is_none()
