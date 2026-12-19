@@ -92,7 +92,7 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
                 (LAYOUT_PANS || scene.scrollableIds.isNotEmpty())
             ) {
                 val field = scene.nodes[id] ?: return@setOnTouchListener false
-                val hit = CanvasHitResult()
+                val hit = CanvasHitResult(rootOverride = canvas.renderRootOverride)
                 var node = field
                 for (depth in 0 until scene.nodes.size) {
                     hit.include(node)

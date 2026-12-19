@@ -307,6 +307,26 @@ final class CanvasHandoffTest {
         finishFrame(100);
     }
 
+    private void sheetOverCoveredPage() {
+        registerSheet(false);
+        var page = new SceneNode(4);
+        page.setFlags(FLAG_COVERED);
+        page.setChildren(new int[]{1});
+        scene.getNodes().put(4, page);
+        scene.setRoots(new int[]{4});
+        var sheet = scene.getNodes().get(1);
+        sheet.setParentId(4);
+        sheet.setFlags(FLAG_DIALOG_ROOT);
+        canvas.setRenderRootOverride(1);
+        drag();
+        sheet.setFlags(FLAG_DIALOG_ROOT | FLAG_COVERED);
+        canvas.onSceneUpdated();
+        owner(ACTION_MOVE, 220);
+        owner(ACTION_UP, 220);
+        expect(list.getScrollY() == 40 && moves.equals(List.of(40f)),
+                "a covered sheet kept scrolling");
+    }
+
     private void horizontalSnap() {
         list.setContentWidth(700);
         list.setReportsScrollX(true);
@@ -1352,6 +1372,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().listRemovedBeforeSheet();
         new CanvasHandoffTest().snapAfterCancel();
         new CanvasHandoffTest().horizontalSnap();
+        new CanvasHandoffTest().sheetOverCoveredPage();
         new CanvasHandoffTest().sheetRemovedBeforeLift();
         new CanvasHandoffTest().sheetReplacedDuringDrag();
         new CanvasHandoffTest().interruptedAfterRemoval();
