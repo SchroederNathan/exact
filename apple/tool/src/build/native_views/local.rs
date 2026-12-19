@@ -21,6 +21,7 @@ pub struct Packages {
     pub purposes: BTreeMap<String, String>,
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
+    remote_notifications: bool,
     pub(super) installed_abi: bool,
     pub(super) resident: bool,
     pub views: bool,
@@ -159,6 +160,9 @@ fn resolve_packages(
         let access = local::apple_access(app, id, target, &schema.slices[0].grants)?;
         result.purposes.extend(access.purposes);
         result.callbacks.extend(access.schemes);
+        result.remote_notifications |= target == Target::Ios
+            && !schema.operations.is_empty()
+            && access.names.iter().any(|name| name == "notifications.push");
         let grants = access
             .names
             .iter()
@@ -444,7 +448,7 @@ impl Packages {
         let mut registry = String::new();
         self.register_routes(&mut registry);
         let (mut args, mut search) = self.compile_providers(ctx, mode, &flags, &mut registry)?;
-        self.emit_registration(&mut registry, mode);
+        self.emit_registration(&mut registry, mode, ctx.sdk_name == "macosx");
         // Providers see only the SDKs. Only registration imports the selected
         // providers, so a removed provider cannot leak into a later build.
         search.extend(["-I".into(), ctx.out.display().to_string()]);
@@ -600,9 +604,27 @@ impl Packages {
         Ok((args, search))
     }
 
-    fn emit_registration(&self, registry: &mut String, mode: Composition<'_>) {
+    fn receives_push(&self) -> bool {
+        self.calls && self.remote_notifications
+    }
+
+    fn emit_registration(&self, registry: &mut String, mode: Composition<'_>, mac: bool) {
         let installed = matches!(mode, Composition::Installed(_));
         let separate = !matches!(mode, Composition::Embedded);
+        // An installed host must ask its current app registration, never the template app.
+        if !mac && (self.installed_abi || installed || self.receives_push()) {
+            let access = if separate {
+                "@inline(never) public "
+            } else {
+                ""
+            };
+            writeln!(
+                registry,
+                "{access}func exactReceivesPush() -> Bool {{ {} }}",
+                self.receives_push()
+            )
+            .unwrap();
+        }
         if self.calls || installed {
             super::calls::registry(&self.operations, &self.commands, separate, registry);
         }
@@ -675,6 +697,11 @@ impl Packages {
             if self.installed_abi || !self.callbacks.is_empty() {
                 runtime.push(sdk.join("ExactAuthentication.swift"));
             }
+            if ctx.sdk_name != "macosx" && (self.installed_abi || self.receives_push()) {
+                runtime.push(sdk.join("RemoteNotifications.swift"));
+                runtime.push(sdk.join("ExactRemoteRegistration.swift"));
+                sources.push(root().join("apple/native-views/RemotePush.swift"));
+            }
             ctx.compile("ExactAppModules", &runtime, &[], Product::PublicAPI, &flags)?;
             args.extend(strings(&["-L", &ctx.out.display().to_string()]));
             if separate {
@@ -707,7 +734,7 @@ impl Packages {
             sources.push(host.join("NativeMount.swift"));
             sources.extend(self.legacy.iter().cloned());
         }
-        self.emit_registration(&mut registry, mode);
+        self.emit_registration(&mut registry, mode, ctx.sdk_name == "macosx");
         if separate {
             if ctx.sdk_name == "macosx" {
                 flags.truncate(1);
@@ -738,6 +765,10 @@ type Report = {
   values: option<number>[],
 }
 ";
+
+#[cfg(test)]
+#[path = "push_tests.rs"]
+mod push_tests;
 
 #[cfg(test)]
 #[path = "local_tests.rs"]

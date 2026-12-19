@@ -10,6 +10,7 @@ void exact_mac_calls_close(void *);\n";
 
 pub const HEADER: &str = "\
 void exact_app_modules_take(void *, void *, bool, void (*)(void *, uint64_t, uint64_t, uint64_t, uint64_t, bool, const uint8_t *, size_t, const uint8_t *, size_t), void (*)(void *, uint64_t));\n\
+size_t exact_app_modules_location(const uint8_t *, size_t, uint8_t *, size_t);\n\
 bool exact_app_modules_live(void *, uint64_t);\n\
 bool exact_app_modules_publish(void *, uint64_t, const uint8_t *, size_t);\n\
 bool exact_app_modules_reply(void *, uint64_t, bool, const uint8_t *, size_t);\n";

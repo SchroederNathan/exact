@@ -1272,6 +1272,10 @@ fn scene_activity_preserves_url_components_and_window_precedence() {
         .unwrap();
     let end = start + delegate[start..].find("\n}").unwrap() + "\n}".len();
     let fallback = &delegate[start..end];
+    let tap = delegate
+        .lines()
+        .find(|line| line.contains("func stageRemoteTap<"))
+        .unwrap();
     let support = include_str!("../swift/WindowHost.swift")
         .lines()
         .find(|line| line.contains("func supportsWindowRestoration("))
@@ -1295,6 +1299,8 @@ struct UIWindowScene {}
 func makeWindowScreen(_ scene: UIWindowScene) -> ScreenController { ScreenController() }
 struct Context { let url: URL }
 struct Options { let userActivities: [NSUserActivity]; let urlContexts: [Context] }
+enum UIScene { typealias ConnectionOptions = Options }
+TAP_FALLBACK
 struct Session { let stateRestorationActivity: NSUserActivity? }
 func freshWindowLocation(_ controller: ScreenController) -> String { "/gallery?x=1#top" }
 final class ScreenController: UIViewController {
@@ -1361,6 +1367,7 @@ print(supportsWindowRestoration(UIViewController()))
         .replace("METHOD", method)
         .replace("FIELDS", fields)
         .replace("SUPPORT", support)
+        .replace("TAP_FALLBACK", tap)
         .replace("FALLBACK", fallback)
         .replace("CONNECT", connect);
     let result = std::process::Command::new("xcrun")

@@ -85,6 +85,28 @@ fn rejected(kind: CallFailureKind, message: String) -> Reply {
 
 type Ticket = <CoreEngine as Engine>::Capability;
 
+/// A remote tap supplies a local route, never a callback or an external URL.
+///
+/// # Safety
+/// Input and output are disjoint, live byte buffers of the given lengths.
+#[no_mangle]
+pub unsafe extern "C" fn exact_app_modules_location(
+    input: *const u8,
+    len: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> usize {
+    let Ok(raw) = super::read(input, len) else {
+        return 0;
+    };
+    let route = exact_engine_api::location_of(raw);
+    if route.starts_with("//") || output.is_null() || route.len() > capacity {
+        return 0;
+    }
+    std::ptr::copy_nonoverlapping(route.as_ptr(), output, route.len());
+    route.len()
+}
+
 /// Owned call data for a synchronous Swift callback, or for the AppKit worker mailbox.
 pub enum Notice {
     Cancel(u64),

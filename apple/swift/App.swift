@@ -105,6 +105,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         controller.location = freshWindowLocation(controller)
       }
     }
+    stageRemoteTap(controller, options)
     prepareAppTransport(controller)
     observeWallClock(controller)
     #if FIELD_KEYS
@@ -295,7 +296,7 @@ class ScreenController: LaunchScreen {
       installAppTransport(self, session)
       installIbexCarrier(self, session)
       #if !RESIDENT
-        session.open(location, launching: true)
+        if !openRemoteTap(self, session) { session.open(location, launching: true) }
         if i == 0, let activity = restorationActivity {
           restorationActivity = nil
           _ = session.restoreWindowActivity(activity)
@@ -649,6 +650,8 @@ private func observedKeyboardOverlap<V: UIView>(_: V) -> CGRect? { nil }
   false
 }
 
+@inline(__always) private func stageRemoteTap<T>(_: T, _: UIScene.ConnectionOptions) {}
+@inline(__always) private func openRemoteTap<T>(_: T, _: SessionView) -> Bool { false }
 @inline(__always) private func sceneLocation<T: UIViewController>(
   _ controller: T, _ raw: String, _ entries: @autoclosure () -> Int
 ) -> String? { raw }

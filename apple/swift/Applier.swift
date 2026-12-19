@@ -674,7 +674,7 @@ final class SessionView: UIView {
       }
     #endif
     let opened = openAppSession(self, session, location, launching: launching)
-    let refusal = opened ? nil : sessionError()
+    let refusal = opened ? nil : openingError(self, sessionError)
     if let refusal {
       if launching {
         let root: StaticString = "/"
@@ -959,6 +959,7 @@ private func closeDeliveryHost<T: UIView>(_: T) {}
 @inline(__always)
 private func closeAuthHost<T: UIView>(_: T) {}
 
+@inline(__always) private func openingError<T>(_: T, _ read: () -> String) -> String { read() }
 @inline(__always) private func closeRowRasterHost<T: UIView>(_: T) {}
 @inline(__always) private func buttonOpening<T: UIView>(_: T, _ open: Bool) -> Bool { open }
 @inline(__always) private func prepareButtonMetrics<T: UIView>(

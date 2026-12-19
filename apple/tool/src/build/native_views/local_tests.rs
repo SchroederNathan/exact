@@ -59,6 +59,7 @@ component App:
     let local = ios(&plan, root).unwrap();
     assert!(local.providers[0].bindings.contains("AsyncStream<String>"));
     assert!(local.calls);
+    assert!(!local.remote_notifications);
 }
 
 #[test]

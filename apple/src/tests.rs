@@ -1,4 +1,26 @@
 use super::*;
+
+#[cfg(feature = "app-modules")]
+#[test]
+fn remote_push_location_uses_the_local_router() {
+    let read = |input: &[u8], cap: usize| {
+        let mut out = vec![0; cap];
+        let src = input.as_ptr();
+        let dst = out.as_mut_ptr();
+        let len = unsafe { app_modules::exact_app_modules_location(src, input.len(), dst, cap) };
+        String::from_utf8(out[..len].to_vec()).unwrap()
+    };
+    let target = "/workflows/run?x=a%20b#job-j";
+    for prefix in ["https://example.invalid", "scheme:/", "scheme://", ""] {
+        let url = format!("{prefix}{target}");
+        assert_eq!(read(url.as_bytes(), 128), target);
+    }
+    assert_eq!(read(b"login://callback?q=x", 64), "/callback?q=x");
+    assert_eq!(read(b"//remote.invalid/elsewhere", 128), "");
+    assert_eq!(read(b"/workflows/r", 1), "");
+    assert_eq!(read(&[0xff], 32), "");
+}
+
 struct Measured;
 impl Platform for Measured {
     fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
