@@ -189,6 +189,8 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
     let mut hosts = vec![
         "exact.android.ExactActivity",
         "exact.android.ExactCanvasView",
+        "exact.android.FieldScrollLayout",
+        "exact.android.FieldScrollLayout$Contact",
         "exact.android.GestureController",
         "exact.android.CanvasHitResult",
         "exact.android.SceneState",

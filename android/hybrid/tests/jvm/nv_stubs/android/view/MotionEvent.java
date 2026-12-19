@@ -14,6 +14,7 @@ public final class MotionEvent {
     private long downTime;
     private long eventTime;
     private int action;
+    private int pointerId;
     private float x;
     private float y;
     private float rawX;
@@ -37,13 +38,17 @@ public final class MotionEvent {
     }
 
     public static MotionEvent obtain(MotionEvent o) {
-        return new MotionEvent(o.downTime, o.eventTime, o.action, o.x, o.y, o.rawX, o.rawY, o.source);
+        MotionEvent copy = new MotionEvent(o.downTime, o.eventTime, o.action, o.x, o.y, o.rawX, o.rawY, o.source);
+        copy.pointerId = o.pointerId;
+        return copy;
     }
 
     public void recycle() { recycled = true; }
     public void setAction(int action) { this.action = action; }
     public int getMetaState() { return 0; }
     public int getAction() { return action; }
+    public int getPointerId(int index) { return pointerId; }
+    public void setPointerIdForTest(int id) { pointerId = id; }
     public int getPointerCount() { return 1; }
     public int getActionMasked() { return action & 0xff; }
     public float getX() { return x; }

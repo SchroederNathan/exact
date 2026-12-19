@@ -53,31 +53,42 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
         val edit: EditText,
         val scene: SceneState,
         val canvas: ExactCanvasView,
-        val id: Int,
-        val generation: Int,
+        field: SceneNode,
         val hit: CanvasHitResult,
-        down: MotionEvent,
+        event: MotionEvent,
     ) {
-        val rawX = down.rawX
-        val rawY = down.rawY
-        val x = down.x + edit.left - canvas.left
-        val y = down.y + edit.top - canvas.top
+        val root = canvas.renderRootOverride
+        private val document = scene.generation
+        private val id = field.id
+        private val generation = field.generation
+        private val mountedAt = field.mountedAt
+        // Capture the original pointer and screen sample before the sheet moves.
+        val down = MotionEvent.obtain(event).apply {
+            offsetLocation((edit.left - canvas.left).toFloat(), (edit.top - canvas.top).toFloat())
+        }
         var scrolling = false
 
-        fun canHandOff(dx: Float, dy: Float): Boolean {
+        fun canHandOff(dx: Float, dy: Float, pan: Boolean): Boolean {
             if (dx >= abs(dy) || edit.canScrollVertically(if (dy < 0) 1 else -1)) return false
-            if (!isCanvasTargetLive(scene, id, generation, canvas.renderRootOverride)) return false
+            if (root != canvas.renderRootOverride || document != scene.generation ||
+                scene.nodes[id]?.mountedAt != mountedAt || !isCanvasTargetLive(scene, id, generation, root)
+            ) return false
+            if (pan) return true
             val lock = hit.choose(scene, dx, abs(dy))
             return lock.axis == ExactCanvasView.SCROLL_AXIS_Y && scene.nodes[lock.nodeId]?.canScrollY == true
         }
     }
 
     private var contact: Contact? = null
+        set(value) {
+            field?.down?.recycle()
+            field = value
+        }
 
     fun watch(edit: EditText, id: Int, scene: SceneState, canvas: ExactCanvasView) {
         edit.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) &&
-                scene.scrollableIds.isNotEmpty()
+                (LAYOUT_PANS || scene.scrollableIds.isNotEmpty())
             ) {
                 val field = scene.nodes[id] ?: return@setOnTouchListener false
                 val hit = CanvasHitResult()
@@ -87,8 +98,8 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
                     if (node.id == canvas.renderRootOverride) break
                     node = scene.nodes[node.parentId] ?: break
                 }
-                if (hit.scrollId != 0) {
-                    contact = Contact(edit, scene, canvas, id, field.generation, hit, event)
+                if (hit.scrollId != 0 || (LAYOUT_PANS && hit.hasPan)) {
+                    contact = Contact(edit, scene, canvas, field, hit, event)
                 }
             }
             false
@@ -108,14 +119,13 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
                 contact = null
                 return super.dispatchTouchEvent(event)
             }
-            val dx = abs(event.rawX - c.rawX)
-            val dy = event.rawY - c.rawY
+            val dx = abs(event.rawX - c.down.rawX)
+            val dy = event.rawY - c.down.rawY
             if (!ExactCanvasView.exceededTouchSlop(dx, dy, canvas.touchSlop.toFloat())) return super.dispatchTouchEvent(event)
-            // A pan can claim a diagonal before the list crosses vertical slop.
-            if (maxOf(dx, abs(dy)) <= canvas.touchSlop &&
-                (!LAYOUT_PANS || c.hit.choosePan(c.scene, canvas.renderRootOverride, dx, dy) == null)
-            ) return super.dispatchTouchEvent(event)
-            if (!c.canHandOff(dx, dy)) {
+            // A vertical pan can claim a diagonal before a list crosses axis slop.
+            val pan = LAYOUT_PANS && dx < abs(dy) && c.hit.choosePan(c.scene, c.root, dx, dy) != null
+            if (!pan && maxOf(dx, abs(dy)) <= canvas.touchSlop) return super.dispatchTouchEvent(event)
+            if (!c.canHandOff(dx, dy, pan)) {
                 contact = null
                 return super.dispatchTouchEvent(event)
             }
@@ -127,18 +137,7 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
                 cancel.recycle()
             }
             c.scrolling = true
-            val down = MotionEvent.obtain(
-                event.downTime, event.downTime, MotionEvent.ACTION_DOWN,
-                c.rawX, c.rawY, event.metaState,
-            )
-            try {
-                // Keep the original screen sample when mapping the field down into a moving sheet.
-                down.setLocation(c.x, c.y)
-                down.source = event.source
-                canvas.handleTouch(down, c.hit)
-            } finally {
-                down.recycle()
-            }
+            canvas.handleTouch(c.down, c.hit)
         }
         val mapped = MotionEvent.obtain(event)
         try {

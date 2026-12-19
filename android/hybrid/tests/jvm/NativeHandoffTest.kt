@@ -1,6 +1,7 @@
 package exact.android
 
 import android.content.Context
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.VelocityTracker.Sample
@@ -145,6 +146,7 @@ internal object NativeHandoffTest {
         stationaryReleaseAfterRelocation()
         panVelocityAfterHandoff()
         fieldInOffsetSheet()
+        fieldInPanOnlySheet()
         nativeInMovingSheet()
     }
 
@@ -336,6 +338,99 @@ internal object NativeHandoffTest {
             val expected = if (dy > dx) listOf(29 to "$dx,$dy") else emptyList()
             check(sent == expected) { "Field drag $dx,$dy sent $sent" }
         }
+    }
+
+    private fun fieldInPanOnlySheet() {
+        val source = InputDevice.SOURCE_TOUCHSCREEN or InputDevice.SOURCE_STYLUS
+        fun drag(
+            policy: Int = 12,
+            dx: Float = 0f,
+            dy: Float = 40f,
+            diagonal: Boolean = false,
+            editorScroll: Boolean = false,
+            secondPointer: Boolean = false,
+            elapsed: Long = 20L,
+            afterDown: Fixture.() -> Unit = {},
+        ): List<String> = with(Fixture(Context())) {
+            child.kind = KIND_FIELD
+            pane.flags = FLAG_DIALOG_ROOT
+            pane.motion = CanvasMotion(0, 0, policy, 0f, 0f, 1f, null)
+            canvas.renderRootOverride = pane.id
+            check(scene.scrollableIds.isEmpty() && !pane.isScrollable)
+            val sheet = FieldScrollLayout(context)
+            val calls = ArrayList<String>()
+            val field = object : EditText(context) {
+                override fun canScrollVertically(direction: Int) = editorScroll
+                override fun onTouchEvent(event: MotionEvent): Boolean {
+                    calls.add("field:" + event.actionMasked)
+                    return true
+                }
+            }
+            sheet.addView(field)
+            sheet.watch(field, child.id, scene, canvas)
+            val controller = GestureController()
+            controller.scene = scene
+            controller.canvasRoot = pane.id
+            controller.onCommit = { id, kind, payload ->
+                check(id == pane.id && kind == 29 && payload == "$dx,$dy")
+                calls.add("pan")
+            }
+            var hit: CanvasHitResult? = null
+            var origin: MotionEvent? = null
+            canvas.fieldTouch = { event, initial ->
+                calls.add("canvas:" + event.actionMasked)
+                check(event.getPointerId(0) == 7 && event.source == source && !event.recycled)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        origin = event
+                        hit = checkNotNull(initial)
+                        check(initial.scrollId == 0 && initial.hasPan)
+                        controller.rememberTouchOrigin(event)
+                    }
+                    MotionEvent.ACTION_MOVE -> check(controller.beginLayoutPan(hit, event, 10f, 10f) {})
+                }
+                true
+            }
+            fun send(action: Int, x: Float, y: Float, time: Long) {
+                val event = MotionEvent.obtain(1L, 1L + time, action, 10f + x, 10f + y, 0)
+                event.setPointerIdForTest(7)
+                event.source = source
+                check(sheet.dispatchTouchEvent(event))
+                check(!event.recycled)
+                event.recycle()
+            }
+            send(MotionEvent.ACTION_DOWN, 0f, 0f, 0L)
+            afterDown()
+            if (secondPointer) send(MotionEvent.ACTION_POINTER_DOWN, 0f, 0f, 5L)
+            if (diagonal) send(MotionEvent.ACTION_MOVE, 13f, 12f, 10L)
+            send(MotionEvent.ACTION_MOVE, dx, dy, elapsed)
+            send(MotionEvent.ACTION_UP, dx, dy, elapsed + 1)
+            check(origin?.recycled != false)
+            calls
+        }
+        val transferred = listOf("field:0", "field:3", "canvas:0", "canvas:2", "pan", "canvas:1")
+        val retained = listOf("field:0", "field:2", "field:1")
+        val vertical = drag()
+        check(vertical == transferred) { "Pan-only sheet got $vertical" }
+        check(drag(diagonal = true) == listOf("field:0", "field:2") + transferred.drop(1))
+        check(drag(dx = 12f, dy = 13f) == transferred)
+        check(drag(policy = 14, dy = -40f) == transferred)
+        check(drag(policy = 15) == retained)
+        check(drag(dx = 40f, dy = 1f) == retained)
+        check(drag(dy = 2f) == retained)
+        check(drag(elapsed = 500L) == retained)
+        check(drag(editorScroll = true) == retained)
+        check(drag(secondPointer = true) == listOf("field:0", "field:5", "field:2", "field:1"))
+        check(drag { pane.flags = pane.flags or FLAG_DISABLED } == retained)
+        check(drag { pane.flags = pane.flags or FLAG_COVERED } == retained)
+        check(drag { pane.opacity = 0f } == retained)
+        check(drag { pane.mountedAt++ } == retained)
+        check(drag { pane.inert = true } == retained)
+        check(drag { pane.motion = null } == retained)
+        check(drag { pane.textFlags = 32 } == retained)
+        check(drag { child.mountedAt++ } == retained)
+        check(drag { scene.generation++ } == retained)
+        check(drag { canvas.renderRootOverride = 0 } == retained)
     }
 
     private fun panVelocityAfterHandoff() {
