@@ -1,6 +1,5 @@
 package exact.android.images
 
-import exact.android.OwnerGate
 import exact.android.SceneNode
 import exact.android.SceneState
 
@@ -23,21 +22,13 @@ internal var ImageStore.errors: ImageErrors
     get() = error("image errors were not selected")
     set(_) = error("image errors were not selected")
 
-internal class ImageErrors(stillFailed: (ImageCacheKey) -> Boolean) {
+internal class ImageErrors(includeLoads: Boolean = false, stillFailed: (ImageCacheKey) -> Boolean) {
     fun drain() {}
     fun clear() {}
     fun failed(keys: Collection<ImageCacheKey>) {}
     fun decoded(keys: Set<ImageCacheKey>, missed: Collection<ImageCacheKey>?) {}
     fun sync(live: List<ImageDemandSpec>, scene: SceneState?) = false
-    fun offer(spec: ImageDemandSpec) = false
+    fun offer(spec: ImageDemandSpec, loaded: Boolean = false) = false
 }
 
 internal fun ImageStore.suspendImageErrors() {}
-
-internal fun ImageStore.dispatchImageErrors(
-    scene: SceneState,
-    owner: OwnerGate,
-    handle: () -> Long,
-    nowMs: () -> Long,
-    settle: (() -> Unit) -> Unit,
-) {}

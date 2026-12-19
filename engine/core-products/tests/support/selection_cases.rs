@@ -80,6 +80,23 @@ pub fn cases() -> impl Iterator<Item = &'static Case> {
 
 const CASES: &[Case] = &[
     (
+        "outline",
+        r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="apply"
+      if shown:
+        for i in range(2) key=i:
+          row outline="none":
+            text "Caption"
+"#,
+        r#" outline="none""#,
+        "",
+    ),
+    (
         "route-colour",
         r#"routes nav:
   tab home "/"

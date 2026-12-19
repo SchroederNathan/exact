@@ -157,7 +157,7 @@ internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
     }
 }
 
-internal fun EditText.fieldInsets(style: FieldStyle?, density: Float, multiline: Boolean, heightPx: Int) {
+internal fun GrowingEditText.fieldInsets(style: FieldStyle?, density: Float, multiline: Boolean, heightPx: Int) {
     val horizontal = if (multiline) 0f else 10f
     val leftDp = style?.left ?: horizontal
     val topDp = style?.top ?: 0f
@@ -170,6 +170,6 @@ internal fun EditText.fieldInsets(style: FieldStyle?, density: Float, multiline:
         setPadding(left, top, right, bottom)
     }
     if (!multiline || !isLayoutRequested) return
-    val limit = if (heightPx - top - bottom < 2 * lineHeight) 1 else Int.MAX_VALUE
+    val limit = textareaLineLimit(this, heightPx - top - bottom)
     if (maxLines != limit) maxLines = limit
 }

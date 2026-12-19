@@ -185,7 +185,7 @@ class ImageStore(
 
     init {
         if (HAS_IMAGE_ERRORS) {
-            errors = ImageErrors { key ->
+            errors = ImageErrors(includeLoads = true) { key ->
                 cache.get(key) == null && appImages[key] == null && flights[key.url]?.awaiting(key) != true
             }
         }
@@ -243,7 +243,10 @@ class ImageStore(
             val url = pendingUrls.poll() ?: break
             out.add(url)
         }
-        if (HAS_IMAGE_ERRORS) errors.drain()
+        if (HAS_IMAGE_ERRORS && !shutdown.get()) {
+            errors.drain()
+            flushTargets()
+        }
     }
 
     fun onTrimMemory(level: Int) {
@@ -258,13 +261,16 @@ class ImageStore(
     fun syncSceneNodes(liveSpecs: List<ImageDemandSpec>, scene: SceneState? = null) {
         if (shutdown.get()) return
         if (HAS_IMAGE_ERRORS && errors.sync(liveSpecs, scene)) notifyBatch()
-        val liveUrls = HashSet<String>(liveSpecs.size)
+        // Invalidate a previous app-file miss before requesting this mount's decode.
+        retainImages(liveSpecs.mapTo(HashSet(liveSpecs.size)) { it.url })
         for (spec in liveSpecs) {
-            if (spec.url.isEmpty() || spec.url.startsWith("exact-vec:")) continue
-            liveUrls.add(spec.url)
+            if (spec.url.isEmpty()) continue
+            if (spec.url.startsWith("exact-vec:")) {
+                if (HAS_IMAGE_ERRORS && errors.offer(spec, loaded = true)) notifyBatch()
+                continue
+            }
             requestIfNeeded(spec.key(), spec.priority, spec)
         }
-        retainImages(liveUrls)
     }
 
     private fun retainImages(liveUrls: Set<String>) {
@@ -303,7 +309,14 @@ class ImageStore(
         val assetPath = if (isHttp || appFile) null else bundledAssetPath(url)
         var candidate: Flight
         while (true) {
-            if (shutdown.get() || cache.get(key) != null || (appFile && !appImages.wanted(key))) return
+            if (shutdown.get()) return
+            if (if (appFile) !appImages.wanted(key) else cache.get(key) != null) {
+                if (HAS_IMAGE_ERRORS && target != null) {
+                    val loaded = !appFile || appImages[key] != null
+                    if (errors.offer(target, loaded)) notifyBatch()
+                }
+                return
+            }
             if (!appFile && ((!isHttp && assetPath == null) || failures.suppressed(key, SystemClock.uptimeMillis()))) {
                 if (HAS_IMAGE_ERRORS && target != null && errors.offer(target)) notifyBatch()
                 return

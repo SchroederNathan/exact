@@ -121,11 +121,6 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return guide?.safeAreaLayoutGuide.layoutFrame ?? bounds
     #endif
   }
-  private func recordStackChange(_ outlet: UInt32) {
-    #if NATIVE_HINTS && DEVELOPMENT
-      worked("navigation-stack", outlet)
-    #endif
-  }
   func presentEntries(animatePush: Bool = false) throws {
     guard let snapshot = snapshot else { return }
     let entries = snapshot.entries
@@ -153,6 +148,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       prepareTabStack(self, outlet, group)
       stacks[outlet] = group.map(modalEntryController)
     }
+    func recordStackChange(_ outlet: UInt32) {
+      #if NATIVE_HINTS && DEVELOPMENT
+        worked("navigation-stack", outlet)
+      #endif
+    }
     // Decide before retiring visits. A replacement can look like a push after removal.
     let mainUncovered =
       desiredModals.isEmpty && hostViewController()?.presentedViewController == nil
@@ -162,8 +162,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       deferred.insert(outlet)
       modals.needsEntryReconcile = true
     }
-    for (outlet, nav) in navigation {
-      if deferred.contains(outlet) { continue }
+    for (outlet, nav) in navigation where !deferred.contains(outlet) {
       if let coordinator = nav.transitionCoordinator, isInteractiveTransition(coordinator) {
         deferred.insert(outlet)
         let desiredStack =
@@ -223,19 +222,22 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         navigation[outlet] = nav
       }
       if pendingPops[outlet] != nil || deferred.contains(outlet) { continue }
-      if let group = groups[outlet],
-        syncSplitColumns(
-          outlet, group, animatePush: animateTransitions && mainUncovered,
-          { self.modalEntryController($0) },
-          { self.makeNavigationController(outlet: $0) })
+      let group = groups[outlet] ?? []
+      if syncSplitColumns(
+        outlet, group, animatePush: animateTransitions && mainUncovered,
+        { self.modalEntryController($0) }, makeNavigationController)
       {
         continue
       }
       if nav.viewControllers != stack {
         recordStackChange(outlet)
         if pushes.contains(outlet), let destination = stack.last {
-          pushAnimated(destination, groups[outlet]?.last, on: nav)
+          pushAnimated(destination, group.last, on: nav)
           continue
+        }
+        // Placement reads the first controller's safe area before bar items are installed.
+        if nav.topViewController == nil, hidesNavigationBar(self, group) {
+          nav.isNavigationBarHidden = true
         }
         nav.setViewControllers(stack, animated: false)
       }
@@ -1314,17 +1316,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
 }
 @MainActor @inline(__always)
 private func prepareTabStack<T: UIView>(_: T, _: UInt32, _: [ExactSceneEntry]) {}
-@inline(__always)
+private func hidesNavigationBar<T: UIView>(_: T, _: [ExactSceneEntry]) -> Bool { false }
 private func needsFullscreenBackdrop<T: UIView>(_: T, _: UInt32) -> Bool { false }
-@inline(__always)
 private func tabBarOwnsOutletHook<T: UIView>(_: T, _: UInt32) -> Bool { false }
-@inline(__always)
 private func layoutTabBarHostHook<T: UIView>(_: T) {}
-@inline(__always)
 private func restoreExitOrderHook<T: UIView>(_: T) {}
-@inline(__always)
 private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
-@inline(__always)
 private func applyModalBackGuardsHook<T: UIView, G>(_: T, _: G) {}
 @MainActor @inline(__always)
 func deferPendingNavigationBarHidden(

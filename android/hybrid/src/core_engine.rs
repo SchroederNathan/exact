@@ -88,8 +88,14 @@ fn from_plan(
             };
         }
         require! {
+            exact_android_open_url => exact_core_plan::open_url_required,
+                "Android openURL requires --cfg exact_android_open_url";
             exact_canvas_images => exact_core_link::plan_uses_images,
                 "plan uses node.Image, which requires --cfg exact_canvas_images on android/hybrid";
+            exact_native => exact_core_link::plan_uses_image_events,
+                "Android image handlers require --cfg exact_native";
+            all(exact_native, exact_field_sizing) => exact_core_link::plan_uses_growing_textarea,
+                "Android field-sizing=\"content\" requires --cfg exact_native --cfg exact_field_sizing";
             exact_video => exact_core_link::plan_uses_video,
                 "plan uses node.Video, which requires --cfg exact_video on android/hybrid";
             any(not(target_os = "android"), all(exact_native, exact_dialogs, exact_route_sheets))
@@ -112,6 +118,8 @@ fn from_plan(
         require! {
             exact_android_reveals => exact_core_plan::element_reveal_required,
                 "Android element scrolling requires the reveal presenter";
+            exact_list_reveals => exact_core_plan::list_seek_required,
+                "Android keyed scrollIntoView requires --cfg exact_list_reveals";
             all(exact_native, exact_android_keyframes) => exact_core_link::plan_uses_android_keyframes,
                 "Android keyframe animations require the selected canvas presenter";
             all(exact_native, exact_layout_motion) => exact_core_plan::presentation::uses_layout_motion,

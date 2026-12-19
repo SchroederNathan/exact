@@ -1,11 +1,21 @@
 package exact.android
 
+import android.app.Activity
+import android.app.Dialog
+import android.graphics.Color
 import android.os.Build
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.FrameLayout
+import android.widget.TextView
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
+import exact.android.ExactDialogHost.DialogSpec
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import kotlin.math.min
 
 /**
  * Pure per-dialog state machine for bottom-sheet / centered-modal Predictive Back previews,
@@ -184,17 +194,23 @@ internal fun decodeDialogTail(
     }
     check(buf.remaining() >= 4) { "truncated EXDG dialog tail header" }
     val count = buf.int
-    check(count >= 0 && count <= buf.remaining() / 12) { "invalid EXDG dialog count $count" }
+    check(count >= 0 && count <= buf.remaining() / 13) { "invalid EXDG dialog count $count" }
     val rows = ArrayList<ExactDialogHost.DialogSpec>(count.coerceAtMost(256))
     for (i in 0 until count) {
-        check(buf.remaining() >= 12) { "truncated EXDG dialog row header" }
+        check(buf.remaining() >= 13) { "truncated EXDG dialog row header" }
         val node = buf.int
         val generation = buf.int
         val kind = buf.get().toInt() and 0xFF
         val commanded = buf.get().toInt() != 0
         val closedby = buf.get().toInt() and 0xFF
         val open = buf.get().toInt() != 0
+        val grabber = buf.get().toInt() and 0xFF
+        check(grabber <= GRABBER_HIDDEN) { "invalid EXDG dialog grabber $grabber" }
         val title = readDialogUtf8(buf)
+        val detents = readDialogUtf8(buf)
+        if (detents.isNotEmpty()) {
+            parseSheetDetents(detents)
+        }
         val message = readDialogUtf8(buf)
         check(buf.remaining() >= 4) { "truncated EXDG action count" }
         val actCount = buf.int
@@ -224,7 +240,9 @@ internal fun decodeDialogTail(
                 commanded = commanded,
                 closedby = closedby,
                 open = open,
+                grabber = grabber,
                 title = title,
+                detents = detents,
                 message = message,
                 actions = actions,
             ),
@@ -270,5 +288,174 @@ internal object Api34SheetBackCallback {
             override fun onBackCancelled() = onCancelled()
             override fun onBackInvoked() = onInvoked()
         }
+    }
+}
+
+private fun easeSheetProgress(rawProgress: Float): Float {
+    val clamped = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
+    if (clamped <= 0f) return 0f
+    if (clamped >= 1f) return 1f
+    val inv = 1f - clamped
+    return 1f - inv * inv * inv
+}
+
+internal fun computeSheetPredictiveBackFrame(
+    rawProgress: Float,
+    swipeEdge: Int,
+    cardWidthPx: Float,
+    cardHeightPx: Float,
+    density: Float,
+    centered: Boolean,
+    baseDim: Float,
+): ExactDialogHost.Companion.SheetFrame {
+    val eased = easeSheetProgress(rawProgress)
+    val w = cardWidthPx.coerceAtLeast(1f)
+    val h = cardHeightPx.coerceAtLeast(1f)
+    val dim = (baseDim * (1f - 0.35f * eased)).coerceIn(0f, 1f)
+    return if (centered) {
+        val edgeSign = if (swipeEdge == 1) -1f else 1f
+        ExactDialogHost.Companion.SheetFrame(
+            scaleX = 1f - 0.08f * eased,
+            scaleY = 1f - 0.08f * eased,
+            txPx = edgeSign * min(12f * density, w * 0.04f) * eased,
+            tyPx = 0f,
+            pivotXPx = w * 0.5f,
+            pivotYPx = h * 0.5f,
+            dimAmount = dim,
+        )
+    } else {
+        ExactDialogHost.Companion.SheetFrame(
+            scaleX = 1f - 0.04f * eased,
+            scaleY = 1f - 0.08f * eased,
+            txPx = 0f,
+            tyPx = min(48f * density, h * 0.12f) * eased,
+            pivotXPx = w * 0.5f,
+            pivotYPx = h,
+            dimAmount = dim,
+        )
+    }
+}
+
+internal class PreservedRestore(
+    val parentDialogId: Int,
+    val fieldFocus: ExactFieldHost.SavedFieldFocus?,
+    val axFocus: Long,
+    val generation: Int = 0,
+    val wasAlert: Boolean = false,
+    val ownFieldFocus: ExactFieldHost.SavedFieldFocus? = null,
+    val ownAxFocus: Long = 0L,
+    val ownLiveState: CanvasAccessibility.SavedLiveTrackingState? = null,
+    val ownSelectedDetentIndex: Int = 0,
+)
+
+internal class PresentedDialog(
+    val dialog: Dialog,
+    val isAlert: Boolean,
+    var spec: DialogSpec,
+    val hasPromptField: Boolean = false,
+    val sheetCanvas: ExactCanvasView? = null,
+    val sheetCard: FrameLayout? = null,
+    val sheetBackdrop: FrameLayout? = null,
+    val sheetFieldHost: ExactFieldHost? = null,
+    val detentState: SheetDetentState? = null,
+    val promptFieldFrame: FrameLayout? = null,
+    val alertMessageView: TextView? = null,
+    val alertAdapter: AlertActionAdapter? = null,
+    var restoreParentDialogId: Int = 0,
+    var restoreFieldFocus: ExactFieldHost.SavedFieldFocus? = null,
+    var restoreAxFocus: Long = 0L,
+    var backCallback: OnBackInvokedCallback? = null,
+    var backCallbackGen: Int = 0,
+    var predictiveBack: SheetPredictiveBackState? = null,
+    var predictiveBackTransformed: Boolean = false,
+    var lastDimAmount: Float = spec.dim,
+    var backPending: Boolean = false,
+    var cancelRunnable: Runnable? = null,
+    var programmaticDismiss: Boolean = false,
+    var replacedByRecreation: Boolean = false,
+    var lastCardW: Int = -1,
+    var lastCardH: Int = -1,
+    var lastAvailW: Int = -1,
+    var lastAvailH: Int = -1,
+    var backdropInsetsApplied: Boolean = false,
+    var lastCardGravity: Int = 0,
+    var lastSurfaceBg: Int = Int.MIN_VALUE,
+    var lastTopRadius: Float = -1f,
+    var lastBottomRadius: Float = -1f,
+) {
+    val detentCard get() = sheetCard as? SheetCardLayout
+    var sheetNativeViewHost: NativeViewHostSlot? = null
+
+    fun destroySheetNativeViews() {
+        if (!EXACT_NATIVE_VIEWS_ENABLED) return
+        val views = sheetNativeViewHost ?: return
+        sheetNativeViewHost = null
+        try {
+            views.onDestroyNativeViewHost()
+        } catch (t: Throwable) {
+            android.util.Log.w("Exact", "sheet native view destroy failed error=${t::class.java.simpleName}")
+        }
+    }
+
+    fun dim(amount: Float) {
+        lastDimAmount = amount
+        if (spec.routed) sheetBackdrop?.setBackgroundColor(Color.argb(amount, 0f, 0f, 0f))
+        else dialog.window?.setDimAmount(amount)
+    }
+}
+
+internal class AlertActionAdapter(
+    activity: Activity,
+    private val packageName: String,
+    private val onChoose: (ExactDialogHost.AlertActionSpec) -> Unit,
+) : ArrayAdapter<ExactDialogHost.AlertActionSpec>(activity, android.R.layout.simple_list_item_1, ArrayList()) {
+    private var current: List<ExactDialogHost.AlertActionSpec> = emptyList()
+    private var defaultTextColors: android.content.res.ColorStateList? = null
+
+    fun replaceAll(actions: List<ExactDialogHost.AlertActionSpec>) {
+        current = actions
+        clear()
+        addAll(actions)
+        notifyDataSetChanged()
+    }
+
+    override fun areAllItemsEnabled(): Boolean = false
+
+    override fun isEnabled(position: Int): Boolean = current.getOrNull(position)?.enabled == true
+
+    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+        val view = super.getView(position, convertView, parent) as TextView
+        if (defaultTextColors == null) {
+            defaultTextColors = view.textColors
+        }
+        val act = current.getOrNull(position)
+        if (act != null) {
+            view.text = act.title
+            view.isEnabled = act.enabled
+            view.alpha = if (act.enabled) 1f else 0.38f
+            if (act.style == 2) {
+                view.setTextColor(ExactDialogHost.destructiveButtonColorStateList())
+            } else {
+                defaultTextColors?.let { view.setTextColor(it) }
+            }
+            if (act.testId.isNotEmpty()) {
+                val tid = act.testId
+                view.accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(
+                        host: View,
+                        info: android.view.accessibility.AccessibilityNodeInfo,
+                    ) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.viewIdResourceName = "$packageName:id/$tid"
+                    }
+                }
+            } else {
+                view.accessibilityDelegate = null
+            }
+            view.setOnClickListener {
+                if (act.enabled) onChoose(act)
+            }
+        }
+        return view
     }
 }

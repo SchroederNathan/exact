@@ -23,15 +23,17 @@ data class ImageDemandSpec(
 
 open class ImageErrorState {
     internal lateinit var errors: ImageErrors
+    internal var results: ImageResults? = null
 }
 
 internal fun ImageStore.suspendImageErrors() = errors.suspendDelivery()
 
-internal fun ImageStore.dispatchErrors(post: (ImageDemandSpec, (Boolean) -> Unit) -> Unit) = errors.dispatch(post)
-
 /** Workers report the last outcome per key. Only the UI thread touches mounts and scene state. */
-internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) {
-    private class Mount(var spec: ImageDemandSpec) {
+internal class ImageErrors(
+    private val includeLoads: Boolean = false,
+    private val stillFailed: (ImageCacheKey) -> Boolean,
+) {
+    private class Mount(var spec: ImageDemandSpec, var loaded: Boolean) {
         var demanded = true
         var refusedAt: Long? = null
     }
@@ -42,7 +44,9 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
     private var generation: Int? = null
     private var recovering = false
     private val seen = HashMap<Int, Mount>()
-    private val pending = TreeSet<Int>()
+    // Keep cached hits and failures in arrival order across successive source replacements.
+    private val pending: MutableSet<Int> = if (includeLoads) LinkedHashSet() else TreeSet()
+    val sendingLoad: Boolean get() = sending?.loaded == true
     private var sending: Mount? = null
     // The mount can resize while its callback settles. Only a failed size may retry.
     private var retryKey: ImageCacheKey? = null
@@ -73,14 +77,15 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         val ids = pending.iterator()
         while (ids.hasNext()) {
             val id = ids.next()
-            if (batch[seen.getValue(id).spec.key()] == false) {
+            val mount = seen.getValue(id)
+            if (!mount.loaded && batch[mount.spec.key()] == false) {
                 ids.remove()
                 seen.remove(id)
             }
         }
-        if (true !in batch.values) return
         for (spec in live) {
-            if (batch[spec.key()] == true) offer(spec)
+            val failed = batch[spec.key()] ?: continue
+            if (failed || includeLoads) offer(spec, loaded = !failed)
         }
     }
 
@@ -172,12 +177,18 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
         return !node.inert && !node.isDisabled
     }
 
-    fun offer(spec: ImageDemandSpec): Boolean {
+    fun offer(spec: ImageDemandSpec, loaded: Boolean = false): Boolean {
         seen[spec.node]?.let {
-            if (it === sending && retryKey == null && it.spec.key() == spec.key()) retryKey = spec.key()
+            if (it === sending && retryKey == null && it.spec.key() == spec.key()) {
+                retryKey = spec.key()
+                it.loaded = loaded
+            } else if (loaded && (it === sending || spec.node in pending)) {
+                // If the error has not reached the owner yet, retry as a load after recovery.
+                it.loaded = true
+            }
             return false
         }
-        val mount = Mount(spec)
+        val mount = Mount(spec, loaded)
         seen[spec.node] = mount
         pending.add(spec.node)
         return eligible(mount)
@@ -189,6 +200,12 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
 
     fun canPost(target: ImageDemandSpec) = unresolved(target.key()) && queued === target
 
+    fun canPost(node: Int, generation: Int, loaded: Boolean): Boolean {
+        val target = queued ?: return false
+        if (target.node != node || target.generation != generation) return false
+        return (loaded || unresolved(target.key())) && queued === target
+    }
+
     private fun next(): Mount? {
         val ids = pending.iterator()
         while (ids.hasNext()) {
@@ -196,7 +213,7 @@ internal class ImageErrors(private val stillFailed: (ImageCacheKey) -> Boolean) 
             val mount = seen.getValue(id)
             if (!eligible(mount)) continue
             ids.remove()
-            if (unresolved(mount.spec.key())) return mount
+            if (mount.loaded || unresolved(mount.spec.key())) return mount
             seen.remove(id)
         }
         return null

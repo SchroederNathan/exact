@@ -9,15 +9,16 @@ fn main() {
     let android = has("ANDROID_CANVAS");
     let dynamic = !has("CORE_PRODUCT");
     let images = android && has("CANVAS_IMAGES");
-    let errors = images && (dynamic || has("CANVAS_IMAGE_ERRORS"));
+    let image_events =
+        images && (dynamic || has("CANVAS_IMAGE_EVENTS") || has("CANVAS_IMAGE_ERRORS"));
     let back = has("BACK_FENCE") || has("DIALOGS");
     for (flag, enabled) in [
         ("exact_canvas_pans", android && dynamic),
-        ("exact_canvas_image_errors", images && dynamic),
+        ("exact_canvas_image_events", image_events),
         ("exact_back_fence_active", std && back),
         (
             "exact_dispatch_receipt",
-            std && (back || errors || android && (dynamic || has("CANVAS_PANS"))),
+            std && (back || image_events || android && (dynamic || has("CANVAS_PANS"))),
         ),
     ] {
         println!("cargo:rustc-check-cfg=cfg({flag})");
@@ -59,6 +60,7 @@ fn sides_visit() -> String {
                 Some("vectors") => "#[cfg(exact_vectors)] ".into(),
                 Some("sdui") => "#[cfg(any(not(target_os = \"android\"), exact_sdui))] ".into(),
                 Some("tier2_text") => "#[cfg(exact_tier2_text)] ".into(),
+                Some("audio") => "#[cfg(exact_audio)] ".into(),
                 Some(other) => panic!("map the scene feature {other} to its selection"),
             }
         };

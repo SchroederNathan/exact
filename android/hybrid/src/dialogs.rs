@@ -18,7 +18,7 @@ use exact_engine_api::{DialogAction, DialogCommand};
 use exact_scene::{
     Dialog, DialogPart, Invocation, Kind, NativeEvent, Revision, Snapshot, Table, Target, Text,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// 4-byte magic (`"EXDG"`, little-endian) identifying the trailing dialog table in a delta frame.
 pub const DIALOG_TAIL_MAGIC: u32 = 0x4558_4447;
@@ -41,7 +41,7 @@ pub struct DialogHostState {
     pub(crate) open: Vec<(u32, u32)>,
     /// Live commanded dialog root IDs currently marked `FLAG_DIALOG_ROOT` on the wire (`P1`).
     pub(crate) hidden_roots: BTreeSet<u32>,
-    /// Last encoded `EXDG` snapshot emitted to Kotlin so unchanged frames emit 0 tail bytes (`P1`).
+    /// Cache only nonempty `EXDG` tables so removing the last dialog sends one clear.
     pub(crate) last_tail: Option<DialogTail>,
     /// Whether local dialog state changed and requires emitting a lightweight tail-only delta.
     pub(crate) pending_tail_sync: bool,
@@ -80,7 +80,9 @@ pub struct DialogTailRow {
     pub commanded: bool,
     pub closedby: u8,
     pub open: bool,
+    pub grabber: u8,
     pub title: String,
+    pub detents: String,
     pub message: String,
     pub actions: Vec<DialogTailAction>,
 }
@@ -368,7 +370,7 @@ fn build_dialog_tail(
 ) -> DialogTail {
     let mut rows: Vec<DialogTailRow> = Vec::with_capacity(state.hidden_roots.len());
     for &id in &state.hidden_roots {
-        let Some((dlg, title)) = snapshot.row::<Dialog>(id) else {
+        let Some((dlg, text)) = snapshot.row::<Dialog>(id) else {
             continue;
         };
         if dlg.commanded == 0 {
@@ -376,6 +378,11 @@ fn build_dialog_tail(
         }
         let Some(item) = snapshot.item(id) else {
             continue;
+        };
+        let (title, detents) = if dlg.kind == 1 && dlg.has_detents != 0 {
+            (String::new(), text.clone())
+        } else {
+            (text.clone(), String::new())
         };
         let (message, actions) = if dlg.kind == 0 || dlg.kind == 2 {
             collect_dialog_message_and_actions(snapshot, id, test_ids)
@@ -389,23 +396,16 @@ fn build_dialog_tail(
             commanded: true,
             closedby: dlg.closedby.min(u32::from(u8::MAX)) as u8,
             open: state.is_open(id),
-            title: title.clone(),
+            grabber: dlg.grabber.min(2) as u8,
+            title,
+            detents,
             message,
             actions,
         });
     }
-    let open_map: BTreeMap<u32, usize> = state
-        .open
-        .iter()
-        .enumerate()
-        .map(|(i, &(id, _))| (id, i))
-        .collect();
-    let mut open_stack: Vec<u32> = rows
-        .iter()
-        .filter(|r| open_map.contains_key(&r.node))
-        .map(|r| r.node)
-        .collect();
-    open_stack.sort_by_key(|id| open_map[id]);
+    // The session keeps stack order. Rows follow the node order of hidden_roots.
+    let mut open_stack = state.open_ids();
+    open_stack.retain(|id| rows.binary_search_by_key(id, |row| row.node).is_ok());
     DialogTail {
         dialogs: rows,
         open_stack,
@@ -418,28 +418,21 @@ fn build_dialog_tail(
 pub(crate) fn encode_dialog_tail(
     buf: &mut Vec<u8>,
     whole: bool,
-    force_emit: bool,
     snapshot: &Snapshot,
     test_ids: &std::collections::HashMap<u32, String>,
     state: &mut DialogHostState,
 ) {
-    let empty_now = state.hidden_roots.is_empty() && state.open.is_empty();
-    let had_prior = state
-        .last_tail
-        .as_ref()
-        .is_some_and(|t| !t.dialogs.is_empty() || !t.open_stack.is_empty());
-    if empty_now && !had_prior {
-        state.last_tail = None;
+    let force_emit = std::mem::take(&mut state.pending_tail_sync) || whole;
+    if state.hidden_roots.is_empty() && state.open.is_empty() && state.last_tail.is_none() {
         state.projection_dirty = false;
         return;
     }
-    if !whole && !force_emit && !state.projection_dirty && state.last_tail.is_some() {
+    if !force_emit && !state.projection_dirty && state.last_tail.is_some() {
         return;
     }
     let tail = build_dialog_tail(snapshot, state, test_ids);
     state.projection_dirty = false;
-    let unchanged = !whole && !force_emit && state.last_tail.as_ref() == Some(&tail);
-    if unchanged {
+    if !force_emit && state.last_tail.as_ref() == Some(&tail) {
         return;
     }
     let is_empty_tail = tail.dialogs.is_empty() && tail.open_stack.is_empty();
@@ -452,7 +445,9 @@ pub(crate) fn encode_dialog_tail(
         buf.push(u8::from(row.commanded));
         buf.push(row.closedby);
         buf.push(u8::from(row.open));
+        buf.push(row.grabber);
         push_str(buf, &row.title);
+        push_str(buf, &row.detents);
         push_str(buf, &row.message);
         buf.extend_from_slice(&(row.actions.len() as u32).to_le_bytes());
         for act in &row.actions {
@@ -487,7 +482,7 @@ pub fn decode_dialog_tail(slice: &[u8]) -> Option<DialogTail> {
 /// the exact byte count consumed so callers can parse trailing blocks after `EXDG`.
 pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
     let mut r = crate::wire::Reader::block(slice, DIALOG_TAIL_MAGIC)?;
-    let dialogs = r.rows(24, |r| {
+    let dialogs = r.rows(29, |r| {
         Some(DialogTailRow {
             node: r.word()?,
             generation: r.word()?,
@@ -495,7 +490,9 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
             commanded: r.byte()? != 0,
             closedby: r.byte()?,
             open: r.byte()? != 0,
+            grabber: r.byte().filter(|&value| value <= 2)?,
             title: r.text()?,
+            detents: r.text()?,
             message: r.text()?,
             actions: r.rows(18, |r| {
                 Some(DialogTailAction {

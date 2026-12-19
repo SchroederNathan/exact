@@ -2,19 +2,26 @@
 pub mod lower;
 pub mod record;
 
-/// A fixed-geometry catalogue can update only its colour rows.
-pub fn bake(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
-    bake_catalogue(lower::lower_catalogue(plan, None, false))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Catalogue {
+    Desktop,
+    Android,
+    Uikit,
 }
 
-/// Return the catalogue and whether any row needs the Android path presenter.
+/// GTK needs a literal name and fixed geometry.
+pub fn bake(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
+    bake_catalogue(lower::lower_catalogue(plan, None, Catalogue::Desktop))
+}
+
+/// Android reads the label from the scene. Tell the host when a path needs updates.
 pub fn bake_android(plan: &exact_plan::Plan) -> Result<(Vec<u8>, bool), String> {
     let drawings = lower::lower_android(plan);
     let paths = drawings.0.iter().flat_map(|d| &d.record.rows).any(|r| matches!(r.what, record::Dynamic::Path(_)));
     Ok((bake_catalogue(drawings)?, paths))
 }
 
-/// UIKit also reads bound names and updates retained shape layers from the scene.
+/// UIKit and AppKit also read bound names and update retained shape layers from the scene.
 pub fn bake_uikit(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(lower::lower_plan(plan, None))
 }

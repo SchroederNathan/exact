@@ -23,37 +23,65 @@ pub enum FlightState {
 }
 
 impl FlightState {
+    fn publication(self) -> Option<(u64, Acknowledgement, bool)> {
+        match self {
+            Self::Idle => None,
+            Self::InFlight {
+                flight_seq,
+                session,
+                revision,
+                generation,
+                theme_only,
+                ..
+            } => {
+                let ack = Acknowledgement::new(session, revision, generation);
+                Some((flight_seq, ack, theme_only))
+            }
+        }
+    }
+
+    fn matching(self, key: (u64, u64, u32)) -> Option<(Acknowledgement, bool)> {
+        let (seq, ack, theme_only) = self.publication()?;
+        ((seq, ack.revision, ack.generation) == key).then_some((ack, theme_only))
+    }
+
     #[inline]
     pub fn is_in_flight(self) -> bool {
         !matches!(self, Self::Idle)
     }
 
-    fn matching(self, seq: u64, rev: u64, gen: u32) -> Option<(Acknowledgement, bool)> {
-        let Self::InFlight {
-            flight_seq,
-            session,
-            revision,
-            generation,
-            theme_only,
-            ..
-        } = self
-        else {
-            return None;
-        };
-        ((flight_seq, revision, generation) == (seq, rev, gen))
-            .then(|| (Acknowledgement::new(session, rev, gen), theme_only))
-    }
-
     #[inline]
     pub fn seq(self) -> u64 {
-        match self {
-            Self::Idle => 0,
-            Self::InFlight { flight_seq, .. } => flight_seq,
-        }
+        self.publication().map_or(0, |(seq, _, _)| seq)
     }
 }
 
 impl Session {
+    #[cfg(any(exact_android_open_url, exact_list_reveals, exact_android_reveals))]
+    fn queue_commands(&mut self, shown: Option<Acknowledgement>) {
+        use exact_core_engine::HostCommand::*;
+        let commands = match shown {
+            Some(ack) => self.engine.take_acknowledged_host_commands(ack),
+            None => self.engine.take_host_commands(),
+        };
+        #[cfg(exact_android_open_url)]
+        {
+            let epoch = self.engine.seen_auth_epoch();
+            if self.open_urls.0 != epoch {
+                self.open_urls = (epoch, Vec::new());
+            }
+        }
+        for command in commands {
+            match command {
+                #[cfg(exact_android_open_url)]
+                OpenUrl(url) => self.open_urls.1.push(url),
+                #[cfg(any(exact_list_reveals, exact_android_reveals))]
+                Reveal(..) | RevealInsets(..) => self.reveals.push(command),
+                _ => {}
+            }
+        }
+    }
+
     /// Current publication flight state (`LLP 1247.000` D1).
     #[inline]
     pub fn flight_state(&self) -> FlightState {
@@ -72,20 +100,28 @@ impl Session {
         #[cfg(all(
             exact_android_canvas,
             exact_canvas_images,
-            any(not(exact_core_product), exact_canvas_image_errors)
+            any(
+                not(exact_core_product),
+                exact_canvas_image_events,
+                exact_canvas_image_errors
+            )
         ))]
         if self.engine.image_scene_pending() {
             return true;
         }
+        self.has_pending_delta()
+    }
+
+    fn has_pending_delta(&self) -> bool {
         #[cfg(all(exact_native, exact_dialogs))]
-        let dialog_pending =
-            self.dialogs.pending_tail_sync || !self.dialogs.deferred_invokers.is_empty();
-        #[cfg(not(all(exact_native, exact_dialogs)))]
-        let dialog_pending = false;
-        self.flight.is_in_flight()
-            || self.pending_theme_refresh
-            || self.need_whole_delta
-            || dialog_pending
+        if self.dialogs.pending_tail_sync || !self.dialogs.deferred_invokers.is_empty() {
+            return true;
+        }
+        #[cfg(any(exact_list_reveals, exact_android_reveals))]
+        if !self.reveals.is_empty() {
+            return true;
+        }
+        self.flight.is_in_flight() || self.pending_theme_refresh || self.need_whole_delta
     }
 
     /// Invalidate incremental wire-encoder caches so the next delta must start clean (`LLP 1247.000` D2).
@@ -122,8 +158,8 @@ impl Session {
     }
 
     /// Acknowledge the currently in-flight delta once Kotlin has applied it on the UI thread (`LLP 1247.000` D1).
-    pub fn acknowledge_delta(&mut self, flight_seq: u64, revision: u64, generation: u32) -> bool {
-        let Some((ack, theme_only)) = self.flight.matching(flight_seq, revision, generation) else {
+    pub fn acknowledge_delta(&mut self, seq: u64, revision: u64, generation: u32) -> bool {
+        let Some((ack, theme_only)) = self.flight.matching((seq, revision, generation)) else {
             return false;
         };
         #[cfg(all(exact_native, exact_dialogs))]
@@ -142,6 +178,8 @@ impl Session {
             if self.engine.acknowledge(ack) != Verdict::Accepted {
                 return false;
             }
+            #[cfg(any(exact_android_open_url, exact_list_reveals, exact_android_reveals))]
+            self.queue_commands(Some(ack));
         }
         self.flight = FlightState::Idle;
         self.need_whole_delta = false;
@@ -158,8 +196,8 @@ impl Session {
 
     /// Refuse the currently in-flight delta after a UI decode/apply failure, invalidating
     /// incremental encoder caches and requesting a whole snapshot from `CoreEngine` (`LLP 1247.000` D2).
-    pub fn refuse_delta(&mut self, flight_seq: u64, revision: u64, generation: u32) -> bool {
-        let Some((ack, theme_only)) = self.flight.matching(flight_seq, revision, generation) else {
+    pub fn refuse_delta(&mut self, seq: u64, revision: u64, generation: u32) -> bool {
+        let Some((ack, theme_only)) = self.flight.matching((seq, revision, generation)) else {
             return false;
         };
         let skip_reset = self.seed_skip_encoder_reset_on_refuse;
@@ -180,8 +218,9 @@ impl Session {
 
     /// Acknowledge whatever publication is currently in flight (test convenience helper).
     pub fn acknowledge_in_flight(&mut self) -> bool {
-        let h = self.snapshot.header;
-        self.acknowledge_delta(self.flight.seq(), h.revision, h.generation)
+        self.flight
+            .publication()
+            .is_some_and(|(seq, ack, _)| self.acknowledge_delta(seq, ack.revision, ack.generation))
     }
 
     /// Take the next pending scene revision, apply it to Rust's snapshot, and encode the
@@ -256,10 +295,18 @@ impl Session {
                         {
                             self.snapshot_auth_epoch = self.engine.seen_auth_epoch();
                         }
-                        chosen = Some(rev);
+                        chosen = Some((rev, ack));
                         break;
                     }
-                    Ok(None) => break,
+                    Ok(None) => {
+                        #[cfg(any(
+                            exact_android_open_url,
+                            exact_list_reveals,
+                            exact_android_reveals
+                        ))]
+                        self.queue_commands(None);
+                        break;
+                    }
                     Err(err) => {
                         self.error = err;
                         return None;
@@ -268,87 +315,61 @@ impl Session {
             }
             chosen
         };
-        let h = self.snapshot.header;
-        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
-        let theme_only = rev.is_none();
-        let force_whole = self.pending_theme_refresh || self.need_whole_delta;
-        #[cfg(exact_android_reveals)]
-        let reveals = self.reveals(rev.as_ref().map(|_| ack));
-        let whole = if let Some(rev) = rev {
-            let renewed = self.engine_mut().take_renewed_views();
-            #[cfg(all(exact_native, exact_dialogs))]
-            {
-                let (_retired, changed) = self.dialogs.reconcile(&self.snapshot);
-                if changed {
-                    self.sync_presented_dialogs_to_engine();
-                }
-                if !self.dialogs.dialog_commands_enabled
-                    && !self.dialogs.deferred_invokers.is_empty()
-                {
-                    self.flush_deferred_invokers(self.dialogs.last_now_ms);
-                }
+        let Some((rev, ack)) = rev else {
+            let hdr = self.snapshot.header;
+            if self.roots.is_empty() {
+                return None;
             }
-            self.encode_delta(&rev, &renewed, force_whole);
-            rev.header.whole != 0 || force_whole
-        } else if self.roots.is_empty() {
-            return None;
-        } else if force_whole {
-            self.encode_whole_from_snapshot(h.revision, h.generation);
-            true
-        } else {
-            let pending = false;
-            #[cfg(exact_android_reveals)]
-            let pending = pending || !reveals.is_empty();
-            #[cfg(all(exact_native, exact_dialogs))]
-            let pending = {
+            let whole = self.pending_theme_refresh || self.need_whole_delta;
+            if whole {
+                self.pending_theme_refresh = false;
+                self.encode_whole_from_snapshot(hdr.revision, hdr.generation);
+            } else {
+                #[cfg(all(exact_native, exact_dialogs))]
                 if !self.dialogs.deferred_invokers.is_empty() {
                     self.flush_deferred_invokers(self.dialogs.last_now_ms);
                 }
-                pending || self.dialogs.pending_tail_sync
-            };
-            if !pending {
-                return None;
+                if !self.has_pending_delta() {
+                    return None;
+                }
+                self.encode_tail_only(hdr.revision, hdr.generation);
             }
-            self.encode_tail_only(h.revision, h.generation);
-            false
+            self.loan(whole, true);
+            return Some(&self.delta_buf);
         };
-        self.pending_theme_refresh = false;
-        #[cfg(exact_android_reveals)]
-        if !reveals.is_empty() {
-            self.delta_buf.extend_from_slice(b"RVL1");
-            self.delta_buf
-                .extend_from_slice(&(reveals.len() as u32).to_le_bytes());
-            for word in reveals.into_iter().flatten() {
-                self.delta_buf.extend_from_slice(&word.to_le_bytes());
+        #[cfg(any(exact_list_reveals, exact_android_reveals))]
+        self.engine.take_list_reveals(ack, &mut self.reveals);
+        let renewed = self.engine_mut().take_renewed_views();
+        #[cfg(all(exact_native, exact_dialogs))]
+        {
+            let (_retired, changed) = self.dialogs.reconcile(&self.snapshot);
+            if changed {
+                self.sync_presented_dialogs_to_engine();
+            }
+            if !self.dialogs.dialog_commands_enabled && !self.dialogs.deferred_invokers.is_empty() {
+                self.flush_deferred_invokers(self.dialogs.last_now_ms);
             }
         }
-        if self.seed_eager_ack && !theme_only {
+        let force_whole = self.pending_theme_refresh || self.need_whole_delta;
+        self.pending_theme_refresh = false;
+        let whole = rev.header.whole != 0 || force_whole;
+        self.encode_delta(&rev, &renewed, force_whole);
+        if self.seed_eager_ack {
             let _ = self.engine.acknowledge(ack);
             self.need_whole_delta = false;
         } else {
-            self.next_flight_seq += 1;
-            self.flight = FlightState::InFlight {
-                flight_seq: self.next_flight_seq,
-                session: h.session,
-                revision: h.revision,
-                generation: h.generation,
-                whole,
-                theme_only,
-            };
+            self.loan(whole, false);
         }
         Some(&self.delta_buf)
     }
 
-    // Loan commands with the matching scene. A refused publication never replays its tail.
-    #[cfg(exact_android_reveals)]
-    fn reveals(&mut self, frame: Option<Acknowledgement>) -> Vec<[u32; 5]> {
+    // A linked list presenter carries all reveals on EXRV in command order. Element-only
+    // hosts keep the generation-tagged RVL1 tail after the optional native tails.
+    #[cfg(all(exact_android_reveals, not(exact_list_reveals)))]
+    pub(crate) fn encode_element_reveals(&mut self, buf: &mut Vec<u8>) {
         use exact_core_engine::{HostCommand::*, RevealPosition::Align};
-        let commands = match frame {
-            Some(ack) => self.engine.take_frame_commands(ack),
-            None => self.engine.take_host_commands(),
-        };
         let (mut margins, mut out) = (None, Vec::new());
-        for command in commands {
+        for command in self.reveals.drain(..) {
             match command {
                 RevealInsets(id, [top, 0, bottom, 0]) => margins = Some((id, top, bottom)),
                 Reveal(
@@ -371,7 +392,26 @@ impl Session {
                 _ => margins = None,
             }
         }
-        out
+        if !out.is_empty() {
+            buf.extend_from_slice(b"RVL1");
+            buf.extend_from_slice(&(out.len() as u32).to_le_bytes());
+            for word in out.into_iter().flatten() {
+                buf.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+    }
+
+    fn loan(&mut self, whole: bool, theme_only: bool) {
+        let hdr = self.snapshot.header;
+        self.next_flight_seq += 1;
+        self.flight = FlightState::InFlight {
+            flight_seq: self.next_flight_seq,
+            session: hdr.session,
+            revision: hdr.revision,
+            generation: hdr.generation,
+            whole,
+            theme_only,
+        };
     }
 
     /// Take the next pending delta AND immediately acknowledge it (hostless test helper).

@@ -80,14 +80,15 @@ pub(crate) fn carried(prop: u16) -> Option<K> {
     })
 }
 
-// Host tools and hostless sessions know both grammars. Each device archive
-// admits only the screen requests selected by its plan.
+// Host tools can check plans for other hosts. Each device archive admits
+// only the providers selected by its plan.
 const HOST_TOOL: bool = !cfg!(any(
     target_os = "ios",
     target_os = "android",
     target_family = "wasm",
     exact_host_appkit
 ));
+pub(crate) const URL_ROWS: bool = HOST_TOOL || crate::ANDROID_URL_BRIDGE;
 pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
 pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationlock);
 
@@ -121,16 +122,21 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
     SUPPORT.iter().find(own)?.0.strip_prefix("prop.")
 }
 
-/// Android canvas shares the per-instance transition gates with Apple hosts.
-/// Its presenter animates scale and layout, and paints planar rotations on leaves.
+/// Apple and Android present transitions, planar rotations and growing textareas.
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
-    let apple = uikit || host == crate::AdmissionHost::AppKit;
-    let motion = apple || host == crate::AdmissionHost::AndroidCanvas;
+    let appkit = host == crate::AdmissionHost::AppKit;
+    let apple = uikit || appkit;
+    let canvas = host == crate::AdmissionHost::AndroidCanvas;
+    let apple_canvas = apple || canvas;
     match key {
-        "style.transition" if !motion => Some(Metadata),
-        "style.field_sizing" | "style.background_image" if !apple => None,
-        "style.resize" if host != crate::AdmissionHost::AppKit => None,
-        "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !motion => None,
+        "style.transition" if !apple_canvas => Some(Metadata),
+        "style.background_image" if !apple => None,
+        "handlers.event.toggle" | "command.showPopover" | "command.hidePopover" if !appkit => None,
+        "style.resize" if !appkit => None,
+        #[cfg(any(not(exact_core_product), exact_vectors))]
+        "style.transform" if !canvas => None,
+        "style.field_sizing" if !apple_canvas => None,
+        "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !apple_canvas => None,
         "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_button_metrics))]
         "style.control_size" if !uikit => None,

@@ -335,11 +335,14 @@ nv_stage=$(CDPATH= cd -P -- "$nv_stage" && pwd)
 EXACT_AAPT2="$build_tools/aapt2" EXACT_ANDROID_JAR="$android_jar" EXACT_ANDROID_PACKAGE="$pkg" \
     KOTLIN_STDLIB="$kotlin_stdlib" host_tool exact-android-tool \
     stage-native-views "$stage/assets/app.plan" "$app_dir" "$nv_stage/src"
-if [ -f "$nv_stage/src/ExactModules.json" ]; then
-    cp "$nv_stage/src/ExactModules.json" "$stage/assets/"
-fi
-if [ -f "$nv_stage/src/ExactResources.json" ]; then
-    cp "$nv_stage/src/ExactResources.json" "$stage/assets/"
+for manifest in ExactModules.json ExactResources.json; do
+    if [ -f "$nv_stage/src/$manifest" ]; then
+        cp "$nv_stage/src/$manifest" "$stage/assets/"
+    fi
+done
+has_open_url=0
+if [ -f "$nv_stage/src/url/OpenUrlGrants.kt" ]; then
+    has_open_url=1
 fi
 has_local_calls=0
 if [ -f "$nv_stage/src/calls.kt" ]; then
@@ -354,10 +357,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-video-controls --has-transforms --has-scroll-snap --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-link-role --has-vectors --has-fonts \
-    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-route-sheets --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-text-selection --has-refresh --has-element-reveals --has-pan --has-press-feedback --has-image-errors --has-keyframes \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-route-sheets --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-text-selection --has-refresh --has-element-reveals --has-pan --has-press-feedback --has-image-events --has-keyframes --has-list-reveals --has-field-sizing \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_video_controls has_transforms has_scroll_snap has_layout_motion has_clipboard has_hrefs has_link_role has_vectors has_fonts \
-    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_route_sheets has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_selection has_refresh has_reveals has_pan has_press has_image_errors has_keyframes < "$stage/plan-flags"
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_route_sheets has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_selection has_refresh has_reveals has_pan has_press has_image_events has_keyframes has_list_reveals has_field_sizing < "$stage/plan-flags"
 if [ "$material_sp" != 0 ]; then
     has_font_typography=1
     cp "$root/android/hybrid/app/src/material/WindowFont.kt" "$stage/WindowFont.kt"
@@ -386,10 +389,7 @@ has_scene_admission=0
 if [ "$has_color_scheme" = "1" ] || [ "$has_accent_color" = "1" ]; then
     has_scene_admission=1
 fi
-has_predictive_back="0"
-if [ "$has_routes" = "1" ]; then
-    has_predictive_back="1"
-fi
+has_predictive_back="$has_routes"
 if [ "$has_fonts" != "1" ] && [ -d "$app_dir/assets/fonts" ] && [ ! -L "$app_dir/assets/fonts" ]; then
     if find "$app_dir/assets/fonts" -maxdepth 4 -type f \( -iname '*.ttf' -o -iname '*.otf' \) -print -quit 2>/dev/null | grep -q .; then
         has_fonts="1"
@@ -428,11 +428,17 @@ if [ "$has_route_sheets" = "1" ]; then
     has_dialogs=1
     rustflags="--cfg exact_route_sheets $rustflags"
 fi
+if [ "$has_list_reveals" = "1" ]; then
+    rustflags="--cfg exact_list_reveals $rustflags"
+fi
 if [ "$has_dialogs" = "1" ]; then
     rustflags="--cfg exact_dialogs $rustflags"
 fi
 if [ "$has_date_picker" = 1 ]; then
     rustflags="--cfg exact_date_input $rustflags"
+fi
+if [ "$has_field_sizing" = "1" ]; then
+    rustflags="--cfg exact_field_sizing $rustflags"
 fi
 if [ "$has_predictive_back" = "1" ]; then
     rustflags="--cfg exact_back_fence $rustflags"
@@ -450,6 +456,9 @@ if [ "$has_keyframes" = "1" ]; then
 fi
 if [ "$has_layout_motion" = "1" ]; then
     rustflags="--cfg exact_layout_motion $rustflags"
+fi
+if [ "$has_open_url" = 1 ]; then
+    rustflags="--cfg exact_android_open_url $rustflags"
 fi
 if [ "$has_root_settings" = 1 ]; then
     rustflags="--cfg exact_root_settings $rustflags"
@@ -549,10 +558,16 @@ fi
 if [ "$has_wall_clock" = "1" ]; then
     jni_map_file="${jni_map_file%.map}-wall-clock.map"
 fi
+if [ "$has_open_url" = 1 ]; then
+    jni_map_file="${jni_map_file%.map}-url.map"
+fi
 {
     echo "{"
     echo "  global:"
     echo "    Java_exact_android_Native_*;"
+    if [ "$has_open_url" = 1 ]; then
+        echo "    Java_exact_android_OpenUrlNative_take;"
+    fi
     if [ "$has_root_settings" = 1 ]; then
         echo "    Java_exact_android_SettingsNative_createApp;"
     fi
@@ -635,6 +650,10 @@ if [ "$has_colour_roles" != "1" ]; then
     link_cfg="$link_cfg --cfg exact_no_scene_colours"
 fi
 selection="${has_images}-${has_vectors}-${has_bound_path}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}"
+if [ "$has_open_url" = 1 ]; then
+    link_cfg="$link_cfg --cfg exact_android_open_url"
+    selection="$selection-url"
+fi
 link_dir="$root/target/android/core-link-$selection"
 if [ "$installed" = 1 ]; then
     key=$(python3 -I -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$link_cfg")
@@ -664,13 +683,13 @@ if [ "$use_core" = 1 ] && {
     if [ "$has_pan" = 1 ]; then
         rustflags="--cfg exact_canvas_pans $rustflags"
     fi
-    if [ "$has_image_errors" = 1 ]; then
-        rustflags="--cfg exact_canvas_image_errors $rustflags"
+    if [ "$has_image_events" = 1 ]; then
+        rustflags="--cfg exact_canvas_image_events $rustflags"
     fi
 else
     # Dynamic hosts accept new pan listeners and, when images are linked, image listeners.
     has_pan=1
-    has_image_errors=$has_images
+    has_image_events=$has_images
 fi
 sysroot=""
 if [ "$profile" = web ] && [ "$installed" = 0 ]; then sysroot=$(rustc --print sysroot 2>/dev/null || true); fi
@@ -791,17 +810,24 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$base" = LinkRoleStub.kt ] && [ "$has_link_role" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/links/LinkRole.kt"
     fi
+    if [ "$base" = OpenUrlStub.kt ] && [ "$has_open_url" = 1 ]; then
+        set -- "$@" "$nv_stage/src/url/OpenUrlGrants.kt"
+        f="$root/android/hybrid/app/src/main/java/exact/android/url/OpenUrl.kt"
+    fi
     if [ "$base" = ScrollSnapStub.kt ] && [ "$has_scroll_snap" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/scroll/ScrollSnap.kt"
     fi
     if [ "$base" = ExactPickerHostStub.kt ] && [ "$has_date_picker" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pickers/ExactPickerHost.kt"
     fi
-    if [ "$base" = ImageErrorsStub.kt ] && [ "$has_image_errors" = 1 ]; then
+    if [ "$base" = ImageErrorsStub.kt ] && [ "$has_image_events" = 1 ]; then
         continue
     fi
     if [ "$base" = LayoutPanStub.kt ] && [ "$has_pan" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pan/LayoutPan.kt"
+    fi
+    if [ "$base" = ListRevealsStub.kt ] && [ "$has_list_reveals" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/lists/ListReveals.kt"
     fi
     if [ "$base" = SettingsStub.kt ] && [ "$has_root_settings" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/settings/Settings.kt"
@@ -828,6 +854,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$has_images" = "1" ] && [ "$base" = "ExactSymbolStub.kt" ]; then
         continue
     fi
+    if [ "$has_image_events" = "1" ] && [ "$base" = "ImageEventsStub.kt" ]; then
+        continue
+    fi
     if [ "$has_images" = "1" ] && [ "$base" = "ImageStoreStub.kt" ]; then
         continue
     fi
@@ -844,7 +873,7 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
         continue
     fi
     if [ "$has_paragraphs" = "1" ] && [ "$base" = "ParagraphStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/paragraph/Paragraph.kt"
     fi
     if [ "$has_tier2" = "1" ] && [ "$base" = "Tier2HostStub.kt" ]; then
         continue
@@ -853,43 +882,46 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
         continue
     fi
     if [ "$has_clock" = "1" ] && [ "$base" = "DeadlineWakeStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/clock/DeadlineWake.kt"
     fi
     if [ "$has_wall_clock" = "1" ] && [ "$base" = "ExactWallClockStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/clock/ExactWallClock.kt"
     fi
     if [ "$has_vectors" = "1" ] && [ "$base" = "ExactVectorRendererStub.kt" ]; then
         continue
     fi
     if [ "$has_colour_roles" = "1" ] && [ "$base" = "ExactDynamicPaletteStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/colours/ExactDynamicPalette.kt"
     fi
     if [ "$has_clipboard" = "1" ] && [ "$base" = "ExactClipboardWriterStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/clipboard/ExactClipboardWriter.kt"
     fi
     if [ "$has_layout_motion" = "1" ] && [ "$base" = "LayoutMotionStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/layout/LayoutMotion.kt"
     fi
     if [ "$has_transforms" = "1" ] && [ "$base" = "ExactTransformsStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/transforms/ExactTransforms.kt"
     fi
     if [ "$has_hrefs" = "1" ] && [ "$base" = "ExactExternalLinkStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/links/ExactExternalLink.kt"
     fi
     if [ "$has_ibc" = "1" ] && [ "$base" = "ExactIbexBootStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/ibex/ExactIbexBoot.kt"
     fi
     if [ "$has_video_controls" = "1" ] && [ "$base" = "PlaybackControlsStub.kt" ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/video/PlaybackControls.kt"
     fi
     if [ "$has_video" = "1" ] && [ "$base" = "ExactVideoHostStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"
     fi
     if [ "$has_fonts" = "1" ] && [ "$base" = "ExactFontRegistryStub.kt" ]; then
-        continue
+        f="$root/android/hybrid/app/src/main/java/exact/android/fonts/ExactFontRegistry.kt"
     fi
     if [ "$has_dialogs" = "1" ] && [ "$base" = "ExactDialogHostStub.kt" ]; then
         continue
+    fi
+    if [ "$has_field_sizing" = "1" ] && [ "$base" = "GrowingFieldStub.kt" ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/fields/GrowingField.kt"
     fi
     if [ "$has_predictive_back" = "1" ] && [ "$base" = "ExactPredictiveBackStub.kt" ]; then
         continue
@@ -905,35 +937,8 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     set -- "$@" "$f"
 done
-if [ "$has_clock" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clock/DeadlineWake.kt"
-fi
-if [ "$has_wall_clock" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clock/ExactWallClock.kt"
-fi
-if [ "$has_video" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"
-fi
-if [ "$has_ibc" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/ibex/ExactIbexBoot.kt"
-fi
-if [ "$has_layout_motion" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/layout/LayoutMotion.kt"
-fi
-if [ "$has_transforms" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/transforms/ExactTransforms.kt"
-fi
-if [ "$has_clipboard" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clipboard/ExactClipboardWriter.kt"
-fi
 if [ "$has_clipboard" = "1" ] || [ "$has_selection" = "1" ]; then
     set -- "$@" "$root/modules/packages/clipboard/android/ClipboardText.kt"
-fi
-if [ "$has_hrefs" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/links/ExactExternalLink.kt"
-fi
-if [ "$has_colour_roles" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/colours/ExactDynamicPalette.kt"
 fi
 if [ "$has_vectors" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/vectors/ExactVectorRenderer.kt"
@@ -946,6 +951,7 @@ fi
 if [ "$has_dialogs" = "1" ]; then
     set -- "$@" \
         "$root/android/hybrid/app/src/main/java/exact/android/dialogs/ExactDialogHost.kt" \
+        "$root/android/hybrid/app/src/main/java/exact/android/dialogs/SheetDetentState.kt" \
         "$root/android/hybrid/app/src/main/java/exact/android/dialogs/SheetPredictiveBackState.kt"
     if [ "$has_route_sheets" = 1 ]; then
         set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/dialogs/RouteSheet.kt"
@@ -969,20 +975,17 @@ if [ "$has_native_views" = "1" ]; then
         set -- "$@" "$nvh"
     done
 fi
-if [ "$has_fonts" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/fonts/ExactFontRegistry.kt"
-fi
 if [ "$has_images" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/symbols/ExactSymbolRenderer.kt"
     for imf in "$root"/android/hybrid/app/src/main/java/exact/android/images/*.kt; do
-        case "$imf" in
-            */ImageErrors.kt|*/ImageErrorHost.kt) [ "$has_image_errors" = 1 ] || continue ;;
-        esac
+        if [ "$has_image_events" != "1" ]; then
+            case "${imf##*/}" in
+                ImageEvents.kt|ImageErrors.kt|ImageErrorHost.kt) continue ;;
+                ImageResults.kt) imf="$root/android/hybrid/compile/ImageResultsStub.kt" ;;
+            esac
+        fi
         set -- "$@" "$imf"
     done
-fi
-if [ "$has_paragraphs" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/paragraph/Paragraph.kt"
 fi
 if [ "$has_tier2" = "1" ]; then
     for tf in "$root"/android/hybrid/app/src/main/java/exact/android/tier2/*.kt; do
@@ -1160,7 +1163,7 @@ compile_host() {
     if [ "$has_route_sheets" = 0 ]; then
         rm -f "$stage/classes/exact/android/RouteSheetStubKt.class" "$stage/classes/exact/android/ExactDialogHostStubKt.class"
     fi
-    if [ "$has_image_errors" = 0 ]; then
+    if [ "$has_image_events" = 0 ]; then
         rm -f "$stage/classes/exact/android/images/ImageStoreStubKt.class" \
             "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \
             "$stage/classes/exact/android/images/ImageErrors.class"
@@ -1180,13 +1183,20 @@ compile_host() {
     # Inline stubs and activity type aliases leave no class references in the host.
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class" \
         "$stage/classes/exact/android/LinkRoleStubKt.class"
+    # The image event stub has only a constant and unreachable extension functions.
+    rm -f "$stage/classes/exact/android/ImageEventsStubKt.class" \
+        "$stage/classes/exact/android/images/ImageResultsStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
+    rm -f "$stage/classes/exact/android/OpenUrlStubKt.class"
     if [ "$has_date_picker" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
     fi
     if [ "$has_reveals" = 0 ]; then
         rm -f "$stage/classes/exact/android/CanvasRevealStubKt.class"
+    fi
+    if [ "$has_list_reveals" = 0 ]; then
+        rm -f "$stage/classes/exact/android/ListRevealsStubKt.class"
     fi
     if [ "$has_local_calls" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactLocalCallsStubKt.class"
@@ -1200,6 +1210,9 @@ compile_host() {
         rm -f "$stage/classes/exact/android/ExactNativeViewHostStubKt.class"
     fi
     rm -f "$stage/classes/exact/android/PlaybackControlsStubKt.class"
+    if [ "$has_field_sizing" = "0" ]; then
+        rm -f "$stage/classes/exact/android/GrowingFieldStubKt.class"
+    fi
     (cd "$stage/classes" && zip -q -r "$stage/app-classes.jar" .)
 }
 

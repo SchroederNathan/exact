@@ -47,7 +47,7 @@ const MASKED: &str = "•••";
 #[cfg(exact_native)]
 pub(super) fn finishes_control(kind: exact_scene::NativeEvent) -> bool {
     use exact_scene::NativeEvent::*;
-    matches!(kind, Blur | Close | RequestClose)
+    matches!(kind, Blur | Close | Toggle | RequestClose)
 }
 
 #[cfg(exact_native)]
@@ -676,7 +676,7 @@ where
         let live = || self.live_native_slot(target, !finishes_control(kind));
         let mounted = || session.shown_target(&self.view.numbers, target.node, target.generation);
         let event = match kind {
-            N::Activate | N::Close | N::RequestClose => {
+            N::Activate | N::Close | N::Toggle | N::RequestClose => {
                 return self.dispatch_native_dialog(target, kind, request, value, writes);
             }
             N::IntrinsicSize => return self.dispatch_native_size(target, request, value),
@@ -874,26 +874,26 @@ where
         if matches!(kind, N::Load | N::ImageError | N::Message | N::Submit) {
             // Field Return goes through submit_slot. A native view supplies its own Submit.
             // Only images can signal an image error.
-            let site = self.view.sites.site(session.core(), id);
-            if kind == N::ImageError
-                && !site.is_some_and(|(_, n)| {
-                    n.node_type == exact_core_plan::vocab::NodeType::Image as u8
-                })
+            use exact_core_plan::vocab::NodeType;
+            let (node, image) = match self.view.sites.site(session.core(), id) {
+                Some((k, n)) => (Some(k), n.node_type == NodeType::Image as u8),
+                None => (None, false),
+            };
+            if (kind == N::ImageError && !image)
+                || node == Some(Kind::Field)
+                || (kind == N::Submit && node != Some(Kind::NativeView))
             {
                 return Verdict::Dropped;
             }
             // Due work may have replaced the bitmap. Android rechecks the
             // source, size, fit and mount after publication.
-            #[cfg(exact_canvas_image_errors)]
-            if kind == N::ImageError
+            #[cfg(exact_canvas_image_events)]
+            if image
+                && matches!(kind, N::ImageError | N::Load)
                 && (self.image_scene_pending()
                     || self.view.status.in_flight()
                     || self.view.status.acknowledged_revision() != target.revision)
             {
-                return Verdict::Dropped;
-            }
-            let node = site.map(|(kind, _)| kind);
-            if node == Some(Kind::Field) || (kind == N::Submit && node != Some(Kind::NativeView)) {
                 return Verdict::Dropped;
             }
         }
@@ -985,19 +985,28 @@ where
         };
         use exact_plan::EventKind as E;
         use exact_scene::NativeEvent as N;
-        let event = match kind {
-            N::Activate => E::Press,
-            N::Close => E::Close,
-            N::RequestClose => E::Cancel,
+        let (event, payload) = match kind {
+            N::Activate if cfg!(exact_host_appkit) && !value.is_empty() => {
+                let Some(record) = gesture_commit::mouse(value) else {
+                    return Verdict::AppRefused;
+                };
+                (E::Press, Some(record))
+            }
+            N::Activate => (E::Press, None),
+            N::Close => (E::Close, None),
+            N::RequestClose => (E::Cancel, None),
+            N::Toggle => {
+                let Some((a @ ("open" | "closed"), b @ ("open" | "closed"))) =
+                    value.split_once(',')
+                else {
+                    return Verdict::AppRefused;
+                };
+                (
+                    E::Toggle,
+                    Some(Value::record(vec![Value::str(a), Value::str(b)])),
+                )
+            }
             _ => return Verdict::Dropped,
-        };
-        let mouse = if cfg!(exact_host_appkit) && kind == N::Activate && !value.is_empty() {
-            let Some(record) = gesture_commit::mouse(value) else {
-                return Verdict::AppRefused;
-            };
-            Some(record)
-        } else {
-            None
         };
         #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
         if kind == N::RequestClose
@@ -1032,10 +1041,13 @@ where
         #[cfg(not(exact_core_no_std))]
         let before = prior.as_ref().map(|_| self.pending_dialog_command_count());
         let verdict = if has {
-            self.deliver_action(id, event, mouse, writes)
+            self.deliver_action(id, event, payload, writes)
         } else {
             Verdict::Accepted
         };
+        if kind == N::Toggle {
+            return verdict;
+        }
         let mut allowed = false;
         if let Some(mut prior) = prior {
             allowed = true;
@@ -1056,12 +1068,9 @@ where
             }
         }
         if verdict == Verdict::Accepted {
-            self.view.native_decision = exact_scene::NativeDecision::new(
-                request,
-                target.node,
-                target.generation,
-                u32::from(allowed),
-            );
+            let (node, generation) = (target.node, target.generation);
+            self.view.native_decision =
+                exact_scene::NativeDecision::new(request, node, generation, u32::from(allowed));
         }
         verdict
     }
@@ -1181,72 +1190,10 @@ where
     /// Current shared app-level scheme preference (`0 = system`, `1 = light`, `2 = dark`).
     #[cfg(not(exact_core_no_std))]
     pub fn app_scheme(&self) -> u8 {
-        if let Some(app) = self.window.app.as_ref() {
-            app.app_scheme()
-        } else {
-            self.window.local_app_scheme
-        }
-    }
-
-    /// Drain resolved host commands on command-only turns (when `take_revision` returned `None`)
-    /// or after revision acknowledgement (`LLP 1258.001` D3).
-    #[cfg(not(exact_core_no_std))]
-    pub fn take_host_commands(&mut self) -> Vec<HostCommand> {
-        if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
-            return Vec::new();
-        }
-        // A blocked take also returns None. Keep later commands for the next projection.
-        if self.view.status.in_flight() {
-            return Vec::new();
-        }
-        self.resolve_host_commands();
-        core::mem::take(&mut self.window.resolved_host_commands)
-    }
-
-    /// The AppKit presenter applies an instant reveal with its scene or
-    /// discards it on refusal. Keep mixed effects in worker order.
-    #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
-    pub fn take_frame_reveals(&mut self, shown: Acknowledgement) -> Vec<HostCommand> {
-        use HostCommand::{Reveal, RevealInsets};
-        use RevealPosition::Align;
-        let dialogs = &self.view.dialogs.in_flight;
-        let flight = &mut self.window.in_flight_host_commands;
-        if let Some((_, commands)) = flight {
-            let instant = |cmd: &HostCommand| {
-                matches!(
-                    cmd,
-                    RevealInsets(..) | Reveal(_, Align { smooth: false, .. })
-                )
-            };
-            if dialogs.as_ref().is_none_or(|(_, d)| d.is_empty())
-                && matches!(commands.last(), Some(Reveal(..)))
-                && commands.iter().all(instant)
-            {
-                return state::take_commands(flight, shown);
-            }
-        }
-        Vec::new()
-    }
-
-    /// Transfer only this publication's batch to a presenter that applies it with
-    /// the scene and discards it on refusal. Later commands stay with the engine.
-    #[cfg(not(exact_core_no_std))]
-    pub fn take_frame_commands(&mut self, shown: Acknowledgement) -> Vec<HostCommand> {
-        state::take_commands(&mut self.window.in_flight_host_commands, shown)
-    }
-
-    /// Drain host commands bound to an acknowledged revision (in exact post-apply order).
-    #[cfg(not(exact_core_no_std))]
-    pub fn take_acknowledged_host_commands(
-        &mut self,
-        shown: exact_scene::Acknowledgement,
-    ) -> Vec<HostCommand> {
-        if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
-            return Vec::new();
-        }
-        let mut out = self.take_frame_commands(shown);
-        out.append(&mut self.window.resolved_host_commands);
-        out
+        self.window
+            .app
+            .as_ref()
+            .map_or(self.window.local_app_scheme, |app| app.app_scheme())
     }
 
     pub(super) fn project_changes(
@@ -1268,7 +1215,8 @@ where
                 &mut self.url,
             );
         }
-        let (reset, opened) = Self::collect_window_commit(session, &mut self.view, &self.window);
+        let (reset, opened) =
+            Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
         if offset_only {
             self.view.status.scrolled(session.core());
         } else {
@@ -1285,7 +1233,8 @@ where
     fn collect_window_commit(
         session: &mut exact_core_plan::Session<DATA, SELECT>,
         view: &mut PublicationState<SELECT>,
-        window: &WindowState,
+        window: &mut WindowState,
+        plan: &exact_plan::Plan,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
         if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS }
             && !session.hostless_lists()
@@ -1300,7 +1249,12 @@ where
                 }
             }
         }
-        let did_reset = session.take_did_reset();
+        let did_reset = session.take_did_reset() && !plan.route_guards.is_empty();
+        // A later timer in this clock batch can already open a URL for the new account.
+        #[cfg(not(exact_core_no_std))]
+        if did_reset {
+            Self::discard_android_urls(Some(session), window);
+        }
         let commands = session.drain_named_commands("openWindow");
         let mut opened_windows = Vec::new();
         for args in commands {
@@ -1315,12 +1269,13 @@ where
     }
 
     fn collect_surface_messages(&mut self) {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self
+            .session
+            .as_mut()
+            .filter(|session| !session.commands().is_empty())
+        else {
             return;
         };
-        if session.commands().is_empty() {
-            return;
-        }
         for (_, args) in
             session.drain_command_overloads(|name, arity| name == "postMessage" && arity == 2)
         {
@@ -1338,7 +1293,7 @@ where
         if windows.routed {
             self.sync_window_target();
         }
-        if windows.reset && !self.plan.route_guards.is_empty() {
+        if windows.reset {
             self.broadcast_auth_fence_if_attached();
         }
         for (url, target_id, reuse) in windows.opened {
@@ -1366,10 +1321,8 @@ where
         if !matches!(
             self.view.sites.site(session.core(), id),
             Some((Kind::Scroll, _))
-        ) {
-            return None;
-        }
-        if session.handler(id, exact_plan::EventKind::Scroll).is_some() {
+        ) || session.handler(id, exact_plan::EventKind::Scroll).is_some()
+        {
             return None;
         }
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
@@ -1457,17 +1410,12 @@ where
             return Verdict::AppRefused;
         }
         #[cfg(not(exact_core_no_std))]
-        {
-            match size {
-                Some(dim) => {
-                    self.host
-                        .image_intrinsics
-                        .insert(node, (id.generation, dim));
-                }
-                None => {
-                    self.host.image_intrinsics.remove(&node);
-                }
-            }
+        if let Some(dim) = size {
+            self.host
+                .image_intrinsics
+                .insert(node, (id.generation, dim));
+        } else {
+            self.host.image_intrinsics.remove(&node);
         }
         self.view.status.changed(false);
         Verdict::Accepted

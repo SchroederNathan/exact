@@ -111,6 +111,38 @@ pub fn run(request: &Request) -> Outcome {
     )
 }
 
+/// Android and iOS release builds already run the full target check.
+/// Other packagers need a Contract check only for a candidate grant.
+pub(super) fn build_grant_warning(request: &Request) -> Option<Diagnostic> {
+    if matches!(request.host, Some("android" | "windows"))
+        || (request.host == Some("ios") && request.flag("release"))
+        || request.string("store-input").is_some()
+        || request.string("expect").is_some()
+    {
+        return None;
+    }
+    let source = admit::read_entry(&request.cwd).ok()?;
+    let export = exact_js_ts_build::check_app_grants(&source).ok()??;
+    if export.fetch.is_empty() {
+        return None;
+    }
+    let report = contract::check_path(&request.cwd.join("app.contract"));
+    let warning = report
+        .diagnostics
+        .iter()
+        .find(|d| d.error.id == "grant-stateless-fetch")?;
+    let range = Range::in_text("app.ts", &source, export.range.start, export.range.end);
+    Some(compiler_diagnostic(ids::CHECK_WARNING, &warning.error).range(range))
+}
+
+fn compiler_diagnostic(id: Id, err: &contract::CompileError) -> Diagnostic {
+    if id == ids::CHECK_FINDING || id == ids::CHECK_WARNING {
+        Diagnostic::new(id, format!("[{}] {}", err.id, err.message)).actual(format!("[{}]", err.id))
+    } else {
+        Diagnostic::new(id, err.message.clone())
+    }
+}
+
 pub(super) fn check_source(
     request: &Request,
     target: &str,
@@ -237,12 +269,7 @@ pub(super) fn check_source(
         let err = &item.error;
         let id = diag_id_for(err);
         let is_generic = id == ids::CHECK_FINDING || id == ids::CHECK_WARNING;
-        let message = if is_generic {
-            format!("[{}] {}", err.id, err.message)
-        } else {
-            err.message.clone()
-        };
-        let mut diag = Diagnostic::new(id, message);
+        let mut diag = compiler_diagnostic(id, err);
         let file = err.file.as_deref().unwrap_or(Path::new(&report.file));
         let key = file.to_string_lossy();
         let rel_file = rel_display(&request.cwd, &key);
@@ -254,8 +281,6 @@ pub(super) fn check_source(
             h["col"] = json!(err.span.col);
             h["end_col"] = json!(err.span.end_col);
             holes.push(h);
-        } else if is_generic {
-            diag = diag.actual(format!("[{}]", err.id));
         }
         if let Some(src_text) = report.files.get(key.as_ref()) {
             let index = || contract::edits::span_ranges(src_text);
@@ -311,6 +336,9 @@ pub(super) fn check_source(
             cwd: &request.cwd,
             host,
         };
+        let android_url = (host == "android")
+            .then(|| exact_core_link::android_open_url(&plan, app_dir, is_origin))
+            .and_then(Result::err);
         let mut gaps = None;
         if host != "linux" && (preview || !is_origin) {
             let mut admission_sites = admit::Sites::new();
@@ -370,6 +398,9 @@ pub(super) fn check_source(
                     (true, _, _) => None,
                     (_, "android", "value.style.animation" | "value.style.exit_animation") => {
                         Some(CANVAS_KEYFRAMES.into())
+                    }
+                    (_, "android", "command.openURL.reply") => {
+                        android_url.as_ref().map(|(_, message)| message.clone())
                     }
                     (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
                         Some(CANVAS_ROTATION.into())
@@ -440,10 +471,20 @@ pub(super) fn check_source(
                     files,
                 );
             }
-            let manifest = app_dir.join("app.json");
-            if let Err(message) = exact_core_link::app_clipboard_writer(&plan, &manifest) {
-                let command = Some("command.copyText".into());
-                refuse(message, command, None, Default::default());
+            if let Some((key, message)) = android_url {
+                if is_origin || key != "command.openURL.reply" {
+                    refuse(message, Some(key.into()), None, Default::default());
+                }
+            }
+            if let Err(message) =
+                exact_core_link::app_clipboard_writer(&plan, &app_dir.join("app.json"))
+            {
+                refuse(
+                    message,
+                    Some("command.copyText".into()),
+                    None,
+                    Default::default(),
+                );
             }
         } else if host == "macos" {
             if let Err(refusals) =

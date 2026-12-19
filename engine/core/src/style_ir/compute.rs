@@ -285,6 +285,7 @@ mod tests {
     }
 
     include!("border_tests.rs");
+    include!("literal_tests.rs");
 
     #[test]
     fn window_adjustments_saturate_after_adding_the_resized_inset() {

@@ -147,11 +147,17 @@ fn reveal<const DATA: bool, const SELECT: u32>(
         }
     };
     let (target, position) = match args {
-        [name, block, inline, behavior] => (
-            RevealTarget::Element(name.as_str()?.to_owned()),
-            options(block, inline, behavior),
-        ),
-        [name, key, block, inline, behavior, outer, offset] if !cfg!(exact_android_reveals) => {
+        [name, block, inline, behavior]
+            if cfg!(any(not(exact_list_reveals), exact_android_reveals)) =>
+        {
+            (
+                RevealTarget::Element(name.as_str()?.to_owned()),
+                options(block, inline, behavior),
+            )
+        }
+        [name, key, block, inline, behavior, outer, offset]
+            if cfg!(any(not(exact_android_reveals), exact_list_reveals)) =>
+        {
             let outer = match outer {
                 Value::Option(None) => None,
                 value => Some(value),
@@ -183,8 +189,73 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// Single-pass ordered host command drain gated behind
-    /// `SELECT & HOST_COMMANDS != 0` so `apps/hello` pays `+0 B` (`LLP 1258.001` D3, `P9`).
+    /// Drain resolved host commands on command-only turns (when `take_revision` returned `None`)
+    /// or after revision acknowledgement (`LLP 1258.001` D3).
+    pub fn take_host_commands(&mut self) -> Vec<HostCommand> {
+        // A blocked take also returns None. Keep later commands for the next projection.
+        if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } || self.view.status.in_flight() {
+            return Vec::new();
+        }
+        self.resolve_host_commands();
+        core::mem::take(&mut self.window.resolved_host_commands)
+    }
+
+    /// The AppKit presenter applies an instant reveal with its scene or
+    /// discards it on refusal. Keep mixed effects in worker order.
+    #[cfg(all(exact_native, exact_host_appkit))]
+    pub fn take_frame_reveals(&mut self, shown: Acknowledgement) -> Vec<HostCommand> {
+        use HostCommand::{Reveal, RevealInsets};
+        use RevealPosition::Align;
+        let dialogs = &self.view.dialogs.in_flight;
+        let flight = &mut self.window.in_flight_host_commands;
+        if let Some((_, commands)) = flight {
+            let instant = |cmd: &HostCommand| {
+                matches!(
+                    cmd,
+                    RevealInsets(..) | Reveal(_, Align { smooth: false, .. })
+                )
+            };
+            if dialogs.as_ref().is_none_or(|(_, d)| d.is_empty())
+                && matches!(commands.last(), Some(Reveal(..)))
+                && commands.iter().all(instant)
+            {
+                return state::take_commands(flight, shown);
+            }
+        }
+        Vec::new()
+    }
+
+    /// Transfer only this publication's batch to a presenter that applies it with
+    /// the scene and discards it on refusal. Later commands stay with the engine.
+    pub fn take_frame_commands(&mut self, shown: Acknowledgement) -> Vec<HostCommand> {
+        state::take_commands(&mut self.window.in_flight_host_commands, shown)
+    }
+
+    /// Drain host commands bound to an acknowledged revision (in exact post-apply order).
+    pub fn take_acknowledged_host_commands(
+        &mut self,
+        shown: exact_scene::Acknowledgement,
+    ) -> Vec<HostCommand> {
+        if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
+            return Vec::new();
+        }
+        let mut out = self.take_frame_commands(shown);
+        out.append(&mut self.window.resolved_host_commands);
+        out
+    }
+
+    /// The canvas needs reveal coordinates with the frame. Keep URLs subject
+    /// to acknowledgement, refusal and account changes until settlement.
+    #[cfg(any(exact_android_reveals, exact_list_reveals))]
+    pub fn take_list_reveals(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
+        if let Some((ack, commands)) = &mut self.window.in_flight_host_commands {
+            if *ack == shown {
+                out.extend(commands.extract_if(.., |c| matches!(c, Reveal(..) | RevealInsets(..))));
+            }
+        }
+    }
+
+    /// Drain host commands in order (LLP 1258.001 D3).
     pub(super) fn collect_host_commands(&mut self, origin: Option<exact_core::SlotId>) {
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return;
@@ -192,13 +263,19 @@ where
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        let apple = cfg!(any(exact_host_appkit, target_os = "ios"));
+        let hostless_lists = Self::HOST_REVEALS && session.hostless_lists();
         let drained = session.drain_command_overloads(|name, n| {
+            // The authored list settles keyed reveals after measuring its rows.
+            if hostless_lists && n == 7 && name == "scrollIntoView" {
+                return false;
+            }
             matches!(name, "setScheme" | "focus" | "blur")
                 || (NATIVE_SHARE && name == "share")
-                || (cfg!(any(exact_host_appkit, target_os = "ios"))
+                || (apple
                     && (matches!(name, "selectText" | "setRangeText")
-                        || (name == "openURL" && n == 1)))
-                || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
+                        || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)))
+                || ((apple || exact_core_plan::ANDROID_URL_BRIDGE) && name == "openURL" && n == 1)
                 || (name == "scrollIntoView"
                     && (Self::HOST_REVEALS || (cfg!(exact_android_reveals) && n == 4)))
                 || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))

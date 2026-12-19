@@ -6,7 +6,7 @@ use crate::delta::rgba_to_argb;
 use exact_scene::Snapshot;
 
 /// Bit shift / mask layout for the packed `FieldHints` trait word emitted inside
-/// `MASK_META_STR` (`scene/tables/scene.json`, `LLP 1246.000` D2).
+/// `MASK_META_STR` (`scene/tables/scene.json`, `LLP 1246.000` D2, `LLP 1245.001` D3).
 ///
 /// - bits `0..=2`  (3 bits): `capitalization` (`0..=3`)
 /// - bits `3..=5`  (3 bits): `keyboard` (`0..=7`)
@@ -16,6 +16,7 @@ use exact_scene::Snapshot;
 /// - bit  `16`     (1 bit):  `spelling_off` (`0..=1`)
 /// - bit  `17`     (1 bit):  `secure` (`0..=1`)
 /// - bit  `18`     (1 bit):  `placeholder_coloured` (`0..=1`)
+/// - bit  `19`     (1 bit):  `content_sizing` (`0..=1`)
 pub const CAP_MASK: u32 = 0x7;
 pub const KEYBOARD_SHIFT: u32 = 3;
 pub const KEYBOARD_MASK: u32 = 0x7;
@@ -27,6 +28,7 @@ pub const CORRECTION_OFF_BIT: u32 = 1 << 15;
 pub const SPELLING_OFF_BIT: u32 = 1 << 16;
 pub const SECURE_BIT: u32 = 1 << 17;
 pub const PLACEHOLDER_COLOURED_BIT: u32 = 1 << 18;
+pub const CONTENT_SIZING_BIT: u32 = 1 << 19;
 
 /// Unpacked editor traits carried over `delta_buf` (`MASK_META_STR`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,6 +41,7 @@ pub struct DecodedFieldHints {
     pub spelling_off: bool,
     pub secure: bool,
     pub placeholder_coloured: bool,
+    pub content_sizing: bool,
     pub placeholder_color: u32,
 }
 
@@ -54,23 +57,24 @@ pub const fn pack_traits(
     spelling_off: bool,
     secure: bool,
     placeholder_coloured: bool,
+    content_sizing: bool,
 ) -> u32 {
+    const fn flag(enabled: bool, bit: u32) -> u32 {
+        if enabled {
+            bit
+        } else {
+            0
+        }
+    }
     (capitalization & CAP_MASK)
         | ((keyboard & KEYBOARD_MASK) << KEYBOARD_SHIFT)
         | ((returnkey & RETURNKEY_MASK) << RETURNKEY_SHIFT)
         | ((content & CONTENT_MASK) << CONTENT_SHIFT)
-        | if correction_off {
-            CORRECTION_OFF_BIT
-        } else {
-            0
-        }
-        | if spelling_off { SPELLING_OFF_BIT } else { 0 }
-        | if secure { SECURE_BIT } else { 0 }
-        | if placeholder_coloured {
-            PLACEHOLDER_COLOURED_BIT
-        } else {
-            0
-        }
+        | flag(correction_off, CORRECTION_OFF_BIT)
+        | flag(spelling_off, SPELLING_OFF_BIT)
+        | flag(secure, SECURE_BIT)
+        | flag(placeholder_coloured, PLACEHOLDER_COLOURED_BIT)
+        | flag(content_sizing, CONTENT_SIZING_BIT)
 }
 
 /// Unpack a `packed_traits` word and resolved ARGB placeholder colour.
@@ -85,6 +89,7 @@ pub const fn unpack_traits(packed: u32, placeholder_color: u32) -> DecodedFieldH
         spelling_off: packed & SPELLING_OFF_BIT != 0,
         secure: packed & SECURE_BIT != 0,
         placeholder_coloured: packed & PLACEHOLDER_COLOURED_BIT != 0,
+        content_sizing: packed & CONTENT_SIZING_BIT != 0,
         placeholder_color,
     }
 }
@@ -159,6 +164,7 @@ pub fn encode_field_hints(
                     h.spelling_off != 0,
                     h.secure != 0,
                     coloured,
+                    cfg!(exact_field_sizing) && h.content_sizing != 0,
                 );
                 let argb = if coloured {
                     rgba_to_argb(if dark { h.dark } else { h.light })
@@ -182,7 +188,7 @@ pub fn encode_field_hints(
 }
 
 /// A UTF-8 byte count bounds the UTF-16 unit count, including surrogate pairs.
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, target_os = "android", exact_android_open_url))]
 pub(crate) fn java_units<'a>(s: &str, buf: &'a mut [u16]) -> std::borrow::Cow<'a, [u16]> {
     if s.len() > buf.len() {
         return s.encode_utf16().collect::<Vec<_>>().into();
@@ -276,118 +282,5 @@ impl FieldReconcileState {
 }
 
 #[cfg(test)]
-mod field_unit_tests {
-    use super::*;
-
-    #[test]
-    fn packed_traits_round_trip_and_preserve_transparent_colour() {
-        let packed = pack_traits(3, 7, 5, 38, true, true, true, true);
-        let decoded = unpack_traits(packed, 0x0000_0000);
-        assert_eq!(
-            decoded,
-            DecodedFieldHints {
-                capitalization: 3,
-                keyboard: 7,
-                returnkey: 5,
-                content: 38,
-                correction_off: true,
-                spelling_off: true,
-                secure: true,
-                placeholder_coloured: true,
-                placeholder_color: 0,
-            }
-        );
-    }
-
-    #[test]
-    fn utf16_decoder_preserves_nul_and_astral_emoji_and_rejects_lone_surrogates() {
-        let original = "hi\0🚀end";
-        let units: Vec<u16> = original.encode_utf16().collect();
-        assert_eq!(decode_utf16_strict(&units).as_deref(), Some(original));
-        assert_eq!(decode_utf16_strict(&[0xD800]), None);
-        assert_eq!(decode_utf16_strict(&[0xDC00]), None);
-    }
-
-    #[test]
-    fn e9_reconcile_blocks_delayed_echo_supersedes_held_and_releases_on_composition_end() {
-        // (a) Delayed echo of "a" while user already typed "ab" must NOT revert live text.
-        let mut s = FieldReconcileState::default();
-        assert!(s.on_user_type("a"));
-        assert!(s.on_user_type("ab"));
-        assert!(!s.on_engine_text("a"));
-        assert_eq!(s.live_text, "ab");
-        assert!(!s.on_post_complete(true));
-        assert_eq!(s.live_text, "ab");
-        assert!(!s.on_engine_text("ab"));
-        // Final post completes with engine now caught up at "ab".
-        assert!(s.on_post_complete(false));
-        assert_eq!(s.live_text, "ab");
-        // Now an authoritative clear "" arrives while focused and idle -> applies immediately.
-        assert!(s.on_engine_text(""));
-        assert_eq!(s.live_text, "");
-
-        // (b) Initial "" -> held "a" during composition -> authoritative "" cancels stale "a".
-        let mut c = FieldReconcileState::default();
-        c.composing = true;
-        assert!(!c.on_engine_text("a"));
-        assert_eq!(c.pending_engine_text.as_deref(), Some("a"));
-        assert!(!c.on_engine_text(""));
-        assert_eq!(c.pending_engine_text, None);
-        assert!(!c.on_composition_ended());
-        assert_eq!(c.live_text, "");
-
-        // (c) Span-only finishComposingText() releases a held authoritative clear "".
-        let mut d = FieldReconcileState {
-            live_text: "hello".into(),
-            last_dispatched_text: "hello".into(),
-            last_applied_engine_text: "hello".into(),
-            composing: true,
-            ..Default::default()
-        };
-        assert!(!d.on_engine_text(""));
-        assert_eq!(d.live_text, "hello");
-        assert!(d.on_composition_ended());
-        assert_eq!(d.live_text, "");
-    }
-
-    #[cfg(exact_native)]
-    #[test]
-    fn scene_json_field_trait_discriminants_match_android_mapping() {
-        assert_eq!(exact_scene::field_capitalization("none").unwrap(), 0);
-        assert_eq!(exact_scene::field_capitalization("sentences").unwrap(), 1);
-        assert_eq!(exact_scene::field_capitalization("words").unwrap(), 2);
-        assert_eq!(exact_scene::field_capitalization("characters").unwrap(), 3);
-
-        assert_eq!(exact_scene::field_keyboard("text").unwrap(), 0);
-        assert_eq!(exact_scene::field_keyboard("none").unwrap(), 1);
-        assert_eq!(exact_scene::field_keyboard("numeric").unwrap(), 2);
-        assert_eq!(exact_scene::field_keyboard("decimal").unwrap(), 3);
-        assert_eq!(exact_scene::field_keyboard("tel").unwrap(), 4);
-        assert_eq!(exact_scene::field_keyboard("email").unwrap(), 5);
-        assert_eq!(exact_scene::field_keyboard("url").unwrap(), 6);
-        assert_eq!(exact_scene::field_keyboard("search").unwrap(), 7);
-
-        assert_eq!(exact_scene::field_returnkey("enter").unwrap(), 0);
-        assert_eq!(exact_scene::field_returnkey("done").unwrap(), 1);
-        assert_eq!(exact_scene::field_returnkey("go").unwrap(), 2);
-        assert_eq!(exact_scene::field_returnkey("next").unwrap(), 3);
-        assert_eq!(exact_scene::field_returnkey("search").unwrap(), 4);
-        assert_eq!(exact_scene::field_returnkey("send").unwrap(), 5);
-
-        assert_eq!(exact_scene::field_content("name").unwrap(), 1);
-        assert_eq!(exact_scene::field_content("username").unwrap(), 10);
-        assert_eq!(exact_scene::field_content("current-password").unwrap(), 11);
-        assert_eq!(exact_scene::field_content("new-password").unwrap(), 12);
-        assert_eq!(exact_scene::field_content("one-time-code").unwrap(), 13);
-        assert_eq!(exact_scene::field_content("street-address").unwrap(), 14);
-        assert_eq!(exact_scene::field_content("postal-code").unwrap(), 21);
-        assert_eq!(exact_scene::field_content("tel").unwrap(), 36);
-        assert_eq!(exact_scene::field_content("email").unwrap(), 37);
-        assert_eq!(exact_scene::field_content("url").unwrap(), 38);
-        assert_eq!(exact_scene::flag::FIELDSUBMIT, 1 << 16);
-        assert_eq!(exact_scene::flag::FIELDPOLICY, 1 << 5);
-        assert_eq!(exact_scene::flag::FIELDREADONLY, 1 << 9);
-        assert_eq!(exact_scene::flag::FIELDINPUT, 1 << 10);
-        assert_eq!(exact_scene::flag::FIELDCHANGE, 1 << 11);
-    }
-}
+#[path = "../tests/fields/unit.rs"]
+mod field_unit_tests;

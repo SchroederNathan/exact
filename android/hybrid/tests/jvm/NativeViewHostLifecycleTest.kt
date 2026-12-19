@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
+import exact.android.NativeViewHostTest.addNode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
@@ -51,35 +52,6 @@ internal object NativeViewHostLifecycleTest {
         borderColorRight = color
         borderColorBottom = color
         borderColorLeft = color
-    }
-
-    private fun addNode(
-        scene: SceneState,
-        id: Int,
-        parentId: Int = 0,
-        kind: Int = KIND_BOX,
-        x: Float = 0f,
-        y: Float = 0f,
-        w: Float = 100f,
-        h: Float = 100f,
-        opacity: Float = 1f,
-        flags: Int = 0,
-        inert: Boolean = false,
-        children: IntArray = SceneNode.EMPTY_INTS,
-    ): SceneNode {
-        val n = SceneNode(id)
-        n.parentId = parentId
-        n.kind = kind
-        n.x = x
-        n.y = y
-        n.width = w
-        n.height = h
-        n.opacity = opacity
-        n.flags = flags
-        n.inert = inert
-        n.children = children
-        scene.nodes[id] = n
-        return n
     }
 
     private fun encodeExnvTail(
@@ -201,6 +173,7 @@ internal object NativeViewHostLifecycleTest {
         NativeHandoffTest.runAll()
         testDisabledDynamicDescendantAndBypassProviderAccessibility()
         testOrdinaryDisabledHideCleanupInertAndFastExitAccessibility()
+        testSvgAccessibleName()
         testCanvasAccessibilityVisibleIndexAndHoverOverflowAndLiftedReorder()
         testZeroHeightWrapperOcclusionScaleZeroAndPlainAppParity()
         testFadingParent500SiblingsLinearBackdropScalingAndFailLoudApi()
@@ -571,6 +544,30 @@ internal object NativeViewHostLifecycleTest {
         requireEquals(0, container.viewTreeObserver.listenerCountForTest(), "hidden binding detaches layout listener")
 
         host.onDestroy()
+    }
+
+    private fun testSvgAccessibleName() {
+        val view = ExactCanvasView(Context()).apply { setSizeForTest(100, 100) }
+        val scene = SceneState().apply { roots = intArrayOf(1) }
+        val svg = addNode(scene, 1, kind = KIND_SVG)
+        val ax = CanvasAccessibility(view, scene, GestureController(), { _, _, _ -> }, { _, _ -> })
+        fun readImage(): AccessibilityNodeInfo? {
+            scene.revision++
+            return ax.createAccessibilityNodeInfo(svg.id)
+        }
+        svg.role = ROLE_IMAGE
+        for (name in listOf("Food", "Lunch")) {
+            svg.label = name
+            val info = requireNotNull(readImage()) { "Named SVG missing" }
+            requireEquals("android.widget.ImageView", info.className, "SVG class")
+            requireEquals(name, info.contentDescription, "SVG name")
+        }
+        svg.flags = FLAG_AX_HIDDEN
+        requireEquals(null, readImage(), "Hidden SVG")
+        svg.flags = 0
+        svg.label = ""
+        svg.role = ROLE_NONE
+        requireEquals(null, readImage(), "Decorative SVG")
     }
 
     private fun testCanvasAccessibilityVisibleIndexAndHoverOverflowAndLiftedReorder() {

@@ -6,6 +6,9 @@ abstract class RouteNode : RefreshNode() {
     internal var sheetLayer = 0
 }
 internal object ExactDialogHost { const val ROUTED_WINDOWS = true }
+internal class ExactFieldHost {
+    internal class ExactEditText(context: android.content.Context) : android.widget.EditText(context)
+}
 class TextMeasurer
 class CanvasPrimitives
 class Tier2Host {

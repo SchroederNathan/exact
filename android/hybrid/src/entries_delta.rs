@@ -228,6 +228,9 @@ pub fn decode_entries_tail(bytes: &[u8]) -> Option<Vec<EntryDeltaRow>> {
         let column = r.byte()?;
         let presentation = r.byte()?;
         let flags = r.byte()?;
+        if (flags & 4 != 0) != (visit & PLACEHOLDER_VISIT_BIT != 0) {
+            return None;
+        }
         Some(EntryDeltaRow {
             visit,
             node_id,

@@ -1064,6 +1064,9 @@ fn delivered_tab_descriptions_keep_their_indent() {
     );
 }
 
+#[path = "support/outline.rs"]
+mod outline;
+
 #[test]
 fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     let mut failures = vec![];
@@ -1160,6 +1163,12 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
             compare(&mut bits, &mut failures);
         }};
     }
+    pair!(
+        "outline",
+        outline::ROW,
+        "style.outline_style",
+        "regions.arm-bindings"
+    );
     pair!("columns", CARRIED, "prop.disabled");
     pair!("schedule", SCHEDULED, "send.schedule-unlinked");
     pair!("state", STATEFUL, "evaluator.unlinked", "layout.text-root");
@@ -1186,6 +1195,7 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     assert_eq!(
         bits,
         u32::from(u8::MAX)
+            | outline::ROW
             | HIDDEN_TEXT
             | ROOT_FONT
             | LISTS
@@ -1438,63 +1448,3 @@ fn optional_display_selects_only_the_option_match() {
 
 #[path = "support/apple_forms.rs"]
 mod apple_forms;
-
-#[test]
-fn forwarded_inset_actions_keep_their_own_pixel_terms() {
-    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/forwarded-inset.with.rs"));
-    let plan = Plan::decode(include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/forwarded-inset.plan"
-    )))
-    .unwrap();
-    assert_eq!(plan.component_use_frames.len(), 2);
-    fn check<const D: bool, const E: bool, const R: bool, const S: u32>(
-        mut engine: CoreEngine<D, E, R, S>,
-        preferences: u32,
-    ) where
-        CoreEngine<D, E, R, S>: exact_core_engine::DataPath,
-    {
-        engine.open("/").unwrap();
-        let mut scene = Snapshot::default();
-        drain_scene(&mut engine, &mut scene);
-        let mut sample = ViewportSample::from_viewport(VIEWPORT);
-        sample.preferences = preferences;
-        sample.safe_area.top = 179. / 3.;
-        assert!(matches!(
-            engine.resize_with_sample(sample),
-            Verdict::Accepted | Verdict::Idle
-        ));
-        let port = find(&mut engine, "port");
-        let child = find(&mut engine, "child");
-        for (action, expected) in [
-            ("enable", 71.671875),
-            ("alt", 6.),
-            ("reset-alt", 73.671875),
-            ("reset-enable", 4.),
-            ("stage", 4.),
-            ("copy", 76.671875),
-        ] {
-            let node = find(&mut engine, action);
-            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-            assert_eq!(engine.run(), Verdict::Accepted, "{action}");
-            drain_scene(&mut engine, &mut scene);
-            let padding = engine
-                .scroll_clearance(scene.header.revision, port)
-                .unwrap()
-                .padding;
-            assert_eq!(padding.top, expected, "{action}");
-            assert_eq!(scene.item(child).unwrap().node.y, expected, "{action}");
-        }
-    }
-    for preferences in [0, 1] {
-        check(CoreEngine::new(&plan, 7, measured()).unwrap(), preferences);
-        let product = CoreEngine::<
-            { LINKS.data.is_some() },
-            { edits(&LINKS) },
-            { routes(&LINKS) },
-            { LINKS.selection() },
-        >::product(&plan, 7, measured(), LINKS)
-        .unwrap();
-        check(product, preferences);
-    }
-}

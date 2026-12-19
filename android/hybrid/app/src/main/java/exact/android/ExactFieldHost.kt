@@ -86,7 +86,7 @@ internal class ExactFieldHost(
 
     private val fieldPresentation = ::presentFields
 
-    internal class ExactEditText(context: Context) : EditText(context) {
+    internal open class ExactEditText(context: Context) : EditText(context) {
         var onCompositionChanged: (() -> Unit)? = null
         var autofocusOnWindowFocus: Runnable? = null
         var axHidden: Boolean = false
@@ -176,7 +176,7 @@ internal class ExactFieldHost(
         }
     }
 
-    private inner class FieldBinding(val view: ExactEditText, val defaultKeyListener: KeyListener?) : FieldSettlement {
+    private inner class FieldBinding(val view: GrowingEditText, val defaultKeyListener: KeyListener?) : FieldSettlement {
         var generation: Int = Int.MIN_VALUE
         var leftPx: Int = Int.MIN_VALUE
         var topPx: Int = Int.MIN_VALUE
@@ -189,9 +189,7 @@ internal class ExactFieldHost(
         var borderPx: Int = -1
         var borderColor: Int = 0
         var fontSize: Float = -1f
-        var fontFamily: Int = -1
-        var fontWeight: Int = -1
-        var italic: Boolean = false
+        var typefaceKey: Long = typefaceKey(0, 400, false)
         var textColor: Int = 0
         var textColorSet: Boolean = false
         var hintColor: Int = 0
@@ -653,7 +651,7 @@ internal class ExactFieldHost(
     }
 
     private fun createBinding(id: Int, node: SceneNode, axHidden: Boolean): FieldBinding {
-        val edit = ExactEditText(context).apply {
+        val edit = GrowingEditText(context).apply {
             this.axHidden = axHidden
             accessibilityDelegate = object : View.AccessibilityDelegate() {
                 private fun isAxSuppressed(host: View): Boolean =
@@ -1027,14 +1025,8 @@ internal class ExactFieldHost(
         }
         val em = spacingEm(node.letterSpacing, fSize)
         if (edit.letterSpacing != em) edit.letterSpacing = em
-        val fWeight = if (node.fontWeight > 0) node.fontWeight else 400
-        if (binding.fontFamily != node.fontFamily || binding.fontWeight != fWeight || binding.italic != node.italic) {
-            binding.fontFamily = node.fontFamily
-            binding.fontWeight = fWeight
-            binding.italic = node.italic
-            if (fonts != null && (node.fontFamily != 0 || node.italic || fWeight != 400)) {
-                edit.typeface = fonts.resolveTypeface(node.fontFamily, fWeight, node.italic)
-            }
+        binding.typefaceKey = node.syncFieldTypeface(binding.typefaceKey) { family, weight, italic ->
+            if (fonts != null) edit.typeface = fonts.resolveTypeface(family, weight, italic)
         }
         val tColor = if (node.hasTextColor) node.textColor else if (darkMode) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt()
         if (!binding.textColorSet || binding.textColor != tColor) {
@@ -1066,6 +1058,7 @@ internal class ExactFieldHost(
         }
         val includePad = !bare && !node.isFieldMultiline && binding.defaultFontPadding
         if (edit.includeFontPadding != includePad) edit.includeFontPadding = includePad
+        if (EXACT_FIELD_SIZING_ENABLED) syncGrowingField(node, edit, density)
         edit.fieldInsets(style, density, node.isFieldMultiline, binding.heightPx)
     }
 

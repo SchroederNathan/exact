@@ -12,7 +12,6 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import exact.android.images.ImageStore
-import exact.android.images.dispatchImageErrors
 import exact.android.images.suspendImageErrors
 import exact.android.power.*
 import java.io.FileDescriptor
@@ -133,15 +132,14 @@ class ExactActivity : WakeActivity() {
             canvasView.invalidate()
             if (::dialogHost.isInitialized) dialogHost.invalidateCanvases()
         }
-        if (HAS_IMAGE_ERRORS) {
-            images.dispatchImageErrors(
-                scene, owner, { if (activityDestroyed) 0L else sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi,
-            )
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val appHost = application as? ExactAppHost
+        if (EXACT_OPEN_URL && appHost == null) {
+            check(!ROOT_SETTINGS) { "Persisted state requires a shared Android app session" }
+        }
         if (EXACT_LOCAL_CALLS) localCalls?.restoreRequests(savedInstanceState)
         if (EXACT_WALL_CLOCK) wallClock?.register()
         bootStartMs = SystemClock.uptimeMillis()
@@ -163,7 +161,6 @@ class ExactActivity : WakeActivity() {
         windowInsets = ExactWindowInsets(this, density, ::resizeWindow)
         val initialWindow = windowInsets.current
         val bootDark = darkMode
-        val appHost = application as? ExactAppHost
         val launchSpec = resolveLaunchIntent(intent, savedInstanceState, appHost)
         isPrimaryWindow = launchSpec.isPrimary
         isRootedWindow = launchSpec.isRooted
@@ -172,6 +169,8 @@ class ExactActivity : WakeActivity() {
         if (appHost != null) {
             windowSessionId = appHost.nextSessionId()
             appHost.registerActivity(windowSessionId, this)
+        } else if (EXACT_OPEN_URL) {
+            windowSessionId = 1L
         }
         val primaryArg = isPrimaryWindow
         val rootedArg = isRootedWindow
@@ -228,13 +227,14 @@ class ExactActivity : WakeActivity() {
             val exlsManifest = try { exlsFuture.get() } catch (_: Throwable) { null }
             if (owner.isClosed()) return@post
             preloadCache.enqueueLaunchRequests(plan, initialUrl, exlsManifest, httpTransport)
-            val sharedApp = appHost?.sharedAppHandle(plan) ?: 0L
+            val sharedApp = urlApp(plan, appHost?.sharedAppHandle(plan))
             appHandle = sharedApp
             val keptBytes = if (primaryArg && !rootedArg) keptStore.read() else null
             val h = ExactIbexBoot.createSessionHandle(
                 assets, sharedApp, sidArg, primaryArg, rootedArg, initialUrl, savedNav,
                 plan, keptBytes, initialWindow, measurer, waker,
             )
+            if (EXACT_OPEN_URL) check(h != 0L) { "Could not open the URL app session" }
             if (h != 0L) {
                 if (owner.isClosed()) {
                     Native.destroy(h)
@@ -277,6 +277,11 @@ class ExactActivity : WakeActivity() {
 
         images = ImageStore(this, assets, httpTransport, preloadCache::rewriteOrigin) {
             canvasView.postOnAnimation(flushImagesRunnable)
+        }
+        if (IMAGE_EVENTS) {
+            images.bindImageEvents(
+                scene, owner, { if (activityDestroyed) 0L else sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi,
+            )
         }
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
@@ -1040,6 +1045,9 @@ class ExactActivity : WakeActivity() {
             dispatchWindowIntents(this, intents, appHandle, isPrimaryWindow)
         }
         if (ExactClipboardWriter.selected) clipboard?.drain()
+        if (EXACT_OPEN_URL) drainOpenUrls(h, appHandle) {
+            activityResumed && !activityDestroyed && sessionHandle == h
+        }
         worldPostQueue.drainOnOwner(h, worldHost) {
             postOwnerResult {
                 if (activityDestroyed || !::canvasView.isInitialized) {
@@ -1069,8 +1077,9 @@ class ExactActivity : WakeActivity() {
                 val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
                 if (ExactPredictiveBack.ENABLED) canvasView.beforePageChange(pageTop, gen, whole)
                 val exit = if (ExactDialogHost.ROUTED_WINDOWS) dialogHost.prepareSheetExit(canvasView, pageTop, gen, whole) else null
+                var reveals: ByteBuffer? = null
                 var applied = try {
-                    scene.applyDelta(delta)
+                    reveals = scene.applyDelta(delta)
                     true
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
@@ -1108,6 +1117,7 @@ class ExactActivity : WakeActivity() {
                 }
                 if (applied) {
                     consecutiveDecodeFailures = 0
+                    canvasView.applyAuthoredScroll()
                     syncSceneImages()
                     if (::videoHost.isInitialized) {
                         videoHost.sync()
@@ -1121,6 +1131,12 @@ class ExactActivity : WakeActivity() {
                     if (scene.editableChanged || scene.editableIds.isNotEmpty()) {
                         syncNativeFields()
                     }
+                    if (LIST_REVEALS && reveals != null) {
+                        val canvas = if (::dialogHost.isInitialized && dialogHost.hasOpenDialog()) {
+                            dialogHost.topCanvas()
+                        } else canvasView
+                        canvas?.revealRows(reveals)
+                    }
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true
                         window.setBackgroundDrawable(null)
@@ -1130,6 +1146,7 @@ class ExactActivity : WakeActivity() {
                     }
                     exit?.invoke()
                     canvasView.onSceneUpdated()
+                    if (::dialogHost.isInitialized) dialogHost.onSceneUpdated()
                     if (CANVAS_REVEALS) {
                         val surface = if (::dialogHost.isInitialized) dialogHost.scrollSurface(canvasView) else canvasView
                         scene.applyReveals(surface)
@@ -1317,6 +1334,11 @@ class ExactActivity : WakeActivity() {
             val h = sessionHandle
             sessionHandle = 0L
             if (h != 0L) Native.destroy(h)
+            if (EXACT_OPEN_URL && application !is ExactAppHost) {
+                val app = appHandle
+                appHandle = 0L
+                if (app != 0L) Native.appDestroy(app)
+            }
         }
         if (::httpTransport.isInitialized) httpTransport.shutdown()
         if (::images.isInitialized) images.shutdown()

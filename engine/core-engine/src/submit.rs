@@ -327,7 +327,7 @@ where
 
     /// Android settles pending scene work before it retries an image callback. A
     /// projection may complete without a visible change or a new revision.
-    #[cfg(exact_canvas_image_errors)]
+    #[cfg(exact_canvas_image_events)]
     pub fn image_scene_pending(&self) -> bool {
         // Closing a sheet can remove image demand without changing the core scene.
         #[cfg(all(exact_native, exact_dialogs, not(exact_core_no_std)))]

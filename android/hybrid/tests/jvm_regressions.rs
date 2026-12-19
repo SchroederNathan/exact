@@ -1,6 +1,11 @@
-//! Host-side JVM harness compiling the Android hybrid Kotlin host in both full and zero-cost
-//! stub configurations against `android-36/android.jar` and running
-//! `exact.android.AndroidHybridRegressionTest` (`LLP 1177.010` W1 executable check).
+//! The hybrid JVM check compiles the full host and its stubs against Android 36.
+//! The app file reader needs only the JDK and Kotlin.
+
+#[path = "jvm/tools.rs"]
+mod tools;
+
+#[cfg(exact_android_open_url)]
+mod wire;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,47 +16,6 @@ fn repo_root() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("canonical repo root")
-}
-
-fn find_kotlinc() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("KOTLINC") {
-        let p = PathBuf::from(path);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_default();
-    for cand in [
-        PathBuf::from(
-            "/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc",
-        ),
-        PathBuf::from(&home).join(".local/kotlinc/bin/kotlinc"),
-    ] {
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    let which = Command::new("sh")
-        .args(["-c", "command -v kotlinc"])
-        .output()
-        .ok()?;
-    if which.status.success() {
-        let s = String::from_utf8_lossy(&which.stdout).trim().to_owned();
-        if !s.is_empty() {
-            return Some(PathBuf::from(s));
-        }
-    }
-    None
-}
-
-fn find_android_jar() -> Option<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let sdk = std::env::var("ANDROID_HOME")
-        .or_else(|_| std::env::var("ANDROID_SDK_ROOT"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(home).join("Library/Android/sdk"));
-    let jar = sdk.join("platforms/android-36/android.jar");
-    jar.is_file().then_some(jar)
 }
 
 fn collect_files(dir: &Path, ext: &str, exclude_suffix: Option<&str>, out: &mut Vec<PathBuf>) {
@@ -76,8 +40,8 @@ fn run_checked(cmd: &mut Command, label: &str) -> String {
     let out = cmd
         .output()
         .unwrap_or_else(|e| panic!("failed to spawn {label}: {e}"));
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let stdout = tools::diagnostic(&out.stdout);
+    let stderr = tools::diagnostic(&out.stderr);
     assert!(
         out.status.success(),
         "{label} failed ({}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
@@ -114,7 +78,7 @@ fn preview_and_product_select_their_canvas_listeners() {
     let start = script.find("links=\"\"\n").unwrap();
     let end = script[start..].find("sysroot=\"\"\n").unwrap();
     let select = format!(
-        "{}\nprintf '%s\\n' \"$has_pan\" \"$has_image_errors\" \"$rustflags\"",
+        "{}\nprintf '%s\\n' \"$has_pan\" \"$has_image_events\" \"$rustflags\"",
         &script[start..start + end]
     );
     for product in [false, true] {
@@ -132,7 +96,7 @@ fn preview_and_product_select_their_canvas_listeners() {
                     .env("export_kit", "")
                     .env("rustflags", "")
                     .env("has_images", bit(images))
-                    .env("has_image_errors", bit(errors))
+                    .env("has_image_events", bit(errors))
                     .env("has_pan", bit(pan))
                     .output()
                     .unwrap();
@@ -144,7 +108,7 @@ fn preview_and_product_select_their_canvas_listeners() {
                 let flags = lines.next().unwrap();
                 let includes = |cfg| flags.split_ascii_whitespace().any(|flag| flag == cfg);
                 assert_eq!(includes("exact_core_product"), product);
-                assert_eq!(includes("exact_canvas_image_errors"), product && errors);
+                assert_eq!(includes("exact_canvas_image_events"), product && errors);
                 assert_eq!(includes("exact_canvas_pans"), product && pan);
             }
         }
@@ -170,7 +134,7 @@ fn android_delivery_matches_the_native_event_table() {
     }
 }
 
-fn remove_unused_stubs(classes: &Path, native_views: bool) {
+fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
     let dir = classes.join("exact/android");
     let deleted: Vec<_> = include_str!("../build.sh")
         .split('"')
@@ -179,7 +143,14 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
         .filter(|file| dir.join(file).is_file())
         .collect();
     assert!(deleted.iter().any(|name| name.starts_with("images/")));
-    assert!(deleted.contains(&"ExactPickerHostStubKt.class"));
+    for name in [
+        "ExactPickerHostStubKt.class",
+        "ListRevealsStubKt.class",
+        "ImageEventsStubKt.class",
+        "OpenUrlStubKt.class",
+    ] {
+        assert!(deleted.contains(&name), "missing {name} in {classes:?}");
+    }
     for file in &deleted {
         fs::remove_file(dir.join(file)).unwrap();
     }
@@ -189,6 +160,8 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
     let mut hosts = vec![
         "exact.android.ExactActivity",
         "exact.android.ExactCanvasView",
+        "exact.android.CanvasFling",
+        "exact.android.CanvasScrollReports",
         "exact.android.FieldScrollLayout",
         "exact.android.FieldScrollLayout$Contact",
         "exact.android.GestureController",
@@ -208,7 +181,7 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
         hosts.push("exact.android.ExactVideoHost$Companion");
     }
     let code = run_checked(
-        Command::new("javap")
+        jdk.command("javap")
             .args(["-p", "-c", "-s", "-classpath"])
             .arg(classes)
             .args(hosts),
@@ -238,7 +211,8 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
         "refreshLayoutPans",
         "includePan",
         "hasLayoutPan",
-        "dispatchImageErrors",
+        "dispatchImageResult",
+        "bindImageEvents",
         "choosePan",
     ] {
         assert!(!code.contains(helper), "listener-free host kept {helper}");
@@ -248,59 +222,9 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
 #[test]
 #[ignore = "compiles Android hybrid Kotlin host against android-36/android.jar and runs AndroidHybridRegressionTest on the JVM"]
 fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
-    let javac_major = Command::new("javac")
-        .arg("-version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            let text = format!(
-                "{} {}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            );
-            text.split_whitespace()
-                .nth(1)
-                .and_then(|ver| ver.split('.').next())
-                .and_then(|major| major.parse::<u32>().ok())
-        });
-    if javac_major.is_none_or(|v| v < 17) {
-        eprintln!(
-            "Android JVM test unavailable (exit 77): javac >= 17 required (found {javac_major:?})"
-        );
-        std::process::exit(77);
-    }
-    let Some(kotlinc) = find_kotlinc() else {
-        eprintln!("Android JVM test unavailable (exit 77): kotlinc not found");
-        std::process::exit(77);
-    };
-    let Some(android_jar) = find_android_jar() else {
-        eprintln!(
-            "Android JVM test unavailable (exit 77): platforms/android-36/android.jar not found"
-        );
-        std::process::exit(77);
-    };
-    let kotlinc = fs::canonicalize(&kotlinc).unwrap_or(kotlinc);
-    let Some(stdlib) = std::env::var("KOTLIN_STDLIB")
-        .map(PathBuf::from)
-        .ok()
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            let prefix = kotlinc.parent()?.parent()?;
-            [
-                prefix.join("lib/kotlin-stdlib.jar"),
-                prefix.join("libexec/lib/kotlin-stdlib.jar"),
-            ]
-            .into_iter()
-            .find(|p| p.is_file())
-        })
-    else {
-        eprintln!(
-            "Android JVM test unavailable (exit 77): kotlin-stdlib.jar not found beside {}",
-            kotlinc.display()
-        );
-        std::process::exit(77);
-    };
+    let jdk = tools::Jdk::resolve(&["java", "javac"]);
+    let android_jar = tools::android_jar(36, false);
+    let (kotlinc, stdlib) = tools::kotlin(&jdk);
 
     let root = repo_root();
     let nanos = std::time::SystemTime::now()
@@ -331,7 +255,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         &mut shell_java,
     );
     run_checked(
-        Command::new("javac")
+        jdk.command("javac")
             .args(["--release", "17", "-cp"])
             .arg(&android_jar)
             .arg("-d")
@@ -347,8 +271,14 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         None,
         &mut jvm_stubs,
     );
+    collect_files(
+        &root.join("android/hybrid/tests/jvm/image_stubs"),
+        "java",
+        None,
+        &mut jvm_stubs,
+    );
     run_checked(
-        Command::new("javac")
+        jdk.command("javac")
             .args(["--release", "17", "-cp"])
             .arg(&android_jar)
             .arg("-d")
@@ -368,10 +298,14 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("modules/packages/clipboard/android/ClipboardText.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/OwnerAndMeasurementTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/url/Grants.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/GrowingFieldTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ListRevealsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ScrollSnapTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageErrorsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/LayoutPanTest.kt"));
@@ -380,10 +314,12 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/CanvasFlingTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/TextBaselinePhaseTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
-    let full_cp = format!("{}:{}", android_jar.display(), shell_classes.display());
+    full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
+    let full_cp = std::env::join_paths([&android_jar, &shell_classes, &stdlib]).unwrap();
     run_checked(
-        Command::new(&kotlinc)
-            .args(["-jvm-target", "17", "-cp", &full_cp])
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&full_cp)
             .args(&full_kt)
             .arg("-d")
             .arg(&full_classes),
@@ -409,18 +345,30 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     );
     gestures.push(root.join("android/hybrid/tests/jvm/CanvasHandoffTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/PhotoTimingTest.java"));
-    let gesture_cp = format!("{}:{}:{full_cp}", full_classes.display(), stdlib.display());
+    let gesture_cp =
+        std::env::join_paths([&full_classes, &stdlib, &android_jar, &shell_classes]).unwrap();
     run_checked(
-        Command::new("javac")
-            .args(["--release", "17", "-cp", &gesture_cp, "-d"])
+        jdk.command("javac")
+            .args(["--release", "17", "-cp"])
+            .arg(&gesture_cp)
+            .arg("-d")
             .arg(&gesture_classes)
             .args(&gestures),
         "javac GestureHandoffTest",
     );
     run_checked(
-        Command::new("java")
+        jdk.command("java")
             .arg("-cp")
-            .arg(format!("{}:{gesture_cp}", gesture_classes.display()))
+            .arg(
+                std::env::join_paths([
+                    &gesture_classes,
+                    &full_classes,
+                    &stdlib,
+                    &android_jar,
+                    &shell_classes,
+                ])
+                .unwrap(),
+            )
             .arg("exact.android.GestureHandoffTest"),
         "java GestureHandoffTest",
     );
@@ -440,10 +388,11 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         }
     }
     stub_kt.sort();
+    let stub_cp = std::env::join_paths([&android_jar, &stdlib]).unwrap();
     run_checked(
-        Command::new(&kotlinc)
-            .args(["-jvm-target", "17", "-cp"])
-            .arg(&android_jar)
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&stub_cp)
             .args(&stub_kt)
             .arg("-d")
             .arg(&stub_classes),
@@ -460,15 +409,19 @@ import android.view.View
 object PlainStubParityTest {
     @JvmStatic
     fun main(args: Array<String>) {
-        check(!HAS_IMAGE_ERRORS && !LAYOUT_PANS)
+        check(!HAS_IMAGE_ERRORS && !IMAGE_EVENTS && !LAYOUT_PANS)
         check(exact.android.images.ImageStore::class.java.superclass == Any::class.java)
         check(exact.android.images.ImageDemandSpec::class.java.declaredFields.map { it.name }.toSet() ==
             setOf("url", "widthPx", "heightPx", "fit", "priority"))
         check(!ROOT_SETTINGS)
         check(!EXACT_NATIVE_VIEWS_ENABLED) { "stub build must compile with EXACT_NATIVE_VIEWS_ENABLED=false" }
+        check(!EXACT_FIELD_SIZING_ENABLED) { "stub build must compile with EXACT_FIELD_SIZING_ENABLED=false" }
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
+        check(!LIST_REVEALS)
         val s = SceneState()
+        val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        check(s.applyDelta(empty.putLong(1L).putInt(1).put(1.toByte()).array()) == null)
         val rail = SceneNode(4).apply {
             width = 240f
             contentWidth = 720f
@@ -587,10 +540,11 @@ object PlainStubParityTest {
     .unwrap();
     let plain_test_classes = stage.0.join("plain-test-classes");
     fs::create_dir_all(&plain_test_classes).unwrap();
-    let plain_compile_cp = format!("{}:{}", stub_classes.display(), android_jar.display());
+    let plain_compile_cp = std::env::join_paths([&stub_classes, &android_jar, &stdlib]).unwrap();
     run_checked(
-        Command::new(&kotlinc)
-            .args(["-jvm-target", "17", "-cp", &plain_compile_cp])
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&plain_compile_cp)
             .arg(format!("-Xfriend-paths={}", stub_classes.display()))
             .arg(&plain_test_src)
             .arg("-d")
@@ -598,7 +552,7 @@ object PlainStubParityTest {
         "kotlinc PlainStubParityTest against stub_classes",
     );
     // Run plain-app behavior after stripping the same inline facades as build.sh.
-    remove_unused_stubs(&stub_classes, false);
+    remove_unused_stubs(&jdk, &stub_classes, false);
     let android = stub_classes.join("exact/android");
     assert!(!android.join("SettingsStubKt.class").exists());
     assert!(!android.join("ExactWallClockStubKt.class").exists());
@@ -611,7 +565,7 @@ object PlainStubParityTest {
         }
         // The Kotlin source map can name the inlined stub even when no call remains.
         let code = run_checked(
-            Command::new("javap")
+            jdk.command("javap")
                 .args(["-p", "-c", "-classpath"])
                 .arg(classes)
                 .arg("exact.android.CanvasAccessibility"),
@@ -625,22 +579,82 @@ object PlainStubParityTest {
                 "{helper} call in {classes:?}"
             );
         }
-        let app = fs::read(classes.join("exact/android/ExactApplication.class")).unwrap();
+        let host = classes.join("exact/android");
+        for name in ["GrowingEditText.class", "OpenUrlNative.class"] {
+            assert_eq!(host.join(name).exists(), selected, "{name} in {classes:?}");
+        }
+        // Source maps name the inline stub even when no instruction calls it.
+        let activity = run_checked(
+            jdk.command("javap")
+                .args(["-p", "-c"])
+                .arg(host.join("ExactActivity.class")),
+            "javap ExactActivity",
+        );
+        assert_eq!(activity.contains("OpenUrlKt.drainOpenUrls:"), selected);
+        assert!(!activity.contains("OpenUrlStubKt."));
+        let app = fs::read(host.join("ExactApplication.class")).unwrap();
         for name in ["SettingsKt", "createApp", "getSharedPreferences"] {
             let present = app.windows(name.len()).any(|part| part == name.as_bytes());
             assert_eq!(present, selected, "{name} in {classes:?}");
         }
     }
-    let plain_run_cp = format!(
-        "{}:{}:{}:{}:{}",
-        stub_android_classes.display(),
-        plain_test_classes.display(),
-        stub_classes.display(),
-        android_jar.display(),
-        stdlib.display(),
+    let image_classes = stage.0.join("image-classes");
+    let java = root.join("android/hybrid/app/src/main/java/exact/android");
+    let mut image_kt = stub_kt.clone();
+    image_kt.retain(|p| !p.ends_with("ImageStoreStub.kt") && !p.ends_with("ExactSymbolStub.kt"));
+    image_kt.push(java.join("symbols/ExactSymbolRenderer.kt"));
+    image_kt.push(java.join("images/AppFiles.kt"));
+    image_kt.push(java.join("images/ImageStore.kt"));
+    image_kt.push(java.join("images/ImageDiskCache.kt"));
+    image_kt.push(root.join("android/hybrid/compile/ImageResultsStub.kt"));
+    run_checked(
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&stub_cp)
+            .args(&image_kt)
+            .arg("-d")
+            .arg(&image_classes),
+        "kotlinc images without handlers",
     );
+    assert!(image_classes
+        .join("exact/android/images/ImageResultsStubKt.class")
+        .exists());
+    remove_unused_stubs(&jdk, &image_classes, false);
+    for classes in [&stub_classes, &image_classes] {
+        assert!(!classes
+            .join("exact/android/ImageEventsStubKt.class")
+            .exists());
+        let mut plain_classes = Vec::new();
+        collect_files(classes, "class", None, &mut plain_classes);
+        for class in plain_classes {
+            let bytes = fs::read(&class).unwrap();
+            for absent in [
+                "ImageEventsStubKt",
+                "ImageResultsStubKt",
+                "ImageResults",
+                "ImageRequest",
+                "bindImageEvents",
+            ] {
+                assert!(
+                    !bytes.windows(absent.len()).any(|s| s == absent.as_bytes()),
+                    "plain app references {absent} in {class:?}"
+                );
+            }
+        }
+    }
+    let plain_run_cp = std::env::join_paths([
+        &stub_android_classes,
+        &plain_test_classes,
+        &stub_classes,
+        &android_jar,
+        &stdlib,
+    ])
+    .unwrap();
     let plain_stdout = run_checked(
-        Command::new("java").args(["-cp", &plain_run_cp, "exact.android.PlainStubParityTest"]),
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&plain_run_cp)
+            .arg("exact.android.PlainStubParityTest"),
         "java PlainStubParityTest (stub variant with ExactNativeViewHostStubKt.class deleted)",
     );
     assert!(
@@ -668,13 +682,14 @@ object PlainStubParityTest {
             sources.push(android.join("images/AppFiles.kt"));
             sources.push(android.join("images/ImageStore.kt"));
             sources.push(android.join("images/ImageDiskCache.kt"));
+            sources.push(root.join("android/hybrid/compile/ImageResultsStub.kt"));
         }
         sources.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
         sources.sort();
         run_checked(
-            Command::new(&kotlinc)
-                .args(["-jvm-target", "17", "-cp"])
-                .arg(&android_jar)
+            kotlinc()
+                .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+                .arg(&stub_cp)
                 .args(&sources)
                 .arg("-d")
                 .arg(&classes),
@@ -683,21 +698,24 @@ object PlainStubParityTest {
         assert!(classes
             .join("exact/android/ExactVideoHost$Companion.class")
             .is_file());
-        remove_unused_stubs(&classes, false);
-        let cp = format!(
-            "{}:{}:{}:{}:{}",
-            stub_android_classes.display(),
-            plain_test_classes.display(),
-            classes.display(),
-            android_jar.display(),
-            stdlib.display(),
-        );
+        remove_unused_stubs(&jdk, &classes, false);
+        let cp = std::env::join_paths([
+            &stub_android_classes,
+            &plain_test_classes,
+            &classes,
+            &android_jar,
+            &stdlib,
+        ])
+        .unwrap();
         for (test, expected) in [
             ("PlainStubParityTest", "PlainStubParityTest passed"),
             ("VideoCanvasTest", "VideoCanvasTest: all 10 suites passed"),
         ] {
             let stdout = run_checked(
-                Command::new("java").args(["-cp", &cp, &format!("exact.android.{test}")]),
+                jdk.command("java")
+                    .arg("-cp")
+                    .arg(&cp)
+                    .arg(format!("exact.android.{test}")),
                 &format!("java {test} on {variant} without listeners"),
             );
             assert!(
@@ -712,26 +730,28 @@ object PlainStubParityTest {
     stub_kt.retain(|p| !p.ends_with("ExactNativeViewHostStub.kt"));
     collect_files(&android.join("nativeviews"), "kt", None, &mut stub_kt);
     run_checked(
-        Command::new(&kotlinc)
-            .args(["-jvm-target", "17", "-cp"])
-            .arg(&android_jar)
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&stub_cp)
             .args(&stub_kt)
             .arg("-d")
             .arg(&native_classes),
         "kotlinc native views without pan or image listeners",
     );
-    remove_unused_stubs(&native_classes, true);
-    let run_cp = format!(
-        "{}:{}:{}:{}:{}",
-        stub_android_classes.display(),
-        full_classes.display(),
-        shell_classes.display(),
-        android_jar.display(),
-        stdlib.display(),
-    );
+    remove_unused_stubs(&jdk, &native_classes, true);
+    let run_cp = std::env::join_paths([
+        &stub_android_classes,
+        &full_classes,
+        &shell_classes,
+        &android_jar,
+        &stdlib,
+    ])
+    .unwrap();
     let stdout = run_checked(
-        Command::new("java")
-            .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"])
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.AndroidHybridRegressionTest")
             .args(native_event_tags().map(|n| n.to_string()))
             .arg(root.join("android/hybrid/app/proguard-rules.pro")),
         "java AndroidHybridRegressionTest",
@@ -741,7 +761,10 @@ object PlainStubParityTest {
         "unexpected JVM output: {stdout}"
     );
     let video_stdout = run_checked(
-        Command::new("java").args(["-cp", &run_cp, "exact.android.VideoCanvasTest"]),
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.VideoCanvasTest"),
         "java VideoCanvasTest",
     );
     assert!(
@@ -749,7 +772,10 @@ object PlainStubParityTest {
         "unexpected VideoCanvasTest output: {video_stdout}"
     );
     let wall_clock_stdout = run_checked(
-        Command::new("java").args(["-cp", &run_cp, "exact.android.WallClockTest"]),
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.WallClockTest"),
         "java WallClockTest",
     );
     assert!(
@@ -758,15 +784,131 @@ object PlainStubParityTest {
     );
 }
 
-/// Compiles `AppFiles` with five seeded copies, each in a package of its own, and runs
-/// `AppFilesTest`, which requires the real reader to pass and each copy to fail.
+// Build and test exact-android with --cfg exact_android_canvas --cfg exact_android_open_url.
+// Point EXACT_ANDROID_JNI at the resulting host cdylib.
+#[cfg(exact_android_open_url)]
+#[test]
+#[ignore = "loads the selected hybrid JNI library into the desktop JVM"]
+fn open_url_across_jni() {
+    let jdk = tools::Jdk::resolve(&["java"]);
+    let android_jar = tools::android_jar(36, false);
+    let (kotlinc, stdlib) = tools::kotlin(&jdk);
+    let lib = PathBuf::from(std::env::var_os("EXACT_ANDROID_JNI").expect("set EXACT_ANDROID_JNI"));
+    let root = repo_root().join("android/hybrid");
+    let stage = TempDir(std::env::temp_dir().join(format!("exact-url-{}", std::process::id())));
+    fs::create_dir(&stage.0).unwrap();
+    let jar = stage.0.join("url.jar");
+    let mut sources = Vec::new();
+    collect_files(&root.join("tests/jvm/url"), "kt", None, &mut sources);
+    run_checked(
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(std::env::join_paths([&android_jar, &stdlib]).unwrap())
+            .arg(root.join("app/src/main/java/exact/android/url/OpenUrl.kt"))
+            .args(sources)
+            .arg("-d")
+            .arg(&jar),
+        "kotlinc OpenUrlTest",
+    );
+    let mut ids = Vec::new();
+    for (name, update) in [("command", ""), ("update", "    label = \"Done\"\n")] {
+        let plan = contract::compile(&format!(
+            r#"
+routes nav
+  home "/" Home
+    when signedIn else redirect login
+  login "/login" Login
+  notfound NotFound
+
+component App
+  state signedIn = true
+  action signOut
+    signedIn = false
+    nav = reset(nav, "/login")
+  provide
+    signOut = signOut
+  view
+    main width="100%" height="100%"
+      outlet
+
+component Home
+  state label = "Open"
+  action go
+{update}    openURL("app-settings:")
+    openURL("https://example.com")
+    openURL("EDITOR://item/🚀")
+  inject
+    signOut: action
+  view
+    column
+      button press=go testId="open"
+        text label
+      button press=signOut testId="sign-out"
+        text "Sign Out"
+
+component Login
+  view
+    text "Please Sign In"
+
+component NotFound
+  props
+    url: string
+  view
+    text url
+"#
+        ))
+        .unwrap();
+        assert!(!plan.route_guards.is_empty());
+        let bytes = plan.encode();
+        fs::write(stage.0.join(format!("{name}.plan")), &bytes).unwrap();
+        let app = exact_android::window::AndroidApp::from_bytes(&bytes).unwrap();
+        let mut session = exact_android::Session::new_in_app(
+            &app,
+            1,
+            true,
+            false,
+            "/",
+            None,
+            exact_engine_api::Viewport {
+                width: 390.0,
+                height: 844.0,
+                font: 16.0,
+            },
+            Default::default(),
+            exact_android::FixedMeasure,
+            || {},
+        )
+        .unwrap();
+        let mut mirror = wire::Mirror::default();
+        mirror.apply(session.take_delta().unwrap());
+        for test_id in ["open", "sign-out"] {
+            let id = mirror.by_test_id(test_id).unwrap();
+            ids.push((id, mirror.nodes[&id].generation));
+        }
+    }
+    assert_eq!(ids[..2], ids[2..]);
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(std::env::join_paths([jar, android_jar, stdlib]).unwrap())
+            .arg("exact.android.OpenUrlTest")
+            .arg(lib.canonicalize().unwrap())
+            .arg(&stage.0)
+            .args(
+                ids[..2]
+                    .iter()
+                    .flat_map(|(id, generation)| [id.to_string(), generation.to_string()]),
+            ),
+        "java OpenUrlTest",
+    );
+}
+
+/// Each seeded copy needs its own package so the JVM can load it alongside the real reader.
 #[test]
 #[ignore = "compiles the Android app file reader with kotlinc and runs AppFilesTest on the JVM"]
 fn app_files_resolve_like_apple_and_refuse_each_seed() {
-    let Some(kotlinc) = find_kotlinc() else {
-        eprintln!("Android JVM test unavailable (exit 77): kotlinc not found");
-        std::process::exit(77);
-    };
+    let jdk = tools::Jdk::resolve(&["java"]);
+    let (kotlinc, stdlib) = tools::kotlin(&jdk);
     let root = repo_root().join("android/hybrid");
     let reader = root.join("app/src/main/java/exact/android/images/AppFiles.kt");
     let source = fs::read_to_string(&reader).unwrap();
@@ -775,8 +917,11 @@ fn app_files_resolve_like_apple_and_refuse_each_seed() {
         std::env::temp_dir().join(format!("exact-app-files-{}-{nanos}", std::process::id())),
     );
     fs::create_dir_all(&stage.0).unwrap();
-    let mut compile = Command::new(kotlinc);
-    compile.args(["-jvm-target", "17"]).arg(&reader);
+    let mut compile = kotlinc();
+    compile
+        .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+        .arg(&stdlib)
+        .arg(&reader);
     let seeds = [
         ("dots", r#" || it == "..""#, ""),
         ("backslash", r" || it == '\\'", ""),
@@ -788,6 +933,7 @@ fn app_files_resolve_like_apple_and_refuse_each_seed() {
         ("percent", " || it == '%'", ""),
         ("limit", " || size > limit", ""),
         ("roots", r#"File(cacheDir, "tmp")"#, "cacheDir"),
+        ("cancelled", "if (!current()) return false", ""),
         ("unmount", "held.keys.retainAll { urlOf(it) in shown }", ""),
         ("misses", "        missed.clear()\n", ""),
     ];
@@ -806,17 +952,18 @@ fn app_files_resolve_like_apple_and_refuse_each_seed() {
     run_checked(
         compile
             .arg(root.join("tests/jvm/AppFilesTest.kt"))
-            .args(["-include-runtime", "-d"])
+            .arg("-d")
             .arg(&jar),
         "kotlinc AppFiles",
     );
     let stdout = run_checked(
-        Command::new("java")
+        jdk.command("java")
             .arg("-cp")
-            .arg(&jar)
+            .arg(std::env::join_paths([&jar, &stdlib]).unwrap())
             .arg("exact.android.images.AppFilesTest")
             .args(seeds.map(|(name, ..)| name)),
         "java AppFilesTest",
     );
-    assert!(stdout.contains("AppFilesTest passed"), "{stdout}");
+    let receipt = format!("AppFilesTest passed; refused {} seeds", seeds.len());
+    assert!(stdout.lines().any(|line| line == receipt), "{stdout}");
 }

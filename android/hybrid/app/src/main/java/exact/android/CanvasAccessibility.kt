@@ -1270,6 +1270,7 @@ internal class CanvasAccessibility(
                 node.isScrollable ||
                 node.isReorderHandle ||
                 node.kind == KIND_TEXT ||
+                node.role == ROLE_IMAGE ||
                 isSemanticRole(node.role) ||
                 isContainerRole(node.role) ||
                 node.isAxLive ||

@@ -1079,29 +1079,31 @@ impl Session {
             }
 
             if mask & MASK_META_STR != 0 {
-                let label = row_text::<Label>(&self.snapshot, id);
+                push_str(&mut buf, row_text::<Label>(&self.snapshot, id));
                 let test_id = self.test_ids.get(&id).map_or("", String::as_str);
-                #[cfg(exact_canvas_images)]
-                let symbol;
+                push_str(&mut buf, test_id);
                 #[cfg(exact_canvas_images)]
                 let image_url = match self.snapshot.row::<ImageSource>(id) {
-                    Some((source, name)) if source.kind == 2 => {
-                        symbol = crate::symbols::encode_symbol(name).unwrap_or_default();
-                        symbol.as_str()
+                    Some((src, s)) if src.kind == 2 => crate::symbols::encode_symbol(s)
+                        .unwrap_or_else(|| format!("symbol:{s}"))
+                        .into(),
+                    // Only resolved symbols use the vector prefix. Escape a leading
+                    // colon too so distinct invalid sources stay distinct.
+                    Some((_, s))
+                        if s.starts_with(crate::symbols::VECTOR_PREFIX) || s.starts_with(':') =>
+                    {
+                        format!(":{s}").into()
                     }
-                    Some((_, url)) => url.as_str(),
-                    None => "",
+                    Some((_, s)) => std::borrow::Cow::Borrowed(s.as_str()),
+                    None => "".into(),
                 };
                 #[cfg(not(exact_canvas_images))]
                 let image_url = "";
+                push_str(&mut buf, &image_url);
                 #[cfg(exact_native)]
-                let placeholder = row_text::<FieldHints>(&self.snapshot, id);
+                push_str(&mut buf, row_text::<FieldHints>(&self.snapshot, id));
                 #[cfg(not(exact_native))]
-                let placeholder = "";
-                push_str(&mut buf, label);
-                push_str(&mut buf, test_id);
-                push_str(&mut buf, image_url);
-                push_str(&mut buf, placeholder);
+                push_str(&mut buf, "");
                 crate::fields::encode_field_hints(
                     &mut buf,
                     &self.snapshot,
@@ -1225,17 +1227,37 @@ impl Session {
             &mut self.live_transforms,
         );
         #[cfg(all(exact_native, exact_dialogs))]
-        {
-            let force_emit = self.dialogs.pending_tail_sync;
-            self.dialogs.pending_tail_sync = false;
-            crate::dialogs::encode_dialog_tail(
-                &mut buf,
-                whole,
-                force_emit,
-                &self.snapshot,
-                &self.test_ids,
-                &mut self.dialogs,
-            );
+        crate::dialogs::encode_dialog_tail(
+            &mut buf,
+            whole,
+            &self.snapshot,
+            &self.test_ids,
+            &mut self.dialogs,
+        );
+        #[cfg(exact_list_reveals)]
+        if !self.reveals.is_empty() {
+            use exact_core_engine::{HostCommand as Command, RevealPosition::*};
+            push_u32(&mut buf, 0x4558_5256); // EXRV
+            push_u32(&mut buf, self.reveals.len() as u32);
+            for command in self.reveals.drain(..) {
+                let words = match command {
+                    Command::RevealInsets(id, edges) => {
+                        let [t, r, b, l] = edges.map(|v| v as u32);
+                        [id, 0, t, r, b, l]
+                    }
+                    Command::Reveal(
+                        id,
+                        Align {
+                            block,
+                            inline,
+                            smooth,
+                        },
+                    ) => [id, 1, block.into(), inline.into(), smooth.into(), 0],
+                    Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
+                    _ => unreachable!("only list reveals enter this tail"),
+                };
+                buf.extend(words.into_iter().flat_map(u32::to_le_bytes));
+            }
         }
         #[cfg(all(exact_native, exact_native_views))]
         {
@@ -1332,6 +1354,8 @@ impl Session {
                 }
             }
         }
+        #[cfg(all(exact_android_reveals, not(exact_list_reveals)))]
+        self.encode_element_reveals(&mut buf);
         self.delta_buf = buf;
     }
 }

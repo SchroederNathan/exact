@@ -1207,6 +1207,15 @@ fn refresh_rows_and_reveal_commands_share_a_delta() {
     assert!(!active.whole);
     assert_eq!(view.nodes[&feed].refresh_flags, Some(3));
     let marker = view.by_test_id("marker").unwrap();
+    #[cfg(exact_list_reveals)]
+    assert_eq!(
+        view.reveals,
+        [
+            [marker, 0, 224, 0, (-256i32) as u32, 0],
+            [marker, 1, 1, 2, 1, 0]
+        ]
+    );
+    #[cfg(not(exact_list_reveals))]
     assert_eq!(
         active.reveals,
         [wire::Reveal {
@@ -1221,9 +1230,18 @@ fn refresh_rows_and_reveal_commands_share_a_delta() {
     for (tag, offset, value) in [
         (b"EXRF", 12, generation.wrapping_add(1)),
         (b"EXRF", 16, 4),
+        #[cfg(not(exact_list_reveals))]
         (b"RVL1", 4, 0),
+        #[cfg(not(exact_list_reveals))]
         (b"RVL1", 8, 0),
+        #[cfg(not(exact_list_reveals))]
         (b"RVL1", 16, 32),
+        #[cfg(exact_list_reveals)]
+        (b"VRXE", 4, 0),
+        #[cfg(exact_list_reveals)]
+        (b"VRXE", 8, 0),
+        #[cfg(exact_list_reveals)]
+        (b"VRXE", 40, 4),
     ] {
         let at = delta.windows(4).rposition(|w| w == tag).unwrap() + offset;
         let mut corrupt = delta.clone();
@@ -1232,14 +1250,14 @@ fn refresh_rows_and_reveal_commands_share_a_delta() {
     }
     assert!(session.set_dark(true));
     let theme = view.apply(&session.take_and_acknowledge_delta().unwrap());
-    assert!(theme.whole && theme.reveals.is_empty());
+    assert!(theme.whole && theme.reveals.is_empty() && view.reveals.is_empty());
     assert_eq!(view.nodes[&feed].refresh_flags, Some(3));
     assert!(!pull(&mut session, view.revision, 20));
     let done = view.by_test_id("done").unwrap();
     assert!(session.press(view.revision, done, view.nodes[&done].generation, 30));
     let idle = view.apply(&session.take_and_acknowledge_delta().unwrap());
     assert_eq!(view.nodes[&feed].refresh_flags, Some(2));
-    assert!(idle.reveals.is_empty());
+    assert!(idle.reveals.is_empty() && view.reveals.is_empty());
 }
 
 #[cfg(all(
@@ -1277,16 +1295,27 @@ fn reveal_only_delta_preserves_command_order_without_replay() {
     assert!(session.press(view.revision, jump, view.nodes[&jump].generation, 10));
     let patch = view.apply(&session.take_and_acknowledge_delta().unwrap());
     assert!(!patch.whole && patch.encoded == 0);
-    let reveal = |name, mode| {
-        let target = view.by_test_id(name).unwrap();
-        wire::Reveal {
-            target,
-            generation: view.nodes[&target].generation,
-            mode,
-            top: 0.,
-            bottom: 0.,
-        }
-    };
-    assert_eq!(patch.reveals, [reveal("last", 2), reveal("first", 31)]);
+    #[cfg(exact_list_reveals)]
+    assert_eq!(
+        view.reveals,
+        [
+            [view.by_test_id("last").unwrap(), 1, 2, 0, 0, 0],
+            [view.by_test_id("first").unwrap(), 1, 3, 3, 1, 0],
+        ]
+    );
+    #[cfg(not(exact_list_reveals))]
+    {
+        let reveal = |name, mode| {
+            let target = view.by_test_id(name).unwrap();
+            wire::Reveal {
+                target,
+                generation: view.nodes[&target].generation,
+                mode,
+                top: 0.,
+                bottom: 0.,
+            }
+        };
+        assert_eq!(patch.reveals, [reveal("last", 2), reveal("first", 31)]);
+    }
     assert!(session.take_and_acknowledge_delta().is_none());
 }

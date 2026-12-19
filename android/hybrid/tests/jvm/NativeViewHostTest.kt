@@ -21,35 +21,6 @@ private fun requireClose(expected: Float, actual: Float, tol: Float, label: Stri
     }
 }
 
-private fun addNode(
-    scene: SceneState,
-    id: Int,
-    parentId: Int = 0,
-    kind: Int = KIND_BOX,
-    x: Float = 0f,
-    y: Float = 0f,
-    w: Float = 100f,
-    h: Float = 100f,
-    opacity: Float = 1f,
-    flags: Int = 0,
-    inert: Boolean = false,
-    children: IntArray = SceneNode.EMPTY_INTS,
-): SceneNode {
-    val n = SceneNode(id)
-    n.parentId = parentId
-    n.kind = kind
-    n.x = x
-    n.y = y
-    n.width = w
-    n.height = h
-    n.opacity = opacity
-    n.flags = flags
-    n.inert = inert
-    n.children = children
-    scene.nodes[id] = n
-    return n
-}
-
 private fun encodeExnv(
     wholeByte: Byte,
     removals: IntArray,
@@ -97,13 +68,39 @@ private fun encodeExnvStrings(
  *    `CanvasAccessibility.isExposableNode`, and privacy-safe error logs.
  */
 object NativeViewHostTest {
+    internal fun addNode(
+        scene: SceneState,
+        id: Int,
+        parentId: Int = 0,
+        kind: Int = KIND_BOX,
+        x: Float = 0f,
+        y: Float = 0f,
+        w: Float = 100f,
+        h: Float = 100f,
+        opacity: Float = 1f,
+        flags: Int = 0,
+        inert: Boolean = false,
+        children: IntArray = SceneNode.EMPTY_INTS,
+    ): SceneNode {
+        val n = SceneNode(id)
+        n.parentId = parentId
+        n.kind = kind
+        n.x = x
+        n.y = y
+        n.width = w
+        n.height = h
+        n.opacity = opacity
+        n.flags = flags
+        n.inert = inert
+        n.children = children
+        scene.nodes[id] = n
+        return n
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
-        val expectedOrdinals = if (args.size == 10) {
-            args.map { it.toInt() }
-        } else {
-            listOf(0, 4, 5, 6, 7, 8, 20, 21, 22, 23)
-        }
+        require(args.size == 10) { "Expected ten NativeEvent ordinals from Rust" }
+        val expectedOrdinals = args.map { it.toInt() }
         testExnvTailParsingAndFailureGuards()
         testDecodeNativeViewPropsRfc8259()
         testNativeEventsWireOrdinals(expectedOrdinals)

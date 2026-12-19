@@ -43,6 +43,11 @@ pub fn image_events(p: &Plan) -> impl Iterator<Item = EventKind> + '_ {
         .map(|h| p.handler(h).event)
 }
 
+/// Only image listeners select the canvas result queue. Native views have their own load events.
+pub fn plan_uses_image_events(p: &Plan) -> bool {
+    image_events(p).any(|event| matches!(event, EventKind::Load | EventKind::Error))
+}
+
 /// Whether `p` declares >= 2 `tab` routes and may mount a native root `role="tablist"`
 /// without `appearance="none"` whose `role="tab"` children carry symbols or bundled PNGs
 /// (`LLP 1059` / `LLP 1212` native `UITabBarController` projection).
@@ -199,7 +204,7 @@ fn declares_style(p: &Plan, id: StyleId) -> bool {
 
 fn each_expanded(p: &Plan, b: &BindingsRow, value: &Value, check: impl Fn(&Value) -> bool) -> bool {
     use exact_kernel_style::style::metrics;
-    if !b.written && value.as_str().and_then(metrics::named).is_some() {
+    if !b.written && value.as_str().and_then(metrics::sheet).is_some() {
         return crate::METRIC_COLUMNS.iter().all(|&column| {
             crate::style::in_column(p, b, value, column)
                 .as_ref()
@@ -500,6 +505,13 @@ pub fn plan_uses_route_sheets(p: &Plan) -> bool {
 /// Whether `p` declares any `Video` node (excluding `<audio>`, which carries `SemanticTag = "audio"`).
 pub fn plan_uses_video(p: &Plan) -> bool {
     exact_core_plan::video_nodes(p).next().is_some()
+}
+
+/// Whether `p` declares any `textarea` with literal `field-sizing="content"` (`LLP 1245.001`, `P9`).
+pub fn plan_uses_growing_textarea(p: &Plan) -> bool {
+    p.nodes
+        .iter()
+        .any(|node| exact_core_plan::Site::growing_textarea(p, &node))
 }
 
 /// Whether `p` declares any `NativeView` node (app-owned or package-owned custom view).

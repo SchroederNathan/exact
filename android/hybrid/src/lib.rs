@@ -11,7 +11,7 @@ use exact_engine_api::{
 };
 use exact_loader::Loader;
 #[cfg(exact_native)]
-use exact_scene::{FieldHints, Gesture};
+use exact_scene::{FieldHints, Gesture, NativeEvent};
 use exact_scene::{Snapshot, Target};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -28,7 +28,7 @@ pub mod fields;
 pub mod flight;
 pub mod gestures;
 pub mod http;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", exact_android_open_url))]
 mod jni;
 mod jni_measure;
 #[cfg(any(test, exact_layout_motion))]
@@ -149,6 +149,8 @@ pub struct Session {
     transport: QueueTransport,
     #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
     clipboard: clipboard::Writes,
+    #[cfg(exact_android_open_url)]
+    open_urls: (u64, Vec<String>),
     pub(crate) snapshot: Snapshot,
     pub(crate) roots: Vec<u32>,
     pub(crate) cover_roots: BTreeSet<u32>,
@@ -204,6 +206,8 @@ pub struct Session {
     pub(crate) snapshot_auth_epoch: u64,
     #[cfg(all(exact_native, exact_dialogs))]
     pub(crate) dialogs: dialogs::DialogHostState,
+    #[cfg(any(exact_list_reveals, exact_android_reveals))]
+    reveals: Vec<exact_core_engine::HostCommand>,
     #[cfg(all(exact_native, exact_native_views))]
     pub(crate) live_native_views: BTreeSet<u32>,
     #[cfg(all(exact_native, exact_native_views))]
@@ -225,7 +229,8 @@ enum ShownAction {
     Press,
     Submit,
     Text,
-    Native(exact_scene::NativeEvent),
+    Native,
+    Callback,
 }
 
 /// Optional inputs owned or borrowed by one attempt to open a session.
@@ -402,6 +407,8 @@ impl Session {
             transport: QueueTransport::new(),
             #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
             clipboard: Default::default(),
+            #[cfg(exact_android_open_url)]
+            open_urls: Default::default(),
             snapshot: Snapshot::default(),
             roots: Vec::new(),
             cover_roots: BTreeSet::new(),
@@ -455,6 +462,8 @@ impl Session {
             live_transforms: BTreeSet::new(),
             #[cfg(all(exact_native, exact_hrefs))]
             snapshot_auth_epoch,
+            #[cfg(any(exact_list_reveals, exact_android_reveals))]
+            reveals: Vec::new(),
             #[cfg(all(exact_native, exact_dialogs))]
             dialogs: dialogs::DialogHostState {
                 dialog_commands_enabled,
@@ -637,11 +646,7 @@ impl Session {
         {
             return false;
         }
-        use exact_scene::NativeEvent::{ImageError, Pan, PanCancel, PanRelease};
-        if matches!(
-            action,
-            ShownAction::Native(ImageError | Pan | PanCancel | PanRelease)
-        ) {
+        if matches!(action, ShownAction::Callback) {
             return self.finish_callback(now_ms);
         }
         let v = self.drain_engine();
@@ -747,9 +752,24 @@ impl Session {
         #[cfg(exact_native)]
         {
             let target = Target::new(revision, node, generation);
-            let Some(kind) = exact_scene::NativeEvent::of(wire_kind) else {
+            let Some(kind) = NativeEvent::of(wire_kind) else {
                 return false;
             };
+            // A source can change in place without renewing the node generation.
+            // Other captured inputs may legitimately refer to an older revision.
+            #[cfg(exact_canvas_images)]
+            let image_result = matches!(kind, NativeEvent::ImageError | NativeEvent::Load)
+                && self
+                    .snapshot
+                    .item(node)
+                    .is_some_and(|item| item.node.kind == exact_scene::Kind::Image as u32);
+            #[cfg(not(exact_canvas_images))]
+            let image_result = false;
+            if image_result
+                && (revision != self.snapshot.header.revision || self.has_pending_revision())
+            {
+                return false;
+            }
             #[cfg(all(
                 exact_dialogs,
                 exact_android_canvas,
@@ -812,7 +832,17 @@ impl Session {
                 request: 0,
                 value,
             };
-            let action = ShownAction::Native(kind);
+            // Native views also send Load. Only image callbacks and pans need their own
+            // dispatch receipt when a due timer ran in the same turn.
+            let action = if image_result
+                || matches!(
+                    kind,
+                    NativeEvent::Pan | NativeEvent::PanCancel | NativeEvent::PanRelease
+                ) {
+                ShownAction::Callback
+            } else {
+                ShownAction::Native
+            };
             let accepted = self.run_displayed(revision, generation, ev, now_ms, action);
             #[cfg(all(
                 exact_dialogs,
@@ -873,7 +903,11 @@ impl Session {
             all(
                 exact_android_canvas,
                 exact_canvas_images,
-                any(not(exact_core_product), exact_canvas_image_errors)
+                any(
+                    not(exact_core_product),
+                    exact_canvas_image_events,
+                    exact_canvas_image_errors
+                )
             )
         ))]
         let verdict = match verdict {

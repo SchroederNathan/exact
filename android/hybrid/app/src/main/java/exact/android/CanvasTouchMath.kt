@@ -499,12 +499,42 @@ internal class CanvasScrollReports(
     private var lastReportedAcross = false
     private var scrollReportInFlight: Boolean = false
 
+    private var pending = if (LIST_REVEALS) LinkedHashMap<Int, Pair<Int, Boolean>>() else null
+    private var root = 0
+    private val tokens = HashMap<Int, Any>()
+
     fun discardAuthored() {
-        if (scene.wroteScroll(deferredScrollNodeId, deferredAcross)) deferredScrollNodeId = 0
+        if (scene.replaceDeferredScroll(deferredScrollNodeId, deferredGeneration, deferredAcross)) {
+            deferredScrollNodeId = 0
+        }
     }
 
     fun resetAuthored() {
         if (scene.wroteScroll(lastReportedScrollNodeId, lastReportedAcross)) lastReportedScrollNodeId = 0
+    }
+
+    fun queueWrites(root: Int) {
+        this.root = root
+        // A renewal can recycle both the numeric ID and generation.
+        pending?.keys?.removeAll { scene.nodes[it]?.inputToken !== tokens[it] }
+        pending = scene.queueScrollWrites(pending, root)
+        val waiting = pending ?: return
+        tokens.keys.retainAll(waiting.keys)
+        for (id in waiting.keys) scene.nodes[id]?.let { tokens[id] = it.inputIdentity() }
+    }
+
+    fun discard(id: Int) {
+        if (deferredScrollNodeId == id) deferredScrollNodeId = 0
+        pending?.remove(id)
+        tokens.remove(id)
+    }
+
+    fun sendPending() {
+        if (scrollReportInFlight) return
+        val waiting = pending ?: return
+        val node = scene.takePendingScroll(waiting, root)
+        tokens.keys.retainAll(waiting.keys)
+        if (node != null) offer(node, force = true)
     }
 
     fun complete(nodeId: Int, hasDelta: Boolean, quietLo: Float, quietHi: Float) {
@@ -524,10 +554,19 @@ internal class CanvasScrollReports(
     fun offer(node: SceneNode, force: Boolean) {
         val offset = node.reportOffset
         if (isUnboundedQuiet(node.quietLo, node.quietHi)) {
-            if (deferredScrollNodeId == node.id) deferredScrollNodeId = 0
+            discard(node.id)
             return
         }
-        if (scrollReportInFlight || !shouldWakeForScroll(offset, node.quietLo, node.quietHi, force)) {
+        val defer = scrollReportInFlight || !shouldWakeForScroll(offset, node.quietLo, node.quietHi, force)
+        pending?.let { waiting ->
+            val previous = deferredScrollNodeId
+            deferredScrollNodeId = waiting.nextDeferred(previous, deferredGeneration, deferredAcross, node.id, defer)
+            tokens.remove(node.id)
+            if (previous != node.id && defer && previous != 0) {
+                deferredScrollToken?.let { tokens[previous] = it }
+            }
+        }
+        if (defer) {
             deferredScrollNodeId = node.id
             deferredGeneration = node.generation
             deferredScrollToken = node.inputIdentity()
@@ -555,6 +594,7 @@ internal class CanvasScrollReports(
         if (node == null || node.inputToken !== deferredScrollToken ||
             node.generation != deferredGeneration || node.reportsScrollX != deferredAcross
         ) return
+        if (pending != null && !scene.canReplayScroll(node, root)) return
         offer(node, force = settled)
     }
 }

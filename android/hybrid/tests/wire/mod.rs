@@ -70,6 +70,7 @@ pub struct Node {
     pub text: String,
     pub label: String,
     pub test_id: String,
+    pub image_url: String,
     pub placeholder: String,
     pub picker: Option<(u8, i32, i32)>,
     pub field_insets: [f32; 4],
@@ -115,6 +116,7 @@ pub struct Mirror {
     pub roots: Vec<u32>,
     pub nodes: HashMap<u32, Node>,
     pub entries: Vec<Entry>,
+    pub reveals: Vec<[u32; 6]>,
     pub glyph_lines: HashMap<u32, String>,
     #[cfg(all(exact_native, exact_dialogs))]
     pub dialogs: Option<exact_android::dialogs::DialogTail>,
@@ -303,7 +305,7 @@ impl Mirror {
             if mask & MASK_META_STR != 0 {
                 node.label = r.string();
                 node.test_id = r.string();
-                let _image = r.string();
+                node.image_url = r.string();
                 node.placeholder = r.string();
                 let tag = r.u8();
                 // The same tag carries date bounds on a button and text insets on a label.
@@ -524,6 +526,26 @@ impl Mirror {
                     .expect("valid EXDG dialog tail");
             self.dialogs = Some(tail);
             r.at += consumed;
+        }
+        self.reveals.clear();
+        if bytes[r.at..].starts_with(&0x4558_5256_u32.to_le_bytes()) {
+            r.u32();
+            let count = r.u32();
+            assert!(count > 0);
+            for _ in 0..count {
+                let command = std::array::from_fn(|_| r.u32());
+                let [target, kind, x, y, smooth, reserved] = command;
+                assert_ne!(target, 0, "invalid EXRV target");
+                match kind {
+                    0 => {}
+                    1 => assert!(x <= 3 && y <= 3 && smooth <= 1 && reserved == 0),
+                    2 => assert!(
+                        f32::from_bits(x).is_finite() && y == 0 && smooth == 0 && reserved == 0
+                    ),
+                    _ => panic!("invalid EXRV command"),
+                }
+                self.reveals.push(command);
+            }
         }
         #[cfg(all(exact_native, exact_native_views))]
         {
