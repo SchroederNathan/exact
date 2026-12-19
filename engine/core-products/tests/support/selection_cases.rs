@@ -654,11 +654,27 @@ component App:
     shown = !shown
   view:
     scroll height=40:
+      if shown:
+        for i in range(2) key=i:
+          text "Reserved" font-size=16 height=24 visibility="hidden"
+      button "Toggle" testId="apply" press=toggle
+"#,
+        " visibility=\"hidden\"",
+        "",
+    ),
+    (
+        "hidden-slot-text",
+        r##"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    scroll height=40:
       column:
         Panel():
           if shown:
             for i in range(2) key=i:
-              text "Reserved" font-size=16 height=24 visibility="hidden"
+              text "Reserved" font-size=16 height=24 aria-label="Private" background-color="#ffcccc" visibility="hidden"
           button "Toggle" testId="apply" press=toggle
         Panel():
           text "Footer"
@@ -667,7 +683,7 @@ component Panel:
   view:
     column:
       children
-"#,
+"##,
         " visibility=\"hidden\"",
         "",
     ),
