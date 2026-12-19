@@ -10,6 +10,15 @@ impl FlexDirection {
 }
 
 impl StyleValue {
+    /// The linked calculation and its runtime offset, in CSS pixels.
+    pub fn math_input(self) -> Option<(u32, f64)> {
+        match self {
+            Self::Math(id) => Some((id, 0.)),
+            Self::MathPx(id, bits) => Some((u32::from(id), f64::from_le_bytes(bits))),
+            _ => None,
+        }
+    }
+
     /// The scene identity of a closed border width or style, preserved at equal geometry.
     pub fn edge_scalar(self) -> Option<u32> {
         match self {
@@ -19,6 +28,24 @@ impl StyleValue {
             Self::Hairline => Some((-1f32).to_bits()),
             _ => None,
         }
+    }
+}
+
+impl InsetLength {
+    /// A zero addend stays in the calculation. A bare window edge has no addend.
+    pub fn from_sum(edge: u8, points: f64) -> Option<Self> {
+        let px = points as f32;
+        if points == 0. || f64::from(px) != points {
+            return None;
+        }
+        Self::from_points(edge, px)
+    }
+
+    /// Use the direct window-inset reader only for an exact layout-unit adjustment.
+    pub fn from_points(edge: u8, points: f32) -> Option<Self> {
+        let units = f64::from(points) * 64.;
+        let adjustment = units as i32;
+        (units == f64::from(adjustment)).then_some(Self { edge, adjustment })
     }
 }
 
@@ -434,7 +461,7 @@ impl StyleIr {
 }
 
 #[test]
-fn linked_lengths_round_trip_only_on_sizes_and_positions_with_a_finite_term() {
+fn linked_lengths_require_a_compatible_property_and_a_finite_term() {
     let size = |id, px: f64| StyleValue::MathPx(id, px.to_le_bytes());
     let value = size(7, -17.375);
     let mut encoded = Vec::new();
@@ -448,13 +475,17 @@ fn linked_lengths_round_trip_only_on_sizes_and_positions_with_a_finite_term() {
         StylePropId::RIGHT,
         StylePropId::BOTTOM,
         StylePropId::LEFT,
+        StylePropId::PAD_TOP,
+        StylePropId::PAD_RIGHT,
+        StylePropId::PAD_BOTTOM,
+        StylePropId::PAD_LEFT,
         StylePropId::FONT_SIZE,
     ] {
         assert!(property.accepts(value));
+        assert!(!property.accepts(size(0, 1.)));
+        assert!(!property.accepts(size(1, f64::INFINITY)));
     }
-    assert!(!StylePropId::PAD_TOP.accepts(value));
-    assert!(!StylePropId::WIDTH.accepts(size(0, 1.)));
-    assert!(!StylePropId::WIDTH.accepts(size(1, f64::INFINITY)));
+    assert!(!StylePropId::MARGIN_TOP.accepts(value));
     assert!(core::mem::size_of::<StyleValue>() <= 12);
 }
 

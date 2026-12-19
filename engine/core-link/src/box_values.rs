@@ -50,13 +50,11 @@ pub(super) fn lower(
                     V::Percent(units(n, 100.)?)
                 }
             }
-            Dimension::Env(edge, points) => match units(points, 64.) {
-                Some(adjustment) => V::Inset(exact_core::style_ir::InsetLength {
-                    adjustment,
-                    edge: edge as u8,
-                }),
-                None => V::Math(super::math::intern(d)),
-            },
+            Dimension::Env(edge, points) => {
+                exact_core::style_ir::InsetLength::from_points(edge as u8, points)
+                    .map(V::Inset)
+                    .unwrap_or_else(|| V::Math(super::math::intern(d)))
+            }
             Dimension::Region(..)
             | Dimension::Segment(..)
             | Dimension::Compare(_)

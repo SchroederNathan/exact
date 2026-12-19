@@ -312,15 +312,20 @@ pub(crate) struct Alternatives {
     strings: BTreeMap<String, Declaration>,
 }
 
-/// Box properties accepted by both open bindings and the closed declaration parser.
+/// Box properties shared by closed alternatives and open scalar bindings.
 pub fn open_box_style_supported(p: P) -> bool {
-    // Letter spacing is font-relative but uses the text setter.
-    (p.font_relative_length() && p != P::LETTER_SPACING)
+    p.limit().is_some()
+        || p.scroll_spacing()
+        || p.box_length()
+        || p.margin_side().is_some()
         || p.border_style_side().is_some()
         || p.border_width_side().is_some()
         || matches!(
             p,
-            P::SHRINK
+            P::ROW_GAP
+                | P::COLUMN_GAP
+                | P::FLEX_BASIS
+                | P::SHRINK
                 | P::FLEX_GROW
                 | P::BOX_SIZING
                 | P::APPEARANCE
@@ -784,9 +789,19 @@ fn parse_scalar(
     if !open_style_supported(property) {
         return None;
     }
-    let percentage = value
-        .as_str()
-        .and_then(|s| legacy::trim(s).strip_suffix('%'))
+    let signed = property.margin_side().is_some()
+        || matches!(property, P::TOP | P::RIGHT | P::BOTTOM | P::LEFT);
+    let word = value.as_str().map(legacy::trim);
+    if property.box_length() {
+        if let Some(number) = word.and_then(|s| strip_unit(s, "rem")) {
+            let n = parse_css_number_open(number)? as f32;
+            // The kernel resolves relative lengths at the initial font size before layout.
+            return ((signed || n >= 0.) && (n * 16.).is_finite())
+                .then_some(Declaration::Set(StyleValue::Rem(n.to_bits())));
+        }
+    }
+    let percentage = word
+        .and_then(|s| s.strip_suffix('%'))
         .filter(|_| crate::binding_closed_values(p, b, |_| Some(())).is_none());
     if let Some(number) = percentage {
         let id = crate::vocab::StyleId::from_bit(u32::from(b.id))?;
@@ -794,8 +809,6 @@ fn parse_scalar(
             return None;
         }
         let percent = parse_css_number_open(number)?;
-        let signed = property.margin_side().is_some()
-            || matches!(property, P::TOP | P::RIGHT | P::BOTTOM | P::LEFT);
         if percent < 0. && !signed {
             return None;
         }

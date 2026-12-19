@@ -157,20 +157,19 @@ impl StylePropId {
     pub fn font_relative_length(self) -> bool {
         self.limit().is_some()
             || self.scroll_spacing()
-            || self.padding_side().is_some()
+            || self.box_length()
             || self.margin_side().is_some()
             || matches!(
                 self,
-                Self::WIDTH
-                    | Self::HEIGHT
-                    | Self::TOP
-                    | Self::RIGHT
-                    | Self::BOTTOM
-                    | Self::LEFT
-                    | Self::FLEX_BASIS
-                    | Self::ROW_GAP
-                    | Self::COLUMN_GAP
-                    | Self::LETTER_SPACING
+                Self::FLEX_BASIS | Self::ROW_GAP | Self::COLUMN_GAP | Self::LETTER_SPACING
+            )
+    }
+    /// Width, height, physical offsets and individual padding edges.
+    pub fn box_length(self) -> bool {
+        self.padding_side().is_some()
+            || matches!(
+                self,
+                Self::WIDTH | Self::HEIGHT | Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT
             )
     }
     /// Whether a font-relative or point length on this property admits `n`.
@@ -184,16 +183,7 @@ impl StylePropId {
         self.font_relative_length() && n.is_finite() && (n >= 0. || signed)
     }
     pub fn accepts_math_input(self) -> bool {
-        matches!(
-            self,
-            Self::WIDTH
-                | Self::HEIGHT
-                | Self::TOP
-                | Self::RIGHT
-                | Self::BOTTOM
-                | Self::LEFT
-                | Self::FONT_SIZE
-        )
+        self.box_length() || self == Self::FONT_SIZE
     }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;
@@ -469,14 +459,6 @@ pub enum StyleValue {
     GridPlacement([u32; 2]),
 }
 impl StyleValue {
-    pub fn math_input(self) -> Option<(u32, f64)> {
-        match self {
-            Self::Math(id) => Some((id, 0.)),
-            Self::MathPx(id, bits) => Some((u32::from(id), f64::from_le_bytes(bits))),
-            _ => None,
-        }
-    }
-
     pub fn length(self, basis: i32) -> Result<Option<i32>, CoreFault> {
         match self {
             Self::Auto => Ok(None),

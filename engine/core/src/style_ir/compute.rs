@@ -155,19 +155,20 @@ impl StyleSite {
                         if prop.padding_side() == Some(usize::from(inset.edge)) {
                             insets_read |= 1 << (8 + inset.edge);
                         }
-                        let units = sample[usize::from(inset.edge)]
-                            .checked_add(inset.adjustment)
-                            .ok_or(CoreFault::IntegerOverflow)?;
-                        let signed = prop.margin_side().is_some()
-                            || prop.scroll_margin()
-                            || matches!(
-                                prop,
-                                StylePropId::TOP
-                                    | StylePropId::RIGHT
-                                    | StylePropId::BOTTOM
-                                    | StylePropId::LEFT
-                            );
-                        StyleValue::Length(if signed { units } else { units.max(0) })
+                        let units = i64::from(sample[usize::from(inset.edge)])
+                            + i64::from(inset.adjustment);
+                        // Physical offsets must also fit when negated.
+                        let minimum = match prop {
+                            StylePropId::TOP
+                            | StylePropId::RIGHT
+                            | StylePropId::BOTTOM
+                            | StylePropId::LEFT => -i32::MAX,
+                            p if p.margin_side().is_some() || p.scroll_margin() => i32::MIN,
+                            _ => 0,
+                        };
+                        StyleValue::Length(
+                            units.clamp(i64::from(minimum), i64::from(i32::MAX)) as i32
+                        )
                     } else {
                         v
                     };
@@ -284,6 +285,43 @@ mod tests {
     }
 
     include!("border_tests.rs");
+
+    #[test]
+    fn window_adjustments_saturate_after_adding_the_resized_inset() {
+        use crate::layout_seam::{insets, tests::MockDriver, LayoutKind};
+
+        let adjusted = |px| StyleValue::Inset(InsetLength::from_sum(0, px).unwrap());
+        let site = StyleSite::new(
+            StyleIr::compile(&[
+                rule(StylePropId::PAD_TOP, adjusted(33_554_430.)),
+                rule(StylePropId::PAD_LEFT, adjusted(-33_554_432.)),
+                rule(StylePropId::TOP, adjusted(-33_554_432.)),
+            ])
+            .unwrap(),
+        );
+        let mut s = CoreSession::new(1);
+        s.set_layout_driver(Some(alloc::boxed::Box::new(MockDriver::default())));
+        insets::enable(&mut s, [1, 0, 0, 0]);
+        let node = s
+            .turn(|t| {
+                let space = Constraints::new(390 * 64, 844 * 64);
+                t.layout_node("", None, LayoutKind::Scroll, space, site)
+            })
+            .unwrap();
+        let base = 33_554_430 * 64;
+        for (sample, top, offset) in [
+            (3819, i32::MAX, i32::MIN + 3819),
+            (1, base + 1, -i32::MAX),
+            (0, base, -i32::MAX),
+        ] {
+            s.turn(|t| t.set_safe_area([sample, 0, 0, 0])).unwrap();
+            let style = s.computed_style(node).unwrap();
+            assert_eq!(style.padding[0], StyleValue::Length(top));
+            assert_eq!(style.window_inset_padding(), [Some(top), None, None, None]);
+            assert_eq!(style.padding[3], StyleValue::Length(0));
+            assert_eq!(style.insets[0], StyleValue::Length(offset));
+        }
+    }
 
     #[test]
     fn bitmask_cascade_and_mount_memo_match_fresh_styles_and_invalidate() {
