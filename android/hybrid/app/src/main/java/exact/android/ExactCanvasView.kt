@@ -526,6 +526,7 @@ class ExactCanvasView(
 
     internal fun revealField(focus: FieldFocus): Boolean {
         val moved = focus.reveal(scene, renderRootOverride) { node, y ->
+            if (CANVAS_REVEALS) scene.retireRevealAxes(node.id, x = false, y = true)
             applyScroll(node, ScrollStepResult(node.scrollX, y), force = true, syncOverlays = false)
         }
         // An outer scroller can still clip the field until every offset has been applied.

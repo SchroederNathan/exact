@@ -29,6 +29,8 @@ public final class ValueAnimator extends Animator {
         super.cancel();
     }
 
+    public static int count() { return active.size(); }
+
     public static void tick(float t) {
         if (active.size() != 1) throw new AssertionError("Expected one animator, found " + active.size());
         tick(0, t);

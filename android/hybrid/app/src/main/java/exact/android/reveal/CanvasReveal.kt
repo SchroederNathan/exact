@@ -21,8 +21,6 @@ open class CanvasRevealState : PlacementOwner() {
     private var surface: ExactCanvasView? = null
     private val running = mutableMapOf<Int, Running>()
 
-    internal fun revealMotion(id: Int): Any? = running[id]?.takeIf { it.moveY }
-
     internal fun readReveals(buf: ByteBuffer) {
         pending = emptyList()
         if (!buf.hasRemaining()) return
@@ -53,6 +51,7 @@ open class CanvasRevealState : PlacementOwner() {
         if (x) motion.moveX = false
         if (y) motion.moveY = false
         if (!motion.moveX && !motion.moveY) motion.animator.cancel()
+        else if (y && LIST_PLACEMENT) surface?.scene?.let { it.placements.rest(it, owner, motion) }
     }
 
     internal fun retireReveals(ids: Set<Int>) {
@@ -127,6 +126,9 @@ open class CanvasRevealState : PlacementOwner() {
             if (x != node.scrollX || y != node.scrollY) {
                 view.applyScroll(node, ExactCanvasView.ScrollStepResult(x, y), t == 1f)
             }
+        }
+        if (LIST_PLACEMENT && motion.moveY && !node.reportsScrollX) {
+            scene.placements.begin(scene, id, motion, replace = false)
         }
         animation.start()
     }

@@ -176,9 +176,10 @@ internal class ListPlacement {
     private fun report(scene: SceneState, node: SceneNode) =
         ListReport(scene.revision, node.id, node.generation, node.scrollY.coerceIn(0f, node.maxScrollY), node.maxScrollY)
 
-    fun begin(scene: SceneState, id: Int, gesture: Any) {
+    fun begin(scene: SceneState, id: Int, gesture: Any, replace: Boolean = true) {
         val node = scene.nodes[id] ?: return
         val state = mounts[id]?.takeIf { it.generation == node.generation } ?: return
+        if (!replace && state.gesture != null) return
         state.liveReport = null
         state.gesture = gesture
         state.scrolled = false
@@ -188,13 +189,11 @@ internal class ListPlacement {
 
     fun move(scene: SceneState, node: SceneNode, force: Boolean): Boolean {
         val state = mounts[node.id]?.takeIf { it.generation == node.generation } ?: return false
-        // A reveal shares one gesture across its frames and leaves an active drag in charge.
         val idle = state.gesture == null
-        val motion = if (CANVAS_REVEALS && idle) scene.revealMotion(node.id) else null
-        if (idle) begin(scene, node.id, motion ?: node)
+        if (idle) begin(scene, node.id, node)
         if (state.offset != node.scrollY) state.scrolled = true
         state.offset = node.scrollY
-        if (idle && motion == null) {
+        if (idle) {
             rest(scene, node.id, node)
         } else if (state.liveReport == null &&
             shouldWakeForScroll(node.scrollY, node.quietLo, node.quietHi, force)

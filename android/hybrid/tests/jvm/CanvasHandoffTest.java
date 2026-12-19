@@ -546,6 +546,64 @@ final class CanvasHandoffTest {
         CanvasRevealKt.applyReveals(scene, canvas);
     }
 
+    private void revealFieldDuringAnimation(boolean renewed) {
+        addRevealTarget();
+        var field = new SceneNode(5);
+        field.setKind(KIND_FIELD);
+        field.setParentId(3);
+        field.setWidth(90);
+        field.setHeight(40);
+        field.setY(960);
+        list.setChildren(new int[]{4, 5});
+        scene.getNodes().put(5, field);
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        reveal(16);
+        ValueAnimator.tick(.5f);
+        if (renewed) {
+            list.setGeneration(list.getGeneration() + 1);
+            mountList(sent);
+        }
+        expect(canvas.revealField$main(new FieldFocus(5, field.getGeneration())), "field was not revealed");
+        var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
+        expect(ends.equals(renewed ? List.of(300f) : List.of(120f, 300f)),
+                "field borrowed a reveal's placement " + sent);
+        if (ValueAnimator.count() != 0) ValueAnimator.tick(1f);
+        expect(list.getScrollY() == 300f, "an older reveal hid the focused field");
+    }
+
+    private void horizontalRevealOutlivesY() {
+        addRevealTarget();
+        list.setContentWidth(800);
+        scene.getNodes().get(4).setX(160);
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        reveal(16);
+        ValueAnimator.tick(.5f);
+        expect(list.getScrollX() == 80f && list.getScrollY() == 120f, "two-axis midpoint");
+        scene.retireRevealAxes$main(3, false, true);
+        expect(sent.stream().filter(ListReport::getCompleted).count() == 1,
+                "vertical placement waited for the horizontal animation " + sent);
+        ValueAnimator.tick(1f);
+        expect(list.getScrollX() == 160f && list.getScrollY() == 120f, "wrong axis retired");
+        expect(sent.stream().filter(ListReport::getCompleted).count() == 1, "duplicate vertical settlement");
+    }
+
+    private void discreteScrollDoesNotJoinReveal() {
+        addRevealTarget();
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        reveal(16);
+        list.setGeneration(list.getGeneration() + 1);
+        mountList(sent);
+        list.setScrollY(63f);
+        scene.getPlacements$main().move(scene, list, true);
+        expect(sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList().equals(List.of(63f)),
+                "a retired animation captured a replacement mount " + sent);
+        ValueAnimator.tick(.5f);
+        expect(list.getScrollY() == 63f && ValueAnimator.count() == 0, "stale animation delivered a frame");
+    }
+
     private void nestedReveals(boolean replace) {
         addRevealTarget();
         var outer = scene.getNodes().get(1);
@@ -554,7 +612,7 @@ final class CanvasHandoffTest {
         outer.setContentHeight(1400);
         list.setY(480);
         reveal(16);
-        expect(scene.revealMotion$main(3) != null && scene.revealMotion$main(1) != null,
+        expect(ValueAnimator.count() == 2,
                 "nested reveal needs two motions");
         ValueAnimator.tick(0, .5f);
         ValueAnimator.tick(1, .25f);
@@ -578,13 +636,13 @@ final class CanvasHandoffTest {
             expect(list.getScrollY() == 240f, "outer replacement cancelled inner");
         } else {
             scene.retireRevealAxes$main(3, false, true);
-            expect(scene.revealMotion$main(3) == null && scene.revealMotion$main(1) != null,
+            expect(ValueAnimator.count() == 1,
                     "inner retirement cancelled outer");
         }
         ValueAnimator.tick(1f);
         expect(outer.getScrollY() == (replace ? 320f : 480f) && list.getScrollY() == (replace ? 240f : 120f),
                 "a nested reveal finished at the wrong position");
-        expect(scene.revealMotion$main(3) == null && scene.revealMotion$main(1) == null, "retained motion");
+        expect(ValueAnimator.count() == 0, "retained motion");
     }
 
     private void revealStopsSwipe(boolean snap, boolean nearest) {
@@ -620,12 +678,12 @@ final class CanvasHandoffTest {
         mountList(sent);
         drag();
         reveal(smooth ? 16 : 0);
-        if (scene.revealMotion$main(3) != null) ValueAnimator.tick(.5f);
+        if (ValueAnimator.count() != 0) ValueAnimator.tick(.5f);
         expect(list.getScrollY() == 40f && sent.stream().noneMatch(ListReport::getCompleted),
                 "reveal displaced an active drag " + sent);
         owner(ACTION_MOVE, 240);
         owner(ACTION_UP, 240);
-        if (scene.revealMotion$main(3) != null) ValueAnimator.tick(1f);
+        if (ValueAnimator.count() != 0) ValueAnimator.tick(1f);
         var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
         expect(ends.equals(List.of(60f)) && list.getScrollY() == 60f, "drag lost settlement " + sent);
         expect(sent.stream().allMatch(r -> r.getSequence() == null || r.getEpoch() == 1),
@@ -636,7 +694,7 @@ final class CanvasHandoffTest {
         addRevealTarget();
         owner(ACTION_DOWN, 316);
         reveal(16);
-        expect(list.getScrollY() == 240f && scene.revealMotion$main(3) == null, "animation under finger");
+        expect(list.getScrollY() == 240f && ValueAnimator.count() == 0, "animation under finger");
         owner(ACTION_MOVE, 260);
         owner(ACTION_UP, 260);
         expect(list.getScrollY() == 280f, "drag after immediate reveal");
@@ -648,7 +706,7 @@ final class CanvasHandoffTest {
         ValueAnimator.tick(.25f);
         owner(ACTION_DOWN, 316);
         owner(ACTION_MOVE, 260);
-        expect(list.getScrollY() == 100f && scene.revealMotion$main(3) == null, "drag missed reveal");
+        expect(list.getScrollY() == 100f && ValueAnimator.count() == 0, "drag missed reveal");
         owner(ACTION_UP, 260);
     }
 
@@ -657,7 +715,7 @@ final class CanvasHandoffTest {
         var sent = new ArrayList<ListReport>();
         mountList(sent);
         var finger = new Object();
-        if (drag) scene.getPlacements$main().begin(scene, 3, finger);
+        if (drag) scene.getPlacements$main().begin(scene, 3, finger, true);
         reveal(16);
         ValueAnimator.tick(.25f);
         ValueAnimator.tick(.5f);
@@ -677,6 +735,10 @@ final class CanvasHandoffTest {
     }
 
     static void run() {
+        new CanvasHandoffTest().revealFieldDuringAnimation(false);
+        new CanvasHandoffTest().revealFieldDuringAnimation(true);
+        new CanvasHandoffTest().horizontalRevealOutlivesY();
+        new CanvasHandoffTest().discreteScrollDoesNotJoinReveal();
         new CanvasHandoffTest().nestedReveals(false);
         new CanvasHandoffTest().nestedReveals(true);
         new CanvasHandoffTest().revealStopsSwipe(false, true);

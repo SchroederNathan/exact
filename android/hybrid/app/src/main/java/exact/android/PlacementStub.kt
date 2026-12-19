@@ -12,7 +12,7 @@ internal object PlacementStub {
     fun resetOnDecodeFailure() {}
     fun owns(node: SceneNode) = false
     fun commit(scene: SceneState) {}
-    fun begin(scene: SceneState, id: Int, gesture: Any) {}
+    fun begin(scene: SceneState, id: Int, gesture: Any, replace: Boolean = true) {}
     fun rest(scene: SceneState, id: Int, gesture: Any?) {}
     fun move(scene: SceneState, node: SceneNode, force: Boolean) = false
     fun send(h: Long, now: Long) {}
