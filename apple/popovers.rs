@@ -451,6 +451,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             Finish(NodesId),
         }
         let mut header_nodes = vec![Visit::Check(header, None)];
+        let mut link_groups = BTreeSet::new();
         let mut visiting = BTreeSet::new();
         let mut checked = BTreeSet::new();
         while let Some(visit) = header_nodes.pop() {
@@ -477,13 +478,15 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             if id == route {
                 continue 'menus;
             }
-            // A destination can turn a group into one item and hide its opener.
-            if facts & fact::LINK == 0
-                && !child_ids(id).is_empty()
+            // The shape assumes an uncertain destination is empty. A nonempty
+            // one can absorb its own children unless the group wraps a heading.
+            if id != header
+                && facts & fact::LINK == 0
                 && last_prop(plan, &node, Href)
                     .is_some_and(|b| !all_closed_words(plan, &b, str::is_empty))
+                && !exact_schema::bars::holds_heading(&tree, Some(id))
             {
-                continue 'menus;
+                link_groups.insert(id);
             }
             // A single optional search field has its own native slot. Showing it
             // does not move the menu button or change the heading.
@@ -574,6 +577,11 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 button(id)
                     && word(id, AccessibilityRole).as_deref() == Some("button")
                     && names(id, root)
+                    && (link_groups.is_empty()
+                        || !mounts
+                            .ancestors(&plan.node(id))
+                            .iter()
+                            .any(|p| link_groups.contains(p)))
                     && !has(id, Popovertargetaction)
                     && (!has(id, Id)
                         || !plan.bindings.iter().any(|b| {

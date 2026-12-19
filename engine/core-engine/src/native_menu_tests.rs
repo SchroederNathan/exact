@@ -149,7 +149,11 @@ component App:
             );
         }
     }
-    let plan = contract::compile(source).unwrap();
+    let sibling = source.replace(
+        "column id=",
+        "  row href=(checked ? \"/\" : \"\") testId=\"note\":\n              text \"Note\"\n          column id=",
+    );
+    let plan = contract::compile(&sibling).unwrap();
     let mut h = Host::new(&plan);
     let opened = h.apply(&Op::Open("/"));
     let taken = h.apply(&Op::Present);
@@ -158,6 +162,24 @@ component App:
     let menu = h.node("menu");
     let lake = h.node("Lake");
     for checked in [false, true] {
+        let note = h.node("note");
+        assert_eq!(
+            h.scene.row::<exact_scene::ChromeItem>(note).is_some(),
+            checked
+        );
+        let chrome = h
+            .scene
+            .all_reading_order()
+            .into_iter()
+            .find_map(|id| h.scene.row::<exact_scene::Chrome>(id))
+            .unwrap()
+            .0;
+        assert_eq!(
+            h.scene
+                .row::<exact_scene::Text>(chrome.subtitle)
+                .map(|(_, value)| value.as_str()),
+            (!checked).then_some("Note")
+        );
         assert!(h.scene.row::<exact_scene::ChromeItem>(button).is_some());
         assert!(h.scene.accepts_target(&exact_scene::Target::new(
             h.scene.header.revision,
