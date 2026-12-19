@@ -194,21 +194,37 @@ final class CanvasHandoffTest {
         expect(context.edgeReleases == 4 && reports.isEmpty(), "skip obsolete offset");
     }
 
-    private void hiddenBeforeSlop(boolean cover) {
+    private enum BeforeSlop { COVERED, INERT, TRANSPARENT, HIDDEN_PARENT, VISIBLE }
+
+    private void hiddenBeforeSlop(BeforeSlop change) {
         registerSheet(false);
         var route = scene.getNodes().get(1);
         owner(ACTION_DOWN, 316);
         owner(ACTION_MOVE, 312);
-        if (cover) route.setFlags(route.getFlags() | FLAG_COVERED);
-        else list.setInert(true);
+        switch (change) {
+            case COVERED -> route.setFlags(route.getFlags() | FLAG_COVERED);
+            case INERT -> list.setInert(true);
+            case TRANSPARENT -> list.setOpacity(0);
+            case HIDDEN_PARENT -> route.setOpacity(0);
+            case VISIBLE -> route.setOpacity(0.5f);
+        }
         canvas.onSceneUpdated();
+        if (change == BeforeSlop.VISIBLE) {
+            owner(ACTION_MOVE, 260);
+            owner(ACTION_UP, 260);
+            expect(list.getScrollY() == 40 && moves.equals(List.of(40f)) && reports.equals(List.of(40f)),
+                    "partial opacity cancelled a visible list");
+            return;
+        }
+        list.setOpacity(1);
+        route.setOpacity(1);
         route.setFlags(route.getFlags() & ~FLAG_COVERED);
         list.setInert(false);
         canvas.onSceneUpdated();
         owner(ACTION_MOVE, 260);
         owner(ACTION_UP, 260);
         expect(list.getScrollY() == 0 && moves.isEmpty() && reports.isEmpty(),
-                "a hidden list resumed the old finger before slop");
+                "a hidden list resumed the old finger before slop " + change);
         freshTap();
         drag();
         owner(ACTION_UP, 260);
@@ -1372,8 +1388,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().revealDuringDrag(false);
         new CanvasHandoffTest().revealBeforeDrag();
         new CanvasHandoffTest().dragCatchesReveal();
-        new CanvasHandoffTest().hiddenBeforeSlop(true);
-        new CanvasHandoffTest().hiddenBeforeSlop(false);
+        for (var change : BeforeSlop.values()) new CanvasHandoffTest().hiddenBeforeSlop(change);
         new CanvasHandoffTest().topListRetiresBeforeSlop(false);
         new CanvasHandoffTest().topListRetiresBeforeSlop(true);
         new CanvasHandoffTest().sheetKeepsClaimAfterRetirement();

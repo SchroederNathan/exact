@@ -43,7 +43,7 @@ internal data class CanvasHitResult(
             node.isScrollable && !node.inert
         fun scroller(scene: SceneState, axis: Int, root: Int): SceneNode? {
             if (axes and axis == 0) return null
-            return scene.nodes[id]?.takeIf { live(it) && !scene.isHiddenByCoverOrInert(id, root) }
+            return scene.nodes[id]?.takeIf { live(it) && isCanvasTargetLive(scene, id, generation, root) }
         }
     }
     private val candidates = ArrayList<Candidate>(2)
@@ -80,8 +80,13 @@ internal data class CanvasHitResult(
         candidates.add(Candidate(node, 3))
     }
 
-    fun live(scene: SceneState, id: Int) =
-        candidates.any { it.id == id && scene.nodes[id]?.let(it::live) == true }
+    fun live(scene: SceneState, id: Int, beforeSlop: Boolean = false) = candidates.any {
+        when {
+            it.id != id -> false
+            beforeSlop -> it.scroller(scene, it.axes, rootOverride) != null
+            else -> scene.nodes[id]?.let(it::live) == true
+        }
+    }
 
     fun choose(scene: SceneState, dx: Float, dy: Float): ExactCanvasView.ScrollAxisLock {
         val axis = if (horizontalDrag(dx, dy)) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
