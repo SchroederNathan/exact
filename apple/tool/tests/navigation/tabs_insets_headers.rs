@@ -251,9 +251,15 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "native Back did not follow the UIKit transition",
         ),
         (
+            "inherit-modal-owner",
+            "controllers[top.visit] === nav.topViewController",
+            "from === nav.topViewController",
+            "a cancelled presentation lost the pending bar",
+        ),
+        (
             "replace-cancel-owner",
-            "if cancelled, !modal, let from, nav.topViewController !== from { return }",
-            "",
+            "controllers[top.visit] === nav.topViewController",
+            "true",
             "the bar was wrong at Back completion",
         ),
         (

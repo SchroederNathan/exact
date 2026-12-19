@@ -434,7 +434,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         guard let hidden = self[keyPath: pending].removeValue(forKey: key),
           snapshot != nil, !installing
         else { return }
-        if cancelled, !modal, let from, nav.topViewController !== from { return }
+        // A presentation can lend us its coordinator. Its source need not be a page in this stack.
+        if cancelled, !modal {
+          guard let top = primaryPopEntries(key).last,
+            controllers[top.visit] === nav.topViewController
+          else { return }
+        }
         if !cancelled, transitionAwaitsBack(nav, from: from, to: to) { return }
         UIView.performWithoutAnimation {
           #if NAV_CHROME
@@ -1265,6 +1270,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     postBack(outlet)
   }
 
+  private func primaryPopEntries(_ outlet: UInt32) -> [ExactSceneEntry] {
+    entriesForPop(outlet, column: splitColumnCount(outlet) > 1 ? 0 : nil)
+  }
+
   func popStack(_ navigationController: UINavigationController) -> (
     UInt32, [ExactSceneEntry]
   )? {
@@ -1274,7 +1283,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
     guard modalEntryGroups().isEmpty else { return nil }
     if let outlet = navigation.first(where: { $0.value === navigationController })?.key {
-      return (outlet, entriesForPop(outlet, column: splitColumnCount(outlet) > 1 ? 0 : nil))
+      return (outlet, primaryPopEntries(outlet))
     }
     guard let owner = splitColumnOwner(navigationController) else { return nil }
     return (owner.outlet, entriesForPop(owner.outlet, column: owner.column))
@@ -1310,19 +1319,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     runPosted()
   }
 }
-@MainActor @inline(__always)
-private func prepareTabStack<T: UIView>(_: T, _: UInt32, _: [ExactSceneEntry]) {}
-@inline(__always)
-private func needsFullscreenBackdrop<T: UIView>(_: T, _: UInt32) -> Bool { false }
-@inline(__always)
-private func tabBarOwnsOutletHook<T: UIView>(_: T, _: UInt32) -> Bool { false }
-@inline(__always)
-private func layoutTabBarHostHook<T: UIView>(_: T) {}
-@inline(__always)
-private func restoreExitOrderHook<T: UIView>(_: T) {}
-@inline(__always)
-private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
-@inline(__always)
+@MainActor private func prepareTabStack(_: some UIView, _: UInt32, _: [ExactSceneEntry]) {}
+private func needsFullscreenBackdrop(_: some UIView, _: UInt32) -> Bool { false }
+private func tabBarOwnsOutletHook(_: some UIView, _: UInt32) -> Bool { false }
+private func layoutTabBarHostHook(_: some UIView) {}
+private func restoreExitOrderHook(_: some UIView) {}
+private func scheduleModalBoundsSyncHook(_: some UIView) {}
 private func applyModalBackGuardsHook<T: UIView, G>(_: T, _: G) {}
 @MainActor @inline(__always)
 func deferPendingNavigationBarHidden(
@@ -1349,16 +1351,12 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
 @inline(__always) private func columnContainer<T: UIViewController>(_ nav: T) -> UIViewController {
   nav
 }
-@inline(__always) private func inspectorGuardsDetail<T: UIView>(_: T, _: UINavigationController)
-  -> Bool
-{ false }
-@inline(__always) private func mountedInspector<T: UIView>(_: T) -> UInt64? { nil }
-@inline(__always) private func syncInspector<T: UIView>(_: T, _: [ExactSceneEntry]) -> UInt64? {
-  nil
-}
+private func inspectorGuardsDetail(_: some UIView, _: UINavigationController) -> Bool { false }
+private func mountedInspector(_: some UIView) -> UInt64? { nil }
+private func syncInspector(_: some UIView, _: [ExactSceneEntry]) -> UInt64? { nil }
 
-@inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
+private func usesOwnerViewport(_: some UIView) -> Bool { false }
+private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
   nil
 }
 @MainActor private func makeSystemBarStack<T: UIView>(_: T, _: UInt32) -> UINavigationController? {

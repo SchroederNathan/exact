@@ -434,8 +434,14 @@ struct PrePushAndInsetProbeMain {
       check(item.routeBackAction === action, "a button rebuild discarded the Back guard")
     }
 
+    func nextMainTurn() async {
+      await withCheckedContinuation { next in
+        DispatchQueue.main.async { next.resume() }
+      }
+    }
     func checkNativeBack(
       interactive: Bool, switchTab: Bool, rootHidden: Bool, cancel: Bool = false,
+      publish: Bool = true,
       replace: Bool = false, revise: Bool = false, diverge: Bool = false, leaveAfter: Bool = false
     ) async {
       let page = UIViewController()
@@ -462,7 +468,7 @@ struct PrePushAndInsetProbeMain {
       check(nav.lastAnimation == true, "native Back did not follow the UIKit transition")
       if revise { scene.chromes[20]?.bar = rootHidden ? 2 : 1 }
       if diverge { scene.entries = [home] }
-      session.applyNavigationChrome(changed: true, coverage: [])
+      if publish { session.applyNavigationChrome(changed: true, coverage: []) }
       check(nav.isNavigationBarHidden == rootHidden, "a revision undid the native Back transition")
       if switchTab {
         session.switchPrimaryNavigation(outlet: 100, to: UINavigationController())
@@ -486,9 +492,7 @@ struct PrePushAndInsetProbeMain {
           !nav.edgeRestored && nav.isNavigationBarHidden == rootHidden,
           "cancelled Back wrote the bar before UIKit finished restoring it")
         if leaveAfter { scene.entries = [home] }
-        await withCheckedContinuation { next in
-          DispatchQueue.main.async { next.resume() }
-        }
+        await nextMainTurn()
       }
       if revise || diverge || leaveAfter {
         check(nav.isNavigationBarHidden == rootHidden, "cancelled Back revived an obsolete bar")
@@ -503,7 +507,33 @@ struct PrePushAndInsetProbeMain {
         switchTab
           ? "tab switch lost cancelled Back recovery" : "the bar was wrong at Back completion")
     }
+    func checkInheritedCancellation(hidden: Bool) async {
+      let page = UIViewController()
+      let nav = PopNav(rootViewController: page)
+      let session = SessionView()
+      let scene = Snapshot()
+      scene.entries = [home]
+      scene.chromes[10] = ExactSceneChrome(node: 10, bar: hidden ? 2 : 1)
+      session.controllers = [1: page]
+      session.navigation[100] = nav
+      session.snapshot = scene
+      nav.setNavigationBarHidden(!hidden, animated: false)
+      // A child navigation controller can inherit its presenter’s coordinator.
+      let change = BackTransition(from: UIViewController(), to: nav, interactive: true)
+      nav.transition = change
+      session.applyNavigationChrome(changed: true, coverage: [])
+      check(nav.isNavigationBarHidden != hidden, "an inherited transition lost its deferral")
+      change.isCancelled = true
+      change.changes.forEach { $0(change) }
+      nav.transition = nil
+      change.completions.forEach { $0(change) }
+      await nextMainTurn()
+      check(nav.isNavigationBarHidden == hidden, "a cancelled presentation lost the pending bar")
+    }
     for hidden in [false, true] {
+      await checkInheritedCancellation(hidden: hidden)
+      await checkNativeBack(
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, publish: false)
       for switched in [false, true] {
         await checkNativeBack(
           interactive: true, switchTab: switched, rootHidden: hidden, cancel: true, revise: true)
