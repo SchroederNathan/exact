@@ -141,11 +141,11 @@ impl Cell {
 /// and the frame stepped point at.
 const SITES: &str = "\
 step with a large budget | * | layout/api/src/job.rs:1176
-commit_txn with a large budget | * | layout/api/src/incremental/rollback.rs:28
-rollback_txn with a large budget | * | layout/api/src/incremental/rollback.rs:105
+commit_txn with a large budget | * | layout/api/src/incremental/rollback.rs:39
+rollback_txn with a large budget | * | layout/api/src/incremental/rollback.rs:114
 LayoutReleases::step with a large budget | * | layout/api/src/retirement.rs:75
-core driver: commit_step with a large budget | * | engine/core-layout/src/lib.rs:246
-core driver: rollback_step with a large budget | * | engine/core-layout/src/lib.rs:284
+core driver: commit_step with a large budget | * | engine/core-layout/src/lib.rs:250
+core driver: rollback_step with a large budget | * | engine/core-layout/src/lib.rs:288
 paint_order | * | layout/api/src/paint.rs:54
 sticky_constraints | * | layout/api/src/sticky.rs:104
 state_text | * | layout/api/src/incremental/state.rs:22
@@ -157,7 +157,7 @@ write | depth refusal:u | layout/api/src/style.rs:1106
 start | refusal | layout/api/src/style/admission.rs:192
 LayoutCheckpoints::poll | refusal | layout/api/src/style/admission.rs:192
 txn_remove_begin | depth refusal:u | layout/api/src/style/undo.rs:237
-txn_remove_step | depth refusal:u | layout/api/src/incremental.rs:982
+txn_remove_step | depth refusal:u | layout/api/src/incremental.rs:980
 txn_reparent | depth refusal:u | layout/api/src/style/undo.rs:577
 txn_remove_begin | * | layout/api/src/style/order.rs:90
 txn_reparent | * | layout/api/src/style/order.rs:90
@@ -200,18 +200,18 @@ step | fallback | layout/block/src/shaper.rs:483
 LayoutCheckpoints::poll | fallback | layout/block/src/shaper.rs:483
 step | floats | layout/block/src/lib.rs:663
 core driver: unmount | children:of | engine/core-layout/src/unmount.rs:65
-core driver: unmount | depth | layout/api/src/incremental.rs:982
+core driver: unmount | depth | layout/api/src/incremental.rs:980
 core driver: unmount | roots | engine/core-layout/src/unmount.rs:52
 core driver: unmount | * | layout/api/src/style/order.rs:90
 core driver: place_before | * | layout/api/src/style/order.rs:90
-core driver: set_text | held | engine/core-layout/src/lib.rs:635
-core driver: set_text | chars lines | engine/core-layout/src/lib.rs:1071
-core driver: set_kind | * | engine/core-layout/src/lib.rs:1106
-core driver: mount | chars lines | engine/core-layout/src/lib.rs:826
+core driver: set_text | held | engine/core-layout/src/lib.rs:639
+core driver: set_text | chars lines | engine/core-layout/src/lib.rs:1075
+core driver: set_kind | * | engine/core-layout/src/lib.rs:1110
+core driver: mount | chars lines | engine/core-layout/src/lib.rs:830
 core driver: drop of a flush | held | engine/core-layout/src/flush.rs:168
 core driver: poll of a flush | chars lines shaping | engine/core/src/layout_seam.rs:234
 core driver: mount | depth | layout/api/src/incremental/children.rs:592
-core driver: mount | * | engine/core-layout/src/lib.rs:893
+core driver: mount | * | engine/core-layout/src/lib.rs:897
 ";
 
 /// The lines of `SITES`: a call's name, the worlds and the site.
