@@ -5,6 +5,34 @@ use super::{
 use crate::mutations::{ElementRef, ScriptAction};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) fn default_margins(
+    name: &str,
+    quirks: bool,
+    size: f32,
+    rules: &BTreeMap<String, String>,
+    emit: &mut impl FnMut(&str, &str),
+) {
+    let heading = super::heading(name);
+    // Quirks mode discards a leading paragraph's default top margin
+    // at the body edge. An explicit author margin would move the body.
+    if matches!(name, "body" | "figure" | "pre") || name == "p" && !quirks || heading.is_some() {
+        for (index, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
+            let key = format!("margin-{side}");
+            if !rules.contains_key(&key) {
+                let value = match name {
+                    "body" => "8px".into(),
+                    "figure" if index % 2 == 1 => "40px".into(),
+                    _ if index % 2 == 0 => {
+                        format!("{}px", size * heading.map_or(1., |(_, margin)| margin))
+                    }
+                    _ => "0px".into(),
+                };
+                emit(&key, &value);
+            }
+        }
+    }
+}
+
 pub(super) fn margin(key: &str) -> bool {
     matches!(
         key,
@@ -27,6 +55,17 @@ pub(super) fn normal_path(name: &str, viewport: bool, rules: &BTreeMap<String, S
     })
 }
 
+pub(super) fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
+    let mut contents = doc.elements[i]
+        .children
+        .iter()
+        .filter(|c| !matches!(c, Child::Text(t) if css_whitespace(t)));
+    let (Some(Child::Element(id)), None) = (contents.next(), contents.next()) else {
+        return None;
+    };
+    Some(*id)
+}
+
 fn text_only(children: &[Child]) -> bool {
     children.iter().all(|c| matches!(c, Child::Text(_)))
         && children
@@ -34,10 +73,23 @@ fn text_only(children: &[Child]) -> bool {
             .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
 }
 
+pub(super) fn labels(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    has_generated_boxes: bool,
+) -> Result<BTreeSet<usize>, String> {
+    if let Some(resize) = &doc.grid_resize {
+        return grid_labels::labels(doc, styles, computed, resize, has_generated_boxes)
+            .ok_or_else(|| "grid resize context".into());
+    }
+    Ok(independent_text(doc, styles, computed, has_generated_boxes).unwrap_or_default())
+}
+
 /// In normal block flow the lines in one block can move a sibling without
 /// changing its available width or indefinite height basis (CSS 2 §9.4.1,
 /// §10.3.3, §10.5). Both browser documents still lay out every line.
-pub(super) fn independent_text(
+fn independent_text(
     doc: &Document<'_>,
     styles: &[Resolved],
     computed: &[parity::Computed],
@@ -69,11 +121,18 @@ pub(super) fn independent_text(
         );
     }
     if doc.actions.iter().any(|action| match action {
-        ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. } => true,
-        ScriptAction::SetStyle { prop, .. } => !matches!(prop.as_str(), "width" | "height"),
+        ScriptAction::SetViewportSize { .. } => true,
+        ScriptAction::SetStyle { target, prop, .. } => match prop.as_str() {
+            "width" | "height" => false,
+            "grid-auto-flow" | "order" => !matches!(target, ElementRef::Index(_)),
+            _ => true,
+        },
         _ => false,
     }) {
         return None;
+    }
+    if let Some(text) = super::definite::text(doc, styles, computed, body) {
+        return Some(text);
     }
     // The DOM is in preorder. Descend only through blocks whose width
     // comes from their containing block or an explicit length.
@@ -226,9 +285,9 @@ fn leading_float_group(
             )
         })
         && children.find(|&i| !plain(i) || !doc.elements[i].children.is_empty()) == Some(label)
-        && children
-            .next()
-            .is_some_and(|i| local_floats(doc, computed, i))
+        && children.next().is_some_and(|i| {
+            local_floats(doc, computed, i) || replaced_flow::height_sized_float(doc, computed, i)
+        })
         && children.next().is_none()
         && crate::compare::only_subtree_geometry(doc, |i, _| i > label, |_| false)
 }

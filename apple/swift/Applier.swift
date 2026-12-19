@@ -136,12 +136,31 @@ final class SessionView: UIView {
       }
       if host.backgroundColor != ground { host.backgroundColor = ground }
     }
+    var objectIDs: Set<UInt32> { Set(views.keys).union(layers.keys) }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      sceneHit(self, point, event)
+    }
+    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
+      var stack = snapshot.children(scrollId)
+      while let id = stack.popLast() {
+        if let v = views[id],
+          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
+        {
+          return true
+        }
+        stack.append(contentsOf: snapshot.children(id))
+      }
+      return false
+    }
+  #else
+    var objectIDs: Set<UInt32> { Set(views.keys) }
   #endif
   #if COLOUR_SCOPES
     var installedColourScopes = Set<UInt32>()
     private var needsAppearanceRefresh = false
     func scheduleAppearanceRefresh() {
       needsAppearanceRefresh = true
+      scheduleHatchAppearanceRefresh(self)
       setNeedsLayout()
     }
   #endif
@@ -167,6 +186,7 @@ final class SessionView: UIView {
     var pendingPops: [UInt32: UIViewController] = [:],
       pendingModalPops: Set<UInt32> = [], pendingBarHidden: [UInt32: Bool] = [:],
       pendingModalBarHidden: [UInt32: Bool] = [:],
+      postedPops: [ObjectIdentifier: ObjectIdentifier] = [:],
       interactiveReconcileOutlets: [UInt32: ObjectIdentifier] = [:],
       interactiveReconcileModals: [UInt32: ObjectIdentifier] = [:],
       interactiveDivergedNavs: [ObjectIdentifier: ObjectIdentifier] = [:],
@@ -190,6 +210,7 @@ final class SessionView: UIView {
     var authoredInert: Bool?
   #endif
   #if FIELD
+    let textAreaSelections = TextAreaSelections()
     var applyingFieldRevision = false
     var fieldValues: [UInt32: String] = [:], dirtyFields: [UInt32: String?] = [:]
     #if DEVELOPMENT
@@ -353,31 +374,21 @@ final class SessionView: UIView {
     #if FIELD
       var adoptedPromptFields: Set<UInt32> = []
       func adoptPromptField(_ id: UInt32, _ field: UITextField) {
+        let previous = views[id]
         #if ACCESSIBILITY_HIDDEN || PROMPT_FIELDS
           field.accessibilityElementsHidden = views[id]?.accessibilityElementsHidden == true
         #endif
-        if let replaced = views[id] as? UITextField { retireField(id, replaced) }
-        views[id]?.removeFromSuperview()
+        if let replaced = previous as? UITextField { retireField(id, replaced) }
+        previous?.removeFromSuperview()
         (views[id], field.tag) = (field, Int(id))
         adoptedPromptFields.insert(id)
         installField(field, inPrompt: true)
         fieldFace(id)
         if let node = snapshot?.node(id) { updateHover(field, node) }
         updateTestIdentifier(id)
+        hatchFace(self, id, replacing: previous)
       }
     #endif
-  #endif
-  var objectIDs: Set<UInt32> {
-    #if APPEARANCE
-      return Set(views.keys).union(layers.keys)
-    #else
-      return Set(views.keys)
-    #endif
-  }
-  #if APPEARANCE
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-      sceneHit(self, point, event)
-    }
   #endif
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
@@ -553,6 +564,7 @@ final class SessionView: UIView {
       controlFace(id)
     }
     let colourChanged = traitCollection.hasDifferentColorAppearance(comparedTo: previous)
+    if colourChanged { scheduleHatchAppearanceRefresh(self) }
     #if COLOUR_SCOPES
       // UIKit updates descendants after this callback. Resolve their layer colours at layout.
       if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle {
@@ -577,10 +589,10 @@ final class SessionView: UIView {
     #endif
     refreshImages()
     #if NAV_CHROME
+      refreshChromeBadges(self, nil, nil)
       if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
         refreshChromeTitles(nil)
       }
-      refreshChromeBadges(self, nil, nil)
     #endif
     refreshButtonMetrics(self)
     refreshRowRasterTraits(self)
@@ -593,6 +605,7 @@ final class SessionView: UIView {
         refreshAppearance()
       }
     #endif
+    flushHatchAppearanceRefresh(self)
     _ = resize(frame)
   }
   func resize(_ frame: CGRect) -> Bool {
@@ -724,6 +737,7 @@ final class SessionView: UIView {
     failure = label
   }
   func dispose() {
+    guard beginHatchDispose(self) else { return }
     radioGroups.dispose()
     acknowledgement.map(CFRunLoopObserverInvalidate)
     (acknowledgement, snapshot) = (nil, nil)
@@ -760,8 +774,13 @@ final class SessionView: UIView {
     #endif
     // The open sign-in sheet ends while the session it answers still exists.
     closeAuthHost(self)
-    if let session { exact_session_free(session) }
-    session = nil
+    if let session {
+      self.session = nil
+      releaseHatchSession(self, session)
+    }
+    finishHatchDispose(self) { $0.disposeTail() }
+  }
+  private func disposeTail() {
     closeDeliveryHost(self)
     closeRowRasterHost(self)
     closeWorkerHost(self)
@@ -825,6 +844,7 @@ final class SessionView: UIView {
       }
       (navigation, controllers, pendingPops, pendingModalPops) = ([:], [:], [:], [])
       (pendingBarHidden, pendingModalBarHidden) = ([:], [:])
+      postedPops.removeAll()
       (interactiveReconcileOutlets, interactiveReconcileModals) = ([:], [:])
       (interactiveDivergedNavs, interactiveChromeCoords) = ([:], [:])
     #endif
@@ -836,20 +856,6 @@ final class SessionView: UIView {
       return baseAccessibility(root, forAutomation: forAutomation)
     #endif
   }
-  #if APPEARANCE
-    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
-      var stack = snapshot.children(scrollId)
-      while let id = stack.popLast() {
-        if let v = views[id],
-          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
-        {
-          return true
-        }
-        stack.append(contentsOf: snapshot.children(id))
-      }
-      return false
-    }
-  #endif
   func platformFont(_ id: UInt32) -> UIFont {
     if let heading = headingFont(id) {
       return resolveFontFamilyHook(self, id, styledFont(id, heading))
@@ -959,7 +965,50 @@ private func updateHapticWindow(_: some UIView) {}
 private func closeFoldHost(_: some UIView) {}
 private func disposeAccess(_: some UIView) {}
 private func disposeVideoViews(_: some UIView) {}
+private func beginHatchDispose(_: some UIView) -> Bool { true }
+private func releaseHatchSession(_: some UIView, _ raw: UnsafeMutableRawPointer) {
+  exact_session_free(raw)
+}
+private func finishHatchDispose<T: UIView>(_ v: T, _ tail: (T) -> Void) { tail(v) }
 private func disposeNativeViews(_: some UIView) {}
+private func hatchFace(_: some UIView, _: UInt32, replacing _: UIView? = nil) {}
+private func scheduleHatchAppearanceRefresh(_: some UIView) {}
+private func flushHatchAppearanceRefresh(_: some UIView) {}
+#if ALERTS && FIELD
+  @MainActor func isAdoptedPromptFieldHook(_ host: SessionView, _ id: UInt32, _ view: UIView)
+    -> Bool
+  {
+    host.adoptedPromptFields.contains(id) && host.views[id] === view
+      && host.dialogues.controllers.values.contains {
+        ($0 as? UIAlertController)?.textFields?.contains(where: { $0 === view }) == true
+      }
+  }
+  @MainActor func restorePromptFieldAfterHatchEnd(
+    _ host: SessionView, _ id: UInt32, _ field: UITextField
+  ) {
+    guard isAdoptedPromptFieldHook(host, id, field),
+      let scene = host.snapshot, let node = scene.node(id)
+    else { return }
+    let inert = scene.inert(id)
+    let enabled = !inert && node.flags & SceneFlag.disabled == 0
+    field.isEnabled = enabled
+    #if HOVER
+      field.isUserInteractionEnabled = enabled && host.acceptsPointerInput(field, node)
+    #else
+      field.isUserInteractionEnabled = enabled && node.flags & SceneFlag.editable != 0
+    #endif
+    #if ACCESSIBILITY
+      field.accessibilityElementsHidden =
+        inert || host.accessPathHidden(id, in: scene, covered: nil)
+    #else
+      field.accessibilityElementsHidden = inert
+    #endif
+    field.accessibilityLabel = scene.name(id)
+    field.accessibilityIdentifier = host.testIdentifier(id)
+    host.fieldFace(id)
+    host.updateHover(field, node)
+  }
+#endif
 private func closeMaterialHost(_: some UIView) {}
 private func closeBoxShadowHost(_: some UIView) {}
 private func closeTransformHost(_: some UIView) {}

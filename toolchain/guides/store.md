@@ -22,6 +22,10 @@ its baked files. UI-only apps omit the renderer.
 Android `image` decodes raster files only. The build fails with
 `android-svg-image` when a reachable `image` names a literal `.svg`
 path under `assets/`. Use an inline `svg` or a PNG asset instead.
+An iOS build draws each such `.svg` asset to a PNG and keeps the
+original file. It draws static shapes and gradients but no text, and
+loads no external resources or embedded images. The build fails when it
+cannot draw the file or the drawing's longest edge exceeds 4096 pixels.
 
 ```sh
 out="$HOME/exact-release"
@@ -141,8 +145,10 @@ python3 -B toolchain/mobile_worker.py ios-payload apps/shop \
 Use `ios-payload` to prepare an [AppDrop preview](#choose-a-service), even
 if the app embeds frameworks. It produces an unsigned arm64 device IPA
 for service signing. This command does not take `--icon` or `--privacy`.
-You cannot install the unsigned IPA or use it for store export.
-Account Notes needs host support before it can use this route.
+It compiles the first `app.json` `icons` entry whose `sizes` is
+`1024x1024` and whose `src` is a PNG. You cannot install the unsigned IPA
+or use it for store export. Account Notes needs host support before it
+can use this route.
 
 Use `ios` for a single app with basic entitlements and no nested code.
 In the trusted checkout, set `app` to the app directory. Supply an opaque

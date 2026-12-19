@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -44,18 +45,6 @@ class ExactActivity : WakeActivity() {
     internal fun postOwnerResult(action: Runnable) {
         results.post(action)
     }
-
-    private enum class DrainOutcome {
-        IDLE,
-        WITHHELD,
-        DELTA,
-    }
-
-    private class OwnerSettleWaiter(
-        var targetAckSeq: Long,
-        var followUpAllowed: Boolean,
-        val action: () -> Unit,
-    )
 
     private val owner = OwnerGate("ExactOwner")
     private val deadlineWake = DeadlineWake(owner, { sessionHandle }, { nowMs() }) { drainOwner() }
@@ -280,7 +269,19 @@ class ExactActivity : WakeActivity() {
         if (IMAGE_EVENTS) images.bindImageEvents(scene, owner, { sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi)
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
-        rootLayout = FieldScrollLayout(this)
+        rootLayout = if (EXACT_VIDEO_CONTROLS_ENABLED) {
+            object : FieldScrollLayout(this) {
+                // TalkBack must reach the bar inside the scrollable canvas.
+                // Each video already exposes its controls as children.
+                override fun addChildrenForAccessibility(outChildren: ArrayList<View>) {
+                    val start = outChildren.size
+                    super.addChildrenForAccessibility(outChildren)
+                    for (i in outChildren.lastIndex downTo start) {
+                        if (outChildren[i] is VideoControlsOverlay) outChildren.removeAt(i)
+                    }
+                }
+            }
+        } else FieldScrollLayout(this)
         canvasView = ExactCanvasView(
             context = this,
             scene = scene,
@@ -436,6 +437,8 @@ class ExactActivity : WakeActivity() {
                 canvasView.videoVisibleCheck = videoHost::isVideoVisible
                 canvasView.videoLiveSpecCheck = videoHost::hasLiveVideoSpec
                 canvasView.videoSpecAncestorCheck = videoHost::isAnyVideoSpecAncestor
+            }
+            if (EXACT_NATIVE_VIEWS_ENABLED || EXACT_VIDEO_CONTROLS_ENABLED) {
                 canvasView.setVideoTransformListener { videoHost.sync() }
             }
         }
@@ -568,13 +571,17 @@ class ExactActivity : WakeActivity() {
         wireKind: Int,
         payload: String,
     ) {
-        val settled = if (wireKind == HEIGHT_HANDLE) targetCanvas.heightSettlement(node) else null
+        val settled = targetCanvas.releaseSettlement(node, wireKind)
         owner.execute {
             val h = sessionHandle
             if (h != 0L) {
                 val ok = Native.nativeEvent(h, rev, node, gen, wireKind, payload, nowMs())
                 if (wireKind == 17 && !ok) postOwnerResult { targetCanvas.rejectReorderHold() }
-                if (settled != null) drainOwnerAndNotifyUi(settled) else drainOwner()
+                if (settled != null && (ok || wireKind == HEIGHT_HANDLE)) {
+                    drainOwnerAndNotifyUi(settled)
+                } else {
+                    drainOwner()
+                }
             }
         }
     }
@@ -940,49 +947,6 @@ class ExactActivity : WakeActivity() {
         }
     }
 
-    private fun releaseOwnerSettleWaitersOnDelta(settledFlightSeq: Long, newFlightSeq: Long) {
-        val waiters = ownerSettleWaiters ?: return
-        if (waiters.isEmpty() || settledFlightSeq <= 0L) return
-        val ready = ArrayList<() -> Unit>(waiters.size)
-        var i = 0
-        while (i < waiters.size) {
-            val w = waiters[i]
-            if (w.targetAckSeq <= settledFlightSeq) {
-                if (w.followUpAllowed) {
-                    // Allow at most one follow-up flight so post-ack imperative dialog commands
-                    // (e.g., `close()` inside a `cancel` handler) settle before notifying UI,
-                    // while continuous unrelated publications never stall a waiter indefinitely.
-                    w.targetAckSeq = newFlightSeq
-                    w.followUpAllowed = false
-                    i++
-                } else {
-                    ready.add(w.action)
-                    waiters.removeAt(i)
-                }
-            } else {
-                i++
-            }
-        }
-        dispatchSettledWaiters(ready)
-    }
-
-    private fun releaseOwnerSettleWaitersOnNoDelta(settledFlightSeq: Long, idleNow: Boolean) {
-        val waiters = ownerSettleWaiters ?: return
-        if (waiters.isEmpty()) return
-        val ready = ArrayList<() -> Unit>(waiters.size)
-        var i = 0
-        while (i < waiters.size) {
-            val w = waiters[i]
-            if (idleNow || (settledFlightSeq > 0L && w.targetAckSeq <= settledFlightSeq)) {
-                ready.add(w.action)
-                waiters.removeAt(i)
-            } else {
-                i++
-            }
-        }
-        dispatchSettledWaiters(ready)
-    }
-
     private fun drainOwnerAndNotifyUi(onUiSettled: () -> Unit) {
         val h = sessionHandle
         val outcome = if (h != 0L) drainOwner() else DrainOutcome.IDLE
@@ -1194,7 +1158,7 @@ class ExactActivity : WakeActivity() {
                     }
                 }
             }
-            releaseOwnerSettleWaitersOnDelta(settledFlightSeq, flightSeq)
+            ownerSettleWaiters?.takeReadyOnDelta(settledFlightSeq, flightSeq)?.let(::dispatchSettledWaiters)
             return DrainOutcome.DELTA
         }
         val withheld = Native.hasPendingRevision(h)
@@ -1208,7 +1172,7 @@ class ExactActivity : WakeActivity() {
         }
         if (ownerSettleWaiters?.isNotEmpty() == true) {
             val idleNow = !withheld && Native.inFlightSeq(h) == 0L
-            releaseOwnerSettleWaitersOnNoDelta(settledFlightSeq, idleNow)
+            ownerSettleWaiters?.takeReadyOnNoDelta(settledFlightSeq, idleNow)?.let(::dispatchSettledWaiters)
         }
         if (!withheld && settled && !reportedFullyDrawn) {
             // Kept commit-0 hydrated scene may match the live refresh identically (no scene delta
@@ -1299,7 +1263,7 @@ class ExactActivity : WakeActivity() {
         if (EXACT_LOCAL_CALLS) localCalls?.closeCalls()
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onDestroyNativeViewHost()
         if (::videoHost.isInitialized) {
-            if (EXACT_NATIVE_VIEWS_ENABLED) canvasView.setVideoTransformListener(null)
+            if (EXACT_NATIVE_VIEWS_ENABLED || EXACT_VIDEO_CONTROLS_ENABLED) canvasView.setVideoTransformListener(null)
             videoHost.onDestroy()
         }
         worldHost.onDestroy()
@@ -1354,31 +1318,5 @@ class ExactActivity : WakeActivity() {
             currentText: String,
             nodeText: String,
         ): Boolean = !hasFocus && !composing && currentText != nodeText
-    }
-}
-
-// A withheld edit waits for the publication after the one already in flight.
-internal class FieldResults(private val destroyed: () -> Boolean) {
-    private val waiting = ArrayDeque<Result>(8)
-
-    inner class Result(
-        val targetSeq: Long,
-        private val generation: Int,
-        private val accepted: Boolean,
-        private val queued: Boolean,
-        private val onSettled: FieldSettlement,
-    ) : Runnable {
-        override fun run() {
-            if (destroyed()) return
-            if (targetSeq > 0L) waiting.addLast(this) else deliver()
-        }
-
-        fun deliver() = onSettled(generation, accepted, queued)
-    }
-
-    fun flushThrough(seq: Long) {
-        while (waiting.isNotEmpty() && waiting.first().targetSeq <= seq) {
-            waiting.removeFirst().deliver()
-        }
     }
 }

@@ -21897,6 +21897,21 @@
     "slots": 1
   },
   {
+    "id": "apple-textarea-bidi-defect",
+    "command": "cargo test -p exact-apple-tool --test s2_textarea -- --ignored --nocapture",
+    "recording": "099af984af212d404ea4e9e70c55f93e067528718a36df0a075a8d94e75b39f1",
+    "writes": [],
+    "simctl": [
+      "boot",
+      "create",
+      "delete",
+      "list",
+      "shutdown",
+      "spawn"
+    ],
+    "slots": 1
+  },
+  {
     "id": "apple-native-history-defect",
     "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --exact painted_repairs::painted_back_transition::one_push_and_back_visit_exactly_two_screens",
     "recording": "371c72152ae2b6f6585a4942480091255c6ce8e6e3280b8c74d4b9a7571b23ad",
