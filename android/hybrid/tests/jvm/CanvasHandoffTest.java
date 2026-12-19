@@ -934,6 +934,11 @@ final class CanvasHandoffTest {
                 "unexpected reveal settlement " + sent);
     }
 
+    // This entry point also runs in a host with just the RVL1 presenter.
+    public static void main(String[] args) {
+        new CanvasHandoffTest().nestedReports();
+    }
+
     static void run() {
         new CanvasHandoffTest().revealFieldDuringAnimation(false);
         new CanvasHandoffTest().revealFieldDuringAnimation(true);

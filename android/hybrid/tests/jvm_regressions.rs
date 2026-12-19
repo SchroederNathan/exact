@@ -793,7 +793,12 @@ object PlainStubParityTest {
 
     // An embedded view can hand a drag to scrolling even when no layout pan was linked.
     let native_classes = stage.0.join("native-without-pans");
-    stub_kt.retain(|p| !p.ends_with("ExactNativeViewHostStub.kt"));
+    // Exercise nested RVL1 reports with the list presenter absent, as in a selected app.
+    stub_kt.retain(|p| {
+        !p.ends_with("ExactNativeViewHostStub.kt") && !p.ends_with("CanvasRevealStub.kt")
+    });
+    stub_kt.push(android.join("reveal/CanvasReveal.kt"));
+    stub_kt.push(android.join("reveal/RevealGeometry.kt"));
     collect_files(&android.join("nativeviews"), "kt", None, &mut stub_kt);
     run_checked(
         kotlinc()
@@ -805,6 +810,21 @@ object PlainStubParityTest {
         "kotlinc native views without pan or image listeners",
     );
     remove_unused_stubs(&jdk, &native_classes, true);
+    let reveal_cp = std::env::join_paths([
+        &gesture_classes,
+        &native_classes,
+        &stdlib,
+        &android_jar,
+        &shell_classes,
+    ])
+    .unwrap();
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(reveal_cp)
+            .arg("exact.android.CanvasHandoffTest"),
+        "java CanvasHandoffTest with RVL1 only",
+    );
     let run_cp = std::env::join_paths([
         &stub_android_classes,
         &full_classes,
