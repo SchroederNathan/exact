@@ -843,7 +843,7 @@ extension SessionView {
       detachGestureBridge(id)
       retireTextSelection(self, view)
       retireVideo(self, view, keepingDisplay: departing)
-      retireNativeView(self, view)
+      retireNativeView(self, view, keepingDisplay: departing)
       retireMaterial(self, id, view, keepingDisplay: departing)
       retireBoxShadowHook(self, id)
       retireTransformHook(self, id)
@@ -1288,7 +1288,7 @@ private func nativeViewFace<T: UIView>(_: T, _: UInt32) {}
 @inline(__always)
 private func frameNewNativeView<T: UIView>(_: T, _: UIView, _: CGRect) -> Bool { false }
 @inline(__always)
-private func retireNativeView<T: UIView>(_: T, _: UIView) {}
+private func retireNativeView<T: UIView>(_: T, _: UIView, keepingDisplay: Bool) {}
 @inline(__always)
 private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 @inline(__always)

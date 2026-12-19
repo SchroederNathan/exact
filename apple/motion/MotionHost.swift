@@ -6,7 +6,6 @@ import UIKit
 }
 
 private let pressDuration: CFTimeInterval = 0.12
-private let maxGhostPixels: CGFloat = 2048.0
 
 @inline(__always)
 private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
@@ -281,9 +280,10 @@ final class MotionHost: NSObject {
     ghost.maskedCorners = styleLayer.maskedCorners
     ghost.masksToBounds = styleLayer.masksToBounds || styleLayer.cornerRadius > 0
 
-    let scale = displayScale(for: view, on: session)
-    let maxDim = max(bounds.width, bounds.height)
-    let renderScale = maxDim > 0 ? min(scale, maxGhostPixels / maxDim) : scale
+    let window = view?.window ?? session.window
+    let renderScale = Self.exitScale(
+      bounds.size, in: window?.bounds.size ?? .zero,
+      displayScale: displayScale(for: view, on: session))
     ghost.contentsScale = max(renderScale, 0.001)
     let savedBg = styleLayer.backgroundColor
 

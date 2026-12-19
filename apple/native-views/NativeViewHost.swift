@@ -214,15 +214,18 @@ final class SceneNativeViewContainer: ExactNativeView {
       let clipped = hasClipRect || layer.mask != nil || layer.cornerRadius > 0
       if clipsToBounds != clipped { clipsToBounds = clipped }
     }
-  #endif
 
-  func teardown() {
-    mount.teardown()
-    lastIntrinsicSize = .zero
-    pendingSize = nil
-  }
+    func retire(keepingDisplay: Bool) {
+      defer { teardown() }
+      guard keepingDisplay, window != nil, !bounds.isEmpty, let child = subviews.first,
+        !child.isHidden, child.alpha > 0, let still = child.snapshotView(afterScreenUpdates: false)
+      else { return }
+      still.frame = child.frame
+      still.isUserInteractionEnabled = false
+      still.accessibilityElementsHidden = true
+      addSubview(still)
+    }
 
-  #if canImport(UIKit)
     func resetRecycledNativeView() {
       frame = .zero
       teardown()
@@ -232,6 +235,11 @@ final class SceneNativeViewContainer: ExactNativeView {
     }
   #endif
 
+  func teardown() {
+    mount.teardown()
+    lastIntrinsicSize = .zero
+    pendingSize = nil
+  }
 }
 
 extension SessionView {
@@ -274,14 +282,6 @@ extension SessionView {
     func clipNativeViewCorners(_ id: UInt32, _ layer: CALayer?) {
       let hasClipRect: Bool = (snapshot?.row(id, .cliprect) as ExactSceneClipRect?) != nil
       (views[id] as? SceneNativeViewContainer)?.clipCorners(from: layer, hasClipRect: hasClipRect)
-    }
-
-    func retireNativeViewChild(_ view: UIView) {
-      (view as? SceneNativeViewContainer)?.teardown()
-    }
-
-    func resetRecycledNativeViewChild(_ view: UIView) {
-      (view as? SceneNativeViewContainer)?.resetRecycledNativeView()
     }
   #endif
 

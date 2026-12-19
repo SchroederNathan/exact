@@ -24,6 +24,22 @@ final class ExitView: UIView {
 func checkExitSnapshots(
   _ session: SessionView, _ snap: Snapshot, _ exitWire: String, _ exitBgWire: String
 ) {
+  let phone = CGSize(width: 420, height: 912)
+  for size in [phone, CGSize(width: phone.height, height: phone.width)] {
+    let scale = MotionHost.exitScale(size, in: size, displayScale: 3)
+    check(scale == 3, "a 1260 by 2736 exit must keep native text in either orientation")
+  }
+  let card = CGSize(width: 300, height: 160)
+  check(MotionHost.exitScale(card, in: phone, displayScale: 3) == 3, "small exit scale")
+  let giant = CGSize(width: 390, height: 10000)
+  let square = CGSize(width: 1024, height: 1024)
+  let strip = CGSize(width: 1, height: 2000)
+  let overflow = CGSize(width: 320, height: 1000)
+  for (size, window) in [(giant, phone), (square, square), (strip, strip), (overflow, phone)] {
+    let scale = MotionHost.exitScale(size, in: window, displayScale: 3)
+    check(scale == 2048 / max(size.width, size.height), "oversized exit escaped the edge limit")
+  }
+
   // A nested shadow belongs in the displayed exit image. A failed capture may
   // have drawn partial pixels, and must not double the separate paint layer.
   for (index, mode) in ["shown", "partial", "alpha", "fill", "plain", "new"].enumerated() {

@@ -4,6 +4,12 @@ import UIKit
 @inline(__always)
 private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
 
+@MainActor
+func wantsContinuousClip(_ host: SessionView, _ id: UInt32) -> Bool {
+  guard let row: ExactSceneTransform = host.snapshot?.row(id, .transform) else { return false }
+  return row.continuous != 0
+}
+
 @MainActor private final class TransformHostAssocKey {
   static let token = TransformHostAssocKey()
 }
@@ -101,8 +107,22 @@ final class TransformHost {
     CATransaction.commit()
   }
 
+  private func refreshClip(_ id: UInt32, _ continuous: Bool, on session: SessionView) {
+    #if APPEARANCE && BOX_PAINT
+      // A transform-only revision can add or remove corner-shape without
+      // changing Paint or ClipRect. Never revisit clips on translation ticks.
+      guard ((policies[id]?.row.continuous ?? 0) != 0) != continuous,
+        let view = session.views[id], view is SceneBox || view is SceneControl,
+        let mask = view.layer.mask as? CAShapeLayer,
+        (mask.cornerCurve == .continuous) != continuous
+      else { return }
+      session.clip(id, view)
+    #endif
+  }
+
   private func applyRow(_ row: ExactSceneTransform, on session: SessionView) {
     let id = row.node
+    refreshClip(id, row.continuous != 0, on: session)
     let dx: CGFloat
     let dy: CGFloat
     if row.tx_pct == 0 && row.ty_pct == 0 {
@@ -184,8 +204,9 @@ final class TransformHost {
     }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    for id in removedIds where release(id) {
-      applyMatrix(CATransform3DIdentity, to: id, on: session)
+    for id in removedIds {
+      refreshClip(id, false, on: session)
+      if release(id) { applyMatrix(CATransform3DIdentity, to: id, on: session) }
     }
     for row in upserts {
       applyRow(row, on: session)
@@ -422,6 +443,9 @@ private final class PresentationPolicy {
         if !layout && timing.curve != 5 && (from as? CGFloat) == value { return cancel() }
         let animation = timing.animation(
           key, from: from, to: value, now: now, replacing: layout ? nil : previous)
+        // Sample reversal progress at layer time, then start undelayed transforms
+        // with the same commit as their keyframes.
+        if transformsOnly && timing.delay == 0 { animation.beginTime = 0 }
         layer.add(animation, forKey: name)
         for shadow in mirrors { shadow.add(animation, forKey: name) }
       }

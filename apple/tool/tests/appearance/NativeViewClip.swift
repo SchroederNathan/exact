@@ -15,6 +15,16 @@ final class ClipModule: ExactModule {
 final class ClipPanel: ExactNativeInstance {
   private final class Face: UIView {
     private(set) var firstSize: CGSize?
+    var captures = 0
+    var available = true
+
+    override func snapshotView(afterScreenUpdates updates: Bool) -> UIView? {
+      captures += 1
+      guard !updates, available else { return nil }
+      let copy = UIView()
+      copy.backgroundColor = backgroundColor
+      return copy
+    }
 
     override func didMoveToWindow() {
       super.didMoveToWindow()
@@ -23,6 +33,11 @@ final class ClipPanel: ExactNativeInstance {
   }
 
   private let child = Face()
+  private var destroyed = 0
+  override func destroy() {
+    destroyed += 1
+    child.backgroundColor = nil
+  }
   override var view: UIView { child }
 
   override init(events: ExactNativeEvents) {
@@ -47,13 +62,40 @@ final class ClipPanel: ExactNativeInstance {
           return
         }
       }
-      self.finish(Self.check() ?? "visible")
+      self.finish(Self.check() ?? Self.checkRetirement(mounted) ?? "visible")
     }
   }
 
   private func finish(_ result: String) {
     let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     try? result.write(to: dir.appendingPathComponent("result"), atomically: true, encoding: .utf8)
+  }
+
+  private static func checkRetirement(_ panels: [SceneNativeViewContainer]) -> String? {
+    for (index, panel) in panels.enumerated() {
+      guard let owner = panel.instance as? ClipPanel else { return "missing native instance" }
+      let child = owner.child
+      child.backgroundColor = .red
+      child.available = index != 2
+      let departing = index != 0
+      let parents = sequence(first: panel as UIView, next: \.superview)
+      guard let session = parents.first(where: { $0 is SessionView }) as? SessionView else {
+        return "missing session"
+      }
+      retireNativeView(session, panel, keepingDisplay: departing)
+      guard child.superview == nil, panel.instance == nil, owner.destroyed == 1,
+        child.captures == (departing ? 1 : 0)
+      else { return "native teardown \(index)" }
+      if departing && child.available {
+        guard panel.subviews.count == 1, let still = panel.subviews.first,
+          still.backgroundColor == .red, still.frame == panel.bounds,
+          !still.isUserInteractionEnabled, still.accessibilityElementsHidden
+        else { return "missing departing display" }
+      } else if !panel.subviews.isEmpty {
+        return "unexpected display \(index)"
+      }
+    }
+    return nil
   }
 
   @MainActor static func check() -> String? {

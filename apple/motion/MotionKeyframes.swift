@@ -732,6 +732,22 @@ extension MotionHost: AppleKeyframeTracks {
 
   // MARK: - Helpers
 
+  static func exitScale(_ size: CGSize, in window: CGSize, displayScale: CGFloat) -> CGFloat {
+    let edge: CGFloat = 2048
+    let longest = max(size.width, size.height)
+    guard longest * displayScale > edge else { return displayScale }
+
+    // A phone can fit the square bitmap budget even with a longer edge.
+    // Preserve native pixels for visible-size exits within that budget.
+    let pixels = ceil(size.width * displayScale) * ceil(size.height * displayScale)
+    if size.width <= window.width, size.height <= window.height,
+      longest * displayScale <= 2 * edge, pixels <= edge * edge
+    {
+      return displayScale
+    }
+    return edge / longest
+  }
+
   func displayScale(for view: UIView?, on session: SessionView) -> CGFloat {
     let scale =
       view?.window?.windowScene?.screen.scale

@@ -144,7 +144,7 @@ extension SessionView {
     _ = frameNewNativeView(self, view, .zero)
     clipNativeViewCornersHook(self, id, layer)
     let isNative = isNativeViewHook(self, view)
-    retireNativeView(self, view)
+    retireNativeView(self, view, keepingDisplay: true)
     resetRecycledNativeView(self, view)
     disposeNativeViews(self)
     return isNative
@@ -157,7 +157,7 @@ extension SessionView {
 @inline(__always) private func frameNewNativeView<T: UIView>(_: T, _: UIView, _: CGRect) -> Bool { false }
 @inline(__always) private func clipNativeViewCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 @inline(__always) private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-@inline(__always) private func retireNativeView<T: UIView>(_: T, _: UIView) {}
+@inline(__always) private func retireNativeView<T: UIView>(_: T, _: UIView, keepingDisplay: Bool) {}
 @inline(__always) private func resetRecycledNativeView<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func disposeNativeViews<T: UIView>(_: T) {}
 "#,
