@@ -61,6 +61,9 @@ pub const MOTION_SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/MotionWir
 pub const EXGL_KOTLIN: &str = include_str!(concat!(env!("OUT_DIR"), "/ExglWire.kt"));
 
 #[cfg(not(exact_core_no_std))]
+pub const MOTION_KOTLIN: &str = include_str!(concat!(env!("OUT_DIR"), "/MotionWire.kt"));
+
+#[cfg(not(exact_core_no_std))]
 pub const SHADOW_KOTLIN: &str = include_str!(concat!(env!("OUT_DIR"), "/ShadowWire.kt"));
 
 #[cfg(test)]

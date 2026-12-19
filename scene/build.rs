@@ -681,6 +681,7 @@ fn main() {
     let (motion_rust, motion_swift) = codegen_motion::generate(&motion_table);
     fs::write(out.join("motion.rs"), motion_rust).unwrap();
     fs::write(out.join("MotionWire.swift"), motion_swift).unwrap();
+    fs::write(out.join("MotionWire.kt"), codegen_motion::generate_kotlin(&motion_table)).unwrap();
     fs::copy("src/revision.rs", out.join("body-images.rs")).unwrap();
     let mut table = read_table("tables/scene.json");
     table["uikit_styles"]["native"] = Value::Array(

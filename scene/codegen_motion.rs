@@ -1,5 +1,5 @@
 //! Generates fail-closed `EXKA` v1 keyframe animation wire codecs and press-feedback flag
-//! constants for Rust and Swift from `scene/tables/motion.json` (`LLP 1055` D5, `LLP 1063`,
+//! constants for Rust, Swift and Kotlin from `scene/tables/motion.json` (`LLP 1055` D5, `LLP 1063`,
 //! `P11`, `P15`).
 use serde_json::Value;
 use std::fmt::Write;
@@ -856,4 +856,124 @@ enum MotionWire {{
     )
     .unwrap();
     out
+}
+
+pub(super) fn generate_kotlin(table: &Value) -> String {
+    let s = parse_spec(table);
+    format!(
+        r#"// Generated from scene/tables/motion.json (LLP 1055 D5, P15). Do not edit directly.
+package exact.android
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
+
+internal data class MotionCurve(val x1: Double, val y1: Double, val x2: Double, val y2: Double)
+internal data class MotionTranslation(val x: Float, val y: Float, val px: Float, val py: Float)
+internal data class MotionStop(
+    val offset: Double, val curve: MotionCurve?, val opacity: Float?,
+    val translate: MotionTranslation?, val scale: Float?,
+)
+internal data class MotionEntry(
+    val name: String, val duration: Double, val delay: Double, val iterations: Double,
+    val direction: Int, val fill: Int, val paused: Boolean, val curve: MotionCurve,
+    val stops: List<MotionStop>,
+)
+internal data class MotionLists(val enter: List<MotionEntry>, val exit: List<MotionEntry>)
+
+// This product admits only alpha, translation and positive uniform scale.
+internal object MotionWire {{
+    const val MAGIC = {magic}
+    private const val MAX_LIST = {max_anims}
+    private const val MAX_STOPS = {max_stops}
+    private const val INFINITE = {entry_infinite}
+    private const val PAUSED = {entry_paused}
+    private const val OPACITY = {prop_opacity}
+    private const val TRANSLATE = {prop_translate}
+    private const val SCALE = {prop_scale}
+    // Two lists, u16 name, fixed fields, cubic and all supported properties at every stop.
+    private const val MAX_RAW = {header_bytes} + 2 * MAX_LIST * (65535 + 35 + MAX_STOPS * 47)
+
+    fun read(source: ByteBuffer, size: Int): MotionLists {{
+        check(size in 4..minOf(source.remaining(), (MAX_RAW + 2) / 3 * 4) && size % 4 == 0)
+        val encoded = source.slice()
+        encoded.limit(size)
+        val buf = Base64.getDecoder().decode(encoded).order(ByteOrder.LITTLE_ENDIAN)
+        check(buf.int == MAGIC && buf.byte() == {version}) {{ "Invalid EXKA header" }}
+        val enters = buf.byte()
+        val exits = buf.byte()
+        check(enters <= MAX_LIST && exits <= MAX_LIST)
+        val lists = MotionLists(List(enters) {{ buf.entry(false) }}, List(exits) {{ buf.entry(true) }})
+        check(!buf.hasRemaining()) {{ "Trailing EXKA bytes" }}
+        source.position(source.position() + size)
+        return lists
+    }}
+
+    private fun ByteBuffer.byte() = get().toInt() and 255
+    private fun ByteBuffer.number() = float.also {{ check(it.isFinite()) }}
+    private fun ByteBuffer.unit() = number().also {{ check(it in 0f..1f) }}
+
+    private fun ByteBuffer.curve() = when (byte()) {{
+        0 -> MotionCurve(0.0, 0.0, 1.0, 1.0)
+        1 -> MotionCurve(0.25, 0.1, 0.25, 1.0)
+        2 -> MotionCurve(0.42, 0.0, 1.0, 1.0)
+        3 -> MotionCurve(0.0, 0.0, 0.58, 1.0)
+        4 -> MotionCurve(0.42, 0.0, 0.58, 1.0)
+        5 -> MotionCurve(unit().toDouble(), number().toDouble(), unit().toDouble(), number().toDouble())
+        else -> error("Unknown EXKA easing")
+    }}
+
+    private fun ByteBuffer.entry(exit: Boolean): MotionEntry {{
+        val len = short.toInt() and 65535
+        check(len <= remaining())
+        val bytes = slice()
+        bytes.limit(len)
+        val name = Charsets.UTF_8.newDecoder().decode(bytes).toString()
+        position(position() + len)
+        val duration = number().toDouble()
+        val delay = number().toDouble()
+        val count = number().toDouble()
+        val direction = byte()
+        val fill = byte()
+        val flags = byte()
+        check(duration >= 0 && count >= 0 && direction <= {max_direction} && fill <= {max_fill_mode})
+        check(flags and (INFINITE or PAUSED).inv() == 0 && (!exit || flags == 0))
+        val iterations = if (flags and INFINITE != 0) Double.POSITIVE_INFINITY else count
+        val easing = curve()
+        val n = byte()
+        check(n <= MAX_STOPS)
+        var last = 0f
+        val stops = List(n) {{
+            val offset = unit()
+            check(offset >= last)
+            last = offset
+            val curve = when (byte()) {{
+                0 -> null
+                1 -> curve()
+                else -> error("Invalid EXKA stop easing")
+            }}
+            val mask = byte()
+            check(mask and (OPACITY or TRANSLATE or SCALE).inv() == 0) {{ "Unsupported EXKA property" }}
+            val alpha = if (mask and OPACITY != 0) unit() else null
+            val tr = if (mask and TRANSLATE != 0) MotionTranslation(number(), number(), number(), number()) else null
+            val scale = if (mask and SCALE != 0) number().also {{ check(it > 0) }} else null
+            MotionStop(offset.toDouble(), curve, alpha, tr, scale)
+        }}
+        return MotionEntry(name, duration, delay, iterations, direction, fill, flags and PAUSED != 0, easing, stops)
+    }}
+}}
+"#,
+        magic = u32::from_le_bytes(s.magic_bytes),
+        max_anims = s.max_anims,
+        max_stops = s.max_stops,
+        entry_infinite = s.entry_infinite,
+        entry_paused = s.entry_paused,
+        prop_opacity = s.prop_opacity,
+        prop_translate = s.prop_translate,
+        prop_scale = s.prop_scale,
+        header_bytes = s.header_bytes,
+        version = s.version,
+        max_direction = s.max_direction,
+        max_fill_mode = s.max_fill_mode,
+    )
 }
