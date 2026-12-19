@@ -1214,16 +1214,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let duplicate_layout_bin =
         compile_full(tmp.path(), &duplicate_layout, "keyboard_duplicate_layout");
 
-    // W1 negative control 1: dropping keyboard notification observer registration MUST fail.
-    let no_observers_src = kb_src.replacen(
-        "center.addObserver(\n      self, selector: selector, name: UIResponder.keyboardWillChangeFrameNotification, object: nil)",
-        "let _ = (center, selector)",
-        1,
-    );
-    assert_ne!(
-        no_observers_src, kb_src,
-        "W1 observer registration anchor must exist in KeyboardHost.swift"
-    );
+    // W1 negative control 1: keep show and hide, but drop frame changes.
+    let frame_change = "UIResponder.keyboardWillChangeFrameNotification,";
+    assert_eq!(kb_src.matches(frame_change).count(), 1);
+    let no_observers_src = kb_src.replacen(frame_change, "", 1);
     let no_observers_bin = compile_full(tmp.path(), &no_observers_src, "ios_keyboard_no_observers");
 
     // W1 negative control 2: comparing against pre-notification openKeyboardMinY instead of
