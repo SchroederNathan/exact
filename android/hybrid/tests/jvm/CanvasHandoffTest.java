@@ -257,6 +257,27 @@ final class CanvasHandoffTest {
         freshTap();
     }
 
+    private void rejectedNativeRestart() {
+        registerSheet(false);
+        scene.setTrackNativeViews(true);
+        var child = new SceneNode(4);
+        child.setParentId(3);
+        child.setKind(KIND_NATIVE_VIEW);
+        child.setWidth(400);
+        child.setHeight(700);
+        scene.getNodes().put(4, child);
+        list.setChildren(new int[]{4});
+        var down = MotionEvent.obtain(1, 1, ACTION_DOWN, 80, 316, 0);
+        try {
+            expect(canvas.dispatchNativeViewHandoffTouch$main(4, down), "first native contact");
+            child.setY(400);
+            expect(!canvas.dispatchNativeViewHandoffTouch$main(4, down), "moved child accepted restart");
+        } finally {
+            down.recycle();
+        }
+        freshTap();
+    }
+
     private void retiredListDoesNotRestartSheet() {
         pullBottom();
         var sent = List.copyOf(Native.received);
@@ -1368,6 +1389,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().undecidedLift();
         new CanvasHandoffTest().edgeRelease();
         new CanvasHandoffTest().listRenewedBeforeFirstMove();
+        new CanvasHandoffTest().rejectedNativeRestart();
         new CanvasHandoffTest().retiredListDoesNotRestartSheet();
         new CanvasHandoffTest().listRemovedBeforeSheet();
         new CanvasHandoffTest().snapAfterCancel();
