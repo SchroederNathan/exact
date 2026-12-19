@@ -322,7 +322,7 @@ impl Mirror {
             for _ in 0..count {
                 r.take(28);
                 let timing = r.u32();
-                for _ in 0..(1 + (timing >> 1)) {
+                for _ in 0..(1 + (timing & (2 | 8 | 16)).count_ones()) {
                     let curve = r.u32();
                     r.take(if curve == 6 { 24 } else { 20 });
                 }

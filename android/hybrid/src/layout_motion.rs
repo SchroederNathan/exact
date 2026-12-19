@@ -39,6 +39,35 @@ mod tests {
     use exact_motion::TransitionProperty;
 
     #[test]
+    fn properties_keep_separate_targets_during_a_drag_and_reversal() {
+        let mut engine = Engine::new();
+        let timing = |seconds| {
+            crate::gestures::android_transition(TransitionProperty::All, 0, seconds, 0., [0.; 4])
+        };
+        let (translation, opacity) = (0x1_0000_0001, 0x1_0000_0002);
+        let read = |engine: &Engine, id| engine.sampled_value(id, Property::Layout).unwrap();
+        let drag = [40., -8., 25., -10.];
+        assert!(observe(&mut engine, translation, drag, None));
+        assert!(observe(&mut engine, opacity, [0.; 4], None));
+        assert!(observe(&mut engine, translation, [0.; 4], timing(1.)));
+        assert!(observe(&mut engine, opacity, [1., 0., 0., 0.], timing(0.5)));
+        engine.advance(0.25).unwrap();
+        let mid = read(&engine, translation);
+        assert_eq!([mid.x, mid.y, mid.z, mid.w], [30., -6., 18.75, -7.5]);
+        assert_eq!(read(&engine, opacity).x, 0.5);
+        assert!(observe(&mut engine, translation, drag, timing(1.)));
+        assert_eq!(read(&engine, translation), mid);
+        engine.advance(0.375).unwrap();
+        assert!(read(&engine, translation).x > mid.x);
+        assert!(observe(&mut engine, translation, drag, None));
+        assert_eq!(read(&engine, translation).x, 40.);
+        assert!(!engine.is_active(translation, Property::Layout));
+        assert!(engine.is_active(opacity, Property::Layout));
+        assert!(observe(&mut engine, opacity, [1., 0., 0., 0.], None));
+        assert!(engine.quiescent());
+    }
+
+    #[test]
     fn layout_interrupts_from_the_displayed_box_and_snaps_when_disabled() {
         let mut engine = Engine::new();
         let timing =

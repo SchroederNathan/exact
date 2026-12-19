@@ -26,7 +26,7 @@ pub unsafe extern "C" fn Java_exact_android_LayoutNative_remove(
     _: JNIEnv,
     _: JClass,
     handle: JLong,
-    id: JInt,
+    id: JLong,
 ) {
     if let Some(engine) = (handle as *mut Engine).as_mut() {
         engine.remove(id as u64);
@@ -51,7 +51,7 @@ pub unsafe extern "C" fn Java_exact_android_LayoutNative_observe(
     _: JNIEnv,
     _: JClass,
     handle: JLong,
-    id: JInt,
+    id: JLong,
     x: JDouble,
     y: JDouble,
     width: JDouble,
@@ -89,7 +89,7 @@ pub unsafe extern "C" fn Java_exact_android_LayoutNative_sample(
     env: JNIEnv,
     _: JClass,
     handle: JLong,
-    id: JInt,
+    id: JLong,
     out: JDoubleArray,
 ) -> JBoolean {
     let Some(engine) = (handle as *const Engine).as_ref() else {
