@@ -544,14 +544,12 @@ internal class CanvasScrollReports(
     private var root = 0
     private val tokens = HashMap<Int, Any>()
 
-    private fun lostScroll(id: Int) = id != 0 && scene.nodes[id]?.isScrollable == false
+    private fun lostScroll(id: Int) =
+        id != 0 && scene.nodes[id]?.let { scene.canReplayScroll(it, root) } != true
 
     fun discardAuthored() {
-        // A report can outlive the contact and finish after this mount can scroll again.
-        if (lostScroll(lastReportedScrollNodeId)) {
-            discard(lastReportedScrollNodeId)
-            lastReportedScrollNodeId = 0
-        }
+        // The reply still releases the queue, but cannot silence an owner that reappears.
+        if (lostScroll(lastReportedScrollNodeId)) lastReportedScrollNodeId = 0
         pending?.let { waiting ->
             if (waiting.isNotEmpty() && waiting.keys.removeAll(::lostScroll)) tokens.keys.retainAll(waiting.keys)
         }
@@ -656,8 +654,6 @@ internal class CanvasScrollReports(
         if (deferredScrollNodeId == 0 || scrollReportInFlight) return
         val node = scene.nodes[deferredScrollNodeId]?.takeIf(::deferredFor)
         deferredScrollNodeId = 0
-        if (node == null) return
-        if (pending != null && !scene.canReplayScroll(node, root)) return
-        offer(node, force = settled)
+        if (node != null && scene.canReplayScroll(node, root)) offer(node, force = settled)
     }
 }

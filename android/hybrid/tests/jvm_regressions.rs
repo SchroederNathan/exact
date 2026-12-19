@@ -475,6 +475,24 @@ object PlainStubParityTest {
         val scroller = android.widget.OverScroller(null)
         check(!scroller.releaseScroll(s, rail, true, 0f, 50, 1f))
         check(scroller.releaseScroll(s, rail, true, 400f, 50, 1f) && scroller.finalX == 256)
+        // A plain canvas defers quiet samples without allocating a pending map.
+        rail.flags = FLAG_SCROLLS or FLAG_DIALOG_ROOT
+        rail.height = 60f
+        rail.reportsScrollX = true
+        rail.quietLo = 0f
+        rail.quietHi = 240f
+        val sheet = SceneState().apply { nodes[rail.id] = rail }
+        val sent = mutableListOf<Float>()
+        val queue = CanvasScrollReports(sheet) { _, x -> sent.add(x) }
+        queue.queueWrites(rail.id)
+        queue.offer(rail, force = false)
+        rail.opacity = 0f
+        queue.flush()
+        check(sent.isEmpty()) { "the hidden rail settled in a plain canvas" }
+        rail.opacity = 0.5f
+        queue.offer(rail, force = false)
+        queue.flush()
+        check(sent == listOf(156f)) { "the visible sheet lost its own rail" }
         val p = SceneNode(1).apply {
             kind = KIND_BOX
             width = 200f
