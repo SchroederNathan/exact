@@ -4,11 +4,11 @@
 //! delegating text input, accessibility, scroll physics, and networking to native Android
 //! platform primitives. Every mutable state hangs off [`Session`] (P12).
 
+#[cfg(exact_native)]
+use exact_engine_api::InsetViewport;
 use exact_engine_api::{
     Engine, Event, FailureKind, KeptAnswers, Reply, SafeAreaInsets, ScrollMotion, Verdict, Viewport,
 };
-#[cfg(exact_native)]
-use exact_engine_api::{InsetViewport, ShownInputs};
 use exact_loader::Loader;
 #[cfg(exact_native)]
 use exact_scene::{FieldHints, Gesture};
@@ -374,7 +374,7 @@ impl Session {
         wall_clock: exact_core_plan::host_facts::HostFacts,
     ) -> Self {
         #[cfg(exact_native)]
-        let shown_identity = engine.shown_identity();
+        let shown_identity = exact_engine_api::ShownInputs::shown_identity(&mut engine);
         #[cfg(all(exact_native, exact_dialogs))]
         let dialog_commands_enabled = engine.select_dialog_commands().unwrap_or(false);
         #[cfg(all(exact_native, exact_hrefs))]
@@ -615,18 +615,6 @@ impl Session {
     }
 
     #[cfg(exact_native)]
-    fn queue_displayed(
-        &mut self,
-        revision: u64,
-        generation: u32,
-        input: impl Into<exact_engine_api::ShownInput>,
-    ) -> bool {
-        self.engine
-            .post_shown(self.shown_identity, revision, generation, input)
-            == Verdict::Queued
-    }
-
-    #[cfg(exact_native)]
     fn run_displayed(
         &mut self,
         revision: u64,
@@ -635,7 +623,14 @@ impl Session {
         now_ms: u64,
         action: ShownAction,
     ) -> bool {
-        if !self.queue_displayed(revision, generation, input) {
+        if exact_engine_api::ShownInputs::post_shown(
+            &mut self.engine,
+            self.shown_identity,
+            revision,
+            generation,
+            input,
+        ) != Verdict::Queued
+        {
             return false;
         }
         use exact_scene::NativeEvent::{ImageError, Pan, PanCancel, PanRelease};
