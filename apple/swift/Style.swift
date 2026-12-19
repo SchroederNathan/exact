@@ -64,7 +64,7 @@ final class SceneScroll: SceneScrollBase {
 final class SceneControl: SceneControlBase {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
-    refreshGradient(self as UIView)
+    refreshGradientForTraits(self as UIView)
   }
   var slop = UIEdgeInsets.zero
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -77,7 +77,7 @@ final class SceneControl: SceneControlBase {
 class SceneBox: UIView {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
-    refreshGradient(self as UIView)
+    refreshGradientForTraits(self as UIView)
     refreshScopedPaint(after: previous)
   }
   weak var host: SessionView?
@@ -566,6 +566,16 @@ extension SessionView {
     clipMaterialCornersHook(self, id, layer)
     clipBoxCorners(id, layer)
   }
+  func paintChildren(_ id: UInt32, in snapshot: Snapshot) -> [UInt32] {
+    let raw = snapshot.children(id)
+    guard raw.count > 1, !paintOrderNodes.isEmpty, raw.contains(where: paintOrderNodes.contains)
+    else { return raw }
+    return raw.sorted { a, b in
+      let x: ExactScenePaintOrder? = snapshot.row(a, .paintorder)
+      let y: ExactScenePaintOrder? = snapshot.row(b, .paintorder)
+      return (x?.rank ?? 0) < (y?.rank ?? 0)
+    }
+  }
   func mountOrder(_ roots: [UInt32]) -> [UInt32] {
     guard let snapshot = snapshot else { return [] }
     var (seen, result) = (Set<UInt32>(), [UInt32]())
@@ -576,19 +586,7 @@ extension SessionView {
     while let id = stack.popLast() {
       guard seen.insert(id).inserted else { continue }
       result.append(id)
-      let raw = snapshot.children(id)
-      if !paintOrderNodes.isEmpty && raw.count > 1 && raw.contains(where: paintOrderNodes.contains)
-      {
-        let children = raw.enumerated().sorted { a, b in
-          let x: ExactScenePaintOrder? = snapshot.row(a.element, .paintorder)
-          let y: ExactScenePaintOrder? = snapshot.row(b.element, .paintorder)
-          return (x?.rank ?? 0) == (y?.rank ?? 0)
-            ? a.offset < b.offset : (x?.rank ?? 0) < (y?.rank ?? 0)
-        }.map { $0.element }
-        stack.append(contentsOf: children.reversed())
-      } else if !raw.isEmpty {
-        stack.append(contentsOf: raw.reversed())
-      }
+      stack.append(contentsOf: paintChildren(id, in: snapshot).reversed())
     }
     return result
   }
@@ -838,7 +836,7 @@ private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
 @inline(__always) private func detachBackgroundPaint<T: UIView>(_: T, _: UInt32) {}
 
 @inline(__always) private func applySelectableParagraph<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always) private func refreshGradient<T: UIView>(_: T) {}
+@inline(__always) private func refreshGradientForTraits<T: UIView>(_: T) {}
 @inline(__always) private func syncGradient<T: UIView>(_: T, _: UInt32, _: Snapshot) {}
 @inline(__always) private func separateTextPaint<T: UIView>(_: T, _: UIView) -> Bool { false }
 

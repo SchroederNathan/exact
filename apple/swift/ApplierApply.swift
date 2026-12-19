@@ -305,8 +305,10 @@ extension SessionView {
     defer { clearDepartingLayers() }
     var touched = Set(revision.presented)
     #if APPEARANCE
-      for id in revision.raising + movedChildren
-      where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view) {
+      for id in revision.raising + movedChildren {
+        let mounted: SceneTier = views[id] != nil ? .view : layers[id] != nil ? .layer : .nothing
+        let next = snapshot.node(id).map { presentationTier($0, snapshot) } ?? .nothing
+        if mounted == next { continue }
         touched.insert(id)
         replaced.append(id)
         geometry.append(id)
@@ -436,6 +438,9 @@ extension SessionView {
       if whole || !containers.isEmpty {
         stacked = preparePaintOrder(snapshot, changed: whole ? nil : containers)
       }
+      func orderedChildren(_ id: UInt32) -> [UInt32] { paintChildren(id, in: snapshot) }
+    #else
+      let orderedChildren = snapshot.children
     #endif
     if !whole && !containers.isEmpty {
       var dirtyDirect = [UInt32: Set<UInt32>]()
@@ -455,7 +460,7 @@ extension SessionView {
         var pending = Array(roots.reversed())
         while let id = pending.popLast() {
           out.append(id)
-          if views[id] == nil { pending.append(contentsOf: snapshot.children(id).reversed()) }
+          if views[id] == nil { pending.append(contentsOf: orderedChildren(id).reversed()) }
         }
       }
       for c in containers {
@@ -463,7 +468,7 @@ extension SessionView {
           expand(newRoots, into: &ordered)
           continue
         }
-        let (cid, kids) = (UInt32(c), snapshot.children(UInt32(c)))
+        let (cid, kids) = (UInt32(c), orderedChildren(UInt32(c)))
         if !skipOrder && !stacked.contains(c), let old = oldChildren[cid], !kids.isEmpty {
           let dirty = dirtyDirect[cid] ?? []
           let pos = Dictionary(
@@ -790,11 +795,11 @@ extension SessionView {
   private func geometryFrames(
     _ roots: [UInt32], replaced: Set<UInt32>, _ snapshot: Snapshot
   ) -> [UInt32] {
-    var out: [UInt32] = []
+    var out = [UInt32]()
     var seen = Set<UInt32>()
     var stack = Array(roots.reversed())
     while let id = stack.popLast() {
-      if !seen.insert(id).inserted { continue }
+      guard seen.insert(id).inserted else { continue }
       out.append(id)
       // Moving an existing UIView's frame moves its subviews; recurse only into viewless or replaced nodes.
       if views[id] == nil || replaced.contains(id) {
@@ -908,6 +913,17 @@ extension SessionView {
       view.accessibilityTraits.insert(.button)
     }
   }
+  private func presentationTier(_ n: ExactSceneNode, _ snapshot: Snapshot) -> SceneTier {
+    #if APPEARANCE && HOVER
+      return n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
+    #elseif APPEARANCE
+      return snapshot.tier(n)
+    #elseif ALERTS
+      return n.tier { $0 == .dialog && dialogues.row(n.node) != nil }
+    #else
+      return n.tier
+    #endif
+  }
   func update(_ id: UInt32, skipAccess: Bool = false) {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
     if let editor = views[id], nativeSearchField(editor) {
@@ -917,16 +933,7 @@ extension SessionView {
       return
     }
     worked("updated", id)
-    #if APPEARANCE && HOVER
-      let tier = n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
-    #elseif APPEARANCE
-      let tier = snapshot.tier(n)
-    #elseif ALERTS
-      let tier = n.tier { $0 == .dialog && dialogues.row(id) != nil }
-    #else
-      let tier = n.tier
-    #endif
-    switch tier {
+    switch presentationTier(n, snapshot) {
     case .nothing:
       remove(id)
     case .layer:
@@ -935,22 +942,23 @@ extension SessionView {
         let item = layers[id] ?? takePooledLayer() ?? CALayer()
         suppressLayerActions(item)
         layers[id] = item
-        frameLayer(item, n.frame)
       #else
         preconditionFailure("UIKit layer tier needs its generated platform projection")
       #endif
     case .view:
-      var type: UIView.Type =
-        n.flags & SceneFlag.pressable != 0
-        ? PlatformControl.self
-        : n.flags & SceneFlag.scrolls != 0
-          ? PlatformScroll.self
-          : (n.kind == SceneKind.box.rawValue ? PlatformBox.self : PlatformLabel.self)
-      if n.kind == SceneKind.canvas.rawValue { type = canvasViewType() ?? type }
-      if n.kind == SceneKind.video.rawValue { type = videoViewType(self) ?? type }
-      if n.kind == SceneKind.nativeview.rawValue { type = nativeViewType(self) ?? type }
-      if n.kind == SceneKind.text.rawValue { type = tier2TextViewType(id) ?? type }
-      type = selectedViewType(self, n) ?? type
+      let leaf: UIView.Type =
+        n.kind == SceneKind.box.rawValue ? PlatformBox.self : PlatformLabel.self
+      let passive: UIView.Type = n.flags & SceneFlag.scrolls != 0 ? PlatformScroll.self : leaf
+      let base: UIView.Type = n.flags & SceneFlag.pressable != 0 ? PlatformControl.self : passive
+      let specialized: UIView.Type?
+      switch n.kind {
+      case SceneKind.canvas.rawValue: specialized = canvasViewType()
+      case SceneKind.video.rawValue: specialized = videoViewType(self)
+      case SceneKind.nativeview.rawValue: specialized = nativeViewType(self)
+      case SceneKind.text.rawValue: specialized = tier2TextViewType(id)
+      default: specialized = nil
+      }
+      var type = selectedViewType(self, n) ?? specialized ?? base
       #if ACCESSIBILITY
         type = separatorViewType(self, id, type)
         type = progressType(n) ?? type
@@ -976,15 +984,10 @@ extension SessionView {
       #if APPEARANCE
         if layers[id] != nil && views[id] == nil { remove(id) }
       #endif
-      let view: UIView
-      if let held = views[id] {
-        view = held
-      } else if let pooled = takePooledView(type) {
-        (view, views[id], pooled.tag) = (pooled, pooled, Int(id))
-        worked("created", id)
-        if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
-      } else {
-        view = makeControlView(self, type) ?? type.init()
+      let held = views[id]
+      let pooled = held == nil ? takePooledView(type) : nil
+      let view = held ?? pooled ?? makeControlView(self, type) ?? type.init()
+      if held == nil && pooled == nil {
         if n.flags & SceneFlag.pressable != 0 && !isSystemPicker(self, view) {
           (view as? UIControl)?.addTarget(self, action: #selector(press(_:)), for: .touchUpInside)
         }
@@ -1003,9 +1006,11 @@ extension SessionView {
           if !(view is UITextView) { (view as? UIScrollView)?.delegate = self }
         #endif
         if let label = view as? UILabel { (label.numberOfLines, label.textColor) = (0, .label) }
+      }
+      if held == nil {
+        (views[id], view.tag) = (view, Int(id))
         worked("created", id)
         if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
-        (views[id], view.tag) = (view, Int(id))
       }
       applyViewMargins(self, view, id)
       updateHover(view, n)
@@ -1102,20 +1107,17 @@ extension SessionView {
         placed.append((ObjectIdentifier(layer), i))
       }
     }
-    var (tails, ends, before) = ([Int](), [Int](), [Int](repeating: -1, count: placed.count))
+    // Each end indexes the smallest final position for a subsequence of that length.
+    var ends = [Int]()
+    var before = [Int](repeating: -1, count: placed.count)
     for (k, (_, p)) in placed.enumerated() {
-      var (lo, hi) = (0, tails.count)
+      var (lo, hi) = (0, ends.count)
       while lo < hi {
         let mid = (lo + hi) / 2
-        if tails[mid] < p { lo = mid + 1 } else { hi = mid }
+        if placed[ends[mid]].1 < p { lo = mid + 1 } else { hi = mid }
       }
       if lo > 0 { before[k] = ends[lo - 1] }
-      if lo == tails.count {
-        tails.append(p)
-        ends.append(k)
-      } else {
-        (tails[lo], ends[lo]) = (p, k)
-      }
+      if lo == ends.count { ends.append(k) } else { ends[lo] = k }
     }
     var keep = Set<ObjectIdentifier>()
     var k = ends.last ?? -1
@@ -1139,7 +1141,10 @@ extension SessionView {
     guard let (target, frame) = placement(id) else { return nil }
     let key = ObjectIdentifier(target)
     var moved = false
-    if let object = views[id] {
+    let view = views[id]
+    // Style can run while a new or recycled view still has its previous bounds.
+    defer { if framing, let view { refreshGradient(view) } }
+    if let object = view {
       #if ALERTS && FIELD
         if adoptedPromptFields.contains(id) { return target }
       #endif
@@ -1153,12 +1158,10 @@ extension SessionView {
       let instantFrame = foldInstantFrame(self, id, object, target)
       // Insertion can call the native child's didMoveToWindow synchronously.
       var placed = false
-      if framing {
-        if instantFrame {
-          UIView.performWithoutAnimation { placed = frameNewNativeView(self, object, frame) }
-        } else {
-          placed = frameNewNativeView(self, object, frame)
-        }
+      if framing && instantFrame {
+        UIView.performWithoutAnimation { placed = frameNewNativeView(self, object, frame) }
+      } else if framing {
+        placed = frameNewNativeView(self, object, frame)
       }
       if ordering && !tail && !skipOrder {
         let (prev, prevL) = (lastView[key], lastLayer[key])
@@ -1173,6 +1176,7 @@ extension SessionView {
             target.insertSubview(object, aboveSubview: prev)
           } else {
             target.insertSubview(object, at: 0)
+            refreshGradient(target, keepBounds: true)
           }
           if let prevL, prevL !== prev?.layer, prevL.superlayer === target.layer {
             target.layer.insertSublayer(object.layer, above: prevL)
@@ -1220,12 +1224,13 @@ extension SessionView {
     }
     #if APPEARANCE
       if let layer = layers[id] {
-        if let view = views[id] {
+        let append = tail && !skipOrder
+        if let view {
           if moved || layer.superlayer !== target.layer {
             placeLayer(layer, below: view.layer, in: target.layer)
             reordered(target)
           }
-        } else if ordering && (!tail || skipOrder) {
+        } else if ordering && !append {
           let prevL = lastLayer[key]
           let keeps = layer.superlayer === target.layer && orderIndex != nil ? keeping(target) : []
           if !keeps.contains(ObjectIdentifier(layer))
@@ -1236,13 +1241,15 @@ extension SessionView {
               target.layer.insertSublayer(layer, above: prevL)
             } else {
               target.layer.insertSublayer(layer, at: 0)
+              refreshGradient(target, keepBounds: true)
             }
             reordered(target)
           }
           lastLayer[key] = layer
-        } else if (tail && !skipOrder) || layer.superlayer !== target.layer {
+        } else if append || layer.superlayer !== target.layer {
           target.layer.addSublayer(layer)
           reordered(target)
+          moved = true
         }
         frameLayer(layer, frame)
       }
@@ -1325,6 +1332,7 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func retireBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func mountBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) func refreshGradient<T: UIView>(_: T, keepBounds: Bool = false) {}
 @inline(__always) private func selectedViewType<T>(_: T, _: ExactSceneNode) -> UIView.Type? { nil }
 @inline(__always) private func applyControlFace<T>(_: T, _: UInt32, _: UInt32) {}
 @inline(__always) private func applyRadioGroups<T: UIView>(

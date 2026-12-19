@@ -543,9 +543,9 @@ final class SessionView: UIView {
     let colourChanged = traitCollection.hasDifferentColorAppearance(comparedTo: previous)
     #if COLOUR_SCOPES
       // UIKit updates descendants after this callback. Resolve their layer colours at layout.
-      if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-        needsAppearanceRefresh = true
-      }
+      needsAppearanceRefresh =
+        needsAppearanceRefresh
+        || previous?.userInterfaceStyle != traitCollection.userInterfaceStyle
     #else
       if colourChanged { refreshAppearance() }
     #endif
@@ -829,10 +829,9 @@ final class SessionView: UIView {
     func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
       var stack = snapshot.children(scrollId)
       while let id = stack.popLast() {
-        if let v = views[id],
-          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
-        {
-          return true
+        if let view = views[id] {
+          let editor = view is UITextField || view is UITextView
+          if editor || view is UIButton || view.canBecomeFocused { return true }
         }
         stack.append(contentsOf: snapshot.children(id))
       }
@@ -859,9 +858,7 @@ final class SessionView: UIView {
     _ children: @autoclosure () -> [AnyObject]
   ) -> Bool {
     let key = ObjectIdentifier(container)
-    if orderIndex != nil && orderIndex?[key] == nil {
-      orderIndex?[key] = childPositions(children())
-    }
+    if orderIndex?[key] == nil { orderIndex?[key] = childPositions(children()) }
     let positions = orderIndex?[key]
     func position(_ child: AnyObject) -> Int? {
       if let positions { return positions[ObjectIdentifier(child)] }
@@ -877,12 +874,11 @@ final class SessionView: UIView {
     orderIndex?[ObjectIdentifier(view.layer)] = nil
   }
   func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
-    guard
-      layer.superlayer !== parent
-        || parent.sublayers.flatMap({ s in
-          s.firstIndex(of: upper).map { $0 > 0 && s[$0 - 1] === layer }
-        }) != true
-    else { return }
+    if layer.superlayer === parent, let siblings = parent.sublayers,
+      let i = siblings.firstIndex(of: upper), i > 0, siblings[i - 1] === layer
+    {
+      return
+    }
     parent.insertSublayer(layer, below: upper)
   }
   #if SCROLL || NOTES

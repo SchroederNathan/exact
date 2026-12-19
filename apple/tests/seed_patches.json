@@ -564,8 +564,8 @@
         "keeps-raised-tier"
       ],
       "infrastructure": false,
-      "find": "      for id in revision.raising + movedChildren\n      where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view) {\n        touched.insert(id)\n        replaced.append(id)\n",
-      "replace": "      for id in revision.raising + movedChildren\n      where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view)\n        && !seeded(\"keeps-raised-tier\")\n      {\n        touched.insert(id)\n        replaced.append(id)\n"
+      "find": "        if mounted == next { continue }\n        touched.insert(id)\n",
+      "replace": "        if mounted == next || seeded(\"keeps-raised-tier\") { continue }\n        touched.insert(id)\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -722,8 +722,8 @@
         "keeps-tier"
       ],
       "infrastructure": false,
-      "find": "    #endif\n    switch tier {\n    case .nothing:\n      remove(id)\n",
-      "replace": "    #endif\n    #if DOCUMENT_HEAD\n      let shownTier =\n        n.kind == SceneKind.head.rawValue && seeded(\"head-mounts-view\") ? SceneTier.view : tier\n    #else\n      let shownTier = tier\n    #endif\n    switch shownTier {\n    case .nothing:\n      if seeded(\"keeps-tier\") { return }\n      remove(id)\n"
+      "find": "    switch presentationTier(n, snapshot) {\n    case .nothing:\n      remove(id)\n",
+      "replace": "    var shownTier = presentationTier(n, snapshot)\n    #if DOCUMENT_HEAD\n      if n.kind == SceneKind.head.rawValue && seeded(\"head-mounts-view\") { shownTier = .view }\n    #endif\n    switch shownTier {\n    case .nothing:\n      if seeded(\"keeps-tier\") { return }\n      remove(id)\n"
     },
     {
       "file": "ApplierApply.swift",
