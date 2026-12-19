@@ -290,6 +290,15 @@ final class SceneAdmissionObserver {
         .key
     {
       row["sideTravel"] = scroll.contentSize.width > scroll.bounds.width
+      row["systemMajor"] = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+      if #available(iOS 26.0, *) {
+        let top = scroll.topEdgeEffect
+        let bottom = scroll.bottomEdgeEffect
+        row["scrollEdges"] = [
+          top.style == .hard, top.style == .automatic, top.isHidden,
+          bottom.style == .soft, bottom.style == .automatic, bottom.isHidden,
+        ]
+      }
       row["scrollGeometry"] = session.scrollGeometry(scroll, marker: marker, in: window)
       row["dark"] = window.traitCollection.userInterfaceStyle == .dark
       #if DEVELOPMENT

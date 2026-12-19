@@ -263,6 +263,21 @@ fn check_scroll_geometry(
     ];
     for ((phase, offset), row) in phases.into_iter().zip(readings) {
         let geometry = &row["scrollGeometry"];
+        // The padded scroll has authored edge styles through rotation. Its replacement is plain.
+        let edges = &row["scrollEdges"];
+        match row["systemMajor"].as_u64() {
+            Some(26..) => {
+                let padded = matches!(phase, "portrait" | "landscape");
+                let expected = json!([padded, !padded, padded, padded, !padded, false]);
+                if *edges != expected {
+                    failures.push(format!(
+                        "development={development} {appearance} {phase} expected {expected} scroll edges, got {edges}"
+                    ));
+                }
+            }
+            Some(_) => assert!(edges.is_null()),
+            None => failures.push(format!("missing UIKit version in {phase}")),
+        }
         eprintln!("development={development} {appearance} {phase} scroll geometry {geometry}");
         let top = |frame: &str| geometry["marker"][frame][1].as_f64();
         let expected_top = top("committed").map(|top| top - f64::from(offset));

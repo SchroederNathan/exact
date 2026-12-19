@@ -324,6 +324,40 @@ fn inferred_scroll_extent_stops_at_clipped_content() {
 }
 
 #[test]
+fn scroll_extent_ignores_overflow_behind_a_child_clip() {
+    use exact_scene::{flag, ClipRect, Item, Kind, Node, Producer, ScrollExtent, Tables};
+    let item = |id, flags, x, y, width, height, children| Item {
+        node: Node::new(id, 1, Kind::Box as u32, flags, x, y, width, height),
+        children,
+    };
+    let mut tables = Tables {
+        roots: vec![1],
+        items: vec![
+            item(1, flag::SCROLLS, 0., 0., 420., 300., vec![2]),
+            item(2, 0, 0., 0., 420., 600., vec![3]),
+            item(3, 0, 40., 200., 340., 8., vec![4]),
+            item(4, 0, -340., -220., 340., 8., vec![]),
+        ],
+        ..Default::default()
+    };
+    let extent = |scene| {
+        let revision = Producer::new(1, 1).unwrap().walked(scene).unwrap().unwrap();
+        measure_scroll_extent(&revision)
+    };
+    assert_eq!(extent(tables.clone()), (720., 620.));
+    tables
+        .sides
+        .clips
+        .insert(3, (ClipRect::new(3, 0., 0., 340., 8.), String::new()));
+    assert_eq!(extent(tables.clone()), (420., 600.));
+    tables
+        .sides
+        .scroll_extents
+        .insert(1, (ScrollExtent::new(1, 0., 640., 0, 0), String::new()));
+    assert_eq!(extent(tables), (420., 640.));
+}
+
+#[test]
 fn scroll_extent_accounts_for_negative_and_rtl_origins() {
     use exact_scene::{flag, Item, Kind, Node, Producer, Tables};
     let build = |rtl: bool, children: Vec<Node>| {

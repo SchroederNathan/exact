@@ -40,8 +40,8 @@ struct ScrollPositionProbe {
     let host = SessionView()
     host.views[1] = scroll
     let snapshot = Snapshot()
-    func publish(_ left: Float, _ top: Float, replacing: Bool = false) {
-      let row = ExactSceneScrollPosition(node: 1, axes: 3, left: left, top: top)
+    func publish(_ left: Float, _ top: Float, axes: UInt32 = 3, replacing: Bool = false) {
+      let row = ExactSceneScrollPosition(node: 1, axes: axes, left: left, top: top)
       let writes = ScrollPositionWrites(
         Revision(scroll_positions: [row]), snapshot, replacing: replacing ? [1] : [])
       snapshot.position = row
@@ -63,6 +63,21 @@ struct ScrollPositionProbe {
     precondition(scroll.contentOffset == CGPoint(x: 120, y: 420))
     publish(0, 600, replacing: true)
     precondition(scroll.contentOffset == CGPoint(x: -5, y: 420))
+    // Rotation changes the port and adjusted insets. Republished values still belong to UIKit.
+    scroll.bounds.size = CGSize(width: 180, height: 80)
+    scroll.contentInset = UIEdgeInsets(top: 22, left: 10, bottom: 14, right: 8)
+    scroll.setContentOffset(swiped, animated: false)
+    publish(0, 600)
+    precondition(scroll.contentOffset == swiped)
+    publish(0, 600, axes: 1)
+    precondition(scroll.contentOffset == swiped)
+    // The top request was removed. Reintroducing the same number is a fresh write.
+    publish(0, 600)
+    precondition(scroll.contentOffset == CGPoint(x: 120, y: 434))
+    publish(0, 0, axes: 2)
+    precondition(scroll.contentOffset == CGPoint(x: 120, y: -22))
+    publish(800, 0)
+    precondition(scroll.contentOffset == CGPoint(x: 328, y: -22))
     print("scroll positions passed")
   }
 }

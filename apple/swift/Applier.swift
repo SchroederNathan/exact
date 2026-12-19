@@ -880,15 +880,15 @@ final class SessionView: UIView {
     parent.insertSublayer(layer, below: upper)
   }
   #if SCROLL || NOTES
-    func preGrowScrollExtents<S: Sequence>(
-      _ extents: S, frameSet: Set<UInt32>, scrolls: inout Set<UInt32>,
+    func preGrowScrollExtents(
+      _ revision: Revision, frames: Set<UInt32>, scrolls: inout Set<UInt32>,
       resize: (UIScrollView, UInt32, CGSize) -> Void
-    ) where S.Element == ExactSceneScrollExtent {
-      for extent in extents {
+    ) {
+      for extent in revision.scroll_extents {
         let id = extent.node
         scrolls.insert(id)
         // Grow before UIKit clamps to the new frame and shrink after the frame fits.
-        guard frameSet.contains(id), let scroll = views[id] as? UIScrollView,
+        guard frames.contains(id), let scroll = views[id] as? UIScrollView,
           !(scroll is UITextView), scroll.contentSize != .zero
         else { continue }
         var size = scroll.contentSize
@@ -897,13 +897,9 @@ final class SessionView: UIView {
         resize(scroll, id, size)
       }
     }
-    func syncScrollExtents<S: Sequence>(
-      _ scrolls: inout Set<UInt32>, removals: S, snapshot: Snapshot,
-      resize: (UIScrollView, UInt32, CGSize) -> Void
-    ) where S.Element == ExactSceneRemoval {
-      for removal in removals where removal.table == SceneTable.scrollextent.rawValue {
-        scrolls.insert(UInt32(truncatingIfNeeded: removal.key))
-      }
+    func syncScrollExtents(
+      _ scrolls: Set<UInt32>, snapshot: Snapshot, resize: (UIScrollView, UInt32, CGSize) -> Void
+    ) {
       for id in scrolls {
         guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { continue }
         let scrollRow: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)

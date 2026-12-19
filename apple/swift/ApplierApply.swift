@@ -214,13 +214,15 @@ extension SessionView {
     let recycle = prepareRowRecycle(snapshot, revision, removed)
     if rootsChanged { containers.insert(-1) }
     #if SCROLL || NOTES
+      func scrollID(_ view: UIView?) -> UInt32? {
+        guard let view, view is UIScrollView && !(view is UITextView) else { return nil }
+        return UInt32(view.tag)
+      }
       func scrollAncestor(_ id: UInt32) -> UInt32? {
-        var at = snapshot.parent(id)
-        while at >= 0 {
-          if let view = views[UInt32(at)], view is UIScrollView && !(view is UITextView) {
-            return UInt32(at)
-          }
-          at = snapshot.parent(at)
+        var parent = UInt32(exactly: snapshot.parent(id))
+        while let at = parent {
+          if let view = views[at], view is UIScrollView && !(view is UITextView) { return at }
+          parent = UInt32(exactly: snapshot.parent(at))
         }
         return nil
       }
@@ -364,22 +366,20 @@ extension SessionView {
       &gates, &geometry)
     var ancestors = Set<UInt32>()
     for id in Array(touched) {
-      var at = snapshot.parent(id)
-      while at >= 0 && ancestors.insert(UInt32(at)).inserted {
-        let aid = UInt32(at)
-        if !touched.contains(aid), let v = views[aid] {
-          if paragraphOwner(self, aid) { touched.insert(aid) }
-          let role = snapshot.role(aid)
-          #if BUTTON || SELECT_CONTROL
-            if v is UIButton { touched.insert(aid) }
-          #endif
-          if role != .none && role != .list && role != .listitem,
-            v.accessibilityLabel != snapshot.name(aid)
-          {
-            touched.insert(aid)
-          }
+      var parent = UInt32(exactly: snapshot.parent(id))
+      while let aid = parent, ancestors.insert(aid).inserted {
+        parent = UInt32(exactly: snapshot.parent(aid))
+        guard !touched.contains(aid), let v = views[aid] else { continue }
+        if paragraphOwner(self, aid) { touched.insert(aid) }
+        #if BUTTON || SELECT_CONTROL
+          if v is UIButton { touched.insert(aid) }
+        #endif
+        let role = snapshot.role(aid)
+        if role != .none && role != .list && role != .listitem,
+          v.accessibilityLabel != snapshot.name(aid)
+        {
+          touched.insert(aid)
         }
-        at = snapshot.parent(at)
       }
     }
     #if REPORTS
@@ -504,8 +504,7 @@ extension SessionView {
         #endif
         scroll.contentSize = size
       }
-      preGrowScrollExtents(
-        revision.scroll_extents, frameSet: frameSet, scrolls: &scrolls, resize: resizeScroll)
+      preGrowScrollExtents(revision, frames: frameSet, scrolls: &scrolls, resize: resizeScroll)
     #endif
     var nativeParentChanged = false
     applyFoldLayout(self, enabled: prevAnim && !whole, frames: frames, replaced: replacedSet) {
@@ -529,9 +528,7 @@ extension SessionView {
             if framing, let port { recordScrollFrame(id, port, &positions) }
           #endif
           if let port, !(port is UITextView) { scrolls.insert(id) }
-          if let scroll = previousParent as? UIScrollView, !(scroll is UITextView) {
-            scrolls.insert(UInt32(scroll.tag))
-          }
+          if let id = scrollID(previousParent) { scrolls.insert(id) }
         #endif
         #if NAVIGATION && NATIVE_HINTS
           if !whole && (orderSet.contains(id) || tailSet.contains(id)),
@@ -566,10 +563,8 @@ extension SessionView {
         }
         #if SCROLL && VIEWPORT && NAV_CHROME
           // A reparented group carries its lists without remounting them.
-          if !checkScrollRoutes, previousParent !== mountedTarget, let mounting,
-            !replacedSet.contains(id), mounting.superview !== previousParent
-          {
-            checkScrollRoutes = true
+          if !checkScrollRoutes, previousParent !== mountedTarget, let mounting {
+            checkScrollRoutes = !replacedSet.contains(id) && mounting.superview !== previousParent
           }
         #endif
         #if ACCESSIBILITY_HIDDEN
@@ -577,19 +572,15 @@ extension SessionView {
           projectHidden(id, nil)
         #endif
         #if SCROLL || NOTES
-          if let scroll = mountedTarget as? UIScrollView, !(scroll is UITextView) {
-            scrolls.insert(UInt32(scroll.tag))
-          } else if let scroll = scrollAncestor(id) {
-            scrolls.insert(scroll)
-          }
+          if let scroll = scrollID(mountedTarget) ?? scrollAncestor(id) { scrolls.insert(scroll) }
         #endif
       }
       orderIndex = nil
       orderKeeps.removeAll(keepingCapacity: true)
     }
     #if SCROLL || NOTES
-      syncScrollExtents(
-        &scrolls, removals: revision.removals, snapshot: snapshot, resize: resizeScroll)
+      scrolls.formUnion(removedNodes(.scrollextent))
+      syncScrollExtents(scrolls, snapshot: snapshot, resize: resizeScroll)
     #endif
     let movedSubtrees = snapshot.subtree(movedChildren)
     #if ACCESSIBILITY_HIDDEN
@@ -736,11 +727,10 @@ extension SessionView {
       #if SCROLL
         for scroll in shortened { revealResizedEditor(scroll, in: self) }
       #endif
-    #endif
-    writes.apply(to: self)
-    #if VIEWPORT
       applyViewportFit(cover: cover, revision: revision)
     #endif
+    // A returning bar can restore the old reader. Only a changed authored axis wins.
+    writes.apply(to: self)
     refreshFitDetents(self, geometry)
     applyNativeAppearances(touched, gates)
     applyRadioGroups(

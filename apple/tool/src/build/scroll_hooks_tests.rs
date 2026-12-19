@@ -333,6 +333,27 @@ fn scroll_position_reads_require_scroll_and_native_hints() {
 }
 
 #[test]
+fn scroll_positions_compare_the_old_scene_and_follow_bar_restoration() {
+    let source = include_str!("../../../swift/ApplierApply.swift");
+    let at = |token: &str| {
+        source
+            .find(token)
+            .unwrap_or_else(|| panic!("missing {token}"))
+    };
+    let capture = at("let writes = ScrollPositionWrites(revision, snapshot, replacing: replaced)");
+    assert!(capture < at("try snapshot.apply"));
+    let publish = at("writes.apply(to: self)");
+    for prerequisite in [
+        "applyScrollInsets(",
+        "restoreBarReader(list, position)",
+        "applyViewportFit(cover: cover, revision: revision)",
+    ] {
+        assert!(at(prerequisite) < publish, "{prerequisite}");
+    }
+    assert_eq!(source.matches("writes.apply(to: self)").count(), 1);
+}
+
+#[test]
 fn only_generated_grouped_deletes_claim_the_next_swipe() {
     let generated = include_str!("../../tests/gestures/delete-rows/app.contract");
     let authored = r#"component App:
