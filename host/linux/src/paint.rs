@@ -47,6 +47,12 @@ pub struct Scroller {
     pub offset: f32,
 }
 
+pub(crate) fn scroll_limit(scene: &Snapshot, owner: &exact_scene::Node) -> f32 {
+    scene
+        .row::<exact_scene::ScrollExtent>(owner.node)
+        .map_or(0., |(extent, _)| (extent.height - owner.height).max(0.))
+}
+
 /// One painted frame, with what input is aimed at while it is shown.
 #[derive(Clone, Debug)]
 pub struct Painted {
@@ -674,8 +680,7 @@ fn node<'scene, const HARDWARE: bool>(
             }
         }
         if flags & flag::SCROLLS != 0 {
-            let content = meta.and_then(|m| m.content_bottom).unwrap_or(record.height);
-            let most = (content - record.height).max(0.0);
+            let most = scroll_limit(snapshot, &record);
             let offset = view
                 .scroll
                 .get(&id)
@@ -685,7 +690,7 @@ fn node<'scene, const HARDWARE: bool>(
             out.scrollers.push(Scroller {
                 node: id,
                 port: rect.intersect(from.clip.rect),
-                content,
+                content: record.height + most,
                 offset,
             });
             if delegated {
