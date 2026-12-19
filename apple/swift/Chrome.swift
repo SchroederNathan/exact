@@ -404,21 +404,25 @@ extension SessionView {
         change.animate(
           alongsideTransition: nil,
           completion: { [weak self, weak nav, weak from] context in
-            guard context.isCancelled, let self, let nav, let from, nav.topViewController === from,
-              self.controllers[origin.visit] === from
-            else { return }
-            // A revision can change the departing bar or replace its stack mid-swipe.
-            let page =
-              self.navigation[outlet] === nav
-              ? self.entryGroups()[outlet]?.last { $0.column == origin.column }
-              : self.snapshot?.entries.first { $0.visit == origin.visit }
-            guard let page, page.visit == origin.visit else { return }
-            let restoreHidden = self.barHidden(page, depth: nav.viewControllers.count)
-            if nav.isNavigationBarHidden != restoreHidden {
-              nav.setNavigationBarHidden(restoreHidden, animated: false)
+            guard context.isCancelled else { return }
+            // UIKit finishes restoring its bar after the completion callbacks return.
+            DispatchQueue.main.async { [weak self, weak nav, weak from] in
+              guard let self, let nav, let from, nav.topViewController === from,
+                self.controllers[origin.visit] === from
+              else { return }
+              // A revision can change the departing bar or replace its stack mid-swipe.
+              let page =
+                self.navigation[outlet] === nav
+                ? self.entryGroups()[outlet]?.last { $0.column == origin.column }
+                : self.snapshot?.entries.first { $0.visit == origin.visit }
+              guard let page, page.visit == origin.visit else { return }
+              let restoreHidden = self.barHidden(page, depth: nav.viewControllers.count)
+              if nav.isNavigationBarHidden != restoreHidden {
+                nav.setNavigationBarHidden(restoreHidden, animated: false)
+              }
+              nav.view.layoutIfNeeded()
+              if !restoreHidden { restoreBarEdge(nav) }
             }
-            nav.view.layoutIfNeeded()
-            if !restoreHidden { restoreBarEdge(nav) }
           })
       else { return }
     }
@@ -753,7 +757,7 @@ extension SessionView {
       nav.setNavigationBarHidden(false, animated: false)
     }
     nav.view.layoutIfNeeded()
-    restoreBarEdge(nav)
+    if !hidden { restoreBarEdge(nav) }
   }
   func applyNavigationChrome(
     changed: Bool, coverage: Set<UInt32>, itemRoutes: Set<UInt32> = [], gates: Set<UInt32> = [],

@@ -311,7 +311,7 @@ private final class SpyNav: UINavigationController {
 @main
 @MainActor
 struct PrePushAndInsetProbeMain {
-  static func main() {
+  static func main() async {
     var failures: [String] = []
     func check(_ ok: Bool, _ msg: String) { if !ok { failures.append(msg) } }
 
@@ -436,8 +436,8 @@ struct PrePushAndInsetProbeMain {
 
     func checkNativeBack(
       interactive: Bool, switchTab: Bool, rootHidden: Bool, cancel: Bool = false,
-      replace: Bool = false, revise: Bool = false, diverge: Bool = false
-    ) {
+      replace: Bool = false, revise: Bool = false, diverge: Bool = false, leaveAfter: Bool = false
+    ) async {
       let page = UIViewController()
       let leaving = UIViewController()
       let nav = PopNav(rootViewController: page)
@@ -481,7 +481,16 @@ struct PrePushAndInsetProbeMain {
       nav.transition = nil
       nav.edgeRestored = false
       change.completions.forEach { $0(change) }
-      if revise || diverge {
+      if cancel {
+        check(
+          !nav.edgeRestored && nav.isNavigationBarHidden == rootHidden,
+          "cancelled Back wrote the bar before UIKit finished restoring it")
+        if leaveAfter { scene.entries = [home] }
+        await withCheckedContinuation { next in
+          DispatchQueue.main.async { next.resume() }
+        }
+      }
+      if revise || diverge || leaveAfter {
         check(nav.isNavigationBarHidden == rootHidden, "cancelled Back revived an obsolete bar")
         return
       }
@@ -496,16 +505,18 @@ struct PrePushAndInsetProbeMain {
     }
     for hidden in [false, true] {
       for switched in [false, true] {
-        checkNativeBack(
+        await checkNativeBack(
           interactive: true, switchTab: switched, rootHidden: hidden, cancel: true, revise: true)
       }
-      checkNativeBack(
+      await checkNativeBack(
         interactive: true, switchTab: false, rootHidden: hidden, cancel: true, diverge: true)
-      checkNativeBack(interactive: false, switchTab: false, rootHidden: hidden)
-      checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden)
-      checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden, cancel: true)
-      checkNativeBack(interactive: true, switchTab: true, rootHidden: hidden, cancel: true)
-      checkNativeBack(
+      await checkNativeBack(
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, leaveAfter: true)
+      await checkNativeBack(interactive: false, switchTab: false, rootHidden: hidden)
+      await checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden)
+      await checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden, cancel: true)
+      await checkNativeBack(interactive: true, switchTab: true, rootHidden: hidden, cancel: true)
+      await checkNativeBack(
         interactive: true, switchTab: false, rootHidden: hidden, cancel: true, replace: true)
     }
 
