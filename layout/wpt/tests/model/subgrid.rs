@@ -36,6 +36,13 @@ fn pixels(value: LengthValue) -> Result<LayoutUnit, String> {
 
 type Lines = [[i64; 2]; 2];
 
+fn named(lines: &[String; 2]) -> bool {
+    lines
+        .iter()
+        .flat_map(|v| v.split_ascii_whitespace())
+        .any(|t| !matches!(t, "auto" | "span") && t.parse::<i32>().is_err())
+}
+
 struct Area {
     lines: Lines,
     edges: [LayoutUnit; 4],
@@ -243,14 +250,7 @@ impl Projection<'_> {
     ) -> Result<GridPlacement, String> {
         for child in tree.children(node) {
             let element = self.elements.get(child).ok_or("subgrid child")?;
-            if local
-                && element
-                    .grid_placement_raw
-                    .iter()
-                    .flatten()
-                    .flat_map(|v| v.split_ascii_whitespace())
-                    .any(|t| !matches!(t, "auto" | "span") && t.parse::<i32>().is_err())
-            {
+            if local && element.grid_placement_raw.iter().any(named) {
                 return Err("subgrid line name".into());
             }
         }

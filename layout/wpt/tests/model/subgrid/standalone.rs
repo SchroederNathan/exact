@@ -17,21 +17,53 @@ fn intrinsic_grid(style: &BoxStyle) -> bool {
         && grid.auto_tracks.iter().all(Vec::is_empty)
 }
 
-fn anonymous_word(
-    tree: &SimpleTree,
-    key: NodeKey,
-    elements: &BTreeMap<NodeKey, &Resolved>,
-) -> bool {
-    let [child] = tree.children(key) else {
-        return false;
+fn word(tree: &SimpleTree, key: NodeKey, group: NodeKey) -> Result<(), String> {
+    let style = tree.text_style(key);
+    let text = tree.text(key);
+    // Ahem has no line gap. With one em per line, rounding the ascent
+    // cancels for equal sizes. Mixed sizes need integral ascents.
+    let integral_ascent = |node| {
+        let font = &tree.text_style(node).font;
+        crate::ahem::line_metrics(font.font.at_size(font.size))
+            .ascent
+            .fract()
+            == 0.
     };
-    let text = tree.text(*child);
-    !elements.contains_key(child)
-        && !text.is_empty()
-        && text.bytes().all(|c| c.is_ascii_alphanumeric())
+    if !tree.children(key).is_empty()
+        || text.is_empty()
+        || !text.bytes().all(|c| c.is_ascii_alphanumeric())
+        || style.font.size.fract() != 0.
+        || style.line_height != Some(parity::unit(style.font.size))
+        || (style.font.size != tree.text_style(group).font.size
+            && (!integral_ascent(group) || !integral_ascent(key)))
+        || style.word_break != WordBreak::Normal
+        || style.overflow_wrap != OverflowWrap::Normal
+    {
+        return Err("subgrid text".into());
+    }
+    Ok(())
 }
 
 impl Projection<'_> {
+    fn word_grid(&self, tree: &SimpleTree, key: NodeKey, group: NodeKey) -> Result<(), String> {
+        let [child] = tree.children(key) else {
+            return Err("subgrid contribution".into());
+        };
+        if self.elements.contains_key(child) {
+            return Err("subgrid contribution".into());
+        }
+        let style = tree.style(key);
+        if !matches!(style.grid.rows.as_slice(), [] | [GridTrackSize::Auto])
+            || style.border.top + style.border.bottom != LayoutUnit::ZERO
+            || [0, 2].iter().any(|&i| {
+                style.margin[i] != LengthValue::Px(0.) || style.padding[i] != LengthValue::Px(0.)
+            })
+        {
+            return Err("subgrid row sizing".into());
+        }
+        word(tree, *child, group)
+    }
+
     // When a single item spans every automatic column, only its children
     // use the interior lines. The parent needs the intrinsic width of
     // the span and the subgrid can size the columns together.
@@ -47,14 +79,28 @@ impl Projection<'_> {
         while let Some(node) = pending.pop() {
             let style = tree.style(node);
             let count = style.grid.columns.len();
-            if !intrinsic_grid(style)
-                || count == 0
-                || style.grid.columns.iter().any(|t| *t != GridTrackSize::Auto)
-            {
+            if !intrinsic_grid(style) || count == 0 {
                 return Err("subgrid container".into());
+            }
+            for key in tree.children(node) {
+                let spec = self.elements.get(key).ok_or("subgrid child")?;
+                if node != root && named(&spec.grid_placement_raw[0]) {
+                    return Err("subgrid line name".into());
+                }
             }
             let placement = self.place(tree, node, [count, style.grid.rows.len()])?;
             let items = placement.areas().ok_or("subgrid placement")?;
+            if tree.children(node).iter().any(|key| {
+                self.shared
+                    .get(key)
+                    .is_some_and(|s| s.axes == [false, true])
+            }) {
+                self.rows(tree, node, &placement)?;
+                continue;
+            }
+            if style.grid.columns.iter().any(|t| *t != GridTrackSize::Auto) {
+                return Err("subgrid tracks".into());
+            }
             let only = tree.children(node).len() == 1;
             if tree.children(node).is_empty() {
                 return Err("subgrid contribution".into());
@@ -72,17 +118,16 @@ impl Projection<'_> {
                 {
                     return Err("subgrid axes".into());
                 }
-                let spec = self.elements.get(&key).ok_or("subgrid child")?;
-                if node != root
-                    && spec.grid_placement_raw[0].iter().any(|line| {
-                        line.split_ascii_whitespace()
-                            .any(|s| !matches!(s, "auto" | "span") && s.parse::<i32>().is_err())
-                    })
-                {
-                    return Err("subgrid line name".into());
-                }
                 let tracks = (columns[1] - columns[0]) as usize;
-                if tracks != 1 || !anonymous_word(tree, key, &self.elements) {
+                if tracks == 1
+                    && (!only
+                        || tree
+                            .children(key)
+                            .iter()
+                            .any(|k| !self.elements.contains_key(k)))
+                {
+                    self.word_grid(tree, key, node)?;
+                } else {
                     if !only || tracks != count {
                         return Err("subgrid contribution".into());
                     }
@@ -92,6 +137,164 @@ impl Projection<'_> {
                 child.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Stretch);
                 tree.set_style(key, child);
             }
+        }
+        Ok(())
+    }
+}
+
+// Each row subgrid occupies a separate column. Its standalone columns can
+// subdivide that column without changing any other item's inline area.
+fn subdivision(
+    outer: &GridTrackSize,
+    grid: &BoxStyle,
+    edges: [LayoutUnit; 4],
+) -> Result<Vec<GridTrackSize>, String> {
+    use GridTrackSize::{Auto, Length};
+    let columns = &grid.grid.columns;
+    if *outer == Auto && columns.iter().all(|t| *t == Auto) {
+        return Ok(vec![Auto; columns.len().max(1)]);
+    }
+    if let Length(width) = outer {
+        let mut remaining = pixels(*width)?;
+        if edges[1] != LayoutUnit::ZERO || edges[3] != LayoutUnit::ZERO {
+            return Err("subgrid edges".into());
+        }
+        for track in columns {
+            let Length(px) = track else {
+                return Err("subgrid tracks".into());
+            };
+            remaining = remaining - pixels(*px)?;
+        }
+        if !columns.is_empty() && remaining == LayoutUnit::ZERO {
+            return Ok(columns.clone());
+        }
+    }
+    Err("subgrid tracks".into())
+}
+
+fn pin(style: &mut BoxStyle, lines: Lines) {
+    style.grid_item.placement = lines.map(|pair| pair.map(|n| GridLine::Line(n as i32 + 1)));
+}
+
+impl Projection<'_> {
+    fn rows(
+        &mut self,
+        tree: &mut SimpleTree,
+        node: NodeKey,
+        placement: &GridPlacement,
+    ) -> Result<(), String> {
+        let mut parent = tree.style(node).clone();
+        let mut items: Vec<_> = placement.areas().ok_or("subgrid placement")?.collect();
+        items.sort_unstable_by_key(|(_, lines)| lines[0][0]);
+        let original = std::mem::take(&mut parent.grid.columns);
+        if items.len() != original.len() {
+            return Err("subgrid contribution".into());
+        }
+        for (i, (key, mut lines)) in items.into_iter().enumerate() {
+            if lines[0] != [i as i64, i as i64 + 1]
+                || lines[1][0] < 0
+                || tree.parent(key) != Some(node)
+            {
+                return Err("subgrid placement".into());
+            }
+            let mut style = tree.style(key).clone();
+            if !item(&style) || style.writing != parent.writing {
+                return Err("subgrid item".into());
+            }
+            let start = parent.grid.columns.len() as i64;
+            if let Some(shared) = self.shared.remove(&key) {
+                if shared.axes != [false, true] || !intrinsic_grid(&style) {
+                    return Err("subgrid axes".into());
+                }
+                if !matches!(
+                    style.grid_item.justify_self,
+                    GridAlignment::Standard(
+                        AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch
+                    )
+                ) {
+                    return Err("subgrid stretch".into());
+                }
+                let mut area = Area::new(lines, &style, shared, [LayoutUnit::ZERO; 2])?;
+                // Only the first shared row has content. Edges on an empty
+                // final row would need a separate hypothetical contribution.
+                if area.edges[0] + area.edges[2] != LayoutUnit::ZERO {
+                    if lines[1][1] - lines[1][0] > 1 {
+                        return Err("subgrid edges".into());
+                    }
+                    area.automatic(tree.style(node), 1)?;
+                }
+                let columns = subdivision(&original[i], &style, area.edges)?;
+                if parent.grid.columns.len() + columns.len() > exact_layout_grid::MAX_GRID_TRACKS {
+                    return Err("subgrid tracks".into());
+                }
+                parent.grid.columns.extend(columns);
+                lines[0] = [start, parent.grid.columns.len() as i64];
+                area.lines = lines;
+                self.share_row_baselines(tree, key, node, &area)?;
+                style.grid = GridStyle::default();
+                style.grid_container.projected_subgrid = true;
+                style.grid_item.align_self = GridAlignment::Standard(AlignSelf::Stretch);
+            } else {
+                if style.display != Display::Block {
+                    return Err("subgrid child".into());
+                }
+                word(tree, key, node)?;
+                parent.grid.columns.push(original[i].clone());
+                lines[0] = [start, start + 1];
+            }
+            pin(&mut style, lines);
+            tree.set_style(key, style);
+        }
+        tree.set_style(node, parent);
+        Ok(())
+    }
+
+    fn share_row_baselines(
+        &mut self,
+        tree: &mut SimpleTree,
+        grid: NodeKey,
+        root: NodeKey,
+        area: &Area,
+    ) -> Result<(), String> {
+        let parent = tree.style(grid);
+        let align = parent.grid_container.align_items;
+        let rows = area.lines[1];
+        let tracks = [parent.grid.columns.len(), (rows[1] - rows[0]) as usize];
+        let placement = self.placed(tree, grid, tracks, true)?;
+        let mut items: Vec<_> = placement.areas().ok_or("subgrid placement")?.collect();
+        items.sort_unstable_by_key(|(_, lines)| lines[0][0]);
+        if items.len() != tracks[0].max(1) {
+            return Err("subgrid contribution".into());
+        }
+        for (i, (key, mut lines)) in items.into_iter().enumerate() {
+            let mut child = tree.style(key).clone();
+            if lines[0] != [i as i64, i as i64 + 1]
+                || lines[1] != [0, 1]
+                || !item(&child)
+                || child.writing != area.writing
+                || tree.parent(key) != Some(grid)
+            {
+                return Err("subgrid item".into());
+            }
+            if let Some(shared) = self.shared.remove(&key) {
+                if shared.axes != [true, false] || !intrinsic_grid(&child) {
+                    return Err("subgrid axes".into());
+                }
+                self.word_grid(tree, key, root)?;
+                child.grid.columns = vec![GridTrackSize::Auto];
+                child.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Stretch);
+            } else if child.display != Display::Block {
+                return Err("subgrid child".into());
+            } else {
+                word(tree, key, root)?;
+            }
+            if child.grid_item.align_self == GridAlignment::default() {
+                child.grid_item.align_self = align;
+            }
+            area.project(&mut lines, &mut child, area.writing, [LayoutUnit::ZERO; 2])?;
+            pin(&mut child, lines);
+            tree.reparent(key, root, tree.children(root).len());
+            tree.set_style(key, child);
         }
         Ok(())
     }

@@ -235,6 +235,18 @@ refuse lost matches by name, and the ordinary replay names new matches.
   and one in 30 px Ahem occupy 75 px together. Baseline alignment puts
   the smaller word 12 px below the larger one.
 
+  Row subgrids in separate columns share a baseline group. A 30 px
+  word moves a 20 px word in another subgrid down by 8 px. Keep the
+  stretched subgrid box and count its outer edges in the row. An
+  automatic column can hold several automatic columns. Fixed inner
+  columns must fill the outer column exactly. Refuse edges on a span
+  with an empty last row and non-stretching automatic widths.
+
+  Use unbreakable words with one em per line. Equal font sizes share
+  the same rounding of the ascent. With different sizes, require
+  whole-pixel ascents. A one-word column subgrid needs an automatic
+  row without vertical margins, borders or padding.
+
   A grid item can share both axes with its parent. The grid
   solver places the item first, then places its children using the inherited
   track counts. The children share track sizing and first or last baselines
