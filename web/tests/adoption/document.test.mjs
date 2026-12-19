@@ -1,6 +1,6 @@
 import {afterAll, beforeAll, describe, expect, test} from 'bun:test';
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
-import {publications, site} from './sites.mjs';
+import {activationScript, publications, site} from './sites.mjs';
 import {shapes, shapeActs, shapeName, contract} from './shapes.mjs';
 
 const documents = ['request','split'];
@@ -95,8 +95,8 @@ async function readRow(engine, dir, shape, act, refused, mutate=s=>s, inspectHol
     html=>{
       if (act==='back' && html.startsWith('<!doctype') && visits++===0) {
         // The earlier entry has an available editor. Its replacement can close or disable it.
-        const at=html.lastIndexOf('<script>');
-        return html.slice(0,at).replace(/<input\b[^>]*data-testid="field"[^>]*>/,tag=>tag.replace(/ disabled(?:="[^"]*")?/,''))
+        const {start}=activationScript(html);
+        return html.slice(0,start).replace(/<input\b[^>]*data-testid="field"[^>]*>/,tag=>tag.replace(/ disabled(?:="[^"]*")?/,''))
           .replace('<dialog ', '<dialog open ')+'<script>document.currentScript.remove()</script></body></html>';
       }
       return mutate(firstTurn(html,refused,act));
