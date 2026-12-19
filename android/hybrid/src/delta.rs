@@ -49,6 +49,14 @@ fn child_authored_inert(
     })
 }
 
+fn set_membership(set: &mut BTreeSet<u32>, id: u32, present: bool) -> bool {
+    if present {
+        set.insert(id)
+    } else {
+        set.remove(&id)
+    }
+}
+
 impl Session {
     fn rebuild_sent_inert(&mut self) {
         self.sent_inert.clear();
@@ -209,6 +217,12 @@ impl Session {
             }
             let inert_active = self.snapshot.has_authored_inert() || was_inert;
             if inert_active {
+                let mut track_inert = |id| {
+                    let inert = self.snapshot.authored_inert(id);
+                    if set_membership(&mut self.sent_inert, id, inert) {
+                        inert_toggled.insert(id, inert);
+                    }
+                };
                 let entries_touched = !rev.entries.is_empty()
                     || rev.removals.iter().any(|r| r.table == Table::Entry as u32);
                 if entries_touched || !was_inert {
@@ -221,15 +235,7 @@ impl Session {
                     if was_inert {
                         for &id in self.sent_entry_nodes.union(&cur_entries) {
                             if self.snapshot.item(id).is_some() {
-                                let is_inert = self.snapshot.authored_inert(id);
-                                let changed = if is_inert {
-                                    self.sent_inert.insert(id)
-                                } else {
-                                    self.sent_inert.remove(&id)
-                                };
-                                if changed {
-                                    inert_toggled.insert(id, is_inert);
-                                }
+                                track_inert(id);
                             }
                         }
                     }
@@ -238,15 +244,7 @@ impl Session {
                 // `Snapshot::apply` requires every reparented node to carry a record in `rev.nodes`
                 // (`E17`), so checking `rev.nodes` catches both flag toggles and moved subtrees.
                 for n in &rev.nodes {
-                    let is_inert = self.snapshot.authored_inert(n.node);
-                    let changed = if is_inert {
-                        self.sent_inert.insert(n.node)
-                    } else {
-                        self.sent_inert.remove(&n.node)
-                    };
-                    if changed {
-                        inert_toggled.insert(n.node, is_inert);
-                    }
+                    track_inert(n.node);
                 }
             }
         }
@@ -314,20 +312,11 @@ impl Session {
             let mut touched_scrolls: BTreeSet<u32> = BTreeSet::new();
             if removed.is_empty() {
                 for n in &rev.nodes {
-                    let mut cur = n.node;
-                    for _ in 0..MAX_SCENE_DEPTH {
-                        if let Some(item) = snapshot.item(cur) {
-                            if item.node.flags & flag::SCROLLS != 0 {
-                                touched_scrolls.insert(cur);
-                            }
+                    let chain = std::iter::successors(Some(n.node), |&id| snapshot.parent(id));
+                    for id in chain.take(MAX_SCENE_DEPTH) {
+                        if self.prev_quiet.contains_key(&id) {
+                            touched_scrolls.insert(id);
                         }
-                        let Some(p) = snapshot.parent(cur) else {
-                            break;
-                        };
-                        if p == 0 {
-                            break;
-                        }
-                        cur = p;
                     }
                 }
             }
@@ -363,12 +352,7 @@ impl Session {
                                     cid,
                                     cur_inert,
                                 );
-                                let cid_changed = if cid_inert {
-                                    self.sent_inert.insert(cid)
-                                } else {
-                                    self.sent_inert.remove(&cid)
-                                };
-                                if cid_changed {
+                                if set_membership(&mut self.sent_inert, cid, cid_inert) {
                                     add_mask(cid, MASK_GEOM);
                                     stack.push((cid, cid_inert));
                                 }
@@ -549,52 +533,48 @@ impl Session {
             }
             #[cfg(exact_native)]
             for row in &rev.field_insets {
-                if crate::fields::is_textarea(snapshot, row.node) {
-                    add_mask(row.node, MASK_META_STR);
-                }
+                add_mask(row.node, MASK_META_STR);
             }
             #[cfg(exact_canvas_images)]
             for row in &rev.imagery {
                 add_mask(row.node, MASK_TEXT_STYLE);
             }
             for r in &rev.removals {
-                let id = r.key as u32;
-                let bit = match Table::of(r.table) {
-                    Some(Table::Authored) => MASK_GEOM,
+                let Some(table) = Table::of(r.table) else {
+                    continue;
+                };
+                let mask = match table {
+                    Table::Authored => MASK_GEOM,
                     #[cfg(exact_native)]
-                    Some(Table::ScrollPosition) => MASK_GEOM,
+                    Table::ScrollPosition => MASK_GEOM,
                     #[cfg(exact_native)]
-                    Some(Table::SnapPort | Table::SnapArea) if crate::core_engine::SNAP => {
-                        MASK_GEOM
-                    }
-                    Some(Table::Paint) => MASK_PAINT,
-                    Some(Table::TextColour | Table::Font | Table::Heading | Table::TextStyle) => {
+                    Table::SnapPort | Table::SnapArea if crate::core_engine::SNAP => MASK_GEOM,
+                    Table::Paint => MASK_PAINT,
+                    Table::TextColour | Table::Font | Table::Heading | Table::TextStyle => {
                         MASK_TEXT_STYLE
                     }
                     #[cfg(exact_native)]
-                    Some(Table::Effect) => MASK_TEXT_STYLE,
+                    Table::Effect => MASK_TEXT_STYLE,
                     #[cfg(exact_native)]
-                    Some(Table::Material) => MASK_PAINT,
+                    Table::Material => MASK_PAINT,
                     #[cfg(exact_dynamic_colours)]
-                    Some(Table::ColourRoles) => MASK_PAINT | MASK_TEXT_STYLE,
+                    Table::ColourRoles => MASK_PAINT | MASK_TEXT_STYLE,
                     #[cfg(exact_canvas_images)]
-                    Some(Table::ImageStyle) => MASK_TEXT_STYLE,
-                    Some(Table::ClipRect) => MASK_CLIP,
-                    Some(Table::Text) => MASK_TEXT_STR,
-                    Some(Table::Label) => MASK_META_STR,
+                    Table::ImageStyle => MASK_TEXT_STYLE,
+                    Table::ClipRect => MASK_CLIP,
+                    Table::Text => MASK_TEXT_STR,
+                    Table::Label => MASK_META_STR,
                     #[cfg(exact_native)]
-                    Some(Table::FieldHints) => MASK_META_STR,
-                    #[cfg(exact_native)]
-                    Some(Table::FieldInsets) if crate::fields::is_textarea(snapshot, id) => {
-                        MASK_META_STR
-                    }
+                    Table::FieldHints => MASK_META_STR,
                     #[cfg(all(exact_native, exact_date_input))]
-                    Some(Table::FormControl) => MASK_META_STR,
+                    Table::FormControl => MASK_META_STR,
+                    #[cfg(exact_native)]
+                    Table::FieldInsets => MASK_META_STR,
                     #[cfg(exact_canvas_images)]
-                    Some(Table::ImageSource) => MASK_META_STR | MASK_TEXT_STYLE,
+                    Table::ImageSource => MASK_META_STR | MASK_TEXT_STYLE,
                     _ => continue,
                 };
-                add_mask(id, bit);
+                add_mask(r.key as u32, mask);
             }
         }
         self.cover_roots = covered;
@@ -798,34 +778,27 @@ impl Session {
                 if ax & state::EXPANDED == 0 && ax & state::COLLAPSED != 0 {
                     wire_flags |= FLAG_AX_COLLAPSED;
                 }
-                let wire_kind = if n.kind == Kind::Video as u32 {
-                    KIND_VIDEO
-                } else {
-                    match n.kind {
-                        k if k == Kind::Box as u32 => 0,
-                        k if k == Kind::Text as u32 => 1,
-                        k if k == Kind::Pressable as u32 => 2,
-                        k if k == Kind::Button as u32 => 3,
-                        #[cfg(all(exact_native, exact_date_input))]
-                        k if k == Kind::Date as u32 => 3,
-                        k if k == Kind::Field as u32 => 4,
-                        k if k == Kind::Scroll as u32 => 5,
-                        #[cfg(exact_canvas_images)]
-                        k if k == Kind::Image as u32 => 6,
-                        #[cfg(exact_vectors)]
-                        k if k == Kind::Svg as u32 => KIND_SVG,
-                        #[cfg(all(exact_native, exact_native_views))]
-                        k if k == Kind::NativeView as u32
-                            && crate::native_views::live_native_view_payload(
-                                &self.snapshot,
-                                id,
-                            )
+                let wire_kind = match n.kind {
+                    k if k == Kind::Video as u32 => KIND_VIDEO,
+                    k if k == Kind::Text as u32 => 1,
+                    k if k == Kind::Pressable as u32 => 2,
+                    k if k == Kind::Button as u32 => 3,
+                    #[cfg(all(exact_native, exact_date_input))]
+                    k if k == Kind::Date as u32 => 3,
+                    k if k == Kind::Field as u32 => 4,
+                    k if k == Kind::Scroll as u32 => 5,
+                    #[cfg(exact_canvas_images)]
+                    k if k == Kind::Image as u32 => 6,
+                    #[cfg(exact_vectors)]
+                    k if k == Kind::Svg as u32 => KIND_SVG,
+                    #[cfg(all(exact_native, exact_native_views))]
+                    k if k == Kind::NativeView as u32
+                        && crate::native_views::live_native_view_payload(&self.snapshot, id)
                             .is_some() =>
-                        {
-                            KIND_NATIVE_VIEW
-                        }
-                        _ => 0,
+                    {
+                        KIND_NATIVE_VIEW
                     }
+                    _ => 0,
                 };
                 push_u32(&mut buf, n.generation);
                 buf.push(wire_kind);
