@@ -101,10 +101,11 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
     return old
   }
-  private func takePresented(_ id: UInt32) -> NativeTarget? {
-    presentedSeq.removeValue(forKey: id)
-    return presented.removeValue(forKey: id)
+  private func removePresentation(_ id: UInt32) -> (seq: UInt64, target: NativeTarget)? {
+    let seq = presentedSeq.removeValue(forKey: id) ?? 0
+    return presented.removeValue(forKey: id).map { (seq, $0) }
   }
+  private func takePresented(_ id: UInt32) -> NativeTarget? { removePresentation(id)?.target }
   private func rawChain() -> [(UInt32, UIViewController)] {
     guard let first = hostController()?.presentedViewController else { return [] }
     return sequence(first: first) { $0.presentedViewController }.compactMap { vc in
@@ -114,19 +115,18 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
   private func presentedChain() -> [UInt32] {
     rawChain().compactMap { id, vc in !vc.isBeingDismissed && presented[id] != nil ? id : nil }
   }
+  private func newestFirst(_ lhs: UInt32, _ rhs: UInt32) -> Bool {
+    (presentedSeq[lhs] ?? 0) > (presentedSeq[rhs] ?? 0)
+  }
   private func reconcilePresented(report: Bool = false) {
     guard !presented.isEmpty else { return }
     let live = Set(rawChain().map(\.0))
-    let detached = presented.keys
-      .filter {
-        !live.contains($0) && pending?.1 != $0 && controllers[$0]?.isBeingPresented != true
-      }
-      .sorted { (presentedSeq[$0] ?? 0) > (presentedSeq[$1] ?? 0) }
-      .compactMap { id -> (UInt64, NativeTarget)? in
-        let seq = presentedSeq[id] ?? 0
-        sheetInvokers[id] = nil
-        return takePresented(id).map { (seq, $0) }
-      }
+    let detached = presented.keys.filter {
+      !live.contains($0) && pending?.1 != $0 && controllers[$0]?.isBeingPresented != true
+    }.sorted(by: newestFirst).compactMap { id in
+      sheetInvokers[id] = nil
+      return removePresentation(id)
+    }
     guard !detached.isEmpty else { return }
     for (seq, target) in detached { retire(target, seq: seq) }
     if report { reportStack() } else { noteRetiredPresentation() }
@@ -571,23 +571,16 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     let active = Set(ids).subtracting(replaced)
     let retired = Set(controllers.keys).subtracting(active)
     let order = retired.isEmpty ? [] : rawChain().map(\.0)
-    let cascade = Array(order.drop(while: { !retired.contains($0) }).reversed())
-    let closing = Dictionary(
-      uniqueKeysWithValues: cascade.compactMap { id -> (UInt32, NativeTarget)? in
-        guard let controller = controllers[id], let target = presented[id],
-          controller.presentingViewController != nil, !controller.isBeingDismissed
-        else { return nil }
-        return (id, target)
-      })
-    let lowestDismissed = cascade.reversed().first { id in
-      retired.contains(id) && controllers[id]?.presentingViewController != nil
-        && controllers[id]?.isBeingDismissed == false
+    let cascade = order.drop(while: { !retired.contains($0) }).reversed()
+    let attached = cascade.filter { id in
+      controllers[id]?.presentingViewController != nil && controllers[id]?.isBeingDismissed == false
     }
-    let dropPresented: (UInt32) -> (seq: UInt64, target: NativeTarget)? = { id in
-      let seq = self.presentedSeq[id] ?? 0
-      guard let target = self.takePresented(id) else { return nil }
-      self.noteRetiredPresentation()
-      return (seq, target)
+    let closing = Set(attached.filter { presented[$0] != nil })
+    let lowestDismissed = attached.last(where: retired.contains)
+    func dropPresented(_ id: UInt32) -> (seq: UInt64, target: NativeTarget)? {
+      let dropped = removePresentation(id)
+      if dropped != nil { noteRetiredPresentation() }
+      return dropped
     }
     let clearPending: (UInt32) -> Void = { id in
       guard self.pending?.1 == id else { return }
@@ -635,7 +628,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       removePendingShow(id)
       let retiredTarget = dropPresented(id)
       host.worked("dialog-retirement", id)
-      if closing[id] != nil { auditDialogDetached(host) }
+      if closing.contains(id) { auditDialogDetached(host) }
       if controller.viewIfLoaded is SceneContent { retiredContent.append(controller) }
       if id == lowestDismissed {
         let toClear = retiredContent
@@ -667,9 +660,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         }
       }
     }
-    for id in retired.subtracting(cascade).sorted(by: {
-      (presentedSeq[$0] ?? 0) > (presentedSeq[$1] ?? 0)
-    }) {
+    for id in retired.subtracting(cascade).sorted(by: newestFirst) {
       clearPending(id)
       let controller = removeController(id)!
       removePendingShow(id)
@@ -759,12 +750,8 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
   }
   func show(
-    _ id: UInt32, invoker: UInt32? = nil, invokerGen: UInt32? = nil, animated: Bool? = nil
-  ) {
-    show(id, invoker: invoker, invokerGen: invokerGen, animated: animated, fromQueue: false)
-  }
-  private func show(
-    _ id: UInt32, invoker: UInt32?, invokerGen: UInt32?, animated: Bool?, fromQueue: Bool
+    _ id: UInt32, invoker: UInt32? = nil, invokerGen: UInt32? = nil, animated: Bool? = nil,
+    fromQueue: Bool = false
   ) {
     reconcilePresented()
     let requestedAnimated = animated ?? UIView.areAnimationsEnabled
@@ -775,13 +762,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       let presentedTarget = host?.snapshot?.nativeTarget(id)
     else {
       removePendingShow(id)
-      publishRetiredStack()
-      return
+      return publishRetiredStack()
     }
-    guard let owner = owner() else {
-      publishRetiredStack()
-      return
-    }
+    guard let owner = owner() else { return publishRetiredStack() }
     func queueRetry(_ controller: UIViewController) {
       let generation = presentedTarget.target.generation
       if !fromQueue, let existing = pendingShows[id], existing.generation == generation {
@@ -989,8 +972,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
     guard let dismisser, isPresented() else {
       sheetInvokers.removeValue(forKey: id)
-      finishOnce()
-      return
+      return finishOnce()
     }
     let chain = Array(sequence(first: controller, next: \.presentedViewController))
     let childDismissing =
@@ -1205,11 +1187,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     guard pending == nil, !deferredRetirements.isEmpty else { return }
     let floor = max(minSeq, closeBarrierSeq())
     let ready = floor == 0 ? deferredRetirements : deferredRetirements.filter { $0.0 > floor }
-    if floor == 0 {
-      deferredRetirements.removeAll()
-    } else {
-      deferredRetirements.removeAll { $0.0 > floor }
-    }
+    deferredRetirements = floor == 0 ? [] : deferredRetirements.filter { $0.0 <= floor }
     for (_, target) in ready.sorted(by: { $0.0 > $1.0 })
     where presented[target.target.node]?.target.generation != target.target.generation {
       postRetirement(target)

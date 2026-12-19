@@ -785,11 +785,11 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     );
     let dialog_race_seed = build_dialog_seed("dialog-race-seed", &dialog_race_seed_src)?;
 
-    // W1 seed 6b: gating lowestDismissed on closing[$0] != nil MUST fail
+    // W1 seed 6b: gating lowestDismissed on closing.contains($0) MUST fail
     // close_retire_during_present by leaving a permanent zombie dialog 19.
     let dialog_close_retire_seed_src = dialogs_src.replacen(
-        "    let lowestDismissed = cascade.reversed().first { id in\n      retired.contains(id) && controllers[id]?.presentingViewController != nil\n        && controllers[id]?.isBeingDismissed == false\n    }",
-        "    let lowestDismissed = cascade.reversed().first { retired.contains($0) && closing[$0] != nil }",
+        "    let lowestDismissed = attached.last(where: retired.contains)",
+        "    let lowestDismissed = attached.last { retired.contains($0) && closing.contains($0) }",
         1,
     );
     assert_ne!(dialog_close_retire_seed_src, dialogs_src);
