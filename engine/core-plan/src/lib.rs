@@ -652,6 +652,8 @@ use style_selection::{binding_name, ordinal};
 pub(crate) use terminal::style as terminal_style;
 
 mod display_scope;
+#[cfg(not(exact_core_no_std))]
+pub use display_scope::frame_subjects;
 pub use display_scope::{display_in_scope, DisplayScope};
 mod inspection;
 use inspection::inspect_selected;

@@ -139,6 +139,43 @@ fn payload_region<'p, const COMPONENTS: bool>(
     carries.then_some(row)
 }
 
+fn fill_callers(p: &Plan) -> FillCallers {
+    let mut fills = FillCallers::default();
+    for (caller, fill) in exact_core_regions::template::component_fills(p) {
+        fills.add(p, fill, caller.arm);
+    }
+    fills
+}
+
+#[cfg(not(exact_core_no_std))]
+type FrameSubject = (exact_plan::Code, Option<ArmsId>);
+
+/// Resolve every subject a row item or option payload can read. A shared
+/// fill has one lexical scope per caller, and every scope must be valid.
+#[cfg(not(exact_core_no_std))]
+pub fn frame_subjects(
+    p: &Plan,
+) -> impl Fn(Option<ArmsId>, usize, Opcode) -> Option<Vec<FrameSubject>> + '_ {
+    let fills = fill_callers(p);
+    move |arm, depth, op| {
+        let mut subjects = Vec::new();
+        let valid = guard_frames::<true>(
+            p,
+            Some(&fills),
+            arm,
+            |_, level| level == depth,
+            |id, _| {
+                let Some(row) = payload_region::<true>(p, id, op, None) else {
+                    return false;
+                };
+                subjects.push((row.subject, row.arm));
+                true
+            },
+        );
+        valid.then_some(subjects)
+    }
+}
+
 /// A scalar comparison needs one subject whose item or payload has a known type.
 pub(super) fn guard_source<const COMPONENTS: bool>(
     p: &Plan,
@@ -162,14 +199,10 @@ pub(super) fn guard_source<const COMPONENTS: bool>(
     if !COMPONENTS {
         return None;
     }
-    let mut fills = FillCallers::default();
-    for (caller, fill) in exact_core_regions::template::component_fills(p) {
-        fills.add(p, fill, caller.arm);
-    }
     let mut source = None;
     let found = guard_frames::<false>(
         p,
-        Some(&fills),
+        Some(&fill_callers(p)),
         arm,
         |_, level| level as u64 == depth,
         |id, _| {
