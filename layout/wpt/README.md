@@ -90,10 +90,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   An automatic-height flex container stops the
   [percentage height search](https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk)
   before it reaches the root and body, whose sizes can depend on the viewport.
-  In an automatic-height row, the pinned browser resolves an image or
-  canvas item's percentage height limits against its final flex line.
-  Its preferred percentage height stays indefinite. A 50% maximum on an
-  80 px item reduces it to 40 px while the line stays 80 px tall.
+  For an image or canvas in a row, the pinned browser uses the container
+  for the preferred percentage height and the final line for percentage
+  height limits. A 50% maximum on an 80 px item in an automatic-height
+  row reduces it to 40 px while the line stays 80 px tall. In a 156 px
+  wrapping row, an 85 px line gives the same item a 42.5 px limit.
 
   Inside a single stretched row item, automatic blocks can pass the item’s
   final height down to top-aligned inline blocks. Require unstyled wrappers

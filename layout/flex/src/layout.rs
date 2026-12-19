@@ -1417,7 +1417,7 @@ impl Layout {
             && b == 1
             && item.axis == 0
             && c.writing.mode == WritingMode::HorizontalTb
-            && c.item_basis()[1].is_none()
+            && (parent.flex_wrap != FlexWrap::Nowrap || c.item_basis()[1].is_none())
             && style.leaf_sizing.is_replaced()
             && (style.min_size[1].is_percentage() || style.max_size[1].is_percentage());
         let mut measure = item.quirks_bound

@@ -84,6 +84,25 @@ fn percentage_bounds_on_replaced_items_use_the_final_flex_line_in_quirks_mode() 
 }
 
 #[test]
+fn a_wrapped_row_keeps_the_container_basis_only_for_the_preferred_height() {
+    let row = r#"<div id="t" style="display:flex;flex-wrap:wrap;width:120px;height:156px;column-gap:20px;row-gap:4px">
+        <canvas width="4" height="4" style="width:70px;height:25%;min-height:50%"
+            data-expected-bounding-client-rect-height="42.5"></canvas>
+        <div style="width:40px;height:60px"></div></div>"#;
+    for limit in ["height:25%;min-height:50%", "height:80px;max-height:50%"] {
+        let page = row.replace("height:25%;min-height:50%", limit);
+        let run = checked("", &page);
+        assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+        assert!(matches!(
+            checked("<!doctype html>", &page).outcome,
+            Outcome::Differs(d) if d.got == "78"
+        ));
+    }
+    let preferred = row.replace("min-height:50%", "max-height:99%");
+    assert!(matches!(checked("", &preferred).outcome, Outcome::Differs(d) if d.got == "39"));
+}
+
+#[test]
 fn quirks_checks_exclude_other_height_bases_and_case_folding() {
     for page in [
         COLUMN.replace("display:flex", "display:block"),

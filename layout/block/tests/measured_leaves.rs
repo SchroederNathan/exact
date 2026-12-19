@@ -552,17 +552,18 @@ fn measured_block_frame_recycle_preserves_export_all_oof() {
 #[test]
 fn a_replaced_flex_item_rechecks_its_quirks_limit_after_line_packing() {
     use LengthValue::{Auto, Percent, Px};
-    let row = |minimum| BoxStyle {
+    let row = |height, minimum| BoxStyle {
         display: Display::Flex,
         flex_wrap: FlexWrap::Wrap,
         gap: [Px(20.), Px(4.)],
+        size: [Auto, height],
         min_size: [Auto, minimum],
         ..block()
     };
     for budget in [1, u32::MAX] {
         for quirks in [false, true] {
             let mut tree = SimpleTree::default();
-            let root = tree.insert(None, row(Auto));
+            let root = tree.insert(None, row(Auto, Auto));
             let leaf = tree.insert(
                 Some(root),
                 BoxStyle {
@@ -583,20 +584,29 @@ fn a_replaced_flex_item_rechecks_its_quirks_limit_after_line_packing() {
                 registry.flex = exact_layout_flex::quirks_flex_factory;
             }
             let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
-            let read = |job: &mut LayoutJob, height, first_line| {
+            let read = |job: &mut LayoutJob, height, first_line, standard_height| {
                 job.start(root, space(120), Solver::Flex).unwrap();
                 let id = finish(job, budget).root;
                 assert_eq!(job.arena().get(id).size.height, px(height));
                 assert_eq!(child_of(job, id, next).0.y, px(first_line + 4));
-                let limit = if quirks { first_line / 2 } else { 80 };
-                assert_eq!(child_of(job, id, leaf).1.height, px(limit));
+                let limit = if quirks {
+                    LayoutUnit::from_raw(px(first_line).raw() / 2)
+                } else {
+                    px(standard_height)
+                };
+                assert_eq!(child_of(job, id, leaf).1.height, limit);
             };
-            read(&mut job, 144, 80);
+            read(&mut job, 144, 80, 80);
             assert_eq!(
-                job.write(move |tree| tree.set_style(root, row(Px(156.)))),
+                job.write(move |tree| tree.set_style(root, row(Auto, Px(156.)))),
                 WriteDisposition::Applied
             );
-            read(&mut job, 156, 86);
+            read(&mut job, 156, 86, 80);
+            assert_eq!(
+                job.write(move |tree| tree.set_style(root, row(Px(156.), Auto))),
+                WriteDisposition::Applied
+            );
+            read(&mut job, 156, 85, 78);
         }
     }
 }
