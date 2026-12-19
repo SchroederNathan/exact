@@ -294,3 +294,156 @@ fn txn_text_style_and_paragraph_limit_preserve_ancestor_epochs_and_rollback_clea
     assert_eq!(job.tree().epoch(root), root_ep);
     assert_eq!(job.tree().epoch(parent), parent_ep);
 }
+
+#[test]
+fn replacing_a_posted_leaf_saves_no_style_snapshot() {
+    use alloc::rc::Rc;
+    struct Final;
+    impl MeasureLeaf for Final {
+        fn natural_block_is_final(&self) -> bool {
+            true
+        }
+        fn measure(&self, _: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            unreachable!()
+        }
+    }
+    let mut tree = SimpleTree::default();
+    let parent = tree.insert(None, BoxStyle::default());
+    let key = tree.insert(Some(parent), BoxStyle::default());
+    let posted = || Rc::new(LeafMetrics::fixed([Default::default(); 2])) as Rc<dyn MeasureLeaf>;
+    let original = posted();
+    tree.set_measured_leaf(key, tree.epoch(key), Some(original.clone()))
+        .unwrap();
+    let mut job =
+        LayoutReleases::default().into_job(1, 1, tree, SolverRegistry::new(|_, _| unreachable!()));
+    let state = job.state_text();
+    job.begin_txn();
+    for _ in 0..64 {
+        job.txn_set_leaf(key, Some(posted()));
+        assert!(!matches!(
+            job.state.txn.undo.last_mut(),
+            Some(TxnUndo::Fields { .. })
+        ));
+    }
+    job.txn_set_leaf(key, Some(Rc::new(Final)));
+    job.txn_set_leaf(key, Some(Rc::new(Final)));
+    job.txn_set_leaf(key, None);
+    job.txn_set_leaf(key, Some(posted()));
+    job.txn_remove_begin(key);
+    while !job.txn_remove_step() {}
+    while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+    assert!(Rc::ptr_eq(
+        job.tree().measured_leaf(key).unwrap(),
+        &original
+    ));
+    assert_eq!(job.state_text(), state);
+
+    let next = posted();
+    job.begin_txn();
+    job.txn_set_leaf(key, Some(next.clone()));
+    while !job.commit_txn(&mut Budget::new(1)) {}
+    assert!(Rc::ptr_eq(job.tree().measured_leaf(key).unwrap(), &next));
+    assert_eq!(Rc::strong_count(&original), 1);
+}
+
+#[test]
+fn posted_measurements_evict_stale_offers_on_commit() {
+    check_posted_offers(true);
+}
+
+#[test]
+fn posted_measurements_evict_stale_offers_on_rollback() {
+    check_posted_offers(false);
+}
+
+fn check_posted_offers(commit: bool) {
+    let mut tree = SimpleTree::default();
+    let key = tree.insert(None, BoxStyle::default());
+    let before = tree.epoch(key);
+    let source = || alloc::rc::Rc::new(LeafMetrics::fixed([Default::default(); 2]));
+    tree.set_measured_leaf(key, before, Some(source())).unwrap();
+    let mut job =
+        LayoutReleases::default().into_job(1, 1, tree, SolverRegistry::new(|_, _| unreachable!()));
+    let before = job.tree().epoch(key);
+    job.begin_txn();
+    job.txn_set_leaf(key, Some(source()));
+    let after = job.tree().epoch(key);
+    assert_ne!(before, after);
+    let offer = |epoch| IntrinsicInput {
+        epoch,
+        ..Default::default()
+    };
+    let arena = job.state.arena.clone();
+    let cache = job.state.caches.cache_for(&arena, key);
+    for epoch in [before, after] {
+        cache.store_intrinsic(Solver::Block, offer(epoch), MinMaxSizes::default());
+    }
+    if commit {
+        while !job.commit_txn(&mut Budget::new(1)) {}
+    } else {
+        while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+    }
+    let cache = job.state.caches.get_mut(&key).unwrap();
+    for (epoch, live) in [(before, !commit), (after, commit)] {
+        assert_eq!(cache.intrinsic(Solver::Block, offer(epoch)).is_some(), live);
+    }
+}
+
+#[test]
+fn a_replacement_can_use_the_removed_slots_cache_and_leaf_memo_positions() {
+    let mut tree = SimpleTree::default();
+    let first = tree.insert(None, BoxStyle::default());
+    let mut job =
+        LayoutReleases::default().into_job(1, 1, tree, SolverRegistry::new(|_, _| unreachable!()));
+    let arena = job.state.arena.clone();
+    let install = |job: &mut LayoutJob, key: NodeKey| {
+        let epoch = job.tree.epoch(key);
+        let input = IntrinsicInput {
+            epoch,
+            ..Default::default()
+        };
+        job.state.caches.cache_for(&arena, key).store_intrinsic(
+            Solver::Block,
+            input,
+            MinMaxSizes::default(),
+        );
+        job.state
+            .leaf_memos
+            .insert(key, LeafMemo::empty(epoch, EnvRevision::default()));
+        input
+    };
+    let mut old = first;
+    let mut offer = install(&mut job, old);
+    for rollback in [false, true] {
+        let before = job.state_text();
+        job.begin_txn();
+        job.txn_remove_begin(old);
+        assert!(job.txn_remove_step());
+        assert!(job.state.caches.get(&old).is_some());
+        assert!(job.state.leaf_memos.get(&old).is_some());
+        let next = job.txn_insert(None, BoxStyle::default());
+        assert_eq!(old.index, next.index);
+        assert_ne!(old.generation, next.generation);
+        let next_offer = install(&mut job, next);
+        assert!(job.state.caches.get(&old).is_none());
+        assert!(job.state.leaf_memos.get(&old).is_none());
+        if rollback {
+            while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+            assert_eq!(job.state_text(), before);
+            assert!(job.state.caches.get(&next).is_none());
+            assert!(job.state.leaf_memos.get(&next).is_none());
+        } else {
+            while !job.commit_txn(&mut Budget::new(1)) {}
+            old = next;
+            offer = next_offer;
+        }
+        assert!(job
+            .state
+            .caches
+            .get(&old)
+            .unwrap()
+            .intrinsic(Solver::Block, offer)
+            .is_some());
+        assert_eq!(job.state.leaf_memos.get(&old).unwrap().epoch, offer.epoch);
+    }
+}

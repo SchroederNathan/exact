@@ -61,7 +61,7 @@ final class SceneScroll: SceneScrollBase {
     return super.focusItems(in: rect)
   }
 }
-final class SceneControl: UIControl {
+final class SceneControl: SceneControlBase {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
     refreshGradient(self as UIView)
@@ -220,10 +220,12 @@ extension SessionView {
     return true
   }
   func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
-    // Boxes and controls get their style before their new bounds. Use the size
-    // from the same publication as the clip and paint, even on first mount.
+    // Style can precede placement. Take the size from the same publication as the clip and paint.
     var bounds = view.bounds
-    if view is SceneBox || view is SceneControl, let node = snapshot?.node(id) {
+    if view is SceneBox || view is SceneControl || isVectorViewHook(self, view)
+      || isNativeViewHook(self, view),
+      let node = snapshot?.node(id)
+    {
       bounds.size = node.frame.size
     }
     return bounds
@@ -248,12 +250,16 @@ extension SessionView {
         let clip: ExactSceneClipRect = snapshot?.row(id, .cliprect),
         fullListClip(id, clip)
       else { return rect }
+      if (parent.next as? UIViewController)?.inPresentedSheet == true { return rect }
       if (snapshot?.row(id, .scrollpolicy) as ExactSceneScrollPolicy?) != nil { return rect }
       if let paint: ExactScenePaint = snapshot?.row(id, .paint), hasCornerRadii(paint) {
         return rect
       }
       let bottom = parent.bounds.height
-      let edge = rect.maxY == bottom - parent.safeAreaInsets.bottom ? bottom : rect.maxY
+      // At 3x, adding the snapped origin and height can round differently
+      // from subtracting the safe inset, even at the same physical pixel.
+      let safeBottom = bottom - parent.safeAreaInsets.bottom
+      let edge = abs(rect.maxY - safeBottom) <= bottom.ulp ? bottom : rect.maxY
       return CGRect(x: rect.minX, y: 0, width: rect.width, height: edge)
     }
 
@@ -587,11 +593,9 @@ extension SessionView {
     }
     return result
   }
-  func refreshAppearance() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
+  func refreshStyles() {
     for id in Set(views.keys).union(layers.keys) { style(id) }
+    refreshRadioGroups(self)
     refreshHeaderGrounds(self)
     refreshMaterialAppearanceHook(self)
     refreshBoxShadowAppearanceHook(self)
@@ -806,9 +810,14 @@ private func clipNativeViewCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) 
 @inline(__always)
 private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 @inline(__always)
+private func isVectorViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+@inline(__always)
+private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+@inline(__always)
 private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 @inline(__always) private func paintInspectorSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func paintFitSheet<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func refreshRadioGroups<T: UIView>(_: T) {}
 @inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
 @inline(__always)
 private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}

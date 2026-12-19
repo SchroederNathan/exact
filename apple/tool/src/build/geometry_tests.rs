@@ -163,7 +163,11 @@ fn development_scroll_policy_requires_the_viewport_writer() {
             };
             let mut out = String::new();
             hooks.emit(&mut out);
-            for reader in ["func scrollPolicyHook(", "ViewportScrollInsets.Policy"] {
+            for reader in [
+                "func scrollPolicyHook(",
+                "ViewportScrollInsets.Policy",
+                "func appliedScrollMarginWidth(",
+            ] {
                 assert_eq!(
                     out.contains(reader),
                     scroll && viewport,
@@ -197,6 +201,10 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
         let mut out = String::new();
         hooks.emit(&mut out);
         assert_eq!(out.contains("ExactSceneScrollPolicy"), selected);
+        assert_eq!(
+            out.contains("func appliedScrollMarginWidth("),
+            declaration.starts_with("-exact-scroll-content-inset=")
+        );
         assert_eq!(out.contains("exact_session_scroll_terms("), selected);
         assert!(!out.contains("class GeometryScroll:"));
     }
@@ -413,5 +421,36 @@ fn a_development_build_links_the_margin_writers_only_with_the_native_scene_table
             assert_eq!(header.contains(row), native_hints, "{row} in Scene.h");
             assert_eq!(out.contains(row), native_hints, "{row} in Links.swift");
         }
+    }
+}
+
+#[test]
+fn mounted_owner_refresh_includes_each_native_pane() {
+    let plan = contract::compile(include_str!(
+        "../../tests/navigation/arranged_keyboard.contract"
+    ))
+    .unwrap();
+    let owner = owner_policy(&plan);
+    assert!(owner.arrangement && owner.owner_keyboard);
+    for scroll in [false, true] {
+        let mut out = String::new();
+        crate::build::swift_hooks::SwiftHooks {
+            owner,
+            scroll,
+            viewport: true,
+            window_host: true,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        let body = |name: &str| out.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
+        let keyboard = body("func refreshOwnerKeyboards(");
+        assert!(keyboard.contains("refreshMountedOwners(view)"));
+        let refresh = body("func refreshMountedOwners(");
+        assert!(refresh.contains("reportSearchOwners(view)"));
+        assert_eq!(refresh.contains("Arrangements.installed(view)"), scroll);
+        assert_eq!(
+            refresh.contains("for pane in state.roots.values { pane.report() }"),
+            scroll
+        );
     }
 }

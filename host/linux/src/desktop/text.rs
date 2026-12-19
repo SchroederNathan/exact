@@ -11,7 +11,7 @@ fn units(px: f32) -> i32 {
     (px * SCALE).round() as i32
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Run {
     end: u32,
     face: ParagraphFacts,
@@ -103,6 +103,19 @@ pub(super) struct Measurer {
     labels: Option<Box<RefCell<Labels>>>,
     context: pango::Context,
     row: f32,
+}
+
+pub(super) fn theme_row(boxes_only: bool) -> f32 {
+    // Only text, fields and symbols use the theme's row height.
+    if boxes_only {
+        return 0.;
+    }
+    let vertical = gtk4::Orientation::Vertical;
+    let row = Button::with_label("M")
+        .measure(vertical, -1)
+        .0
+        .max(Entry::new().measure(vertical, -1).0);
+    row as f32
 }
 
 impl Font {

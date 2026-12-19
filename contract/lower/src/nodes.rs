@@ -349,15 +349,14 @@ impl Lowerer<'_> {
         let expanded = numeric.as_deref().unwrap_or(expanded);
         // @ref LLP 1084 D1, D3 — a grouped list's sheet, before its
         // author's rows, and its sections' shape.
-        let grouped = grouped::style(tag, expanded)?;
+        let grouped = grouped::sheet(tag, expanded)?;
         let listed;
         let mut sections = None;
         let (expanded, children) = match grouped {
-            Some(style) => {
-                let defaults = grouped::list_rows(style, *span, cover, expanded);
-                listed = [defaults, expanded.to_vec()].concat();
+            Some(list) => {
+                listed = grouped::list_rows(list.style, *span, cover, expanded);
                 sections = Some(grouped::sections(
-                    style,
+                    list,
                     children,
                     grouped::ClassRows {
                         rows: &|a| self.class_rows(a),
@@ -374,13 +373,13 @@ impl Lowerer<'_> {
             None => (expanded, children),
         };
         tags::validate_list(tag, expanded, *span)?;
-        self.check_collection(tag, expanded, children, *span, scope)?;
+        let grouped_list = grouped.is_some();
+        self.check_collection(tag, expanded, children, *span, scope, grouped_list)?;
         if let Some(origin) = &mut self.origin {
             origin.list_pitch(expanded, children);
         }
         // @ref LLP 1115.000 D16 — whether this list's rows are cells.
-        let cells = cells::rows(tag, expanded, children, grouped.is_some());
-        let grouped_list = grouped.is_some();
+        let cells = cells::rows(tag, expanded, children, grouped_list);
         // A cell's row is no state part's target (LLP 1121 D8).
         // @ref LLP 1116.020 D1 — a cell's `delete=`, its swipe.
         let swiped = cells.then(|| swipe_rows::cells(children)).flatten();

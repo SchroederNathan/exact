@@ -5,6 +5,17 @@ use super::{finished, TxnEnd, TxnUndo};
 use crate::no_std_prelude::*;
 use crate::{style::AncestorUndo, *};
 
+impl TxnUndo {
+    fn edited_node(&self) -> Option<NodeKey> {
+        match self {
+            Self::Fields { key, .. } | Self::Epoch { key, .. } | Self::Leaf { key, .. } => {
+                Some(*key)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl LayoutJob {
     /// Each unit discards up to 32 records. Poll until the committed turn is closed.
     #[must_use]
@@ -36,6 +47,7 @@ impl LayoutJob {
                     }
                     self.forget_patched(key);
                 } else if let Some(item) = self.state.txn.undo.pop() {
+                    self.evict_stale(item.edited_node(), core::cmp::Ordering::Less);
                     item.release(&self.state.arena);
                 } else if self.state.txn.dirty.pop().is_some() {
                     // A box of an edit no layout was asked for.
@@ -112,7 +124,9 @@ impl LayoutJob {
                         break;
                     }
                     let item = self.state.txn.undo.pop().unwrap();
+                    let edited = item.edited_node();
                     self.undo_record(item, walk);
+                    self.evict_stale(edited, core::cmp::Ordering::Greater);
                     if wide {
                         break;
                     }
@@ -237,6 +251,7 @@ impl LayoutJob {
             TxnUndo::Insert {
                 key,
                 grew_slots,
+                displaced,
                 parent_epoch,
             } => {
                 self.tree.undo_insert(key, grew_slots, walk);
@@ -248,6 +263,15 @@ impl LayoutJob {
                 self.state.leaf_memos.remove(&key);
                 self.state.arena.clear_natural(&key);
                 self.restore_root(key, None);
+                if let Some(saved) = displaced {
+                    let (old, cache, memo) = *saved;
+                    if let Some(cache) = cache {
+                        self.state.caches.insert(old, cache);
+                    }
+                    if let Some(memo) = memo {
+                        self.state.leaf_memos.insert(old, memo);
+                    }
+                }
             }
             TxnUndo::Fields {
                 key,
@@ -259,6 +283,11 @@ impl LayoutJob {
                 if let Some((p, ep)) = parent_epoch {
                     self.restore_epoch_if_live(p, ep);
                 }
+            }
+            TxnUndo::Leaf { key, epoch } => {
+                self.state.leaf_memos.remove(&key);
+                self.tree.leaves.as_mut().unwrap().restore(key, true);
+                self.tree.set_epoch(key, epoch);
             }
             TxnUndo::Epoch { key, old_epoch } => self.restore_epoch_if_live(key, old_epoch),
             TxnUndo::Reparent {
@@ -316,6 +345,14 @@ impl LayoutJob {
                     self.state.arena.release(cur);
                 }
                 self.state.accepted = old;
+            }
+        }
+    }
+
+    fn evict_stale(&mut self, edited: Option<NodeKey>, order: core::cmp::Ordering) {
+        if let Some(key) = edited {
+            if let Some(cache) = self.state.caches.get_mut(&key) {
+                cache.evict_epochs(self.tree.epoch(key), order);
             }
         }
     }

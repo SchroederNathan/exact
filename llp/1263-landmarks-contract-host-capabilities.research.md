@@ -67,7 +67,7 @@ Remove the earned badge from the first landmark in a copy of the data. Opening t
 
 Running the 31 original tests individually on the migrated app gives eighteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
 
-The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. All thirteen remaining tests name hosts. Five parse and require a host to run. Eight stop earlier at a transfer action or a state read during a drag. The complete file stops at the first `dragenter` action.
+The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. The complete file parses, including the eight transfer scenarios. A single hostless run passes eighteen cases and reports the required hosts for the other thirteen. R79 and R80 cover all eight cases that name iOS. R81 covers all seven that name macOS. Six also name iOS. Four web-only scenarios still lack a passing replay. A pass on one host leaves the other named hosts to check separately.
 
 ### R8. A visible label can outlive a wrong edit
 
@@ -104,6 +104,10 @@ A UIKit segmented control with two titles divides 370 points equally by default.
 The Info picker only assigns a value. In an iOS trial the app supplied a native segmented control, sent the key through `events.change` and read the selection back from a prop. On the same simulator the 248-point row split into 99 and 149 points. Folding with Activities selected transferred the panel to a sheet with a 342-point row split into 136 and 206 points. Both targets stayed 44 points high. Switching back to Map and reopening preserved the selected identifier and the visible panel. This measures the app-owned control. The shared tab list still needs each press and its individual test target.
 
 AppKit exposes a single-choice row through a segmented cell. On macOS, overriding the control’s child lookup prevented identifier assignments to the native segments, even when the override simply forwarded to AppKit. Filtering hidden children at the cell preserved the per-button identifiers and keyboard focus (LLP 1252 D3).
+
+For Info, declare the row as `role="radiogroup"` and each button as `role="radio"`. Bind `aria-checked` to the same value that chooses the panel. The Map and Activities actions only assign that value. Keep their identifiers, 2 to 3 width ratio and 44 point minimum height. This selects the host’s segmented control on both Apple platforms without an app-specific view.
+
+On the iOS 27.2 Duo simulator the two targets still covered 248 points in the column and 342 in the sheet. The edge taps and end restoration in R82 passed. Choose Activities before folding, tap it again in the sheet and check that Activities stays visible. On macOS, narrow the window from 1100 to 390 points with Activities selected, choose Map in the sheet and widen it again. The column showed the map and its Location row. These observations cover a choice with one selected value. A tab whose second press performs an action still needs that press.
 
 ### R13. What belongs to a Mac grouped card?
 
@@ -360,7 +364,7 @@ In Favorites, begin at 900 by 700, scroll 91 points and repeat the resize. The h
 
 On a 375 by 667 point phone simulator, open the mountain detail from the gallery and rotate. Width alone admitted a 320 point sidebar, leaving 347 points for the detail and removing Back. With the session’s compact horizontal trait, the detail took all 667 points. Its title began at x 26 and measured 589 points wide, matching the reference. Rotating back restored a 297 point title at x 26. Back returned to the gallery after a selection and to the root after a direct launch.
 
-The last location row remained reachable in the sheet in both orientations. On the dual-screen simulator the open inspector’s 280 point scroll view transferred to a 374 point sheet scroll view when folded and returned to 280 on reopening. These checks cover navigation and geometry. Picker height still differs.
+The last location row remained reachable in the sheet in both orientations. On the dual-screen simulator the open inspector’s 280 point scroll view transferred to a 374 point sheet scroll view when folded and returned to 280 on reopening. These checks cover navigation and geometry. R82 measures the picker’s touch targets and the row on a second fold.
 
 ### R53. The name and footprint of Back
 
@@ -527,6 +531,45 @@ On both 844 by 390 and 667 by 375 displays the bar ends at y = 78 and the first 
 On the map the button ends 16 points above the local safe bottom. Its distance from the window bottom measured 50 points in portrait and 36 in landscape on a phone with a home indicator. On a phone without one it measured 16 in both orientations. A 36 point minimum rejects the second phone and lets a misplaced button pass on the first.
 
 Read the mounted map’s safe layout guide independently (LLP 1245.000 S3). With the window fixed, adding 31 points at the controller bottom moved the expected button bottom from y = 794 to 763 on a 390 by 844 phone. Substituting the window inset left it at 794. Check the right edge and restoration too.
+
+### R79. Replay the compact cases on a phone
+
+On a 390 by 844 point iOS 26.5 simulator, replay the parsed steps from the original file against the migrated app. Launch without a location for the compact case. Both `route-landmarks` and `featured` were present. Open `/collection/1002` and tap `edit-collection` by identifier. All ten layout checks passed, including both 20 point gaps in R16.
+
+Open `/map`. All four route edges matched the app. The badge button ended 50 points above the bottom, satisfying the original 36 point minimum. The local check in R78 passed on the same phone. The map container’s UIKit safe layout guide ran from y = 101 to 810 while the window’s ran from 47 to 810. The button ended at x = 361 and y = 794, leaving 29 points at the right and 16 at the bottom.
+
+Use accessibility frames for the route groups, which have no separate view. A second build with the same plan and bytecode checked the groups’ sizes against the scene and the controls’ frames against the mounted views. In copies of the test files, requesting a missing featured item, a 60 point screen clearance, a 26 point safe margin or a 30 point gap before the first tile failed the corresponding check. These replays cover settled geometry on one phone size. The hostless runner still reports all three cases as requiring a host.
+
+### R80. A preview and its committed card must agree
+
+Replay the five original iOS transfer cases on a 390 by 844 point simulator. Use the mounted target’s center in the window for each step. Supply the local item through UIKit’s destination callbacks and read committed state from the same session. A direct drop without a preceding hover must exercise the release path alone. The observed build used the same app plan, bytecode and assets as the standard build.
+
+At (195, 273), the gap opened before 1021. Its origin was (238, 203) and it measured 196 by 140 points. After release, card 1018 occupied that rectangle between 1001 and 1021. Moving to collection 1003 instead removed the gap without changing the order. Dropping 1012 directly moved it from fourth to second in the same rectangle.
+
+On both the phone and the 951 by 669 point open Duo simulator, collection 1003 highlighted on entry, cleared on drop and offered a JPEG after receiving 1016. A duplicate and plain text were refused and left membership unchanged. Dropping 1016 on the collection page mounted its tile. The three scenarios with a fixed size ran only on the phone. Changing one expectation in each of the five cases failed the corresponding step.
+
+Check gesture recognition separately on the standard build. Scroll Favorites to the end, drag 1012 onto collection 1003 twice and open it. The last card ended at x = 376 on the phone and 853 on the open Duo, 14 points inside the visible edge in both cases. The reference and port each showed one tile at (26, 275) on the phone and (346, 228) on the Duo. A tile count alone cannot establish a refusal.
+
+### R81. Keep Home reachable while search owns the editor
+
+Replay the seven original cases that name macOS in separate AppKit windows. At 390 by 844 points the compact launch mounted Landmarks and Featured. At 900 by 700 points enter `fuji` through the Home field editor. The centers of the three ordinary rows and the matching result all hit their controls. Press Map at its center. The map route appeared with the committed query and the field both still reading `fuji`.
+
+Use the five transfer schedules from R80. Read the committed collection order both immediately after inserting 1018 and after the data settles. The same 1001, 1018, 1021 prefix appeared both times. Leaving Favorites closed its gap. Moving 1012 put it between 1001 and 1021. Collection 1003 cleared its highlight after receiving 1016, offered a JPEG file promise and refused a duplicate. Dropping on its page mounted the tile.
+
+All seven cases passed and each rejected one changed expectation at the intended line. The diagnostic build used the same resources as the standard build. It supplied items to the destination callbacks and read committed state. With no pasteboard server, the two text refusals used a local `NSPasteboardItem` at the host insertion boundary. Neither changed state. These checks leave system pasteboard delivery, gesture recognition and map imagery unmeasured.
+
+### R82. A shorter inspector can hide a chosen row
+
+On the iOS 27.2 Duo simulator, open `card-1016`, tap Info and leave Map selected. Fold the 951 by 669 point window to 466 by 678. Scroll to the end of the sheet, reopen the device and fold it again without touching the list. Measure the signed distance from the bottom of the Location row to the bottom of `info-map`. A negative value places the row’s lower edge outside the visible list. A hit test alone can report success there.
+
+| Distance in points | First sheet | After scrolling | Open inspector | Second sheet |
+|---|---:|---:|---:|---:|
+| Reference at `7fdeb616b` | −50.7 | 60.7 | 46.7 | −50.7 |
+| Port at `dd90767a4b` | −50.0 | 58.3 | 80.3 | 58.3 |
+
+The reference returned to the start. The port kept the reader at the end in both presentations. To distinguish restoration from following the end, repeat with a 69 point scroll. The inspector could show 33 points of travel. Folding restored all 69. Repeat once more and scroll back 26 points in the inspector. Both the sheet and inspector then showed 7 points of travel. A new choice supersedes the saved distance (LLP 1263.001 D1).
+
+The picker in the port measured 44 points high in both presentations, compared with 34.3 in the reference. Tap 21 points above and below the center of each segment before folding, in the sheet and after reopening. Each tap switched the visible list. These checks cover settled positions and touch targets on the simulator. They do not measure the transition on hardware.
 
 ## Confidence and exit criteria
 

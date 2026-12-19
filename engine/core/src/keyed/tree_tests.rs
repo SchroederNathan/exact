@@ -13,7 +13,7 @@ fn row_storage_reserves_the_declared_fields_together() {
         fields: Vec::new(),
         children: Vec::new(),
     };
-    let (fields, _, _) = scalars(node.clone(), String::as_str);
+    let fields = take_fields(&mut node.clone(), String::as_str);
     assert_eq!(fields.capacity(), 7);
     let mut session = CoreSession::new(1);
     session.set_layout_driver(Some(Box::new(
@@ -42,6 +42,65 @@ fn row_storage_reserves_the_declared_fields_together() {
 }
 
 #[test]
+fn an_unnamed_row_only_needs_a_clear_after_a_name() {
+    use crate::scene_delta::{PropertyWrite, StringProperty::TestId};
+    let mut session = CoreSession::new(1);
+    session.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let fields = |key: &str, name: Option<&str>| {
+        Row {
+            key: key.into(),
+            text: Some(String::from("Title")),
+            test_id: name.map(String::from),
+        }
+        .fields(
+            String::as_str,
+            [Scalar::U32(1), Scalar::U32(LayoutKind::Text as u32)],
+        )
+    };
+    let rows = |a, b| vec![fields("a", a), fields("b", b)];
+    let parent = session
+        .turn(|turn| {
+            let p = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            attach(turn, p)?;
+            turn.replace_keyed(p, rows(None, Some("named")))?;
+            assert!(!turn.session.scratch.writes.iter().any(|w| matches!(
+                w,
+                crate::journal::Write::Property(_, PropertyWrite::String(TestId, None))
+            )));
+            Ok(p)
+        })
+        .unwrap();
+    let ids = session
+        .collection(parent)
+        .unwrap()
+        .iter()
+        .collect::<Vec<_>>();
+    let name = |core: &CoreSession, i: usize| {
+        core.reader()
+            .get(ids[i])
+            .unwrap()
+            .properties
+            .owned(TestId)
+            .unwrap()
+    };
+    assert_eq!(name(&session, 0), None);
+    assert_eq!(name(&session, 1).as_deref(), Some("named"));
+    session
+        .turn(|turn| turn.replace_keyed(parent, rows(Some(""), None)))
+        .unwrap();
+    assert_eq!(name(&session, 0).as_deref(), Some(""));
+    assert_eq!(name(&session, 1), None);
+}
+
+#[test]
 fn borrowed_comparison_rejects_each_changed_child_scalar() {
     let node = Node {
         row: Row {
@@ -54,7 +113,7 @@ fn borrowed_comparison_rejects_each_changed_child_scalar() {
         fields: Vec::new(),
         children: Vec::new(),
     };
-    let (fields, _, _) = scalars(node.clone(), String::as_str);
+    let fields = take_fields(&mut node.clone(), String::as_str);
     assert_eq!(
         matches_row(&KeyedRow::from_test_generic(&fields), &node, String::as_str),
         Some(true)
@@ -89,7 +148,7 @@ fn borrowed_comparison_rejects_each_changed_child_scalar() {
     let mut empty = node;
     empty.row.test_id = None;
     empty.row.text = None;
-    let (fields, _, _) = scalars(empty.clone(), String::as_str);
+    let fields = take_fields(&mut empty.clone(), String::as_str);
     assert_eq!(
         matches_row(
             &KeyedRow::from_test_generic(&fields),
@@ -120,30 +179,26 @@ fn borrowed_comparison_rejects_each_changed_child_scalar() {
 }
 
 #[test]
-fn seeded_bound_field_capacity_excludes_text_and_test_id() {
-    use crate::scene_delta::StringProperty;
-    for width in [0, 1, 10] {
-        let mut fields = vec![
-            (Field::Text, 50),
-            (Field::String(StringProperty::TestId), 51),
-        ];
-        fields.extend((0..width).map(|i| (Field::HostStyle(i), i)));
-        let nodes = Declarations::new(vec![2], |_| {
-            Ok::<_, ()>((LayoutKind::Container, fields.clone()))
-        })
-        .unwrap()
-        .compile(Ok::<_, ()>)
-        .unwrap();
-        let node = nodes
-            .evaluate(2, String::from("k"), |_, &n| Ok::<_, ()>(Some(n)))
-            .unwrap();
-        assert_eq!((node.row.text, node.row.test_id), (Some(50), Some(51)));
-        assert_eq!(node.fields.len(), usize::from(width));
-        assert_eq!(node.fields.capacity(), node.fields.len());
-        for (i, pair) in node.fields.into_iter().enumerate() {
-            assert_eq!(pair, (Field::HostStyle(i as u16), Some(i as u16)));
+fn a_declaration_stays_in_one_chunk_and_a_failed_lowering_leaves_no_fields() {
+    let mut nodes = Declarations::default();
+    let read = |width| {
+        move |fields: &mut Vec<_>| {
+            fields.extend((0..width).map(|i| (Field::HostStyle(i), u32::from(i))));
+            Ok(LayoutKind::Container)
         }
-    }
+    };
+    assert!(nodes.chunks.is_empty());
+    nodes.resolve(1, read(1), Ok).unwrap();
+    assert_eq!(nodes.chunks[0].capacity(), 32);
+    let failed = nodes.resolve(2, read(4097), |i| if i == 2 { Err(i) } else { Ok(i) });
+    assert_eq!(failed.err(), Some(2));
+    assert!(nodes.chunks[1].is_empty());
+    let entry = nodes.resolve(2, read(4097), Ok).unwrap();
+    assert_eq!(nodes.fields(entry).len(), 4097);
+    assert_eq!(nodes.fields(entry)[4096].body, 4096);
+    nodes.resolve(2, read(4097), Ok).unwrap();
+    assert_eq!(nodes.chunks.len(), 2);
+    assert_eq!(nodes.chunks.iter().map(Vec::len).sum::<usize>(), 4098);
 }
 
 #[test]
@@ -199,4 +254,105 @@ fn small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation() {
         keys.iter().filter(|&&k| rows_copy.get(k).is_some()).count(),
         10
     );
+}
+
+#[test]
+fn seeded_bound_field_capacity_excludes_text_and_test_id() {
+    use crate::scene_delta::StringProperty;
+    for width in [0, 1, 10] {
+        let mut fields = vec![
+            (Field::Text, 50),
+            (Field::String(StringProperty::TestId), 51),
+        ];
+        fields.extend((0..width).map(|i| (Field::HostStyle(i), i)));
+        let rows = [(9, &[(Field::Text, 52)][..]), (2, &fields[..]), (5, &[])];
+        let mut nodes = Declarations::default();
+        for (id, row) in rows {
+            nodes
+                .resolve(
+                    id,
+                    |out| {
+                        out.extend_from_slice(row);
+                        Ok(LayoutKind::Container)
+                    },
+                    |binding| Ok::<_, ()>(u32::from(binding)),
+                )
+                .unwrap();
+        }
+        for (id, row) in rows {
+            let entry = nodes.resolve(id, |_| Err(()), |_| Err(())).unwrap();
+            assert!(nodes
+                .fields(entry)
+                .iter()
+                .map(|f| (f.field, f.binding))
+                .eq(row.iter().copied()));
+        }
+        let entry = nodes.resolve(2, |_| Err(()), |_| Err(())).unwrap();
+        let node = nodes
+            .evaluate(entry, 2, String::from("k"), |f| Ok::<_, ()>(Some(f.body)))
+            .unwrap();
+        assert_eq!((node.row.text, node.row.test_id), (Some(50), Some(51)));
+        assert_eq!(node.fields.len(), usize::from(width));
+        assert_eq!(node.fields.capacity(), node.fields.len());
+        for (i, pair) in node.fields.into_iter().enumerate() {
+            assert_eq!(pair, (Field::HostStyle(i as u16), Some(i as u32)));
+        }
+    }
+}
+
+#[test]
+fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
+    let mut session = CoreSession::new(1);
+    session.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let insert = |at, key: &str| Placed::Insert {
+        at,
+        node: Node {
+            row: Row {
+                key: key.into(),
+                text: None,
+                test_id: None,
+            },
+            declaration: 1,
+            kind: LayoutKind::Text,
+            fields: vec![(Field::Role, Some(String::from(key)))],
+            children: Vec::new(),
+        },
+    };
+    let mut live = Instances::default();
+    let (parent, ids) = session
+        .turn(|turn| {
+            let parent = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            attach(turn, parent)?;
+            let ids = place(
+                turn,
+                parent,
+                vec![insert(0, "first"), insert(1, "next"), insert(0, "second")],
+                &Instances::default(),
+                &mut live,
+                String::as_str,
+                String::eq,
+                |_, _, _, _| Ok(()),
+            )?;
+            let batch = turn.session.scratch.splices.last().unwrap();
+            assert_eq!(batch.parent, parent);
+            assert_eq!(batch.edits.len(), 2);
+            for (edit, run) in batch.edits.iter().zip([&ids[..2], &ids[2..]]) {
+                assert!(matches!(edit, SpliceEdit::Replace { index: 0, remove: 0, insert } if insert == run));
+            }
+            Ok((parent, ids))
+        })
+        .unwrap();
+    let order: Vec<_> = session.collection(parent).unwrap().iter().collect();
+    assert_eq!(ids, [order[1], order[2], order[0]]);
+    for (id, key) in ids.into_iter().zip(["first", "next", "second"]) {
+        assert_eq!(live.fields(id), &[(Field::Role, Some(String::from(key)))]);
+    }
 }

@@ -8,10 +8,10 @@ use crate::{
     projection::{nodes, props, Page},
 };
 use serde_json::json;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 #[path = "route_codec.rs"]
 pub(crate) mod codec;
-pub(crate) use codec::emit_guards;
+pub(crate) use codec::{emit_guards, prelude_encodes};
 #[path = "route_instances.rs"]
 mod route_instances;
 pub(crate) use route_instances::instances;
@@ -36,13 +36,14 @@ pub(crate) fn has_navigate_handler(plan: &Plan) -> bool {
         .any(|h| h.event == exact_plan::EventKind::Navigate)
 }
 
+fn has_href(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel_style::PropId::Href as u16
+    })
+}
+
 pub(crate) fn input(plan: &Plan) -> bool {
-    plan.router.is_some()
-        && (has_navigate_handler(plan)
-            || plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_kernel_style::PropId::Href as u16
-            }))
+    plan.router.is_some() && (has_navigate_handler(plan) || has_href(plan))
 }
 #[path = "route_locations.rs"]
 mod locations;
@@ -65,79 +66,7 @@ pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
             Err(error) => Err(error.to_string()),
         })
     } else {
-        let (rows, params, queries) = declared_rows(plan);
-        let enum_lists: Vec<Vec<&str>> = plan
-            .route_params
-            .iter()
-            .map(|p| {
-                let raw = plan.str(p.enum_values);
-                if raw.is_empty() {
-                    Vec::new()
-                } else {
-                    raw.split(',').collect()
-                }
-            })
-            .collect();
-        let typed_params: Vec<exact_location::DeclaredParam<'_>> = plan
-            .route_params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let kind = match p.kind {
-                    exact_plan::RouteParamKind::Text => exact_location::Kind::Text,
-                    exact_plan::RouteParamKind::SafeUint => exact_location::Kind::SafeUint,
-                    exact_plan::RouteParamKind::SafeInt => exact_location::Kind::SafeInt,
-                    exact_plan::RouteParamKind::Bool => exact_location::Kind::Bool,
-                    exact_plan::RouteParamKind::Enum => {
-                        exact_location::Kind::Enum(enum_lists[i].as_slice())
-                    }
-                };
-                let def = plan.str(p.default_value);
-                exact_location::DeclaredParam {
-                    route_index: p.route.0 as usize,
-                    name: plan.str(p.name),
-                    kind,
-                    required: p.required,
-                    identity: p.identity,
-                    default_value: (!def.is_empty()).then_some(def),
-                }
-            })
-            .collect();
-        let redirect_maps: Vec<Vec<(&str, &str)>> = plan
-            .redirects
-            .iter()
-            .map(|rd| {
-                plan.str(rd.param_map)
-                    .split(',')
-                    .filter(|s| !s.is_empty())
-                    .filter_map(|pair| pair.split_once('='))
-                    .collect()
-            })
-            .collect();
-        let redirects: Vec<exact_location::Redirect<'_>> = plan
-            .redirects
-            .iter()
-            .enumerate()
-            .filter_map(|(i, rd)| {
-                let target = plan.routes.get(rd.to_route.0 as usize)?;
-                Some(exact_location::Redirect {
-                    from_pattern: plan.str(rd.from_pattern),
-                    to_route: plan.str(target.name),
-                    param_map: &redirect_maps[i],
-                    status: rd.status as u16,
-                })
-            })
-            .collect();
-        exact_location::canonical_resolved(
-            &rows,
-            &params,
-            &queries,
-            &typed_params,
-            &redirects,
-            true,
-            Some(raw),
-        )
-        .map_err(|e| e.to_string())
+        exact_core_route::canonical_url(plan, Some(raw)).map_err(|e| e.to_string())
     }
 }
 
@@ -282,13 +211,7 @@ fn navigation_helpers(
             ),
         ],
     )?;
-    if plan.facts.route_href.get()
-        || (plan.facts.tx_split
-            && plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_kernel_style::PropId::Href as u16
-            }))
-    {
+    if plan.facts.route_href.get() || (plan.facts.tx_split && has_href(plan)) {
         js = href_helper(plan)? + &js;
     }
     let prepare = deferred && crate::regions::redirects(plan);
@@ -598,61 +521,16 @@ pub(crate) fn prelude(plan: &Plan, covered_in_head: bool, split: bool) -> String
     ) + &url_prelude(plan)
 }
 
-#[derive(Clone, Copy)]
-struct ParameterName<'a> {
-    text: &'a str,
-    #[cfg(test)]
-    comparisons: &'a std::cell::Cell<usize>,
-}
-
-impl std::hash::Hash for ParameterName<'_> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.text.hash(state);
-    }
-}
-
-impl PartialEq for ParameterName<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        #[cfg(test)]
-        self.comparisons.set(self.comparisons.get() + 1);
-        self.text == other.text
-    }
-}
-
-impl Eq for ParameterName<'_> {}
-
-pub(crate) fn path_parameter_names<'a>(
-    plan: &'a Plan<'_>,
-    mut first: impl FnMut(&'a str) -> bool,
-) -> Vec<&'a str> {
-    let mut names = vec![];
-    for r in &plan.routes {
-        for name in plan
-            .str(r.pattern)
-            .split('/')
-            .filter_map(|p| p.strip_prefix(':'))
-        {
-            if first(name) {
-                names.push(name);
-            }
-        }
-    }
-    names
-}
-
 #[cfg(test)]
 #[path = "../tests/support/route_walk.rs"]
 mod route_walk;
 
 pub(crate) fn url_prelude(plan: &Plan) -> String {
-    #[cfg(test)]
-    let comparisons = std::cell::Cell::new(0);
     emit_url_prelude(plan, || {
-        parameter_prelude(
-            plan,
-            #[cfg(test)]
-            &comparisons,
-        )
+        plan.facts
+            .url_prelude
+            .get_or_init(|| codec::emit_for_plan(plan))
+            .clone()
     })
 }
 
@@ -663,82 +541,7 @@ fn emit_url_prelude(_plan: &Plan, write: impl FnOnce() -> String) -> String {
     source
 }
 
-fn parameter_prelude(plan: &Plan, #[cfg(test)] comparisons: &std::cell::Cell<usize>) -> String {
-    #[cfg(not(test))]
-    let mut seen = HashSet::new();
-    #[cfg(test)]
-    let mut seen =
-        HashSet::with_hasher(std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default());
-    url_prelude_with(plan, |text| {
-        seen.insert(ParameterName {
-            text,
-            #[cfg(test)]
-            comparisons,
-        })
-    })
-}
-
-fn url_prelude_with<'a>(plan: &'a Plan<'_>, first: impl FnMut(&'a str) -> bool) -> String {
-    let names = path_parameter_names(plan, first);
-    let rows = plan.routes.iter().map(|r| url_row(plan, &r)).collect();
-    emit_url_rows(plan, rows, &names, plan.routes.iter().any(|r| r.notfound))
-}
-
-pub(crate) fn url_row(plan: &Plan, r: &exact_plan::RoutesRow) -> serde_json::Value {
-    let pattern = plan.str(r.pattern);
-    let parts: Vec<_> = if r.notfound || pattern == "/" {
-        vec![]
-    } else {
-        pattern.trim_start_matches('/').split('/').collect()
-    };
-    // Literal parts retain their canonical spelling when it differs from the pattern.
-    let spell: Vec<_> = parts
-        .iter()
-        .map(|p| {
-            if p.starts_with(':') {
-                (*p).into()
-            } else {
-                exact_location::url::canonical(&format!("/{p}"))[1..].into()
-            }
-        })
-        .collect::<Vec<String>>();
-    let mut row = json!({"name":plan.str(r.name),"parts":parts,"parent":r.parent.map(|p|p.0),"notfound":r.notfound});
-    if spell.iter().zip(&parts).any(|(a, b)| a != b) {
-        row["spell"] = json!(spell);
-    }
-    row
-}
-
-pub(crate) fn emit_url_rows(
-    plan: &Plan,
-    rows: Vec<serde_json::Value>,
-    names: &[&str],
-    _fallback: bool,
-) -> String {
-    if rows.len() == plan.routes.len() {
-        return plan
-            .facts
-            .url_prelude
-            .get_or_init(|| codec::emit_for_plan(plan))
-            .clone();
-    }
-    let mut spec = codec::CodecSpec::from_plan(plan);
-    let keep: BTreeSet<&str> = rows
-        .iter()
-        .filter_map(|r| r.get("name").and_then(|v| v.as_str()))
-        .collect();
-    spec.routes.retain(|r| keep.contains(r.name.as_str()));
-    let _ = names;
-    spec.redirects.clear();
-    spec.guards.clear();
-    codec::emit_codec(&spec)
-}
-
 const ROUTE_ENCODER: &str = include_str!("route-url-encode.js");
-
-pub(crate) fn prelude_encodes(plan: &Plan) -> bool {
-    codec::plan_needs_encoder(plan)
-}
 
 pub(crate) fn encoder(plan: &Plan, encodes: bool) -> &'static str {
     if plan.facts.route_encode.get() && !encodes {
@@ -1042,14 +845,16 @@ pub(crate) fn joined(plan: &Plan) -> bool {
     *plan.facts.joined.get_or_init(|| joined_fact(plan))
 }
 fn joined_fact(plan: &Plan) -> bool {
+    if plan.handlers.is_empty() {
+        return false;
+    }
     let retained = plan.slots.len() > 1
         || !plan.mutations.is_empty()
         || crate::route_scroll::back_or_select(plan);
-    (expanded(plan) && client(plan) && retained && !plan.handlers.is_empty())
-        || (split::selected(plan) || crate::route_window::enabled(plan))
-            && !plan.handlers.is_empty()
-        || !plan.handlers.is_empty()
-            && plan.resources.len() == 2
+    expanded(plan) && client(plan) && retained
+        || split::selected(plan)
+        || crate::route_window::enabled(plan)
+        || plan.resources.len() == 2
             && plan.mutations.len() == 1
             && [exact_plan::TypeKind::List, exact_plan::TypeKind::Record]
                 .into_iter()
@@ -1068,7 +873,7 @@ pub(crate) fn expanded(plan: &Plan) -> bool {
         || multiple_roots(plan)
         || crate::route_scroll::back_or_select(plan)
 }
-fn multiple_roots(plan: &Plan) -> bool {
+pub(crate) fn multiple_roots(plan: &Plan) -> bool {
     let routes = plan.routes.iter();
     let mut roots = routes.filter(|r| !r.notfound && r.parent.is_none());
     roots.nth(1).is_some()

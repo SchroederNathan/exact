@@ -58,6 +58,7 @@ pub(super) struct Navigation {
     names: BTreeMap<String, BTreeSet<u32>>,
     pub(super) last_pushed: BTreeSet<u64>,
     pub(super) watched_names: BTreeSet<String>,
+    drawn_bars: bool,
 }
 
 struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
@@ -78,8 +79,9 @@ impl Tree for RouteTree<'_> {
 }
 
 impl Navigation {
-    pub fn new(plan: &exact_plan::Plan) -> Self {
+    pub fn new(plan: &exact_plan::Plan, drawn_bars: bool) -> Self {
         Self {
+            drawn_bars,
             column_routes: plan
                 .route_splits
                 .iter()
@@ -349,7 +351,9 @@ impl Navigation {
                 .filter(|collapsed| !collapsed.is_empty())
                 .map_or_else(String::new, |collapsed| collapsed.into_owned());
             if header != 0 && bar != Bar::Hidden as u32 {
-                side(sides, exact_scene::Covered::new(header, 1));
+                if !self.drawn_bars {
+                    side(sides, exact_scene::Covered::new(header, 1));
+                }
                 if let Some(shape) = &shape {
                     // A field keeps its own value, traits and input target. The bar row
                     // identifies the one header whose cover the native editor can cross.
@@ -1234,6 +1238,7 @@ pub(super) fn press_feedback(
 }
 
 pub(super) fn present<const SELECT: u32>(
+    core: &exact_core_plan::paint::Reader<'_>,
     sides: &mut Sides,
     [w, h]: [f32; 2],
     node: u32,
@@ -1243,15 +1248,13 @@ pub(super) fn present<const SELECT: u32>(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     presentation: exact_core_plan::presentation::Presentation,
 ) -> Result<(), String> {
-    if kind == Kind::Scroll && !cfg!(exact_host_appkit) {
-        let offset = |prop: PropId| match row.properties.carried()?.get(prop as u16)? {
-            Value::Float(bits) => Some(f64::from_bits(*bits) as f32),
-            _ => None,
-        };
-        let left = offset(PropId::ScrollLeft);
-        let top = offset(PropId::ScrollTop);
+    if kind == Kind::Scroll {
+        use exact_core_plan::lists::scroll_offset;
+        let left = scroll_offset(&row.properties, PropId::ScrollLeft);
+        let top = scroll_offset(&row.properties, PropId::ScrollTop);
         let axes = u32::from(left.is_some()) | (u32::from(top.is_some()) << 1);
-        if axes != 0 {
+        // Leave the first request pending until a window has rows to position.
+        if axes != 0 && (!cfg!(exact_host_appkit) || core.list_total_count(row.id) != Some(0)) {
             let (x, y) = (left.unwrap_or_default(), top.unwrap_or_default());
             side(sides, exact_scene::ScrollPosition::new(node, axes, x, y));
         }

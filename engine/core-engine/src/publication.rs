@@ -15,7 +15,7 @@ mod structure;
 pub(super) struct Sites<const SELECT: u32> {
     authored: Vec<(Kind, Site)>,
     clips: Option<&'static exact_core_plan::ClipUnit>,
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
     pub(super) repeated:
         core::cell::RefCell<alloc::collections::BTreeMap<u32, Option<(Kind, Site)>>>,
     columns: Option<&'static exact_core_plan::ColumnLink>,
@@ -35,6 +35,7 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(feature = "development")]
     unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
+    pub drawn_bars: bool,
     uikit: bool,
     #[cfg(exact_canvas_images)]
     pub portable_symbols: bool,
@@ -48,6 +49,10 @@ pub(super) struct Sites<const SELECT: u32> {
     pub native_views: bool,
     #[cfg(exact_native)]
     pub field_policy: bool,
+    #[cfg(exact_native)]
+    pub selectable_paragraphs: bool,
+    #[cfg(not(exact_core_no_std))]
+    pub focus_bubbles: bool,
     #[cfg(exact_native)]
     pub hover: bool,
     #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
@@ -130,23 +135,22 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             authored.push(Self::kind(plan, s, None, hidden_text).map_err(fault)?);
         }
+        #[cfg(not(exact_core_no_std))]
+        let has = |key: &str| _uses.contains_key(key);
+        #[cfg(not(exact_core_no_std))]
+        let focus_bubbles = has("handlers.event.focusin") || has("handlers.event.focusout");
         #[cfg(exact_native)]
-        let chrome = [
-            "prop.navigationKey",
-            "prop.navigationBar",
-            "prop.navigationScroll",
-        ];
-        // A development build refuses links that leave the bar out; a release build, whose
-        // links are its own plan's, pays for no check.
+        let navigation =
+            has("prop.navigationKey") || has("prop.navigationBar") || has("prop.navigationScroll");
+        // Check for a missing bar during development. A release uses its own plan's links.
         #[cfg(exact_native)]
         debug_assert!(
-            SELECT & exact_core_plan::NATIVE_BAR != 0
-                || !chrome.iter().any(|key| _uses.contains_key(*key)),
+            SELECT & exact_core_plan::NATIVE_BAR != 0 || !navigation,
             "prop.navigationKey: regenerate the product links with its bar"
         );
         Ok(Self {
             clips: links.clips,
-            #[cfg(exact_host_appkit)]
+            #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
             repeated: Default::default(),
             columns: links.columns,
             #[cfg(exact_native)]
@@ -155,7 +159,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             presentation: links
                 .native
                 .and_then(|n| n.presentation)
-                .map(|resolve| resolve(plan))
+                .map(|resolve| resolve(plan, links.styles.map(|s| s.parse)))
                 .unwrap_or_default(),
             authored,
             hidden_text,
@@ -169,26 +173,28 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(feature = "development")]
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
+            drawn_bars: false,
             uikit: links.uikit_scene(),
             #[cfg(exact_canvas_images)]
             portable_symbols: false,
             #[cfg(exact_native)]
-            navigation: chrome.iter().any(|key| _uses.contains_key(*key)),
+            navigation,
             #[cfg(exact_native)]
             dialogs: SELECT & exact_core_plan::PROPERTY_WORDS != 0
                 && crate::native::needs_dialogs(plan),
             #[cfg(exact_native)]
             submit: false,
             #[cfg(exact_native)]
-            native_views: _uses.contains_key("node.NativeView"),
+            native_views: has("node.NativeView"),
             #[cfg(exact_native)]
-            field_policy: [
-                "handlers.event.submit",
-                "handlers.event.focus",
-                "handlers.event.blur",
-            ]
-            .iter()
-            .any(|key| _uses.contains_key(*key)),
+            selectable_paragraphs: links.publishes_selectable_text::<SELECT>(plan, _uses),
+            #[cfg(not(exact_core_no_std))]
+            focus_bubbles,
+            #[cfg(exact_native)]
+            field_policy: focus_bubbles
+                || has("handlers.event.submit")
+                || has("handlers.event.focus")
+                || has("handlers.event.blur"),
             #[cfg(exact_native)]
             hover: false,
             #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
@@ -199,13 +205,11 @@ impl<const SELECT: u32> Sites<SELECT> {
             pointer: crate::carried::uses_pointer(_uses),
             #[cfg(exact_native)]
             snap: links.native.is_some_and(|n| n.snap.is_some())
-                && (_uses.contains_key("style.scroll_snap_type")
-                    || _uses.contains_key("style.scroll_snap_align")),
+                && (has("style.scroll_snap_type") || has("style.scroll_snap_align")),
             #[cfg(exact_native)]
             reorder: crate::carried::uses_reorder(_uses),
             #[cfg(exact_native)]
-            refresh: _uses.contains_key("handlers.event.refresh")
-                || _uses.contains_key("prop.refreshing"),
+            refresh: has("handlers.event.refresh") || has("prop.refreshing"),
             #[cfg(test)]
             refuse_after_row: false,
             #[cfg(test)]
@@ -247,15 +251,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         let control = if ty != NodeType::Control {
             None
         } else if SELECT & exact_core_plan::PROPERTY_WORDS != 0 {
-            let role = row
-                .map(|r| r.properties.owned(RoleTokens))
-                .transpose()?
-                .flatten();
-            let has_value = row
-                .map(|r| r.properties.owned(Value))
-                .transpose()?
-                .flatten()
-                .is_some();
+            let property = |field| row.map_or(Ok(None), |r| r.properties.owned(field));
+            let role = property(RoleTokens)?;
+            let has_value = property(Value)?.is_some();
             exact_schema::ControlKind::from_parts(ty, s.control(plan), role.as_deref(), has_value)
         } else {
             Some(UNNAMED_CONTROL)
@@ -347,7 +345,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_native)]
         let mut navigation = self
             .navigation
-            .then(|| crate::native::Navigation::new(&self.plan));
+            .then(|| crate::native::Navigation::new(&self.plan, self.drawn_bars));
         #[cfg(exact_native)]
         let mut dialogs = crate::native::Dialogs::default();
         #[cfg(exact_native)]
@@ -810,15 +808,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 .owned(StringProperty::RoleTokens)
                 .map_err(fault)?
             {
-                let img_without_images = !cfg!(any(exact_canvas_images, exact_vectors))
-                    && tokens
-                        .split_ascii_whitespace()
-                        .any(|t| t.eq_ignore_ascii_case("img") || t.eq_ignore_ascii_case("image"));
-                if !img_without_images {
-                    return Err(format!(
-                        "role `{tokens}` is not in scene/tables/scene.json; add it there"
-                    ));
-                }
+                return Err(format!(
+                    "role `{tokens}` is not in scene/tables/scene.json; add it there"
+                ));
             }
         }
         let frame = core.host_frame(row);
@@ -952,6 +944,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
+            core,
             sides,
             [width, height],
             node,
@@ -1009,9 +1002,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 );
             }
         }
-        // A text whose paragraph resolves to right-to-left under a direction its author
-        // wrote is flagged, as the current engine's walk flags it; a direction the compiler
-        // implied authors nothing.
+        // Only an authored direction sets the paragraph's right-to-left flag.
         let rtl = matches!(kind, Kind::Text | Kind::Field)
             && row.layout.is_some_and(|l| {
                 l.text.directed() && l.direction == exact_core_plan::Direction::Rtl
@@ -1028,6 +1019,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             _ => 0,
         };
         let mut listeners = 0;
+        let mut drag_start = false;
         if SELECT & exact_core_plan::SCROLL_ACTIONS != 0
             && kind == Kind::Scroll
             && site.declaration != exact_core_plan::lists::VIEW
@@ -1035,6 +1027,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
             for id in declaration.handlers.iter() {
                 match self.plan.handler(id).event {
+                    exact_plan::EventKind::Scrolldragstart => drag_start = true,
                     exact_plan::EventKind::Scroll => listeners |= exact_scene::flag::SCROLLCHANGES,
                     exact_plan::EventKind::Scrollend => {
                         listeners |= exact_scene::flag::SCROLLCOMPLETION
@@ -1057,7 +1050,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 flags
             };
         #[cfg(exact_native)]
-        let (mut flags, preview) = crate::submit::native_flags(self, site, &row.properties, flags);
+        let (mut flags, preview) = crate::submit::native_flags(self, core, site, row, flags);
         #[cfg(exact_native)]
         crate::native::publish_drop(node, &row.properties, sides, preview);
         #[cfg(exact_native)]
@@ -1094,9 +1087,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             _ => crate::carried::separator_role(kind, &row.properties),
         };
-        // A carried `focusable` or `disabled` is the node's flag, as the current engine's
-        // walk reads the property, and a carried accessibility state is a bit of its
-        // authored row; a product without carried columns reads none of them.
+        // Carried columns put focus and disabled flags on the node and accessibility state on its row.
         let (flags, mut state) = match (SELECT & exact_core_plan::CARRIED != 0, self.columns) {
             (true, Some(columns)) => {
                 let bits = [exact_scene::flag::FOCUSABLE, exact_scene::flag::DISABLED];
@@ -1150,6 +1141,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 sides,
                 &host,
                 site.clips,
+                drag_start,
                 extended,
                 &item,
                 computed_style.as_deref(),
@@ -1269,6 +1261,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         // A node with a state and no authored role has its kind's role in the row.
         if role.is_some() || state.0 != 0 {
             let role = role.unwrap_or(kind.role() as u32);
+            if helpers::custom_radio_group::<SELECT>(role, row) {
+                state.0 |= exact_scene::state::CUSTOMRADIOGROUP;
+            }
             side(
                 sides,
                 exact_scene::Authored::new(node, role, state.0, state.1),
@@ -1328,7 +1323,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some((level, size, weight)) = fields.heading {
             side(sides, exact_scene::Heading::new(node, level, size, weight));
         }
-        let is_markdown = kind == Kind::Text && crate::carried::markdown(&row.properties);
+        let is_markdown = kind == Kind::Text && crate::carried::markdown::<SELECT>(&row.properties);
         if let Some(mut text) = fields.text {
             if kind == Kind::Text {
                 let transform = computed_style.as_deref().map_or(0, |s| s.text_transform());

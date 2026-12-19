@@ -744,10 +744,18 @@ pub(super) fn transform_row(
     if let Some(paint) = paint {
         // Keep the same policy and keys. The next change starts at the model
         // value reached during direct manipulation, including a reversal.
+        if let Some(list) = paint.transition {
+            list.apply(&mut policy);
+        }
         if paint.skip_transition[0] {
-            policy.timing = Default::default();
-            policy.background = Default::default();
-            policy.rotate = Default::default();
+            // Distinguish none from a zero-duration linear transition.
+            let disabled = exact_scene::TransitionTiming {
+                curve: u32::MAX,
+                ..Default::default()
+            };
+            policy.timing = [disabled; 4];
+            policy.background = disabled;
+            policy.rotate = disabled;
         }
         if let Some(duration) = paint.layout_duration {
             policy.layout.duration = duration;
@@ -890,14 +898,7 @@ pub(super) fn keyframe_anim_row(
     let Some(paint) = paint else {
         return Ok(None);
     };
-    let enter = paint
-        .owned_enter_anims
-        .as_ref()
-        .map_or(paint.enter_anims, |l| l.entries());
-    let exit = paint
-        .owned_exit_anims
-        .as_ref()
-        .map_or(paint.exit_anims, |l| l.entries());
+    let [enter, exit] = &paint.animations;
     if enter.is_empty() && exit.is_empty() {
         return Ok(None);
     }
@@ -945,15 +946,8 @@ pub(super) fn keyframe_anim_row(
     };
     let enter_wire = map_entries(enter);
     let exit_wire = map_entries(exit);
-    let flags = (if !enter_wire.is_empty() {
-        anim_flag::HAS_ENTER
-    } else {
-        0
-    }) | (if !exit_wire.is_empty() {
-        anim_flag::HAS_EXIT
-    } else {
-        0
-    });
+    let flags = u32::from(!enter_wire.is_empty()) * anim_flag::HAS_ENTER
+        | u32::from(!exit_wire.is_empty()) * anim_flag::HAS_EXIT;
     let wire = encode_base64_wire(&enter_wire, &exit_wire)
         .map_err(|e| format!("node {node} keyframe animation wire encoding failed: {e}"))?;
     Ok(Some((exact_scene::KeyframeAnim::new(node, flags), wire)))
@@ -1132,7 +1126,7 @@ pub(super) fn pointer_target(
             if b.kind != BindingKind::Style || b.id != exact_schema::StyleId::Cursor as u16 {
                 return None;
             }
-            exact_core_plan::direct(plan.code(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
+            exact_core_plan::direct(&plan.code_at(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
         })
         .unwrap_or("");
     if down | motion | up != 0 || !cursor.is_empty() {
@@ -1155,8 +1149,13 @@ pub(super) fn markdown_text(text: &str) -> String {
         .collect()
 }
 
-pub(super) fn markdown(properties: &exact_core::scene_delta::Properties) -> bool {
+pub(super) fn markdown<const SELECT: u32>(
+    properties: &exact_core::scene_delta::Properties,
+) -> bool {
     use exact_core::scene_delta::columns::Value;
+    if SELECT & exact_core_plan::CARRIED == 0 {
+        return false;
+    }
     properties
         .carried()
         .and_then(|set| match set.get(exact_schema::PropId::Markup as u16)? {
@@ -1183,25 +1182,20 @@ pub(super) fn target_prop(properties: &exact_core::scene_delta::Properties) -> O
     }
 }
 
-pub(super) fn control_type_of<const DATA: bool, const SELECT: u32>(
-    plan: &exact_plan::Plan,
-    sites: &crate::publication::Sites<SELECT>,
-    session: &exact_core_plan::Session<DATA, SELECT>,
-    id: exact_core::SlotId,
-) -> Option<String> {
-    let row = session.reader().get(id)?;
-    if let Some(set) = row.properties.carried() {
-        if let Some(exact_core::scene_delta::columns::Value::Str(s)) =
-            set.get(exact_core_plan::vocab::PropId::Type as u16)
-        {
-            if let Ok(t) = s.try_string() {
-                return Some(t);
-            }
-        }
+pub(super) fn control_is(
+    properties: Option<&exact_core::scene_delta::Properties>,
+    fallback: Option<&str>,
+    kind: &str,
+) -> bool {
+    use exact_core::scene_delta::columns::Value;
+    let set = properties.and_then(|p| p.carried());
+    match set
+        .as_ref()
+        .and_then(|s| s.get(exact_core_plan::vocab::PropId::Type as u16))
+    {
+        Some(Value::Str(s)) => s.with_str(|value| value.eq_ignore_ascii_case(kind)),
+        _ => fallback.is_some_and(|value| value.eq_ignore_ascii_case(kind)),
     }
-    sites
-        .site(session.core(), id)
-        .and_then(|(_, site)| site.control(plan).map(str::to_owned))
 }
 
 #[cfg(not(exact_core_no_std))]
