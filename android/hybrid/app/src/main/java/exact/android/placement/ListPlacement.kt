@@ -217,6 +217,31 @@ internal class ListPlacement {
         }
     }
 
+    private fun Mount.corrected(y: Float, request: Request): Float {
+        val done = if (run == request.run) applied else 0f
+        return (y.toDouble() + (request.total.toDouble() - done)).toFloat()
+    }
+
+    private fun Mount.departed(node: SceneNode) = deferredFrom?.let { abs(node.scrollY - it) > node.height } == true
+
+    // The final EXRV measurement may already include EXLP's outstanding displacement.
+    // Answer before reporting that offset or core adds the same remainder again.
+    fun acknowledgeLanding(scene: SceneState, node: SceneNode, gesture: Any?, plannedY: Float): Boolean {
+        if (gesture == null || recovering || incoming != null || plannedY == node.scrollY) return false
+        val state = mounts[node.id] ?: return false
+        if (state.generation != node.generation || state.gesture !== gesture || state.departed(node)) return false
+        val request = state.request ?: return false
+        if (request.end || state.corrected(plannedY, request).coerceIn(0f, node.maxScrollY) != node.scrollY) return false
+        if (state.offset != node.scrollY) state.scrolled = true
+        state.offset = node.scrollY
+        state.maximum = node.maxScrollY
+        state.run = request.run
+        state.applied = request.total
+        state.request = null
+        send(report(scene, node).copy(sequence = request.sequence, epoch = state.epoch, run = state.run, applied = state.applied))
+        return true
+    }
+
     fun rest(scene: SceneState, id: Int, gesture: Any?) {
         val state = mounts[id] ?: return
         if (gesture == null || state.gesture !== gesture) return
@@ -244,7 +269,7 @@ internal class ListPlacement {
             if (request != null && !request.end && state.deferredFrom == null) state.deferredFrom = node.scrollY
             return
         }
-        val departed = state.deferredFrom?.let { abs(node.scrollY - it) > node.height } == true
+        val departed = state.departed(node)
         state.deferredFrom = null
         val cancelled = stale || departed
         val maximum = node.maxScrollY
@@ -256,10 +281,10 @@ internal class ListPlacement {
                 cancelled || request == null -> old
                 request.end -> maximum
                 else -> {
-                    val done = if (state.run == request.run) state.applied else 0f
+                    val next = state.corrected(old, request)
                     state.run = request.run
                     state.applied = request.total
-                    (old.toDouble() + (request.total.toDouble() - done)).toFloat()
+                    next
                 }
             }.coerceIn(0f, maximum)
             if (old != target) node.scrollY = target

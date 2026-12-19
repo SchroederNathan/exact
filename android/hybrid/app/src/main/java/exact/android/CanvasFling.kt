@@ -17,6 +17,7 @@ internal class CanvasFling(
     private val root get() = view.renderRootOverride
     private var owner = 0
     private var token: Any? = null
+    private var plannedY = 0f
     // Carry the initiating hit past finger-up so placement settles the same mount.
     private var gesture: CanvasHitResult? = null
     private val landing get() = if (LIST_REVEALS) gesture?.landing else null
@@ -85,6 +86,7 @@ internal class CanvasFling(
             if (end == null || !ValueAnimator.areAnimatorsEnabled()) {
                 view.applyScroll(node, ExactCanvasView.ScrollStepResult(x, y), force = true)
             } else {
+                plannedY = y
                 val fromY = node.scrollY
                 val vertical = node.placed() && fromY != y
                 gesture = CanvasHitResult().apply {
@@ -120,11 +122,14 @@ internal class CanvasFling(
         } else if (travel.advance(node, scroller.currX, scroller.currY, density)) {
             scroller.forceFinished(true)
         }
+        // Only a successful final measurement can already include a deferred correction.
+        val answered = LIST_PLACEMENT && target != null && scroller.isFinished && node.placed() &&
+            scene.placements.acknowledgeLanding(scene, node, gesture, plannedY)
         if (oldX != node.scrollX || oldY != node.scrollY) {
             view.scrolledLocally(node)
             view.reportVelocity(scroller.currVelocity)
             val report = if (node.reportsScrollX) oldX != node.scrollX else oldY != node.scrollY
-            if (report && (target == null || node.placed())) reports.offer(node, force = false)
+            if (report && !answered && (target == null || node.placed())) reports.offer(node, force = false)
         }
         if (scroller.isFinished) return finish()
         view.postOnAnimation(this)

@@ -578,7 +578,7 @@ final class CanvasHandoffTest {
         context.halfway = false;
     }
 
-    private void glideWithCorrection(boolean cancel) {
+    private void glideWithCorrection(boolean cancel, boolean shifted) {
         addRevealTarget();
         list.setContentWidth(700);
         list.setScrollX(.25f);
@@ -591,6 +591,7 @@ final class CanvasHandoffTest {
         var frame = canvas.frameForTest;
         expect(list.getScrollY() == 152 && list.getScrollX() == .25f, "wrong mid-glide sample");
         scene.setRevision(2);
+        if (shifted) scene.getNodes().get(4).setY(252);
         publishList(false, true);
         canvas.onSceneUpdated();
         expect(list.getScrollY() == 152 && sent.stream().noneMatch(
@@ -600,12 +601,18 @@ final class CanvasHandoffTest {
         expect(live.equals(List.of(152f)), "missing mid-glide window report " + sent);
         if (cancel) canvas.cancelInteraction$main();
         frame.run();
-        float end = cancel ? 152 : 240;
+        float end = cancel ? 152 : shifted ? 252 : 240;
         expectGlide(sent, end);
         var answers = sent.stream().filter(r -> Integer.valueOf(7).equals(r.getSequence())).toList();
-        expect(answers.size() == 1 && !answers.get(0).getCancelled()
-                && answers.get(0).getApplied() == 12f && answers.get(0).getOffset() == end + 12
-                && list.getScrollY() == end + 12, "lost or repeated anchor correction " + sent);
+        float placed = cancel ? 164 : 252;
+        expect(answers.size() == 1 && !answers.get(0).getCancelled() && answers.get(0).getRun() == 11
+                && answers.get(0).getApplied() == 12f && answers.get(0).getOffset() == placed
+                && list.getScrollY() == placed, "lost or repeated anchor correction " + sent);
+        if (shifted && !cancel) {
+            var observed = sent.stream().filter(r -> r.getSequence() == null && !r.getLive()).toList();
+            expect(observed.size() == 1 && sent.indexOf(answers.get(0)) < sent.indexOf(observed.get(0)),
+                    "answer the measured displacement before reporting its offset once " + sent);
+        }
     }
 
     private void retiredGlide(boolean renewOwner) {
@@ -913,8 +920,10 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().elementGlide(false);
         new CanvasHandoffTest().elementGlide(true);
         new CanvasHandoffTest().catchGlideBeforeFirstFrame();
-        new CanvasHandoffTest().glideWithCorrection(false);
-        new CanvasHandoffTest().glideWithCorrection(true);
+        new CanvasHandoffTest().glideWithCorrection(false, false);
+        new CanvasHandoffTest().glideWithCorrection(true, false);
+        new CanvasHandoffTest().glideWithCorrection(false, true);
+        new CanvasHandoffTest().glideWithCorrection(true, true);
         new CanvasHandoffTest().retiredGlide(false);
         new CanvasHandoffTest().retiredGlide(true);
         new CanvasHandoffTest().horizontalGlide(false);
