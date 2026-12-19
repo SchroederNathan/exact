@@ -385,7 +385,14 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 
 @MainActor func settleFoldDisplay(_: SessionView) {}
 
+@MainActor func projectNativeNavigationItem(_ host: SessionView, _ page: UIViewController) {
+  host.onProjection?(page)
+}
+
 final class SessionView: UIView {
+  var onProjection: ((UIViewController) -> Void)?
+  var onAppearance: (() -> Void)?
+  var finishedLayout = false
   func viewShapeFlags() -> UInt32 {
     SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline
   }
@@ -452,12 +459,14 @@ final class SessionView: UIView {
   }
   func takePooledView(_ type: UIView.Type) -> UIView? { nil }
   func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }
-  func applyNativeAppearances(_ touched: Set<UInt32>, _ gates: Set<UInt32>) {}
+  func applyNativeAppearances(_ touched: Set<UInt32>, _ gates: Set<UInt32>) {
+    onAppearance?()
+  }
   func updateDocumentTitle(contextChanged: Bool, revision: SceneRevision) {}
   func headingFont(_ id: UInt32) -> UIFont? { nil }
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
-  func syncReorderScene() {}
+  func syncReorderScene() { finishedLayout = true }
   func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
   func canvasViewType() -> UIView.Type? { nil }
   func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }
@@ -516,7 +525,7 @@ struct ReadoutApplierProbeMain {
         node: 23, kind: SceneKind.button.rawValue, flags: SceneFlag.pressable, width: 0, height: 0),
     ]
     r1.nodeChildren = [20: [21], 21: [28, 27, 23]]
-    r1.chrome = [ExactSceneChrome(node: 20, bar: 1, header: 21)]
+    r1.chrome = [ExactSceneChrome(node: 20, bar: 1, mode: 2, header: 21)]
     r1.covered = [ExactSceneCovered(node: 21, whole: 1)]
     r1.chrome_items = [
       ExactSceneChromeItem(node: 28, route: 20, header: 21, ordinal: 0, flags: chromeReadoutFlag),
@@ -582,7 +591,20 @@ struct ReadoutApplierProbeMain {
     r2.nodeChildren = [27: [], 28: []]
     r2.texts = [ExactSceneText(node: 28)]
     r2.nextText = [28: "Synced"]
+    // Search temporarily detaches a styled page. Dismissal can restore it during apply.
+    nav.setViewControllers([UIViewController()], animated: false)
+    host.refreshChromeTitles(nil)
+    var observations: [Bool] = []
+    host.finishedLayout = false
+    host.onProjection = { page in observations.append(page === vc && host.finishedLayout) }
+    host.onAppearance = {
+      nav.setViewControllers([vc], animated: false)
+      host.refreshChromeTitles(nil, restored: nav)
+    }
     _ = try! host.apply(r2)
+    host.onAppearance = nil
+    host.onProjection = nil
+    check(observations == [true], "search restoration must notify once after layout")
     check(!spinner.isUserInteractionEnabled, "updating a readout enabled touch input")
     check(
       spinner.superview !== headerView && chromeOwnsReadoutView(host, 27, spinner),
@@ -730,6 +752,39 @@ struct ReadoutApplierProbeMain {
       _ = try! host.apply(r4e)
     #endif
 
+    func loseReadout(_ reason: String, change: () -> Void, restore: () -> Void) {
+      let old = bar.rightBarButtonItems?.first { $0.customView === progressView }
+      check(old != nil, "missing readout before " + reason)
+      host.active = false
+      change()
+      host.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+      check(old?.customView == nil, "inactive bar kept the view after " + reason)
+      check(
+        bar.rightBarButtonItems?.contains { $0 === old } != true,
+        "inactive bar kept an empty item after " + reason)
+      check(
+        bar.rightBarButtonItems?.contains { $0.title == "Done" } == true,
+        "inactive bar lost its other action after " + reason)
+      restore()
+      host.active = true
+      host.applyNavigationChrome(changed: true, coverage: [])
+    }
+    loseReadout("a role change") {
+      snap.chromeItems[27]?.flags = 1
+    } restore: {
+      snap.chromeItems[27]?.flags = 1 | chromeReadoutFlag
+    }
+    loseReadout("a view replacement") {
+      host.views[27] = UIView()
+    } restore: {
+      host.views[27] = progressView
+    }
+    loseReadout("a hidden bar") {
+      snap.chromes[20]?.bar = 2
+    } restore: {
+      snap.chromes[20]?.bar = 1
+    }
+
     // Frame 5: drop ChromeItem for 27 while header 21 remains covered -> removed from bar, remounted, and hidden.
     let r5 = SceneRevision()
     r5.header = ExactSceneHeader(revision: 6, whole: 0, roots: 1)
@@ -739,6 +794,9 @@ struct ReadoutApplierProbeMain {
     host.active = false
     _ = try! host.apply(r5)
     check(progressView.superview === headerView, "inactive tab retained a removed readout")
+    check(
+      bar.rightBarButtonItems?.contains { $0.customView === progressView } != true,
+      "inactive bar still owns the remounted view")
     host.active = true
     host.applyNavigationChrome(changed: true, coverage: [])
     check(
@@ -864,6 +922,7 @@ struct ReadoutApplierProbeMain {
       vc2.navigationItem.rightBarButtonItems?.contains(where: { $0.customView === progressView })
         == true,
       "Frame 8b setup must attach progressView to vc2 bar")
+    let previous = vc2.navigationItem.rightBarButtonItems?.first { $0.customView === progressView }
     host.controllers.removeValue(forKey: 2)
     host.controllers[3] = vc3
     let r8b2 = SceneRevision()
@@ -872,6 +931,7 @@ struct ReadoutApplierProbeMain {
     r8b2.removals = [ExactSceneRemoval(table: SceneTable.entry.rawValue, key: 2)]
     r8b2.entries = [ExactSceneEntry(visit: 3, node: 20, outlet: 1)]
     _ = try! host.apply(r8b2)
+    check(previous?.customView == nil, "previous controller still owns the transferred view")
     check(
       vc3.navigationItem.rightBarButtonItems?.contains(where: { $0.customView === progressView })
         == true && progressView.superview !== headerView,

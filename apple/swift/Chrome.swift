@@ -8,6 +8,24 @@ let chromeReadoutFlag: UInt32 = 1 << 5
 private class ProjectedBarButton: UIBarButtonItem {
   var toolbarGroup: UInt32?
   weak var owner: UIViewController?
+
+  // A tab can return to the window before the next projection of its navigation item.
+  func detachReadout() {
+    guard customView != nil else { return }
+    if let bar = owner?.navigationItem {
+      func remaining(_ items: [UIBarButtonItem]) -> [UIBarButtonItem]? {
+        groupedBarItems(items.filter { $0 !== self && !($0 is ProjectedBarSpace) })
+      }
+      if let left = bar.leftBarButtonItems, left.contains(self) {
+        bar.installLeadingItems(remaining(left) ?? [])
+      }
+      if let right = bar.rightBarButtonItems, right.contains(self) {
+        bar.rightBarButtonItems = remaining(right)
+      }
+    }
+    customView = nil
+  }
+
   #if BUTTON
     private var foreground: UInt64?
     func applyTint(_ id: UInt32, in scene: Snapshot, host: SessionView) {
@@ -109,7 +127,7 @@ extension UINavigationItem {
     leftItemsSupplementBackButton = bound == nil && !items.isEmpty
     leftBarButtonItems = items.isEmpty ? nil : items
     if previous != nil && bound == nil { backAction = action }
-    previous?.guardAction = nil
+    if previous !== bound { previous?.guardAction = nil }
   }
 }
 
@@ -259,12 +277,16 @@ final class ChromeBarCache {
     itemsByNode = itemsByNode.filter { id, item in
       if scene.node(id) != nil, let owner = (item as? ProjectedBarButton)?.owner,
         let row: ExactSceneChromeItem = scene.row(id, .chromeitem),
-        entries[ObjectIdentifier(owner)]?.signature.route == row.route
+        entries[ObjectIdentifier(owner)]?.signature.route == row.route,
+        item.customView == nil
+          || (ui.views[id] === item.customView && chromeReadoutRoute(ui, id, scene) == row.route)
       {
         return true
       }
-      // An inactive tab can lose a readout without projecting its controller again.
-      if trackReadouts, item.customView != nil { releasedReadouts.append(id) }
+      if trackReadouts, item.customView != nil {
+        (item as? ProjectedBarButton)?.detachReadout()
+        releasedReadouts.append(id)
+      }
       return false
     }
     titles = titles.filter { $0.value.controller != nil && routes[$0.key] != nil }
@@ -492,6 +514,9 @@ extension SessionView {
     guard cache.updateSignature(projecting ? sig : nil, for: controller) else { return }
     func makeBarItem(_ item: ChromeBarItemKey) -> UIBarButtonItem? {
       let (id, generation) = (item.id, item.generation)
+      if chromeReadoutCacheEnabled(cache) {
+        (cache.itemsByNode[id] as? ProjectedBarButton)?.detachReadout()
+      }
       let barButton: ProjectedBarButton
       if (item.flags & chromeReadoutFlag) != 0 {
         guard let view = item.readout?.view else { return nil }
@@ -799,6 +824,9 @@ func syncBlankLargeTitle(_ host: SessionView, _ c: UIViewController, _ node: UIn
 @inline(__always) private func arrangementOwnsBar<T: UIView>(_: T, _: UIViewController) -> Bool {
   false
 }
+@MainActor @inline(__always) private func chromeReadoutRoute<T>(_: T, _: UInt32, _: Snapshot)
+  -> UInt32?
+{ nil }
 @MainActor @inline(__always) private func chromeReadoutCacheEnabled<T: AnyObject>(_: T) -> Bool {
   false
 }
