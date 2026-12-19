@@ -1171,3 +1171,8 @@ fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
         assert_eq!(links.contains("BODY_READERS"), required, "{expression}");
     }
 }
+
+#[path = "tier2_selected/returned_lengths.rs"]
+mod returned_lengths;
+#[path = "tier2_selected/slot_fills.rs"]
+mod slot_fills;
