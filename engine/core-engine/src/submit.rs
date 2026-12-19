@@ -28,6 +28,28 @@ pub enum ExternalHrefOutcome {
     NotExternal,
 }
 
+#[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
+/// The worker sees the shown wrapper. A recorded turn can already have unwrapped it.
+pub fn activation_input(input: &Event) -> bool {
+    match input {
+        Event::Shown { input, .. } => activation_input(input),
+        Event::Press { .. } => true,
+        #[cfg(exact_native)]
+        Event::Submit { .. }
+        | Event::Native {
+            kind: exact_scene::NativeEvent::Submit,
+            ..
+        } => true,
+        #[cfg(exact_native)]
+        Event::Native {
+            kind: exact_scene::NativeEvent::Activate,
+            value,
+            ..
+        } => !value.is_empty(),
+        _ => false,
+    }
+}
+
 pub(super) fn field_edit(record: &Observation) -> bool {
     use exact_scene::{Observed, Phase};
     matches!(
@@ -283,6 +305,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    pub(super) fn drain(&mut self) {
+        // While the companion owns the next turn, leave later posts queued. The caller can still resize or query.
+        #[cfg(not(exact_core_no_std))]
+        if self.timing.arm.has_parked() {
+            self.sync_auth_fence();
+            return;
+        }
+        while self.run_drained() != Verdict::Idle {}
+    }
+
     /// Only the latest context menu can still own a deferred native provider.
     #[cfg(exact_native)]
     pub fn take_menu_delivery(&mut self, request: u64) -> bool {
@@ -305,6 +337,32 @@ where
         self.session
             .as_ref()
             .is_some_and(|session| self.view.status.has_scene(session.core()))
+    }
+
+    /// Wake and scroll reports settle the loader after each queued input.
+    pub fn run_drained(&mut self) -> Verdict {
+        let mut delivered = false;
+        let verdict = self.run_with_delivery(&mut delivered);
+        self.retain_drained_activation(delivered, false);
+        verdict
+    }
+
+    /// Only the image companion can validate a press outside the shown envelope.
+    pub fn retain_drained_activation(&mut self, _delivered: bool, _mapped_press: bool) {
+        #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
+        if _delivered && DATA && !self.plan.modules.is_empty() {
+            let Some(turn) = self.log.turns.last() else {
+                return;
+            };
+            let gesture = match &turn.cause {
+                Cause::Event(Event::Press { .. }) => _mapped_press,
+                Cause::Event(input) => self.receiver.captured && activation_input(input),
+                _ => false,
+            };
+            if gesture {
+                self.calls.drained.extend(&turn.released);
+            }
+        }
     }
 
     // A disabled or covered native view still contributes to layout. Its

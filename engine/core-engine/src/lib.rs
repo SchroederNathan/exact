@@ -30,6 +30,8 @@ mod clock_arm;
 mod covered;
 mod data;
 pub use data::{Capability, DataPath};
+#[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
+pub use submit::activation_input;
 
 /// The source declared by the live owner of a one-shot HTTP capability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +88,7 @@ mod development;
 #[cfg(all(exact_native, not(exact_core_no_std)))]
 mod dialogs;
 #[cfg(not(exact_core_no_std))]
-pub use clock_arm::PostedInputs;
+pub use clock_arm::{ParkedInput, PostedInputs};
 #[cfg(all(
     feature = "development",
     not(exact_core_no_std),
@@ -1242,6 +1244,8 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn map_calls<T>(&mut self, project: impl Fn(&Self, Call<Capability>, bool) -> T) -> Vec<T> {
+        #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
+        self.calls.drained.clear();
         let calls = self
             .session
             .as_mut()

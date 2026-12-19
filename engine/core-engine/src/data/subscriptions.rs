@@ -4,6 +4,14 @@ use super::*;
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<true, EDITS, ROUTES, SELECT>
 {
+    /// Pair pending calls with the gestures committed ahead of their host callbacks.
+    pub fn take_module_calls(
+        &mut self,
+    ) -> (Vec<Call<Capability>>, std::collections::BTreeSet<Ticket>) {
+        let drained = std::mem::take(&mut self.calls.drained);
+        (self.take_calls(), drained)
+    }
+
     /// The first sample is numbered 1. A rejected proposal consumes no sequence.
     /// A new resource generation gets a fresh ticket, even for an identical source.
     pub fn publish_module_value(

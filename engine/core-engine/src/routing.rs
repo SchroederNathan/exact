@@ -887,7 +887,7 @@ where
         if self.has_pending_dialog_show() {
             return Verdict::Dropped;
         }
-        if !self.queue.is_empty() || self.deadline().is_some() {
+        if !self.queue.is_empty() || self.timing.arm.has_parked() || self.deadline().is_some() {
             return Verdict::Dropped;
         }
         if let Some(want) = expected_visit {
@@ -898,7 +898,7 @@ where
         self.post(Event::Back)
     }
 
-    /// Dispatch verdict of the most recent input processed by `run()`, independent of any
+    /// Dispatch verdict of the most recent direct or parked input, independent of any
     /// unrelated due-timer refusal returned in the same turn.
     #[cfg(exact_dispatch_receipt)]
     pub fn last_dispatch_verdict(&self) -> Verdict {

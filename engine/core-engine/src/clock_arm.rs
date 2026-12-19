@@ -1,5 +1,7 @@
 //! Armed deadlines, live-clock ordering, and journal replay for [`CoreEngine`].
 use super::*;
+use alloc::rc::Rc;
+use core::cell::Cell;
 use exact_core_plan::MAX_CLOCK;
 
 pub(super) fn advance_to<const DATA: bool, const SELECT: u32>(
@@ -37,6 +39,53 @@ pub(super) enum InputMount {
     Retired,
 }
 
+/// Holding a transfer blocks synchronous drains until it runs or is dropped.
+/// Its arrival also sets a clock floor unless the transfer is canceled.
+pub struct ParkedInput {
+    item: Option<QueuedInput>,
+    owner: Construction,
+    mount: InputMount,
+    slot: Rc<ParkedSlot>,
+}
+
+struct ParkedSlot {
+    auth_epoch: u64,
+    arrival: Cell<Option<f64>>,
+}
+
+impl ParkedInput {
+    pub fn edits(&self, target: Target) -> bool {
+        match self.item.as_ref().map(|item| &item.event) {
+            // Observations validate their own mount during dispatch. A reader needs
+            // the recorded verdict even if the field has since been removed.
+            Some(Event::Observed { record, .. }) => {
+                record.session == self.owner.session
+                    && record.node == target.node
+                    && record.node_generation == target.generation
+                    && submit::field_edit(record)
+            }
+            Some(Event::Text { .. }) => matches!(self.mount, InputMount::Expected(t)
+                if (t.node, t.generation) == (target.node, target.generation)),
+            Some(Event::Shown {
+                input, generation, ..
+            }) => matches!(input.as_ref(),
+                Event::Text { node, .. } if (*node, *generation) == (target.node, target.generation)),
+            _ => false,
+        }
+    }
+
+    /// The companion no longer shows this target. Its arrival still orders due timers.
+    pub fn retire_target(&mut self) {
+        self.mount = InputMount::Retired;
+    }
+
+    /// Release the payload and its clock reading, keeping the scheduled turn in order.
+    pub fn cancel(&mut self) {
+        self.item = None;
+        self.slot.arrival.set(None);
+    }
+}
+
 /// Opaque queue carrier for transferring posted inputs across engine wrappers.
 pub struct PostedInputs {
     owner: Construction,
@@ -63,12 +112,39 @@ pub(super) struct ClockArm {
     pub(super) uncaptured_live: bool,
     pub(super) before_open: Option<Box<dyn FnMut() -> f64>>,
     last_arrival: Option<f64>,
+    slots: Vec<Rc<ParkedSlot>>,
     pub(super) turn_sample: Option<f64>,
 }
 
 impl ClockArm {
     pub(super) fn retire(&mut self) {
         self.active = false;
+    }
+
+    // Each transfer shares a slot with this engine until it runs or is dropped.
+    // The pool grows only to the high-water mark of the bounded input queue.
+    fn parked(&self) -> impl Iterator<Item = &Rc<ParkedSlot>> {
+        self.slots.iter().filter(|slot| Rc::strong_count(slot) > 1)
+    }
+
+    pub(super) fn has_parked(&self) -> bool {
+        self.parked().next().is_some()
+    }
+
+    fn hold(&mut self, auth_epoch: u64, arrival: Option<Arrival>) -> Rc<ParkedSlot> {
+        let value = ParkedSlot {
+            auth_epoch,
+            arrival: Cell::new(arrival.map(Arrival::ms)),
+        };
+        for slot in &mut self.slots {
+            if let Some(free) = Rc::get_mut(slot) {
+                *free = value;
+                return slot.clone();
+            }
+        }
+        let slot = Rc::new(value);
+        self.slots.push(slot.clone());
+        slot
     }
 
     pub(super) fn commit_arrival(&mut self, arrival: Option<Arrival>) {
@@ -119,6 +195,86 @@ where
     /// Whether the posted input queue is empty.
     pub fn posted_is_empty(&self) -> bool {
         self.queue.is_empty()
+    }
+
+    /// A companion must be able to hold all earlier posts and the new one.
+    /// Later direct posts retain the engine queue's independent capacity.
+    pub fn can_park_next_post(&self) -> bool {
+        self.queue.len() + self.timing.arm.parked().count() < QUEUE_BOUND
+    }
+
+    /// Transfer the oldest post without losing its arrival, masking or dismissal fence.
+    /// The companion runs transfers in order before explicitly running later posts.
+    /// A full companion leaves the next post in the engine queue.
+    pub fn park_input(&mut self) -> Option<ParkedInput> {
+        if self.timing.arm.parked().count() >= QUEUE_BOUND {
+            return None;
+        }
+        let item = self.queue.pop_front()?;
+        let session = self.session_id();
+        // A retained route can keep the same node and generation after a push.
+        // Shown wrappers already carry a target and check it during dispatch.
+        let mount = match &item.event {
+            Event::Press { node } | Event::Text { node, .. } => {
+                let revision = self.view.scene.snapshot().header.revision;
+                self.node_generation(*node)
+                    .map(|g| Target::new(revision, *node, g))
+            }
+            _ => None,
+        };
+        Some(ParkedInput {
+            slot: self
+                .timing
+                .arm
+                .hold(self.window.seen_auth_epoch, item.arrival),
+            item: Some(item),
+            owner: self.receiver.epoch.construction(session),
+            mount: mount.map_or(InputMount::Unchecked, InputMount::Expected),
+        })
+    }
+
+    /// Run a transferred input ahead of later posts, checking an image result after due work.
+    pub fn run_parked(
+        &mut self,
+        input: ParkedInput,
+        #[cfg(exact_native)] image: Option<(u32, &str)>,
+    ) -> Verdict {
+        self.run_parked_with_delivery(
+            input,
+            &mut false,
+            #[cfg(exact_native)]
+            image,
+        )
+    }
+
+    /// Like run_with_delivery, for a post held by a companion.
+    pub fn run_parked_with_delivery(
+        &mut self,
+        input: ParkedInput,
+        delivered: &mut bool,
+        #[cfg(exact_native)] image: Option<(u32, &str)>,
+    ) -> Verdict {
+        *delivered = false;
+        self.sync_auth_fence();
+        #[cfg(exact_dispatch_receipt)]
+        {
+            self.receiver.dispatched = Verdict::Idle;
+        }
+        let Some(item) = input.item else {
+            return Verdict::Dropped;
+        };
+        if let Err(v) = self.check_transfer(&input.owner, input.slot.auth_epoch) {
+            return v;
+        }
+        // The running input no longer blocks a drain or contributes to the clock floor.
+        drop(input.slot);
+        self.run_input(
+            item,
+            delivered,
+            input.mount,
+            #[cfg(exact_native)]
+            image,
+        )
     }
 
     fn check_transfer(&self, owner: &Construction, auth_epoch: u64) -> Result<(), Verdict> {
@@ -217,6 +373,15 @@ where
             }
     }
 
+    fn parked_arrival(&self) -> Option<f64> {
+        self.timing
+            .arm
+            .parked()
+            .filter(|slot| slot.auth_epoch == self.window.seen_auth_epoch)
+            .filter_map(|slot| slot.arrival.get())
+            .reduce(f64::max)
+    }
+
     pub(super) fn clock_floor(&self) -> f64 {
         let now = self.session.as_ref().map_or(0., Session::now);
         let committed = self
@@ -227,6 +392,7 @@ where
         self.queue
             .iter()
             .filter_map(|item| item.arrival.map(Arrival::ms))
+            .chain(self.parked_arrival())
             .fold(committed, f64::max)
     }
 
@@ -488,6 +654,7 @@ where
                     arrival_ms = self.timing.clock.as_mut().map(|sample| sample());
                 }
             } else if self.timing.arm.last_arrival.is_some()
+                || self.parked_arrival().is_some()
                 || self.queue.iter().any(|item| item.arrival.is_some())
             {
                 arrival = Arrival::try_from(self.clock_floor()).ok();

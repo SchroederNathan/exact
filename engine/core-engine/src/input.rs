@@ -258,6 +258,7 @@ where
             .map_err(|_| Verdict::AppRefused)
     }
 
+    #[cfg(exact_core_no_std)]
     pub(super) fn drain(&mut self) {
         while self.run() != Verdict::Idle {}
     }

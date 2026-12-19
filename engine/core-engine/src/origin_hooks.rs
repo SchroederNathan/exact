@@ -396,9 +396,12 @@ where
 
     /// Dispatch a development carrier's text input to the active field matching `test_id`,
     /// draining queued inputs first and returning whether the field is secure (`Some(secure)`),
-    /// or `Ok(None)` when no eligible text field has `test_id`.
+    /// or `Ok(None)` when no eligible text field has `test_id`. A parked input defers typing.
     pub fn type_from_host(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
         self.drain();
+        if self.timing.arm.has_parked() {
+            return Err(Verdict::OutOfOrder);
+        }
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
         let eligible = |slot: exact_core::SlotId| {
             let (kind, site) = self.view.sites.site(session.core(), slot)?;

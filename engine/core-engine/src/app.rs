@@ -397,8 +397,7 @@ where
             }
             Some((width, height))
         };
-        // Order modal resizes behind earlier posted input (e.g. a queued dismiss) just like
-        // `resize_with_sample` (`LLP 1172.005` synchronous-order invariant).
+        // Like resize_with_sample, run earlier posts first unless a companion holds the next turn.
         self.drain();
         let Some(session) = &mut self.session else {
             return Verdict::Idle;
