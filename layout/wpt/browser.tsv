@@ -175,6 +175,7 @@ css/css-flexbox/columns-height-set-via-top-bottom.html	pass	2	1
 css/css-flexbox/flex-aspect-ratio-img-column-011.html	pass	10	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-001.html	pass	4	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-002.html	pass	4	1
+css/css-flexbox/flex-basis-009.html	pass	1	1
 css/css-flexbox/flex-basis-014.html	pass	9	1
 css/css-flexbox/flex-basis-min-content-dynamic-001.html	pass	1	1
 css/css-flexbox/flex-item-contains-strict.html	pass	8	1
@@ -229,6 +230,7 @@ css/css-flexbox/intrinsic-size/col-wrap-percentage-001.html	pass	1	1
 css/css-flexbox/intrinsic-size/percentage-gap-001.html	pass	2	1
 css/css-flexbox/intrinsic-width-orthogonal-writing-mode.html	pass	3	1
 css/css-flexbox/justify-content-006.html	pass	1	1
+css/css-flexbox/justify-content-007.html	pass	1	1
 css/css-flexbox/justify-content_space-between-002.html	pass	1	1
 css/css-flexbox/multiline-min-max.html	pass	14	1
 css/css-flexbox/multiline-min-preferred-width.html	pass	1	1
@@ -236,6 +238,7 @@ css/css-flexbox/orthogonal-writing-modes-and-intrinsic-sizing.html	pass	2	1
 css/css-flexbox/percentage-heights-011.html	pass	1	1
 css/css-flexbox/percentage-heights-012.html	pass	10	1
 css/css-flexbox/percentage-max-width-cross-axis.html	pass	2	1
+css/css-flexbox/percentage-padding-001.html	pass	1	1
 css/css-flexbox/percentage-size-quirks-002.html	pass	2	1
 css/css-flexbox/percentage-size-quirks.html	pass	8	1
 css/css-flexbox/percentage-size.html	pass	8	1
