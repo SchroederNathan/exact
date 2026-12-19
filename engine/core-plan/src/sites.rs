@@ -500,7 +500,7 @@ pub(super) fn progress(p: &Plan, n: &NodesRow) -> Option<LayoutKind> {
         if b.kind == BindingKind::Prop
             && (b.id == PropId::Value as u16 || b.id == PropId::Start as u16)
         {
-            if exact_plan::bytecode::instructions_of(p.read_code_at(b.expr).0)
+            if exact_plan::bytecode::instructions_of(p.code_at(b.expr))
                 .any(|i| i.map_or(true, |ins| ins.op == Opcode::None))
             {
                 return None;

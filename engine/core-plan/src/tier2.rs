@@ -20,13 +20,13 @@ pub struct Tier2Promotion {
 }
 
 fn pushes_str(plan: &Plan, code: Code, target: &str) -> bool {
-    instructions_of(plan.read_code_at(code).0)
-        .flatten()
-        .any(|ins| {
-            ins.op.operands().iter().zip(ins.args).any(|(op, arg)| {
-                matches!(op, Operand::Str) && plan.str(StrId(arg as u32)) == target
-            })
-        })
+    instructions_of(plan.code_at(code)).flatten().any(|ins| {
+        ins.op
+            .operands()
+            .iter()
+            .zip(ins.args)
+            .any(|(op, arg)| matches!(op, Operand::Str) && plan.str(StrId(arg as u32)) == target)
+    })
 }
 
 /// Admission needs only the promoted sites. The build also reports why.
