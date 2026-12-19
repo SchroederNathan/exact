@@ -2,9 +2,11 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use crate::vocab::{NodeType, PropId};
+use crate::vocab::{NodeType, PropId, StyleId};
 use exact_core::layout_seam::LayoutKind;
-use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan, StrId};
+use exact_plan::{
+    BindingKind, BindingsRow, Code, EventKind, NodesId, NodesRow, Opcode, Plan, StrId,
+};
 
 pub(super) fn svg_part(n: &exact_plan::NodesRow) -> bool {
     NodeType::from_wire(n.node_type).is_some_and(|ty| ty == NodeType::SvgGroup || ty.is_svg_shape())
@@ -41,17 +43,35 @@ pub(super) fn enclosing_row(p: &Plan, node: &exact_plan::NodesRow) -> Option<Nod
     None
 }
 
+pub(super) fn literal_string(p: &Plan, code: Code) -> Option<&str> {
+    crate::direct(&p.code_at(code), Opcode::Str).map(|id| p.str(StrId(id)))
+}
+
+pub(super) fn styles<'p>(
+    p: &'p Plan,
+    node: &NodesRow,
+) -> impl Iterator<Item = (StyleId, BindingsRow)> + 'p {
+    node.bindings
+        .iter()
+        .map(|id| p.binding(id))
+        .filter(|b| b.kind == BindingKind::Style)
+        .filter_map(|b| Some((StyleId::from_bit(b.id.into())?, b)))
+}
+
 /// The text view must own a single paragraph and be the one drawing its lines.
 pub(super) fn native_paragraph<const SELECT: u32>(
     mounts: &crate::mounts::Mounts<'_, SELECT>,
     id: NodesId,
     glyph_sites: &mut Option<alloc::collections::BTreeSet<u32>>,
 ) -> bool {
+    use NodeType::{Control, Pressable, Text, TextInput};
     let p = mounts.plan;
     let promoted = glyph_sites.get_or_insert_with(|| {
-        crate::tier2_text_promotions(p, &Default::default())
-            .into_iter()
-            .map(|r| r.node)
+        p.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| crate::tier2::promotions(p, n).next().is_some())
+            .map(|(i, _)| i as u32)
             .collect()
     });
     for at in mounts.ancestors_until(Some(id), None, None, |_, _| false) {
@@ -60,28 +80,18 @@ pub(super) fn native_paragraph<const SELECT: u32>(
             || (at != id
                 && matches!(
                     NodeType::from_wire(node.node_type),
-                    Some(
-                        NodeType::Control
-                            | NodeType::Pressable
-                            | NodeType::Text
-                            | NodeType::TextInput
-                    )
+                    Some(Control | Pressable | Text | TextInput)
                 ))
         {
             return false;
         }
-        for binding in node.bindings.iter().map(|b| p.binding(b)) {
-            use crate::vocab::StyleId as S;
-            if binding.kind == BindingKind::Style
-                && matches!(
-                    S::from_bit(binding.id.into()),
-                    Some(S::OverflowWrap | S::TextAlign)
-                )
-                && !promoted.is_empty()
-                && crate::direct(&p.code_at(binding.expr), Opcode::Str).is_none()
-            {
-                return false;
-            }
+        if !promoted.is_empty()
+            && styles(p, &node).any(|(id, b)| {
+                matches!(id, StyleId::OverflowWrap | StyleId::TextAlign)
+                    && literal_string(p, b.expr).is_none()
+            })
+        {
+            return false;
         }
     }
     true
