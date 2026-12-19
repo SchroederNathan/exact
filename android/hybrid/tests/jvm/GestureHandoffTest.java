@@ -75,12 +75,29 @@ public final class GestureHandoffTest {
         send(c, ACTION_MOVE, 11, 121, -1, 0);
         send(c, ACTION_UP, 11, 122, -1, 0);
         expect("7:0:20", "7:3:0");
+        CanvasHandoffTest.run();
         System.out.println("GestureHandoffTest passed");
     }
 }
 
 final class Native {
     static final List<String> received = new ArrayList<>();
+
+    static long gestureCreate(double touchSlop) { return 1L; }
+    static void gestureDetachNode(long handle, long id) {}
+    static int gestureRegisterDsl(long handle, long id, String spec, boolean height) { return 1; }
+    static boolean gestureSyncReorder(long handle, byte[] data, double now) { return false; }
+
+    static boolean gestureHandoffBounds(long handle, long id, double[] bounds) {
+        bounds[1] = 100;
+        return true;
+    }
+
+    static boolean gestureSampleTransform(long handle, long id, double now, double[] sample) {
+        sample[2] = sample[4] = 1;
+        sample[5] = Double.NaN;
+        return false;
+    }
 
     static int gestureStepPointer(long handle, int id, int phase, double x, double y,
             double time, double leading, double trailing, long[] hits) {

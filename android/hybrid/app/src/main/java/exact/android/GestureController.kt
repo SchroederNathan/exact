@@ -70,6 +70,8 @@ class GestureController(
         PASS_THROUGH,
         CLAIMED,
         HANDOFF_SCROLL,
+        IGNORE_POINTER,
+        RELEASE_HANDOFF,
     }
 
     private enum class HandoffMode { NONE, UNDECIDED, SHEET, SCROLL, DRAINING }
@@ -161,7 +163,8 @@ class GestureController(
     private var handoffScrollId = 0
     private var handoffDownY = 0f
     private var handoffLastY = 0f
-    private var handoffPointerId = -1
+    internal var handoffPointerId = -1
+        private set
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -214,12 +217,13 @@ class GestureController(
     internal fun claimDrag(
         hit: CanvasHitResult?, event: MotionEvent, downX: Float, downY: Float, scrolling: Boolean,
     ): Boolean {
+        if (handoffMode != HandoffMode.NONE) return false
         val kind = registrations[activeTargetNodeId]?.kind
         if (kind != null && kind != 0) {
             if (reservesDrag(kind, event, downX, downY)) return true
             if (scrolling) cancelPointers(touchX(event), touchY(event), nowSeconds())
         }
-        if (!LAYOUT_PANS || gestureRecognized || reorderArmed || handoffMode != HandoffMode.NONE) return false
+        if (!LAYOUT_PANS || gestureRecognized || reorderArmed) return false
         return beginLayoutPan(hit, event, downX, downY) {
             if (activeHitChain.isNotEmpty()) cancelPointers(touchX(event), touchY(event), nowSeconds())
         }
@@ -231,7 +235,8 @@ class GestureController(
     }
 
     fun hasGestures(): Boolean =
-        (LAYOUT_PANS && hasActivePan) || registrations.isNotEmpty() || hasReorderLists() || reorderActive || liftedActive
+        (LAYOUT_PANS && hasActivePan) || registrations.isNotEmpty() || handoffMode != HandoffMode.NONE ||
+            hasReorderLists() || reorderActive || liftedActive
 
     fun transformFor(nodeId: Int): TransformState? {
         if (transforms.isEmpty() && scales.isEmpty() && reorderSiblingOffsets.isEmpty()) {
@@ -736,6 +741,9 @@ class GestureController(
         hitGestureChain: IntArray,
         hitScrollId: Int,
     ): TouchDecision {
+        if (handoffMode != HandoffMode.NONE && event.actionMasked != MotionEvent.ACTION_DOWN) {
+            return continueHandoff(event)
+        }
         val h = handle
         if (h == 0L || (!hasReorderLists() && !reorderActive && registrations.isEmpty())) {
             return TouchDecision.PASS_THROUGH
@@ -748,9 +756,6 @@ class GestureController(
         }
 
         if (registrations.isEmpty()) return TouchDecision.PASS_THROUGH
-        if (handoffMode != HandoffMode.NONE && event.actionMasked != MotionEvent.ACTION_DOWN) {
-            return continueHandoff(event)
-        }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -974,13 +979,13 @@ class GestureController(
         val terminal = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
         if (handoffMode == HandoffMode.DRAINING) {
             if (terminal) resetTouchState()
-            return TouchDecision.CLAIMED
+            return TouchDecision.IGNORE_POINTER
         }
         val pid = handoffPointerId
         val index = event.findPointerIndex(pid)
         if (index >= 0 && (action == MotionEvent.ACTION_POINTER_DOWN ||
                 action == MotionEvent.ACTION_POINTER_UP && event.actionIndex != index)
-        ) return TouchDecision.CLAIMED
+        ) return TouchDecision.IGNORE_POINTER
         val nowS = nowSeconds()
         val x = if (index < 0) 0f else touchX(event, index)
         val y = if (index < 0) 0f else touchY(event, index)
@@ -996,7 +1001,8 @@ class GestureController(
             resetTouchState()
             // A remaining finger never inherits the original sheet or scroll contact.
             if (!terminal) handoffMode = HandoffMode.DRAINING
-            if (!terminal || claimed) return TouchDecision.CLAIMED
+            if (!terminal || (index < 0 && action == MotionEvent.ACTION_UP)) return TouchDecision.RELEASE_HANDOFF
+            if (claimed) return TouchDecision.CLAIMED
             return if (scrolling) TouchDecision.HANDOFF_SCROLL else TouchDecision.PASS_THROUGH
         }
         if (action != MotionEvent.ACTION_MOVE) return TouchDecision.PASS_THROUGH
@@ -1240,6 +1246,7 @@ class GestureController(
     }
 
     fun destroy() {
+        resetTouchState()
         if (LAYOUT_PANS) cancelLayoutPan()
         hostView.removeCallbacks(deadlineRunnable)
         pendingDeadlineS = -1.0

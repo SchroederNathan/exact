@@ -150,6 +150,11 @@ public class View {
         screenLoc[0] = x;
         screenLoc[1] = y;
     }
+    public Runnable frameForTest;
+    public void setFocusable(boolean value) {}
+    public void setFocusableInTouchMode(boolean value) {}
+    public void postInvalidateOnAnimation() { invalidate(); }
+    public void postOnAnimation(Runnable task) { frameForTest = task; }
     public void invalidate() { invalidateCount++; }
     public void clearFocus() { clearFocusCount++; }
     public boolean post(Runnable r) {
@@ -157,7 +162,10 @@ public class View {
         return true;
     }
     public boolean postDelayed(Runnable r, long delay) { return true; }
-    public boolean removeCallbacks(Runnable r) { return true; }
+    public boolean removeCallbacks(Runnable r) {
+        if (frameForTest == r) frameForTest = null;
+        return true;
+    }
     public boolean isAttachedToWindow() { return attachedToWindow; }
     public void setAttachedToWindowForTest(boolean a) { attachedToWindow = a; }
     public boolean isShown() { return visibility == VISIBLE; }

@@ -9,6 +9,9 @@ public class Context {
     private final AccessibilityManager accessibilityManager = new AccessibilityManager();
     private String pkg = "dev.exact.test";
 
+    public int edgePulls;
+    public int edgeReleases;
+
     public Resources getResources() { return resources; }
     public String getPackageName() { return pkg; }
     public void setPackageNameForTest(String name) { pkg = name; }

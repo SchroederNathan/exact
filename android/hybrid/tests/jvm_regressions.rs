@@ -388,7 +388,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         "kotlinc full + AndroidHybridRegressionTest",
     );
 
-    // Use the compiled controller and replace only the framework and JNI boundaries.
+    // Run the compiled controller and canvas with framework, image and JNI stand-ins.
     let gesture_classes = stage.0.join("gesture-classes");
     let mut gestures = vec![root.join("android/hybrid/tests/jvm/GestureHandoffTest.java")];
     collect_files(
@@ -398,6 +398,11 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         &mut gestures,
     );
     gestures.push(root.join("android/hybrid/tests/jvm/stubs/android/graphics/Matrix.java"));
+    gestures.push(root.join("android/hybrid/tests/jvm/stubs/android/widget/OverScroller.java"));
+    gestures.push(
+        root.join("android/hybrid/tests/jvm/gesture_stubs/exact/android/images/ImageStore.java"),
+    );
+    gestures.push(root.join("android/hybrid/tests/jvm/CanvasHandoffTest.java"));
     let gesture_cp = format!("{}:{}:{full_cp}", full_classes.display(), stdlib.display());
     run_checked(
         Command::new("javac")

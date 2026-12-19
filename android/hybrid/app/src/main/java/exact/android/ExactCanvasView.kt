@@ -15,6 +15,7 @@ import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.EdgeEffect
 import android.widget.OverScroller
+import exact.android.GestureController.TouchDecision
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -235,6 +236,10 @@ class ExactCanvasView(
         dragging = false
         activeScrollAxis = SCROLL_AXIS_NONE
         downHit = null
+        releaseEdges()
+    }
+
+    private fun releaseEdges() {
         topEdge.onRelease()
         bottomEdge.onRelease()
         leftEdge.onRelease()
@@ -1131,27 +1136,42 @@ class ExactCanvasView(
                 }
             }
         }
+        // The controller retires its owner on lift. Keep the id for the canvas release.
+        val pan = LAYOUT_PANS && gestures.hasActivePan
+        val route = action != MotionEvent.ACTION_DOWN && !pan && gestures.hasGestures()
+        val owner = if (route) gestures.handoffPointerId else -1
+        val decision = if (route) {
+            gestures.onTouchEvent(event, SceneNode.EMPTY_INTS, activeScrollId)
+        } else TouchDecision.PASS_THROUGH
+        if (decision == TouchDecision.IGNORE_POINTER) {
+            cancelActivePress()
+            return true
+        }
+        val index = if (owner < 0) 0 else event.findPointerIndex(owner)
         val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
-        val x = gestures.touchX(event)
-        val y = gestures.touchY(event)
-        gestures.addTouchSample(tracker, event, x, y)
-
-        if (action != MotionEvent.ACTION_DOWN && gestures.hasGestures()) {
-            val claimed = (LAYOUT_PANS && gestures.continueLayoutPan(event, velocityTracker)) ||
-                gestures.onTouchEvent(event, SceneNode.EMPTY_INTS, activeScrollId) == GestureController.TouchDecision.CLAIMED
-            if (claimed && action != MotionEvent.ACTION_CANCEL) {
-                if (LAYOUT_PANS) downHit?.discardPans()
-                dragging = false
-                cancelActivePress()
-                lastX = x
-                lastY = y
-                if (action == MotionEvent.ACTION_UP) {
-                    downHit = null
-                    velocityTracker?.recycle()
-                    velocityTracker = null
-                }
-                return true
-            }
+        val x = if (index < 0) 0f else gestures.touchX(event, index)
+        val y = if (index < 0) 0f else gestures.touchY(event, index)
+        // setLocation shifts every pointer relative to index zero. Never move it to the owner.
+        if (index == 0) gestures.addTouchSample(tracker, event, x, y)
+        if (index > 0) gestures.addTouchSample(tracker, event, gestures.touchX(event), gestures.touchY(event))
+        if (decision == TouchDecision.RELEASE_HANDOFF) {
+            if (LAYOUT_PANS) downHit?.discardPans()
+            cancelActivePress()
+            if (draggingScroll) releaseScroll(owner, index)
+            finishTouch()
+            return true
+        }
+        val claimed = decision == TouchDecision.CLAIMED ||
+            (LAYOUT_PANS && pan && gestures.continueLayoutPan(event, tracker))
+        if (claimed && (action != MotionEvent.ACTION_CANCEL || owner >= 0)) {
+            if (LAYOUT_PANS) downHit?.discardPans()
+            if (owner >= 0 && dragging) cancelScroll() // Sheet took over at the top of the list.
+            dragging = false
+            cancelActivePress()
+            lastX = x
+            lastY = y
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) finishTouch()
+            return true
         }
         when (action) {
             MotionEvent.ACTION_DOWN -> {
@@ -1237,7 +1257,7 @@ class ExactCanvasView(
                     dragging = true
                     cancelActivePress()
                 }
-                if (dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE) {
+                if (draggingScroll) {
                     val node = scene.nodes[activeScrollId]
                     if (node != null) {
                         val across = activeScrollAxis == SCROLL_AXIS_X
@@ -1267,24 +1287,8 @@ class ExactCanvasView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                if (dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE) {
-                    topEdge.onRelease()
-                    bottomEdge.onRelease()
-                    leftEdge.onRelease()
-                    rightEdge.onRelease()
-                    velocityTracker?.computeCurrentVelocity(1000, maxFlingVel.toFloat())
-                    val node = scene.nodes[activeScrollId]
-                    val across = activeScrollAxis == SCROLL_AXIS_X
-                    val velocity = velocityTracker?.let { if (across) -it.xVelocity else -it.yVelocity } ?: 0f
-                    if (node != null && scroller.releaseScroll(scene, node, across, velocity, minFlingVel, density)) {
-                        flinging = true
-                        flingGeneration = node.generation
-                        reportVelocity(velocity)
-                        postOnAnimation(flingRunnable)
-                    } else {
-                        reportVelocity(0f)
-                        flushDeferredScroll()
-                    }
+                if (draggingScroll) {
+                    releaseScroll(owner, index)
                 } else if (shouldFirePressOnUp(
                         dragging = dragging,
                         downTargetId = downTargetId,
@@ -1302,32 +1306,59 @@ class ExactCanvasView(
                 } else if (downTargetId != 0 && rippleNodeId == downTargetId) {
                     clearPressRipple()
                 }
-                dragging = false
-                if (!flinging) activeScrollAxis = SCROLL_AXIS_NONE
-                downHit = null
-                downTargetId = 0
-                downTargetGen = 0
-                velocityTracker?.recycle()
-                velocityTracker = null
+                finishTouch()
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                dragging = false
-                activeScrollAxis = SCROLL_AXIS_NONE
-                downHit = null
                 cancelActivePress()
-                topEdge.onRelease()
-                bottomEdge.onRelease()
-                leftEdge.onRelease()
-                rightEdge.onRelease()
-                reportVelocity(0f)
-                flushDeferredScroll()
-                velocityTracker?.recycle()
-                velocityTracker = null
+                cancelScroll()
+                finishTouch()
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private val draggingScroll get() = dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE
+
+    private fun releaseScroll(owner: Int, index: Int) {
+        releaseEdges()
+        val node = scene.nodes[activeScrollId]
+        val across = activeScrollAxis == SCROLL_AXIS_X
+        val velocity = if (index < 0) 0f else velocityTracker?.let {
+            it.computeCurrentVelocity(1000, maxFlingVel.toFloat())
+            when {
+                owner < 0 -> if (across) -it.xVelocity else -it.yVelocity
+                across -> -it.getXVelocity(owner)
+                else -> -it.getYVelocity(owner)
+            }
+        } ?: 0f
+        if (node != null && scroller.releaseScroll(scene, node, across, velocity, minFlingVel, density)) {
+            flinging = true
+            flingGeneration = node.generation
+            reportVelocity(velocity)
+            postOnAnimation(flingRunnable)
+        } else {
+            reportVelocity(0f)
+            flushDeferredScroll()
+        }
+    }
+
+    private fun cancelScroll() {
+        activeScrollAxis = SCROLL_AXIS_NONE
+        releaseEdges()
+        reportVelocity(0f)
+        flushDeferredScroll()
+    }
+
+    private fun finishTouch() {
+        dragging = false
+        if (!flinging) activeScrollAxis = SCROLL_AXIS_NONE
+        downHit = null
+        downTargetId = 0
+        downTargetGen = 0
+        velocityTracker?.recycle()
+        velocityTracker = null
     }
 
     private fun hitTest(xDp: Float, yDp: Float): CanvasHitResult =
