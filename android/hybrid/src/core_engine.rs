@@ -70,59 +70,46 @@ fn from_plan(
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
 ) -> Result<CoreEngine, String> {
-    // Product links handle admission. The dynamic reader also needs the projections compiled into this host.
-    #[cfg(all(not(exact_core_product), not(exact_canvas_images)))]
-    if exact_core_link::plan_uses_images(plan) {
-        return Err(
-            "plan uses node.Image, which requires --cfg exact_canvas_images on android/hybrid"
-                .into(),
-        );
-    }
-    #[cfg(all(not(exact_core_product), not(exact_video)))]
-    if exact_core_link::plan_uses_video(plan) {
-        return Err(
-            "plan uses node.Video, which requires --cfg exact_video on android/hybrid".into(),
-        );
-    }
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_date_input))))]
-    if exact_core_plan::needs_date_picker(plan) {
-        return Err("date inputs require --cfg exact_native --cfg exact_date_input".into());
-    }
-    #[cfg(all(not(exact_core_product), not(exact_dialogs)))]
-    if exact_core_link::plan_uses_dialogs(plan) {
-        return Err(
-            "plan uses native dialogs, which requires --cfg exact_native --cfg exact_dialogs on android/hybrid"
-                .into(),
-        );
-    }
-    #[cfg(all(not(exact_core_product), not(exact_vectors)))]
-    if exact_core_link::plan_uses_vectors(plan) {
-        return Err("inline SVG requires --cfg exact_vectors on Android".into());
-    }
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_layout_motion))))]
-    if exact_core_plan::presentation::uses_layout_motion(plan) {
-        return Err("Android layout transitions require the layout motion presenter".into());
-    }
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_transforms))))]
-    if exact_core_link::plan_uses_android_transforms(plan) {
-        return Err("Android transforms require --cfg exact_native --cfg exact_transforms".into());
-    }
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_hrefs))))]
-    if exact_core_link::plan_uses_hrefs(plan) {
-        return Err("Android external links require --cfg exact_native --cfg exact_hrefs".into());
-    }
     #[cfg(not(exact_core_product))]
-    check_colour_boot_admission(
-        plan,
-        cfg!(exact_dynamic_colours),
-        cfg!(all(exact_native, exact_scene_admission)),
-    )?;
-    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_native_views))))]
-    if exact_core_link::plan_uses_native_views(plan) {
-        return Err(
-            "plan uses node.NativeView, which requires --cfg exact_native --cfg exact_native_views on android/hybrid"
-                .into(),
-        );
+    {
+        // Product links check the selected presenters at link time.
+        macro_rules! require {
+            ($($enabled:meta => $uses:path, $message:literal;)+) => {
+                $(
+                    #[cfg(not($enabled))]
+                    if $uses(plan) {
+                        return Err($message.into());
+                    }
+                )+
+            };
+        }
+        require! {
+            exact_canvas_images => exact_core_link::plan_uses_images,
+                "plan uses node.Image, which requires --cfg exact_canvas_images on android/hybrid";
+            exact_video => exact_core_link::plan_uses_video,
+                "plan uses node.Video, which requires --cfg exact_video on android/hybrid";
+            all(exact_native, exact_date_input) => exact_core_plan::needs_date_picker,
+                "date inputs require --cfg exact_native --cfg exact_date_input";
+            exact_dialogs => exact_core_link::plan_uses_dialogs,
+                "plan uses native dialogs, which requires --cfg exact_native --cfg exact_dialogs on android/hybrid";
+            exact_vectors => exact_core_link::plan_uses_vectors,
+                "inline SVG requires --cfg exact_vectors on Android";
+        }
+        require! {
+            all(exact_native, exact_transforms) => exact_core_link::plan_uses_android_transforms,
+                "Android transforms require --cfg exact_native --cfg exact_transforms";
+            all(exact_native, exact_hrefs) => exact_core_link::plan_uses_hrefs,
+                "Android external links require --cfg exact_native --cfg exact_hrefs";
+        }
+        check_colour_boot_admission(
+            plan,
+            cfg!(exact_dynamic_colours),
+            cfg!(all(exact_native, exact_scene_admission)),
+        )?;
+        require! {
+            all(exact_native, exact_native_views) => exact_core_link::plan_uses_native_views,
+                "plan uses node.NativeView, which requires --cfg exact_native --cfg exact_native_views on android/hybrid";
+        }
     }
     #[cfg(not(exact_local_calls))]
     if plan
