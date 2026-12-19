@@ -115,8 +115,8 @@ use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
 pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
 pub use swift_hooks::{
-    emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, TIER2_TEXT_C_HEADER,
-    WORKER_ENGINE_C_HEADER,
+    emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, standalone_search_hooks,
+    TIER2_TEXT_C_HEADER, WORKER_ENGINE_C_HEADER,
 };
 pub mod resident;
 pub mod seed_patches;
@@ -515,8 +515,9 @@ fn build_at(
         viewport |= crate::selection::viewport(&plan) || fold_env || owner.scroll_geometry;
         let search = reloadable || crate::selection::header_search(&plan);
         own.bar_menus |= reloadable;
-        own.arrangement = owner.arrangement;
+        own.arrangement = owner.arrangement || owner.route_bar;
         nav_chrome |= own.bar_menus
+            || owner.route_bar
             || search
             || crate::selection::navigation_chrome(&plan)
             || hosts.native_tab_bar
@@ -564,10 +565,6 @@ fn build_at(
         let textarea = field && (reloadable || crate::selection::textarea(&plan));
         let growing_textarea =
             textarea && (reloadable || crate::selection::growing_textarea(&plan));
-        if growing_textarea {
-            sources.push(root().join("apple/swift/GrowingTextArea.swift"));
-        }
-        captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, textarea);
         field_policy = reloadable || crate::selection::field_policy(&plan);
         let resident_submit = resident.is_some() && !canvas;
         let field_submit = resident_submit
@@ -676,11 +673,11 @@ fn build_at(
         }
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
+            if owner.bar_width {
+                sources.push(root().join("apple/swift/AdjacentBar.swift"));
+            }
             if owner.sidebar && paths::sdk_version(&sdk)? >= (27, 0) {
                 sources.push(root().join("apple/swift/TabSidebar.swift"));
-            }
-            if owner.samples_bands() {
-                sources.push(root().join("apple/swift/NativeChain.swift"));
             }
         }
         own.register(
@@ -792,6 +789,20 @@ fn build_at(
             && !scene_admission
             && dialogs.is_none()
             && selected_inputs.is_some();
+        let dialog_sheet = alerts
+            && !canvas
+            && origin.is_none()
+            && !worker_engine
+            && (reloadable || crate::selection::dialog_sheet(&plan));
+        if dialog_sheet {
+            sources.push(root().join("apple/swift/DialogOwner.swift"));
+        }
+        if dialog_sheet || (owner.enabled && navigation) {
+            sources.push(root().join("apple/swift/ControllerSample.swift"));
+            if owner.samples_bands() {
+                sources.push(root().join("apple/swift/NativeChain.swift"));
+            }
+        }
         if worker_engine {
             header += swift_hooks::WORKER_ENGINE_C_HEADER;
             sources.push(root().join("apple/worker/CoreTextMeasure.swift"));
@@ -815,8 +826,7 @@ fn build_at(
         );
         input_catalogue = selected_inputs.is_some();
         let captured = selected_inputs.is_some() && origin.is_none();
-        let placement =
-            list_placement::select(&plan, captured, companion, resident.is_some(), &mut sources)?;
+        let placement = list_placement::select(&plan, captured, resident.is_some(), &mut sources)?;
         if let Some(selected) = selected_inputs.filter(|_| origin.is_none()) {
             if !app_worlds.is_empty() {
                 selected.emit_worlds(&mut header, &mut registry);
@@ -832,13 +842,14 @@ fn build_at(
                     companion,
                     accessible: accessibility,
                     navigation,
+                    dialog_sheet,
                     core_in_app: navigation && own.is_core(),
                     styled: text_styles,
                     worker: worker_engine,
                 },
             );
             if placement {
-                list_placement::emit(selected.prefix(), &mut header, &mut registry);
+                list_placement::emit(selected, companion, &mut header, &mut registry);
             }
         }
         if authored_inert && !accessibility {
@@ -854,12 +865,8 @@ fn build_at(
         let mut create = match (resident.is_some(), selected_inputs, text_styles) {
             (true, _, true) => "exact_host_styled_session".to_owned(),
             (true, _, false) => "exact_host_session".to_owned(),
-            (false, Some(selected), _) => {
-                let prefix = if companion {
-                    selected.image_prefix()
-                } else {
-                    selected.prefix()
-                };
+            (false, Some(_), _) => {
+                let prefix = CapturedInputs::publisher(companion);
                 let style = if text_styles { "_styled" } else { "" };
                 let scroll = if scroll || reports { "_inputs" } else { "" };
                 format!("{prefix}create{style}{scroll}")
@@ -950,6 +957,7 @@ fn build_at(
         sharing::emit(
             selected_inputs,
             sharing::Commands {
+                companion,
                 field_drain: field && field_commands,
                 select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
                 replace_text: (reloadable && captured) || sharing::uses_replace_text(&plan),
@@ -1046,6 +1054,10 @@ fn build_at(
         );
         own.set_ibex_carrier(ibex_carrier);
         delivery_json = delivery::prepare(app_dir, &mut header, &mut sources, &own.packages)?;
+        own.delivery_check = delivery_json.is_some();
+        if let Some((_, message)) = delivery::check_ios(&plan, || Ok(own.delivery_check)) {
+            return Err(message.into());
+        }
         own.select_plan_updates(delivery_json.is_some() || resident.is_some());
         auth = auth::prepare(&manifest, &mut header, &mut sources)?;
         if test_identifiers {
@@ -1157,7 +1169,7 @@ fn build_at(
             development,
             dynamic_core,
         );
-        hooks.select_header_search(search && origin.is_none(), &mut sources);
+        hooks.select_editors(search && origin.is_none(), keyboard_host, &mut sources);
         hooks.select_chrome_extras(nav_chrome, &plan, reloadable, &mut sources);
         hooks.select_menus(
             &mut registry,
@@ -1177,6 +1189,9 @@ fn build_at(
         hooks.emit(&mut registry);
         let haptic_commands = own.select_haptic_commands(&plan, &hooks);
         let prefix = haptics::action_prefix(origin.as_ref(), selected_inputs, worker_engine);
+        if own.delivery_check {
+            delivery::link_checks(prefix, &mut header, &mut registry);
+        }
         hooks.select_foreground_blur(&plan, reloadable, &mut registry, &mut sources);
         if own.clipboard_writer {
             clipboard::link(prefix, &mut header, &mut registry, &mut sources);

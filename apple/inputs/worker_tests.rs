@@ -1367,3 +1367,9 @@ mod wakelock;
 #[cfg(all(exact_native, exact_host_appkit))]
 #[path = "tests/system_scheme.rs"]
 mod system_scheme;
+
+#[path = "worker_retention_tests.rs"]
+mod retention;
+
+#[path = "worker_batch_tests.rs"]
+mod batch_tests;

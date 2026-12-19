@@ -611,6 +611,26 @@ fn package_views_select_shown_input_before_a_view_mounts() {
 }
 
 #[test]
+fn navigation_observers_follow_module_selection_without_pulling_in_views() {
+    for (native_views, app_modules) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let mut swift = String::new();
+        SwiftHooks {
+            native_views,
+            app_modules,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut swift);
+        assert_eq!(
+            swift.matches("func projectNativeNavigationItem(").count(),
+            usize::from(native_views || app_modules),
+            "native_views={native_views} app_modules={app_modules}"
+        );
+        assert_eq!(swift.contains("SceneNativeViewContainer"), native_views);
+    }
+}
+
+#[test]
 fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
     use super::publication::ProductNames;
 
@@ -1019,4 +1039,65 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
         include_str!("../../../../apps/hello/app.contract"),
         false
     ));
+}
+
+#[test]
+fn only_search_inputs_select_the_search_editor() {
+    let hello = contract::compile(include_str!("../../../../apps/hello/app.contract")).unwrap();
+    let mut sources = Vec::new();
+    let mut hello_hooks = SwiftHooks {
+        field: crate::selection::native(&hello, "Field"),
+        ..Default::default()
+    };
+    hello_hooks.configure_window_hosts(&hello, false, false, false, false, false);
+    hello_hooks.select_editors(false, false, &mut sources);
+    assert!(!hello_hooks.search_field && sources.is_empty());
+
+    for (ty, padded, reloadable, selected) in [
+        (r#""text""#, false, false, false),
+        (r#"(secure ? "password" : "text")"#, true, false, false),
+        (r#""search""#, false, false, true),
+        (r#""SEARCH""#, false, false, true),
+        (r#"(secure ? "text" : "search")"#, true, false, true),
+        (r#""text""#, true, true, true),
+    ] {
+        let padding = if padded { " padding=8" } else { "" };
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state secure = false
+  view:
+    input type={ty}{padding} placeholder="Code" aria-label="Code"
+"#,
+        ))
+        .unwrap();
+        let mut hooks = SwiftHooks {
+            field: crate::selection::native(&plan, "Field"),
+            native_hints: crate::selection::native_hints(&plan),
+            padded_fields: crate::selection::field_insets(&plan),
+            ..Default::default()
+        };
+        let mut sources = Vec::new();
+        hooks.configure_window_hosts(&plan, false, false, false, false, reloadable);
+        hooks.select_editors(false, true, &mut sources);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
+        assert!(links.contains("func applyTextInputHints("));
+        assert_eq!(linked("SearchField.swift"), selected, "{ty}");
+        assert_eq!(
+            linked("InsetSearchTextField.swift"),
+            selected && padded,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("return singleLineFieldType("),
+            selected,
+            "{ty}"
+        );
+        assert_eq!(
+            links.contains("typealias PlatformSearchField"),
+            selected && !padded,
+            "{ty}"
+        );
+    }
 }

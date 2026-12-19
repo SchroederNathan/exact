@@ -90,9 +90,10 @@ mod queries;
 pub const ANDROID_URL_BRIDGE: bool = cfg!(exact_android_open_url);
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
-    any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
-    haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    open_url_required, root_font_command_required, surface_resource_reads,
+    any_command, app_source_names, app_sources, back_guards_required, delivery_check_key,
+    dialog_commands_required, haptic_commands_required, has_app_sources, list_seek_required,
+    needs_dialogs, never_wakes, open_url_required, root_font_command_required,
+    surface_resource_reads,
 };
 mod regions;
 mod sites;
@@ -114,10 +115,11 @@ pub use exact_scroll_placement::{
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, geometry_chrome, geometry_keyboard,
-    geometry_keyboard_guide, geometry_view, is_carryable_root_slot, mouse_record, needs_session,
-    plain_text_root, types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock,
-    Session, TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
+    geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
+    is_carryable_root_slot, mouse_record, needs_session, plain_text_root, types_compatible,
+    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
+    TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -509,10 +511,14 @@ impl Links {
             {
                 return Some(Lower::Metadata);
             }
+            #[cfg(any(not(exact_core_product), exact_delivery_check))]
+            if host == AdmissionHost::UIKit && key == DELIVERY_CHECK_KEY {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
                 && self.native.is_some_and(|tables| tables.live_delivery)
-                && key == "command.deliveryCheck"
+                && key == DELIVERY_CHECK_KEY
             {
                 return Some(Lower::Metadata);
             }
@@ -664,7 +670,7 @@ impl Links {
 pub mod lists;
 mod rows;
 mod support;
-pub use support::PAGE_ZOOM_COMMAND;
+pub use support::{DELIVERY_CHECK, DELIVERY_CHECK_KEY, PAGE_ZOOM_COMMAND};
 mod tags;
 mod terminal;
 mod translate;

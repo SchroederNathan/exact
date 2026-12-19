@@ -11,6 +11,24 @@ static NAVIGATION: LazyLock<exact_plan::Plan> = LazyLock::new(|| {
 });
 
 #[test]
+fn bitmap_cache_links_only_for_scroll_or_shadow_plans() {
+    for (body, expected) in [
+        (r#"text "Plain""#, false),
+        ("scroll height=80", true),
+        (r#"column box-shadow="0 2px 6px black""#, true),
+    ] {
+        let plan = contract::compile(&format!("component App\n  view\n    {body}\n")).unwrap();
+        let cfg = MacosAppConfig::defaults_for("bitmaps");
+        let (_, links) = emit_links(&select_for_plan(&plan, &cfg, true));
+        assert_eq!(
+            links.contains("class MacImageClockCache"),
+            expected,
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn authored_scroll_positions_select_the_writer_on_both_owners() {
     let positions = contract::compile(include_str!("mail/positions.contract")).unwrap();
     for worker in [true, false] {
@@ -34,13 +52,21 @@ fn authored_scroll_positions_select_the_writer_on_both_owners() {
 }
 
 #[cfg(target_os = "macos")]
-fn vector_sources() -> String {
+fn vector_sources(full_text: bool) -> String {
     let borders = include_str!("../swift/Borders.swift");
     let text = include_str!("../swift/Text.swift");
     let zoom = include_str!("../swift/PageZoom.swift");
     [
-        &borders[..borders.find("func macPaintMatches").unwrap()],
-        &text[text.find("func macViewAppearance").unwrap()..],
+        if full_text {
+            borders
+        } else {
+            &borders[..borders.find("func macPaintMatches").unwrap()]
+        },
+        if full_text {
+            text
+        } else {
+            &text[text.find("func macViewAppearance").unwrap()..]
+        },
         &zoom[zoom.find("@MainActor func macRasterScale(").unwrap()..],
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
@@ -52,13 +78,22 @@ fn vector_sources() -> String {
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
-    run_appkit(&[
-        &vector_sources(),
+    let recycle = include_str!("../swift/RowRecycle.swift");
+    let cache = &recycle[recycle.find("struct MacTextImageKey").unwrap()..];
+    let source = [
+        &vector_sources(true),
+        include_str!("../swift/DeferredDisplays.swift"),
+        include_str!("../swift/BitmapCache.swift"),
+        cache,
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
         include_str!("RowDrawing.swift"),
-    ]);
+        include_str!("RowCacheIdle.swift"),
+    ]
+    .join("\n");
+    let (header, _) = exact_apple_tool::build::scene_headers(false, true, true, true, false, true);
+    run_swift(&source, Some(header));
 }
 
 #[cfg(target_os = "macos")]
@@ -88,8 +123,9 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         ..links.find("struct ScrollPositionWrites").unwrap()];
     run_appkit(&[
         &format!("enum Plain {{\n{stub}\n}}"),
-        include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),
+        include_str!("../swift/ZoomScroll.swift"),
         &scroll,
         include_str!("../swift/InspectorReader.swift"),
         include_str!("../swift/ScrollReports.swift"),
@@ -99,6 +135,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../swift/Reveal.swift"),
         include_str!("ScrollInsets.swift"),
         include_str!("SheetClearance.swift"),
+        include_str!("ZoomScroll.swift"),
         include_str!("ListPlacementRows.swift"),
     ]);
 }
@@ -185,6 +222,7 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     let cfg = MacosAppConfig::defaults_for("apple-navigation");
     let selected = select_for_plan(&NAVIGATION, &cfg, true);
     let (_, swift) = emit_links(&selected);
+    assert!(!swift.contains(include_str!("../swift/ZoomScroll.swift")));
     assert!(swift.contains("exact_session_navigation_clearance("));
     assert!(swift.contains("row.scroll != 0"));
     assert!(selected.scroll_indicators);
@@ -290,6 +328,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
 #[test]
 fn route_owner_retry_keeps_the_latest_sample_or_clear_for_the_live_generation() {
     run_appkit(&[
+        include_str!("../swift/ActualSize.swift"),
         include_str!("../swift/PlainSheet.swift"),
         include_str!("../swift/RouteOwners.swift"),
         include_str!("RouteOwnerDelivery.swift"),
@@ -406,7 +445,7 @@ let wire2 = Data({:?}).base64EncodedString()
         selected.archive_plan.tier2,
     );
     let source = [
-        &vector_sources(),
+        &vector_sources(false),
         scene_swift,
         vector_links,
         &inputs,

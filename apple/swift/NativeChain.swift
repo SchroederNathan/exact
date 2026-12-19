@@ -1,15 +1,15 @@
 import UIKit
 
 @MainActor
-func watchOwnerEdge(_ content: SceneContent) {
+func watchOwnerEdge(_ content: UIView, changed: @escaping @MainActor () -> Void) {
   guard readsVerticalBarEdge else { return }
-  // The registration ends with this view. Resolve the current mount on delivery.
-  _ = FoldHost.observeBarEdge(content) { [weak content] in
-    if let content { content.host?.scheduleOwnerReport(content) }
-  }
+  _ = FoldHost.observeBarEdge(content, changed: changed)
 }
 
 @inline(__always) private func sampleTabSidebar<T: UIView>(_: T, _: UIViewController) -> UInt8 { 0 }
+
+@inline(__always) private func readAdjacentBar<T: UIViewController>(_: T, _: inout ExactNativeBand)
+{}
 
 // Snapshot the hierarchy with the allocation, without loading offscreen controllers.
 @MainActor
@@ -22,6 +22,7 @@ func reportController(
   let sidebar = sampleTabSidebar(host, controller)
   guard readsNativeHierarchy else {
     var owner = ownerBand(controller.viewIfLoaded, sidebar: sidebar)
+    readAdjacentBar(controller, &owner)
     return exact_session_update_controller_chain(
       session, id, sample, left, right, keyboard, regions, &owner, 1)
   }
@@ -43,6 +44,7 @@ func reportController(
         : nativeBand(owner.viewIfLoaded, kinds: kinds))
     current = owner.parent
   }
+  readAdjacentBar(controller, &entries[0])
   if let presenter = controller.presentingViewController {
     entries.append(nativeBand(presenter.viewIfLoaded, relation: 1))
   }
