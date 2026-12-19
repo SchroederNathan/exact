@@ -203,18 +203,16 @@ pub(crate) fn font_family_stack(plan: &Plan, text: &str) -> Option<u16> {
     if let Ok(index) = trimmed.strip_prefix('#').unwrap_or(trimmed).parse::<u16>() {
         return (usize::from(index) < plan.stacks.len()).then_some(index);
     }
-    let parse_generic = |s: &str| -> Option<K> {
-        match s.to_ascii_lowercase().as_str() {
-            "system-ui" | "-apple-system" => Some(K::SystemUi),
-            "ui-sans-serif" => Some(K::UiSansSerif),
-            "sans-serif" => Some(K::SansSerif),
-            "ui-serif" => Some(K::UiSerif),
-            "serif" => Some(K::Serif),
-            "ui-monospace" => Some(K::UiMonospace),
-            "monospace" => Some(K::Monospace),
-            "ui-rounded" => Some(K::UiRounded),
-            _ => None,
-        }
+    let parse_generic = |name: &str| match name.to_ascii_lowercase().as_str() {
+        "system-ui" | "-apple-system" => Some((K::SystemUi, 0u16)),
+        "ui-sans-serif" => Some((K::UiSansSerif, 1)),
+        "sans-serif" => Some((K::SansSerif, 2)),
+        "ui-serif" => Some((K::UiSerif, 3)),
+        "serif" => Some((K::Serif, 4)),
+        "ui-monospace" => Some((K::UiMonospace, 5)),
+        "monospace" => Some((K::Monospace, 6)),
+        "ui-rounded" => Some((K::UiRounded, 7)),
+        _ => None,
     };
     let parse_part = |raw: &str| -> Option<(bool, String)> {
         let raw = raw.trim();
@@ -265,7 +263,7 @@ pub(crate) fn font_family_stack(plan: &Plan, text: &str) -> Option<u16> {
             .all(|(m_id, (quoted, name))| {
                 let member = plan.stack_member(m_id);
                 if !*quoted {
-                    if let Some(gk) = parse_generic(name) {
+                    if let Some((gk, _)) = parse_generic(name) {
                         return member.kind == gk && member.family.is_none();
                     }
                 }
@@ -281,18 +279,7 @@ pub(crate) fn font_family_stack(plan: &Plan, text: &str) -> Option<u16> {
     // 2. Fallback: first member matching a declared family or built-in generic.
     for (quoted, name) in &parsed {
         if !*quoted {
-            let generic = match name.to_ascii_lowercase().as_str() {
-                "system-ui" | "-apple-system" => Some(0u16),
-                "ui-sans-serif" => Some(1),
-                "sans-serif" => Some(2),
-                "ui-serif" => Some(3),
-                "serif" => Some(4),
-                "ui-monospace" => Some(5),
-                "monospace" => Some(6),
-                "ui-rounded" => Some(7),
-                _ => None,
-            };
-            if let Some(index) = generic {
+            if let Some((_, index)) = parse_generic(name) {
                 return (usize::from(index) < plan.stacks.len()).then_some(index);
             }
         }

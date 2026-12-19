@@ -841,90 +841,61 @@ pub(super) fn set_binding_style(
         });
     let _theme = (!plan.theme.is_empty() && value.is_str()).then(|| theme_batch::bind(plan));
     let style = StyleId::from_bit(u32::from(binding.id)).ok_or(())?;
-    if style == StyleId::FontFamily {
-        if value
-            .as_str()
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case("initial"))
-        {
-            let initial = f64::from(StyleProps::default().font_family);
-            patch
-                .set_dynamic(style, &StyleValue::Number(initial))
-                .map_err(|_| ())?;
-        } else if let Some(text) = value
-            .as_str()
-            .map(str::trim)
-            .filter(|t| style::theme::names(t))
-        {
-            patch
-                .set_dynamic(style, &StyleValue::Text(text.into()))
-                .map_err(|_| ())?;
-        } else if let Some(text) = value.as_str() {
-            let trimmed = text.trim();
-            let idx = exact_kernel_style::style::theme::typeface::family_key_of(trimmed);
-            let stack_id = plan
-                .stacks
-                .iter()
-                .enumerate()
-                .find_map(|(i, s)| {
-                    let names = s.members.iter().map(|m| {
-                        let member = plan.stack_member(m);
-                        match member.family {
-                            Some(f) => (true, plan.str(plan.familie(f).name)),
-                            None => (false, member.kind.name()),
-                        }
-                    });
-                    (exact_kernel_style::style::theme::typeface::family_key(names) == idx)
-                        .then_some(i as u16)
-                })
-                .or_else(|| match trimmed.to_ascii_lowercase().as_str() {
-                    "system-ui" | "-apple-system" => Some(0),
-                    "ui-sans-serif" => Some(1),
-                    "sans-serif" => Some(2),
-                    "ui-serif" => Some(3),
-                    "serif" => Some(4),
-                    "ui-monospace" => Some(5),
-                    "monospace" => Some(6),
-                    "ui-rounded" => Some(7),
-                    _ => None,
-                })
-                .ok_or(())?;
-            patch
-                .set_dynamic(style, &StyleValue::Number(f64::from(stack_id)))
-                .map_err(|_| ())?;
-        } else {
-            let Value::Number(n) = value else {
-                return Err(());
-            };
-            if !n.is_finite() || n.fract() != 0.0 || *n < 0.0 || (*n as usize) >= plan.stacks.len()
+    let style_value = match value {
+        Value::Number(n) => {
+            if style == StyleId::FontFamily
+                && (!n.is_finite()
+                    || n.fract() != 0.0
+                    || *n < 0.0
+                    || (*n as usize) >= plan.stacks.len())
             {
                 return Err(());
             }
-            patch
-                .set_dynamic(style, &StyleValue::Number(*n))
-                .map_err(|_| ())?;
+            StyleValue::Number(*n)
         }
-    } else {
-        let style_value = match value {
-            Value::Number(n) => StyleValue::Number(*n),
-            v @ exact_plan::str_value!() => match v.text() {
-                t if style.codec() == StyleCodec::Dimension
-                    && t.trim_matches(['\t', '\n', '\u{c}', '\r', ' '])
-                        .eq_ignore_ascii_case("auto") =>
-                {
-                    StyleValue::Auto
-                }
-                t => match t
-                    .strip_suffix('%')
-                    .and_then(|p| exact_num::parse_f64(p).ok())
-                {
-                    Some(p) => StyleValue::Percent(p),
-                    None => StyleValue::Text(t.into()),
-                },
+        v @ exact_plan::str_value!() if style == StyleId::FontFamily => {
+            let trimmed = v.text().trim();
+            if trimmed.eq_ignore_ascii_case("initial") {
+                StyleValue::Number(f64::from(StyleProps::default().font_family))
+            } else if style::theme::names(trimmed) {
+                StyleValue::Text(trimmed.into())
+            } else {
+                let idx = exact_kernel_style::style::theme::typeface::family_key_of(trimmed);
+                let stack_id = family_keys(plan)
+                    .find_map(|(key, id)| (key == idx).then_some(id))
+                    .or_else(|| match trimmed.to_ascii_lowercase().as_str() {
+                        "system-ui" | "-apple-system" => Some(0),
+                        "ui-sans-serif" => Some(1),
+                        "sans-serif" => Some(2),
+                        "ui-serif" => Some(3),
+                        "serif" => Some(4),
+                        "ui-monospace" => Some(5),
+                        "monospace" => Some(6),
+                        "ui-rounded" => Some(7),
+                        _ => None,
+                    })
+                    .ok_or(())?;
+                StyleValue::Number(f64::from(stack_id))
+            }
+        }
+        v @ exact_plan::str_value!() => match v.text() {
+            t if style.codec() == StyleCodec::Dimension
+                && t.trim_matches(['\t', '\n', '\u{c}', '\r', ' '])
+                    .eq_ignore_ascii_case("auto") =>
+            {
+                StyleValue::Auto
+            }
+            t => match t
+                .strip_suffix('%')
+                .and_then(|p| exact_num::parse_f64(p).ok())
+            {
+                Some(p) => StyleValue::Percent(p),
+                None => StyleValue::Text(t.into()),
             },
-            _ => return Err(()),
-        };
-        patch.set_dynamic(style, &style_value).map_err(|_| ())?;
-    }
+        },
+        _ => return Err(()),
+    };
+    patch.set_dynamic(style, &style_value).map_err(|_| ())?;
     if binding.written {
         patch.written.set(style);
     } else {
@@ -938,6 +909,20 @@ thread_local! {
     pub(super) static THEME_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+fn family_keys(plan: &Plan) -> impl Iterator<Item = (String, u16)> + '_ {
+    use exact_kernel_style::style::theme::typeface;
+    plan.stacks.iter().enumerate().map(|(id, stack)| {
+        let names = stack.members.iter().map(|m| {
+            let member = plan.stack_member(m);
+            match member.family {
+                Some(f) => (true, plan.str(plan.familie(f).name)),
+                None => (false, member.kind.name()),
+            }
+        });
+        (typeface::family_key(names), id as u16)
+    })
+}
+
 fn plan_theme_table(plan: &Plan) -> exact_kernel_style::style::theme::Table {
     #[cfg(test)]
     THEME_BUILDS.set(THEME_BUILDS.get() + 1);
@@ -945,21 +930,7 @@ fn plan_theme_table(plan: &Plan) -> exact_kernel_style::style::theme::Table {
         roles,
         theme::{self, typeface, Kind},
     };
-    let stacks: Vec<(String, u16)> = plan
-        .stacks
-        .iter()
-        .enumerate()
-        .map(|(id, stack)| {
-            let names = stack.members.iter().map(|m| {
-                let member = plan.stack_member(m);
-                match member.family {
-                    Some(f) => (true, plan.str(plan.familie(f).name)),
-                    None => (false, member.kind.name()),
-                }
-            });
-            (typeface::family_key(names), id as u16)
-        })
-        .collect();
+    let stacks: Vec<_> = family_keys(plan).collect();
     let stack = |family: &str| {
         let key = typeface::family_key_of(family);
         stacks.iter().find(|(k, _)| *k == key).map(|(_, id)| *id)

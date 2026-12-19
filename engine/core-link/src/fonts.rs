@@ -1,6 +1,6 @@
 //! Build-time font-stack inspection and shared `font-stacks.json` serialization (`LLP 1019`, `P9`, `P11`).
+use exact_plan::value::quote_json;
 use exact_plan::Plan;
-use std::fmt::Write;
 
 /// Whether `p` declares any custom font stack (`stacks.len() > 8`), declared font family
 /// (`!families.is_empty()`), or bundled font face (`!faces.is_empty()`).
@@ -25,10 +25,21 @@ fn binds_style(p: &Plan, styles: &[exact_kernel_style::StyleId]) -> bool {
 
 /// The canvas needs the paragraph's line limit and white space even with the default font.
 pub fn plan_uses_android_typography(p: &Plan) -> bool {
-    use exact_kernel_style::StyleId::{FontVariantNumeric, LineClamp, LineHeight, WhiteSpace};
+    use exact_kernel_style::StyleId::{
+        FontVariantNumeric, LetterSpacing, LineClamp, LineHeight, WhiteSpace,
+    };
     plan_uses_font_typography(p)
         || crate::plan_uses_paragraphs(p)
-        || binds_style(p, &[FontVariantNumeric, LineHeight, LineClamp, WhiteSpace])
+        || binds_style(
+            p,
+            &[
+                FontVariantNumeric,
+                LetterSpacing,
+                LineHeight,
+                LineClamp,
+                WhiteSpace,
+            ],
+        )
 }
 
 /// Serialize custom font stacks (`index >= 8`) and declared family face records from `plan`
@@ -36,102 +47,66 @@ pub fn plan_uses_android_typography(p: &Plan) -> bool {
 /// resolution (`LLP 1019`, `P11`).
 pub fn serialize_custom_font_stacks(plan: &Plan) -> Option<Vec<u8>> {
     use exact_plan::StackMemberKind as K;
-    let mut stack_entries: Vec<(usize, Vec<String>)> = Vec::new();
-    for (idx, stack) in plan.stacks.iter().enumerate().skip(8) {
-        let mut members = Vec::with_capacity(stack.members.len as usize);
-        for m_id in stack.members.iter() {
-            let m = plan.stack_member(m_id);
-            match m.kind {
-                K::Family => {
-                    if let Some(fid) = m.family {
-                        let name = plan.str(plan.familie(fid).name);
-                        if !name.is_empty() {
-                            members.push(name.to_owned());
-                        }
+    fn quoted(text: &str) -> String {
+        let mut out = String::new();
+        quote_json(text, &mut out);
+        out
+    }
+
+    let mut stacks = Vec::new();
+    for (index, stack) in plan.stacks.iter().enumerate().skip(8) {
+        let members = stack
+            .members
+            .iter()
+            .filter_map(|id| {
+                let member = plan.stack_member(id);
+                match member.kind {
+                    K::Family => {
+                        let name = plan.str(plan.familie(member.family?).name);
+                        (!name.is_empty()).then(|| quoted(name))
                     }
+                    generic => Some(quoted(generic.name())),
                 }
-                other => members.push(other.name().to_owned()),
-            }
-        }
+            })
+            .collect::<Vec<_>>();
         if !members.is_empty() {
-            stack_entries.push((idx, members));
+            stacks.push(format!(r#""{index}":[{}]"#, members.join(",")));
         }
     }
-    let mut face_entries: Vec<(String, Vec<(&str, u16, u16, bool)>)> = Vec::new();
-    for fam in &plan.families {
-        if fam.faces.len == 0 {
+    let mut faces = Vec::new();
+    for family in &plan.families {
+        if family.faces.len == 0 {
             continue;
         }
-        let name = plan.str(fam.name);
+        let name = plan.str(family.name);
         if name.is_empty() {
             continue;
         }
-        let mut faces = Vec::with_capacity(fam.faces.len as usize);
-        for fid in fam.faces.iter() {
-            let f = plan.face(fid);
-            let src = plan.str(f.source);
-            if !src.is_empty() {
-                faces.push((src, f.weight, f.weight_max, f.italic));
+        let mut entries = Vec::new();
+        for id in family.faces.iter() {
+            let face = plan.face(id);
+            let source = plan.str(face.source);
+            if !source.is_empty() {
+                entries.push(format!(
+                    r#"{{"source":{},"weight":{},"weightMax":{},"italic":{}}}"#,
+                    quoted(source),
+                    face.weight,
+                    face.weight_max,
+                    face.italic
+                ));
             }
         }
-        if !faces.is_empty() {
-            face_entries.push((name.to_owned(), faces));
+        if !entries.is_empty() {
+            faces.push(format!("{}:[{}]", quoted(name), entries.join(",")));
         }
     }
-    if stack_entries.is_empty() && face_entries.is_empty() {
+    if stacks.is_empty() && faces.is_empty() {
         return None;
     }
-    let write_escaped = |out: &mut String, s: &str| {
-        out.push('"');
-        for ch in s.chars() {
-            match ch {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c if (c as u32) < 0x20 => {
-                    let _ = write!(out, "\\u{:04x}", c as u32);
-                }
-                c => out.push(c),
-            }
-        }
-        out.push('"');
-    };
-    let mut out = String::from("{\"stacks\":{");
-    for (pos, (idx, members)) in stack_entries.iter().enumerate() {
-        if pos > 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "\"{idx}\":[");
-        for (mi, m) in members.iter().enumerate() {
-            if mi > 0 {
-                out.push(',');
-            }
-            write_escaped(&mut out, m);
-        }
-        out.push(']');
-    }
-    out.push_str("},\"faces\":{");
-    for (pos, (name, faces)) in face_entries.iter().enumerate() {
-        if pos > 0 {
-            out.push(',');
-        }
-        write_escaped(&mut out, name);
-        out.push_str(":[");
-        for (fi, (src, w, wmax, italic)) in faces.iter().enumerate() {
-            if fi > 0 {
-                out.push(',');
-            }
-            out.push_str("{\"source\":");
-            write_escaped(&mut out, src);
-            let _ = write!(
-                out,
-                ",\"weight\":{w},\"weightMax\":{wmax},\"italic\":{italic}}}"
-            );
-        }
-        out.push(']');
-    }
-    out.push_str("}}");
-    Some(out.into_bytes())
+    let json = format!(
+        r#"{{"stacks":{{{}}},"faces":{{{}}}}}"#,
+        stacks.join(","),
+        faces.join(",")
+    );
+    Some(json.into_bytes())
 }
