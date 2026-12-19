@@ -141,3 +141,73 @@ fn the_read_and_check_share_the_action_limit_with_each_removal() {
     assert_eq!(run.reading.expectations, 254);
     refuse(&page(255), "", "script");
 }
+
+pub(crate) const AUTO: &str = r#"
+    <style>
+      .frame { width:96px; height:160px }
+      .fit .frame { height:auto }
+      .row { display:flex }
+      .content { height:48px }
+    </style>
+    <div id="log"></div>
+    <pre>Zero</pre>
+    <div class="frame" data-expected-height="48">
+      <div class="row" style="height:0%" data-expected-height="48">
+        <div data-expected-height="48"><div class="content"></div></div>
+      </div>
+    </div>
+    <pre>Double</pre>
+    <div class="frame" data-expected-height="48">
+      <div class="row" style="height:200%" data-expected-height="48">
+        <div data-expected-height="48"><div class="content"></div></div>
+      </div>
+    </div>
+    <script>
+      document.body.offsetLeft;
+      document.body.classList.add("fit");
+      checkLayout('.frame');
+    </script>"#;
+
+#[test]
+fn a_body_class_can_make_the_percentage_height_of_a_flex_container_indefinite() {
+    let run = fixture(AUTO, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.harness_tests), (1, 2));
+    assert_eq!((run.reading.elements, run.reading.expectations), (6, 6));
+    let html = run.html.unwrap();
+    assert!(html.contains("body.fit>.frame{height:auto!important}"));
+    assert!(html.contains(r#"classList.add("fit")"#));
+    let changed = AUTO.replace("height:48px", "height:37px");
+    assert!(matches!(fixture(&changed, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "37"));
+}
+
+#[test]
+fn a_body_class_may_change_only_the_height_basis_of_each_checked_flex_box() {
+    for page in [
+        AUTO.replace("height:auto", "height:auto!important"),
+        AUTO.replace("height:auto", "height:auto; width:auto"),
+        AUTO.replace("height:auto", "height:80px"),
+        AUTO.replace("height:160px", "height:100%"),
+        AUTO.replace("height:160px", "height:160px; block-size:80px"),
+        AUTO.replace(".fit .frame", ".fit .frame, .fit .content"),
+        AUTO.replace(".fit .frame", ".fit .frame, .fit .row::before"),
+        AUTO.replace("class=\"frame\"", "class=\"frame\" style=\"height:96px\""),
+        AUTO.replace(
+            "classList.add(\"fit\")",
+            "classList.add(\"fit\", \"other\")",
+        ),
+        AUTO.replace("offsetLeft;", "offsetLeft; done();"),
+        AUTO.replace("'.frame'", "'.row'"),
+        AUTO.replace("<div id=\"log\">", "<body class=\"fit\"><div id=\"log\">"),
+    ] {
+        refuse(&page, "", "script");
+    }
+    for page in [
+        AUTO.replace("display:flex", "display:block"),
+        AUTO.replace("height:200%", "height:200px"),
+        AUTO.replace("<pre>", r#"<pre data-expected-height="13">"#),
+        AUTO.replace("<div class=\"row\"", "<div></div><div class=\"row\""),
+    ] {
+        refuse(&page, "", "flex relayout context");
+    }
+}

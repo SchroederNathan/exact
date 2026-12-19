@@ -99,8 +99,8 @@ pub(super) fn labels(
     Ok(independent_text(doc, styles, computed, has_generated_boxes).unwrap_or_default())
 }
 
-// A paragraph and the harness log can move the flex container between
-// the first layout and the check. Neither contributes to its block size.
+// Sibling labels and the harness log can move the flex container between
+// the first layout and the check without contributing to its block size.
 fn flex_labels(
     doc: &Document<'_>,
     styles: &[Resolved],
@@ -131,7 +131,11 @@ fn flex_labels(
         if i < body || super::metadata(&node.name) {
             continue;
         }
-        if direct(i) && node.name == "p" && styles[i].unstyled && text_only(&node.children) {
+        if direct(i)
+            && matches!(node.name.as_str(), "p" | "pre")
+            && styles[i].unstyled
+            && text_only(&node.children)
+        {
             labels.insert(i);
             continue;
         }
@@ -157,6 +161,18 @@ fn flex_labels(
         return None;
     }
     match edit {
+        Edit::AutoHeight { .. } => {
+            for &root in roots {
+                let child = &computed[only_child(doc, root)?].style;
+                if !direct(root)
+                    || computed[root].style.display != Display::Block
+                    || child.display != Display::Flex
+                    || !child.size[1].is_percentage()
+                {
+                    return None;
+                }
+            }
+        }
         Edit::Remove(items) => {
             if roots.len() != items.len() {
                 return None;

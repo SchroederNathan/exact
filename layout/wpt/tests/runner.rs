@@ -263,6 +263,16 @@ pub fn evaluate_scripted(
             }
         }
         let indices = match action {
+            ScriptAction::Flex(Edit::AutoHeight { blocks, .. }) => {
+                for &block in blocks {
+                    inline_overrides
+                        .entry(block)
+                        .or_default()
+                        .insert("height".into(), "auto".into());
+                }
+                dirty = true;
+                continue;
+            }
             ScriptAction::Flex(Edit::Remove(items)) => {
                 removed = items;
                 dirty = true;

@@ -5,8 +5,16 @@ use super::{
 };
 
 pub(crate) enum Edit {
-    Padding { item: usize, value: String },
+    Padding {
+        item: usize,
+        value: String,
+    },
     Remove(Vec<usize>),
+    AutoHeight {
+        class: String,
+        query: String,
+        blocks: Vec<usize>,
+    },
 }
 
 fn padding(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
@@ -95,6 +103,36 @@ fn removals(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
     (!items.is_empty() && items.len() <= MAX_ACTIONS - 2).then_some(Edit::Remove(items))
 }
 
+fn class_check<'a>(mut check: Input<'a>, doc: &Document<'_>) -> Option<(&'a str, Selectors)> {
+    check.expect("checkLayout(")?;
+    let query = check.literal()?;
+    check.expect(")")?;
+    check.eat(";");
+    if !skip_comments(check.0).ok()?.is_empty()
+        || !css_name(query.strip_prefix('.')?)
+        || !stable_targets(doc)
+    {
+        return None;
+    }
+    Some((query, Selectors::stable_check(query)?))
+}
+
+fn program(edit: Edit, selectors: Selectors) -> ParsedScript {
+    ParsedScript {
+        actions: vec![
+            ScriptAction::ForceLayout,
+            ScriptAction::Flex(edit),
+            ScriptAction::Check {
+                selectors,
+                done: true,
+            },
+        ],
+        has_done_call: false,
+        guard: None,
+        grid_resize: None,
+    }
+}
+
 pub(crate) fn before_load(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
     let mut input = Input(source);
     let edit = if input.eat("document.body.offsetTop;") {
@@ -102,30 +140,44 @@ pub(crate) fn before_load(source: &str, doc: &Document<'_>) -> Option<ParsedScri
     } else {
         padding(&mut input, doc)?
     };
+    if !skip_comments(input.0).ok()?.is_empty() {
+        return None;
+    }
     let body = doc.elements.iter().find(|e| e.name == "body")?;
-    let mut check = Input(body.attrs.get("onload")?);
-    check.expect("checkLayout(")?;
-    let query = check.literal()?;
-    check.expect(")")?;
-    check.eat(";");
-    if !skip_comments(input.0).ok()?.is_empty()
-        || !skip_comments(check.0).ok()?.is_empty()
-        || !css_name(query.strip_prefix('.')?)
-        || !stable_targets(doc)
+    let (_, selectors) = class_check(Input(body.attrs.get("onload")?), doc)?;
+    Some(program(edit, selectors))
+}
+
+pub(crate) fn auto_height(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
+    let mut input = Input(source);
+    input.expect("document.body.offsetLeft;")?;
+    input.expect("document.body.classList.add(")?;
+    let class = input.literal()?;
+    input.expect(");")?;
+    let (query, selectors) = class_check(input, doc)?;
+    let body = doc.elements.iter().position(|e| e.name == "body")?;
+    if !doc.elements[body].attrs.is_empty()
+        || !css_name(class)
+        || class.starts_with(crate::reading::BEFORE_CLASS)
     {
         return None;
     }
-    Some(ParsedScript {
-        actions: vec![
-            ScriptAction::ForceLayout,
-            ScriptAction::Flex(edit),
-            ScriptAction::Check {
-                selectors: Selectors::stable_check(query)?,
-                done: true,
-            },
-        ],
-        has_done_call: false,
-        guard: None,
-        grid_resize: None,
-    })
+    let blocks = doc.select_indices(&selectors);
+    if blocks.is_empty() || blocks.len() > MAX_ACTIONS - 2 {
+        return None;
+    }
+    let checks = std::slice::from_ref(&selectors);
+    for (from, to) in doc.class_cascades(body, class, checks, &blocks, "height")? {
+        if !matches!(crate::values::dimension(from.get("height")?), Some((n, "px")) if n >= 0.)
+            || to.get("height") != Some("auto")
+        {
+            return None;
+        }
+    }
+    let edit = Edit::AutoHeight {
+        class: class.into(),
+        query: query.into(),
+        blocks,
+    };
+    Some(program(edit, selectors))
 }

@@ -499,8 +499,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   an item's `offsetHeight` by unique ID and set its padding to one
   nonnegative integer pixel length. Check its flex container by class
   on body load. With 17 px of padding, an empty item and its column
-  both measure 34 px when their heights are automatic. The transaction revalidates
-  the column before the check. Keep the read, write and load handler
+  both measure 34 px when their heights are automatic. Revalidate the
+  column before the check. Keep the read, write and load handler
   in both browser documents.
 
   After a body offset read, a script can remove the final item from
@@ -513,9 +513,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [CSS Flexbox §9.4](https://www.w3.org/TR/css-flexbox-1/#cross-sizing) ·
   [DOM live collections](https://dom.spec.whatwg.org/#concept-collection-live)
 
+  A body class can change the height of each checked block from a
+  pixel length to `auto` before an immediate check. Each block must
+  be a direct child of the body with one percentage-height flex
+  container. Compare the cascade on both class lists. Require the
+  same checker targets and exclude any other change. Restore the
+  height rule in the reading so that the script can override the
+  initial inline heights. With 48 px of content, flex heights of
+  0% and 200% both resolve to 48 px once the 160 px basis is gone.
+  [CSS Sizing §5.2](https://www.w3.org/TR/css-sizing-3/#percentage-sizing)
+
   Require static blocks and flex boxes under an unstyled root and body.
-  Check only their border-box sizes. An unstyled paragraph or an empty
-  harness log can move the boxes without changing these sizes. Keep
+  Check only their border-box sizes. An unstyled `p` or `pre` label and
+  the empty harness log can move boxes without changing these sizes. Keep
   them in both documents for the viewport checks. Exclude generated
   boxes, floats, selectors that read attributes or later siblings and
   padding writes that compete with logical or important declarations.

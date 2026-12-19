@@ -881,6 +881,10 @@ impl<'a> Document<'a> {
                     // The enclosing test registers before the checker registers its targets.
                     result.harness_tests = 1;
                     parsed
+                } else if let Some(parsed) = mutations::flex::auto_height(&source, &result)
+                    .filter(|_| when == When::Here && !setup && !style_change_loaded)
+                {
+                    parsed
                 } else {
                     mutations::parse_script(body_str, None, style_change_loaded, &result)?
                 };
@@ -1072,11 +1076,18 @@ impl<'a> Document<'a> {
         // Scraper memoizes the list of classes on the element.
         let mut updated = scraper::node::Element::new(element.name.clone(), vec![]);
         updated.attrs = std::mem::take(&mut element.attrs);
-        let (_, names) = updated
-            .attrs
-            .iter_mut()
-            .find(|(key, _)| key.local.as_str() == "class")?;
-        *names = classes.into();
+        if updated.attrs.is_empty() {
+            let mut key = element.name.clone();
+            key.ns = "".into();
+            key.local = "class".into();
+            updated.attrs.extend([(key, classes.into())]);
+        } else {
+            let (_, names) = updated
+                .attrs
+                .iter_mut()
+                .find(|(key, _)| key.local.as_str() == "class")?;
+            *names = classes.into();
+        }
         *element = updated;
         let changed = html
             .root_element()
