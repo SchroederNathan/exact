@@ -945,16 +945,7 @@ extension FrameObserver {
       else { throw NSError(domain: "walk cannot focus \(name)", code: 1) }
     }
     #if CLOCK
-      func wakeClock() {
-        #if CAPTURED_CLOCK
-          if let arm = h.wake.arm { h.wake.fire(h, arm, now: hostNow() + 60_000) }
-        #else
-          guard let session = h.session else { return }
-          if !exact_session_wake(session, hostNow() + 60_000) { h.refuse(h.sessionError()) }
-          h.take()
-        #endif
-      }
-      if step["wake-before-edit"] != nil { wakeClock() }
+      if step["wake-before-edit"] != nil { try wakeFieldClock(h, advance: true) }
     #endif
     #if NATIVE_HINTS && CAPTURED_SESSION && !CAPTURED_SHOWN
       if step["fill"].flatMap(Int.init) != nil {
@@ -1265,7 +1256,7 @@ extension FrameObserver {
       if let name = step["keyboard-return"] { try walkFieldReturn(name, step, h) }
     #endif
     #if CLOCK
-      if step["wake"] != nil { wakeClock() }
+      if let wake = step["wake"] { try wakeFieldClock(h, advance: wake == "now") }
     #endif
     #if ALERTS
       if let name = step["show-dialog"] {

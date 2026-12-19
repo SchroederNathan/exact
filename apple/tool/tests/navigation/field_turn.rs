@@ -649,7 +649,7 @@ fn field_queue_settles_editor() -> Result<()> {
                     "edit-before-clock",
                     vec![
                         json!({"press":"Arm clock"}),
-                        json!({"edit":"hello!", "wake":"now"}),
+                        json!({"edit":"hello!", "wake":"drain"}),
                         json!({"wake":"now"}),
                     ],
                     "CANCEL",
