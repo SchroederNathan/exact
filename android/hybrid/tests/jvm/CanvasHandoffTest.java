@@ -186,6 +186,20 @@ final class CanvasHandoffTest {
         expect(context.edgeReleases == 4 && reports.isEmpty(), "skip obsolete offset");
     }
 
+    private void retiredListDoesNotRestartSheet() {
+        pullBottom();
+        var sent = List.copyOf(Native.received);
+        // A renewed list can keep its numeric id and generation.
+        list.setInputToken$main(null);
+        list.setScrollY(0);
+        canvas.onSceneUpdated();
+        owner(ACTION_MOVE, 220);
+        owner(ACTION_CANCEL, 220);
+        expect(Native.received.equals(sent), "retired contact restarted sheet");
+        expect(context.edgeReleases == 4 && reports.isEmpty(), "retired drag settled twice");
+        freshTap();
+    }
+
     private void edgeRelease() {
         pullBottom();
         send(ACTION_POINTER_DOWN | (1 << 8), 7, 180, 11, 200);
@@ -426,6 +440,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().missingAtUp();
         new CanvasHandoffTest().undecidedLift();
         new CanvasHandoffTest().edgeRelease();
+        new CanvasHandoffTest().retiredListDoesNotRestartSheet();
         new CanvasHandoffTest().listRemovedBeforeSheet();
         new CanvasHandoffTest().snapAfterCancel();
         new CanvasHandoffTest().horizontalSnap();

@@ -1029,6 +1029,13 @@ class GestureController(
         return null
     }
 
+    internal fun retireScrollHandoff(id: Int): Boolean {
+        if (handoffMode != HandoffMode.SCROLL || handoffScrollId != id) return false
+        resetTouchState()
+        handoffMode = HandoffMode.DRAINING
+        return true
+    }
+
     private fun continueHandoff(event: MotionEvent): TouchDecision {
         val action = event.actionMasked
         val terminal = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL

@@ -202,6 +202,7 @@ class ExactCanvasView(
             if (dragging) {
                 releaseEdges()
                 reportVelocity(0f)
+                if (gestures.retireScrollHandoff(activeScrollId)) finishTouch()
             }
             activeScrollId = 0
             activeScrollAxis = SCROLL_AXIS_NONE
