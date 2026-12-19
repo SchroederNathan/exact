@@ -203,7 +203,11 @@ final class SessionView: UIView {
   }
   func attachAcceptanceSuites() {}
   func fieldEditsQueued(_ session: UnsafeMutableRawPointer) -> Set<UInt32> { [] }
+  var dirtyFields: [UInt32: String?] = [:]
+  func settleFields() {}
   func settleFields(_ queued: Set<UInt32>) {}
+  func listPostsClose() -> Bool { false }
+  func recordListCloseWake() {}
   func fieldCompletionInputsDrained(_ runs: Int) {}
   func sessionError() -> String { "" }
   func drainWorldCommands() { events.append("world:drain") }
