@@ -926,9 +926,17 @@ component App:
             "column id=",
             "column:\n            Note()\n          column id=",
         );
-    for (visibility, legal) in [("", false), (r#" visibility="hidden""#, true)] {
-        let fixture =
-            format!("{two_parents}\ncomponent Note:\n  view:\n    text \"Note\"{visibility}\n");
+    for (note, legal) in [
+        (r#"text "Note""#, false),
+        (r#"text "Note" visibility="hidden""#, true),
+        ("column:\n      text \"Note\" visibility=\"hidden\"", true),
+        ("column:\n      text \"Note\"", false),
+        (
+            "column:\n      text \"Note\" visibility=\"hidden\"\n      text \"Visible\"",
+            false,
+        ),
+    ] {
+        let fixture = format!("{two_parents}\ncomponent Note:\n  view:\n    {note}\n");
         let (dir, mut plan) = compile_ios_plan(&fixture);
         assert_eq!(plan.component_uses.len(), 2);
         for reversed in [false, true] {
@@ -941,7 +949,7 @@ component App:
             assert_eq!(
                 (stamped.refused.is_empty(), admitted.is_ok()),
                 (legal, legal),
-                "note {visibility:?}, reversed {reversed}: {admitted:?}"
+                "note {note:?}, reversed {reversed}: {admitted:?}"
             );
             if !legal {
                 assert!(admitted
@@ -955,23 +963,28 @@ component App:
         "button popovertarget=",
         "Panel():\n                Panel():\n                  text \"Note\"\n              button popovertarget=",
     ) + "\ncomponent Panel:\n  slot\n  view:\n    column:\n      children\n";
-    let (dir, plan) = compile_ios_plan(&nested);
-    assert_eq!(plan.component_uses.len(), 2);
-    let panel = plan.component_slots[0].parent.unwrap();
-    let mut parents = std::collections::BTreeSet::new();
-    exact_core_plan::visit_child_sites(&plan, |child, parent, _| {
-        if child == panel {
-            parents.insert(parent);
-        }
-    });
-    assert!(parents.len() > 1 && parents.contains(&panel));
-    assert!(exact_apple_stamp::popovers::inspect(&plan, |_, _| false)
-        .menus
-        .is_empty());
-    assert!(admit_ios_plan(&plan, dir.path(), false)
-        .unwrap_err()
-        .iter()
-        .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+    for fixture in [
+        nested.clone(),
+        nested.replace(r#"text "Note""#, r#"text "Note" visibility="hidden""#),
+    ] {
+        let (dir, plan) = compile_ios_plan(&fixture);
+        assert_eq!(plan.component_uses.len(), 2);
+        let panel = plan.component_slots[0].parent.unwrap();
+        let mut parents = std::collections::BTreeSet::new();
+        exact_core_plan::visit_child_sites(&plan, |child, parent, _| {
+            if child == panel {
+                parents.insert(parent);
+            }
+        });
+        assert!(parents.len() > 1 && parents.contains(&panel));
+        assert!(exact_apple_stamp::popovers::inspect(&plan, |_, _| false)
+            .menus
+            .is_empty());
+        assert!(admit_ios_plan(&plan, dir.path(), false)
+            .unwrap_err()
+            .iter()
+            .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+    }
     let calls = header("").replace(
         r#"row role="group":"#,
         "row role=\"group\":\n              Space()\n              Space()",

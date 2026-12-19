@@ -360,7 +360,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         type Node = NodesId;
         fn children(&self, n: NodesId) -> Vec<NodesId> {
             // A nested call can revisit its own declaration. The placement
-            // check below rejects a shared subtree unless the bar skips it.
+            // check below proves shared subtrees contribute no bar content.
             if self.shared.contains(&n) {
                 return Vec::new();
             }
@@ -440,9 +440,23 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         };
         // The header shape above must hold for every mount. A conditional
         // or repeated heading can change which controls have a native slot.
-        let mut header_nodes = vec![(shape.header, false)];
+        enum Visit {
+            Check(NodesId, bool),
+            Finish(NodesId),
+        }
+        let mut header_nodes = vec![Visit::Check(shape.header, false)];
+        let mut visiting = BTreeSet::new();
+        let mut checked = BTreeSet::new();
         let mut fixed = true;
-        while let Some((id, inside_spacer)) = header_nodes.pop() {
+        while let Some(visit) = header_nodes.pop() {
+            let (id, inside_spacer) = match visit {
+                Visit::Check(id, spacer) => (id, spacer),
+                Visit::Finish(id) => {
+                    visiting.remove(&id);
+                    checked.insert(id);
+                    continue;
+                }
+            };
             let facts = read(id);
             if facts & (fact::METADATA | fact::HIDDEN) != 0 {
                 continue;
@@ -463,10 +477,20 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                     || plan.node(id).parent.is_some_and(|p| has(p, Popovertarget)));
             // A retained box can appear or disappear without moving an item
             // only if the whole subtree contributes no bar content.
-            let spacer = inside_spacer || (variable && !optional_search && !guarded_button);
-            if shared.contains(&id)
-                || (spacer
-                    && (facts != fact::BOX || !standalone(id) || children(id).next().is_none()))
+            let common = shared.contains(&id);
+            if common {
+                if checked.contains(&id) {
+                    continue;
+                }
+                if !visiting.insert(id) {
+                    fixed = false;
+                    break;
+                }
+                header_nodes.push(Visit::Finish(id));
+            }
+            let spacer =
+                inside_spacer || common || (variable && !optional_search && !guarded_button);
+            if (spacer && (facts != fact::BOX || !standalone(id) || children(id).next().is_none()))
                 || !visible(id, true)
                 || [Type, SemanticTag, AccessibilityRole, Commandfor]
                     .into_iter()
@@ -475,7 +499,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 fixed = false;
                 break;
             }
-            header_nodes.extend(children(id).map(|child| (child, spacer)));
+            header_nodes.extend(children(id).map(|child| Visit::Check(child, spacer)));
         }
         if !fixed
             || contexts.iter().any(|&(id, owner)| {

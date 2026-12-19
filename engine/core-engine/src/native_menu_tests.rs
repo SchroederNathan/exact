@@ -27,11 +27,7 @@ component App:
             text "Next"
 "#;
     let menu = source.replace(r#"h2 "Page""#, "view");
-    for (place, legal) in [("header:", false), ("column id=", true)] {
-        let fixture = menu.replace(
-            place,
-            &format!("Space()\n          Space()\n          {place}"),
-        ) + "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
+    let check = |fixture: String, legal| {
         let plan = contract::compile(&fixture).unwrap();
         assert_eq!(plan.component_uses.len(), 2);
         let mut host = Host::new(&plan);
@@ -47,6 +43,25 @@ component App:
                 "{opened}, {taken}"
             );
         }
+    };
+    for (place, legal) in [("header:", false), ("column id=", true)] {
+        let fixture = menu.replace(
+            place,
+            &format!("Space()\n          Space()\n          {place}"),
+        ) + "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
+        check(fixture, legal);
+    }
+    let shared = menu
+        .replace(
+            "button popovertarget=",
+            "Space()\n              button popovertarget=",
+        )
+        .replace(
+            "column id=",
+            "column:\n            Space()\n          column id=",
+        );
+    for (visibility, legal) in [("", false), (r#" visibility="hidden""#, true)] {
+        check(format!("{shared}\ncomponent Space:\n  view:\n    column:\n      text \"Space\"{visibility}\n"), legal);
     }
     let plan = contract::compile(source).unwrap();
     let mut h = Host::new(&plan);
