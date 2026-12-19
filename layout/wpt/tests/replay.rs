@@ -256,6 +256,7 @@ mod seeds {
                 )
             },
             same("contained-scroll", simple("", crate::findings::containment::SCROLL), "pass"),
+            same("flex-scrollport", simple("", crate::findings::overflow::FLEX_ITEM), "pass"),
             same("intrinsic-scrollport", simple("", crate::findings::overflow::COLUMNS), "pass"),
             same("grid-scroll-height", shifted_grid.clone(), "pass"),
             Seed {

@@ -84,3 +84,40 @@ fn a_text_dependent_track_or_check_still_needs_a_known_font() {
         refuse(&page, CHECK, "font");
     }
 }
+
+pub(crate) const FLEX_ITEM: &str = r#"<div id="t" style="display:flex;width:50px" data-expected-height="22">
+    <div style="overflow:auto;min-width:0;min-height:0;border:1px solid"
+        data-expected-client-width="48" data-expected-client-height="20">
+        <div style="width:100px;height:20px"></div>
+    </div></div>"#;
+
+#[test]
+fn a_horizontal_overlay_scrollbar_leaves_the_flex_item_client_box_intact() {
+    for direction in ["row", "row-reverse"] {
+        let page = FLEX_ITEM.replace(
+            "display:flex",
+            &format!("display:flex;flex-direction:{direction}"),
+        );
+        admit(&page, CHECK);
+        let wider = page.replace("50px", "52px");
+        assert!(matches!(fixture(&wider, CHECK, HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-expected-client-width" && d.got == "50"));
+    }
+}
+
+#[test]
+fn automatic_horizontal_overflow_needs_a_fixed_child_and_zero_flex_minima() {
+    for page in [
+        FLEX_ITEM.replace("display:flex", "display:block"),
+        FLEX_ITEM.replace("min-height:0", "min-height:1px"),
+        FLEX_ITEM.replace("min-width:0", "min-width:auto"),
+        FLEX_ITEM
+            .replace("100px", "200%")
+            .replace("overflow:auto", "overflow:auto;width:48px"),
+        FLEX_ITEM.replace("height:20px", "height:20px;position:relative;top:-5px"),
+        FLEX_ITEM.replace("overflow:auto", "overflow:auto;direction:rtl"),
+        FLEX_ITEM.replace("></div>", "></div><div></div>"),
+    ] {
+        refuse(&page, CHECK, "scrollbar geometry");
+    }
+}

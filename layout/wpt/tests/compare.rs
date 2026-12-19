@@ -751,13 +751,41 @@ fn margin_bound(laid: &LaidOut, value: LengthValue, widest: f64) -> f64 {
     (px + fraction.max(0.) * widest).max(0.)
 }
 
-// The replay checks downward overflow and, for size-contained boxes
-// with fixed generated content, horizontal overflow under overlay scrollbars.
-fn unsupported_scrollbar(style: &BoxStyle, scroll: &ScrollGeometry) -> bool {
+// With both minima zero the flex item can shrink below its fixed child.
+// The overlay scrollbar takes no space from the item's cross size.
+fn flex_scrollport(tree: &SimpleTree, frame: &BoxGeometry) -> bool {
+    let key = frame.fragment.node;
+    let [child] = tree.children(key) else {
+        return false;
+    };
+    let item = tree.style(key);
+    let content = tree.style(*child);
+    frame
+        .parent
+        .is_some_and(|p| matches!(tree.style(p).display, Display::Flex | Display::InlineFlex))
+        && [item, content].into_iter().all(|s| {
+            s.display == Display::Block
+                && s.writing == Writing::default()
+                && s.position == Position::Static
+                && s.float == FloatSide::None
+        })
+        && item.overflow == [Overflow::Auto; 2]
+        && item.min_size.into_iter().all(LengthValue::is_zero_px)
+        && content
+            .size
+            .into_iter()
+            .all(|v| matches!(v, LengthValue::Px(n) if n > 0.))
+        && tree.children(*child).is_empty()
+}
+
+fn unsupported_scrollbar(tree: &SimpleTree, frame: &BoxGeometry, scroll: &ScrollGeometry) -> bool {
+    let style = tree.style(frame.fragment.node);
     let x = usize::from(style.writing.mode.is_vertical());
     (style.overflow[x] == Overflow::Auto
         && (scroll.overflow.x < LayoutUnit::ZERO
-            || (scroll.overflow.width > scroll.port.width && !contained_scrollport(style))))
+            || (scroll.overflow.width > scroll.port.width
+                && !contained_scrollport(style)
+                && !flex_scrollport(tree, frame))))
         || (style.overflow[1 - x] == Overflow::Auto && scroll.overflow.y < LayoutUnit::ZERO)
 }
 
@@ -771,7 +799,7 @@ fn unsupported_overflow(laid: &LaidOut, frames: &HashMap<NodeKey, BoxGeometry>, 
         let style = laid.job.tree().style(f.node);
         if f.scroll
             .as_deref()
-            .is_some_and(|s| unsupported_scrollbar(style, s))
+            .is_some_and(|s| unsupported_scrollbar(laid.job.tree(), frame, s))
         {
             return true;
         }

@@ -1114,9 +1114,12 @@ right-to-left, the check also covers the left edge.
 An inner scroll container clips its contents at the scrollport. Its border
 box and end margins still count toward viewport overflow. A live replay
 checks that downward overflow in an `overflow: auto` box leaves both client
-dimensions unchanged in the pinned browser. Only the size-contained
-scrollports above also admit horizontal automatic overflow. Negative
-automatic scroll origins remain unsupported.
+dimensions unchanged in the pinned browser. Admit horizontal automatic
+overflow on the size-contained scrollports above and on flex items with
+zero minimum sizes, automatic overflow on both axes and one child with
+positive pixel sizes. Require both item and child to be static, in-flow
+blocks in horizontal left-to-right flow. Negative automatic scroll
+origins remain unsupported.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 
