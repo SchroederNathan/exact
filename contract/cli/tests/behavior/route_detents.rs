@@ -92,6 +92,40 @@ fn selects_checked_literals_per_build_even_with_a_warm_session() {
 }
 
 #[test]
+fn detent_percentages_match_the_reported_range() {
+    let source = |shared: &str, android: &str| {
+        SOURCE
+            .replace("370,large", shared)
+            .replace("48%,large", android)
+    };
+    let path = entry();
+    let mut session = CompileSession::new();
+    let (shared, android) = ("0.5%,100%", "0.25%,100%");
+    session.set_contract_overlay(&path, source(shared, android));
+    for (target, chooser, info) in [
+        ("ios", shared, "fit-content"),
+        ("android", android, "50%,fit-content"),
+    ] {
+        check(&build(&mut session, &path, Some(target)), chooser, info);
+    }
+
+    for invalid in ["0%", "100.01%"] {
+        for (key, src) in [
+            ("detents", source(invalid, "50%")),
+            ("android.detents", source("50%", invalid)),
+        ] {
+            let error = contract::compile(&src).unwrap_err();
+            assert_eq!(error.id, "route-detents");
+            assert!(
+                error.message.contains(&format!(r#"`{key}="{invalid}"`"#))
+                    && error.message.contains("above 0% and at most 100%"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn detents_belong_on_the_sheet_row() {
     for field in [
         "android.detents=42",

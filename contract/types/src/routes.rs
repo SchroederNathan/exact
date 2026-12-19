@@ -467,7 +467,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                     return err(
                         "route-detents",
                         format!(
-                            "invalid `{key}=\"{raw}\"` on route `{}`: use `medium`, `large`, `fit-content`, a positive height, or a percentage (1%..=100%)",
+                            "Invalid `{key}=\"{raw}\"` on route `{}`. Use `medium`, `large`, `fit-content`, a finite positive height, or a percentage above 0% and at most 100%.",
                             row.name
                         ),
                         field.span,
