@@ -993,8 +993,7 @@ pub fn convert_with_overrides(
     let generated = before_boxes.iter().any(Option::is_some);
     let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
     let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
-    let quirks_percentage_heights =
-        flex_percentages::inherit_height_basis(doc, &styles, &computed, &mut independent_text)?;
+    flex_percentages::prepare(doc, &styles, &computed, &mut independent_text)?;
     independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
     if formatted.lines.is_empty() {
         independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
@@ -1060,7 +1059,7 @@ pub fn convert_with_overrides(
     });
     Ok(Case {
         tree,
-        quirks_percentage_heights,
+        quirks_percentage_heights: doc.quirks,
         buttons,
         unverified_rows,
         nodes,
@@ -1412,6 +1411,9 @@ impl Case {
         registry.register_measured_leaves();
         exact_layout_columns::register_columns(&mut registry);
         exact_layout_flex::register_flex(&mut registry);
+        if self.quirks_percentage_heights {
+            registry.flex = exact_layout_flex::quirks_flex_factory;
+        }
         exact_layout_grid::register_grid(&mut registry);
         registry.table = registry.grid;
         let (flex, grid) = (registry.flex, registry.grid);

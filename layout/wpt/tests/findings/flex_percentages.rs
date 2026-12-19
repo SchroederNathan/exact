@@ -60,6 +60,29 @@ fn a_replaced_items_ratio_supplies_an_unresolved_cross_size() {
     assert!(matches!(checked("", &square).outcome, Outcome::Differs(d) if d.got == "80"));
 }
 
+pub(crate) const LIMITS: &str = r#"<div id="t" style="display:flex;width:180px" data-expected-height="80">
+        <canvas width="6" height="3" style="width:80px;height:80px;max-height:50%" data-expected-height="40"></canvas>
+        <canvas width="6" height="3" style="width:48px;height:5px;min-height:25%" data-expected-height="20"></canvas>
+        <canvas width="6" height="3" style="width:32px;height:75%;max-height:50%" data-expected-height="16"></canvas>
+    </div>"#;
+
+#[test]
+fn percentage_bounds_on_replaced_items_use_the_final_flex_line_in_quirks_mode() {
+    let run = checked("", LIMITS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.expectations, 4);
+    assert!(
+        matches!(checked("<!doctype html>", LIMITS).outcome, Outcome::Differs(d) if d.got == "80")
+    );
+    let wrapped = LIMITS
+        .replace("width:180px", "width:112px;flex-wrap:wrap")
+        .replace(r#"height="80""#, r#"height="96""#)
+        .replace(r#"height="20""#, r#"height="5""#)
+        .replace(r#"height="16""#, r#"height="8""#);
+    let run = checked("<!doctype quirks>", &wrapped);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+}
+
 #[test]
 fn quirks_checks_exclude_other_height_bases_and_case_folding() {
     for page in [

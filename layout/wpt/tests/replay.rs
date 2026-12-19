@@ -152,6 +152,7 @@ mod seeds {
         let lines = simple("", crate::findings::first_line::GRID);
         let quirks = |body| simple("", body).replacen("<!DOCTYPE html>", "", 1);
         let ratio = quirks(crate::findings::flex_percentages::RATIO);
+        let limits = quirks(crate::findings::flex_percentages::LIMITS);
         let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
         let graphic = simple(
             "",
@@ -252,6 +253,11 @@ mod seeds {
             Seed {
                 edit: Some(("<p style=\"", "<p style=\"margin-top:16px;")),
                 ..same("quirks-author-margin", ratio, "reading-differs")
+            },
+            same("quirks-limits", limits.clone(), "pass"),
+            Seed {
+                edit: Some(("<html ", "<!doctype html><html ")),
+                ..same("lost-quirks-limits", limits, "reading-differs")
             },
             same("quirks-wrappers", wrappers.clone(), "pass"),
             Seed {

@@ -5,16 +5,14 @@ use super::{
 use exact_layout::*;
 use std::collections::BTreeSet;
 
-/// Direct flex items use normal percentage resolution. Only the nested
-/// case needs block frames to pass their incoming basis to children.
-pub(super) fn inherit_height_basis(
+pub(super) fn prepare(
     doc: &Document<'_>,
     styles: &[Resolved],
     computed: &[parity::Computed],
     independent_text: &mut BTreeSet<usize>,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     if !doc.quirks {
-        return Ok(false);
+        return Ok(());
     }
     let body = doc
         .elements
@@ -25,10 +23,10 @@ pub(super) fn inherit_height_basis(
         return Err("quirks mode".into());
     }
     if local_sizes(doc, styles, computed, body) {
-        return Ok(false);
+        return Ok(());
     }
     independent_text.extend(wrapped_lines(doc, styles, computed, body).ok_or("quirks mode")?);
-    Ok(true)
+    Ok(())
 }
 
 /// The percentage height quirk skips automatic block containers, but a

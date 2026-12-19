@@ -63,6 +63,12 @@ impl Layout {
         );
         if let QuestionKind::Layout(space) = &mut question.kind {
             space.stretch_fit[1 - item.axis] = fit;
+            if item.quirks_bound {
+                // Only the limits read the packed line. An unresolved
+                // preferred height still comes from the natural ratio.
+                space.percent_basis[1] = Some(line_cross);
+                space.ignore_own_size[1] |= style.size[1].is_percentage();
+            }
         }
         FrameStep::Ask(question)
     }
