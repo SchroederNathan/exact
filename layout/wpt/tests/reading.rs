@@ -15,7 +15,7 @@ use crate::{
 use std::fmt::Write;
 
 pub const BEFORE_CLASS: &str = "exact-before-";
-const VOID: [&str; 5] = ["br", "img", "input", "link", "meta"];
+const VOID: [&str; 6] = ["br", "hr", "img", "input", "link", "meta"];
 
 /// The URL path the reading of `path` is served at, beside the original so
 /// that relative references resolve the same.

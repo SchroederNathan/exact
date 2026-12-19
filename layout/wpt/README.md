@@ -79,12 +79,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   response headers are refused. The DOM is depth-checked before conversion.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
-  headings `h1` through `h6`, `pre`, `fieldset` and `legend`,
+  headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
   inline display for `span a code` and the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
   The body starts with 8 px margins, paragraphs with 1 em block margins, and figures
-  with 1 em block and 40 px inline margins. The flow and section elements with HTML
+  with 1 em block and 40 px inline margins. A horizontal rule has 0.5 em
+  block margins, automatic inline margins, a 1 px inset border and hidden
+  overflow. The flow and section elements with HTML
   isolation defaults use `unicode-bidi:isolate`. These are user-agent defaults, so
   author CSS can override them. Headings have bold weight and level-specific
   relative sizes and margins. Preformatted blocks preserve whitespace and have
@@ -223,6 +225,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the calculation table, and sequences over 256 expanded actions.
   [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition) ·
   [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
+
+  Changing the grid height between a length and `auto` recomputes the
+  flex fraction even when the grid sits in a fixed-height block. With
+  4 px minimums and no content, 1fr and 2fr rows measure 36 and 72 px at
+  108 px, then 4 and 8 px at automatic height.
+  [CSS Grid 2 §12.7](https://www.w3.org/TR/css-grid-2/#algo-flex-tracks)
 
   A named load handler that waits for fonts may iterate pairs of literal
   track limits with nested `forEach` calls. The minimum list extends the
