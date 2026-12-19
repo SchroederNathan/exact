@@ -40,17 +40,27 @@ internal class ExactTransforms {
 
     fun hasTransform(id: Int): Boolean = entries.containsKey(id)
 
-    fun dx(node: SceneNode): Float {
-        val e = entries[node.id] ?: return 0f
-        val v = e.tx + node.shownWidth * e.txPct * 0.01f
+    fun <T> translation(node: SceneNode, read: (Float, Float, Float, Float) -> T): T {
+        val e = entries[node.id]
+        return if (e == null || node.motion?.scalePivot == true) read(0f, 0f, 0f, 0f)
+        else read(e.tx, e.ty, e.txPct, e.tyPct)
+    }
+
+    private fun offset(node: SceneNode, horizontal: Boolean, displayed: Boolean): Float {
+        if (node.motion?.scalePivot == true) return 0f
+        val e = entries[node.id]
+        val v = if (displayed && node.animatingTranslation) {
+            node.translatedOffset(horizontal)
+        } else if (e == null) return 0f
+        else if (horizontal) e.tx + (if (displayed) node.shownWidth else node.width) * e.txPct * 0.01f
+        else e.ty + (if (displayed) node.shownHeight else node.height) * e.tyPct * 0.01f
         return if (v.isFinite()) v else 0f
     }
 
-    fun dy(node: SceneNode): Float {
-        val e = entries[node.id] ?: return 0f
-        val v = e.ty + node.shownHeight * e.tyPct * 0.01f
-        return if (v.isFinite()) v else 0f
-    }
+    fun dx(node: SceneNode): Float = offset(node, true, true)
+    fun dy(node: SceneNode): Float = offset(node, false, true)
+    fun modelDx(node: SceneNode): Float = offset(node, true, false)
+    fun modelDy(node: SceneNode): Float = offset(node, false, false)
 
     fun visual(id: Int, base: GestureController.TransformState?): GestureController.TransformState? {
         val entry = entries[id] ?: return base

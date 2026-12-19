@@ -85,10 +85,16 @@ internal fun SceneState.readMotion(buf: ByteBuffer) {
         val ty = buf.float
         val scale = buf.float
         val timed = buf.int
-        check(tx.isFinite() && ty.isFinite() && scale.isFinite() && timed in 0..3)
+        check(tx.isFinite() && ty.isFinite() && scale.isFinite())
+        // A pivot owns scale and translation. Its opacity has a separate clock.
+        val pivot = timed and 4 != 0
+        check(timed in 0..31 && (kind == 0 || timed and 24 == 0) &&
+            (!pivot || (timed and 15 == 5 && kind == 0 && touch in 0..3))) {
+            "Invalid motion flags $timed"
+        }
         val timing = buf.readTiming()
-        val m = CanvasMotion(kind, depth, touch, tx, ty, scale, timing.takeIf { timed and 1 != 0 })
-        layoutMotion.read(node, buf, timed and 2 != 0)
+        val m = CanvasMotion(kind, depth, touch, tx, ty, scale, timing.takeIf { timed and 1 != 0 }, pivot)
+        layoutMotion.read(node, buf, timed and (2 or 8 or 16))
         val next = m.takeUnless { it.empty }
         if (next != node.motion) {
             node.motion = next
@@ -182,3 +188,19 @@ internal fun SceneNode.canCull(scene: SceneState, sample: GestureController.Tran
     (sample == null || (sample.scale <= 1f && sample.rotateDeg == 0f)) &&
         id !in scene.gestureAncestors &&
         !scene.isOverflowAncestor(id)
+
+internal fun SceneState.rebuildGestureAncestors() {
+    gestureAncestors.clear()
+    for (gid in gestureNodeIds) markAncestors(gid)
+    transforms.forEachNodeId { markAncestors(it) }
+    layoutMotion.forEachNode { markAncestors(it) }
+    for (id in motionIds) {
+        val m = nodes[id]?.motion ?: continue
+        if (m.hasTransform || m.kind != 0) markAncestors(id)
+    }
+    for (list in reorderLists) {
+        markAncestors(list.node)
+        for (slot in list.slots) markAncestors(slot.rowNode)
+    }
+    for (h in reorderHandles) markAncestors(h.handleNode)
+}

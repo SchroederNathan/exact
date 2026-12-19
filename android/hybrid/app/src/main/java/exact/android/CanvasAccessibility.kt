@@ -1352,8 +1352,8 @@ internal class CanvasAccessibility(
         private fun hitVirtualNode(
             scene: SceneState,
             node: SceneNode,
-            xDp: Float,
-            yDp: Float,
+            screenX: Float,
+            screenY: Float,
             originX: Float,
             originY: Float,
             clipL: Float,
@@ -1377,10 +1377,18 @@ internal class CanvasAccessibility(
             val t = originY + node.shownY + scene.transforms.dy(node) + (gt?.ty ?: 0f)
             val r = l + node.shownWidth
             val b = t + h
-            var ownL = clipL
-            var ownT = clipT
-            var ownR = clipR
-            var ownB = clipB
+            // Keep the query and inherited clip in the same coordinates as the children.
+            val scale = gt?.scale ?: 1f
+            if (scale <= 0f) return HOST_VIEW_ID
+            val inverse = 1f / scale
+            val dx = (l + node.shownWidth * 0.5f) * (1f - inverse)
+            val dy = (t + h * 0.5f) * (1f - inverse)
+            val xDp = screenX * inverse + dx
+            val yDp = screenY * inverse + dy
+            var ownL = clipL * inverse + dx
+            var ownT = clipT * inverse + dy
+            var ownR = clipR * inverse + dx
+            var ownB = clipB * inverse + dy
             if (column != null) {
                 ownL = maxOf(ownL, l)
                 ownT = maxOf(ownT, t)

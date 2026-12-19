@@ -18,5 +18,9 @@ internal class ExactTransforms {
     fun visual(@Suppress("UNUSED_PARAMETER") id: Int, base: GestureController.TransformState?) = base
     fun dx(@Suppress("UNUSED_PARAMETER") node: SceneNode): Float = 0f
     fun dy(@Suppress("UNUSED_PARAMETER") node: SceneNode): Float = 0f
+    fun modelDx(node: SceneNode): Float = dx(node)
+    fun modelDy(node: SceneNode): Float = dy(node)
+    fun <T> translation(node: SceneNode, read: (Float, Float, Float, Float) -> T): T =
+        read(dx(node), dy(node), 0f, 0f)
     fun forEachNodeId(@Suppress("UNUSED_PARAMETER") fn: (Int) -> Unit) {}
 }

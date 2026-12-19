@@ -110,14 +110,29 @@ class SceneNode(var id: Int) {
     var lineHeight: Float = 0f
     var textAlign: Int = 0
     val tabularNums: Boolean get() = (textFlags and 1) != 0
-    var opacity: Float = 1f
+    internal var modelOpacity: Float = 1f
+    internal val unpressedOpacity: Float
+        get() = shownOpacity
+    var opacity: Float
+        get() = unpressedOpacity
+        set(value) { modelOpacity = value }
     var objectFit: Int = FIT_FILL
 
     var clipEnabled: Boolean = false
     var clipX: Float = 0f
     var clipY: Float = 0f
-    var clipW: Float = 0f
-    var clipH: Float = 0f
+    // A non-scroll clip follows the padding edge of the displayed box. Retain the
+    // committed clip separately so deltas never compare against a transient frame.
+    internal var modelClipW = 0f
+    internal var modelClipH = 0f
+    var clipW: Float
+        get() = if (animatingLayout && !isScrollable)
+            (shownWidth - maxOf(width - modelClipW, clipX + borderRight)).coerceAtLeast(0f) else modelClipW
+        set(value) { modelClipW = value }
+    var clipH: Float
+        get() = if (animatingLayout && !isScrollable)
+            (shownHeight - maxOf(height - modelClipH, clipY + borderBottom)).coerceAtLeast(0f) else modelClipH
+        set(value) { modelClipH = value }
 
     var contentWidth: Float = 0f
     var contentHeight: Float = 0f
@@ -606,8 +621,8 @@ class SceneState : CanvasPanState() {
             val oldClipEnabled = node.clipEnabled
             val oldClipX = node.clipX
             val oldClipY = node.clipY
-            val oldClipW = node.clipW
-            val oldClipH = node.clipH
+            val oldClipW = node.modelClipW
+            val oldClipH = node.modelClipH
             val oldInert = node.inert
             val oldChildren = node.children
             val oldText = node.text
@@ -730,8 +745,8 @@ class SceneState : CanvasPanState() {
                 node.clipEnabled = buf.get().toInt() != 0
                 node.clipX = buf.float
                 node.clipY = buf.float
-                node.clipW = buf.float
-                node.clipH = buf.float
+                node.modelClipW = buf.float
+                node.modelClipH = buf.float
             }
 
             if ((mask and MASK_SCROLL) != 0) {
@@ -811,8 +826,8 @@ class SceneState : CanvasPanState() {
                         oldClipEnabled != node.clipEnabled ||
                         oldClipX != node.clipX ||
                         oldClipY != node.clipY ||
-                        oldClipW != node.clipW ||
-                        oldClipH != node.clipH ||
+                        oldClipW != node.modelClipW ||
+                        oldClipH != node.modelClipH ||
                         childrenChanged
                     )
                 ) {
@@ -866,8 +881,8 @@ class SceneState : CanvasPanState() {
                         oldClipEnabled != node.clipEnabled ||
                         oldClipX != node.clipX ||
                         oldClipY != node.clipY ||
-                        oldClipW != node.clipW ||
-                        oldClipH != node.clipH ||
+                        oldClipW != node.modelClipW ||
+                        oldClipH != node.modelClipH ||
                         (mask and MASK_SCROLL) != 0 ||
                         childrenChanged ||
                         oldBg != node.bgColor ||
@@ -954,8 +969,8 @@ class SceneState : CanvasPanState() {
                 oldClipEnabled != node.clipEnabled ||
                 oldClipX != node.clipX ||
                 oldClipY != node.clipY ||
-                oldClipW != node.clipW ||
-                oldClipH != node.clipH ||
+                oldClipW != node.modelClipW ||
+                oldClipH != node.modelClipH ||
                 oldInert != node.inert ||
                 (childrenChanged && !node.isScrollable) ||
                 oldText != node.text ||
@@ -995,7 +1010,7 @@ class SceneState : CanvasPanState() {
             if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nvTopologyTouched = true
         }
         readMotion(buf)
-        if (motionIds.isNotEmpty() && (nodeCount > 0 || removedIds.isNotEmpty())) gesturesChanged = true
+        if (motionIds.isNotEmpty() && (nodeCount > 0 || removedCount > 0)) gesturesChanged = true
         check(buf.remaining() >= 4) { "truncated gesture count" }
         val gestureCount = buf.int
         check(gestureCount >= 0 && gestureCount <= buf.remaining() / 8) {
@@ -1248,28 +1263,12 @@ class SceneState : CanvasPanState() {
     internal fun isOverflowAncestor(id: Int): Boolean =
         if (EXACT_NATIVE_VIEWS_ENABLED) sceneOverflowIsAncestor(this, id) else false
 
-    private fun markAncestors(id: Int, into: MutableSet<Int> = gestureAncestors) {
+    internal fun markAncestors(id: Int, into: MutableSet<Int> = gestureAncestors) {
         var parent = nodes[id]?.parentId ?: 0
         repeat(MAX_SCENE_DEPTH) {
             if (parent == 0 || !into.add(parent)) return
             parent = nodes[parent]?.parentId ?: 0
         }
-    }
-
-    private fun rebuildGestureAncestors() {
-        gestureAncestors.clear()
-        for (gid in gestureNodeIds) markAncestors(gid)
-        transforms.forEachNodeId { markAncestors(it) }
-        layoutMotion.forEachNode { markAncestors(it) }
-        for (id in motionIds) {
-            val m = nodes[id]?.motion ?: continue
-            if (m.hasTransform || m.kind != 0) markAncestors(id)
-        }
-        for (list in reorderLists) {
-            markAncestors(list.node)
-            for (slot in list.slots) markAncestors(slot.rowNode)
-        }
-        for (h in reorderHandles) markAncestors(h.handleNode)
     }
 
     /**

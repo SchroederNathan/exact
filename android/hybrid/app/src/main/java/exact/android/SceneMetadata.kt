@@ -88,6 +88,8 @@ internal fun SceneState.readPaintOrder(buf: ByteBuffer, stamp: Int): Boolean {
     return true
 }
 
+    val previousOpacity = node.modelOpacity
+    if (!isNew) layoutMotion.opacity(node, previousOpacity)
 internal class SavedScroll(
     val gen: Int,
     val x: Float,

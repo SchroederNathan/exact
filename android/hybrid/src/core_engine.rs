@@ -103,6 +103,8 @@ fn from_plan(
             }
         }
         require! {
+            all(exact_native, exact_layout_motion) => exact_core_plan::presentation::uses_layout_motion,
+                "Android layout, translate or opacity transitions require the canvas motion presenter";
             all(exact_native, exact_transforms) => exact_core_link::plan_uses_android_transforms,
                 "Android transforms require --cfg exact_native --cfg exact_transforms";
             all(exact_native, exact_hrefs) => exact_core_link::plan_uses_hrefs,

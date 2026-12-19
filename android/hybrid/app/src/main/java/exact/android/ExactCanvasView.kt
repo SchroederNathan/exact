@@ -768,7 +768,7 @@ class ExactCanvasView(
 
         val shouldCache = canCache &&
             canvas.isHardwareAccelerated &&
-            !node.isScrollable &&
+            !node.isScrollable && !node.animatingLayout &&
             !scene.scrollAncestors.contains(node.id) &&
             !scene.gestureAncestors.contains(node.id) &&
             !scene.isOverflowAncestor(node.id) &&
@@ -1042,7 +1042,7 @@ class ExactCanvasView(
                 val nvBranch = nativeViewsEnabled && nativeViewAncestorCheck?.invoke(child.id) == true
                 if (!nvBranch && !isRotatedOverlayChild(child, cgt) && child.canCull(scene, cgt) && ((cullX && (child.shownX + cdx + child.shownWidth < clipLeftDp || child.shownX + cdx > clipRightDp)) ||
                     (cullY && (child.shownY + cdy + ch < clipTopDp || child.shownY + cdy > clipBottomDp)))) continue
-                val invCull = EXACT_NATIVE_VIEWS_ENABLED && cgt != null && (cgt.rotateDeg != 0f || cgt.scale != 1f)
+                val invCull = cgt != null && (cgt.rotateDeg != 0f || cgt.scale != 1f)
                 drawNode(
                     canvas,
                     child,

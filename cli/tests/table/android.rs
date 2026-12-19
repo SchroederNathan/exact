@@ -1,7 +1,7 @@
 use super::{finding, finding_sites, run};
 
 #[test]
-fn check_and_build_locate_unplayed_transitions_and_patterned_borders() {
+fn check_and_build_distinguish_owned_motion_from_unplayed_timings() {
     let source = r##"component App:
   state on = false
   action flip:
@@ -37,15 +37,10 @@ fn check_and_build_locate_unplayed_transitions_and_patterned_borders() {
             assert_eq!(&source[range.start..range.end], attr);
             assert!(issue.expected.as_deref().unwrap().contains(fix));
         };
-        check(
-            "host.android.transition.translate",
-            &[8],
-            "transition",
-            "translate",
-        );
+        assert!(finding(&out, "host.android.transition.translate").is_none());
         check(
             "host.android.transition.opacity",
-            &[9, 12],
+            &[12],
             "transition",
             "opacity",
         );
@@ -61,12 +56,14 @@ fn check_and_build_locate_unplayed_transitions_and_patterned_borders() {
 }
 
 #[test]
-fn immediate_changes_and_scale_timing_pass() {
+fn immediate_changes_and_canvas_timings_pass() {
     let source = br##"component App:
   state on = false
   view:
     column:
       view translate=(on ? "240px 0px" : "0px 0px") opacity=(on ? 0.1 : 1)
+      view translate=(on ? "240px 0px" : "0px 0px") opacity=(on ? 0.1 : 1)
+        transition=(on ? "translate 250ms ease, opacity 1s linear" : "none")
       view scale=1.25 transition="scale 150ms ease" -exact-layout-transition="200ms linear"
       view transition="opacity 1s, opacity 0s, translate 0s"
       view transition="none" border-style=(on ? "solid" : "none") border-color="#ffffff"
