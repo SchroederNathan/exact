@@ -785,6 +785,19 @@ host!(shown, "exact_clock_shown_", false, true; shown);
 type FieldSession = Session<Selected<{ !cfg!(feature = "shown-archive") }, true>>;
 
 /// # Safety
+/// Pass a live, exclusive shown session or its image companion with the same base.
+#[cfg(exact_native)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_clock_shown_take_menu_delivery(
+    raw: *mut c_void,
+    request: u64,
+) -> bool {
+    (&mut *raw.cast::<FieldSession>())
+        .engine()
+        .is_ok_and(|e| e.engine.take_menu_delivery(request))
+}
+
+/// # Safety
 /// Session is live and exclusive.
 #[no_mangle]
 pub unsafe extern "C" fn exact_clock_shown_field_edit_queued(

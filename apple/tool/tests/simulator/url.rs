@@ -551,6 +551,7 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
     probe_create_session(b, n, id, w, h, font)
 }
 func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool { probe_install_inputs(session) }
+func bindLinkDestination(_ host: SessionView, _ view: UIView) {}
 typealias PlatformControl = UIControl
 typealias PlatformScroll = UIScrollView
 typealias PlatformBox = UIView

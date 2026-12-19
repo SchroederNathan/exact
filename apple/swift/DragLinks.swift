@@ -5,22 +5,18 @@ import UniformTypeIdentifiers
 private final class LinkDrag: UIDragInteraction {
   let id: UInt32
   let generation: UInt32
-  private var held: NSHashTable<UIDragItem>?
-  private var owner: UInt64 = 0
-  private var epoch: UInt32 = 0
+  private var held: (items: NSHashTable<UIDragItem>, session: UInt64, epoch: UInt32)?
 
   func hold(_ items: [UIDragItem], _ scene: Snapshot) {
     let members = NSHashTable<UIDragItem>(options: [.weakMemory, .objectPointerPersonality])
     for item in items { members.add(item) }
-    held = members
-    owner = scene.header.session
-    epoch = scene.header.generation
+    held = (members, scene.header.session, scene.header.generation)
   }
 
   func carries(_ item: UIDragItem, _ scene: Snapshot) -> Bool {
-    held?.contains(item) == true && owner == scene.header.session
-      && epoch == scene.header.generation
-      && scene.node(id)?.generation == generation
+    guard let held else { return false }
+    return held.items.contains(item) && held.session == scene.header.session
+      && held.epoch == scene.header.generation && scene.node(id)?.generation == generation
   }
 
   init(_ host: SessionView, _ node: ExactSceneNode) {
@@ -34,21 +30,16 @@ private final class LinkDrag: UIDragInteraction {
 @MainActor
 func bindDragLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {
   guard view is UIControl else { return }
-  let current = view.interactions.first { $0 is LinkDrag } as? LinkDrag
-  guard let node, let scene = host.snapshot,
-    scene.row(node.node, .dragoffer) as ExactSceneDragOffer? != nil
-  else {
-    if let current { view.removeInteraction(current) }
-    return
-  }
-  if let current {
-    if current.id == node.node && current.generation == node.generation && current.delegate === host
+  let binding: ExactSceneDragOffer? = node.flatMap { host.snapshot?.row($0.node, .dragoffer) }
+  if let current = view.interactions.first(where: { $0 is LinkDrag }) as? LinkDrag {
+    if binding != nil, current.id == node?.node, current.generation == node?.generation,
+      current.delegate === host
     {
       return
     }
     view.removeInteraction(current)
   }
-  view.addInteraction(LinkDrag(host, node))
+  if binding != nil, let node { view.addInteraction(LinkDrag(host, node)) }
 }
 
 extension SessionView: UIDragInteractionDelegate {

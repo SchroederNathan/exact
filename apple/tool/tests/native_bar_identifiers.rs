@@ -1095,11 +1095,18 @@ final class SessionView: UIView {
   var presses: [UInt32] = []
   func nativeInput(_ id: UInt32, _ event: Event) { presses.append(id) }
   var aims: [UInt32] = []
-  func postNativeInput(_ id: UInt32, _ event: Event) -> Bool {
+  var lastRequest: UInt64 = 0
+  var delivered = true
+  func postNativeInput(_ id: UInt32, _ event: Event, request: UInt64) -> Bool {
+    precondition(request > lastRequest)
+    lastRequest = request
     aims.append(id)
     return true
   }
-  func runPosted(shown: Bool, completion: @escaping (Bool) -> Void) { completion(true) }
+  func runPosted(shown: Bool, menu: UInt64, completion: @escaping (Bool) -> Void) {
+    precondition(shown && menu == lastRequest)
+    completion(delivered)
+  }
   let item = UIBarButtonItem()
   let nav = UINavigationController()
   let controllers: [UInt64: UIViewController] = [10: UIViewController(), 20: UIViewController()]
@@ -1223,13 +1230,16 @@ final class SessionView: UIView {
     precondition(host.presses == [5])
     host.presses = []
     scene.groupParent = 2
-    func prepare(_ id: UInt32) -> LinkMenu.Provider {
-      let control = UIButton(frame: host.bounds)
-      host.views[id] = control
-      host.addSubview(control)
-      bindLinkMenu(host, control, scene.node(id))
+    func prepare(_ id: UInt32, in receiver: SessionView? = nil) -> LinkMenu.Provider {
+      let owner = receiver ?? host
+      let control = UIButton(frame: owner.bounds)
+      owner.views[id] = control
+      owner.addSubview(control)
+      bindLinkMenu(owner, control, owner.snapshot?.node(id))
       let link = control.interactions.compactMap { $0 as? LinkMenu }.first!
-      return link.provider(host)!
+      bindLinkMenu(owner, control, owner.snapshot?.node(id))
+      precondition(link.view === control, "a stable link lost its opening")
+      return link.provider(owner)!
     }
     func open(_ id: UInt32) -> UIButton {
       var result: [UIMenuElement]?
@@ -1253,6 +1263,22 @@ final class SessionView: UIView {
     refused(old)
     scene.header.session += 1
     refused(fresh)
+    let repeated = prepare(1)
+    host.delivered = false
+    repeated { precondition($0.isEmpty) }
+    let prior = host.lastRequest
+    let other = SessionView(frame: window.bounds)
+    other.snapshot = Snapshot()
+    window.addSubview(other)
+    let independent = prepare(1, in: other)
+    independent { precondition(!$0.isEmpty) }
+    precondition(other.lastRequest == 1, "a new session inherited an earlier menu request")
+    host.delivered = true
+    repeated { precondition(!$0.isEmpty) }
+    precondition(host.lastRequest == prior + 1, "another session consumed this menu's request")
+    independent { precondition(!$0.isEmpty) }
+    precondition(other.lastRequest == 2 && other.aims == [1, 1])
+    other.removeFromSuperview()
     let first = open(1)
     scene.header.revision += 1
     first.sendActions(for: .primaryActionTriggered)
