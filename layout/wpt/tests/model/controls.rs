@@ -19,28 +19,10 @@ fn box_declaration(name: &str, value: &str) -> bool {
     }
 }
 
-fn button_defaults(rules: &mut BTreeMap<String, String>) {
-    // Pinned Chrome supplies each edge independently of the author's other edges.
-    for (side, padding) in [
-        ("top", "1px"),
-        ("right", "6px"),
-        ("bottom", "1px"),
-        ("left", "6px"),
-    ] {
-        for (property, value) in [
-            (format!("padding-{side}"), padding),
-            (format!("border-{side}-width"), "2px"),
-            (format!("border-{side}-style"), "outset"),
-        ] {
-            rules.entry(property).or_insert_with(|| value.into());
-        }
-    }
-}
-
 pub(super) fn declarations(
     name: &str,
     item: bool,
-    rules: &mut BTreeMap<String, String>,
+    rules: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let display = rules.get("display").map(String::as_str);
     let button = name == "button" && matches!(display, Some("flex" | "grid"));
@@ -58,9 +40,6 @@ pub(super) fn declarations(
             _ => box_declaration(key, value),
         }) {
             return Err("form control".into());
-        }
-        if button {
-            button_defaults(rules);
         }
         return Ok(());
     }

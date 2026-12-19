@@ -66,6 +66,12 @@ fn button_geometry_requires_known_edges_and_stable_contents() {
         refuse(&page, CHECK, "form control");
     }
     refuse(
+        r#"<div id="t" style="display:inline-block;vertical-align:top;width:50px;height:40px">
+            <button style="width:30px;height:10px" data-expected-width="30"></button></div>"#,
+        CHECK,
+        "form control",
+    );
+    refuse(
         grid,
         "<script>t.style.width = '80px'; checkLayout('#t')</script>",
         "form control",
@@ -122,31 +128,37 @@ fn native_button_text_cannot_determine_a_checked_size() {
 }
 
 #[test]
-fn automatic_buttons_fit_their_edges_and_publish_the_content_end_baseline() {
+fn button_frames_preserve_the_width_keyword_and_publish_the_content_end_baseline() {
     use crate::parity::unit;
-    use exact_layout::{LayoutTree, LeafSizing, LengthValue};
+    use exact_layout::{LayoutTree, LeafSizing, LengthValue, SizeKeyword};
 
     for display in ["flex", "grid"] {
-        let source = format!(
-            r#"<!doctype html>{HARNESS}<button id="t" style="display:{display};height:29px;
+        for (width, expected) in [
+            ("auto", LengthValue::Auto),
+            ("fit-content", LengthValue::Keyword(SizeKeyword::FitContent)),
+        ] {
+            let source = format!(
+                r#"<!doctype html>{HARNESS}<button id="t" style="display:{display};width:{width};height:29px;
                 padding-bottom:4px;border-bottom:3px solid" data-expected-width="16"></button>{CHECK}"#
-        );
-        let html = crate::Html::parse_document(&source);
-        let files = crate::seeds::fixture_files();
-        let doc = crate::Document::parse(&html, &source, "seed.html", &files).unwrap();
-        let case =
-            crate::model::convert(&doc, "seed.html", &files, &crate::Font::read(None).unwrap())
-                .unwrap();
-        let key = case.nodes[doc.unique_id("t").unwrap()];
-        let laid = case.run().unwrap();
-        let job = &laid.job;
-        let child = |id| job.published_child(job.arena().get(id).children.get(0).unwrap().fragment);
-        let fragment = job.arena().get(child(child(laid.root)));
-        assert_eq!(fragment.node, key);
-        assert_eq!(fragment.size.width, unit(16.));
-        assert_eq!(fragment.baselines.last, Some(unit(22.)));
-        let style = job.tree().style(key);
-        assert_eq!(style.size[0], LengthValue::Auto);
-        assert_eq!(style.leaf_sizing, LeafSizing::Button);
+            );
+            let html = crate::Html::parse_document(&source);
+            let files = crate::seeds::fixture_files();
+            let doc = crate::Document::parse(&html, &source, "seed.html", &files).unwrap();
+            let case =
+                crate::model::convert(&doc, "seed.html", &files, &crate::Font::read(None).unwrap())
+                    .unwrap();
+            let key = case.nodes[doc.unique_id("t").unwrap()];
+            let laid = case.run().unwrap();
+            let job = &laid.job;
+            let child =
+                |id| job.published_child(job.arena().get(id).children.get(0).unwrap().fragment);
+            let fragment = job.arena().get(child(child(laid.root)));
+            assert_eq!(fragment.node, key);
+            assert_eq!(fragment.size.width, unit(16.));
+            assert_eq!(fragment.baselines.last, Some(unit(22.)));
+            let style = job.tree().style(key);
+            assert_eq!(style.size[0], expected);
+            assert_eq!(style.leaf_sizing, LeafSizing::Button);
+        }
     }
 }
