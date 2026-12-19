@@ -1,11 +1,11 @@
 directory	selected	matched	differs	unsupported	refused	trapped	matched-sha256
-css/CSS2	18	14	0	4	0	0	c88f42b1bfb934c13b063091ba354ac5eba0110bc8ead752fe9f25d5984ee698
+css/CSS2	18	16	0	2	0	0	4da0d3b98306be812abaeeab0896f50168465fd744632ceb35340f582fc960d8
 css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc0597323470cf5dc7047e
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	140	0	95	0	0	c31a466da6847d5cc2e69600fcc297a4e596f4e63bd2cf116654f2ccca19ca42
 css/css-grid	574	259	0	315	0	0	6c47523c4886f105648808888c4e339c64d18b19834910bb6d0e88eb824dffe0
-css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+css/css-position	4	1	0	3	0	0	32f03aa1089c341498d8c3c3664d7c2c04216540139f2e035b047630fd4996ff
 css/css-sizing	100	54	0	46	0	0	b216a5e6352c3c8e60403701d3501d7a4725976a44765cfbce5d3deaefaa6be2
 css/css-values	10	9	0	1	0	0	53dc9650de7888f7becf426dcb9f3ae79083a4967c90b084454850a698937400
 # matched files
@@ -13,6 +13,8 @@ css/CSS2/floats/zero-space-between-floats-001.html
 css/CSS2/floats/zero-space-between-floats-002.html
 css/CSS2/floats/zero-space-between-floats-003.html
 css/CSS2/floats/zero-space-between-floats-004.html
+css/CSS2/normal-flow/auto-margins-used-values-with-floats.tentative.html
+css/CSS2/normal-flow/auto-margins-used-values.html
 css/CSS2/normal-flow/containing-block-percent-margin-bottom.html
 css/CSS2/normal-flow/containing-block-percent-margin-left.html
 css/CSS2/normal-flow/containing-block-percent-margin-right.html
@@ -498,6 +500,7 @@ css/css-grid/placement/grid-negative-line-placement-001.html
 css/css-grid/placement/grid-placement-invalid-double-span-001.html
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html
 css/css-grid/placement/grid-placement-unknown-named-area-001.html
+css/css-position/position-absolute-margin-auto-001.html
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html
 css/css-sizing/aspect-ratio/replaced-element-042.html
