@@ -1303,8 +1303,8 @@ pub(super) fn tested_strings<'a, const PAIR: bool>(
 }
 
 pub fn closed_values(
-    p: &exact_plan::Plan,
-    b: &exact_plan::BindingsRow,
+    p: &Plan,
+    b: &BindingsRow,
     add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
     domain::values::<0>(p, b, false, false, add)
@@ -1319,8 +1319,8 @@ pub fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<exact_plan::Value> {
 
 /// [`closed_values`] with the selected guard calls and display option matches.
 pub(crate) fn guarded_values<const SELECT: u32>(
-    p: &exact_plan::Plan,
-    b: &exact_plan::BindingsRow,
+    p: &Plan,
+    b: &BindingsRow,
     add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
     domain::values::<SELECT>(p, b, false, false, add)
@@ -1330,7 +1330,7 @@ pub(crate) fn guarded_values<const SELECT: u32>(
 /// style the binding sets. A product whose links do not select the block holds none of
 /// this.
 #[inline(never)]
-pub(crate) fn guard_call(b: &exact_plan::BindingsRow, op: Opcode, function: u64) -> bool {
+pub(crate) fn guard_call(b: &BindingsRow, op: Opcode, function: u64) -> bool {
     op == Opcode::Call
         && b.kind == exact_plan::BindingKind::Style
         && crate::support::GUARD_CALLS
@@ -1340,10 +1340,7 @@ pub(crate) fn guard_call(b: &exact_plan::BindingsRow, op: Opcode, function: u64)
 
 /// Returns the direct static literal [`exact_plan::Value`] of a binding expression (matching
 /// `translate::Binding` / `BoxStyle::inspect`), or `None` for computed expressions.
-pub fn binding_literal_value(
-    p: &exact_plan::Plan,
-    b: &exact_plan::BindingsRow,
-) -> Option<exact_plan::Value> {
+pub fn binding_literal_value(p: &Plan, b: &BindingsRow) -> Option<exact_plan::Value> {
     if p.code_at(b.expr) == [Opcode::None as u8, Opcode::Return as u8] {
         return Some(exact_plan::Value::Option(None));
     }
@@ -1354,8 +1351,8 @@ pub fn binding_literal_value(
 /// `LoadDerive` and `LoadSlot`), or returns `None` when the expression is open or backed by
 /// persisted/late/mutated/host-supplied state (`P13`).
 pub fn binding_closed_values(
-    p: &exact_plan::Plan,
-    b: &exact_plan::BindingsRow,
+    p: &Plan,
+    b: &BindingsRow,
     add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
     binding_closed_values_with::<0>(p, b, true, add)
@@ -1376,14 +1373,14 @@ pub fn binding_closed_values_with<const SELECT: u32>(
 }
 
 /// An authored press action or link can turn a label into a press target.
-pub fn has_press_action(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) -> bool {
+pub fn has_press_action(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     crate::sites::press_handler(plan, node)
         || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
             b.kind == exact_plan::BindingKind::Prop && b.id == crate::vocab::PropId::Href as u16
         })
 }
 
-fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
+fn press_cue(binding: &BindingsRow) -> bool {
     binding.kind == exact_plan::BindingKind::Style
         && binding.id == crate::vocab::StyleId::PressHaptic as u16
 }
@@ -1404,11 +1401,7 @@ pub(crate) fn selected_press_cue<const SELECT: u32>(p: &Plan, b: &BindingsRow, m
 }
 
 /// Visits the known strings and returns whether they exhaust the possible words.
-pub fn closed_words(
-    p: &exact_plan::Plan,
-    b: &exact_plan::BindingsRow,
-    mut word: impl FnMut(&str),
-) -> bool {
+pub fn closed_words(p: &Plan, b: &BindingsRow, mut word: impl FnMut(&str)) -> bool {
     word_domain::<false>(p, b, |s| {
         word(s);
         true
@@ -1418,18 +1411,14 @@ pub fn closed_words(
 /// Visits the known strings and returns whether every possible value is a string.
 ///
 /// Unlike [`closed_words`], `none`, booleans, and numbers fail closed (`false`).
-pub fn closed_string_words(
-    p: &exact_plan::Plan,
-    b: &exact_plan::BindingsRow,
-    mut word: impl FnMut(&str),
-) -> bool {
+pub fn closed_string_words(p: &Plan, b: &BindingsRow, mut word: impl FnMut(&str)) -> bool {
     binding_closed_values(p, b, |value| value.as_str().map(&mut word)).is_some()
 }
 
 /// A numeric value coerces to text in a string column and cannot name a native keyword.
 pub(crate) fn word_domain<const REJECT_NUMBERS: bool>(
-    p: &exact_plan::Plan,
-    b: &exact_plan::BindingsRow,
+    p: &Plan,
+    b: &BindingsRow,
     mut valid: impl FnMut(&str) -> bool,
 ) -> bool {
     if let Ok(value) = Scan::default().literal(&p.code_at(b.expr)) {

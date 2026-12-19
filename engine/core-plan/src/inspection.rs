@@ -1319,27 +1319,26 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     let node = |i: usize| p.node(exact_plan::NodesId(i as u32));
     let layout_parent = |i| parent(&node(i)).map(|n| n.0 as usize);
+    let mut gap = |key: &str| a.count_str(key, 1, true);
     let zero_minima = style_selection::positioned_gaps::<SELECT>(
         p,
         links,
         &boxes,
         &children,
         layout_parent,
-        |key| a.count_str(key, 1, true),
+        &mut gap,
     );
     if missing_stacking {
-        a.count_str(style_selection::paint_order_key::<SELECT>(links), 1, true);
+        gap(style_selection::paint_order_key::<SELECT>(links));
     }
     // Keep the ordinary refusal separate so products without the caption check
     // share the existing row lookup and link none of the alignment proof.
     if SELECT & CENTERED_CAPTION == 0 {
         caption_gaps(&boxes, layout_parent, |_, _| {
-            a.count_str("layout.button-text-direction", 1, true)
+            gap("layout.button-text-direction")
         });
     }
-    style_selection::solver_gaps(p, styles, &boxes, layout_parent, |key| {
-        a.count_str(key, 1, true)
-    });
+    style_selection::solver_gaps(p, styles, &boxes, layout_parent, &mut gap);
     tree_gaps(
         &boxes,
         |i| node(i).parent.map(|n| n.0 as usize),
@@ -1347,14 +1346,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             .iter()
             .filter_map(|r| r.parent.map(|n| n.0 as usize)),
         supports_colour_roles(links.style_column) && links.property_mask & LITERAL_COLOURS == 0,
-        |key| a.count_str(key, 1, true),
+        gap,
     );
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
-            || ((host == AdmissionHost::AppKit
-                || native_tables::uikit_scene(host, links.style_column))
-                && key == "command.stopPropagation"
-                && code::non_key_stop(p))
+            || (apple && key == "command.stopPropagation" && code::non_key_stop(p))
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())
         {
             a.missing.insert(key.clone(), n);
