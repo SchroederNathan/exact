@@ -1,9 +1,11 @@
 check = "cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform ios-simulator"
 # Resident input and native controls take 977 s with preparation. The accessibility run took 1220 s including preparation.
-# Allow 320 s for store durability and 118 s for bound field edits, including simulator setup.
+# The iOS Simulator store durability probe takes up to 320 s including cross-compilation and simulator boot.
+# Inactive-route checks took 307 s for both builds and the framebuffer walks. Allow 400 s.
+# Allow 118 s for bound field edits, including simulator setup.
 # Hourly derives the run deadline from the sum of its distinct candidates' effective phase allowances plus wrapper overhead.
-hourly_seconds = 2635.0
-# Exit 77 covers a full simulator pool or missing store probe prerequisites.
+hourly_seconds = 3035.0
+# Exit 77 covers occupied simulator slots and missing simulator prerequisites.
 unavailable_exit = 77
 
 gate = false
@@ -11,7 +13,7 @@ platform = "macos"
 whole_tables = true
 cargo_inputs = true
 
-builds = "Compile and drive the iOS simulator hosts, the bound field edits probe and the control, accessibility and store durability observers."
+builds = "The candidates build and run the iOS Simulator hosts and check controls, accessibility, store durability, route isolation and bound field edits."
 exclusive = ["simulator", "target/skelios/device-hello-release"]
 simulator_slots = 2
 prebuilt = ["cache:apple-simulator", "cache:apple-device", "cache:apple-resident"]
