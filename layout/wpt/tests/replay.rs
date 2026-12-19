@@ -156,6 +156,14 @@ mod seeds {
                 <span style="writing-mode:vertical-rl;line-height:22px">Some text</span>
             </div>"#,
         );
+        let flex_after_break = simple(
+            "",
+            r#"First<br>Second<box-row id="t" style="display:flex;width:240px">
+                <box-item style="position:relative;padding-left:25%">
+                    <div style="width:40px;height:10px" data-offset-x="60"></div>
+                </box-item>
+            </box-row>"#,
+        );
         let quirks = |body| simple("", body).replacen("<!DOCTYPE html>", "", 1);
         let ratio = quirks(crate::findings::flex_percentages::RATIO);
         let limits = quirks(crate::findings::flex_percentages::LIMITS);
@@ -547,6 +555,17 @@ mod seeds {
                 ),
                 "fails",
             ),
+            Seed {
+                name: "flex-without-preceding-break",
+                believed: flex_after_break.replace("<br>", " "),
+                original: flex_after_break.clone(),
+                edit: None,
+                status: "reading-differs",
+            },
+            Seed {
+                edit: Some(("padding-left:25%;", "padding-left:0px;")),
+                ..same("flex-without-item-padding", flex_after_break, "reading-differs")
+            },
             same(
                 "two-calls",
                 page(
