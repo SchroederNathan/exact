@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {observedBrowser as suiteBrowser} from './observed-browser.mjs';
 import {published as bytes, referencePublisher} from './sequences/reference.mjs';
-import {changeRead, kinds, publications, site} from './sites.mjs';
+import {activationScript, changeRead, kinds, publications, site} from './sites.mjs';
 
 const actions = ['type', 'twice', 'press', 'select', 'none'];
 const turns = ['accepted', 'refused', 'recovery', 'nested'];
@@ -403,7 +403,12 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
   for (const [name,turn,needle,replacement,kind='routed'] of activationSeeds) test([engine,mode,'seed',name].join('/'), async () => {
     const edit = editSource(needle, replacement);
     const row = {kind,mode,time:'script',action:'type',turn,history:'none'};
-    if (kind === 'gated') expect(await run(engine,row)).toEqual([]);
+    if (kind === 'gated') {
+      const html = readFileSync(join(published.dirs.get(kind+'/'+mode), 'index.html'), 'utf8');
+      const before = html.slice(0, activationScript(html).start);
+      expect(before.includes('<script data-exact-route-requests>'), 'launch must precede activation in a separate script').toBe(true);
+      expect(await run(engine,row)).toEqual([]);
+    }
     const failures = await run(engine,row,edit.apply);
     expect(edit.hits()).toBe(1);
     const expected = turn === 'refused' ? 0 : 1;

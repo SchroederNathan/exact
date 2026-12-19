@@ -28,7 +28,7 @@ export function serve(dir,shape,row,mutate=s=>s,ordinary=false) {
     // existing wrapper the native tag without changing its place in the tree.
     html=html.replace(/<div([^>]*data-testid="l\d+"[^>]*)>(<input[^>]*>)<\/div>/g,'<label$1>$2</label>');
     if(row.restore!=='native'&&row.back==='recreated')html=html.replace(/<(input|select)\b/g,'<$1 autocomplete="off"');
-    const {start,source,end}=activationScript(html);
+    const {start,bodyStart,end}=activationScript(html);
     const clear=shape.controls.findIndex(([k,r])=>r&&['text','password'].includes(k));
     const submit=shape.actions.includes('submit')?shape.controls.findIndex(([k])=>['text','password'].includes(k)):-1;
     const config={paced:ordinary&&back,resume:row.back==='retained'&&row.acts[row.resume],controls:shape.controls,reads:shape.reads,press:shape.press,normalizes:shape.normalizes,clear,submit,back,restore:row.restore,prior};
@@ -36,7 +36,7 @@ export function serve(dir,shape,row,mutate=s=>s,ordinary=false) {
     const before=html.slice(0,start).replace('</head>',
       (quiet?'<script>window.measureQuiet=true;document.currentScript.remove()</script>':'')+'<style>[data-testid=calls],[data-testid^=m]{position:absolute!important;clip-path:inset(100%);pointer-events:none}</style></head>')+(row.image&&measured?'<script>{const image=new Image();image.loading="eager";image.src="'+imageURL+'";document.head.append(image);document.currentScript.remove();}</script>':'')+
       '<script>('+observe.toString()+')('+JSON.stringify(config)+');document.currentScript.remove()</script>';
-    const active=html.slice(start,source)+'window.observeBoundary();window.restoreBound();'+html.slice(source,end)+'\n;window.arrived=true;</script>';
+    const active=html.slice(start,bodyStart)+'window.observeBoundary();window.restoreBound();'+html.slice(bodyStart,end)+'\n;window.arrived=true;</script>';
     const headers={'content-type':'text/html'};
     if(row.back==='recreated')headers['cache-control']='no-store';
     return new Response(new ReadableStream({async start(body){

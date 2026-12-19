@@ -102,7 +102,7 @@ export function activationScript(html) {
   const start = Math.max(html.lastIndexOf('<script>'), html.lastIndexOf('<script data-exact-route-requests>'));
   const end = html.indexOf('</script>', start);
   if (start < 0 || end < 0) throw Error('Missing activation script');
-  return {start, source: html.indexOf('>', start) + 1, end};
+  return {start, bodyStart: html.indexOf('>', start) + 1, end};
 }
 
 // Hold the actual bytes on the wire. The original inline script still executes in its document.
@@ -139,7 +139,7 @@ export function site(dir, moment, mutate = s => s, policy = false) {
     const file = path === '/' ? 'index.html' :
       documentFor(await Bun.file(join(dir,'routes.json')).json(), path).document;
     const html = seal(mutate((await Bun.file(join(dir,file)).text()).replaceAll('https://rows.example', server.url.origin)));
-    const {start, source, end} = activationScript(html);
+    const {start, bodyStart, end} = activationScript(html);
     const before = html.slice(0, start) + (moment === 'back-image' ? '<img src="/eager.png" alt="">' : '');
     scripts++;
     const headers = {'content-type':'text/html'};
@@ -148,7 +148,7 @@ export function site(dir, moment, mutate = s => s, policy = false) {
     if (!(moment === 'script' && scripts === 1 || moment?.startsWith('back') && scripts === 2)) return new Response(before + html.slice(start), {headers});
     if(moment==='back-loaded'){
       // Complete parsing and native restoration before the test attaches the saved script.
-      activation = html.slice(source, end);
+      activation = html.slice(bodyStart, end);
       requested.resolve();
       return new Response(before+'<script type="text/plain" id="activation"></script>'+html.slice(end+'</script>'.length),{headers});
     }
