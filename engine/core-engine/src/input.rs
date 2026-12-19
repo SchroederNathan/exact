@@ -79,7 +79,8 @@ pub(super) fn native_kind(kind: exact_scene::NativeEvent) -> Option<exact_plan::
         NativeEvent::LocalEnter => EventKind::Dragenter,
         NativeEvent::LocalOver => EventKind::Dragover,
         NativeEvent::LocalLeave => EventKind::Dragleave,
-        NativeEvent::ControlInput => EventKind::Input,
+        NativeEvent::SelectionChange => EventKind::Selectionchange,
+        NativeEvent::ControlInput | NativeEvent::RangeReplacement => EventKind::Input,
         NativeEvent::ControlChange => EventKind::Change,
         NativeEvent::Load => EventKind::Load,
         NativeEvent::ImageError => EventKind::Error,
@@ -234,12 +235,14 @@ where
     /// can copy the draft into another state slot.
     #[cfg(exact_native)]
     pub(super) fn secure(&self, event: &Event) -> bool {
+        use exact_scene::NativeEvent as E;
         let node = match event {
             Event::Text { node, .. } | Event::Paste { node, .. } => *node,
             Event::Submit { target } => target.node,
             Event::Shown { input, .. } => return self.secure(input),
             Event::Native { target, kind, .. }
-                if *kind == exact_scene::NativeEvent::Key || self.field_target(*target) =>
+                if matches!(kind, E::Key | E::SelectionChange | E::RangeReplacement)
+                    || self.field_target(*target) =>
             {
                 target.node
             }
@@ -328,56 +331,6 @@ where
         (current && item.node.generation == t.generation).then_some(item)
     }
 
-    /// A release can follow a movement which covered or disabled its own target
-    /// before the canvas received the resulting scene.
-    #[cfg(all(exact_native, exact_canvas_pans))]
-    pub(super) fn finishing_pan(
-        &self,
-        target: Target,
-        kind: exact_scene::NativeEvent,
-    ) -> Option<exact_core::SlotId> {
-        use exact_scene::NativeEvent as E;
-        let (start, slot) = self.receiver.pan?;
-        if !matches!(kind, E::PanCancel | E::PanRelease)
-            || (start.node, start.generation) != (target.node, target.generation)
-            || target.revision < start.revision
-        {
-            return None;
-        }
-        self.displayed(target, |scene, t| Self::mounted_item(scene, t).is_some())
-            .filter(|id| *id == slot)
-    }
-
-    /// Before resolving deferred dialog commands, reject malformed or stale pan input.
-    /// Only the original captured lift can become a cancellation when the stack changes.
-    #[cfg(all(exact_native, exact_canvas_pans, exact_dialogs))]
-    pub fn pan_before_dialog(
-        &self,
-        target: Target,
-        kind: exact_scene::NativeEvent,
-        value: &str,
-    ) -> Option<bool> {
-        use exact_scene::NativeEvent::{Pan, PanRelease};
-        let (event, _) = gesture_commit::parse_core_gesture_commit(kind, value)?;
-        if kind == PanRelease && self.finishing_pan(target, kind).is_some() {
-            return Some(true);
-        }
-        let session = self.session.as_ref()?;
-        let id = self.live_native_slot(target, true)?;
-        if !matches!(kind, Pan | PanRelease)
-            || self.navigable(target, kind, false) != Some(id)
-            || session
-                .reader()
-                .extended(id)
-                .and_then(|ext| ext.interactive)
-                == Some(false)
-            || (kind == PanRelease && session.handler(id, EventKind::Pan).is_some())
-        {
-            return None;
-        }
-        session.handler(id, event).map(|_| false)
-    }
-
     /// A navigation's target: as a shown input's, but a link need not take input.
     #[cfg(exact_native)]
     pub(super) fn navigable(
@@ -404,11 +357,14 @@ where
             if !cleanup && node.flags & exact_scene::flag::DISABLED != 0 {
                 return false;
             }
+            let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
+                || cfg!(exact_mac_selection)
+                    && matches!(kind, E::SelectionChange | E::RangeReplacement);
             !scene.inert(t.node)
                 || kind == E::Navigate
                     && scene.row::<exact_scene::Href>(t.node).is_some()
                     && scene.accepts_target(t)
-                || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
+                || field_event
                     && node.kind == Kind::Field as u32
                     && (scene.accepts_target(t) || cleanup && scene.permits_header_cleanup(t.node))
         })?;
@@ -592,7 +548,6 @@ where
             | Event::Enter { node }
             | Event::Paste { node, .. }
             | Event::ContextMenu { node } => {
-                use exact_plan::EventKind::{Input, Press};
                 let session = self.session.as_ref().expect("mounted target");
                 let reader = session.reader();
                 let Some(id) = self.view.numbers.resolve(&reader, *node) else {
@@ -614,7 +569,7 @@ where
                     };
                     let props = &row.properties;
                     let site = self.view.sites.site(session.core(), id);
-                    let kind = self.edit_kind(id).unwrap_or(Input);
+                    let kind = self.edit_kind(id).unwrap_or(EventKind::Input);
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
@@ -656,7 +611,7 @@ where
                     if !matches!(event, Event::Press { .. }) {
                         return Verdict::AppRefused;
                     }
-                    if session.handler(id, Press).is_none() {
+                    if session.handler(id, EventKind::Press).is_none() {
                         let href_and_target = session.reader().get(id).and_then(|row| {
                             let target = carried::target_prop(&row.properties).unwrap_or_default();
                             let href = row
@@ -696,8 +651,12 @@ where
                             return verdict;
                         }
                     }
-                    (Press, None)
+                    (EventKind::Press, None)
                 };
+                #[cfg(exact_mac_selection)]
+                if matches!(event, Event::Text { .. }) {
+                    self.session.as_mut().unwrap().forget_selection_frame();
+                }
                 self.deliver_action(id, kind, payload, writes)
             }
             Event::Back if self.plan.router.is_none() => Verdict::Accepted,
@@ -788,6 +747,10 @@ where
                     );
                 }
                 return verdict;
+            }
+            #[cfg(exact_mac_selection)]
+            N::SelectionChange | N::RangeReplacement => {
+                return self.dispatch_selection(target, event, request, value, writes);
             }
             N::LocalDrop | N::LocalDropPreviewed | N::LocalEnter | N::LocalOver | N::LocalLeave => {
                 if request != 0 {
@@ -931,6 +894,8 @@ where
             return Verdict::Dropped;
         };
         if matches!(kind, N::Focus | N::Blur) {
+            #[cfg(exact_mac_selection)]
+            self.session.as_mut().unwrap().forget_selection_frame();
             return self.dispatch_focus(id, kind == N::Focus, writes, Verdict::Accepted);
         }
         if matches!(kind, N::Load | N::ImageError | N::Message | N::Submit) {
@@ -971,7 +936,7 @@ where
                 let Some((payload, record)) = self.control_value(id, value) else {
                     return Verdict::CommitRefused;
                 };
-                return self.deliver_control_event(id, event, payload, record, writes);
+                return self.deliver_action_args(id, event, &[payload, record], writes);
             }
             E::Hover => Some(Value::Bool(kind == N::HoverEnter)),
             E::Message => Some(Value::str(value)),
@@ -1495,3 +1460,6 @@ pub(super) mod controls;
 
 #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
 mod back_guard;
+
+#[cfg(exact_mac_selection)]
+mod selection;

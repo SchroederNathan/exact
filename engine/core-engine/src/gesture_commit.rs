@@ -1,5 +1,65 @@
 use exact_plan::Value;
 
+#[cfg(exact_canvas_pans)]
+use super::{CoreEngine, DataPath, Target};
+
+#[cfg(exact_canvas_pans)]
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+where
+    Self: DataPath,
+{
+    /// A release can follow a movement which covered or disabled its own target
+    /// before the canvas received the resulting scene.
+    pub(crate) fn finishing_pan(
+        &self,
+        target: Target,
+        kind: exact_scene::NativeEvent,
+    ) -> Option<exact_core::SlotId> {
+        use exact_scene::NativeEvent as E;
+        let (start, slot) = self.receiver.pan?;
+        if !matches!(kind, E::PanCancel | E::PanRelease)
+            || (start.node, start.generation) != (target.node, target.generation)
+            || target.revision < start.revision
+        {
+            return None;
+        }
+        self.displayed(target, |scene, t| Self::mounted_item(scene, t).is_some())
+            .filter(|id| *id == slot)
+    }
+
+    /// Before resolving deferred dialog commands, reject malformed or stale pan input.
+    /// Only the original captured lift can become a cancellation when the stack changes.
+    #[cfg(exact_dialogs)]
+    pub fn pan_before_dialog(
+        &self,
+        target: Target,
+        kind: exact_scene::NativeEvent,
+        value: &str,
+    ) -> Option<bool> {
+        use exact_plan::EventKind;
+        use exact_scene::NativeEvent::{Pan, PanRelease};
+        let (event, _) = parse_core_gesture_commit(kind, value)?;
+        if kind == PanRelease && self.finishing_pan(target, kind).is_some() {
+            return Some(true);
+        }
+        let session = self.session.as_ref()?;
+        let id = self.live_native_slot(target, true)?;
+        if !matches!(kind, Pan | PanRelease)
+            || self.navigable(target, kind, false) != Some(id)
+            || session
+                .reader()
+                .extended(id)
+                .and_then(|ext| ext.interactive)
+                == Some(false)
+            || (kind == PanRelease && session.handler(id, EventKind::Pan).is_some())
+        {
+            return None;
+        }
+        session.handler(id, event).map(|_| false)
+    }
+}
+
 /// Recheck the mounted branch at action delivery. A queued release can outlive an id or style change.
 pub(super) fn height_release_allowed<const DATA: bool, const SELECT: u32>(
     session: &exact_core_plan::Session<DATA, SELECT>,

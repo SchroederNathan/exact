@@ -80,6 +80,8 @@ extension SessionView {
       rearmWakeIfClock()
       return
     }
+    beginHatchBorrow(self)
+    defer { endHatchBorrow(self) }
     #if RESIDENT
       let opening = nextOpenFrame
       nextOpenFrame = nil
@@ -103,6 +105,7 @@ extension SessionView {
     guard let raw = taken else {
       let error = sessionError()
       completeModuleCommands(self, error.isEmpty)
+      guard hatchSessionAlive(self, session) else { return }
       if !error.isEmpty { refuse(error) }
       #if RESIDENT
         #if CANVAS && IMAGES
@@ -117,6 +120,7 @@ extension SessionView {
       if error.isEmpty {
         settleFoldDisplay(self)
         syncTestIdentifiers(session)
+        guard hatchSessionAlive(self, session) else { return }
         // Equal padding can change which safe edge it pays for without moving a row.
         refreshUnpublishedPadding(self)
         drainWorldCommands()
@@ -150,14 +154,16 @@ extension SessionView {
           }
           publishShownInputs(snapshot, session)
         } else {
-          try apply(revision)
+          try withHatchApply(self) { try apply(revision) }
         }
+        guard hatchSessionAlive(self, session) else { return }
         canvasFrame.present(self, revision: revision.header.revision)
         failure?.removeFromSuperview()
         failure = nil
         notifyCanvasPublished()
       #else
-        autofocus = try apply(revision)
+        autofocus = try withHatchApply(self) { try apply(revision) }
+        guard hatchSessionAlive(self, session) else { return }
         #if CAPTURED_SHOWN && !ALERTS && !HREFS && !FIELD_KEYS && !HOVER
           if let raw = exact_session_shown_identity(session) {
             snapshot?.authority = ShownAuthority(raw)
@@ -167,7 +173,9 @@ extension SessionView {
       #if FIELD
         settleFields(queuedEdits)
       #endif
+      guard hatchSessionAlive(self, session) else { return }
     } catch {
+      guard hatchSessionAlive(self, session) else { return }
       notifyCanvasRefused(error)
       var ack = ExactSceneAcknowledgement(
         session: revision.header.session, revision: revision.header.revision,
@@ -222,6 +230,7 @@ extension SessionView {
     observeLaunchCommit(self, revision.header.revision)
     markDeliveryFirstPixel(self)
     syncTestIdentifiers(session)
+    guard hatchSessionAlive(self, session) else { return }
     renewNearbyImagesHook(self)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
@@ -236,6 +245,8 @@ extension SessionView {
       #if RESIDENT
         if keyboard && opening != nil { return }
       #endif
+      beginHatchBorrow(self)
+      defer { endHatchBorrow(self) }
       self.layoutIfNeeded()
       self.notifyLateScrollFrame()
       #if ALERTS
@@ -248,6 +259,10 @@ extension SessionView {
       #else
         let takePushLayout = false
       #endif
+      guard hatchObserverAlive(self, session, snapshot, observer) else {
+        CFRunLoopObserverInvalidate(observer)
+        return
+      }
       CFRunLoopObserverInvalidate(observer)
       let h = snapshot.header
       var ack = ExactSceneAcknowledgement(
@@ -283,13 +298,16 @@ extension SessionView {
       if let refusal { self.refuse(refusal) }
       // Placement precedes the turn's reveals, which supersede it (LLP 1172.002.001).
       if accepted { applyListPlacementsHook(self) }
+      guard hatchObserverAlive(self, session, snapshot, observer) else { return }
       #if !CANVAS
         var blur: (() -> Void)?
         if accepted, !self.applyFieldCommands(session, ack, afterFrame: { blur = $0 }) {
           self.applyAutofocus(autofocus, owner: session)
         }
       #endif
-      guard self.acknowledgement === observer else { return }
+      guard self.acknowledgement === observer,
+        hatchObserverAlive(self, session, snapshot, observer)
+      else { return }
       self.acknowledgement = nil
       #if !CANVAS
         blur?()
@@ -518,3 +536,14 @@ private func activateNativeModules(_: some UIView) {}
 @MainActor private func syncScreenRequests(_: some UIView) {}
 private func sampleViewGeometry(_: some UIView) -> Bool { false }
 @MainActor @inline(__always) func settleFoldDisplay<T: UIView>(_: T) {}
+@inline(__always) private func beginHatchBorrow<T: UIView>(_: T) {}
+@inline(__always) private func endHatchBorrow<T: UIView>(_: T) {}
+@inline(__always) private func withHatchApply<T: UIView, R>(
+  _: T, _ body: () throws -> R
+) rethrows -> R { try body() }
+@inline(__always) private func hatchSessionAlive<T: UIView>(
+  _: T, _: UnsafeMutableRawPointer
+) -> Bool { true }
+@inline(__always) private func hatchObserverAlive<T: UIView>(
+  _: T, _: UnsafeMutableRawPointer, _: Snapshot, _: CFRunLoopObserver?
+) -> Bool { true }

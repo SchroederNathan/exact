@@ -157,6 +157,13 @@ final class AppRoutePane: NSView {
   var splitOwner: ExactContentOwnerId?
   weak var split: NSSplitView?
 
+  // The presenter can change height without a new scene or a layout of this pane.
+  func observeHeight(of parent: NSWindow) -> NSKeyValueObservation {
+    parent.observe(\.contentLayoutRect, options: [.old, .new]) { [weak self] _, change in
+      if change.oldValue?.height != change.newValue?.height { self?.onLayout?() }
+    }
+  }
+
   func belongs(to document: NSWindow, owner: ExactContentOwnerId) -> Bool {
     if let splitOwner {
       return window === document && splitOwner.node == owner.node
@@ -174,16 +181,16 @@ final class AppRoutePane: NSView {
 }
 
 extension SessionView {
-  func reportRoute(
+  @discardableResult func reportRoute(
     _ id: ExactContentOwnerId, content: AppRoutePane?
-  ) {
-    guard let status = routeOwners.update(self, id, content: content),
-      !macCoreOffMain
-    else { return }
+  ) -> Bool {
+    guard let status = routeOwners.update(self, id, content: content) else { return false }
+    if macCoreOffMain { return true }
     if status > 0 {
       take()
     } else if status == 0 {
       refreshNavigationInsets(self, route: id.node)
     }
+    return true
   }
 }

@@ -102,7 +102,11 @@ impl Mounted {
         }
         let (_, binding) = style_binding(&self.plan, row.bindings, prop, written)?;
         if crate::code::Scan::scalar(&self.plan.code_at(binding.expr)).is_some()
-            || (check_product && unit.prepare(&self.plan, &binding, false, column).is_none())
+            // Region admission already checked the height writers and their
+            // metric table. Publishing a row only needs its chosen value.
+            || (check_product
+                && !(prop == StylePropId::LINE_HEIGHT && unit.line_height.is_some())
+                && unit.prepare(&self.plan, &binding, false, column).is_none())
         {
             return None;
         }

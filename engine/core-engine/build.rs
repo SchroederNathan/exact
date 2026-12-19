@@ -1,6 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_selection)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
@@ -9,6 +10,9 @@ fn main() {
     let std = !has("CORE_NO_STD");
     let android = has("ANDROID_CANVAS");
     let dynamic = !has("CORE_PRODUCT");
+    if std && dynamic && has("HOST_APPKIT") && has("NATIVE") {
+        println!("cargo:rustc-cfg=exact_mac_selection");
+    }
     let images = android && has("CANVAS_IMAGES");
     let image_events =
         images && (dynamic || has("CANVAS_IMAGE_EVENTS") || has("CANVAS_IMAGE_ERRORS"));
@@ -62,6 +66,7 @@ fn sides_visit() -> String {
                 Some("sdui") => "#[cfg(any(not(target_os = \"android\"), exact_sdui))] ".into(),
                 Some("tier2_text") => "#[cfg(exact_tier2_text)] ".into(),
                 Some("audio") => "#[cfg(exact_audio)] ".into(),
+                Some("hatches") => "#[cfg(exact_hatches)] ".into(),
                 Some(other) => panic!("map the scene feature {other} to its selection"),
             }
         };

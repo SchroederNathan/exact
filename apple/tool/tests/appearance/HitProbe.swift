@@ -6,6 +6,7 @@ private func gestureMotionVisual(_: SessionView?, _: UInt64, _: GestureProbe.Sam
 )? { nil }
 
 typealias SceneScrollBase = SceneTapScroll
+typealias SceneContentBase = UIView
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func bindLinkDestination(_: SessionView, _: UIView) {}
 @MainActor func makePolicyPan(_ policy: UInt32, in host: SessionView, node: UInt32)

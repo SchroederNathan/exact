@@ -11,6 +11,8 @@ func watchOwnerEdge(_ content: UIView, changed: @escaping @MainActor () -> Void)
 @inline(__always) private func readAdjacentBar<T: UIViewController>(_: T, _: inout ExactNativeBand)
 {}
 
+@inline(__always) private func refreshPresentedDialog<T: UIViewController>(_: T) {}
+
 // Snapshot the hierarchy with the allocation, without loading offscreen controllers.
 @MainActor
 func reportController(
@@ -26,6 +28,8 @@ func reportController(
     return exact_session_update_controller_chain(
       session, id, sample, left, right, keyboard, regions, &owner, 1)
   }
+  // A sheet reads its presenter even when UIKit leaves the sheet's own layout unchanged.
+  refreshPresentedDialog(controller)
   var entries: [ExactNativeBand] = []
   var current: UIViewController? = controller
   var tab: UITabBarController?

@@ -32,26 +32,24 @@ private final class SceneRecipientCell: NSTokenFieldCell, MacInsetCell {
   }
 
   override func drawingRect(forBounds rect: NSRect) -> NSRect {
-    let box = contentRect(rect)
-    return isBezeled || isBordered ? super.drawingRect(forBounds: box) : box
+    contentRect(rect, bordered: super.drawingRect(forBounds:))
   }
 
   override func edit(
     withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?,
     event: NSEvent?
   ) {
-    let target = contentRect(rect)
     super.edit(
-      withFrame: target, in: controlView, editor: textObj, delegate: delegate, event: event)
+      withFrame: contentRect(rect), in: controlView, editor: textObj, delegate: delegate,
+      event: event)
   }
 
   override func select(
     withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?,
     start selStart: Int, length selLength: Int
   ) {
-    let target = contentRect(rect)
     super.select(
-      withFrame: target, in: controlView, editor: textObj, delegate: delegate,
+      withFrame: contentRect(rect), in: controlView, editor: textObj, delegate: delegate,
       start: selStart, length: selLength)
   }
 }

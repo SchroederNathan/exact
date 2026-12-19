@@ -462,6 +462,8 @@ where
                     .shown_target(&self.view.numbers, node, generation)
                     .is_some(),
             });
+            #[cfg(exact_mac_selection)]
+            session.forget_selection_frame();
             self.retire_image_sizes(revision);
         }
         #[cfg(not(exact_core_no_std))]

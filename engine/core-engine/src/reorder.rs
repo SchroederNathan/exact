@@ -24,29 +24,19 @@ where
             return Verdict::AppRefused;
         };
         if self
-            .displayed(target, |scene, t| {
-                t.revision != 0
-                    && t.revision <= scene.header.revision
-                    && scene.item(t.node).is_some_and(|i| {
-                        i.node.generation == t.generation
-                            && i.node.flags & exact_scene::flag::DISABLED == 0
-                    })
-                    && !scene.inert(t.node)
-            })
+            .navigable(target, exact_scene::NativeEvent::ReorderDrop, false)
             .is_none()
         {
             return Verdict::Dropped;
         }
-        let Some((target_id, item_val, before_val, record_val)) =
-            self.prepare_drop(target.node, target.generation, p)
-        else {
+        let Some((id, args)) = self.prepare_drop(target.node, target.generation, p) else {
             return Verdict::Dropped;
         };
         let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted session");
         let result =
-            session.dispatch_reorder_drop(target_id, item_val, before_val, record_val, sample);
-        self.finish_action(input::ActionTarget::Reorder(target_id), result, writes)
+            session.dispatch_at_args(id, exact_plan::EventKind::Reorderdrop, &args, sample);
+        self.finish_action(input::ActionTarget::Reorder(id), result, writes)
     }
 
     pub(super) fn prepare_drop(
@@ -54,7 +44,7 @@ where
         node: u32,
         generation: u32,
         p: exact_scene::ReorderDropPayload,
-    ) -> Option<(exact_core::SlotId, Value, Value, Value)> {
+    ) -> Option<(exact_core::SlotId, [Value; 3])> {
         let session = self.session.as_ref()?;
         let target_id = session.shown_target(&self.view.numbers, node, generation)?;
         session.handler(target_id, exact_plan::EventKind::Reorderdrop)?;
@@ -121,7 +111,7 @@ where
             .map_or(Value::NONE, |b| Value::some(Value::str(b)));
         let record_val =
             Value::record(vec![Value::str(&p.from_list_id), Value::str(&p.to_list_id)]);
-        Some((target_id, item_val, before_val, record_val))
+        Some((target_id, [item_val, before_val, record_val]))
     }
 
     fn find_unique_group_list(

@@ -6,6 +6,7 @@ mod network;
 mod pages;
 mod placement;
 mod retained;
+mod selection;
 mod store;
 mod video;
 mod zoom;
