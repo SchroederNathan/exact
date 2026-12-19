@@ -484,6 +484,9 @@ jni_map_file="$storage/jni.map"
 if [ "$has_dialogs" = "1" ]; then
     jni_map_file="$storage/jni-dialogs.map"
 fi
+if [ "$has_route_sheets" = 1 ]; then
+    jni_map_file="${jni_map_file%.map}-routes.map"
+fi
 if [ "$has_layout_motion" = "1" ]; then
     jni_map_file="${jni_map_file%.map}-layout.map"
 fi
@@ -535,6 +538,9 @@ fi
     fi
     if [ "$has_dialogs" = "1" ]; then
         echo "    Java_exact_android_DialogNative_*;"
+    fi
+    if [ "$has_route_sheets" = 1 ]; then
+        echo "    Java_exact_android_RouteSheetNative_*;"
     fi
     if [ "$has_ibc" = "1" ]; then
         echo "    Java_exact_android_IbexNative_*;"
@@ -1108,6 +1114,9 @@ compile_host() {
         fi
     fi
     # Kotlin eliminates calls in unselected constant branches. D8 retains their unused facades.
+    if [ "$has_route_sheets" = 0 ]; then
+        rm -f "$stage/classes/exact/android/RouteSheetStubKt.class" "$stage/classes/exact/android/ExactDialogHostStubKt.class"
+    fi
     if [ "$has_image_errors" = 0 ]; then
         rm -f "$stage/classes/exact/android/images/ImageStoreStubKt.class" \
             "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \

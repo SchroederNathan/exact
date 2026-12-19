@@ -19,6 +19,7 @@ fn mark_back_incoming_matches_scene_entry_index_and_inspector_dismiss_group() {
             selected: true,
             back_guarded: false,
             is_back_top,
+            display_none: false,
             is_back_incoming: false,
         };
 
@@ -315,6 +316,7 @@ fn mark_back_incoming_matches_scene_entry_index_and_inspector_dismiss_group() {
 
     // 4. ENTR wire encode/decode preserves bit 4 is_back_incoming.
     let mut buf = Vec::new();
+    inspector_group[0].display_none = true;
     encode_entries_tail(&mut buf, &inspector_group);
     let decoded = decode_entries_tail(&buf).expect("decode ENTR with bit 4");
     assert_eq!(decoded, inspector_group);

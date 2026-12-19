@@ -207,6 +207,7 @@ data class SceneEntry(
     val isPlaceholder: Boolean,
     val isBackTop: Boolean = false,
     val isBackIncoming: Boolean = false,
+    val displayNone: Boolean = false,
 )
 
 internal fun accessibilityClassNameOf(node: SceneNode): String = when (node.role) {

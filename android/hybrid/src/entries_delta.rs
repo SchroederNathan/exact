@@ -24,6 +24,7 @@ pub struct EntryDeltaRow {
     pub selected: bool,
     pub back_guarded: bool,
     pub is_back_top: bool,
+    pub display_none: bool,
     pub is_back_incoming: bool,
 }
 
@@ -83,6 +84,10 @@ pub fn extract_entries_with(
             selected,
             back_guarded: entry.back_guarded(),
             is_back_top: back_top_visit == Some(entry.visit),
+            display_none: cfg!(exact_route_sheets)
+                && snapshot
+                    .row::<exact_scene::Authored>(entry.node)
+                    .is_some_and(|(a, _)| a.state & exact_scene::state::DISPLAYNONE != 0),
             is_back_incoming: false,
         });
     }
@@ -205,38 +210,25 @@ pub fn encode_entries_tail(buf: &mut Vec<u8>, entries: &[EntryDeltaRow]) {
         buf.push(row.column);
         buf.push(row.presentation);
         buf.push(flags);
-        buf.push(0);
+        buf.push(u8::from(row.display_none));
     }
 }
 
 /// Decode a previously encoded `entries` tail slice (mirroring `Scene.kt`'s decoder).
 pub fn decode_entries_tail(bytes: &[u8]) -> Option<Vec<EntryDeltaRow>> {
-    if bytes.len() < 8 {
-        return None;
-    }
-    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    if magic != ENTRIES_TAIL_MAGIC {
-        return None;
-    }
-    let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    let mut pos = 8usize;
-    let mut out = Vec::with_capacity(count.min(256));
-    for _ in 0..count {
-        if pos + 36 > bytes.len() {
-            return None;
-        }
-        let visit = u64::from_le_bytes(bytes[pos..pos + 8].try_into().ok()?);
-        let node_id = u32::from_le_bytes(bytes[pos + 8..pos + 12].try_into().ok()?);
-        let outlet = u32::from_le_bytes(bytes[pos + 12..pos + 16].try_into().ok()?);
-        let col_x = f32::from_le_bytes(bytes[pos + 16..pos + 20].try_into().ok()?);
-        let col_w = f32::from_le_bytes(bytes[pos + 20..pos + 24].try_into().ok()?);
-        let order = u32::from_le_bytes(bytes[pos + 24..pos + 28].try_into().ok()?);
-        let modal_group = u32::from_le_bytes(bytes[pos + 28..pos + 32].try_into().ok()?);
-        let column = bytes[pos + 32];
-        let presentation = bytes[pos + 33];
-        let flags = bytes[pos + 34];
-        pos += 36;
-        out.push(EntryDeltaRow {
+    let mut r = crate::wire::Reader::block(bytes, ENTRIES_TAIL_MAGIC)?;
+    r.rows(36, |r| {
+        let visit = u64::from_le_bytes(r.take(8)?.try_into().ok()?);
+        let node_id = r.word()?;
+        let outlet = r.word()?;
+        let col_x = r.float()?;
+        let col_w = r.float()?;
+        let order = r.word()?;
+        let modal_group = r.word()?;
+        let column = r.byte()?;
+        let presentation = r.byte()?;
+        let flags = r.byte()?;
+        Some(EntryDeltaRow {
             visit,
             node_id,
             outlet,
@@ -249,10 +241,10 @@ pub fn decode_entries_tail(bytes: &[u8]) -> Option<Vec<EntryDeltaRow>> {
             selected: flags & 1 != 0,
             back_guarded: flags & 2 != 0,
             is_back_top: flags & 8 != 0,
+            display_none: r.byte()? & 1 != 0,
             is_back_incoming: flags & 16 != 0,
-        });
-    }
-    Some(out)
+        })
+    })
 }
 
 /// Engine-authoritative API 33+ `OnBackInvokedCallback` enable predicate (`LLP 1212.003` D3, `P12`).

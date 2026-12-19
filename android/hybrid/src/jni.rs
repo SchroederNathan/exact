@@ -16,6 +16,8 @@ mod gestures;
 #[cfg(exact_layout_motion)]
 mod layout;
 mod raw;
+#[cfg(all(exact_native, exact_dialogs, exact_route_sheets))]
+mod route_sheet;
 #[cfg(test)]
 mod strings_tests;
 #[cfg(exact_wakelock)]

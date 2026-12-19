@@ -61,7 +61,28 @@ pub(crate) fn url_named(url: &str) -> String {
 #[path = "window_url_tests.rs"]
 mod url_tests;
 
+#[cfg(all(test, exact_native, exact_route_sheets, exact_dialogs))]
+#[path = "../tests/predictive_back/route_sheet.rs"]
+mod route_sheet_tests;
+
 impl Session {
+    /// The route index comes from the group root, even when a child owns the card.
+    #[cfg(all(
+        exact_native,
+        exact_dialogs,
+        exact_route_sheets,
+        any(test, target_os = "android")
+    ))]
+    pub(crate) fn sheet_detents(&self, root: u64) -> Option<&str> {
+        let e = self.snapshot.entry(root)?;
+        if e.modal_group == 0 || e.presentation != exact_scene::Presentation::Sheet as u32 {
+            return None;
+        }
+        let plan = self.engine().plan();
+        let route = plan.routes.get(e.route.checked_sub(1)? as usize)?;
+        Some(plan.str(route.detents))
+    }
+
     /// Apply one window sample and return the padding used by the native view.
     /// The IME and system bars overlap at the bottom rather than stacking.
     pub(crate) fn resize_window(
@@ -808,6 +829,7 @@ component App
                 selected: true,
                 back_guarded: false,
                 is_back_top: false,
+                display_none: false,
                 is_back_incoming: false,
             },
             EntryDeltaRow {
@@ -823,6 +845,7 @@ component App
                 selected: true,
                 back_guarded: false,
                 is_back_top: true,
+                display_none: false,
                 is_back_incoming: false,
             },
             EntryDeltaRow {
@@ -838,6 +861,7 @@ component App
                 selected: false,
                 back_guarded: false,
                 is_back_top: false,
+                display_none: false,
                 is_back_incoming: false,
             },
         ];

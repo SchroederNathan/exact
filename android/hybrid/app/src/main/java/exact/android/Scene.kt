@@ -1167,7 +1167,7 @@ class SceneState : CanvasPanState() {
                     val column = buf.get().toInt() and 0xFF
                     val presentation = buf.get().toInt() and 0xFF
                     val flags = buf.get().toInt() and 0xFF
-                    buf.get() // pad
+                    val hidden = buf.get().toInt() and 1 != 0
                     val entry = SceneEntry(
                         visit = visit,
                         nodeId = nodeId,
@@ -1182,6 +1182,7 @@ class SceneState : CanvasPanState() {
                         backGuarded = (flags and 2) != 0,
                         isPlaceholder = (flags and 4) != 0,
                         isBackTop = (flags and 8) != 0,
+                        displayNone = hidden,
                         isBackIncoming = (flags and 16) != 0,
                     )
                     entries.add(entry)
