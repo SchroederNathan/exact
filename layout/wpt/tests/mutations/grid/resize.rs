@@ -66,13 +66,14 @@ impl<'a> Input<'a> {
         }
         self.exact_word("checkLayout")?;
         let query = self.checker_query()?;
+        self.expect("}")?;
         if !css_name(query.strip_prefix(['.', '#'])?) {
             return None;
         }
         Some(Helper {
             arguments: Arguments::Array,
             writes,
-            selector: Some(Selectors::parse(query).ok()?),
+            selector: Some(Selectors::grid_check(query)?),
         })
     }
 
@@ -112,13 +113,7 @@ pub(crate) fn grid_load(
     doc: &Document<'_>,
     style_change: bool,
 ) -> Option<ParsedScript> {
-    if style_change
-        || !source.contains("window.addEventListener(")
-        || doc
-            .rules
-            .iter()
-            .any(|r| r.reads_attributes() || r.reads_later_siblings())
-    {
+    if style_change || !source.contains("window.addEventListener(") || !stable_targets(doc) {
         return None;
     }
     let mut input = Input(source);
@@ -170,6 +165,7 @@ pub(crate) fn grid_load(
             if grid.is_some()
                 || helpers.contains_key(local)
                 || actions.len() == MAX_ACTIONS
+                || to.starts_with(crate::reading::BEFORE_CLASS)
                 || ![id, from, to].into_iter().all(css_name)
             {
                 return None;
@@ -249,7 +245,7 @@ fn bind_targets(
 /// A synchronous offset read separates the original layout from a series
 /// of track edits. The lookup and the check must name the same single grid.
 pub(in crate::mutations) fn track_edits(body: &str, doc: &Document<'_>) -> Option<ParsedScript> {
-    if !doc.stable_when_logging() || doc.rules.iter().any(css::Rule::reads_attributes) {
+    if !doc.stable_when_logging() || !stable_targets(doc) {
         return None;
     }
     let mut input = Input(body);
@@ -261,11 +257,11 @@ pub(in crate::mutations) fn track_edits(body: &str, doc: &Document<'_>) -> Optio
     let Target::FirstClass(class) = input.target(&Params::new())? else {
         return None;
     };
-    if !css_name(class) || class.starts_with(crate::reading::BEFORE_CLASS) {
+    if !css_name(class) {
         return None;
     }
     let query = format!(".{class}");
-    let selectors = Selectors::parse(&query).ok()?;
+    let selectors = Selectors::grid_check(&query)?;
     let indices = doc.select_indices(&selectors);
     let [grid] = indices.as_slice() else {
         return None;

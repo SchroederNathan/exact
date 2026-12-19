@@ -134,12 +134,18 @@ fn the_width_change_must_preserve_every_other_rule_and_target() {
     for page in [
         AUTO_REPEAT.replace("board wide", "board wider wide"),
         AUTO_REPEAT.replace("board wide", "board narrow wide"),
+        AUTO_REPEAT.replace("board wide", "board wide exact-before-1"),
         AUTO_REPEAT.replace("width:min-content", "width:45px"),
         format!(r#"{AUTO_REPEAT}<div id="sheet"></div>"#),
         format!(r#"{AUTO_REPEAT}<div id="bar"></div>"#),
     ] {
         refuse(&page, &script, "script");
     }
+    refuse(
+        &AUTO_REPEAT.replace("narrow", "exact-before-1"),
+        &script.replace("narrow", "exact-before-1"),
+        "script",
+    );
     for page in [
         AUTO_REPEAT.replace("position:relative", "position:static"),
         AUTO_REPEAT.replace("position:absolute", "position:fixed"),
@@ -317,6 +323,7 @@ fn track_edits_replace_the_percentage_basis_on_both_axes() {
         page.replace("var grid", "var checkLayout")
             .replace("grid.", "checkLayout."),
         format!(r#"{page}<div class="sheet"></div>"#),
+        page.replace(r#"class="sheet""#, r#"class="sheet exact-before-1""#),
         format!("{page}<style>div:last-child {{ width:0 }}</style>"),
         format!("{page}<style>[style] {{ width:0 }}</style>"),
     ] {

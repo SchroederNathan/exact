@@ -439,8 +439,10 @@ pub(crate) struct OwnerPolicy {
     pub enabled: bool,
     pub keep_height: bool,
     pub owner_keyboard: bool,
+    pub keyboard_guide: bool,
     pub chain: bool,
     pub vertical_bar: bool,
+    pub sidebar: bool,
     pub view_geometry: bool,
     pub regions: bool,
     pub inspector: bool,
@@ -460,6 +462,12 @@ pub(crate) struct OwnerPolicy {
     pub scroll_changes: bool,
     pub scroll_completion: bool,
     pub routed: bool,
+}
+
+impl OwnerPolicy {
+    pub(crate) fn samples_bands(self) -> bool {
+        self.chain || self.vertical_bar || self.sidebar || self.keyboard_guide
+    }
 }
 
 fn fitted_routes(specs: &[(u32, Vec<String>)]) -> impl Iterator<Item = u32> + '_ {
@@ -547,12 +555,13 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     let chain = crate::selection::native_chain(plan);
-    let vertical_bar = exact_core_plan::geometry_vertical_bar(plan);
+    let (vertical_bar, sidebar) = exact_core_plan::geometry_chrome(plan);
     let scroll_policy =
         crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
         vertical_bar,
+        sidebar,
         view_geometry: exact_core_plan::geometry_view(plan)
             || crate::selection::view_region_styles(plan),
         arrangement,
@@ -568,6 +577,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         ),
         enabled: chain
             || vertical_bar
+            || sidebar
             || scroll_policy
             || arrangement
             || widget.is_some()
@@ -581,6 +591,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         regions,
         routed,
         owner_keyboard: owner_keyboard || keyboard_reader,
+        keyboard_guide: exact_core_plan::geometry_keyboard_guide(plan),
         inspector,
         search_detail: owner_keyboard
             && plan.bindings.iter().any(|b| {
@@ -621,7 +632,28 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.owner.view_geometry && !hooks.canvas {
         out.push_str(include_str!("../../../swift/ViewGeometry.swift"));
     }
-    if hooks.owner.chain || hooks.owner.vertical_bar {
+    if hooks.owner.keyboard_guide {
+        out.push_str(
+            r#"@MainActor func followsKeyboardGuide(_ screen: ScreenController) -> Bool { true }
+@MainActor func readKeyboardGuide(_ view: UIView, _ band: inout ExactNativeBand) {
+  guard let (kind, frame) = KeyboardHost.keyboardGuide(in: view) else { return }
+  band.available = 1
+  band.keyboard_kind = kind
+  band.keyboard_frame = ExactSegmentRect(
+    x: Float(frame.minX), y: Float(frame.minY),
+    width: Float(frame.width), height: Float(frame.height))
+}
+@MainActor func keyboardGuideMoved(_ screen: ScreenController) {
+  for view in screen.sessions {
+    view.scheduleViewportUpdate()
+"#,
+        );
+        if hooks.window_host {
+            out.push_str("    refreshMountedOwners(view)\n");
+        }
+        out.push_str("  }\n}\n");
+    }
+    if hooks.owner.samples_bands() {
         out.push_str(&format!(
             "let readsNativeHierarchy = {}\nlet readsVerticalBarEdge = {}\n",
             hooks.owner.chain, hooks.owner.vertical_bar
@@ -722,7 +754,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str(include_str!("../../../swift/SnapAreas.swift"));
     }
     let needs_credit = (hooks.gestures && hooks.owner.reorder_credit)
-        || (hooks.snap && hooks.owner.scroll_credit)
+        || ((hooks.snap || hooks.field) && hooks.owner.scroll_credit)
         || (hooks.owner.element_scroll && (hooks.owner.inset_padding || hooks.owner.scroll_credit));
     if needs_credit && hooks.scroll && hooks.viewport {
         out.push_str(
@@ -736,7 +768,11 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         if hooks.scroll && hooks.viewport {
             out.push_str("struct ReorderClearance: Equatable { @inline(__always) init(edges: UIEdgeInsets) {} }\n");
         }
-        if hooks.gestures || hooks.owner.element_scroll || hooks.snap {
+        if hooks.gestures
+            || hooks.owner.element_scroll
+            || hooks.snap
+            || (hooks.field && hooks.scroll)
+        {
             out.push_str("@inline(__always) func reorderCredit(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets { .zero }\n");
         }
     }
