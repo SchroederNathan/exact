@@ -19,6 +19,8 @@ const IDENT: &str = r"-?[_a-zA-Z][-_a-zA-Z0-9]*";
 pub enum Subject {
     Element,
     Before,
+    FirstLine,
+    FirstLetter,
 }
 
 #[derive(Clone)]
@@ -100,6 +102,8 @@ impl Selectors {
             }
             let (base, subject) = match part.rsplit_once("::") {
                 Some((base, "before")) if sheet => (base, Subject::Before),
+                Some((base, "first-line")) if sheet => (base, Subject::FirstLine),
+                Some((base, "first-letter")) if sheet => (base, Subject::FirstLetter),
                 _ => (part, Subject::Element),
             };
             if !SELECTOR.is_match(base) {
@@ -270,6 +274,13 @@ fn declarations(input: &mut Parser<'_>) -> Result<Vec<RawDeclaration>, String> {
 pub struct Rule(Selectors, Result<Vec<RawDeclaration>, String>);
 
 impl Rule {
+    pub fn styles_first_line(&self) -> bool {
+        self.0
+            .parts
+            .iter()
+            .any(|(subject, _, _)| matches!(subject, Subject::FirstLine | Subject::FirstLetter))
+    }
+
     pub fn unchanged_except_width(
         &self,
         old: ElementRef<'_>,

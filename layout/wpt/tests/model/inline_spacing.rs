@@ -75,7 +75,10 @@ pub(super) fn group_sizes_only(
 
 impl Build<'_, '_, '_> {
     pub(super) fn subtree_needs_text_metrics(&self, index: usize) -> bool {
-        if self.styles[index].hidden || self.independent_text.contains(&index) {
+        if self.styles[index].hidden
+            || self.independent_text.contains(&index)
+            || self.single_lines.contains_key(&index)
+        {
             return false;
         }
         self.doc.elements[index]

@@ -145,7 +145,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   discards an invalid single-keyword `writing-mode`
   declaration. Sideways modes, legacy SVG aliases, CSS-wide keywords and
   unsupported scripted writes still cause a refusal. The cascade applies
-  importance, inline precedence, specificity and source order.
+  importance, inline precedence, specificity and source order. In a list
+  such as `#t > div, .short::first-line`, rank the element and its first
+  line separately. Only stylesheet selectors can name pseudo-elements.
   [CSS Writing Modes 4 §3.1](https://www.w3.org/TR/css-writing-modes-4/#block-flow) ·
   [CSS Align 3 §6](https://www.w3.org/TR/css-align-3/#self-alignment) ·
   [CSS Cascade 5 §5](https://www.w3.org/TR/css-cascade-5/#filtering)
@@ -434,6 +436,28 @@ refuse lost matches by name, and the ordinary replay names new matches.
   16 px serif, the replay uses the pinned browser’s 14 px ascent, 3 px descent
   and 1 px line gap. The normal line is 18 px tall. A 1 px image with zero
   margins starts 13 px from the top. These metrics do not supply text widths.
+
+  A [first line](https://www.w3.org/TR/css-pseudo-4/#first-line-pseudo)
+  can set a text block's line height. A taller
+  [first letter](https://www.w3.org/TR/css-pseudo-4/#first-letter-pseudo)
+  enlarges it. Neither rule applies to a flex or grid container, including
+  one with an anonymous text item. An ancestor's first letter cannot reach
+  through that container or skip it to reach the next block.
+
+  Check only border-box heights of text blocks and flex or grid containers.
+  Require automatic sizing, horizontal flow and regular 16 px serif text
+  in a single run. Allow a positive whole-pixel `line-height` and paint
+  color on either pseudo-element. Keep the text and the winning line
+  heights in the browser reading. Exclude generated boxes, script edits,
+  attribute selectors and rules that depend on later siblings. Refuse a
+  first line on a wrapper because it can change the surrounding line box.
+
+  To exclude wrapping, allow one em per ASCII letter, digit, space or
+  period and require a letter or digit first. In the pinned face the
+  widest of these characters is `W` at 15.1015625 px. The body has 784 px
+  available, enough for 49 characters at this bound. Count a flex row's
+  labels together and each implicit grid row separately. The bound limits
+  admission only. The solvers use the line height without a glyph advance.
 
   A literal `.style.fontSize` assignment can resize verified Ahem text between
   checks. The browser reading preserves inherited sizes and unitless line
