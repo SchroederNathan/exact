@@ -25,32 +25,40 @@ extension SessionView {
     #endif
   }
 
+  private func currentImage(
+    _ id: UInt32, _ generation: UInt32, _ kind: UInt32?, _ source: String
+  ) -> ExactSceneHeader? {
+    guard let snapshot, snapshot.node(id)?.generation == generation,
+      currentImageSource(snapshot, id) == source
+    else { return nil }
+    let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
+    return row?.kind == kind ? snapshot.header : nil
+  }
+
   func reportImageFailure(id: UInt32, generation: UInt32, kind: UInt32, source: String) {
-    guard let applied = snapshot, let mounted = applied.node(id), mounted.generation == generation,
-      currentImageSource(applied, id) == source,
-      let row: ExactSceneImageSource = applied.row(id, .imagesource), row.kind == kind
-    else { return }
+    guard currentImage(id, generation, kind, source) != nil else { return }
     notifyImageFailedHook(self, id, generation, kind, source, nil)
+  }
+
+  private func queueImageSize(
+    _ id: UInt32, _ generation: UInt32, _ source: String, _ size: CGSize?,
+    _ header: ExactSceneHeader
+  ) {
+    let r = ExactSceneNaturalImageSize(
+      session: header.session, revision: header.revision, node: id, generation: generation,
+      width: Float(size?.width ?? 0), height: Float(size?.height ?? 0), source_offset: 0,
+      source_count: 0)
+    pendingImageSizes[id] = (r, source)
+    guard !imageSizePosted else { return }
+    imageSizePosted = true
+    DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
   }
 
   func reportNaturalImageSize(
     id: UInt32, generation: UInt32, kind: UInt32, source: String, size: CGSize?
   ) {
-    guard let applied = self.snapshot, let mounted = applied.node(id),
-      mounted.generation == generation
-    else { return }
-    guard self.currentImageSource(applied, id) == source else { return }
-    let current: ExactSceneImageSource? = applied.row(id, .imagesource)
-    guard current?.kind == kind else { return }
-    let r = ExactSceneNaturalImageSize(
-      session: applied.header.session, revision: applied.header.revision, node: id,
-      generation: mounted.generation, width: Float(size?.width ?? 0),
-      height: Float(size?.height ?? 0), source_offset: 0, source_count: 0)
-    self.pendingImageSizes[id] = (r, source)
-    if !self.imageSizePosted {
-      self.imageSizePosted = true
-      DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
-    }
+    guard let header = currentImage(id, generation, kind, source) else { return }
+    queueImageSize(id, generation, source, size, header)
     syncImageLoadSourceHook(self, id, generation, kind, source)
     if let size, size.width > 0, size.height > 0 {
       notifyImageLoadedHook(self, id, generation, kind, source, nil)
@@ -90,20 +98,12 @@ extension SessionView {
       }
       // An unavailable symbol still owns its font. Keep it out of the title.
       ids.remove(at: index)
-      guard
-        let symbol = symbolImage(currentImageSource(snapshot, id))
-      else { return nil }
+      guard let symbol = symbolImage(currentImageSource(snapshot, id)) else { return nil }
       let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
       let tint = imageTint(style)
-      if let paint = symbolPaint(style, tint),
-        let configured = symbol.applyingSymbolConfiguration(paint)
-      {
-        return (id, configured)
-      }
-      if let tint {
-        return (id, symbol.withTintColor(tint, renderingMode: .alwaysOriginal))
-      }
-      return (id, symbol)
+      let painted = symbolPaint(style, tint).flatMap { symbol.applyingSymbolConfiguration($0) }
+      let image = painted ?? tint.map { symbol.withTintColor($0, renderingMode: .alwaysOriginal) }
+      return (id, image ?? symbol)
     }
     return nil
   }
@@ -116,14 +116,11 @@ extension SessionView {
         return packedControlColour(style.light, style.dark)
       }
     #else
-      let value = traitCollection.userInterfaceStyle == .dark ? style?.dark : style?.light
-      let tint =
-        style?.tint == 1
-        ? value.map { n in
-          UIColor(
-            red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255,
-            blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
-        } : nil
+      guard let style, style.tint == 1 else { return nil }
+      let n = traitCollection.userInterfaceStyle == .dark ? style.dark : style.light
+      let tint = UIColor(
+        red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255,
+        blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
     #endif
     return tint
   }
@@ -163,13 +160,9 @@ extension SessionView {
       lazy ? mountPriority : (mountPriority == .visible ? .visible : .lookahead))
     syncImageLoadSourceHook(self, id, n.generation, row?.kind ?? 0, source)
     let paint = row?.kind == 2 ? symbolPaint(style, tint) : nil
-    if row?.kind == 2, let list = listSymbolConfiguration(snapshot, id) {
-      view.listSymbol = true
-      view.preferredSymbolConfiguration = paint.map { list.applying($0) } ?? list
-    } else {
-      view.listSymbol = false
-      view.preferredSymbolConfiguration = paint
-    }
+    let list = row?.kind == 2 ? listSymbolConfiguration(snapshot, id) : nil
+    view.listSymbol = list != nil
+    view.preferredSymbolConfiguration = paint.map { list?.applying($0) ?? $0 } ?? list
     view.imageEdges = style?.extend ?? 0
     #if VECTORS
       view.templateCatalogue = vectorCatalogue
@@ -187,26 +180,12 @@ extension SessionView {
         return
       }
       #if CANVAS
-        guard let applied = self.snapshot, let mounted = applied.node(id),
-          mounted.generation == n.generation, self.imageSource(applied, id) == source
-        else { return }
-        let current: ExactSceneImageSource? = applied.row(id, .imagesource)
-        guard current?.kind == row?.kind else { return }
-        let r = ExactSceneNaturalImageSize(
-          session: applied.header.session, revision: applied.header.revision, node: id,
-          generation: mounted.generation, width: Float(size?.width ?? 0),
-          height: Float(size?.height ?? 0), source_offset: 0, source_count: 0)
+        guard let header = self.currentImage(id, n.generation, row?.kind, source) else { return }
       #else
-        let r = ExactSceneNaturalImageSize(
-          session: snapshot.header.session, revision: revision, node: id, generation: n.generation,
-          width: Float(size?.width ?? 0), height: Float(size?.height ?? 0), source_offset: 0,
-          source_count: 0)
+        var header = snapshot.header
+        header.revision = revision
       #endif
-      self.pendingImageSizes[id] = (r, source)
-      if !self.imageSizePosted {
-        self.imageSizePosted = true
-        DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
-      }
+      self.queueImageSize(id, n.generation, source, size, header)
       if let size, size.width > 0, size.height > 0 {
         refreshChromeImage(self, id, n.generation)
         notifyImageLoadedHook(self, id, n.generation, view.loadedKind, source, view)

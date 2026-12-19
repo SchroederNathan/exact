@@ -263,9 +263,9 @@ if "ImageView.swift" in original:
     edit("ImageView.swift", image_edits)
     host_edits = [
         (
-            "      self.pendingImageSizes[id] = (r, source)",
+            "      self.queueImageSize(id, n.generation, source, size, header)",
             "      self.rowRecycleChecks?.recordImageSize(id)\n"
-            "      self.pendingImageSizes[id] = (r, source)",
+            "      self.queueImageSize(id, n.generation, source, size, header)",
         )
     ]
     if seed == "image-asks":

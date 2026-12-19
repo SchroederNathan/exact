@@ -1613,8 +1613,8 @@
       "file": "ImageHost.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "          source_count: 0)\n      #endif\n",
-      "replace": "          source_count: 0)\n      #endif\n      #if RESIDENT\n        if size != nil && argument(\"--host-seed\")?.hasSuffix(\"previous-image-report\") == true {\n          self.heldImageReport = (r, source)\n          return\n        }\n      #endif\n"
+      "find": "      self.queueImageSize(id, n.generation, source, size, header)\n",
+      "replace": "      #if RESIDENT\n        if let size, argument(\"--host-seed\")?.hasSuffix(\"previous-image-report\") == true {\n          let report = ExactSceneNaturalImageSize(\n            session: header.session, revision: header.revision, node: id, generation: n.generation,\n            width: Float(size.width), height: Float(size.height), source_offset: 0, source_count: 0)\n          self.heldImageReport = (report, source)\n          return\n        }\n      #endif\n      self.queueImageSize(id, n.generation, source, size, header)\n"
     },
     {
       "file": "ImageLoader.swift",
