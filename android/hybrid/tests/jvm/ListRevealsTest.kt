@@ -198,19 +198,44 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     outer.reportsScrollX = false
     check(scene.takePendingScroll(pending, 0) == null && pending.isEmpty())
     // The inner offset waits between an outer report in flight and its final sample.
+    fun checkRetiredInner(retire: () -> Unit) {
+        val sent = mutableListOf<Int>()
+        val queue = CanvasScrollReports(scene) { id, _ -> sent.add(id) }
+        queue.offer(outer, force = true)
+        queue.offer(list, force = true)
+        outer.scrollY += 1f
+        queue.offer(outer, force = true)
+        retire()
+        queue.discardAuthored()
+        list.flags = FLAG_SCROLLS
+        list.inert = false
+        list.opacity = 1f
+        queue.discardAuthored()
+        queue.complete(outer.id, false, 0f, 1000f)
+        queue.sendPending(0)
+        queue.flush(0)
+        check(sent == listOf(outer.id, outer.id)) { "a retired inner offset displaced the outer settlement $sent" }
+    }
+    checkRetiredInner { list.flags = 0 }
+    checkRetiredInner { list.flags = FLAG_SCROLLS or FLAG_COVERED }
+    checkRetiredInner { list.inert = true }
+    checkRetiredInner { list.opacity = 0f }
+
+    // Cover and restore the ancestor while the inner report and its next sample are outstanding.
     val sent = mutableListOf<Int>()
     val queue = CanvasScrollReports(scene) { id, _ -> sent.add(id) }
-    queue.offer(outer, force = true)
     queue.offer(list, force = true)
-    outer.scrollY += 1f
-    queue.offer(outer, force = true)
-    list.flags = 0
+    queue.offer(list, force = true)
+    outer.flags = FLAG_SCROLLS or FLAG_COVERED
     queue.discardAuthored()
-    list.flags = FLAG_SCROLLS
-    queue.complete(outer.id, false, 0f, 1000f)
-    queue.sendPending(0)
+    outer.flags = FLAG_SCROLLS
+    queue.discardAuthored()
+    queue.complete(list.id, false, 0f, 2000f)
     queue.flush(0)
-    check(sent == listOf(outer.id, outer.id)) { "a retired inner offset displaced the outer settlement $sent" }
+    check(sent == listOf(list.id)) { "a restored list replayed its deferred sample $sent" }
+    check(list.quietLo > list.quietHi) { "the retired reply silenced the restored list" }
+    queue.offer(list, force = false)
+    check(sent == listOf(list.id, list.id)) { "the restored list suppressed a fresh sample" }
 
     fun checkHiddenOwner() {
         pending[1] = list.generation to false
