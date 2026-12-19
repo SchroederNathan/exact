@@ -16,8 +16,17 @@ internal class CanvasFling(
     private val travel = CanvasFlingTravel()
     private var glideMoved = false
     private var glideFrom = 0f
+    private var glideAcross = false
+
+    private fun watchGlide(node: SceneNode, carry: Boolean) {
+        glideFrom = node.reportOffset
+        glideAcross = node.reportsScrollX
+        glideMoved = carry
+    }
+
     // Scene publication can clamp the owner before any animation sample moves it.
-    private fun glideChanged(node: SceneNode) = glideMoved || node.reportOffset != glideFrom
+    private fun glideChanged(node: SceneNode) =
+        glideAcross == node.reportsScrollX && (glideMoved || node.reportOffset != glideFrom)
     private val root get() = view.renderRootOverride
     private var owner = 0
     private var token: Any? = null
@@ -78,8 +87,11 @@ internal class CanvasFling(
     }
 
     fun reconcile() {
-        val end = landing
-        if (running && (live() == null || end != null && end() == null)) stop()
+        if (!running) return
+        val node = live() ?: return stop()
+        val end = landing ?: return
+        if (end() == null) return stop()
+        if (node.reportsScrollX != glideAcross) watchGlide(node, carry = false)
     }
 
     fun revealRows(buf: ByteBuffer, fingerDown: Boolean, drag: Int) {
@@ -101,9 +113,9 @@ internal class CanvasFling(
                     trackScroll(node, end)
                     if (LIST_PLACEMENT && vertical) scene.placements.begin(scene, node.id, this)
                 }
-                glideFrom = node.reportOffset
+                watchGlide(node, carry)
                 view.startListScroll(scroller, node, x, y, density)
-                glideMoved = carry || node.reportOffset != glideFrom
+                if (node.reportOffset != glideFrom) glideMoved = true
                 if (vertical && fromY != node.scrollY) reports.offer(node, force = false)
                 begin(node)
             }

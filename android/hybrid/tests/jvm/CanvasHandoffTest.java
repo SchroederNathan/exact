@@ -724,6 +724,36 @@ final class CanvasHandoffTest {
                 "caught replacement lost the displayed offset " + reports);
     }
 
+    private void switchGlideAxis(boolean across, boolean carry, boolean advance, boolean restore) {
+        addRevealTarget();
+        list.setContentWidth(700);
+        var row = scene.getNodes().get(4);
+        row.setX(240);
+        list.setReportsScrollX(across);
+        if (across) list.setScrollX(200);
+        else list.setScrollY(200);
+        startGlide();
+        if (carry) {
+            halfway();
+            expect(reports.isEmpty(), "old axis must still be deferred");
+            startGlide();
+        }
+        list.setReportsScrollX(!across);
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        if (restore) {
+            list.setReportsScrollX(across);
+            canvas.onSceneUpdated();
+        }
+        if (advance) halfway();
+        float current = list.getReportOffset();
+        owner(ACTION_DOWN, 220);
+        owner(ACTION_UP, 220);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(reports.equals(advance ? List.of(current) : List.of()),
+                "report crossed axes, across=" + across + " carry=" + carry + " restore=" + restore);
+    }
+
     private void clampedGlide(boolean cancel) {
         addRevealTarget();
         list.setScrollY(200);
@@ -1117,6 +1147,13 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().interruptGlide(true, false, true);
         new CanvasHandoffTest().catchReplacementGlide(false);
         new CanvasHandoffTest().catchReplacementGlide(true);
+        for (boolean across : new boolean[]{false, true}) {
+            new CanvasHandoffTest().switchGlideAxis(across, false, false, false);
+            new CanvasHandoffTest().switchGlideAxis(across, true, false, false);
+            new CanvasHandoffTest().switchGlideAxis(across, true, false, true);
+            new CanvasHandoffTest().switchGlideAxis(across, false, true, false);
+            new CanvasHandoffTest().switchGlideAxis(across, true, true, false);
+        }
         new CanvasHandoffTest().clampedGlide(false);
         new CanvasHandoffTest().clampedGlide(true);
         new CanvasHandoffTest().owedBeforeGlide(false, true, false);
