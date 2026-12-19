@@ -156,27 +156,23 @@ pub fn select_simulator(
                 .into(),
         );
     }
+    let chosen = |device: &HumanSimulator, matched_by_substring| Selection::Chosen {
+        device: device.clone(),
+        matched_by_substring,
+    };
     if let Some(raw) = query.map(str::trim).filter(|q| !q.is_empty()) {
         if let Some(exact) = candidates.iter().find(|d| d.udid == raw) {
-            return Selection::Chosen {
-                device: exact.clone(),
-                matched_by_substring: false,
-            };
+            return chosen(exact, false);
         }
-        let mut exact_name: Vec<HumanSimulator> = candidates
+        if let Some(exact) = candidates
             .iter()
             .filter(|d| d.name == raw)
-            .cloned()
-            .collect();
-        if !exact_name.is_empty() {
-            exact_name.sort_by(|a, b| cmp_human(a, b, remembered));
-            return Selection::Chosen {
-                device: exact_name.remove(0),
-                matched_by_substring: false,
-            };
+            .min_by(|a, b| cmp_human(a, b, remembered))
+        {
+            return chosen(exact, false);
         }
         let needle = raw.to_ascii_lowercase();
-        let mut sub: Vec<HumanSimulator> = candidates
+        let mut sub: Vec<_> = candidates
             .iter()
             .filter(|d| {
                 d.name.to_ascii_lowercase().contains(&needle)
@@ -184,85 +180,47 @@ pub fn select_simulator(
             })
             .cloned()
             .collect();
-        if sub.is_empty() {
+        sub.sort_by(|a, b| cmp_human(a, b, remembered));
+        let Some(first) = sub.first() else {
             return Selection::NotFound(format!(
                 "no available iOS 16+ simulator matches `{raw}`; run `xcrun simctl list devices available`"
             ));
-        }
-        sub.sort_by(|a, b| cmp_human(a, b, remembered));
-        let distinct_names: BTreeSet<&str> = sub.iter().map(|d| d.name.as_str()).collect();
-        if distinct_names.len() > 1 {
+        };
+        if sub.iter().any(|d| d.name != first.name) {
             return Selection::Ambiguous(sub);
         }
-        return Selection::Chosen {
-            device: sub.remove(0),
-            matched_by_substring: true,
-        };
+        return chosen(first, true);
     }
 
-    let iphones: Vec<HumanSimulator> = candidates
-        .iter()
-        .filter(|d| d.is_iphone())
-        .cloned()
-        .collect();
-    let pool = if iphones.is_empty() {
-        candidates.to_vec()
-    } else {
-        iphones
-    };
-    let booted: Vec<HumanSimulator> = pool.iter().filter(|d| d.is_booted()).cloned().collect();
-    if booted.len() == 1 {
-        return Selection::Chosen {
-            device: booted[0].clone(),
-            matched_by_substring: false,
-        };
-    }
-    if booted.len() > 1 {
-        let with_app: Vec<HumanSimulator> = booted
+    let prefer_phone = candidates.iter().any(HumanSimulator::is_iphone);
+    let pool = candidates.iter().filter(|d| !prefer_phone || d.is_iphone());
+    let remembered_device = |d: &&HumanSimulator| remembered == Some(d.udid.as_str());
+    let booted: Vec<_> = pool.clone().filter(|d| d.is_booted()).cloned().collect();
+    if !booted.is_empty() {
+        // Prefer installed devices for automatic selection. Show every booted device on a tie.
+        let mut eligible: Vec<_> = booted
             .iter()
             .filter(|d| installed_udids.contains(&d.udid))
-            .cloned()
             .collect();
-        if with_app.len() == 1 {
-            return Selection::Chosen {
-                device: with_app[0].clone(),
-                matched_by_substring: false,
-            };
+        if eligible.is_empty() {
+            eligible.extend(&booted);
         }
-        let tie_pool = if with_app.is_empty() {
-            &booted
-        } else {
-            &with_app
-        };
-        if let Some(last) = remembered {
-            if let Some(found) = tie_pool.iter().find(|d| d.udid == last) {
-                return Selection::Chosen {
-                    device: found.clone(),
-                    matched_by_substring: false,
-                };
-            }
+        if let [only] = eligible.as_slice() {
+            return chosen(only, false);
+        }
+        if let Some(found) = eligible.into_iter().find(remembered_device) {
+            return chosen(found, false);
         }
         return Selection::Ambiguous(sort_candidates(&booted, remembered));
     }
 
-    // Zero booted: prefer remembered if eligible, else newest iOS Pro model, else newest available.
-    if let Some(last) = remembered {
-        if let Some(found) = pool.iter().find(|d| d.udid == last) {
-            return Selection::Chosen {
-                device: found.clone(),
-                matched_by_substring: false,
-            };
-        }
+    // Without a booted device, prefer the remembered one, then a Pro, then the newest iOS.
+    if let Some(found) = pool.clone().find(remembered_device) {
+        return chosen(found, false);
     }
-    let sorted = sort_candidates(&pool, None);
-    let best = sorted
-        .iter()
-        .find(|d| d.device_type.ends_with("-Pro") || d.name.ends_with(" Pro"))
-        .unwrap_or(&sorted[0]);
-    Selection::Chosen {
-        device: best.clone(),
-        matched_by_substring: false,
-    }
+    let pro = |d: &HumanSimulator| d.device_type.ends_with("-Pro") || d.name.ends_with(" Pro");
+    let best = pool.min_by(|a, b| pro(b).cmp(&pro(a)).then_with(|| cmp_human(a, b, None)));
+    chosen(best.expect("nonempty simulator pool"), false)
 }
 
 /// Read the app's remembered human simulator UDID from `<app>/.exact/simulator`.
