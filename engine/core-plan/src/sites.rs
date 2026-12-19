@@ -42,15 +42,15 @@ pub(super) fn literal_string(p: &Plan, code: Code) -> Option<&str> {
 }
 
 // Preserve wire order so callers can check every writer or read the last one.
-pub(super) fn bindings<'p>(p: &'p Plan, n: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'p {
+pub fn bindings<'p>(p: &'p Plan, n: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'p {
     n.bindings.iter().map(|id| p.binding(id))
 }
 
-fn props<'p>(p: &'p Plan, n: &NodesRow, key: PropId) -> impl Iterator<Item = BindingsRow> + 'p {
+pub fn props<'p>(p: &'p Plan, n: &NodesRow, key: PropId) -> impl Iterator<Item = BindingsRow> + 'p {
     bindings(p, n).filter(move |b| b.kind == BindingKind::Prop && b.id == key as u16)
 }
 
-pub(super) fn style_rows<'p>(
+pub fn style_rows<'p>(
     p: &'p Plan,
     node: &NodesRow,
     key: StyleId,

@@ -1,12 +1,16 @@
 use crate::Result;
 use exact_apple_stamp::classify::{self, container_nodes, has_heading};
+pub use exact_apple_stamp::classify::{uses_any_prop as native_property, vector_sites};
 pub(crate) use exact_apple_stamp::kinds::kind_refusals;
 pub use exact_apple_stamp::kinds::{control_kind, literal_string};
 use exact_apple_stamp::kinds::{native_kind, scene_table};
-use exact_core_plan::{AdmissionHost, ComponentCache, Mounts, StyleOptOuts};
+use exact_core_plan::{
+    node_bindings, node_props, style_rows, AdmissionHost, ComponentCache, Mounts, StyleOptOuts,
+};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::bytecode::instructions_of;
 use exact_plan::collection::{Admission, CollectionPlan};
+use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan};
 use exact_schema::{NodeType, PropId, StyleId, StyleMask};
 include!("../../link_table.rs");
 
@@ -91,7 +95,7 @@ fn scan_required_links(
     needs_account: impl FnOnce() -> bool,
     each_unit: impl FnOnce(&mut dyn FnMut(exact_plan::Code)),
 ) -> RequiredLinks {
-    use exact_plan::{BindingKind, Opcode, Stdlib, StrId};
+    use exact_plan::{Stdlib, StrId};
 
     let node = |kind: NodeType| plan.nodes.iter().any(|n| n.node_type == kind as u8);
     let mut format = plan.format.is_some();
@@ -341,19 +345,13 @@ fn registry(
     required: &RequiredLinks,
     registry: Registry,
 ) -> Result<((String, String), bool)> {
-    use exact_schema::StyleId::{
-        BorderWidthBottom, BorderWidthLeft, BorderWidthRight, BorderWidthTop,
-    };
-    let edges = [
-        BorderWidthTop,
-        BorderWidthRight,
-        BorderWidthBottom,
-        BorderWidthLeft,
-    ];
+    use StyleId::{BorderWidthBottom, BorderWidthLeft, BorderWidthRight, BorderWidthTop};
     let borders = matches!(registry, Registry::Ordinary)
-        && plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && edges.iter().any(|edge| *edge as u16 == b.id)
+        && selects_style(plan, |id| {
+            matches!(
+                id,
+                BorderWidthTop | BorderWidthRight | BorderWidthBottom | BorderWidthLeft
+            )
         });
     let selected = required_rows(required);
     Ok((
@@ -531,10 +529,10 @@ pub(crate) fn emits_paint(plan: &exact_plan::Plan) -> bool {
 
 fn selects_style(plan: &exact_plan::Plan, selects: impl Fn(StyleId) -> bool) -> bool {
     plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
+        b.kind == BindingKind::Style
             && !exact_core_plan::visibility::declaration(&b)
-            && (b.id != StyleId::UserSelect as u16 || exact_core_plan::selection_binding(plan, &b))
             && StyleId::from_bit(b.id.into()).is_some_and(&selects)
+            && (b.id != StyleId::UserSelect as u16 || exact_core_plan::selection_binding(plan, &b))
     })
 }
 
@@ -544,16 +542,11 @@ pub fn inline_paragraphs(plan: &exact_plan::Plan) -> bool {
 }
 
 /// A leaf's authored state is already applied by the accessibility presenter.
-pub(crate) fn accessibility_hidden(plan: &exact_plan::Plan) -> bool {
-    container_nodes(plan).any(|parent| {
-        plan.node(parent)
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .any(|binding| {
-                binding.kind == exact_plan::BindingKind::Prop
-                    && binding.id == exact_schema::PropId::AccessibilityElementsHidden as u16
-            })
+pub(crate) fn accessibility_hidden(plan: &Plan) -> bool {
+    container_nodes(plan).any(|id| {
+        node_props(plan, &plan.node(id), PropId::AccessibilityElementsHidden)
+            .next()
+            .is_some()
     })
 }
 
@@ -599,12 +592,6 @@ pub(crate) use fields::{
     DatePickers,
 };
 
-fn has_reorder_handle(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) -> bool {
-    node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && exact_schema::PropId::from_wire(b.id) == Some(exact_schema::PropId::ReorderFor)
-    })
-}
 pub(crate) fn uses_box_transforms(plan: &exact_plan::Plan) -> bool {
     if exact_core_link::plan_uses_translate(plan) || exact_core_plan::presentation::hears_pan(plan)
     {
@@ -631,7 +618,7 @@ fn gesture_carried_style(id: u32) -> bool {
 /// A wrapped sheet heading needs the styled presenter to centre each line.
 pub fn text_styles(plan: &exact_plan::Plan) -> bool {
     plan.nodes.iter().any(|n| {
-        n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+        node_bindings(plan, &n).any(|b| {
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene_images::uikit_style(b.id.into())
                     .is_some_and(|r| r.3 && !(r.2 && !b.written && has_heading(plan, &n)))
@@ -669,11 +656,10 @@ pub(crate) fn style_refusals_for_product(
     tier2: bool,
     canvas: bool,
 ) -> Vec<(u32, &'static str)> {
-    use exact_schema::StyleId;
     let mut index = ComponentCache::default();
     let opt_outs = StyleOptOuts::new(Mounts::new(plan, &mut index), AdmissionHost::UIKit);
     let mounts = &opt_outs.mounts;
-    let vectors = exact_apple_stamp::classify::authored_vector_sites(plan);
+    let vectors = classify::authored_vector_sites(plan);
     // An unrelated promotion can coexist with a native row. A promotion
     // inherited by the row or introduced within its content cannot.
     let mut promoted = std::collections::BTreeSet::new();
@@ -688,27 +674,22 @@ pub(crate) fn style_refusals_for_product(
         // An unresolved wrap or alignment can select it later in this row.
         for (i, node) in plan.nodes.iter().enumerate() {
             if !vectors.contains(&(i as u32))
-                && node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-                    b.kind == exact_plan::BindingKind::Style
+                && node_bindings(plan, &node).any(|b| {
+                    b.kind == BindingKind::Style
                         && matches!(
                             StyleId::from_bit(b.id.into()),
                             Some(StyleId::OverflowWrap | StyleId::TextAlign)
                         )
-                        && exact_core_plan::direct(&plan.code_at(b.expr), exact_plan::Opcode::Str)
-                            .is_none()
+                        && exact_core_plan::direct(&plan.code_at(b.expr), Opcode::Str).is_none()
                 })
             {
                 promoted.insert(i as u32);
             }
         }
         for &site in &promoted {
+            let ancestors = mounts.ancestors(&plan.node(NodesId(site)));
             parents.insert(site);
-            parents.extend(
-                mounts
-                    .ancestors(&plan.node(exact_plan::NodesId(site)))
-                    .into_iter()
-                    .map(|id| id.0),
-            );
+            parents.extend(ancestors.into_iter().map(|id| id.0));
         }
     }
     let leaf = classify::leaf_test(plan);
@@ -717,26 +698,16 @@ pub(crate) fn style_refusals_for_product(
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
             let mut style = classify::uikit_node_style(exact_plan::NodesId(i as u32), &opt_outs, &leaf);
-            let reorder_handle = has_reorder_handle(plan, &n);
+            let reorder_handle = node_props(plan, &n, PropId::ReorderFor).next().is_some();
             let (parents, promoted) = (&parents, &promoted);
             let menus = &menus;
-            let competing_pan = n
-                .handlers
-                .iter()
-                .any(|h| plan.handler(h).event == exact_plan::EventKind::Pan)
+            let competing_pan = n.handlers.iter().any(|h| plan.handler(h).event == EventKind::Pan)
                 && (canvas
                     || exact_core_plan::presentation::may_have_gesture(plan, &n)
                     || reorder_handle
-                    || n.bindings.iter().any(|id| {
-                        let b = plan.binding(id);
-                        b.kind == exact_plan::BindingKind::Prop
-                            && matches!(
-                                exact_schema::PropId::from_wire(b.id),
-                                Some(
-                                    exact_schema::PropId::HeightDragFor
-                                        | exact_schema::PropId::TransformDragFor
-                                )
-                            )
+                    || node_bindings(plan, &n).any(|b| {
+                        b.kind == BindingKind::Prop
+                            && matches!(PropId::from_wire(b.id), Some(PropId::HeightDragFor | PropId::TransformDragFor))
                     }));
             let is_input = n.node_type == NodeType::TextInput as u8;
             styles
@@ -848,13 +819,15 @@ pub(crate) fn status_announcements(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("STATUS_ANNOUNCEMENTS"))
 }
 
-pub fn status_role(plan: &exact_plan::Plan) -> bool {
-    let roles = ["status".to_owned()];
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == exact_schema::PropId::AccessibilityRole as u16
-            && names_role(plan, b.expr, &roles)
-    })
+fn property_names_role(plan: &Plan, prop: PropId, names: &[String]) -> bool {
+    !names.is_empty()
+        && plan.bindings.iter().any(|b| {
+            b.kind == BindingKind::Prop && b.id == prop as u16 && names_role(plan, b.expr, names)
+        })
+}
+
+pub fn status_role(plan: &Plan) -> bool {
+    property_names_role(plan, PropId::AccessibilityRole, &["status".into()])
 }
 
 pub(crate) fn radio_segments(plan: &exact_plan::Plan) -> bool {
@@ -864,12 +837,8 @@ pub(crate) fn radio_segments(plan: &exact_plan::Plan) -> bool {
         plan.nodes.iter().any(|node| {
             crate::admit::last_prop(plan, &node, PropId::AccessibilityRole)
                 .is_some_and(|b| names_role(plan, b.expr, &roles))
-                && !node.bindings.iter().any(|id| {
-                    let b = plan.binding(id);
-                    b.kind == exact_plan::BindingKind::Style
-                        && b.id == StyleId::Appearance as u16
-                        && literal_string(plan, b.expr) == Some("none")
-                })
+                && !style_rows(plan, &node, StyleId::Appearance)
+                    .any(|b| literal_string(plan, b.expr) == Some("none"))
                 && (role == Role::Radiogroup
                     || native_kind(plan, &node) == Some(exact_scene_images::Kind::Button))
         })
@@ -905,19 +874,13 @@ fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
                 .map(|a| a.as_str().unwrap().to_string()),
         );
     }
-    native_property(plan, &props)
-        || (!names.is_empty()
-            && plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == PropId::AccessibilityRole as u16
-                    && names_role(plan, b.expr, &names)
-            }))
+    native_property(plan, &props) || property_names_role(plan, PropId::AccessibilityRole, &names)
 }
 
 /// Whether a role binding's code can name one of `roles`: a string it pushes has one as a
 /// token, or it reads anything but constants.
 fn names_role(plan: &exact_plan::Plan, code: exact_plan::Code, roles: &[String]) -> bool {
-    use exact_plan::{Opcode, StrId};
+    use exact_plan::StrId;
     instructions_of(plan.code_at(code)).any(|decoded| {
         let Ok(i) = decoded else { return true };
         match i.op {
@@ -932,20 +895,16 @@ fn names_role(plan: &exact_plan::Plan, code: exact_plan::Code, roles: &[String])
 }
 
 /// The worker does not use the label's hyphenation or trim its line boxes.
-pub fn requires_label_breaks(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && matches!(
-                exact_schema::StyleId::from_bit(b.id.into()),
-                Some(exact_schema::StyleId::Hyphens | exact_schema::StyleId::TextBoxTrim)
-            )
+pub fn requires_label_breaks(plan: &Plan) -> bool {
+    selects_style(plan, |id| {
+        matches!(id, StyleId::Hyphens | StyleId::TextBoxTrim)
     })
 }
 
 /// Optional typography fields select a separate catalogue; unused styles change no core records.
 pub fn typography(plan: &exact_plan::Plan) -> bool {
     plan.nodes.iter().any(|n| {
-        n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+        node_bindings(plan, &n).any(|b| {
             if n.node_type == NodeType::Text as u8
                 && b.kind == exact_plan::BindingKind::Prop
                 && b.id == PropId::Markup as u16
@@ -1015,9 +974,7 @@ pub fn snap(plan: &exact_plan::Plan) -> bool {
 }
 pub(crate) fn press_haptics(plan: &exact_plan::Plan) -> bool {
     plan.nodes.iter().any(|node| {
-        node.bindings
-            .iter()
-            .any(|id| exact_core_plan::active_press_cue(plan, &plan.binding(id)))
+        node_bindings(plan, &node).any(|b| exact_core_plan::active_press_cue(plan, &b))
             && (matches!(
                 NodeType::from_wire(node.node_type),
                 Some(NodeType::TextInput | NodeType::Pressable)
@@ -1034,13 +991,6 @@ pub fn visual_effects(plan: &exact_plan::Plan) -> bool {
 }
 pub fn appearance_effects(plan: &exact_plan::Plan) -> bool {
     visual_effects(plan) || snap(plan)
-}
-
-/// Whether the plan binds any of these native properties.
-pub fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
-    })
 }
 
 pub fn route_sheets(plan: &exact_plan::Plan) -> bool {
@@ -1276,11 +1226,6 @@ pub(crate) fn style_reads(
         })
 }
 
-/// SVG admission belongs to the build-time lowering, including every descendant's bindings.
-pub fn vector_sites(plan: &exact_plan::Plan) -> std::collections::BTreeSet<u32> {
-    exact_apple_stamp::classify::vector_sites(plan)
-}
-
 /// UIKit selects the identifier reader from the plan's compiled property bindings.
 pub fn test_identifiers(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::TestId])
@@ -1296,12 +1241,11 @@ pub(crate) fn sdui(plan: &exact_plan::Plan) -> bool {
     if has_x3rs_fetch {
         return true;
     }
-    let surfaces = ["remote-surface".into(), "widget-surface".into()];
-    plan.bindings.iter().any(|binding| {
-        binding.kind == exact_plan::BindingKind::Prop
-            && binding.id == exact_schema::PropId::SemanticTag as u16
-            && names_role(plan, binding.expr, &surfaces)
-    })
+    property_names_role(
+        plan,
+        PropId::SemanticTag,
+        &["remote-surface".into(), "widget-surface".into()],
+    )
 }
 
 #[cfg(test)]

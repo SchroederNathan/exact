@@ -1,6 +1,7 @@
 //! UIKit popover admission for source checks, per-app builds and prebuilt hosts.
 //! Only the per-app compiler can exclude sites using fixed data answers.
 
+use crate::classify::uses_any_prop;
 use exact_core_plan::native_tables::{
     is_alertdialog_role, is_popover_command, is_popover_hide_action, uikit_admits_popover_close,
     uikit_refuses_popover_root,
@@ -14,11 +15,7 @@ pub const MESSAGE: &str =
 pub const GUIDANCE: &str = "Use a dialog or a native select, or open the menu from a navigation bar button or a routed link.";
 
 pub fn last_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> Option<BindingsRow> {
-    node.bindings
-        .iter()
-        .map(|id| plan.binding(id))
-        .filter(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
-        .last()
+    exact_core_plan::node_props(plan, node, prop).last()
 }
 
 pub fn all_closed_words(
@@ -132,12 +129,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     use exact_schema::StyleId;
     use PropId::*;
     let mut accepted = BTreeSet::new();
-    if plan.router.is_none()
-        || !plan
-            .bindings
-            .iter()
-            .any(|b| b.kind == BindingKind::Prop && b.id == Popover as u16)
-    {
+    if plan.router.is_none() || !uses_any_prop(plan, &[Popover]) {
         return accepted;
     }
     let word =
@@ -159,7 +151,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     };
     let visible = |id, check_appearance: bool| {
         let n = plan.node(id);
-        n.bindings.iter().map(|b| plan.binding(b)).all(|b| {
+        exact_core_plan::node_bindings(plan, &n).all(|b| {
             let hides = b.id == StyleId::Display as u16
                 || (check_appearance && b.id == StyleId::Appearance as u16);
             b.kind != BindingKind::Style || !hides || all_closed_words(plan, &b, |s| s != "none")
@@ -613,13 +605,7 @@ impl Admission {
 
 pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admission {
     use PropId::*;
-    if !plan.bindings.iter().any(|b| {
-        b.kind == BindingKind::Prop
-            && matches!(
-                PropId::from_wire(b.id),
-                Some(Popover | Popovertarget | ContextPopover | Command)
-            )
-    }) {
+    if !uses_any_prop(plan, &[Popover, Popovertarget, ContextPopover, Command]) {
         return Admission::default();
     }
     let menus = menu_nodes(plan, inactive_site);

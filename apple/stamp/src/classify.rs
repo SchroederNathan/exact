@@ -10,7 +10,7 @@ use crate::plist::{
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
-use exact_core_plan::{AdmissionHost, ComponentCache, Mounts, StyleOptOuts};
+use exact_core_plan::{node_bindings, AdmissionHost, ComponentCache, Mounts, StyleOptOuts};
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
@@ -630,7 +630,7 @@ pub fn unlinked_orientationlock(plan: &Plan) -> Option<(&'static str, &'static s
     ))
 }
 
-fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
+pub fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
     plan.bindings
         .iter()
         .any(|b| b.kind == BindingKind::Prop && props.iter().any(|&prop| prop as u16 == b.id))
@@ -1008,7 +1008,7 @@ fn vector_descendants(plan: &Plan, mut sites: BTreeSet<u32>) -> BTreeSet<u32> {
 }
 
 pub fn has_heading(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
-    node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+    node_bindings(plan, node).any(|b| {
         b.kind == BindingKind::Prop && u32::from(b.id) == exact_scene::UIKIT_HEADING_PROPERTY
     })
 }
@@ -1052,17 +1052,13 @@ pub fn uikit_style_nodes(
         if vector && n.node_type != exact_schema::NodeType::Svg as u8 {
             return None;
         }
-        let styles = n
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(move |b| {
-                b.kind == BindingKind::Style
-                    && (!vector
-                        || exact_core_plan::presentation::rotates(b)
-                        || b.id == StyleId::TransformOrigin as u16
-                        || b.id == StyleId::LayoutTransition as u16)
-            });
+        let styles = node_bindings(plan, &n).filter(move |b| {
+            b.kind == BindingKind::Style
+                && (!vector
+                    || exact_core_plan::presentation::rotates(b)
+                    || b.id == StyleId::TransformOrigin as u16
+                    || b.id == StyleId::LayoutTransition as u16)
+        });
         Some((i, n, styles))
     })
 }
