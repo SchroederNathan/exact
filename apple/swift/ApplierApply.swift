@@ -710,6 +710,7 @@ extension SessionView {
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
         nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors)
+      syncRouteBarSettings(self, revision, navChanged)
       #if SCROLL && VIEWPORT
         for (id, list, position) in barReaders where views[id] === list {
           restoreBarReader(list, position)
@@ -1378,6 +1379,7 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
   view.accessibilityTraits = traits
 }
 private func stripBacking(_: some UIView, _ frame: CGRect) -> CGRect { frame }
+private func syncRouteBarSettings(_: some UIView, _: Revision, _: Bool) {}
 private func syncArrangements(_: some UIView, _: Revision) {}
 private func arrangedParent(_: some UIView, _: UInt32) -> UIView? { nil }
 private func applySystemBars(_: some UIView, _: Revision) {}

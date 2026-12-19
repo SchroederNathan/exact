@@ -646,6 +646,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [59, "Apply shared navigation item settings to opted-in routes without mounting pane controllers (LLP 1245.000 S4)."],
   [3, "Select adjacent navigation measurements for logical style readers (LLP 1263.000 D2)."],
   [9, "Refresh mounted pane measurements when the keyboard or viewport fit changes at fixed bounds (LLP 1245.000 S3)."],
   [15, "Keep the first card when a fitting gallery gains side bands and honor horizontal requests at a clamp (LLP 1245.000 S3)."],
@@ -1496,6 +1497,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [3, "Publish the selected route’s navigation settings through its existing native data row (LLP 1245.000 S4)."],
   [20, "Resolve inline insets before physical clipping and scroll credit (LLP 1263.000 D2)."],
   [24, "Resolve controller navigation widths in the reading direction before layout (LLP 1263.000 D2)."],
   [9, "Keep measured content in controller coordinates across static ancestors and recheck its origin on attachment and withdrawal (LLP 1245.000 S3)."],

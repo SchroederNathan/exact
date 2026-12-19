@@ -515,8 +515,9 @@ fn build_at(
         viewport |= crate::selection::viewport(&plan) || fold_env || owner.scroll_geometry;
         let search = reloadable || crate::selection::header_search(&plan);
         own.bar_menus |= reloadable;
-        own.arrangement = owner.arrangement;
+        own.arrangement = owner.arrangement || owner.route_bar;
         nav_chrome |= own.bar_menus
+            || owner.route_bar
             || search
             || crate::selection::navigation_chrome(&plan)
             || hosts.native_tab_bar
