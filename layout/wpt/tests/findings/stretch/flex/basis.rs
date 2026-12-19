@@ -31,7 +31,7 @@ fn a_stretch_basis_fits_the_margin_box_before_shrinking() {
 fn a_stretch_basis_uses_the_container_inline_size_for_percentage_margins() {
     admit(
         r#"<div id="t" style="display:flex;width:120px;height:90px">
-            <div style="writing-mode:vertical-rl;flex-basis:stretch;margin-left:10%;margin-right:5%;
+            <div style="writing-mode:vertical-rl;flex:0 0 stretch;margin-left:10%;margin-right:5%;
                         width:30px;min-width:0;padding:6px;border:2px solid"
                 data-expected-width="102" data-expected-client-width="98"></div>
         </div>"#,
