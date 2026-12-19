@@ -433,24 +433,21 @@ extension SessionView {
     let replacedSet = Set(replaced)
     var frames = whole ? snapshot.all : []
     var frameSet = Set(frames)
-    func expand(_ roots: [UInt32], into out: inout [UInt32], framing: Bool = false) {
-      var pending = Array(roots.reversed())
+    if !whole {
+      var pending = Array(geometry.reversed())
       while let id = pending.popLast() {
-        if framing && !frameSet.insert(id).inserted { continue }
-        out.append(id)
-        // A retained view moves its children with it. Viewless nodes share their parent's mount.
-        if views[id] == nil || (framing && replacedSet.contains(id)) {
+        guard frameSet.insert(id).inserted else { continue }
+        frames.append(id)
+        // A retained view moves its children with it.
+        if views[id] == nil || replacedSet.contains(id) {
           pending.append(contentsOf: snapshot.children(id).reversed())
         }
       }
-    }
-    if !whole {
-      expand(geometry, into: &frames, framing: true)
       let unpaired =
         pairedChildSet.isEmpty ? replaced : replaced.filter { !pairedChildSet.contains($0) }
       containers.formUnion((unpaired + reordered + entryScope).compactMap(containerID))
     }
-    var (ordered, tailOrdered) = (whole ? frames : [UInt32](), [UInt32]())
+    var (ordered, tailOrdered) = ([UInt32](), [UInt32]())
     var stacked = Set<Int64>()
     #if APPEARANCE
       if whole || !containers.isEmpty {
@@ -467,6 +464,13 @@ extension SessionView {
             break
           }
           (cur, at) = (UInt32(at), snapshot.parent(at))
+        }
+      }
+      func expand(_ roots: [UInt32], into out: inout [UInt32]) {
+        var pending = Array(roots.reversed())
+        while let id = pending.popLast() {
+          out.append(id)
+          if views[id] == nil { pending.append(contentsOf: snapshot.children(id).reversed()) }
         }
       }
       for c in containers {
@@ -496,7 +500,9 @@ extension SessionView {
         expand(kids, into: &ordered)
       }
     }
-    let (orderSet, tailSet) = (Set(ordered), Set(tailOrdered))
+    // A full mount already visits every node through frames.
+    let orderSet = whole ? frameSet : Set(ordered)
+    let tailSet = Set(tailOrdered)
     #if SCROLL || NOTES
       #if VIEWPORT && SCROLL
         var positions: [UInt32: ViewportScrollInsets.Position] = [:]
