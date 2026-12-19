@@ -1,12 +1,14 @@
 use crate::input::{related, Files};
-use exact_layout::{AspectRatio, LeafMetrics, LeafSizing, LengthValue};
+use exact_layout::{AspectRatio, LeafMetrics, LeafSizing};
 
-/// Parsed intrinsic geometry for a replaced element (`<img>`, `<canvas>`, `<svg>`).
+const DEFAULT_OBJECT_SIZE: [f32; 2] = [300., 150.];
+
+/// Intrinsic geometry of a replaced element.
 #[derive(Clone, Debug)]
 pub struct ReplacedInfo {
     /// Natural/default content-box width and height in CSS px.
     pub size: [f32; 2],
-    /// Whether the element has an intrinsic natural size (false for ratio-only SVG).
+    /// A default object size supplies no natural dimensions.
     pub has_natural_size: bool,
     /// Natural intrinsic aspect ratio (`w / h`) when present.
     pub ratio: Option<(f64, f64)>,
@@ -58,7 +60,7 @@ impl ReplacedInfo {
 }
 
 pub fn is_replaced_tag(name: &str) -> bool {
-    matches!(name, "img" | "canvas" | "svg")
+    matches!(name, "img" | "canvas" | "svg" | "video")
 }
 
 /// Parse non-negative integer attribute (HTML unsigned integer rules for canvas width/height).
@@ -279,8 +281,7 @@ fn resolve_img_data(
                 let (size, ratio) = parse_svg_image(&bytes)?;
                 match size {
                     Some(sz) => Ok((sz, true, ratio)),
-                    None if ratio.is_some() => Ok(([300., 150.], false, ratio)),
-                    None => Ok(([300., 150.], false, None)),
+                    None => Ok((DEFAULT_OBJECT_SIZE, false, ratio)),
                 }
             }
             _ => Err("img data mime".into()),
@@ -305,7 +306,7 @@ fn resolve_img_data(
         let (size, ratio) = parse_svg_image(bytes)?;
         return match size {
             Some(sz) => Ok((sz, true, ratio)),
-            None => Ok(([300., 150.], false, ratio)),
+            None => Ok((DEFAULT_OBJECT_SIZE, false, ratio)),
         };
     }
     Err("img format".into())
@@ -318,6 +319,13 @@ pub fn resolve_replaced(
     files: &Files,
 ) -> Result<ReplacedInfo, String> {
     match name {
+        "video" => Ok(ReplacedInfo {
+            size: DEFAULT_OBJECT_SIZE,
+            has_natural_size: false,
+            ratio: None,
+            presentational_size: [None, None],
+            presentational_ratio: None,
+        }),
         "canvas" => {
             let w = match attrs.get("width") {
                 Some(v) => parse_canvas_dim(v, 300.)?,
@@ -442,8 +450,7 @@ pub fn resolve_replaced(
                 (None, Some((h, false)), Some((vw, vh))) => {
                     ([(f64::from(h) * vw / vh) as f32, h], true, Some((vw, vh)))
                 }
-                (None, None, Some((vw, vh))) => ([300., 150.], false, Some((vw, vh))),
-                (None, None, None) => ([300., 150.], false, None),
+                (None, None, ratio) => (DEFAULT_OBJECT_SIZE, false, ratio),
                 _ => return Err("svg sizing".into()),
             };
             Ok(ReplacedInfo {
@@ -482,6 +489,3 @@ pub fn allowed_svg_child(name: &str) -> bool {
             | "desc"
     )
 }
-
-#[allow(dead_code)]
-fn _check_imports(_: LengthValue) {}

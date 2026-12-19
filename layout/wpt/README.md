@@ -80,7 +80,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `fieldset` and `legend`,
-  inline display for `span a code` and the unknown HTML elements `container item`,
+  inline display for `span a code img canvas svg video` and the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
   The body starts with 8 px margins, paragraphs with 1 em block margins, and figures
@@ -97,6 +97,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [HTML §15.3.3–15.3.7](https://html.spec.whatwg.org/multipage/rendering.html#flow-content)
 - **Replaced elements.** [The dimension reader](tests/replaced.rs) supplies
   natural sizes and ratios for supported `img`, `canvas` and `svg` elements.
+  A `video` without a source, poster, controls, dimension attributes or
+  child elements uses a 300 × 150 px fallback. Only CSS can supply a ratio,
+  so a 72 px height limit alone leaves the width at 300 px.
+  [CSS Sizing 3 §5.1](https://www.w3.org/TR/css-sizing-3/#intrinsic-sizes)
   Two positive absolute SVG dimensions supply the ratio ahead of `viewBox`.
   A `viewBox` alone supplies a ratio with no natural dimensions. The layout
   solver resolves the used size from the available space and CSS constraints.
