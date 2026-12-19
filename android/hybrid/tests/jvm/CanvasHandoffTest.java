@@ -187,6 +187,35 @@ final class CanvasHandoffTest {
         expect(context.edgeReleases == 4 && reports.isEmpty(), "skip obsolete offset");
     }
 
+    private void topListRetiresBeforeSlop(boolean remove) {
+        owner(ACTION_DOWN, 300);
+        expect(Native.received.equals(List.of("7:0:-50")), "missing undecided sheet contact");
+        if (remove) scene.getNodes().remove(3);
+        else list.setInputToken$main(null);
+        canvas.onSceneUpdated();
+        var retired = List.copyOf(Native.received);
+        owner(ACTION_MOVE, 250);
+        owner(ACTION_MOVE, 370);
+        owner(ACTION_UP, 370);
+        expect(Native.received.equals(retired), "retired list restarted the sheet " + Native.received);
+        expect(retired.size() == 2 && retired.get(1).startsWith("7:3:"), "expected one cancellation " + retired);
+        expect(moves.isEmpty() && reports.isEmpty(), "obsolete list scrolled");
+        if (remove) scene.getNodes().put(3, list);
+        freshTap();
+    }
+
+    private void sheetKeepsClaimAfterRetirement() {
+        owner(ACTION_DOWN, 300);
+        owner(ACTION_MOVE, 340);
+        list.setInputToken$main(null);
+        canvas.onSceneUpdated();
+        owner(ACTION_MOVE, 365);
+        owner(ACTION_UP, 365);
+        expect(Native.received.equals(List.of("7:0:-50", "7:1:-10", "7:1:15", "7:2:15")),
+                "list renewal cancelled the claimed sheet " + Native.received);
+        freshTap();
+    }
+
     private void listRenewedBeforeFirstMove() {
         list.setScrollY(80);
         owner(ACTION_DOWN, 316);
@@ -538,6 +567,9 @@ final class CanvasHandoffTest {
     }
 
     static void run() {
+        new CanvasHandoffTest().topListRetiresBeforeSlop(false);
+        new CanvasHandoffTest().topListRetiresBeforeSlop(true);
+        new CanvasHandoffTest().sheetKeepsClaimAfterRetirement();
         new CanvasHandoffTest().catchPlacementFling();
         new CanvasHandoffTest().directGestureTakesScroll();
         new CanvasHandoffTest().swappedIndices();

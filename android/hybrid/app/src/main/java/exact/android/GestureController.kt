@@ -344,12 +344,7 @@ class GestureController(
                 if (id.toLong() in activeHitChain) lostTouchTarget = true
             }
         }
-        if (lostTouchTarget) {
-            val handoff = handoffPointerId >= 0
-            // A list drag has already left the sheet recognizer. Do not cancel it twice.
-            if (handoffMode == HandoffMode.SCROLL) resetTouchState() else cancelPointers(0f, 0f, now)
-            if (handoff) handoffMode = HandoffMode.DRAINING
-        }
+        if (lostTouchTarget) retireTouch(now)
         if (detachedNonIdentity) {
             onTransformsChanged()
         }
@@ -1029,10 +1024,16 @@ class GestureController(
         return null
     }
 
+    private fun retireTouch(now: Double) {
+        val handoff = handoffPointerId >= 0
+        // A list drag has already left the sheet recognizer. Do not cancel it twice.
+        if (handoffMode == HandoffMode.SCROLL) resetTouchState() else cancelPointers(0f, 0f, now)
+        if (handoff) handoffMode = HandoffMode.DRAINING
+    }
+
     internal fun retireScrollHandoff(id: Int): Boolean {
-        if (handoffMode != HandoffMode.SCROLL || handoffScrollId != id) return false
-        resetTouchState()
-        handoffMode = HandoffMode.DRAINING
+        if (handoffPointerId < 0 || handoffScrollId != id || handoffMode == HandoffMode.SHEET) return false
+        retireTouch(nowSeconds())
         return true
     }
 
