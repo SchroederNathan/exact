@@ -66,6 +66,7 @@ struct MountedRegion {
     kept_links: Option<crate::KeptLinks>,
     #[cfg(not(exact_core_product))]
     hostless_lists: bool,
+    uikit: bool,
     live: Instances<Value>,
     position: RegionPosition,
     row_names: core::cell::OnceCell<bool>,
@@ -206,7 +207,7 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
-pub use geometry::{geometry_keyboard, geometry_vertical_bar, geometry_view, NativeBand};
+pub use geometry::{geometry_chrome, geometry_keyboard, geometry_view, NativeBand};
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;
@@ -602,13 +603,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let pointer = matches!(
-                kind,
-                EventKind::Pointerdown | EventKind::Pointermove | EventKind::Pointerup
-            );
-            if !pointer || args.len() < s.plan.action(action).params.len as usize {
-                args.extend_from_slice(extra_args);
-            }
+            let remaining = (s.plan.action(action).params.len as usize).saturating_sub(args.len());
+            args.extend_from_slice(selection::event_args(kind, extra_args, remaining));
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }
