@@ -151,7 +151,7 @@
     ],
     "reason": "Flat lists omit virtual row styles. Reads call their sources directly without refresh tracking or a mutation queue. This saves 606 raw bytes and 241 Brotli bytes. The measurement excludes the development host."
   },
-  "literal release /detail": "1c8d4f111dd5910b2420faec112755f2aeb78682ba954c3f2b2bb5f33953c754",
+  "literal release /detail": "4ac2be9662e2a4e0119ccdc6b345552085fdc56960d01ad1c48dc2ff5c12de9e",
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate release /detail": "d501b417b55b0534ecc7182e3cb06881aa488bb4fa45890c7d302d8f3e2fc1fc",
   "empty release /detail": "d9f677d2f96be221d31fe054cee14037c6c3bac48e965c3cd8a2b5ae0665dce5",
