@@ -25,6 +25,8 @@ enum Part {
     Pressable,
     /// A link or a status readout occupies one item unless it wraps the heading.
     Item,
+    /// A group with a computed destination can be either a box or a link.
+    MaybeLink,
     /// A plain box, walked into.
     Box,
     /// Anything else.
@@ -105,7 +107,13 @@ fn part(node: &Node, styles: &[StyleDecl]) -> Part {
         "text" if !positional.is_empty() && children.is_empty() && hidden_label(attrs, styles) => {
             Part::Hidden
         }
-        _ if computed(attrs, "href") => Part::Doubt,
+        t if computed(attrs, "href") => {
+            if BOXES.contains(&t) {
+                Part::MaybeLink
+            } else {
+                Part::Doubt
+            }
+        }
         "text" if role.is_none() => Part::Text,
         "input" if computed(attrs, "type") => Part::Doubt,
         "input" if literal(attrs, "type") == Some("search") => Part::Search,
@@ -123,6 +131,7 @@ fn holds_placed(node: &Node, needs_subtitle: bool, styles: &[StyleDecl]) -> bool
         | Part::Search
         | Part::Tablist
         | Part::Pressable
+        | Part::MaybeLink
         | Part::Item => true,
         Part::Box => holds_placed(k, needs_subtitle, styles),
         Part::Text => needs_subtitle,
@@ -151,7 +160,7 @@ fn spacer(node: &Node, styles: &[StyleDecl]) -> bool {
 fn holds_heading(node: &Node, styles: &[StyleDecl]) -> bool {
     kids(node).iter().any(|k| match part(k, styles) {
         Part::Heading => true,
-        Part::Box | Part::Pressable | Part::Item => holds_heading(k, styles),
+        Part::Box | Part::Pressable | Part::Item | Part::MaybeLink => holds_heading(k, styles),
         _ => false,
     })
 }
@@ -228,6 +237,7 @@ fn title_row(row: &Node, styles: &[StyleDecl]) -> bool {
             Part::Heading => heading = true,
             Part::Hidden
             | Part::Doubt
+            | Part::MaybeLink
             | Part::Pressable
             | Part::Item
             | Part::Search
@@ -346,7 +356,6 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
     for node in kids(parent) {
         let span = node.span();
         match part(node, styles) {
-            Part::Doubt => bar.doubt = true,
             Part::Hidden => {}
             Part::Heading => {
                 bar.headings += 1;
@@ -367,7 +376,8 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
                 walk(node, bar, styles);
             }
             Part::Pressable => bar.placed = true,
-            Part::Item if holds_heading(node, styles) => walk(node, bar, styles),
+            Part::Item | Part::MaybeLink if holds_heading(node, styles) => walk(node, bar, styles),
+            Part::Doubt | Part::MaybeLink => bar.doubt = true,
             Part::Item => bar.placed = true,
             Part::Text if bar.passed && !bar.subtitle => bar.subtitle = true,
             Part::Text => bar.unplaced.push((

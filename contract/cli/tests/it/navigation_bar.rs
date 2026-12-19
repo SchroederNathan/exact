@@ -214,11 +214,16 @@ fn a_linked_row_keeps_its_text_out_of_the_subtitle() {
             expected,
             "{header}"
         );
-        let heading = format!("  row {attr}\n    h2 \"Build\"\n  text \"Running\"");
-        assert!(
-            crate::warnings::warned(&route(&heading)).is_empty(),
-            "{heading}"
-        );
+        for (space, line) in [("", 15), ("    text \"Space\" visibility=\"hidden\"\n", 16)] {
+            let heading = format!(
+                "  row {attr}\n{space}    h2 \"Build\"\n  text \"Running\"\n  text \"Extra\""
+            );
+            assert_eq!(
+                crate::warnings::warned(&route(&heading)),
+                [("lower-header-unplaced".to_string(), line)],
+                "{heading}"
+            );
+        }
     }
 }
 
