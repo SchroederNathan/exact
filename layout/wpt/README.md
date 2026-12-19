@@ -745,6 +745,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   original expectations and every assignment by an auto-placement helper.
   Both browser replays retain the text and check viewport overflow.
 
+  On a static page a relatively positioned block grid directly under
+  the body can move together with its absolute descendants. The same
+  restrictions on local sizes and offsets apply. Exclude selectors that
+  depend on later siblings. An existing harness log must be a unique,
+  empty, unstyled `div` directly under the body with only its ID.
+
   On a static page, text blocks can move a sibling flex container without
   changing its items' client sizes. Require every check to read a client
   size on a direct item of a block-level flex container directly under
@@ -957,6 +963,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   in a block or inline-block with normal white space. In a measured text
   run, each line contains ASCII letters or digits in verified Ahem, with
   optional internal spaces. The baseline cases above need no glyph advances.
+  In horizontal flow, keep trailing absolute blocks with a top or bottom
+  inset after the measured lines. A grid item's lines can extend below
+  the grid's maximum height while the grid still supplies the bottom edge.
   In an atomic run, each line contains one empty, in-flow inline-block
   with the parent’s writing mode, nonnegative pixel margins, a definite
   block size of at least one parent em and no maximum block size. The

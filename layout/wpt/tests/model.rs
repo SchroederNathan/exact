@@ -1260,9 +1260,7 @@ impl Build<'_, '_, '_> {
         if node.name == "fieldset" {
             self.fieldset(index, &mut children, key)?;
         }
-        if let Some(text) = self.break_text(index, &mut children, key)? {
-            children = vec![Child::Text(text)];
-        }
+        self.break_text(index, &mut children, key)?;
         let rendered_children = children
             .iter()
             .any(|child| matches!(child, Child::Element(_)));

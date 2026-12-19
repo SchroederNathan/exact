@@ -150,6 +150,12 @@ mod seeds {
             </div>"#
         );
         let area = simple("", crate::findings::grid_position::AREA);
+        let clamped = page(
+            "",
+            AHEM,
+            &format!("<p>Label</p>{}", crate::findings::grid_position::LINES),
+            READY,
+        );
         let lines = simple("", crate::findings::first_line::GRID);
         let resized = format!(
             "<!doctype html>{HARNESS}{}{}",
@@ -257,6 +263,11 @@ mod seeds {
             },
             same("subgrid-at-load", subgrid, "pass"),
             same("absolute-grid-area", area.clone(), "pass"),
+            same("absolute-grid-height", clamped.clone(), "pass"),
+            Seed {
+                edit: Some(("max-height:52px;", "max-height:none;")),
+                ..same("lost-grid-maximum", clamped, "reading-differs")
+            },
             Seed {
                 edit: Some(("grid-column-end:1;", "grid-column-end:auto;")),
                 ..same("lost-grid-end", area, "reading-differs")
