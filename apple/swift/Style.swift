@@ -527,7 +527,9 @@ extension SessionView {
       }
     }
     func directBackground(_ color: CGColor?, _ radius: CGFloat = 0) {
-      guard let view = views[id], view is SceneBox || view is UILabel else { return }
+      guard let view = views[id], view is SceneBox || view is SceneControl || view is UILabel else {
+        return
+      }
       let layer = view.layer
       if layer.backgroundColor != color { layer.backgroundColor = color }
       if view is SceneBox && color == nil { return }
@@ -548,7 +550,8 @@ extension SessionView {
     #else
       let solidDirect = true
     #endif
-    if solidDirect, let view = views[id], view is SceneBox || view is UILabel,
+    if solidDirect, let view = views[id],
+      view is SceneBox || view is SceneControl || view is UILabel,
       !separateTextPaint(self, view), view.layer.mask == nil,
       p.top == 0, p.right == 0, p.bottom == 0, p.left == 0, uniformCorners(p)
     {

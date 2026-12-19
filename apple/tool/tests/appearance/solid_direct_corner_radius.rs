@@ -267,6 +267,41 @@ struct SolidDirectCornerMain {
     s.nodes[1] = node
     s.clips[1] = nil
 
+    // A dimmed pressable must composite its fill and children together.
+    let button = SceneControl(frame: box.frame)
+    button.alpha = 0.5
+    button.isEnabled = false
+    button.tag = 2
+    host.views[2] = button
+    host.addSubview(button)
+    let caption = UILabel(frame: button.bounds)
+    caption.text = "Continue"
+    caption.textColor = .white
+    button.addSubview(caption)
+    node.node = 2
+    s.nodes[2] = node
+    s.paints[2] = rounded
+    host.style(2)
+    check(host.layers[2] == nil && button.layer.backgroundColor != nil,
+          "the fill belongs inside the control's opacity group")
+    check(button.layer.cornerRadius == 16 && !button.layer.masksToBounds,
+          "solid control keeps its radius without clipping descendants")
+    check(button.layer.allowsGroupOpacity && button.alpha == 0.5 && !button.isEnabled &&
+          caption.superview === button && caption.alpha == 1,
+          "single group opacity with an unchanged disabled control and label")
+    s.paints[2] = bordered
+    host.style(2)
+    check(host.layers[2] != nil && button.layer.backgroundColor == nil &&
+          button.layer.cornerRadius == 0, "border fallback clears direct control paint")
+    s.paints[2] = rounded
+    host.style(2)
+    check(host.layers[2] == nil && button.layer.cornerRadius == 16,
+          "switching back removes the previous sibling")
+    s.paints[2] = nil
+    host.style(2)
+    check(host.layers[2] == nil && button.layer.backgroundColor == nil &&
+          button.layer.cornerRadius == 0, "removing paint clears retained control state")
+
     print("SOLID_DIRECT_CORNER_RADIUS_PASSED")
     exit(0)
   }
