@@ -95,6 +95,7 @@ final class Snapshot {
   var clips: [UInt32: ExactSceneClipRect] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   var pattern: ExactSceneBorderPattern?
+  var continuous = Set<UInt32>()
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
@@ -107,6 +108,10 @@ final class Snapshot {
   func parent(_ id: UInt32) -> Int64 { -1 }
   func children(_ id: UInt32) -> [UInt32] { [] }
 }
+@MainActor
+func wantsContinuousClip(_ host: SessionView, _ id: UInt32) -> Bool {
+  host.snapshot?.continuous.contains(id) == true
+}
 final class SessionView: UIView {
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
@@ -114,8 +119,11 @@ final class SessionView: UIView {
   var paintCache: [ObjectIdentifier: LayerPaint] = [:]
   var inkCache: [UInt64: UIColor] = [:]
   var paintOrderNodes = Set<UInt32>()
+  var displaySize: CGSize?
   func placement(_ id: UInt32) -> (UIView, CGRect)? {
-    snapshot?.node(id).map { (self, $0.frame) }
+    snapshot?.node(id).map {
+      (self, CGRect(origin: $0.frame.origin, size: displaySize ?? $0.frame.size))
+    }
   }
   func takePooledLayer() -> CALayer? { nil }
   func poolRemovedLayer(_ layer: CALayer) { layer.removeFromSuperlayer() }
@@ -189,6 +197,75 @@ struct SolidDirectCornerMain {
     s.paints[1] = nil
     host.style(1)
     check(box.layer.cornerRadius == 0, "removing paint must clear SceneBox cornerRadius")
+
+    // A solid border retains the scene's inner clip and paints only once.
+    var clip = ExactSceneClipRect()
+    clip.node = 1
+    (clip.x, clip.y, clip.width, clip.height) = (1, 1, 118, 78)
+    s.clips[1] = clip
+    s.paints[1] = bordered
+    s.continuous.insert(1)
+    host.style(1)
+    let mask = box.layer.mask as! CAShapeLayer
+    let inner = CGRect(x: 1, y: 1, width: 118, height: 78)
+    check(mask.frame == inner && mask.bounds == inner, "continuous padding-edge geometry")
+    check(mask.path?.boundingBoxOfPath == inner, "retain the logical hit clip")
+    check(mask.fillColor == nil && mask.backgroundColor?.alpha == 1, "native alpha mask")
+    check(mask.cornerRadius == 15 && mask.cornerCurve == .continuous && mask.masksToBounds,
+          "continuous inset radius")
+    check(box.layer.borderWidth == 0 && host.layers[1]?.borderWidth == 1, "single stroke")
+    check(host.layers[1]?.cornerCurve == .continuous, "continuous outer paint")
+    let hit = CGPoint(x: 20, y: 12)
+    check(box.layer.convert(hit, to: mask) == hit, "clip origin must not shift hit points")
+    check(mask.path?.contains(CGPoint(x: 1, y: 1)) == false, "rounded hit exclusion")
+    host.style(1)
+    check(box.layer.mask === mask, "retained clip should reuse its mask")
+    s.continuous.remove(1)
+    host.clip(1, box)
+    let circular = box.layer.mask as! CAShapeLayer
+    check(circular.cornerRadius == 0 && circular.backgroundColor == nil, "circular fallback")
+    check(circular.bounds.origin == .zero && circular.path?.boundingBoxOfPath == inner,
+          "circular fallback restores the mask origin")
+    s.continuous.insert(1)
+    host.clip(1, box)
+    var mixed = bordered
+    mixed.top_left_y = 12
+    s.paints[1] = mixed
+    host.style(1)
+    check(box.layer.mask?.backgroundColor == nil, "elliptical radii keep the path mask")
+    s.paints[1] = bordered
+    host.style(1)
+    s.clips[1] = nil
+    host.style(1)
+    check(box.layer.mask == nil && !box.clipsToBounds, "removing overflow clears native clip")
+
+    // PixelGrid may size a box a fraction wider than the layout ClipRect.
+    let edge: Float = 0.333
+    var square = ExactScenePaint()
+    (square.top, square.right, square.bottom, square.left) = (edge, edge, edge, edge)
+    node.width = 147.171875
+    node.height = 320
+    s.nodes[1] = node
+    host.displaySize = CGSize(width: 442.0 / 3.0, height: 320)
+    s.paints[1] = square
+    (clip.x, clip.y) = (edge, edge)
+    (clip.width, clip.height) = (node.width - edge - edge, node.height - edge - edge)
+    s.clips[1] = clip
+    let control = SceneControl()
+    host.clip(1, control)
+    let physical = control.layer.mask as! CAShapeLayer
+    check(abs(physical.frame.maxX * 3 - 441.001) < 0.0001, "trailing inset follows display size")
+    check(physical.path?.boundingBoxOfPath.width == CGFloat(clip.width), "retain hit geometry")
+    check(physical.cornerRadius == 0, "square edges stay square")
+    clip.width -= 12
+    s.clips[1] = clip
+    host.clip(1, control)
+    check(control.layer.mask?.backgroundColor == nil, "custom crops use their authored path")
+    host.displaySize = nil
+    node.width = 120
+    node.height = 80
+    s.nodes[1] = node
+    s.clips[1] = nil
 
     print("SOLID_DIRECT_CORNER_RADIUS_PASSED")
     exit(0)

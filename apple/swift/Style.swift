@@ -203,26 +203,21 @@ extension SessionView {
   }
   private func applyNativeCornerClip(_ scroll: SceneScroll, _ layer: CALayer) -> Bool {
     guard layer.mask == nil, layer.cornerRadius > 0 else { return false }
-    if scroll.layer.mask != nil { scroll.layer.mask = nil }
+    let target = scroll.layer
+    if target.mask != nil { target.mask = nil }
     scroll.hasClipMask = false
-    if scroll.layer.cornerRadius != layer.cornerRadius {
-      scroll.layer.cornerRadius = layer.cornerRadius
-    }
-    if scroll.layer.cornerCurve != layer.cornerCurve {
-      scroll.layer.cornerCurve = layer.cornerCurve
-    }
-    if scroll.layer.maskedCorners != layer.maskedCorners {
-      scroll.layer.maskedCorners = layer.maskedCorners
-    }
+    if target.cornerRadius != layer.cornerRadius { target.cornerRadius = layer.cornerRadius }
+    if target.cornerCurve != layer.cornerCurve { target.cornerCurve = layer.cornerCurve }
+    if target.maskedCorners != layer.maskedCorners { target.maskedCorners = layer.maskedCorners }
     return true
   }
   func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
-    // Style can precede placement. Take the size from the same publication as the clip and paint.
+    // Style can precede framing or run alone. Match the pixel-aligned size used at mount.
     var bounds = view.bounds
     if view is SceneBox || view is SceneControl || isVectorViewHook(self, view),
-      let node = snapshot?.node(id)
+      let (_, frame) = placement(id)
     {
-      bounds.size = node.frame.size
+      bounds.size = frame.size
     }
     return bounds
   }
@@ -231,10 +226,9 @@ extension SessionView {
     // Compare scene coordinates before pixel snapping. Style can run before
     // placement, and a change in title height can leave native bounds unchanged.
     private func fullListClip(_ id: UInt32, _ clip: ExactSceneClipRect) -> Bool {
-      guard clip.x == 0, clip.y == 0, let size = snapshot?.node(id)?.frame.size else {
-        return false
-      }
-      return CGFloat(clip.width) == size.width && CGFloat(clip.height) == size.height
+      guard let size = snapshot?.node(id)?.frame.size else { return false }
+      return clip.x == 0 && clip.y == 0
+        && CGSize(width: CGFloat(clip.width), height: CGFloat(clip.height)) == size
     }
 
     // UIKit drives both title sizes from the list under the bar. Extend only
@@ -246,9 +240,11 @@ extension SessionView {
         let clip: ExactSceneClipRect = snapshot?.row(id, .cliprect),
         fullListClip(id, clip)
       else { return rect }
-      if (parent.next as? UIViewController)?.inPresentedSheet == true { return rect }
-      if (snapshot?.row(id, .scrollpolicy) as ExactSceneScrollPolicy?) != nil { return rect }
-      if let paint: ExactScenePaint = snapshot?.row(id, .paint), hasCornerRadii(paint) {
+      let paint: ExactScenePaint? = snapshot?.row(id, .paint)
+      if (parent.next as? UIViewController)?.inPresentedSheet == true
+        || (snapshot?.row(id, .scrollpolicy) as ExactSceneScrollPolicy?) != nil
+        || paint.map(hasCornerRadii) == true
+      {
         return rect
       }
       let bottom = parent.bounds.height
@@ -296,9 +292,8 @@ extension SessionView {
   #endif
 
   func clip(_ id: UInt32, _ view: UIView) {
-    let (r, scroll): (ExactSceneClipRect?, SceneScroll?) = (
-      snapshot?.row(id, .cliprect), view as? SceneScroll
-    )
+    let r: ExactSceneClipRect? = snapshot?.row(id, .cliprect)
+    let scroll = view as? SceneScroll
     if let scroll, scroll.clipsToBounds != (r != nil) { scroll.clipsToBounds = r != nil }
     func clearClip() {
       if view.layer.mask != nil { view.layer.mask = nil }
@@ -326,22 +321,78 @@ extension SessionView {
         if let layer = layers[id], applyNativeCornerClip(scroll, layer) { return }
       }
     #endif
-    let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
-    suppressLayerActions(mask)
     let bounds = paintBounds(id, view)
-    (mask.frame, mask.path) = (
-      bounds,
-      CGPath(
-        rect: CGRect(
-          x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height)),
-        transform: nil)
-    )
-    if rounded, let p = painted {
-      mask.path = roundedClipPath(p, in: r, size: bounds.size)
+    let previous = view.layer.mask as? CAShapeLayer
+    func install(_ mask: CAShapeLayer) {
+      if rounded, let p = painted {
+        mask.path = roundedClipPath(p, in: r, size: bounds.size)
+      } else {
+        let rect = CGRect(
+          x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height))
+        mask.path = CGPath(rect: rect, transform: nil)
+      }
+      if view.layer.cornerRadius != 0 { view.layer.cornerRadius = 0 }
+      if view.layer.mask !== mask { view.layer.mask = mask }
     }
-    if view.layer.cornerRadius != 0 { view.layer.cornerRadius = 0 }
-    if view.layer.mask !== mask { view.layer.mask = mask }
+    #if BOX_PAINT
+      if let p = painted, view is SceneBox || view is SceneControl,
+        rounded ? wantsContinuousClip(self, id) : p.top > 0,
+        let (drawn, radius) = paddingClip(id, p, bounds.size, r, rounded)
+      {
+        // Native continuous corners have a different silhouette from a circular
+        // Bézier. Retain the scene's local path for hit testing. The opaque
+        // layer background supplies the visual mask at the same padding edge.
+        let mask = previous ?? CAShapeLayer()
+        suppressLayerActions(mask)
+        mask.bounds = drawn
+        mask.frame = drawn.offsetBy(dx: bounds.minX, dy: bounds.minY)
+        (mask.fillColor, mask.backgroundColor) = (nil, UIColor.black.cgColor)
+        mask.cornerCurve = rounded ? .continuous : .circular
+        (mask.cornerRadius, mask.masksToBounds) = (radius, true)
+        return install(mask)
+      }
+    #endif
+    // A continuous mask has a shifted bounds origin and an opaque background.
+    let mask = previous.flatMap { $0.masksToBounds ? nil : $0 } ?? CAShapeLayer()
+    suppressLayerActions(mask)
+    mask.frame = bounds
+    install(mask)
     scroll?.hasClipMask = true
+  }
+  #if BOX_PAINT
+    private func paddingClip(
+      _ id: UInt32, _ p: ExactScenePaint, _ size: CGSize, _ clip: ExactSceneClipRect,
+      _ rounded: Bool
+    ) -> (CGRect, CGFloat)? {
+      let r = p.top_left_x
+      guard r >= 0, uniformCorners(p), p.top >= 0,
+        p.right == p.top, p.bottom == p.top, p.left == p.top,
+        clip.x == p.left, clip.y == p.top, clip.width > 0, clip.height > 0,
+        p.top == 0
+          || (p.top_light == p.right_light && p.top_light == p.bottom_light
+            && p.top_light == p.left_light && p.top_dark == p.right_dark
+            && p.top_dark == p.bottom_dark && p.top_dark == p.left_dark),
+        borderPatternsHook(self, p) == 0
+      else { return nil }
+      // The published padding edge is expressed in layout units. The displayed
+      // box is already snapped by placement. Preserve its actual trailing inset.
+      guard let frame = snapshot?.node(id)?.frame,
+        clip.width == Float(frame.width) - p.left - p.right,
+        clip.height == Float(frame.height) - p.top - p.bottom,
+        rounded || size != frame.size
+      else { return nil }
+      guard size.width > 2 * CGFloat(p.left), size.height > 2 * CGFloat(p.top) else { return nil }
+      let drawn = CGRect(origin: .zero, size: size).insetBy(dx: CGFloat(p.left), dy: CGFloat(p.top))
+      let outer = min(CGFloat(r), min(size.width, size.height) / 2)
+      let radius = max(0, min(outer - CGFloat(p.top), CGFloat(min(clip.width, clip.height)) / 2))
+      return (drawn, radius)
+    }
+  #endif
+  private func uniformCorners(_ p: ExactScenePaint) -> Bool {
+    let r = p.top_left_x
+    return p.top_left_y == r && p.top_right_x == r && p.top_right_y == r
+      && p.bottom_right_x == r && p.bottom_right_y == r && p.bottom_left_x == r
+      && p.bottom_left_y == r
   }
   private func hasCornerRadii(_ p: ExactScenePaint) -> Bool {
     p.top_left_x > 0 || p.top_left_y > 0 || p.top_right_x > 0 || p.top_right_y > 0
@@ -491,14 +542,8 @@ extension SessionView {
     }
     guard var p: ExactScenePaint = snapshot.row(id, .paint) else {
       clearDirectBackground()
-      removePaintLayer(id)
-      #if IMAGES
-        (views[id] as? SceneImageView)?.clipCorners(from: nil)
-      #endif
-      clipVideoCornersHook(self, id, nil)
-      clipNativeViewCornersHook(self, id, nil)
-      clipMaterialCornersHook(self, id, nil)
-      clipBoxCorners(id, nil)
+      if views[id] != nil { removePaintLayer(id) }
+      applyPaintCorners(id, nil)
       return
     }
     adjustInspectorPaint(self, id, &p)
@@ -510,23 +555,15 @@ extension SessionView {
     #endif
     if solidDirect, let view = views[id], view is SceneBox || view is UILabel,
       !separateTextPaint(self, view), view.layer.mask == nil,
-      p.top == 0 && p.right == 0 && p.bottom == 0 && p.left == 0
-        && p.top_left_x == p.top_left_y && p.top_left_x == p.top_right_x
-        && p.top_left_x == p.top_right_y && p.top_left_x == p.bottom_right_x
-        && p.top_left_x == p.bottom_right_y && p.top_left_x == p.bottom_left_x
-        && p.top_left_x == p.bottom_left_y
+      p.top == 0, p.right == 0, p.bottom == 0, p.left == 0, uniformCorners(p)
     {
       removePaintLayer(id)
       let bg = packedColour(p.background_light, p.background_dark).cgColor
       if view.layer.backgroundColor != bg { view.layer.backgroundColor = bg }
       let r = min(CGFloat(max(0, p.top_left_x)), min(n.frame.width, n.frame.height) / 2)
       if view.layer.cornerRadius != r { view.layer.cornerRadius = r }
-      if r > 0 {
-        if view.layer.cornerCurve != .circular { view.layer.cornerCurve = .circular }
-        if view is UILabel && !view.layer.masksToBounds { view.layer.masksToBounds = true }
-      } else if view is UILabel && view.layer.masksToBounds {
-        view.layer.masksToBounds = false
-      }
+      if r > 0, view.layer.cornerCurve != .circular { view.layer.cornerCurve = .circular }
+      if view is UILabel, view.layer.masksToBounds != (r > 0) { view.layer.masksToBounds = r > 0 }
       clipMaterialCornersHook(self, id, r > 0 ? view.layer : nil)
       clipBoxCorners(id, nil, fallbackRadius: r)
       return
@@ -555,6 +592,13 @@ extension SessionView {
       placeLayer(layer, below: view.layer, in: parent)
     }
     paint(p, n.frame.size, on: layer)
+    // A scoped colour change can repaint the sibling without a transform delta.
+    if views[id]?.layer.mask?.cornerCurve == .continuous, layer.cornerRadius > 0 {
+      layer.cornerCurve = .continuous
+    }
+    applyPaintCorners(id, layer)
+  }
+  private func applyPaintCorners(_ id: UInt32, _ layer: CALayer?) {
     #if IMAGES
       (views[id] as? SceneImageView)?.clipCorners(from: layer)
     #endif
@@ -813,6 +857,8 @@ private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 @inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
 @inline(__always)
 private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}
+@inline(__always)
+private func wantsContinuousClip<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always)
 private func presentsTransforms<T: UIView>(_: T) -> Bool { false }
 @inline(__always)
