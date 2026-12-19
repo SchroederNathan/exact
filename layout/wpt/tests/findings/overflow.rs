@@ -233,3 +233,104 @@ fn both_probe_reads_count_toward_the_script_limit() {
     admit(&page(249), "");
     refuse(&page(250), "", "script");
 }
+
+pub(crate) const RESIZED: &str = r#"<style>html,body {margin:0;padding:0}</style>
+    <div id="log"></div><p>An <em>independent</em> label</p>
+    <div id="t" style="display:flex;width:320px">
+        <div style="width:120px;height:80px;margin:0 auto" data-offset-x="100">
+            <div style="height:40px;overflow-y:auto;visibility:hidden"><div id="inner"></div></div>
+        </div>
+    </div>"#;
+pub(crate) const GROW: &str = r#"<script>document.body.offsetTop;
+    document.getElementById("inner").style.height="900px";
+    checkLayout('#t');</script>"#;
+
+#[test]
+fn hidden_scrollports_keep_their_boxes_and_their_contents() {
+    let page = r#"<div id="t" style="visibility:hidden;height:30px;overflow:auto"
+        data-expected-client-height="30"><div style="height:800px;visibility:visible"
+        data-expected-height="800"></div></div>"#;
+    let run = fixture(page, CHECK, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.expectations, 2);
+    let html = run.html.unwrap();
+    assert!(html.contains("visibility:hidden;"));
+    assert!(html.contains("visibility:visible;"));
+    refuse(
+        &page.replace("hidden", "collapse"),
+        CHECK,
+        "value visibility",
+    );
+}
+
+#[test]
+fn a_label_cannot_shift_the_flex_item_sideways_when_its_scroller_grows() {
+    let run = fixture(RESIZED, GROW, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.expectations), (1, 1));
+    let html = run.html.unwrap();
+    assert!(html.contains("<em ") && html.contains("independent</em>"));
+    assert!(html.contains("visibility:hidden;") && html.contains("height=\"900px\""));
+    admit(&RESIZED.replace("label", &"long label ".repeat(20)), GROW);
+    let narrower = RESIZED.replace("320px", "280px");
+    assert!(matches!(fixture(&narrower, GROW, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == "80"));
+}
+
+#[test]
+fn a_height_write_inside_the_scrollport_can_change_the_auto_margins() {
+    let page = RESIZED
+        .replace("width:120px;", "")
+        .replace("id=\"inner\"", "id=\"inner\" style=\"aspect-ratio:1\"")
+        .replace("=\"100\"", "=\"115\"");
+    admit(&page, &GROW.replace("900px", "90px"));
+    assert!(
+        matches!(fixture(&page, &GROW.replace("900px", "50px"), HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == "135")
+    );
+}
+
+#[test]
+fn an_emphasized_label_requires_an_independent_offset_after_the_edit() {
+    for page in [
+        RESIZED.replace("offset-x", "offset-y"),
+        RESIZED.replace("<em>", "<em style='display:block'>"),
+        RESIZED.replace(
+            "<div id=\"inner\"></div>",
+            "<em id=\"inner\" style='display:block'></em>",
+        ),
+        format!(
+            "{}</em>",
+            RESIZED
+                .strip_suffix("</div>")
+                .unwrap()
+                .replace("<div id=\"t\"", "<em id=\"t\"")
+        ),
+        RESIZED.replace("<p>", "<p style='float:left'>"),
+        RESIZED.replace("display:flex", "display:inline-flex"),
+        RESIZED.replace("display:flex", "display:flex;position:sticky"),
+        RESIZED.replace("overflow-y:auto", "overflow-y:visible"),
+        RESIZED
+            .replace("</style>", "body {width:max-content}</style>")
+            .replace("display:flex;width:320px", "display:flex")
+            .replace(
+                "independent",
+                "independent text used to determine the containing width",
+            )
+            .replace("=\"100\"", "=\"0\""),
+        RESIZED.replace("margin:0;padding:0", "width:max-content"),
+        RESIZED.replace("id=\"log\"></div>", "id=\"log\"><div></div></div>"),
+    ] {
+        refuse(&page, GROW, "element em");
+    }
+    refuse(
+        RESIZED,
+        &GROW.replace("style.height", "style.width"),
+        "element em",
+    );
+    refuse(
+        r#"<div id="t" data-expected-height="12"><em>text</em></div>"#,
+        CHECK,
+        "element em",
+    );
+}

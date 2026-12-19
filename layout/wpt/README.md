@@ -105,7 +105,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
-  inline display for `span a code img canvas svg video` and the unknown HTML elements `container item`,
+  inline display for `span a code img canvas svg video`, for `em` in the independent
+  scrollport labels below, and for the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
   The body starts with 8 px margins, paragraphs with 1 em block margins, and figures
@@ -976,6 +977,23 @@ refuse lost matches by name, and the ordinary replay names new matches.
   mutations exclude this case. Both browser documents keep the text and
   whitespace and must fit the viewport.
   [CSS Overflow 3 §3.1](https://drafts.csswg.org/css-overflow-3/#overflow-properties)
+- **Resizing scrollport content.** A script can flush layout, set the height
+  of a child in an automatic scrollport by ID and check the horizontal offsets
+  of items in a body-level flex container. A preceding unstyled paragraph
+  may include unstyled `em` text. Its lines can move the row vertically
+  without changing the available width. Refuse an intrinsic body width,
+  which can depend on the paragraph. Require normal horizontal flow
+  with static boxes, no floats or generated content, and an unchanged set
+  of targets. Check these conditions again after the height edit. Keep the
+  emphasized text in both browser documents.
+
+  Preserve `visibility: hidden` and `visible` in the reading. Both keep
+  the box in layout. Refuse `collapse`, which can affect flex line sizing.
+  When a square inside a scrollport grows from 50 to 90 px, its flex item
+  can grow by 40 px. In a 320 px row, the item's automatic side margins
+  then fall from 135 to 115 px.
+  [CSS Display 3 §4](https://www.w3.org/TR/css-display-3/#visibility) ·
+  [CSS Flexbox §8.1](https://www.w3.org/TR/css-flexbox-1/#auto-margins)
 - **Grid scrollports.** A body-level block with positive pixel dimensions,
   zero padding and automatic overflow can report its scroll height when
   its only child is a grid. Require horizontal left-to-right flow, static

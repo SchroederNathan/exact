@@ -150,6 +150,11 @@ mod seeds {
             </div>"#
         );
         let lines = simple("", crate::findings::first_line::GRID);
+        let resized = format!(
+            "<!doctype html>{HARNESS}{}{}",
+            crate::findings::overflow::RESIZED,
+            crate::findings::overflow::GROW
+        );
         let measured = format!(
             "<!doctype html>{HARNESS}{}",
             crate::findings::overflow::MEASURED
@@ -260,6 +265,11 @@ mod seeds {
                 )
             },
             same("contained-scroll", simple("", crate::findings::containment::SCROLL), "pass"),
+            same("resized-scrollport", resized.clone(), "pass"),
+            Seed {
+                edit: Some(("height=\"900px\"", "height=\"9px\"")),
+                ..same("stale-hidden-content", resized, "reading-differs")
+            },
             same("measured-flex-sizes", measured.clone(), "pass"),
             Seed {
                 edit: Some(("base + dx", "base - dx")),
