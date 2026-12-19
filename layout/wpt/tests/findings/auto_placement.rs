@@ -145,6 +145,21 @@ fn placement_helpers_require_a_grid_and_in_flow_items_even_without_text() {
 }
 
 #[test]
+fn the_harness_log_cannot_become_a_target_on_the_second_check() {
+    let check = |selector: &str| ORDER.replace("'.tiles'", &format!("'{selector}'"));
+    let run = fixture(&check("body .tiles, #other"), "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.harness_tests), (3, 3));
+    for selector in [
+        ".tiles, #log",
+        ".tiles, body > div:nth-child(3)",
+        ".tiles, body > div + div + div",
+    ] {
+        refuse(&check(selector), "", "script");
+    }
+}
+
+#[test]
 fn auto_placement_preserves_completion_cascade_and_local_measurements() {
     for (from, to) in [
         ("verify(); done();", "done(); verify();"),

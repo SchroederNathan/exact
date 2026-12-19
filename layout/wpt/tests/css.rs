@@ -13,6 +13,7 @@ pub fn space(c: char) -> bool {
 }
 
 type Specificity = (usize, usize, usize);
+const IDENT: &str = r"-?[_a-zA-Z][-_a-zA-Z0-9]*";
 
 #[derive(Clone)]
 pub struct Selectors {
@@ -26,6 +27,21 @@ pub struct Selectors {
 impl Selectors {
     pub fn parse(source: &str) -> Result<Self, String> {
         Self::parse_inner(source, false)
+    }
+
+    /// The first check can append a classless div with ID "log". Each
+    /// selector must end in a class or a different ID so later checks
+    /// visit the same elements.
+    pub fn grid_check(source: &str) -> Option<Self> {
+        static TARGET: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&format!(r"[.#]{IDENT}$")).unwrap());
+        let selectors = Self::parse(source).ok()?;
+        let fixed = source
+            .split(',')
+            .map(|s| s.trim_matches(space))
+            .all(|part| TARGET.is_match(part) && !part.ends_with("#log"));
+        (fixed && !selectors.reads_attributes && !selectors.reads_later_siblings)
+            .then_some(selectors)
     }
 
     /// The harness can append its log during the first check. Restrict both
@@ -54,7 +70,6 @@ impl Selectors {
     }
 
     fn parse_inner(source: &str, allow_before: bool) -> Result<Self, String> {
-        const IDENT: &str = r"-?[_a-zA-Z][-_a-zA-Z0-9]*";
         const ATTR_VALUE: &str = r#"(?:'[-_a-zA-Z0-9 ]+'|"[-_a-zA-Z0-9 ]+"|[-_a-zA-Z0-9]+)"#;
         static SELECTOR: LazyLock<Regex> = LazyLock::new(|| {
             let attribute = format!(r"\[\s*{IDENT}\s*(?:[~|^$*]?=\s*{ATTR_VALUE}\s*)?\]");
@@ -123,14 +138,6 @@ impl Selectors {
 
     pub fn matches(&self, element: ElementRef<'_>) -> bool {
         self.specificity(element).is_some()
-    }
-
-    pub fn reads_attributes(&self) -> bool {
-        self.reads_attributes
-    }
-
-    pub fn reads_later_siblings(&self) -> bool {
-        self.reads_later_siblings
     }
 
     fn specificity(&self, element: ElementRef<'_>) -> Option<Specificity> {
@@ -274,7 +281,7 @@ impl Rule {
     }
 
     pub fn reads_attributes(&self) -> bool {
-        self.0.reads_attributes()
+        self.0.reads_attributes
     }
 
     pub fn reads_style(&self) -> bool {
@@ -282,7 +289,7 @@ impl Rule {
     }
 
     pub fn reads_later_siblings(&self) -> bool {
-        self.0.reads_later_siblings()
+        self.0.reads_later_siblings
     }
 }
 

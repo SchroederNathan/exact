@@ -235,6 +235,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   expanded write and check toward the 256-action limit. Refuse selectors
   that read attributes or depend on later siblings. Helper writes can
   change attributes and the harness can append a log before measuring.
+  Each checker selector must end in a class or an ID other than `#log`
+  so a later call cannot select the new log.
   Refuse computed arguments and edits that replace an important declaration
   or change the calculation table. Auto-placement also requires that the
   page has no existing harness log.

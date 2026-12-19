@@ -187,12 +187,12 @@ impl<'a> Helper<'a> {
 impl<'a> Input<'a> {
     fn checker(&mut self) -> Option<Selectors> {
         self.expect("(")?;
-        let selector = Selectors::parse(self.literal()?).ok()?;
+        let selector = Selectors::grid_check(self.literal()?)?;
         self.expect(",")?;
         self.expect("false")?;
         self.expect(")")?;
         self.expect(";")?;
-        (!selector.reads_attributes() && !selector.reads_later_siblings()).then_some(selector)
+        Some(selector)
     }
 
     fn write(&mut self, target: Target<'a>, params: &Params, records: bool) -> Option<Write<'a>> {
