@@ -14,6 +14,20 @@ fn shared_columns_keep_the_standalone_rows_baseline() {
         </div></div>"#
     );
     admit(&page, READY);
+    let load = page.replace(
+        r#"<div id="t""#,
+        r#"<body onload="checkLayout('#t')"><div id="t""#,
+    );
+    let run = fixture(&load, "", crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched) && run.check_ahem_at_load);
+    refuse(&load.replace(AHEM, ""), "", "font");
+    refuse(&page, CHECK, "font");
+    let unused = format!(
+        r#"{AHEM}<style>.unused {{grid-template-columns:subgrid}}</style>
+        <body onload="checkLayout('#t')">
+        <div id="t" style="font:15px/1 Ahem" data-expected-height="15">A</div>"#
+    );
+    refuse(&unused, "", "font");
     for invalid in [
         page.replace("grid-column:1 / -1", "grid-column:1"),
         page.replace("AAA", "<div>AAA</div>"),

@@ -4,8 +4,9 @@
 // Standard input holds every file the browser may load, framed as the
 // manifest digest reads them: a UTF-8 path, a zero byte, the length as an
 // unsigned 64-bit big-endian integer, then the bytes. Nothing else is served.
-// Each argument names a document; its reading is served at
-// `<document>.exact-reading.html`. One line per document reports `pass`,
+// Each document argument is followed by its font policy. With check-ahem
+// the sole face must be loaded at every check in both documents.
+// The reading is served at `<document>.exact-reading.html`. Each pair reports `pass`,
 // `reading-differs` (the browser sees different boxes or size expectations
 // or drops a declaration of the reading) or `fails` (the original
 // does not pass its own checker at 800 by 600 without scrollbars).
@@ -235,6 +236,7 @@ try {
           JSON.stringify([reading.viewports, reading.calls]) !== original) {
         status = "reading-differs";
         console.error(relative, "reading", JSON.stringify(reading ? {
+          ahemLoaded: reading.ahemLoaded,
           dropped: reading.dropped,
           first: firstDifference(result.calls, reading.calls),
           viewports: [result.viewports, reading.viewports],
