@@ -116,13 +116,19 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-18)
+## Recorded beta waivers (2026-12-04, amended 2026-12-19)
 
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,
   pending the owner's ratification. Refuse `persist` on routed web pages
   with an account operation until restoration can prove that the draft
   belongs to the confirmed login. A draft can contain a private reply.
+
+- **Computed one-shot delays** (LLP 1172.013 E11, LLP 1217.000 D4).
+  The 2026-12-18 beta waiver covers `after(expr, action)` on a task with
+  `when` or `key=` for the C1 client’s reconnect backoff. Native and static
+  web sessions read the delay once per arm. Mount tasks, repeating intervals
+  and scheduling options keep their literal rules.
 
 - **Mutation failure handlers** (LLP 1217.000 D4, LLP 1172.013 E11), granted 2026-12-18 under the owner's delegation, pending ratification.
   The waiver covers only `on failed(e)` on mutations. Answers keep `then`.
@@ -203,6 +209,10 @@ Without one of the two, a reviewer refuses the change.
 - **Runtime-directed Vulkan creation and borrowed presentation** (owner waiver,
   LLP 1187.003). Each operation is a separate opt-in for the external OpenXR
   host. Exact owns the device and queue, and the host owns the presentation images.
+
+- **UIKit Markdown selection menu** (LLP 1207 D8, LLP 1253.000 D5, waiver granted 2026-12-19).
+  Only an already admitted writable Markdown field may offer Format actions
+  in the selection menu. These actions use the same edit path as AppKit.
 
 - **UIKit transition choices** (LLP 1207 D8, LLP 1172.012 E1), granted 2026-12-18 under the owner's delegation, pending ratification.
   The food-log voice control fixture selects a duration and easing for each

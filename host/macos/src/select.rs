@@ -113,7 +113,7 @@ selection_flags! {
         debug_info: false,
         appkit_host: true,
         mac_reader: false,
-        mac_selection: true,
+        selection_events: true,
         mac_replacements: false,
         mac_markdown: true,
         geometry_observers: true,
@@ -140,6 +140,7 @@ selection_flags! {
         wall_clock: true,
         button_metrics: false,
         root_settings: false,
+        timer_delays: true,
     }
     swift {
         worker_engine: false,
@@ -393,7 +394,7 @@ pub(crate) fn select_with_modules(
     s.field_keys = s.key_capture || handles(&[Key, Focus, Blur, Focusin, Focusout]);
     let text_input_has = |prop| node_has(plan, NodeType::TextInput, prop);
     let markdown_reader = node_has(plan, NodeType::Text, PropId::Markup);
-    s.markdown_editor = text_input_has(PropId::Markup);
+    s.markdown_editor = selection::markdown_editor(plan);
     s.focus_ring_override = config.store || exact_core_plan::uses_focus_ring_override(plan);
     s.growing_textarea = selection::growing_textarea(plan);
     s.image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
@@ -494,7 +495,7 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_markdown: markdown_reader,
-        mac_selection: selection_input,
+        selection_events: selection_input,
         geometry_observers,
         host_requires_std: selection_input
             || s.webview
@@ -508,13 +509,12 @@ pub(crate) fn select_with_modules(
         app_modules,
         app_module_views: local_views,
         wakelock: exact_core_plan::wakelock_required(plan),
-        orientationlock: false,
-        audio: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bound_path,
         date_picker: selection::date_picker(plan, false, false),
         wall_clock: selection::reads_wall_clock(plan),
         root_settings: plan.root_settings_required(),
+        timer_delays: plan.has_timer_delays(),
         mac_store: config.store.then(|| "store.rs".into()),
         mac_store_sources: if config.store && config.store_sources.is_empty() {
             exact_core_plan::app_sources(plan)
