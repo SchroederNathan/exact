@@ -99,6 +99,7 @@ fn preview_and_product_select_their_canvas_listeners() {
                     .env("has_image_events", bit(errors))
                     .env("has_pan", bit(pan))
                     .env("has_border_patterns", bit(patterns))
+                    .env("has_shadows", bit(!patterns))
                     .output()
                     .unwrap();
                 assert!(out.status.success(), "{:?}", out.stderr);
@@ -109,6 +110,7 @@ fn preview_and_product_select_their_canvas_listeners() {
                 let flags = lines.next().unwrap();
                 let includes = |cfg| flags.split_ascii_whitespace().any(|flag| flag == cfg);
                 assert_eq!(includes("exact_core_product"), product);
+                assert_eq!(includes("exact_android_shadows"), !product || !patterns);
                 assert_eq!(includes("exact_canvas_image_events"), product && errors);
                 assert_eq!(includes("exact_canvas_pans"), product && pan);
                 assert_eq!(
@@ -168,6 +170,7 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
         "ImageEventsStubKt.class",
         "OpenUrlStubKt.class",
         "BorderPatternsStubKt.class",
+        "BoxShadowsStubKt.class",
     ] {
         assert!(deleted.contains(&name), "missing {name} in {classes:?}");
     }
@@ -238,6 +241,10 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
         "choosePan",
         "replacePattern",
         "readBorderPatterns",
+        "readBoxShadows",
+        "shadowOverflow",
+        "drawBoxShadows",
+        "clearShadows",
         "drawPattern",
         "bindPattern",
     ] {
@@ -342,6 +349,10 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/SymbolPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/CanvasFlingTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/BorderPatternsTest.kt"));
+    let shadows = stage.0.join("ShadowWire.kt");
+    fs::write(&shadows, exact_scene::SHADOW_KOTLIN).unwrap();
+    full_kt.push(shadows);
+    full_kt.push(root.join("android/hybrid/tests/jvm/BoxShadowTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/TextBaselinePhaseTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));

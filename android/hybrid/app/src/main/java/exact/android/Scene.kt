@@ -66,7 +66,7 @@ const val OPAQUE_OPACITY_THRESHOLD = 0.99f
 // matching the Contract parser's 256-level nesting ceiling.
 const val MAX_SCENE_DEPTH = 256
 
-class SceneNode(var id: Int) : PatternNode() {
+class SceneNode(var id: Int) : ShadowNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
     var role: Int = 0
@@ -235,6 +235,7 @@ class SceneNode(var id: Int) : PatternNode() {
         if (CANVAS_SELECTION) retireSelection()
         if (CANVAS_PRESS) retirePress()
         if (CANVAS_BORDER_PATTERNS) replacePattern(0)
+        if (CANVAS_SHADOWS) clearShadows(0)
         if (CANVAS_REFRESH) retireRefresh()
         layoutSample = null
         inputToken = null
@@ -568,6 +569,7 @@ class SceneState : CanvasPanState() {
                 if (CANVAS_SELECTION) node.retireSelection()
                 if (CANVAS_PRESS) node.retirePress()
                 if (CANVAS_BORDER_PATTERNS) node.replacePattern(0)
+                if (CANVAS_SHADOWS) node.clearShadows(0)
                 if (CANVAS_REFRESH) node.retireRefresh()
                 if (node.isScrollable) {
                     if (node.scrollX != 0f || node.scrollY != 0f) {
@@ -659,6 +661,7 @@ class SceneState : CanvasPanState() {
                 if (isNew || node.generation != nextGeneration) {
                     if (CANVAS_PRESS) node.retirePress()
                     if (CANVAS_BORDER_PATTERNS) node.replacePattern(0)
+                    if (CANVAS_SHADOWS) node.clearShadows(0)
                     val previous = savedMounts?.get(id)?.takeIf { it.generation == nextGeneration }
                     node.mountedAt = previous?.mountedAt ?: revision
                     node.inputToken = previous?.token
@@ -957,7 +960,9 @@ class SceneState : CanvasPanState() {
             }
 
             val visualChanged = isNew || scrolled ||
+                (CANVAS_SHADOWS && oldGen != node.generation) ||
                 (CANVAS_BORDER_PATTERNS && mask and MASK_PAINT != 0 && node.hasPattern()) ||
+                (CANVAS_SHADOWS && mask and MASK_PAINT != 0 && node.hasShadows()) ||
                 oldKind != node.kind ||
                 ((oldFlags xor node.flags) and VISUAL_FLAGS_MASK) != 0 ||
                 oldW != node.width ||
@@ -990,6 +995,7 @@ class SceneState : CanvasPanState() {
                 oldUrl != node.imageUrl
 
             if (CANVAS_BORDER_PATTERNS && mask and MASK_PAINT != 0) node.replacePattern(stamp)
+            if (CANVAS_SHADOWS && mask and MASK_PAINT != 0) node.clearShadows(stamp)
             if (visualChanged) {
                 node.renderDirty = true
                 dirtyVisual.add(id)
@@ -1244,6 +1250,7 @@ class SceneState : CanvasPanState() {
         check(decodedValuedCount == (expectedValuedIds?.size ?: 0)) {
             "missing AXVL tail for ${expectedValuedIds?.size ?: 0} valued nodes"
         }
+        if (CANVAS_SHADOWS) readBoxShadows(buf, stamp)
         tier2.applyTail(buf, this) { nid -> markEnclosingRowDirty(nid) }
         videoHost?.applyTail(buf)
         vectorTailHook?.invoke(buf) { nid -> markEnclosingRowDirty(nid) }
@@ -1377,6 +1384,7 @@ class SceneState : CanvasPanState() {
         var steps = 0
         while (steps < MAX_SCENE_DEPTH) {
             cur.renderDirty = true
+            if (CANVAS_SHADOWS) cur.invalidateShadowOverflow()
             // The paragraph owns the layout even when only one leaf changed.
             if (INLINE_PARAGRAPHS && cur.kind == KIND_TEXT && cur.children.isNotEmpty()) cur.cachedLayout = null
             val pid = cur.parentId
@@ -1479,7 +1487,7 @@ class SceneState : CanvasPanState() {
         }
     }
 
-    private fun readUtf8(buf: ByteBuffer): String {
+    internal fun readUtf8(buf: ByteBuffer): String {
         val len = buf.int
         check(len >= 0 && len <= buf.remaining()) {
             "invalid UTF-8 string length $len (remaining=${buf.remaining()})"

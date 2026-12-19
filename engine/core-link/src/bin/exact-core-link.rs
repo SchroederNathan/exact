@@ -4,9 +4,13 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-errors --has-pan --has-press-feedback --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-scroll-snap --has-layout-motion --has-keyframes --has-gradients --has-list-placement --has-field-commands --has-clipboard-writer=<app.json> --has-hrefs --has-link-role --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-route-sheets --has-routes --tier2-text --has-paragraphs --has-element-reveals --has-text-selection --has-refresh --has-image-events --has-list-reveals --has-field-sizing --has-border-patterns"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-errors --has-pan --has-press-feedback --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-scroll-snap --has-layout-motion --has-keyframes --has-gradients --has-list-placement --has-field-commands --has-clipboard-writer=<app.json> --has-hrefs --has-link-role --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-route-sheets --has-routes --tier2-text --has-paragraphs --has-element-reveals --has-text-selection --has-refresh --has-image-events --has-list-reveals --has-field-sizing --has-border-patterns --has-box-shadows | --shadow-kotlin <out.kt>"
         );
         process::exit(2);
+    }
+    if args.len() == 3 && args[1] == "--shadow-kotlin" {
+        write(&args[2], exact_scene::SHADOW_KOTLIN);
+        return;
     }
     if args[1].starts_with("--has-") || matches!(args[1].as_str(), "--tier2-text" | "--material-sp")
     {
@@ -55,6 +59,7 @@ fn main() {
                 "--has-colour-roles" => exact_core_link::plan_uses_colour_roles(&plan),
                 "--has-date-picker" => exact_core_plan::needs_date_picker(&plan),
                 "--has-dialogs" => exact_core_link::plan_uses_dialogs(&plan),
+                "--has-box-shadows" => exact_core_link::plan_uses_box_shadow(&plan),
                 "--has-border-patterns" => exact_core_link::plan_uses_border_patterns(&plan),
                 "--has-field-sizing" => exact_core_link::plan_uses_growing_textarea(&plan),
                 "--has-paragraphs" => exact_core_link::plan_uses_paragraphs(&plan),

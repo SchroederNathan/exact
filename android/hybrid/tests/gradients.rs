@@ -42,7 +42,36 @@ fn a_plain_app_omits_the_gradient_table_and_shader() {
         "ExactGradientsStub.kt must carry zero maps, shaders, or wire constants (P9)"
     );
     assert!(build_sh.contains("--has-gradients"));
-    assert!(build_sh.contains("--cfg exact_gradients"));
+    let start = build_sh.find("select_renderer() {").unwrap();
+    let selector = build_sh[start..].split_once("\nvector_cfg=").unwrap().0;
+    for (enabled, flags) in [("0", "base"), ("1", "--cfg exact_gradients base")] {
+        let result = std::process::Command::new("sh")
+            .args([
+                "-eu",
+                "-c",
+                &format!(
+                    r#"{selector}
+printf '%s' "$rustflags""#
+                ),
+            ])
+            .env("rustflags", "base")
+            .env("has_gradients", enabled)
+            .envs(
+                [
+                    "has_layout_motion",
+                    "has_open_url",
+                    "has_root_settings",
+                    "has_wakelock",
+                    "has_transforms",
+                    "has_hrefs",
+                ]
+                .map(|name| (name, "0")),
+            )
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, flags.as_bytes());
+    }
     assert!(build_sh.contains("ExactGradientsStub.kt"));
     assert!(build_sh.contains("gradients/ExactGradients.kt"));
 }

@@ -358,10 +358,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-field-commands --has-list-placement --has-scroll-snap --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-link-role --has-vectors --has-fonts \
-    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-route-sheets --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-text-selection --has-refresh --has-element-reveals --has-pan --has-press-feedback --has-image-events --has-keyframes --has-list-reveals --has-field-sizing --has-border-patterns \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-route-sheets --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-text-selection --has-refresh --has-element-reveals --has-pan --has-press-feedback --has-image-events --has-keyframes --has-list-reveals --has-field-sizing --has-border-patterns --has-box-shadows \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_video_controls has_transforms has_gradients has_field_commands has_placement has_scroll_snap has_layout_motion has_clipboard has_hrefs has_link_role has_vectors has_fonts \
-    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_route_sheets has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_selection has_refresh has_reveals has_pan has_press has_image_events has_keyframes has_list_reveals has_field_sizing has_border_patterns < "$stage/plan-flags"
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_route_sheets has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_selection has_refresh has_reveals has_pan has_press has_image_events has_keyframes has_list_reveals has_field_sizing has_border_patterns has_shadows < "$stage/plan-flags"
 if [ "$material_sp" != 0 ]; then
     has_font_typography=1
     cp "$root/android/hybrid/app/src/material/WindowFont.kt" "$stage/WindowFont.kt"
@@ -465,27 +465,18 @@ fi
 if [ "$has_placement" = "1" ]; then
     rustflags="--cfg exact_android_placement $rustflags"
 fi
-if [ "$has_layout_motion" = "1" ]; then
-    rustflags="--cfg exact_layout_motion $rustflags"
-fi
-if [ "$has_open_url" = 1 ]; then
-    rustflags="--cfg exact_android_open_url $rustflags"
-fi
-if [ "$has_root_settings" = 1 ]; then
-    rustflags="--cfg exact_root_settings $rustflags"
-fi
-if [ "$has_wakelock" = "1" ]; then
-    rustflags="--cfg exact_wakelock $rustflags"
-fi
-if [ "$has_transforms" = "1" ]; then
-    rustflags="--cfg exact_transforms $rustflags"
-fi
-if [ "$has_gradients" = "1" ]; then
-    rustflags="--cfg exact_gradients $rustflags"
-fi
-if [ "$has_hrefs" = "1" ]; then
-    rustflags="--cfg exact_hrefs $rustflags"
-fi
+select_renderer() {
+    if [ "$1" = 1 ]; then
+        rustflags="--cfg $2 $rustflags"
+    fi
+}
+select_renderer "$has_layout_motion" exact_layout_motion
+select_renderer "$has_open_url" exact_android_open_url
+select_renderer "$has_root_settings" exact_root_settings
+select_renderer "$has_wakelock" exact_wakelock
+select_renderer "$has_transforms" exact_transforms
+select_renderer "$has_gradients" exact_gradients
+select_renderer "$has_hrefs" exact_hrefs
 vector_cfg=""
 if [ "$has_vectors" = "1" ]; then
     vector_cfg="--cfg exact_vectors"
@@ -663,10 +654,14 @@ if [ "$use_core" = 1 ] && {
         rustflags="--cfg exact_canvas_image_events $rustflags"
     fi
 else
-    # Replacement plans can add border patterns and listeners.
+    # Replacement plans can add paint and listeners.
+    has_shadows=1
     has_border_patterns=1
     has_pan=1
     has_image_events=$has_images
+fi
+if [ "$has_shadows" = 1 ]; then
+    rustflags="--cfg exact_android_shadows $rustflags"
 fi
 if [ "$has_border_patterns" = 1 ]; then
     rustflags="--cfg exact_android_border_patterns $rustflags"
@@ -849,6 +844,11 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ "$has_images" = "1" ] && [ "$base" = "ImageStoreStub.kt" ]; then
         continue
+    fi
+    if [ "$base" = BoxShadowsStub.kt ] && [ "$has_shadows" = 1 ]; then
+        host_tool exact-core-link --shadow-kotlin "$stage/ShadowWire.kt"
+        set -- "$@" "$stage/ShadowWire.kt"
+        f="$root/android/hybrid/app/src/main/java/exact/android/shadows/BoxShadows.kt"
     fi
     if [ "$base" = BorderPatternsStub.kt ] && [ "$has_border_patterns" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/borders/BorderPatterns.kt"
@@ -1178,7 +1178,7 @@ compile_host() {
     fi
     rm -f "$stage/classes/exact/android/BoundPathStubKt.class"
     rm -f "$stage/classes/exact/android/PressFeedbackStubKt.class"
-    rm -f "$stage/classes/exact/android/BorderPatternsStubKt.class"
+    rm -f "$stage/classes/exact/android/BorderPatternsStubKt.class" "$stage/classes/exact/android/BoxShadowsStubKt.class"
     rm -f "$stage/classes/exact/android/LayoutPanStubKt.class"
     # Inline stubs and activity type aliases leave no class references in the host.
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class" \

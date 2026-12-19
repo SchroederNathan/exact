@@ -133,6 +133,8 @@ fn from_plan(
                 "Android layout, translate or opacity transitions require the canvas motion presenter";
             all(exact_native, exact_transforms) => exact_core_link::plan_uses_android_transforms,
                 "Android transforms require --cfg exact_native --cfg exact_transforms";
+            all(exact_native, exact_android_shadows) => exact_core_link::plan_uses_box_shadow,
+                "Android box shadows require --cfg exact_native --cfg exact_android_shadows";
             exact_android_border_patterns => exact_core_link::plan_uses_border_patterns,
                 "Android patterned borders require --cfg exact_android_border_patterns";
             all(exact_native, exact_android_press) => exact_core_link::plan_uses_press_feedback,

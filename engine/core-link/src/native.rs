@@ -351,6 +351,15 @@ pub(super) fn emit_for(
             );
         }
     }
+    if android && super::plan_uses_box_shadow(p) {
+        links = format!(
+            r#"{{
+    #[cfg(not(all(exact_native, exact_android_shadows)))]
+    compile_error!("Android box shadows require --cfg exact_android_shadows");
+    {links}
+}}"#
+        );
+    }
     if android && super::plan_uses_border_patterns(p) {
         links = format!(
             r#"{{

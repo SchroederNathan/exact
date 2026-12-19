@@ -84,6 +84,7 @@ object AndroidHybridRegressionTest {
         testSymbolPixelEdges()
         testCanvasFling()
         testBorderPatterns()
+        testBoxShadows()
         testTextBaselinePhase()
         testPhotoRelease()
         testTranslationHitTargets()

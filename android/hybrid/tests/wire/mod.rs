@@ -57,6 +57,8 @@ pub struct Node {
     pub background: u32,
     pub border_colors: [u32; 4],
     pub border_widths: [f32; 4],
+    #[cfg(all(exact_native, exact_android_shadows))]
+    pub shadow: Option<(bool, Vec<exact_scene::shadow::ShadowLayer>)>,
     pub border_styles: u32,
     pub border_radius_y: [f32; 4],
     pub text_color: u32,
@@ -211,6 +213,10 @@ impl Mirror {
         for id in r.ids() {
             if let Some(node) = self.nodes.get_mut(&id) {
                 node.refresh_flags = None;
+                #[cfg(all(exact_native, exact_android_shadows))]
+                {
+                    node.shadow = None;
+                }
             }
         }
         let count = r.u32() as usize;
@@ -235,6 +241,10 @@ impl Mirror {
             if mask & MASK_GEOM != 0 {
                 let previous_generation = node.generation;
                 node.generation = r.u32();
+                #[cfg(all(exact_native, exact_android_shadows))]
+                if node.generation != previous_generation {
+                    node.shadow = None;
+                }
                 node.kind = r.u8();
                 node.role = r.u8();
                 node.flags = r.u32();
@@ -271,6 +281,10 @@ impl Mirror {
             if mask & MASK_PAINT != 0 {
                 node.press = None;
                 node.background = r.u32();
+                #[cfg(all(exact_native, exact_android_shadows))]
+                {
+                    node.shadow = None;
+                }
                 node.border_styles = 0;
                 node.border_radius_y = [0.; 4];
                 node.border_widths = std::array::from_fn(|_| r.f32());
@@ -449,6 +463,23 @@ impl Mirror {
             expected_valued.len(),
             "missing AXVL tail for valued nodes"
         );
+        #[cfg(all(exact_native, exact_android_shadows))]
+        if bytes[r.at..].starts_with(b"EXSH") {
+            r.u32();
+            let count = r.u32();
+            assert_ne!(count, 0);
+            for _ in 0..count {
+                let id = r.u32();
+                assert_ne!(masks[&id] & MASK_PAINT, 0);
+                let node = self.nodes.get_mut(&id).unwrap();
+                assert_eq!(node.generation, r.u32());
+                assert!(node.shadow.is_none());
+                let dark = r.u8();
+                assert!(dark < 2);
+                let layers = exact_scene::shadow::decode_base64_wire(&r.string()).unwrap();
+                node.shadow = Some((dark != 0, layers));
+            }
+        }
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == GLYPH_TAIL_MAGIC
         {

@@ -353,6 +353,8 @@ object ShadowWire {{
     private const val FLAG_INSET: Int = {flag_inset}
     private const val HEADER_BYTES: Int = {header_bytes}
     private const val LAYER_BYTES: Int = {layer_bytes}
+    const val MAGIC_LE: Int = {magic_le}
+    const val MAX_WIRE_BYTES: Int = 4 * ((HEADER_BYTES + MAX_LAYERS * LAYER_BYTES + 2) / 3)
 
     fun decode(wire: String): List<ShadowLayer>? {{
         val bytes = try {{
@@ -399,6 +401,7 @@ object ShadowWire {{
         return out
     }}
 }}"#,
+        magic_le = i32::from_le_bytes(spec.magic_bytes),
         ver = spec.version,
         max_layers = spec.max_layers,
         flag_inset = spec.flag_inset,

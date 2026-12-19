@@ -390,6 +390,8 @@ impl Session {
             #[cfg(all(exact_native, exact_android_press))]
             mark_rows!(MASK_PAINT, press_feedback);
             mark_rows!(MASK_PAINT, paints);
+            #[cfg(all(exact_native, exact_android_shadows))]
+            mark_rows!(MASK_PAINT, shadows);
             #[cfg(exact_android_border_patterns)]
             mark_rows!(MASK_PAINT, border_patterns);
             mark_rows!(MASK_TEXT_STYLE, colours, fonts, headings, typography);
@@ -523,6 +525,8 @@ impl Session {
                     #[cfg(exact_native)]
                     Table::SnapPort | Table::SnapArea if crate::core_engine::SNAP => MASK_GEOM,
                     Table::Paint => MASK_PAINT,
+                    #[cfg(all(exact_native, exact_android_shadows))]
+                    Table::BoxShadow => MASK_PAINT,
                     #[cfg(exact_android_border_patterns)]
                     Table::BorderPattern => MASK_PAINT,
                     #[cfg(all(exact_native, exact_android_press))]
@@ -649,11 +653,13 @@ impl Session {
             self.prev_quiet.clear();
         }
         push_u32(&mut buf, node_entries.len() as u32);
-        let mut valued_entries: Vec<(u32, u32)> = Vec::new();
+        let mut valued_entries = Vec::new();
         #[cfg(all(exact_native, exact_android_press))]
         let mut presses = Vec::new();
         #[cfg(exact_android_border_patterns)]
         let mut patterns = Vec::new();
+        #[cfg(all(exact_native, exact_android_shadows))]
+        let mut shadows = Vec::new();
         for &(id, mask) in node_entries {
             let Some(item) = self.snapshot.item(id) else {
                 continue;
@@ -801,7 +807,7 @@ impl Session {
                     }
                 }
                 if valued {
-                    valued_entries.push((id, ax_value.min(AX_VALUE_MAX)));
+                    valued_entries.push([id, ax_value.min(AX_VALUE_MAX)]);
                 }
             }
 
@@ -833,6 +839,10 @@ impl Session {
                         p.bottom_right_y.to_bits(),
                         p.bottom_left_y.to_bits(),
                     ]);
+                }
+                #[cfg(all(exact_native, exact_android_shadows))]
+                if let Some((_, wire)) = self.snapshot.row::<exact_scene::BoxShadow>(id) {
+                    shadows.push((id, n.generation, dark, wire.as_str()));
                 }
                 let (bg, borders) = if dark {
                     (
@@ -1158,12 +1168,17 @@ impl Session {
             }
             crate::entries_delta::encode_entries_tail(&mut buf, &entry_rows);
         }
-        if !valued_entries.is_empty() {
-            push_u32(&mut buf, AX_VALUE_TAIL_MAGIC);
-            push_u32(&mut buf, valued_entries.len() as u32);
-            for (id, val) in valued_entries {
+        push_word_rows(&mut buf, AX_VALUE_TAIL_MAGIC.to_le_bytes(), valued_entries);
+        // An omitted row on a painted owner clears its previous shadow.
+        #[cfg(all(exact_native, exact_android_shadows))]
+        if !shadows.is_empty() {
+            buf.extend_from_slice(&exact_scene::shadow::SHADOW_MAGIC);
+            push_u32(&mut buf, shadows.len() as u32);
+            for (id, generation, dark, wire) in shadows {
                 push_u32(&mut buf, id);
-                push_u32(&mut buf, val);
+                push_u32(&mut buf, generation);
+                buf.push(u8::from(dark));
+                push_str(&mut buf, wire);
             }
         }
         #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -1274,21 +1289,9 @@ impl Session {
             }
         }
         #[cfg(exact_android_border_patterns)]
-        if !patterns.is_empty() {
-            buf.extend_from_slice(b"EXBP");
-            push_u32(&mut buf, patterns.len() as u32);
-            for word in patterns.into_iter().flatten() {
-                push_u32(&mut buf, word);
-            }
-        }
+        push_word_rows(&mut buf, *b"EXBP", patterns);
         #[cfg(all(exact_native, exact_android_press))]
-        if !presses.is_empty() {
-            buf.extend_from_slice(b"EXPF");
-            push_u32(&mut buf, presses.len() as u32);
-            for word in presses.into_iter().flatten() {
-                push_u32(&mut buf, word);
-            }
-        }
+        push_word_rows(&mut buf, *b"EXPF", presses);
         #[cfg(all(exact_native, exact_android_refresh))]
         {
             use exact_scene::Refresh;
@@ -1409,6 +1412,16 @@ fn push_u16(buf: &mut Vec<u8>, v: u16) {
 #[inline]
 fn push_u32(buf: &mut Vec<u8>, v: u32) {
     buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_word_rows<const N: usize>(buf: &mut Vec<u8>, magic: [u8; 4], rows: Vec<[u32; N]>) {
+    if !rows.is_empty() {
+        buf.extend_from_slice(&magic);
+        push_u32(buf, rows.len() as u32);
+        for word in rows.into_iter().flatten() {
+            push_u32(buf, word);
+        }
+    }
 }
 
 fn push_ids(buf: &mut Vec<u8>, ids: &[u32]) {

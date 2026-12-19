@@ -135,7 +135,7 @@ internal class CanvasPrimitives(
     val measurer: TextMeasurer,
     private val vectors: ExactVectorRenderer,
     private val themeState: ExactThemeState,
-) {
+) : ShadowPainter() {
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rectFillPaint = Paint().apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -156,6 +156,7 @@ internal class CanvasPrimitives(
         node.kind == KIND_BOX &&
             node.children.isEmpty() &&
             node.bgColor == 0 &&
+            (!CANVAS_SHADOWS || !node.hasShadows()) &&
             (!EXACT_GRADIENTS_ENABLED || !scene.gradients.hasGradient(node.id)) &&
             node.borderTop == 0f &&
             node.borderRight == 0f &&

@@ -723,6 +723,7 @@ class ExactCanvasView(
             !scene.scrollAncestors.contains(node.id) &&
             !scene.gestureAncestors.contains(node.id) &&
             !scene.isOverflowAncestor(node.id) &&
+            (!CANVAS_SHADOWS || node.shadowOverflow(scene) == 0f) &&
             (pb == null || !pb.isBypassCacheNode(node.id)) &&
             !isOverlayLeaf &&
             node.kind != KIND_SVG &&
@@ -756,12 +757,7 @@ class ExactCanvasView(
                 if (gt.rotateDeg != 0f) canvas.rotate(gt.rotateDeg, wPx * 0.5f, hPx * 0.5f)
                 if (gt.scale != 1f) canvas.scale(gt.scale, gt.scale, wPx * 0.5f, hPx * 0.5f)
                 if (gt.opacity < 0.999f) {
-                    canvas.saveLayerAlpha(
-                        0f, 0f,
-                        if (CANVAS_BORDER_PATTERNS) node.layerWidth(wPx, density) else wPx,
-                        if (CANVAS_BORDER_PATTERNS) node.layerHeight(hPx, density) else hPx,
-                        (gt.opacity * 255f).roundToInt().coerceIn(0, 255),
-                    )
+                    savePaintAlpha(canvas, node, wPx, hPx, gt.opacity)
                 }
             } else {
                 canvas.translate(xPx, yPx)
@@ -819,12 +815,7 @@ class ExactCanvasView(
                     if (hasVideoDescendant) invokePreLayerPunch(videoPreLayerPunch, canvas, node, wPx, hPx)
                     if (hasNativeViewDescendant) invokePreLayerPunch(nativeViewPreLayerPunch, canvas, node, wPx, hPx)
                 }
-                canvas.saveLayerAlpha(
-                    0f, 0f,
-                    if (CANVAS_BORDER_PATTERNS) node.layerWidth(wPx, density) else wPx,
-                    if (CANVAS_BORDER_PATTERNS) node.layerHeight(hPx, density) else hPx,
-                    (gt.opacity * 255f).roundToInt().coerceIn(0, 255),
-                )
+                savePaintAlpha(canvas, node, wPx, hPx, gt.opacity)
             }
         } else {
             canvas.translate(xPx, yPx)
@@ -853,6 +844,18 @@ class ExactCanvasView(
         )
         canvas.restoreToCount(save)
         if (ExactPredictiveBack.ENABLED) drawPopExit(canvas, node.id, xPx, yPx)
+    }
+
+    private fun savePaintAlpha(canvas: Canvas, node: SceneNode, w: Float, h: Float, opacity: Float): Int {
+        val alpha = (opacity * 255f).roundToInt().coerceIn(0, 255)
+        val right = if (CANVAS_BORDER_PATTERNS) node.layerWidth(w, density) else w
+        val bottom = if (CANVAS_BORDER_PATTERNS) node.layerHeight(h, density) else h
+        if (CANVAS_SHADOWS) {
+            val pad = node.shadowOverflow(scene) * density
+            if (!pad.isFinite()) return canvas.saveLayerAlpha(null, alpha)
+            if (pad > 0f) return canvas.saveLayerAlpha(-pad, -pad, right + pad, bottom + pad, alpha)
+        }
+        return canvas.saveLayerAlpha(0f, 0f, right, bottom, alpha)
     }
 
     private fun punchVideoShape(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, bounds: RectF?) {
@@ -905,12 +908,7 @@ class ExactCanvasView(
                 if (hasVideoDescendant) invokePreLayerPunch(videoPreLayerPunch, canvas, node, wPx, hPx)
                 if (hasNativeViewDescendant) invokePreLayerPunch(nativeViewPreLayerPunch, canvas, node, wPx, hPx)
             }
-            canvas.saveLayerAlpha(
-                0f, 0f,
-                if (CANVAS_BORDER_PATTERNS) node.layerWidth(wPx, density) else wPx,
-                if (CANVAS_BORDER_PATTERNS) node.layerHeight(hPx, density) else hPx,
-                (opacity * 255f).roundToInt().coerceIn(0, 255),
-            )
+            savePaintAlpha(canvas, node, wPx, hPx, opacity)
         } else {
             -1
         }
@@ -921,6 +919,9 @@ class ExactCanvasView(
         ) {
             alignedRoundedBox(node, primitives.roundedBox, originXPx, originYPx, wPx, hPx)
         } else null
+        if (CANVAS_SHADOWS) primitives.drawBoxShadows(
+            canvas, node, wPx, hPx, density, roundedBox, if (isOverlayLeaf) gestures else null, opacity, inset = false,
+        )
         val shouldPunch = !suppressVideoPunch && wPx > 0f && hPx > 0f &&
             ((node.kind == KIND_VIDEO && renderRootOverride == 0) ||
                 (nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW))
@@ -936,6 +937,9 @@ class ExactCanvasView(
         ) {
             primitives.drawBackground(canvas, scene, node, wPx, hPx, hasRadius, roundedBox)
         }
+        if (CANVAS_SHADOWS) primitives.drawBoxShadows(
+            canvas, node, wPx, hPx, density, roundedBox, if (isOverlayLeaf) gestures else null, opacity, inset = true,
+        )
 
         if (wPx > 0f) {
             when (node.kind) {
@@ -974,7 +978,12 @@ class ExactCanvasView(
                     val ch = cgt.heightOr(child.shownHeight)
                     val nvBranch = nativeViewsEnabled && nativeViewAncestorCheck?.invoke(child.id) == true
                     if (!nvBranch && !isRotatedOverlayChild(child, cgt) && child.canCull(scene, cgt) && (child.shownX + cdx + child.shownWidth < visLeft ||
-                        child.shownX + cdx > visRight || child.shownY + cdy + ch < visTop || child.shownY + cdy > visBottom)) continue
+                        child.shownX + cdx > visRight || child.shownY + cdy + ch < visTop || child.shownY + cdy > visBottom)) {
+                        if (!CANVAS_SHADOWS || !child.shadowIntersects(
+                                scene, child.shownX + cdx, child.shownY + cdy, child.shownWidth, ch,
+                                visLeft, visRight, visTop, visBottom,
+                            )) continue
+                    }
                     val invCull = cgt != null && (cgt.rotateDeg != 0f || cgt.scale != 1f)
                     drawNode(
                         target,
@@ -1013,7 +1022,12 @@ class ExactCanvasView(
                 val ch = cgt.heightOr(child.shownHeight)
                 val nvBranch = nativeViewsEnabled && nativeViewAncestorCheck?.invoke(child.id) == true
                 if (!nvBranch && !isRotatedOverlayChild(child, cgt) && child.canCull(scene, cgt) && ((cullX && (child.shownX + cdx + child.shownWidth < clipLeftDp || child.shownX + cdx > clipRightDp)) ||
-                    (cullY && (child.shownY + cdy + ch < clipTopDp || child.shownY + cdy > clipBottomDp)))) continue
+                    (cullY && (child.shownY + cdy + ch < clipTopDp || child.shownY + cdy > clipBottomDp)))) {
+                    if (!CANVAS_SHADOWS || !child.shadowIntersects(
+                            scene, child.shownX + cdx, child.shownY + cdy, child.shownWidth, ch,
+                            clipLeftDp, clipRightDp, clipTopDp, clipBottomDp,
+                        )) continue
+                }
                 val invCull = cgt != null && (cgt.rotateDeg != 0f || cgt.scale != 1f)
                 drawNode(
                     canvas,
