@@ -128,7 +128,16 @@ fn holds_placed(node: &Node, needs_subtitle: bool, styles: &[StyleDecl]) -> bool
 }
 
 fn spacer(node: &Node, styles: &[StyleDecl]) -> bool {
-    !filled(node, styles)
+    let painted = |a: &Attr| {
+        colour_fill(a)
+            || (a.name == "background-image"
+                && crate::shorthands::literals(&a.value).is_none_or(|values| {
+                    values
+                        .iter()
+                        .any(|(value, _)| !value.trim().eq_ignore_ascii_case("none"))
+                }))
+    };
+    !has_style(node, styles, painted)
         && kids(node).iter().all(|child| match part(child, styles) {
             Part::Hidden => true,
             Part::Box => spacer(child, styles),
@@ -144,16 +153,18 @@ fn holds_heading(node: &Node, styles: &[StyleDecl]) -> bool {
     })
 }
 
-/// A background on the box or its named style marks an avatar before the heading.
-fn filled(node: &Node, styles: &[StyleDecl]) -> bool {
+fn has_style(node: &Node, styles: &[StyleDecl], test: fn(&Attr) -> bool) -> bool {
     let Node::Element { tag, attrs, .. } = node else {
         return false;
     };
-    let background = |a: &Attr| matches!(a.name.as_str(), "background-color" | "background");
-    attrs.iter().any(background)
+    attrs.iter().any(test)
         || has(attrs, "class")
-            && super::styled_attrs(tag, attrs, styles)
-                .is_some_and(|rows| rows.iter().any(background))
+            && super::styled_attrs(tag, attrs, styles).is_some_and(|rows| rows.iter().any(test))
+}
+
+/// A colour fill before the heading marks an avatar.
+fn colour_fill(a: &Attr) -> bool {
+    matches!(a.name.as_str(), "background-color" | "background")
 }
 
 /// A passive box of texts and symbol images, one of each at least: a
@@ -168,7 +179,7 @@ fn glyph_line(node: &Node, styles: &[StyleDecl]) -> bool {
             _ => return false,
         }
     }
-    symbols && text && !filled(node, styles)
+    symbols && text && !has_style(node, styles, colour_fill)
 }
 
 /// An image whose source is a symbol; a computed source may be one: the benefit.
@@ -218,7 +229,7 @@ fn title_row(row: &Node, styles: &[StyleDecl]) -> bool {
             | Part::Status
             | Part::Search
             | Part::Tablist => {}
-            Part::Other if symbol(k) && !filled(k, styles) => {}
+            Part::Other if symbol(k) && !has_style(k, styles, colour_fill) => {}
             _ => return false,
         }
     }
@@ -371,7 +382,7 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
             Part::Box
                 if !bar.passed
                     && !bar.avatar
-                    && filled(node, styles)
+                    && has_style(node, styles, colour_fill)
                     && !holds_heading(node, styles) =>
             {
                 bar.avatar = true;
@@ -382,7 +393,7 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
             Part::Box if kids(node).is_empty() || spacer(node, styles) => {}
             Part::Box => bar.unplaced.push((span, "this box".into())),
             // Drawn in the title, before or after its text.
-            Part::Other if glyphs && symbol(node) && !filled(node, styles) => {}
+            Part::Other if glyphs && symbol(node) && !has_style(node, styles, colour_fill) => {}
             Part::Other => {
                 let what = match node {
                     Node::Element { tag, .. } if tag == "button" => {

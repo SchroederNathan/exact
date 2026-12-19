@@ -166,16 +166,52 @@ fn a_symbol_beside_the_heading_in_its_row_is_the_titles() {
     );
 }
 
-/// a route's first `header` that holds buttons and no heading is
-/// the bar with no title, so the compiler says nothing of it; one that also
-/// holds a text is not, and `lower-header-no-bar` names the text and both
-/// repairs.
+fn route(header: &str) -> String {
+    let header: String = header.lines().map(|l| format!("          {l}\n")).collect();
+    format!("routes nav\n  home \"/\"\ncomponent App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    main navigationKey=`${{top(nav).id}}` width=\"100%\" height=\"100%\"\n      for e in stack(nav) key=e.id\n        column navigationKey=`${{e.id}}` position=\"absolute\" inset=0\n          header\n{header}          scroll flex=1\n            text \"body\"\n")
+}
+
+#[test]
+fn a_painted_group_of_hidden_labels_warns_at_its_outer_box() {
+    let divider = "  text \"Build\" role=\"heading\"\n  view background-color=\"-exact-system-blue\" height=1";
+    assert_eq!(crate::warnings::warned(&route(divider)), []);
+    let gradient = r#"background-image="linear-gradient(#000, transparent)""#;
+    for group in [
+        "  column FILL\n    text \"Space\" visibility=\"hidden\"",
+        "  column\n    view FILL\n      text \"Space\" visibility=\"hidden\"",
+    ] {
+        let header = format!("  text \"Build\" role=\"heading\"\n{group}");
+        let source = |attr: &str| route(&header.replace("FILL", attr));
+        let named = |style: &str, attr: &str| format!("style Gap\n  {style}\n{}", source(attr));
+        for paint in [r#"background-color="-exact-system-blue""#, gradient] {
+            for (app, line) in [(source(paint), 13), (named(paint, "class=Gap"), 15)] {
+                assert_eq!(
+                    crate::warnings::warned(&app),
+                    [("lower-header-unplaced".to_string(), line)],
+                    "{app}"
+                );
+            }
+        }
+        for app in [
+            named("height=24", "class=Gap"),
+            source(r#"background-image="none""#),
+            source(r#"background-image="NONE""#),
+            named(gradient, r#"class=Gap background-image="none""#),
+        ] {
+            assert_eq!(crate::warnings::warned(&app), [], "{app}");
+        }
+        let choice = source("class=(n == 0 ? Painted : Gap)");
+        let app = format!("style Painted\n  {gradient}\nstyle Gap\n  height=24\n{choice}");
+        assert_eq!(
+            crate::warnings::warned(&app),
+            [("lower-header-unplaced".to_string(), 17)],
+            "{app}"
+        );
+    }
+}
+
 #[test]
 fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
-    let route = |header: &str| {
-        let header: String = header.lines().map(|l| format!("          {l}\n")).collect();
-        format!("routes nav\n  home \"/\"\ncomponent App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    main navigationKey=`${{top(nav).id}}` width=\"100%\" height=\"100%\"\n      for e in stack(nav) key=e.id\n        column navigationKey=`${{e.id}}` position=\"absolute\" inset=0\n          header\n{header}          scroll flex=1\n            text \"body\"\n")
-    };
     let with_button = |before: &str| {
         format!("{before}  button press=go aria-label=\"Add\"\n    image \"symbol:add\"")
     };
@@ -265,27 +301,6 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
         crate::warnings::warned(&route(&extra)),
         [("lower-header-unplaced".to_string(), 16)]
     );
-    let divider = "  text \"Build\" role=\"heading\"\n  view background-color=\"-exact-system-blue\" height=1";
-    assert_eq!(crate::warnings::warned(&route(divider)), []);
-    for group in [
-        "  column background-color=\"-exact-system-blue\"\n    text \"Space\" visibility=\"hidden\"",
-        "  column\n    view background-color=\"-exact-system-blue\"\n      text \"Space\" visibility=\"hidden\"",
-    ] {
-        let header = format!("  text \"Build\" role=\"heading\"\n{group}");
-        assert_eq!(
-            crate::warnings::warned(&route(&header)),
-            [("lower-header-unplaced".to_string(), 13)],
-            "{group}"
-        );
-        let named = route(&header.replace(r#"background-color="-exact-system-blue""#, "class=Gap"));
-        let source = |style: &str| format!("style Gap\n  {style}\n{named}");
-        assert_eq!(crate::warnings::warned(&source("height=24")), []);
-        assert_eq!(
-            crate::warnings::warned(&source(r#"background-color="-exact-system-blue""#)),
-            [("lower-header-unplaced".to_string(), 15)],
-            "{named}"
-        );
-    }
     let nested = "  column\n    view\n      text \"Space\" visibility=\"hidden\"\n";
     assert_eq!(crate::warnings::warned(&route(&with_button(nested))), []);
     let src = route(&with_button("  text \"Inbox\"\n"));
