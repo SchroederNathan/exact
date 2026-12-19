@@ -4,6 +4,12 @@ use super::*;
 use crate::no_std_prelude::*;
 use exact_plan::{EventKind, Value};
 
+pub(super) enum ActionTarget {
+    Handler(exact_core::SlotId, exact_plan::EventKind),
+    #[cfg(exact_native)]
+    Reorder(exact_core::SlotId),
+}
+
 /// Clock batches project each turn immediately but issue window intents together.
 #[derive(Default)]
 pub(super) struct WindowCommit {
@@ -960,7 +966,7 @@ where
         let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
         let result = session.dispatch_at_args(id, kind, extra_args, sample);
-        self.finish_input(id, kind, result, writes)
+        self.finish_action(ActionTarget::Handler(id, kind), result, writes)
     }
 
     #[cfg(exact_native)]
@@ -1077,7 +1083,7 @@ where
         let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
         let result = session.dispatch_at(id, kind, payload, sample);
-        self.finish_input(id, kind, result, writes)
+        self.finish_action(ActionTarget::Handler(id, kind), result, writes)
     }
 
     pub(super) fn prepare_input(&mut self) -> Option<f64> {
@@ -1086,25 +1092,27 @@ where
         self.sample_turn_clock()
     }
 
-    fn finish_input(
+    pub(super) fn finish_action(
         &mut self,
-        id: exact_core::SlotId,
-        kind: exact_plan::EventKind,
+        target: ActionTarget,
         result: Result<Vec<exact_plan::SlotsId>, exact_core_plan::ActionError>,
         writes: &mut Vec<Write>,
     ) -> Verdict {
         let session = self.session.as_mut().expect("mounted target");
+        let (id, kind) = match target {
+            ActionTarget::Handler(id, kind) => (id, kind),
+            #[cfg(exact_native)]
+            ActionTarget::Reorder(id) => (id, exact_plan::EventKind::Reorderdrop),
+        };
+        #[cfg(not(exact_core_no_std))]
+        let origin = matches!(target, ActionTarget::Handler(..)).then_some(id);
         let changed = match result {
             Ok(changed) => changed,
             Err(error) => {
-                self.log.refused.push((
-                    self.log.forgotten + self.log.turns.len() as u64,
-                    refusal::Reason::Action(ActionRefusal::new(
-                        session.handler(id, kind),
-                        error,
-                        false,
-                    )),
-                ));
+                let refusal = ActionRefusal::new(session.handler(id, kind), error, false);
+                self.log
+                    .refused
+                    .push((self.log.next_index(), refusal::Reason::Action(refusal)));
                 return Verdict::CommitRefused;
             }
         };
@@ -1114,7 +1122,9 @@ where
         self.append_writes(&changed, writes);
         let windows = self.project_changes(&changed, offset_only);
         #[cfg(not(exact_core_no_std))]
-        self.collect_host_commands(Some(id));
+        if let Some(id) = origin {
+            self.collect_host_commands(Some(id));
+        }
         self.apply_changes(windows);
         Verdict::Accepted
     }

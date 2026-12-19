@@ -43,48 +43,10 @@ where
             return Verdict::Dropped;
         };
         let sample = self.prepare_input();
-        let session = self.session.as_mut().expect("mounted target");
-        let changed = match session
-            .dispatch_reorder_drop(target_id, item_val, before_val, record_val, sample)
-        {
-            Ok(changed) => changed,
-            Err(error) => {
-                self.log.refused.push((
-                    self.log.forgotten + self.log.turns.len() as u64,
-                    refusal::Reason::Action(ActionRefusal::new(
-                        session.handler(target_id, exact_plan::EventKind::Reorderdrop),
-                        error,
-                        false,
-                    )),
-                ));
-                return Verdict::CommitRefused;
-            }
-        };
-        let mut did_route_change = false;
-        for slot in changed {
-            writes.push(journal::write(
-                &self.plan,
-                slot,
-                session.slot(slot).unwrap(),
-            ));
-            if Some(slot) == self.plan.router {
-                routing::reproject::<DATA, ROUTES, SELECT>(
-                    &self.plan,
-                    session,
-                    self.window.split_geometry(),
-                    &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
-                );
-                self.view.status.changed(true);
-                did_route_change = true;
-            }
-        }
-        let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, &mut self.view, &self.window);
-        self.view.status.changed(false);
-        self.apply_window_commit(did_route_change, did_reset, opened_windows);
-        Verdict::Accepted
+        let session = self.session.as_mut().expect("mounted session");
+        let result =
+            session.dispatch_reorder_drop(target_id, item_val, before_val, record_val, sample);
+        self.finish_action(input::ActionTarget::Reorder(target_id), result, writes)
     }
 
     pub(super) fn prepare_drop(

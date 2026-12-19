@@ -156,7 +156,7 @@ where
         let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
         let result = session.dispatch_control_event(id, kind, payload, input_record, sample);
-        self.finish_input(id, kind, result, writes)
+        self.finish_action(super::ActionTarget::Handler(id, kind), result, writes)
     }
 
     #[cfg(any(not(exact_core_product), exact_date_input))]
