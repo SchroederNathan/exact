@@ -417,7 +417,7 @@ fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), Strin
             (_, "lang") if matches!(value, "" | "en") => (),
             ("html", "xmlns") if value == "http://www.w3.org/1999/xhtml" => (),
             ("img", "src" | "width" | "height" | "alt")
-            | ("canvas", "width" | "height")
+            | ("canvas" | "div", "width" | "height")
             | ("a", "href")
             | ("body", "onload")
             | ("script", "src" | "type")

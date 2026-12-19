@@ -2,6 +2,38 @@ use super::*;
 use crate::seeds::HARNESS;
 
 #[test]
+fn border_box_ratio_transfers_the_height_after_clamping_to_the_borders() {
+    let page = r#"<style>.s { box-sizing:border-box; border:12px solid; aspect-ratio:2 }</style>
+        <img class="s" width="18" height="42" style="width:36px;height:auto" data-expected-width="36" data-expected-height="24">
+        <img class="s" width="18" height="42" style="width:auto;height:12px" data-expected-width="48" data-expected-height="24">
+        <div class="s" width="18" height="42" style="max-width:36px;height:auto" data-expected-width="36" data-expected-height="24"></div>"#;
+    let check = "<script>checkLayout('.s')</script>";
+    let run = fixture(page, check, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.expectations, 6);
+    let html = run.html.unwrap();
+    assert!(html
+        .split_once("<img")
+        .unwrap()
+        .1
+        .contains(">\n        <img"));
+    assert_eq!(html.matches("height=\"42\"").count(), 3);
+    let wider = page.replace("aspect-ratio:2", "aspect-ratio:3");
+    assert!(matches!(
+        fixture(&wider, check, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "72"
+    ));
+    for changed in [
+        page.replace("data-expected-width", "data-expected-client-width"),
+        page.replace("data-expected-height", "data-offset-y"),
+        page.replace("max-width", "position:absolute;max-width"),
+        page.replace("</div>", "<div></div></div>"),
+    ] {
+        refuse(&changed, check, "font");
+    }
+}
+
+#[test]
 fn definite_css_sizes_an_empty_image_against_the_content_box() {
     let page = r#"<div style="width:210px;height:80px;min-height:18px;padding:15px;border:5px solid">
         <img id="t" src="" style="width:40%;height:75%" data-expected-width="84" data-expected-height="60">

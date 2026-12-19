@@ -322,7 +322,9 @@ impl Build<'_, '_, '_> {
                     Display::InlineGrid | Display::InlineFlex | Display::InlineBlock => true,
                     Display::Inline => self.leaves[*id].is_some(),
                     Display::Block => {
-                        plain_block(&self.styles[*id]) && self.doc.elements[*id].children.is_empty()
+                        self.styles[*id].writing == Writing::default()
+                            && self.computed[*id].style.position == Position::Static
+                            && self.doc.elements[*id].children.is_empty()
                     }
                     _ => false,
                 },

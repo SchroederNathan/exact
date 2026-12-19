@@ -117,7 +117,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Attributes.** `id class style title data-*`, `dir=ltr|rtl`, and empty or English
   `lang` are admitted globally. `dir` supplies direction and bidi isolation.
   `html` allows the HTML namespace declaration, `a` allows `href`, and `body` allows
-  `onload`. `script` allows `src type`, `style` allows `media type`, `link` allows
+  `onload`. A `div` keeps `width` and `height` for selectors. Neither attribute
+  supplies a presentational hint on a `div`.
+  `script` allows `src type`, `style` allows `media type`, `link` allows
   `rel href media type`, and `meta` allows UTF-8 and test metadata. Links may be a
   verified stylesheet or one of the named test reference relations. A titled
   stylesheet, linked or inline, joins a named set and is refused. Other
@@ -434,8 +436,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   new line without changing its available width. When the body mixes inline
   containers, replaced inlines or empty blocks, the solver can leave such
   spaces unmeasured if the checker observes only border-box sizes below the
-  body and child offsets relative to a positioned atom. The root, body and
-  empty blocks must be unstyled and use the default writing mode. Floats,
+  body and child offsets relative to a positioned atom. Require an unstyled
+  root and body. Empty blocks in the default writing mode with static
+  positioning can size themselves from a preferred ratio and borders. Floats,
   out-of-flow boxes, generated boxes and scripted mutations exclude this case.
   For body rows of inline containers alone, a script must leave expectation
   attributes unchanged and all possible check targets must satisfy the
