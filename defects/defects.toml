@@ -352,8 +352,8 @@ awaited = "Add a scheduled cross-browser comparison that refuses a platform-spec
 id = "multi-browser-divergence-web-firefox"
 class = "multi-browser-divergence"
 platform = "web-firefox"
-unit = ""
-seed = ""
+unit = "web-multi-browser-divergence-browser"
+seed = "peer-platform-divergence"
 expect = ""
 awaited = "Add a scheduled cross-browser comparison that refuses a platform-specific divergence on web-firefox."
 
