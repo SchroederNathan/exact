@@ -127,3 +127,29 @@ internal class OwnerResults(private val wake: (Runnable) -> Unit) {
         ready?.run()
     }
 }
+
+// A withheld edit waits for the publication after the one already in flight.
+internal class FieldResults(private val destroyed: () -> Boolean) {
+    private val waiting = ArrayDeque<Result>(8)
+
+    inner class Result(
+        val targetSeq: Long,
+        private val generation: Int,
+        private val accepted: Boolean,
+        private val queued: Boolean,
+        private val onSettled: FieldSettlement,
+    ) : Runnable {
+        override fun run() {
+            if (destroyed()) return
+            if (targetSeq > 0L) waiting.addLast(this) else deliver()
+        }
+
+        fun deliver() = onSettled(generation, accepted, queued)
+    }
+
+    fun flushThrough(seq: Long) {
+        while (waiting.isNotEmpty() && waiting.first().targetSeq <= seq) {
+            waiting.removeFirst().deliver()
+        }
+    }
+}
