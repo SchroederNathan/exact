@@ -1,5 +1,7 @@
 package exact.android
 
+import exact.android.images.AppFiles
+import exact.android.images.AppImages
 import exact.android.images.ImageCacheKey
 import exact.android.images.ImageDemandSpec
 import exact.android.images.ImageErrors
@@ -7,6 +9,7 @@ import exact.android.images.ImageStore
 import exact.android.images.key
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
@@ -21,6 +24,7 @@ object ImageErrorsTest {
         testImageErrorDelivery()
         onlyTransportFailuresSuppressTheWholeSource()
         backoffStillAcceptsNewKeysAtCapacity()
+        cancelledAppDecodeCannotReachRemount()
         recheckPriorCompletionBeforeLoading()
         recoveryOutlivesBitmapEviction()
         resizeDuringSettlement()
@@ -103,6 +107,56 @@ object ImageErrorsTest {
         errors.clear()
         posts.flush()
         check(posts.settle == null) { "shutdown discards pending results" }
+    }
+
+    private fun cancelledAppDecodeCannotReachRemount() {
+        val root = Files.createTempDirectory("exact-image").toFile()
+        try {
+            val file = root.resolve("icon.png")
+            val spec = avatar.copy(url = "app:/data/icon.png")
+            val key = spec.key()
+            val images = AppImages<ImageCacheKey, Byte>(AppFiles(root, root, root)) { it.url }
+            file.writeBytes(byteArrayOf(1))
+            fun unmountDuringDecode(success: Boolean, remount: () -> Unit) {
+                val flight = ImageStore.Flight(spec.url)
+                val decoding = CountDownLatch(1)
+                val resume = CountDownLatch(1)
+                val worker = FutureTask {
+                    images.load(key, 8, { !flight.cancelled }) { bytes ->
+                        decoding.countDown()
+                        check(resume.await(5, TimeUnit.SECONDS))
+                        if (success) bytes.first() else null
+                    }
+                }
+                Thread(worker).start()
+                try {
+                    check(decoding.await(5, TimeUnit.SECONDS))
+                    flight.cancel()
+                    images.sync(emptySet())
+                    remount()
+                } finally {
+                    resume.countDown()
+                    worker.get(5, TimeUnit.SECONDS)
+                }
+            }
+
+            unmountDuringDecode(false) {}
+            check(images.wanted(key)) { "A cancelled miss suppressed the next read" }
+
+            val errors = ImageErrors { images[it] == null }
+            unmountDuringDecode(true) {
+                check(file.delete())
+                images.sync(setOf(spec.url))
+                errors.sync(listOf(spec.copy(mountedAt = 8)))
+                check(!images.load(key, 8, { true }) { error("Decoded a removed file") })
+                errors.failed(listOf(key))
+            }
+            val posts = Posts(errors)
+            posts.flush()
+            check(posts.nodes == listOf(spec.node)) { "A cancelled decode hid the remounted image's failure" }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private fun recheckPriorCompletionBeforeLoading() {

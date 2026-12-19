@@ -155,6 +155,9 @@ class ImageStore(
     private val flights = ConcurrentHashMap<String, Flight>()
     private val revalidations = ConcurrentHashMap<Long, HttpCallHandle>()
 
+    private fun isCurrent(flight: Flight) =
+        !flight.cancelled && !shutdown.get() && flights[flight.url] === flight
+
     init {
         if (HAS_IMAGE_ERRORS) {
             errors = ImageErrors { key ->
@@ -236,14 +239,16 @@ class ImageStore(
             liveUrls.add(spec.url)
             requestIfNeeded(spec.key(), spec.priority, spec)
         }
-        appImages.sync(liveUrls)
-        val it = flights.entries.iterator()
-        while (it.hasNext()) {
-            val (url, flight) = it.next()
-            if (!liveUrls.contains(url) && flights.remove(url, flight)) {
+        retainImages(liveUrls)
+    }
+
+    private fun retainImages(liveUrls: Set<String>) {
+        for ((url, flight) in flights) {
+            if (url !in liveUrls && flights.remove(url, flight)) {
                 flight.cancel()?.cancel()
             }
         }
+        appImages.sync(liveUrls)
     }
 
     /** Non-blocking draw-time lookup (falls back to triggering a load only on dynamic size changes). */
@@ -510,12 +515,12 @@ class ImageStore(
         var missed: HashSet<ImageCacheKey>? = null
         while (true) {
             val key = flight.nextUnprocessedOrComplete(processed) {
-                if (shutdown.get() || flights[flight.url] !== flight) return
+                if (!isCurrent(flight)) return
                 if (HAS_IMAGE_ERRORS) errors.decoded(processed, missed)
             } ?: break
             processed.add(key)
             if (flight.cancelled || shutdown.get()) return
-            val loaded = appImages.load(key, IMAGE_BODY_CEILING_BYTES) { bytes ->
+            val loaded = appImages.load(key, IMAGE_BODY_CEILING_BYTES, { isCurrent(flight) }) { bytes ->
                 decodeBitmap(bytes, null, key.bucketW, key.bucketH, key.fit)?.also { it.prepareToDraw() }
             }
             if (!loaded) {
@@ -542,7 +547,7 @@ class ImageStore(
         while (true) {
             val key = flight.nextUnprocessedOrComplete(processed) {
                 // Publish before a replacement can attach or start its own flight for this URL.
-                if (shutdown.get() || flights[flight.url] !== flight) return
+                if (!isCurrent(flight)) return
                 failures.decoded(flight.url, processed, missed, assetPath != null, SystemClock.uptimeMillis())
                 if (HAS_IMAGE_ERRORS) errors.decoded(processed, missed)
             } ?: break
@@ -556,7 +561,7 @@ class ImageStore(
             if (bmp != null) {
                 bmp.prepareToDraw()
                 synchronized(flight) {
-                    if (flight.cancelled || shutdown.get() || flights[flight.url] !== flight) return
+                    if (!isCurrent(flight)) return
                     cache.put(key, bmp)
                 }
                 anyDecoded = true
@@ -582,7 +587,7 @@ class ImageStore(
     private fun fail(flight: Flight, httpStatus: Int) {
         val url = flight.url
         synchronized(flight) {
-            if (flight.cancelled || shutdown.get() || flights[url] !== flight) return
+            if (!isCurrent(flight)) return
             flight.cancel()
             failures.transport(url, httpStatus, SystemClock.uptimeMillis())
             if (HAS_IMAGE_ERRORS) errors.failed(flight.demands.keys)
@@ -711,13 +716,8 @@ class ImageStore(
             lookupPool.shutdownNow()
             decodePool.shutdownNow()
         }
-        val entries = flights.entries.toList()
-        for ((url, f) in entries) {
-            flights.remove(url, f)
-            f.cancel()?.cancel()
-        }
-        val revals = revalidations.entries.toList()
-        for ((id, handle) in revals) {
+        retainImages(emptySet())
+        for ((id, handle) in revalidations.entries.toList()) {
             revalidations.remove(id, handle)
             try {
                 handle.cancel()
