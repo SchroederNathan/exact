@@ -26,6 +26,7 @@ final class CanvasHandoffTest {
     private final ExactCanvasView canvas;
     private final List<Float> reports = new ArrayList<>();
     private final List<Float> moves = new ArrayList<>();
+    private final List<Integer> listeners = new ArrayList<>();
     private int presses;
     private long time;
 
@@ -51,7 +52,7 @@ final class CanvasHandoffTest {
         canvas = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
                 new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
                 (revision, id, generation) -> { presses++; return Unit.INSTANCE; },
-                (id, y) -> { reports.add(y); return Unit.INSTANCE; },
+                (id, y) -> { listeners.add(id); reports.add(y); return Unit.INSTANCE; },
                 (rev, id, gen, kind, value) -> Unit.INSTANCE,
                 () -> { moves.add(list.getReportOffset()); return Unit.INSTANCE; });
         canvas.setSizeForTest(400, 700);
@@ -741,6 +742,28 @@ final class CanvasHandoffTest {
         expect(list.getScrollY() == 63f && ValueAnimator.count() == 0, "stale animation delivered a frame");
     }
 
+    private void nestedReports() {
+        addRevealTarget();
+        var outer = scene.getNodes().get(1);
+        outer.setKind(KIND_SCROLL);
+        outer.setFlags(FLAG_SCROLLS);
+        outer.setContentHeight(1400);
+        outer.setQuietLo(0);
+        outer.setQuietHi(700);
+        list.setY(480);
+        list.setQuietHi(90);
+        reveal(16);
+        ValueAnimator.tick(0, .5f);
+        ValueAnimator.tick(0, 1f);
+        ValueAnimator.tick(1f);
+        expect(reports.equals(List.of(120f)), "both completions wait for the live report");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        canvas.onScrollReportComplete(1, false, 0, 700);
+        expect(listeners.equals(List.of(3, 3, 1)) && reports.equals(List.of(120f, 240f, 480f)),
+                "nested completions lost or repeated " + listeners);
+    }
+
     private void nestedReveals(boolean replace) {
         addRevealTarget();
         var outer = scene.getNodes().get(1);
@@ -874,6 +897,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().revealFieldDuringAnimation(true);
         new CanvasHandoffTest().horizontalRevealOutlivesY();
         new CanvasHandoffTest().discreteScrollDoesNotJoinReveal();
+        new CanvasHandoffTest().nestedReports();
         new CanvasHandoffTest().nestedReveals(false);
         new CanvasHandoffTest().nestedReveals(true);
         new CanvasHandoffTest().revealStopsSwipe(false, true);

@@ -528,7 +528,7 @@ internal class CanvasScrollReports(
     private var lastReportedAcross = false
     private var scrollReportInFlight: Boolean = false
 
-    private var pending = if (LIST_REVEALS) LinkedHashMap<Int, Pair<Int, Boolean>>() else null
+    private var pending = if (LIST_REVEALS || CANVAS_REVEALS) LinkedHashMap<Int, Pair<Int, Boolean>>() else null
     private var root = 0
     private val tokens = HashMap<Int, Any>()
 
