@@ -2,7 +2,7 @@
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 use crate::vocab::{NodeType, PropId, StyleId};
-use crate::{support, AdmissionHost};
+use crate::{mounts::Mounts, support, AdmissionHost};
 use exact_core::layout_seam::eligibility::BoxSummary;
 use exact_plan::{BindingKind, BindingsId, BindingsRow, NodesRow, Plan};
 
@@ -146,7 +146,7 @@ pub(super) fn opt_out_row(style: u16) -> bool {
 
 /// Share theme and component lookups across the style checks for one host.
 pub struct StyleOptOuts<'p, const SELECT: u32> {
-    mounts: crate::sites::Mounts<'p>,
+    mounts: Mounts<'p>,
     host: AdmissionHost,
     unthemed: core::cell::OnceCell<bool>,
 }
@@ -154,7 +154,7 @@ pub struct StyleOptOuts<'p, const SELECT: u32> {
 impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
     pub fn new(plan: &'p Plan, host: AdmissionHost) -> Self {
         Self {
-            mounts: crate::sites::Mounts::new(plan),
+            mounts: Mounts::new(plan),
             host,
             unthemed: core::cell::OnceCell::new(),
         }
@@ -207,7 +207,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
 
 // UIKit collects a whole paragraph as one label. An exclusion on a run
 // cannot remove its substring from that label's selection document.
-fn grouped_inline_run(mounts: &crate::sites::Mounts<'_>, node: &NodesRow) -> bool {
+fn grouped_inline_run(mounts: &Mounts<'_>, node: &NodesRow) -> bool {
     let p = mounts.plan;
     use NodeType::{Control, List, Pressable, ScrollView, TextInput, View};
     let boundary = |n: &NodesRow| {

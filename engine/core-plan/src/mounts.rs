@@ -1,0 +1,216 @@
+//! Resolve the possible parents of a declaration across component calls and slot fills.
+use crate::sites::enclosing_row;
+use crate::vocab::NodeType;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{vec, vec::Vec};
+use core::cell::OnceCell;
+use exact_plan::{
+    ArmsId, ComponentDefsId, ComponentSlotsRow, ComponentUsesRow, NodesId, NodesRow, Plan,
+};
+
+/// Nodes above a mounted site, including the starting node. A definition can
+/// mount at every use. A fill mounts only at the outlets of its own caller.
+pub fn ancestor_nodes(p: &Plan, start: Option<NodesId>, start_arm: Option<ArmsId>) -> Vec<NodesId> {
+    Mounts::new(p).ancestors_until(start, start_arm, None, |_| false)
+}
+
+/// A component body can be entered by several definitions. A fill can also
+/// occupy the same arm, but runs in the scope of the call that supplied it.
+#[derive(Default)]
+struct Entries<'p> {
+    bodies: Vec<(&'p ComponentUsesRow, bool)>,
+    fills: Vec<&'p ComponentUsesRow>,
+    independent: OnceCell<bool>,
+}
+
+struct Calls<'p> {
+    entries: BTreeMap<ArmsId, Entries<'p>>,
+    outlets: BTreeMap<ComponentDefsId, Vec<&'p ComponentSlotsRow>>,
+    carriers: Vec<bool>,
+}
+
+impl<'p> Calls<'p> {
+    fn new(p: &'p Plan) -> Self {
+        let mut entries = BTreeMap::<_, Entries>::new();
+        let mut outlets = BTreeMap::<_, Vec<_>>::new();
+        for slot in &p.component_slots {
+            outlets.entry(slot.def).or_default().push(slot);
+        }
+        let scopes = exact_core_regions::template::component_scopes(p);
+        for (u, scope) in p.component_uses.iter().zip(scopes) {
+            let body = entries.entry(p.component_def(u.def).arm).or_default();
+            body.bodies.push((u, scope.links_caller(u)));
+            if let Some(arm) = scope.slot_arm {
+                entries.entry(arm).or_default().fills.push(u);
+            }
+        }
+        Self {
+            entries,
+            outlets,
+            carriers: p.component_regions(),
+        }
+    }
+
+    // An outlet reads the nearest call of its definition. A body without
+    // a caller link ends the search even if its parent lies inside that definition.
+    fn carries(&self, p: &Plan, start: Option<ArmsId>, owner: ComponentDefsId) -> bool {
+        let Some(start) = start else { return false };
+        let body = p.component_def(owner).arm;
+        if start == body {
+            return true;
+        }
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![start];
+        while let Some(arm) = stack.pop() {
+            if arm == body {
+                return true;
+            }
+            if !seen.insert(arm) {
+                continue;
+            }
+            if let Some(parent) = p.region(p.arm(arm).region).arm {
+                stack.push(parent);
+            } else if let Some(entries) = self.entries.get(&arm) {
+                stack.extend(
+                    entries
+                        .bodies
+                        .iter()
+                        .filter(|(_, linked)| *linked)
+                        .filter_map(|(u, _)| u.arm),
+                );
+                stack.extend(entries.fills.iter().filter_map(|u| u.arm));
+            }
+        }
+        false
+    }
+}
+
+pub(super) struct Mounts<'p> {
+    pub plan: &'p Plan,
+    calls: OnceCell<Calls<'p>>,
+}
+
+impl<'p> Mounts<'p> {
+    pub fn new(plan: &'p Plan) -> Self {
+        Self {
+            plan,
+            calls: OnceCell::new(),
+        }
+    }
+
+    pub fn independent<const SELECT: u32>(&self, n: &NodesRow) -> bool {
+        let p = self.plan;
+        let independent = |id| {
+            matches!(
+                NodeType::from_wire(p.node(id).node_type),
+                Some(NodeType::View | NodeType::ScrollView)
+            )
+        };
+        if let Some(parent) = enclosing_row(p, n) {
+            return independent(parent);
+        }
+        if p.component_defs.is_empty() || n.arm.is_none() {
+            return true;
+        }
+        if SELECT & crate::COMPONENTS == 0 {
+            return false;
+        }
+        let root = core::iter::successors(n.arm, |&a| p.region(p.arm(a).region).arm)
+            .last()
+            .unwrap();
+        let calls = self.calls.get_or_init(|| Calls::new(p));
+        if !calls.carriers[p.arm(root).region.0 as usize] {
+            return true;
+        }
+        let Some(entries) = calls.entries.get(&root) else {
+            return false;
+        };
+        *entries.independent.get_or_init(|| {
+            let parents = self.ancestors_until(None, Some(root), None, |_| true);
+            !parents.is_empty() && parents.into_iter().all(independent)
+        })
+    }
+
+    /// Only follow paths whose first mounted node has the requested kind.
+    /// Include the first boundary on each such path.
+    pub fn ancestors_until(
+        &self,
+        start: Option<NodesId>,
+        start_arm: Option<ArmsId>,
+        first: Option<NodeType>,
+        boundary: impl Fn(&NodesRow) -> bool,
+    ) -> Vec<NodesId> {
+        let p = self.plan;
+        // A fill must return to its own definition with the same first-node requirement.
+        type Outlet = (ComponentDefsId, bool);
+        let mut seen = BTreeSet::new();
+        let mut nodes = BTreeSet::new();
+        let mut arms = BTreeSet::new();
+        let mut waiting = BTreeMap::new();
+        let mut out = Vec::new();
+        let mut stack = Vec::new();
+        let mut initial = Some((start, start_arm, None::<Outlet>, first.is_some()));
+        while let Some((node, arm, path, pending)) = initial.take().or_else(|| stack.pop()) {
+            if let Some(id) = node {
+                let n = p.node(id);
+                if pending && NodeType::from_wire(n.node_type) != first {
+                    continue;
+                }
+                if seen.insert(id) {
+                    out.push(id);
+                }
+                if !boundary(&n) && nodes.insert((id, path)) {
+                    stack.push((n.parent, n.arm, path, false));
+                }
+                continue;
+            }
+            let Some(arm) = arm else { continue };
+            if !arms.insert((arm, path, pending)) {
+                continue;
+            }
+            let r = p.region(p.arm(arm).region);
+            if r.parent.is_some() || r.arm.is_some() {
+                stack.push((r.parent, r.arm, path, pending));
+                continue;
+            }
+            if let Some(owner) = path.filter(|&(def, _)| p.component_def(def).arm == arm) {
+                for &(parent, arm, outer) in &waiting[&owner] {
+                    stack.push((parent, arm, outer, pending));
+                }
+            }
+            let calls = self.calls.get_or_init(|| Calls::new(p));
+            let Some(entries) = calls.entries.get(&arm) else {
+                continue;
+            };
+            for &(u, linked) in &entries.bodies {
+                if path
+                    .is_none_or(|(def, _)| u.def != def && linked && calls.carries(p, u.arm, def))
+                {
+                    stack.push((u.parent, u.arm, path, pending));
+                }
+            }
+            for u in &entries.fills {
+                if path.is_some_and(|(def, _)| !calls.carries(p, u.arm, def)) {
+                    continue;
+                }
+                let definition = p.component_def(u.def).arm;
+                let outlet = (u.def, pending);
+                let uses = waiting.entry(outlet).or_insert_with(Vec::new);
+                if uses.is_empty() {
+                    for s in &calls.outlets[&u.def] {
+                        if calls.carries(p, s.arm, u.def) {
+                            stack.push((s.parent, s.arm, Some(outlet), pending));
+                        }
+                    }
+                }
+                uses.push((u.parent, u.arm, path));
+                for remaining in [false, true] {
+                    if arms.contains(&(definition, Some(outlet), remaining)) {
+                        stack.push((u.parent, u.arm, path, remaining));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
