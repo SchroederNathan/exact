@@ -540,7 +540,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   A body class can change the height of each checked block from a
   pixel length to `auto` before an immediate check. Each block must
   be a direct child of the body with one percentage-height flex
-  container. Compare the cascade on both class lists. Require the
+  container in horizontal writing mode. A vertical container can
+  resolve its height against the viewport after the change.
+  Compare the cascade on both class lists. Require the
   same checker targets and exclude any other change. Restore the
   height rule in the reading so that the script can override the
   initial inline heights. With 48 px of content, flex heights of

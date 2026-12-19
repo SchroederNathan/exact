@@ -213,6 +213,11 @@ fn a_body_class_may_change_only_the_height_basis_of_each_checked_flex_box() {
     }
     for page in [
         AUTO.replace("display:flex", "display:block"),
+        AUTO.replace(
+            "display:flex",
+            "display:flex;writing-mode:vertical-rl;width:100%",
+        )
+        .replace("height:200%", "height:50%"),
         AUTO.replace("height:200%", "height:200px"),
         AUTO.replace("<pre>", r#"<pre data-expected-height="13">"#),
         AUTO.replace("<div class=\"row\"", "<div></div><div class=\"row\""),

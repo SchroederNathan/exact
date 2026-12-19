@@ -167,6 +167,7 @@ fn flex_labels(
                 if !direct(root)
                     || computed[root].style.display != Display::Block
                     || child.display != Display::Flex
+                    || child.writing.mode.is_vertical()
                     || !child.size[1].is_percentage()
                 {
                     return None;
