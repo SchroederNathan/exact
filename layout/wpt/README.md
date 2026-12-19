@@ -954,6 +954,24 @@ refuse lost matches by name, and the ordinary replay names new matches.
   mutations exclude this case. Both browser documents keep the text and
   whitespace and must fit the viewport.
   [CSS Overflow 3 §3.1](https://drafts.csswg.org/css-overflow-3/#overflow-properties)
+- **Grid scrollports.** A body-level block with positive pixel dimensions,
+  zero padding and automatic overflow can report its scroll height when
+  its only child is a grid. Require horizontal left-to-right flow, static
+  positioning on the block and only static or relatively positioned
+  blocks and grids in its contents. Read the reachable height of the
+  block from its published scroll geometry. A shifted descendant can
+  extend it through the grid unless the grid clips the overflow.
+  When only these scroll heights are checked, a sibling paragraph may
+  move the block without changing its scrolling area.
+
+  A grid with fixed pixel columns and gaps, row auto-placement and a
+  vertical scrollbar can contain a single anonymous text item. Its
+  min-content and max-content widths agree even if a word overflows
+  the first column. Require only width checks on these body-level grids
+  and no preferred ratio. Keep the text in both browser documents.
+  Neither case permits scripted edits.
+  [CSS Grid 2 §12.4](https://www.w3.org/TR/css-grid-2/#algo-init) ·
+  [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable)
 - **Float sizes after text.** A leading text block can move a group of floats
   down without changing the width available to them. The solver can leave
   that text unmeasured when every check reads a border-box size on a float
@@ -997,7 +1015,7 @@ a nonnumeric attribute fails against a finite CSSOM observation.
 | 5 | `data-expected-client-width` | `assert_tolerance(node.clientWidth, expectedWidth, ...)` | Viewport width for the root, padding-box width for other boxes |
 | 6 | `data-expected-client-height` | `assert_tolerance(node.clientHeight, expectedHeight, ...)` | Viewport height for the root, padding-box height for other boxes |
 | 7 | `data-expected-scroll-width` | `assert_tolerance(node.scrollWidth, expectedWidth, ...)` | Rounded reachable scroll width under size containment, zero without a box |
-| 8 | `data-expected-scroll-height` | `assert_tolerance(node.scrollHeight, expectedHeight, ...)` | Rounded reachable scroll height under size containment, zero without a box |
+| 8 | `data-expected-scroll-height` | `assert_tolerance(node.scrollHeight, expectedHeight, ...)` | Rounded reachable scroll height under size containment or around a grid, zero without a box |
 | 9 | `data-expected-bounding-client-rect-width` | `assert_tolerance(node.getBoundingClientRect().width, expectedWidth, ...)` | Fractional border-box width |
 | 10 | `data-expected-bounding-client-rect-height` | `assert_tolerance(node.getBoundingClientRect().height, expectedHeight, ...)` | Fractional border-box height |
 | 11 | `data-total-x` | `var totalLeft = node.clientLeft + node.offsetLeft;` | Horizontal offset plus client-left border |

@@ -235,6 +235,9 @@ fn independent_text(
     if has_generated_boxes || !plain_block(0) || !plain_block(body) {
         return None;
     }
+    if let Some(grids) = grid_labels::scroll_widths(doc, computed, body) {
+        return Some(grids);
+    }
     if let [ScriptAction::SetViewportSize {
         target: ElementRef::Id(target),
         deduction: Some((probe, _)),
@@ -307,6 +310,13 @@ fn independent_text(
     // parent in an unaffected subtree moves together with its descendants.
     let containers: BTreeSet<_> = labels.iter().flat_map(|&i| doc.ancestors(i)).collect();
     let local = |i| i > body && !labels.contains(&i) && !containers.contains(&i);
+    if doc.stable_when_logging()
+        && crate::compare::only_scroll_heights(doc, |i| {
+            local(i) && doc.elements[i].parent == Some(body)
+        })
+    {
+        return Some(labels);
+    }
     // A sibling label can move a flex container, but the browser rounds
     // each item's padding-box size independently of its origin.
     if doc.stable_when_logging()

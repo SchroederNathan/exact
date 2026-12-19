@@ -80,14 +80,24 @@ pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> 
     })
 }
 
-fn only_item_metrics(doc: &Document<'_>, allow: impl Fn(usize, Metric) -> bool) -> bool {
+fn only_metrics(doc: &Document<'_>, allow: impl Fn(usize, Metric) -> bool) -> bool {
     doc.actions.is_empty()
         && doc.checked.iter().flatten().all(|&i| {
             let node = &doc.elements[i];
-            ATTRIBUTES.iter().all(|&(name, metric)| {
-                !node.attrs.contains_key(name) || node.parent.is_some_and(|p| allow(p, metric))
-            })
+            ATTRIBUTES
+                .iter()
+                .all(|&(name, metric)| !node.attrs.contains_key(name) || allow(i, metric))
         })
+}
+
+fn only_item_metrics(doc: &Document<'_>, allow: impl Fn(usize, Metric) -> bool) -> bool {
+    only_metrics(doc, |i, metric| {
+        doc.elements[i].parent.is_some_and(|p| allow(p, metric))
+    })
+}
+
+pub fn only_scroll_heights(doc: &Document<'_>, local: impl Fn(usize) -> bool) -> bool {
+    only_metrics(doc, |i, metric| metric == Metric::Scroll(1) && local(i))
 }
 
 pub fn only_item_offsets(doc: &Document<'_>, accepts: impl Fn(usize, usize) -> bool) -> bool {
@@ -249,6 +259,35 @@ fn contained_scrollport(style: &BoxStyle) -> bool {
     style.size_containment().is_some()
         && style.display == Display::InlineBlock
         && style.is_scroll_container()
+}
+
+// A shifted block contributes its overflow through the grid until a
+// clipping ancestor intervenes (CSS Overflow 3 §2.2). A sticky offset
+// would instead depend on the scroll position.
+fn grid_scroll_height(tree: &SimpleTree, node: NodeKey) -> bool {
+    fn in_flow(tree: &SimpleTree, key: NodeKey) -> bool {
+        let s = tree.style(key);
+        s.writing == Writing::default()
+            && matches!(s.display, Display::Grid | Display::Block)
+            && matches!(s.position, Position::Static | Position::Relative)
+            && s.float == FloatSide::None
+            && tree.children(key).iter().all(|&child| in_flow(tree, child))
+    }
+    let [grid] = tree.children(node) else {
+        return false;
+    };
+    let s = tree.style(node);
+    s.display == Display::Block
+        && s.writing == Writing::default()
+        && s.position == Position::Static
+        && s.float == FloatSide::None
+        && s.overflow == [Overflow::Auto; 2]
+        && s.padding.into_iter().all(LengthValue::is_zero_px)
+        && s.size
+            .into_iter()
+            .all(|v| matches!(v, LengthValue::Px(n) if n > 0.))
+        && tree.style(*grid).display == Display::Grid
+        && in_flow(tree, *grid)
 }
 
 pub fn only_contained_sizes(doc: &Document<'_>, computed: &[crate::parity::Computed]) -> bool {
@@ -479,10 +518,16 @@ impl Checks {
                 {
                     return Err("padding serialization".into());
                 }
-                if matches!(metric, Metric::Scroll(_))
-                    && (index == 0 || (!hidden[index] && !contained_scrollport(style)))
-                {
-                    return Err("scrolling area".into());
+                if let Metric::Scroll(axis) = metric {
+                    let grid_height = axis == 1
+                        && doc.actions.is_empty()
+                        && node.parent.is_some_and(|p| doc.elements[p].name == "body")
+                        && grid_scroll_height(tree, nodes[index]);
+                    if index == 0
+                        || (!hidden[index] && !contained_scrollport(style) && !grid_height)
+                    {
+                        return Err("scrolling area".into());
+                    }
                 }
                 if matches!(metric, Metric::Offset(_) | Metric::Total(_))
                     && doc.ancestors(index).any(|parent| {

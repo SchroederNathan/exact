@@ -150,6 +150,7 @@ mod seeds {
             </div>"#
         );
         let lines = simple("", crate::findings::first_line::GRID);
+        let shifted_grid = simple("", crate::findings::overflow::SPANNING);
         let vertical = simple(
             "",
             r#"<div id="t" style="display:inline-flex" data-expected-width="22">
@@ -255,6 +256,12 @@ mod seeds {
                 )
             },
             same("contained-scroll", simple("", crate::findings::containment::SCROLL), "pass"),
+            same("intrinsic-scrollport", simple("", crate::findings::overflow::COLUMNS), "pass"),
+            same("grid-scroll-height", shifted_grid.clone(), "pass"),
+            Seed {
+                edit: Some(("top:100%;", "top:50%;")),
+                ..same("stale-grid-overflow", shifted_grid, "reading-differs")
+            },
             Seed {
                 edit: Some(("width:83px;", "width:38px;")),
                 ..same(
