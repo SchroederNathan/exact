@@ -604,7 +604,7 @@ internal class CanvasScrollReports(
         }
         val defer = scrollReportInFlight || !shouldWakeForScroll(offset, node.quietLo, node.quietHi, force)
         pending?.let { waiting ->
-            val previous = deferredScrollNodeId
+            val previous = scene.nodes[deferredScrollNodeId]?.takeIf(::deferredFor)?.id ?: 0
             deferredScrollNodeId = waiting.nextDeferred(previous, deferredGeneration, deferredAcross, node.id, defer)
             tokens.remove(node.id)
             if (previous != node.id && defer && previous != 0) {

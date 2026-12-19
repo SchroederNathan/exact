@@ -754,6 +754,39 @@ final class CanvasHandoffTest {
                 "report crossed axes, across=" + across + " carry=" + carry + " restore=" + restore);
     }
 
+    private void promoteAfterRenewal(boolean renew) {
+        var queue = new CanvasScrollReports(scene, (id, offset) -> {
+            listeners.add(id);
+            reports.add(offset);
+            return Unit.INSTANCE;
+        });
+        var other = scene.getNodes().get(1);
+        other.setKind(KIND_SCROLL);
+        other.setFlags(FLAG_SCROLLS);
+        other.setContentHeight(1000);
+        other.setQuietLo(0);
+        other.setQuietHi(300);
+        list.setScrollY(40);
+        queue.offer(list, true);
+        list.setScrollY(80);
+        queue.offer(list, true);
+        if (renew) {
+            list.setInputToken$main(null);
+            list.inputIdentity$main();
+        }
+        queue.queueWrites(0);
+        other.setScrollY(120);
+        queue.offer(other, true);
+        for (int i = 0; i < 3; i++) {
+            queue.complete(listeners.get(listeners.size() - 1), false, 0, 300);
+            queue.sendPending();
+            queue.flush(true);
+        }
+        expect(listeners.equals(renew ? List.of(3, 1) : List.of(3, 3, 1)) &&
+                reports.equals(renew ? List.of(40f, 120f) : List.of(40f, 80f, 120f)),
+                "promoted a retired offset, renew=" + renew + " listeners=" + listeners);
+    }
+
     private void clampedGlide(boolean cancel) {
         addRevealTarget();
         list.setScrollY(200);
@@ -1154,6 +1187,8 @@ final class CanvasHandoffTest {
             new CanvasHandoffTest().switchGlideAxis(across, false, true, false);
             new CanvasHandoffTest().switchGlideAxis(across, true, true, false);
         }
+        new CanvasHandoffTest().promoteAfterRenewal(false);
+        new CanvasHandoffTest().promoteAfterRenewal(true);
         new CanvasHandoffTest().clampedGlide(false);
         new CanvasHandoffTest().clampedGlide(true);
         new CanvasHandoffTest().owedBeforeGlide(false, true, false);
