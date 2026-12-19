@@ -46,7 +46,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
     var nativeViewSpecAncestorCheck: ((Int) -> Boolean)? = null
     var nativeViewPreLayerPunch: NativeViewPreLayerPunch? = null
     var pageArtwork: ((android.graphics.Canvas, SceneNode) -> Unit)? = null
-    var nativeViewPunchClipOut: ((android.graphics.Canvas, Int, Float, Float, Float) -> Int)? = null
+    var nativeViewPunchClipOut: ((android.graphics.Canvas, Int, Float, Float, Float, android.graphics.RectF?) -> Int)? = null
     var hasVisibleNativeViewAt: ((Float, Float) -> Boolean)? = null
     var hardwareLayerAcquireCount: Int = 0
     var invalidateCount: Int = 0

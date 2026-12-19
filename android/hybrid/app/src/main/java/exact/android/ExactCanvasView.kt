@@ -3,7 +3,7 @@ package exact.android
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RenderNode
+import android.graphics.RectF
 import exact.android.images.ImageStore
 import android.os.Build
 import android.os.SystemClock
@@ -81,9 +81,10 @@ class ExactCanvasView(
     internal var nativeViewAncestorCheck: ((Int) -> Boolean)? = null
     internal var nativeViewSpecAncestorCheck: ((Int) -> Boolean)? = null
     internal var nativeViewPreLayerPunch: NativeViewPreLayerPunch? = null
-    internal var nativeViewPunchClipOut: ((Canvas, Int, Float, Float, Float) -> Int)? = null
+    // A supplied rectangle enters in screen pixels and returns in the leaf's local coordinates.
+    internal var nativeViewPunchClipOut: ((Canvas, Int, Float, Float, Float, RectF?) -> Int)? = null
     internal var hasVisibleNativeViewAt: ((Float, Float) -> Boolean)? = null
-    private inline val nativeViewsEnabled: Boolean
+    internal inline val nativeViewsEnabled: Boolean
         get() = EXACT_NATIVE_VIEWS_ENABLED && (nativeViewAncestorCheck != null || scene.trackNativeViews)
     private var touchOwner = -1
 
@@ -882,11 +883,15 @@ class ExactCanvasView(
         canvas.restoreToCount(save)
     }
 
-    private fun punchVideoShape(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float) {
+    private fun punchVideoShape(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, bounds: RectF? = null) {
         if (EXACT_NATIVE_VIEWS_ENABLED && node.kind == KIND_NATIVE_VIEW) {
-            val s = nativeViewPunchClipOut?.invoke(canvas, node.id, density, wPx, hPx) ?: PUNCH_SKIP_HIDDEN
+            val s = nativeViewPunchClipOut?.invoke(canvas, node.id, density, wPx, hPx, bounds) ?: PUNCH_SKIP_HIDDEN
             if (s == PUNCH_SKIP_HIDDEN) return
-            primitives.punchClearShape(canvas, videoClearPaint(), node, wPx, hPx)
+            if (bounds != null && s < 0) {
+                canvas.drawRect(bounds.left, bounds.top, bounds.right, bounds.bottom, videoClearPaint())
+            } else {
+                primitives.punchClearShape(canvas, videoClearPaint(), node, wPx, hPx)
+            }
             if (s >= 0) canvas.restoreToCount(s)
             return
         }
@@ -1071,7 +1076,7 @@ class ExactCanvasView(
             height.toFloat(),
             gestures.hiddenReorderRowId,
             gestures::transformFor,
-            ::punchVideoShape,
+            { target, leaf, w, h -> punchVideoShape(target, leaf, w, h, null) },
         )
     }
 

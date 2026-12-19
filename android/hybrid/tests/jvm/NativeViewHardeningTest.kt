@@ -345,6 +345,28 @@ internal object NativeViewHardeningTest {
         requireTrue(canvasView.invalidateCount > invBeforeReveal) {
             "revealing one native view on resize while another stays visible must invalidate canvasView"
         }
+
+        // The full width loses one pixel and the height gains one when both edges round.
+        val widget = s.nodes.getValue(2)
+        widget.x = 0.625f
+        widget.y = 0.375f
+        widget.width = 99.75f
+        widget.height = 100.25f
+        s.nativeViewLayoutSeq++
+        host.sync()
+        requireEquals(listOf(1, 0, 99, 101), frame(viewport), "native bounds use both rounded edges")
+        ancestor.clipEnabled = true
+        ancestor.clipX = 8.25f
+        ancestor.clipY = 7.75f
+        ancestor.clipW = 70.125f
+        ancestor.clipH = 84.875f
+        s.nativeViewLayoutSeq++
+        host.sync()
+        requireEquals(listOf(8, 8, 70, 85), frame(viewport), "clip edges use the same pixel grid")
+        requireEquals(listOf(-7, -8, 99, 101), frame(child), "the clipped widget keeps its full size")
+        requireTrue(host.hasVisibleNativeViewAt(8.25f, 8.25f) && !host.hasVisibleNativeViewAt(78.25f, 8.25f)) {
+            "input uses the same rounded strip as accessibility"
+        }
         host.onDestroy()
     }
 
@@ -743,7 +765,7 @@ internal object NativeViewHardeningTest {
         requireEquals(true, host.isNativeViewAncestor(2), "group stays ancestor while sibling native view 4 is visible")
         requireEquals(
             ExactCanvasView.PUNCH_SKIP_HIDDEN,
-            canvasView.nativeViewPunchClipOut?.invoke(Canvas(), 3, 1f, 100f, 100f),
+            canvasView.nativeViewPunchClipOut?.invoke(Canvas(), 3, 1f, 100f, 100f, null),
             "fully occluded hidden native view returns PUNCH_SKIP_HIDDEN so leaf punch is skipped",
         )
         val mixedPunched = ArrayList<Int>()

@@ -69,6 +69,7 @@ internal object NativeViewOcclusionAndLifecycleTest {
         testHiddenReorderRowUnoccludesNativeViewWithAndWithoutCache()
         testCanvasHitTestTinyScaleAndZeroWidthNativeView()
         testHiddenBindingAccessibilityModeStaysHidden()
+        testNativePunchBounds()
     }
 
     private fun testBackdropPlanSinglePassAncestorGroupOpacity() {
@@ -885,6 +886,42 @@ internal object NativeViewOcclusionAndLifecycleTest {
         zeroWScene.roots = intArrayOf(1)
         val missZeroW = hitTestScene(zeroWScene, 0, { null }, 0f, 25f, nativeViewsEnabled = true)
         requireEquals(0, missZeroW.nativeViewId, "zero-width native view at x==0 must not hit")
+    }
+
+    private fun testNativePunchBounds() {
+        val binding = NativeBinding(1, ExactNativeContainer(android.content.Context()), 1).apply {
+            leftPx = 943
+            topPx = 157
+            widthPx = 126
+            heightPx = 126
+        }
+        val x = (411.421875f - 4f - 48f) * 2.625f
+        val y = (51.8125f + 8f) * 2.625f
+        fun edges(l: Float = x, t: Float = y, w: Float = 126f): List<Float> {
+            val r = android.graphics.RectF(l, t, l + w, t + 126f)
+            binding.localPunchBounds(r, w, 126f)
+            return listOf(r.left + l, r.top + t, r.right + l, r.bottom + t)
+        }
+        val raw = listOf(x, y, x + 126f, y + 126f)
+        requireEquals(listOf(943f, 157f, 1069f, 283f), edges(), "no clear beyond the menu")
+        binding.clipRect = android.graphics.Rect(0, 0, 100, 126)
+        requireEquals(raw, edges(), "preserve an ancestor clip")
+        binding.clipRect = null
+        binding.rotation = 15f
+        requireEquals(raw, edges(), "preserve rotated views")
+        binding.rotation = 0f
+        binding.leftPx = 817
+        requireEquals(raw, edges(), "deferred sync keeps the original cutout")
+        requireEquals(943f, edges(x - 126f)[2], "adjacent menus meet")
+        // At 213 dpi the placed left rounds from 106.5 but nested translations sum just below.
+        binding.leftPx = 107
+        binding.widthPx = 21
+        val density = 213f / 160f
+        val left = 76f * density + 4f * density
+        requireTrue(left < 106.5f) { "fixture must exercise the half-pixel tie" }
+        val placed = edges(left, y, 16f * density)
+        requireEquals(107f, placed[0], "use the native origin at a tie")
+        requireEquals(128f, placed[2], "preserve independent rounding at the far edge")
     }
 
     private fun testHiddenBindingAccessibilityModeStaysHidden() {

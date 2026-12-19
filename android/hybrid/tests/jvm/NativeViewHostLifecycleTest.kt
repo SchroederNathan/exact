@@ -1347,6 +1347,11 @@ internal object NativeViewHostLifecycleTest {
         requireEquals(View.VISIBLE, nvCont.visibility, "rounded card does not hide native view visually")
         requireEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, nvCont.importantForAccessibility, "native view fully inside rounded card opaque interior is hidden from TalkBack")
         requireEquals(true, nvCont.hideAccessibilityHover, "native view fully inside rounded card suppresses Explore-by-Touch hover")
+        val bounds = android.graphics.RectF(50.25f, 50.125f, 130.25f, 130.125f)
+        val punch = checkNotNull(canvasView.nativeViewPunchClipOut)
+        requireEquals(-1, punch(Canvas(), 2, 1f, 80f, 80f, bounds), "no punch exclusions")
+        requireEquals(-0.25f, bounds.left, "native cutout uses placed left")
+        requireEquals(79.875f, bounds.bottom, "native cutout uses placed bottom")
         // Move native view into circular card's transparent corner -> exposed to TalkBack again!
         card.setUniformRadius(100f)
         nvCtrl.setBounds(0f, 0f, 40f, 40f)
@@ -1414,7 +1419,7 @@ internal object NativeViewHostLifecycleTest {
             "fast-exit sync() must install disabled descendant accessibility wrapper"
         }
         val postFastExitClipCanvas = Canvas()
-        val fastExitSave = canvasView.nativeViewPunchClipOut?.invoke(postFastExitClipCanvas, 2, 1f, 100f, 100f) ?: -1
+        val fastExitSave = canvasView.nativeViewPunchClipOut?.invoke(postFastExitClipCanvas, 2, 1f, 100f, 100f, null) ?: -1
         requireTrue(fastExitSave >= 0 && postFastExitClipCanvas.ops.any { it.op == "clipOutRect" && it.l == 50f && it.r == 100f }) {
             "fast-exit accessibility reconciliation must NOT clear canvasPunchExclusions: ${postFastExitClipCanvas.ops}"
         }

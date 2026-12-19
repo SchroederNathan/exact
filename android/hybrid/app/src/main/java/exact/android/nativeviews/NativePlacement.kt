@@ -2,6 +2,7 @@ package exact.android
 
 import android.content.Context
 import android.graphics.Rect
+import android.graphics.RectF
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -10,6 +11,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.FrameLayout
 import java.util.IdentityHashMap
+import kotlin.math.abs
 
 // ViewRootImpl draws the focus outline of a real view using its ancestors' layout
 // bounds. A canvas clip or a smaller AccessibilityNodeInfo alone leaves the outline
@@ -181,6 +183,25 @@ internal class NativeBinding(
     var savedChildImportantForAx: Int? = null
     var disabledLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
     var canvasPunchExclusions: List<NativeViewProjection.BackdropLayer> = emptyList()
+
+    // Use the placed edges. Rounding canvas offsets separately can disagree at half pixels.
+    // A fractional CLEAR outside the native view exposes the window behind the canvas.
+    fun localPunchBounds(bounds: RectF, width: Float, height: Float) {
+        val left = leftPx - bounds.left
+        val top = topPx - bounds.top
+        val right = leftPx.toFloat() + widthPx
+        val bottom = topPx.toFloat() + heightPx
+        // Keep the original cutout if the binding is a full pixel behind the canvas.
+        if (clipRect != null || clipQuadPx != null || scale != 1f || rotation != 0f ||
+            widthPx <= 0 || heightPx <= 0 || abs(left) >= 1f || abs(top) >= 1f ||
+            abs(right - bounds.right) >= 1f || abs(bottom - bounds.bottom) >= 1f
+        ) {
+            bounds.set(0f, 0f, width, height)
+            return
+        }
+        bounds.set(left, top, right - bounds.left, bottom - bounds.top)
+    }
+
 
     fun bindCommand(id: String?, fresh: Boolean = false) {
         if (fresh || id != commandId) {

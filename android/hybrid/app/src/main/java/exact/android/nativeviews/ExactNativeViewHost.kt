@@ -219,9 +219,11 @@ internal class ExactNativeViewHost private constructor(
         density: Float,
         wPx: Float,
         hPx: Float,
+        bounds: android.graphics.RectF?,
     ): Int {
         val b = bindings[nodeId] ?: return ExactCanvasView.PUNCH_SKIP_HIDDEN
         if (b.isHidden || b.instance == null) return ExactCanvasView.PUNCH_SKIP_HIDDEN
+        if (bounds != null) b.localPunchBounds(bounds, wPx, hPx)
         return punchClipScratch.clipOutAll(canvas, b.canvasPunchExclusions, density, wPx, hPx)
     }
 
@@ -950,8 +952,14 @@ internal class ExactNativeViewHost private constructor(
     ): Boolean {
         val leftPx = (projection.leftDp * density).roundToInt()
         val topPx = (projection.topDp * density).roundToInt()
-        val widthPx = (projection.widthDp * density).roundToInt().coerceAtLeast(1)
-        val heightPx = (projection.heightDp * density).roundToInt().coerceAtLeast(1)
+        // Snap adjacent edges in the same coordinates as the focus and touch bounds.
+        val aligned = projection.scale == 1f && projection.rotationDeg == 0f && projection.localClipQuadDp == null
+        fun localX(dp: Float) = if (aligned) ((projection.leftDp + dp) * density).roundToInt() - leftPx
+            else (dp * density).roundToInt()
+        fun localY(dp: Float) = if (aligned) ((projection.topDp + dp) * density).roundToInt() - topPx
+            else (dp * density).roundToInt()
+        val widthPx = localX(projection.widthDp).coerceAtLeast(1)
+        val heightPx = localY(projection.heightDp).coerceAtLeast(1)
         binding.leftPx = leftPx
         binding.topPx = topPx
         binding.widthPx = widthPx
@@ -989,10 +997,10 @@ internal class ExactNativeViewHost private constructor(
                 binding.clipQuadPx = null
                 binding.container.setClipQuadPx(null)
             }
-            val l = (projection.localClipLeftDp * density).roundToInt().coerceIn(0, widthPx)
-            val t = (projection.localClipTopDp * density).roundToInt().coerceIn(0, heightPx)
-            val r = (projection.localClipRightDp * density).roundToInt().coerceIn(l, widthPx)
-            val b = (projection.localClipBottomDp * density).roundToInt().coerceIn(t, heightPx)
+            val l = localX(projection.localClipLeftDp).coerceIn(0, widthPx)
+            val t = localY(projection.localClipTopDp).coerceIn(0, heightPx)
+            val r = localX(projection.localClipRightDp).coerceIn(l, widthPx)
+            val b = localY(projection.localClipBottomDp).coerceIn(t, heightPx)
             val nextClip = if (l > 0 || t > 0 || r < widthPx || b < heightPx) Rect(l, t, r, b) else null
             if (binding.clipRect != nextClip) {
                 binding.clipRect = nextClip
@@ -1002,7 +1010,7 @@ internal class ExactNativeViewHost private constructor(
         }
 
         // A transformed widget pivots around its full, uncut box.
-        val viewportClip = if (projection.scale == 1f && projection.rotationDeg == 0f) binding.clipRect else null
+        val viewportClip = if (aligned) binding.clipRect else null
         binding.viewport.place(leftPx, topPx, widthPx, heightPx, viewportClip)
 
         val backdropPlan = resolveNativeBackdropPlan(
