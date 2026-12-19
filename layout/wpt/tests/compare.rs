@@ -78,13 +78,13 @@ pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> 
     })
 }
 
-pub fn only_item_offsets(doc: &Document<'_>, container: usize, axis: usize) -> bool {
+pub fn only_item_offsets(doc: &Document<'_>, accepts: impl Fn(usize, usize) -> bool) -> bool {
     doc.actions.is_empty()
         && doc.checked.iter().flatten().all(|&i| {
             let node = &doc.elements[i];
             ATTRIBUTES.iter().all(|&(name, metric)| {
                 !node.attrs.contains_key(name)
-                    || (node.parent == Some(container) && metric == Metric::Offset(axis))
+                    || matches!(metric, Metric::Offset(axis) if node.parent.is_some_and(|p| accepts(p, axis)))
             })
         })
 }
@@ -101,8 +101,8 @@ pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize)
     )
 }
 
-// Client sizes can depend on the pixel-snapped origin even when the
-// border-box size and the offset from a moving ancestor stay constant.
+// The size predicate covers only the border box. CSSOM View §6 gives
+// client sizes separate rules for inline boxes and scrollbars.
 fn local_metric(metric: Metric, size: impl Fn(usize) -> bool, offset: impl Fn() -> bool) -> bool {
     match metric {
         Metric::OffsetSize(axis) | Metric::Bounds(axis) => size(axis),
@@ -162,7 +162,10 @@ pub fn only_subtree_geometry(
             } => ATTRIBUTES.iter().any(|&(name, metric)| {
                 name == attr && local_metric(metric, |axis| local_size(*i, axis), || offset(*i))
             }),
-            ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. } => false,
+            ScriptAction::SetDataAttr { .. } => false,
+            ScriptAction::SetViewportSize { target, axis, .. } => {
+                target.resolve(doc).is_some_and(|i| local_size(i, *axis))
+            }
             _ => true,
         })
 }
@@ -179,8 +182,6 @@ pub fn only_table_widths(doc: &Document<'_>) -> bool {
         })
 }
 
-/// A vertical translation of a body child can change its snapped client
-/// height. Descendants snap both axes relative to their own parent.
 pub fn only_local_client_sizes(doc: &Document<'_>, body: usize) -> bool {
     doc.elements.iter().enumerate().all(|(i, node)| {
         ATTRIBUTES.iter().all(|&(name, metric)| {
@@ -468,25 +469,22 @@ impl Checks {
 struct BoxGeometry {
     fragment: Rc<Fragment>,
     origin: [f64; 2],
-    offset_in_parent: [f64; 2],
     inside_scrollport: bool,
     sticky: LayoutPoint,
 }
 
 fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
     let mut frames = HashMap::new();
-    let mut stack = vec![(laid.root, [0., 0.], [0., 0.], false)];
-    while let Some((id, origin, offset_in_parent, inside_scrollport)) = stack.pop() {
+    let mut stack = vec![(laid.root, [0., 0.], false)];
+    while let Some((id, origin, inside_scrollport)) = stack.pop() {
         let fragment = laid.job.arena().get(id);
         stack.extend(fragment.children.iter().map(|child| {
-            let offset_in_parent = [child.offset.x.to_f64(), child.offset.y.to_f64()];
             (
                 laid.job.published_child(child.fragment),
                 [
-                    origin[0] + offset_in_parent[0],
-                    origin[1] + offset_in_parent[1],
+                    origin[0] + child.offset.x.to_f64(),
+                    origin[1] + child.offset.y.to_f64(),
                 ],
-                offset_in_parent,
                 inside_scrollport || fragment.scroll.is_some(),
             )
         }));
@@ -495,7 +493,6 @@ fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
             BoxGeometry {
                 fragment,
                 origin,
-                offset_in_parent,
                 inside_scrollport,
                 sticky: LayoutPoint::default(),
             },
@@ -563,14 +560,10 @@ impl Actual {
     }
 }
 
-// CSSOM View returns integers for the offset and client properties. Pixel
-// snapping for sizes rounds both edges in the containing box's coordinates.
+// In the pinned browser, offset and client sizes round the length itself.
+// Rounding the two edges separately can add a pixel to a scrollbar measurement.
 fn round(value: f64) -> f64 {
     (value + 0.5).floor()
-}
-
-fn snap(length: f64, start: f64) -> f64 {
-    round(start + length) - round(start)
 }
 
 /// The largest a margin can be: a percentage or `calc()` resolves against a
@@ -639,15 +632,9 @@ pub fn width_difference(
     laid: &LaidOut,
     id: &str,
 ) -> Result<f64, String> {
-    let mut matches = doc
-        .elements
-        .iter()
-        .enumerate()
-        .filter(|(_, element)| element.attrs.get("id").is_some_and(|value| value == id));
-    let (index, element) = matches.next().ok_or("script")?;
+    let index = doc.unique_id(id).ok_or("script")?;
     let style = laid.job.tree().style(nodes[index]);
-    if matches.next().is_some()
-        || matches!(element.name.as_str(), "html" | "body")
+    if matches!(doc.elements[index].name.as_str(), "html" | "body")
         || hidden[index]
         || style.display != Display::Block
         || style.overflow != [Overflow::Scroll; 2]
@@ -750,9 +737,6 @@ fn observe(
         Some(round(frame.origin[axis] - origin + shift.to_f64()))
     };
     let value = match metric {
-        // Blink computes `offsetWidth` / `offsetHeight` as `LayoutUnit::Round()` of the
-        // border-box size (`round(size)`), matching `Element::offsetWidth` on subpixel
-        // vertical-rl boxes (e.g., `x = 37.5, width = 12.5 -> offsetWidth = 13`).
         Metric::OffsetSize(axis) => round(size[axis]),
         Metric::Offset(axis) | Metric::Total(axis) => {
             let Some(offset) = offset(axis) else {
@@ -765,7 +749,7 @@ fn observe(
                     0.
                 }
         }
-        Metric::Client(axis) => snap(client(axis), frame.offset_in_parent[axis] + edge[axis]),
+        Metric::Client(axis) => round(client(axis)),
         Metric::Bounds(axis) => size[axis],
         Metric::Padding(side) => return Actual::Text(raw_sides(f.padding)[side].to_string()),
         Metric::Display | Metric::Margin(_) | Metric::Scroll => unreachable!(),

@@ -145,17 +145,15 @@ extension SessionView {
       resetRecycledMacVector(view, newId: newId)
     } else if isMacVideoView(view) {
       resetRecycledMacVideo(view, newId: newId)
-    } else if isMacScrollView(view) {
-      resetRecycledMacScroll(view, oldId: oldId, newId: newId, host: self)
+    } else if let scroll = view as? SceneScrollView {
+      scroll.resetForRecycle(oldId: oldId, newId: newId, host: self)
     } else {
       // Only the container changes identity. Drop the child and invalidate its callbacks.
       retireMacNativeView(view)
       // The typed resets above clear appearance and accessibility on direct reuse too.
       view.appearance = nil
       view.setAccessibilityIdentifier("")
-      if isMacFormControlView(view) {
-        resetRecycledMacFormControl(view, newId: newId)
-      }
+      resetRecycledMacFormControl(view, newId: newId)
     }
   }
 }
