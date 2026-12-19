@@ -577,3 +577,25 @@ fn words_above_a_column_subgrid_use_its_interior_lines() {
         refuse(&invalid, READY, "subgrid contribution");
     }
 }
+
+#[test]
+fn independent_grids_can_share_different_axes_in_one_document() {
+    let page = format!(
+        r#"{AHEM}<body style="margin:0;font:15px/1 Ahem">
+          <div class="grid" style="display:inline-grid;grid-template-columns:auto">
+            <div style="display:grid;grid-template-columns:subgrid" data-expected-width="45">YYY</div>
+          </div>
+          <div class="grid" style="display:grid;position:relative;grid-template:23px / 65px">
+            <div style="display:grid;grid-template:subgrid/subgrid;padding:4px">
+              <div data-offset-x="4" data-expected-width="57"></div>
+            </div>
+          </div>"#
+    );
+    let ready = "<script>document.fonts.ready.then(()=>checkLayout('.grid'))</script>";
+    admit(&page, ready);
+    let changed = page.replace("padding:4px", "padding:5px");
+    assert!(matches!(
+        fixture(&changed, ready, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(_)
+    ));
+}

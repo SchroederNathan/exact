@@ -36,6 +36,10 @@ fn pixels(value: LengthValue) -> Result<LayoutUnit, String> {
 
 type Lines = [[i64; 2]; 2];
 
+fn pin(style: &mut BoxStyle, lines: Lines) {
+    style.grid_item.placement = lines.map(|pair| pair.map(|n| GridLine::Line(n as i32 + 1)));
+}
+
 fn named(lines: &[String; 2]) -> bool {
     lines
         .iter()
@@ -341,8 +345,7 @@ impl Projection<'_> {
                 } else if lines.iter().any(|pair| pair[0] < 0) {
                     return Err("subgrid implicit track".into());
                 }
-                style.grid_item.placement =
-                    lines.map(|pair| pair.map(|n| GridLine::Line(n as i32 + 1)));
+                pin(&mut style, lines);
                 if let Some(axes) = self.shared.remove(&key) {
                     if !container(&style)
                         || style.writing.mode != writing.mode
@@ -394,10 +397,13 @@ pub(super) fn apply(
         return Err("subgrid child".into());
     }
     let elements: BTreeMap<_, _> = nodes.iter().copied().zip(styles).collect();
-    let mut roots = BTreeSet::new();
+    let mut roots = BTreeMap::new();
+    let mut owner: Vec<_> = (0..styles.len()).collect();
     let mut shared = BTreeMap::new();
     for (i, style) in styles.iter().enumerate() {
-        let Some(axes) = style.subgrid else { continue };
+        let Some(tracks) = style.subgrid else {
+            continue;
+        };
         let parent = doc.elements[i].parent.ok_or("subgrid parent")?;
         if style.hidden
             || !tree.contains(nodes[i])
@@ -406,18 +412,16 @@ pub(super) fn apply(
         {
             return Err("subgrid parent".into());
         }
-        shared.insert(nodes[i], axes);
-        if styles[parent].subgrid.is_none() {
-            roots.insert(parent);
-        }
+        shared.insert(nodes[i], tracks);
+        owner[i] = owner[parent];
+        *roots.entry(owner[i]).or_insert(false) |= tracks.axes != [true; 2];
     }
-    let standalone = shared.values().any(|s| s.axes != [true; 2]);
     let mut projection = Projection {
         elements,
         shared,
         budget: Budget::new(65_536),
     };
-    for root in roots {
+    for (root, standalone) in roots {
         let body_child = doc.elements[root]
             .parent
             .is_some_and(|i| doc.elements[i].name == "body");

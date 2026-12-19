@@ -243,10 +243,6 @@ fn subdivision(
     Err("subgrid tracks".into())
 }
 
-fn pin(style: &mut BoxStyle, lines: Lines) {
-    style.grid_item.placement = lines.map(|pair| pair.map(|n| GridLine::Line(n as i32 + 1)));
-}
-
 impl Projection<'_> {
     fn rows(
         &mut self,
