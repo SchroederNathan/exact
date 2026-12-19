@@ -21,11 +21,11 @@ fn size_containment_keeps_child_layout_and_scroll_overflow() {
         let mut style = BoxStyle {
             display: Display::InlineBlock,
             overflow: [Overflow::Auto; 2],
-            size_containment: Some(Box::new(SizeContainment {
-                inline: Some(px(37)),
-                block: Some(px(65)),
-            })),
             ..block()
+        };
+        *style.size_containment_mut() = SizeContainment {
+            inline: Some(px(37)),
+            block: Some(px(65)),
         };
         let box_key = tree.insert(Some(host), style.clone());
         tree.insert(Some(box_key), sized(83., 42.));
@@ -49,7 +49,7 @@ fn size_containment_keeps_child_layout_and_scroll_overflow() {
         };
         layout(&mut job, 37, 65, 0);
         style.size[1] = LengthValue::Px(24.);
-        style.size_containment.as_mut().unwrap().inline = Some(px(96));
+        style.size_containment_mut().inline = Some(px(96));
         assert_eq!(
             job.write(move |tree| tree.set_style(box_key, style)),
             WriteDisposition::Applied

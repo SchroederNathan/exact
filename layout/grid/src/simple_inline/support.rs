@@ -233,7 +233,7 @@ pub(super) fn upper_min_content_inline(
     if !matches!(s.display, Display::Block | Display::Flex)
         || s.writing != Writing::default()
         || !ratio_neutral
-        || s.has_columns_or_containment()
+        || s.block.is_some()
         || info.has_text
         || info.deps.nan_lengths != 0
     {
@@ -333,7 +333,7 @@ pub(super) fn exact_intrinsic_inline(
     if !matches!(s.display, Display::Block | Display::Flex)
         || s.writing != Writing::default()
         || s.aspect_ratio.is_some()
-        || s.has_columns_or_containment()
+        || s.block.is_some()
         || info.has_text
         || info.deps.nan_lengths != 0
         || s.size[0].reads_basis(calc)

@@ -900,15 +900,7 @@ pub fn convert_with_overrides(
         }
         let parent_id = doc.elements[index].parent;
         let parent = parent_id.map(|id| &computed[id]);
-        let mut style = parity::compute_for_node_with_columns(
-            &styles[index].css,
-            parent,
-            &mut tree.calc,
-            [Overflow::Visible; 2],
-            styles[index].size_containment.is_some(),
-            None,
-        )
-        .map_err(|reason| format!("style adapter {reason}"))?;
+        let mut style = styles[index].compute_with_columns(parent, &mut tree.calc)?;
         if style.style.position == Position::Sticky
             && (matches!(doc.elements[index].name.as_str(), "html" | "body")
                 || matches!(styles[index].display, Display::Inline | Display::Contents)
@@ -935,7 +927,6 @@ pub fn convert_with_overrides(
             return Err("root placement".into());
         }
         style.style.display = styles[index].display;
-        style.style.size_containment = styles[index].size_containment.map(Box::new);
         style.style.hypothetical_inline = styles[index].hypothetical_inline;
         style.style.float = styles[index].float;
         style.style.clear = styles[index].clear;

@@ -1,8 +1,8 @@
 //! Size-contained boxes whose checks are independent of line placement.
 use super::{
-    css_whitespace, metadata, parity, values, AlignContent, BTreeMap, BTreeSet, BoxStyle, Child,
-    Display, Document, FloatSide, LayoutUnit, LengthValue, Position, Resolved, SizeContainment,
-    WhiteSpace, Writing,
+    css_whitespace, metadata, parity, values, AlignContent, BTreeMap, BTreeSet, BoxStyle,
+    CalcTable, Child, Display, Document, FloatSide, LayoutUnit, LengthValue, Overflow, Position,
+    Resolved, SizeContainment, WhiteSpace, Writing,
 };
 
 pub(super) fn resolve(
@@ -39,6 +39,28 @@ pub(super) fn resolve(
         inline: length("contain-intrinsic-width")?,
         block: length("contain-intrinsic-height")?,
     }))
+}
+
+impl Resolved {
+    pub(super) fn compute_with_columns(
+        &self,
+        parent: Option<&parity::Computed>,
+        calc: &mut CalcTable,
+    ) -> Result<parity::Computed, String> {
+        let mut computed = parity::compute_for_node_with_columns(
+            &self.css,
+            parent,
+            calc,
+            [Overflow::Visible; 2],
+            self.size_containment.is_some(),
+            None,
+        )
+        .map_err(|reason| format!("style adapter {reason}"))?;
+        if let Some(size) = self.size_containment {
+            *computed.style.size_containment_mut() = size;
+        }
+        Ok(computed)
+    }
 }
 
 fn fixed_scroll_content(style: &BoxStyle, before: Option<&BoxStyle>) -> bool {

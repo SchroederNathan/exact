@@ -245,12 +245,13 @@ fn editing_size_containment_resizes_an_empty_item_and_its_parent() {
     ] {
         let mut tree = SimpleTree::default();
         let parent = tree.insert(None, BoxStyle { display, ..block() });
-        let item = |width, height| BoxStyle {
-            size_containment: Some(Box::new(SizeContainment {
+        let item = |width, height| {
+            let mut style = block();
+            *style.size_containment_mut() = SizeContainment {
                 inline: Some(u(width)),
                 block: Some(u(height)),
-            })),
-            ..block()
+            };
+            style
         };
         let child = tree.insert(Some(parent), item(37, 21));
         let mut job = common::session(tree);
@@ -292,16 +293,12 @@ fn a_contained_item_keeps_its_automatic_track_minimum_only_in_grid() {
                 ..common::sized(8., 8.)
             },
         );
-        let item = tree.insert(
-            Some(parent),
-            BoxStyle {
-                size_containment: Some(Box::new(SizeContainment {
-                    inline: Some(u(35)),
-                    block: Some(u(35)),
-                })),
-                ..block()
-            },
-        );
+        let mut style = block();
+        *style.size_containment_mut() = SizeContainment {
+            inline: Some(u(35)),
+            block: Some(u(35)),
+        };
+        let item = tree.insert(Some(parent), style);
         tree.insert(Some(item), common::sized(60., 60.));
         let mut job = common::session(tree);
         job.start(parent, space(8), solver).unwrap();

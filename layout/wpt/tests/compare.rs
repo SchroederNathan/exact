@@ -225,7 +225,7 @@ pub fn checked_size_axis(
 }
 
 fn contained_scrollport(style: &BoxStyle) -> bool {
-    style.size_containment.is_some()
+    style.size_containment().is_some()
         && style.display == Display::InlineBlock
         && style.is_scroll_container()
 }
@@ -237,7 +237,7 @@ pub fn only_contained_sizes(doc: &Document<'_>, computed: &[crate::parity::Compu
             !doc.elements[i].attrs.contains_key(name)
                 || match metric {
                     Metric::Client(_) | Metric::OffsetSize(_) | Metric::Bounds(_) => {
-                        style.size_containment.is_some() || style.display == Display::InlineFlex
+                        style.size_containment().is_some() || style.display == Display::InlineFlex
                     }
                     Metric::Scroll(_) => contained_scrollport(style),
                     _ => false,

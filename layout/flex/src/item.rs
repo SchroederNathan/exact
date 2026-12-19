@@ -158,7 +158,7 @@ impl Item {
         });
         // The contained inner size can supply the flex basis while the
         // automatic main minimum stays zero (LLP 1186.000 S5.2).
-        let automatic = s.size_containment.is_none() && s.automatic_content_minimum(axis);
+        let automatic = s.size_containment().is_none() && s.automatic_content_minimum(axis);
         let no_ratio = s.aspect_ratio.is_none() && !s.leaf_sizing.is_replaced();
         let mut deferred = automatic
             && base.is_some_and(|b| {
@@ -1100,7 +1100,7 @@ fn compute_natural_width_item(
         || !(s.min_size[0] == LengthValue::Auto || s.min_size[0].is_zero_px())
         || s.max_size[0] != LengthValue::Auto
         || !non_scrolling_overflow(s)
-        || s.has_columns_or_containment()
+        || s.block.is_some()
         || !matches!(s.position, Position::Static | Position::Relative)
         || s.float != FloatSide::None
     {
@@ -1174,7 +1174,7 @@ fn natural_width_flex(
             || cs.aspect_ratio.is_some()
             || has_item_keywords(cs)
             || !non_scrolling_overflow(cs)
-            || cs.has_columns_or_containment()
+            || cs.block.is_some()
             || (is_row && cs.flex_basis != LengthValue::Auto)
         {
             return false;

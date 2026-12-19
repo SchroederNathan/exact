@@ -346,7 +346,7 @@ impl Columns {
             ));
         }
         let calc = ctx.tree.calc_table();
-        if style.size_containment.is_some()
+        if style.size_containment().is_some()
             && self.space.fixed[0].is_none()
             && self.space.needs_intrinsic_inline(style)
         {

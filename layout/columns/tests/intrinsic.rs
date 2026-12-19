@@ -202,13 +202,10 @@ fn a_contained_inner_width_replaces_the_whole_column_set() {
     );
     let mut style = BoxStyle {
         display: Display::InlineBlock,
-        size_containment: Some(Box::new(SizeContainment {
-            inline: None,
-            block: Some(px(24)),
-        })),
         padding: [LengthValue::Px(2.); 4],
         ..Default::default()
     };
+    style.size_containment_mut().block = Some(px(24));
     let columns = style.column_style_mut();
     columns.width = Some(px(32));
     columns.count = NonZeroU16::new(3);
@@ -233,7 +230,7 @@ fn a_contained_inner_width_replaces_the_whole_column_set() {
         (Some(42), LengthValue::Px(93.), max, 46),
     ] {
         let mut style = style.clone();
-        style.size_containment.as_mut().unwrap().inline = inner.map(px);
+        style.size_containment_mut().inline = inner.map(px);
         style.size[0] = preferred;
         style.max_size[0] = maximum;
         assert_eq!(

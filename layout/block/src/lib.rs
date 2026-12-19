@@ -779,7 +779,7 @@ impl MeasuredBlockFrame {
             Ok(metrics) => self.metrics = metrics,
             Err(error) => return error.into(),
         }
-        if let (true, Some(size)) = (self.intrinsic(), &s.size_containment) {
+        if let (true, Some(size)) = (self.intrinsic(), s.size_containment()) {
             self.intrinsics = MinMaxSizes::fixed(size.inline.unwrap_or(Z));
             self.phase = Phase::Publish;
             return FrameStep::Continue;
@@ -844,7 +844,7 @@ impl MeasuredBlockFrame {
         self.independent = can_independent;
         self.children = ChildList::with_hint(children_len);
         self.phase = Phase::Children;
-        let simple_leaf = leaf && s.size_containment.is_none();
+        let simple_leaf = leaf && s.size_containment().is_none();
         if simple_leaf && !self.own_text {
             if !self.intrinsic() && self.metrics.size[0].is_none() {
                 let empty = MinMaxSizes::fixed(self.metrics.edges[0]);

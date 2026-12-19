@@ -251,7 +251,7 @@ impl Metrics {
             min: edges,
             max: [U::MAX; 2],
             content_limits: sp.content_block_limits(s),
-            contained_block: s.size_containment.as_ref().map(|c| c.block.unwrap_or(Z)),
+            contained_block: s.size_containment().map(|c| c.block.unwrap_or(Z)),
             ..Self::default()
         };
         for a in 0..2 {
@@ -586,7 +586,7 @@ pub(crate) fn try_answer_empty_block(
     let s = ctx.tree.style(ctx.node);
     if s.display != Display::Block
         || s.aspect_ratio.is_some()
-        || s.has_columns_or_containment()
+        || s.block.is_some()
         || s.is_scroll_container()
         || s.uses_intrinsic_keyword(0)
         || !ctx.tree.children(ctx.node).is_empty()

@@ -83,8 +83,7 @@ impl SolverFrame for Intrinsic {
         let override_width = ctx
             .tree
             .style(ctx.node)
-            .size_containment
-            .as_ref()
+            .size_containment()
             .is_some_and(|c| c.inline.is_some());
         if !self.asked {
             self.asked = true;
