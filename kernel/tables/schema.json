@@ -6006,13 +6006,61 @@
     [
       "share",
       "material",
-      "M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92 1.61 0 2.92-1.31 2.92-2.92s-1.31-2.92-2.92-2.92z",
+      "M17 22Q15.75 22 14.875 21.125Q14 20.25 14 19Q14 18.85 14.075 18.3L7.05 14.2Q6.65 14.575 6.125 14.7875Q5.6 15 5 15Q3.75 15 2.875 14.125Q2 13.25 2 12Q2 10.75 2.875 9.875Q3.75 9 5 9Q5.6 9 6.125 9.2125Q6.65 9.425 7.05 9.8L14.075 5.7Q14.025 5.525 14.0125 5.3625Q14 5.2 14 5Q14 3.75 14.875 2.875Q15.75 2 17 2Q18.25 2 19.125 2.875Q20 3.75 20 5Q20 6.25 19.125 7.125Q18.25 8 17 8Q16.4 8 15.875 7.7875Q15.35 7.575 14.95 7.2L7.925 11.3Q7.975 11.475 7.9875 11.6375Q8 11.8 8 12Q8 12.2 7.9875 12.3625Q7.975 12.525 7.925 12.7L14.95 16.8Q15.35 16.425 15.875 16.2125Q16.4 16 17 16Q18.25 16 19.125 16.875Q20 17.75 20 19Q20 20.25 19.125 21.125Q18.25 22 17 22ZM17 20Q17.425 20 17.7125 19.7125Q18 19.425 18 19Q18 18.575 17.7125 18.2875Q17.425 18 17 18Q16.575 18 16.2875 18.2875Q16 18.575 16 19Q16 19.425 16.2875 19.7125Q16.575 20 17 20ZM5 13Q5.425 13 5.7125 12.7125Q6 12.425 6 12Q6 11.575 5.7125 11.2875Q5.425 11 5 11Q4.575 11 4.2875 11.2875Q4 11.575 4 12Q4 12.425 4.2875 12.7125Q4.575 13 5 13ZM17.7125 5.7125Q18 5.425 18 5Q18 4.575 17.7125 4.2875Q17.425 4 17 4Q16.575 4 16.2875 4.2875Q16 4.575 16 5Q16 5.425 16.2875 5.7125Q16.575 6 17 6Q17.425 6 17.7125 5.7125Z",
+      true
+    ],
+    [
+      "forward-chevron",
+      "material",
+      "M12.6 12L8 7.4L9.4 6L15.4 12L9.4 18L8 16.6L12.6 12Z",
+      true
+    ],
+    [
+      "close",
+      "material",
+      "M6.4 19L5 17.6L10.6 12L5 6.4L6.4 5L12 10.6L17.6 5L19 6.4L13.4 12L19 17.6L17.6 19L12 13.4L6.4 19Z",
+      true
+    ],
+    [
+      "add",
+      "material",
+      "M11 13L5 13L5 11L11 11L11 5L13 5L13 11L19 11L19 13L13 13L13 19L11 19L11 13Z",
+      true
+    ],
+    [
+      "search",
+      "material",
+      "M19.6 21L13.3 14.7Q12.55 15.3 11.575 15.65Q10.6 16 9.5 16Q6.775 16 4.8875 14.1125Q3 12.225 3 9.5Q3 6.775 4.8875 4.8875Q6.775 3 9.5 3Q12.225 3 14.1125 4.8875Q16 6.775 16 9.5Q16 10.6 15.65 11.575Q15.3 12.55 14.7 13.3L21 19.6L19.6 21ZM9.5 14Q11.375 14 12.6875 12.6875Q14 11.375 14 9.5Q14 7.625 12.6875 6.3125Q11.375 5 9.5 5Q7.625 5 6.3125 6.3125Q5 7.625 5 9.5Q5 11.375 6.3125 12.6875Q7.625 14 9.5 14Z",
+      true
+    ],
+    [
+      "minus",
+      "material",
+      "M5 13L5 11L19 11L19 13L5 13Z",
+      true
+    ],
+    [
+      "play-fill",
+      "material",
+      "M8 19V5L19 12Z",
+      true
+    ],
+    [
+      "filter",
+      "material",
+      "M10 18L10 16L14 16L14 18L10 18ZM6 13L6 11L18 11L18 13L6 13ZM3 8L3 6L21 6L21 8L3 8Z",
+      true
+    ],
+    [
+      "settings",
+      "material",
+      "M9.25 22L8.85 18.8Q8.525 18.675 8.2375 18.5Q7.95 18.325 7.675 18.125L4.7 19.375L1.95 14.625L4.525 12.675Q4.5 12.5 4.5 12.3375L4.5 11.6625Q4.5 11.5 4.525 11.325L1.95 9.375L4.7 4.625L7.675 5.875Q7.95 5.675 8.25 5.5Q8.55 5.325 8.85 5.2L9.25 2L14.75 2L15.15 5.2Q15.475 5.325 15.7625 5.5Q16.05 5.675 16.325 5.875L19.3 4.625L22.05 9.375L19.475 11.325Q19.5 11.5 19.5 11.6625L19.5 12.3375Q19.5 12.5 19.45 12.675L22.025 14.625L19.275 19.375L16.325 18.125Q16.05 18.325 15.75 18.5Q15.45 18.675 15.15 18.8L14.75 22L9.25 22ZM11 20L12.975 20L13.325 17.35Q14.1 17.15 14.7625 16.7625Q15.425 16.375 15.975 15.825L18.45 16.85L19.425 15.15L17.275 13.525Q17.4 13.175 17.45 12.7875Q17.5 12.4 17.5 12Q17.5 11.6 17.45 11.2125Q17.4 10.825 17.275 10.475L19.425 8.85L18.45 7.15L15.975 8.2Q15.425 7.625 14.7625 7.2375Q14.1 6.85 13.325 6.65L13 4L11.025 4L10.675 6.65Q9.9 6.85 9.2375 7.2375Q8.575 7.625 8.025 8.175L5.55 7.15L4.575 8.85L6.725 10.45Q6.6 10.825 6.55 11.2Q6.5 11.575 6.5 12Q6.5 12.4 6.55 12.775Q6.6 13.15 6.725 13.525L4.575 15.15L5.55 16.85L8.025 15.8Q8.575 16.375 9.2375 16.7625Q9.9 17.15 10.675 17.35L11 20ZM12.05 15.5Q13.5 15.5 14.525 14.475Q15.55 13.45 15.55 12Q15.55 10.55 14.525 9.525Q13.5 8.5 12.05 8.5Q10.575 8.5 9.5625 9.525Q8.55 10.55 8.55 12Q8.55 13.45 9.5625 14.475Q10.575 15.5 12.05 15.5ZM12 12Z",
       true
     ]
   ],
   "_symbols": "[role, Apple system symbol name, browser SVG path in a 24-unit box]. The path keeps to about the box's 20-unit live area, which the web draws an em across, as an SF Symbol's glyph is (the neutral look's `symbol-scale`). The path is stroked; a filled state is its own role, `<role>-fill` for Apple's `<name>.fill`, whose path is a filled silhouette (even-odd, so a cutout is a subpath). Two roles may share an Apple glyph when Material draws their meanings apart (`reorder`, `menu`); the Apple name then answers to the earlier row. Portable roles only; symbol:sf/<name> passes an opaque name directly to Apple (LLP 1035.004.000), without a table entry. The sf namespace is reserved.",
   "_symbolAliases": "[alias, role]. Other spellings a `symbol:` source answers to, beside the role itself and Apple's name for it (dots, dashes and underscores are one: `chevron.right`, `chevron-right`, `chevron_right`): Material's names and the common guesses that mean this role and no other. An alias keeps the distinctions the roles make (filled or outlined, enclosed or bare): a name for a symbol no role draws is no alias and is refused. Never a role, never another spelling's key; `sf/` stays reserved. The lowering rewrites a source to its role, so the plan and every host see the role, and warns (`lower-symbol-alias`) once per use (LLP 1116.007 D3.1).",
-  "_symbolGlyphs": "[role, platform, path, filled]. @ref LLP 1115.001 D14, LLP 1115.004: a role a platform's own symbols draw in another shape, in that shape: in the same 24-unit box, stroked as a role's path is, or filled (even-odd). `fluent` is Windows, whose Back (Segoe Fluent Icons U+E72B) is an arrow and More (U+E712) three bare dots in a row. `material` is Android: `back` and `share` are Material Icons' `arrow_back` (which the top app bar's Up arrow draws too) and `share` paths, and `more` is `more_vert`'s three discs. A role with no row for a platform draws its own path there. A role takes these by any of its spellings (`sf/chevron.backward` is `back`); an icon token is the author's own image and draws as written. The web and the Linux desktop (the neutral look, LLP 1115.000 D17) draw the role's own path.",
+  "_symbolGlyphs": "[role, platform, path, filled]. @ref LLP 1115.001 D14, LLP 1115.004: a role a platform's own symbols draw in another shape, in that shape: in the same 24-unit box, stroked as a role's path is, or filled (even-odd). `fluent` is Windows, whose Back (Segoe Fluent Icons U+E72B) is an arrow and More (U+E712) three bare dots in a row. `material` is Android: `back` and `share` are the Up arrow and outlined Share. The forward chevron uses the outlined Material shape, and `more` is `more_vert`'s three discs. A role with no row for a platform draws its own path there. A role takes these by any of its spellings (`sf/chevron.backward` is `back`); an icon token is the author's own image and draws as written. The web and the Linux desktop (the neutral look, LLP 1115.000 D17) draw the role's own path.",
   "_materials": "[name, iOS UIBlurEffect.Style (or glass / glassClear: UIGlassEffect), macOS NSVisualEffectView.Material (or glass / glassClear: NSGlassEffectView), web and Linux blur px, web saturate %, light tint, dark tint]. @ref LLP 1053.000 D4: `backgroundMaterial`'s whole vocabulary, one row per platform material, kebab-case one-to-one. A `~` marks a platform without that material: it draws the one named instead and logs so once. The web and Linux columns are stated approximations of Apple's look, not parity. Hosts never admit a platform name directly.",
   "_buttonStyles": "[name, iOS 26+ UIButton.Configuration factory, the factory before iOS 26, macOS NSButton look (borderless, push, push-accent: the accent as bezelColor, glass: NSBezelStyleGlass on macOS 26 else push, glass-accent), web and Linux look (ua: the browser's own button, text, soft, fill, glass, glass-fill)]. @ref LLP 1069.011 D2: `buttonStyle`'s whole vocabulary, kebab-case one-to-one with Apple's names. A `~` marks a platform drawing a stand-in, silently; the agent reports the requested and the drawn style. Hosts never admit a platform name directly.",
   "buttonStyles": [

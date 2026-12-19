@@ -351,3 +351,45 @@ fn history_draws_from_a_literal_and_a_bound_source() {
         }
     }
 }
+
+#[test]
+fn android_toolbar_and_drawer_symbols_use_material_geometry() {
+    use exact_android::symbols::encode_symbol;
+    use exact_schema::{symbol_path, symbol_path_in, SymbolSet};
+
+    assert_eq!(
+        encode_symbol("play-fill").as_deref(),
+        Some("exact-vec:0,0,24,24,3:M8,19;L8,5;L19,12;L8,19;Z;")
+    );
+    assert_eq!(
+        encode_symbol("filter").as_deref(),
+        Some(concat!(
+            "exact-vec:0,0,24,24,3:M10,18;L10,16;L14,16;L14,18;L10,18;Z;",
+            "M6,13;L6,11;L18,11;L18,13;L6,13;Z;",
+            "M3,8;L3,6;L21,6;L21,8;L3,8;Z;"
+        ))
+    );
+    let gear = encode_symbol("settings").unwrap();
+    assert!(gear.starts_with("exact-vec:0,0,24,24,3:M9.25,22;L8.85,18.8;C"));
+    assert!(gear.contains("Z;M11,20;L12.975,20;"));
+    assert!(gear.contains("Z;M12.05,15.5;C"));
+
+    let controls: [(&str, &[&str]); 3] = [
+        ("play-fill", &["play-arrow", "sf/play.fill"]),
+        ("filter", &["filter-list", "sf/line.3.horizontal.decrease"]),
+        ("settings", &["gear", "cog", "sf/gearshape"]),
+    ];
+    for (role, aliases) in controls {
+        let web = symbol_path(role).unwrap();
+        assert_eq!(symbol_path_in(role, SymbolSet::Fluent), Some(web));
+        assert_ne!(symbol_path_in(role, SymbolSet::Material), Some(web));
+        let canonical = encode_symbol(role);
+        for alias in aliases {
+            assert_eq!(encode_symbol(alias), canonical, "{alias}");
+        }
+    }
+    assert_eq!(
+        encode_symbol("pause").as_deref(),
+        Some("exact-vec:0,0,24,24,0:M9,5;L9,19;M15,5;L15,19;")
+    );
+}
