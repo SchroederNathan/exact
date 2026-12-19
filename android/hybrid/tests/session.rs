@@ -1150,3 +1150,143 @@ component App:
     assert_eq!(mirror.nodes[&menu].generation, generation);
     assert_eq!(mirror.by_test_id("title"), Some(title));
 }
+
+#[cfg(all(
+    exact_native,
+    exact_android_canvas,
+    exact_android_refresh,
+    exact_android_reveals,
+    not(exact_core_product)
+))]
+#[test]
+fn refresh_rows_and_reveal_commands_share_a_delta() {
+    let plan = compile_plan(
+        r#"component App:
+  state busy = false
+  action reload:
+    busy = true
+    scrollIntoView("marker", block="center", inline="end", behavior="smooth")
+  action finish:
+    busy = false
+  view:
+    column:
+      button "Done" press=finish testId="done"
+      scroll width=300 height=150 refresh=reload refreshing=busy testId="feed":
+        column height=500 flex-shrink=0
+        column id="marker" testId="marker" height=20 flex-shrink=0 scroll-margin-top="3.5px" scroll-margin-bottom="-4px"
+"#,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut view = wire::Mirror::default();
+    let initial = view.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert!(initial.whole && initial.reveals.is_empty());
+    let feed = view.by_test_id("feed").unwrap();
+    let generation = view.nodes[&feed].generation;
+    assert_eq!(view.nodes[&feed].refresh_flags, Some(2));
+    let pull = |session: &mut Session, revision, time| {
+        session.native_event(
+            revision,
+            feed,
+            generation,
+            exact_scene::NativeEvent::Refresh as u32,
+            String::new(),
+            time,
+        )
+    };
+    assert!(pull(&mut session, view.revision, 10));
+    let delta = session.take_and_acknowledge_delta().unwrap();
+    let before = view.clone();
+    let active = view.apply(&delta);
+    assert!(!active.whole);
+    assert_eq!(view.nodes[&feed].refresh_flags, Some(3));
+    let marker = view.by_test_id("marker").unwrap();
+    assert_eq!(
+        active.reveals,
+        [wire::Reveal {
+            target: marker,
+            generation: view.nodes[&marker].generation,
+            mode: 1 | (2 << 2) | (1 << 4),
+            top: 3.5,
+            bottom: -4.,
+        }]
+    );
+    // A valid command must not mask a broken refresh row or accept a malformed final command.
+    for (tag, offset, value) in [
+        (b"EXRF", 12, generation.wrapping_add(1)),
+        (b"EXRF", 16, 4),
+        (b"RVL1", 4, 0),
+        (b"RVL1", 8, 0),
+        (b"RVL1", 16, 32),
+    ] {
+        let at = delta.windows(4).rposition(|w| w == tag).unwrap() + offset;
+        let mut corrupt = delta.clone();
+        corrupt[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(std::panic::catch_unwind(|| before.clone().apply(&corrupt)).is_err());
+    }
+    assert!(session.set_dark(true));
+    let theme = view.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert!(theme.whole && theme.reveals.is_empty());
+    assert_eq!(view.nodes[&feed].refresh_flags, Some(3));
+    assert!(!pull(&mut session, view.revision, 20));
+    let done = view.by_test_id("done").unwrap();
+    assert!(session.press(view.revision, done, view.nodes[&done].generation, 30));
+    let idle = view.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(view.nodes[&feed].refresh_flags, Some(2));
+    assert!(idle.reveals.is_empty());
+}
+
+#[cfg(all(
+    exact_native,
+    exact_android_canvas,
+    exact_android_reveals,
+    not(exact_core_product)
+))]
+#[test]
+fn reveal_only_delta_preserves_command_order_without_replay() {
+    let plan = compile_plan(
+        r#"component App:
+  action jump:
+    scrollIntoView("last", block="end", inline="start", behavior="instant")
+    scrollIntoView("first", block="nearest", inline="nearest", behavior="smooth")
+  view:
+    column:
+      button "Jump" press=jump testId="jump"
+      scroll width=300 height=150:
+        column id="first" testId="first" height=500 flex-shrink=0
+        column id="last" testId="last" height=20 flex-shrink=0
+"#,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut view = wire::Mirror::default();
+    view.apply(&session.take_and_acknowledge_delta().unwrap());
+    let jump = view.by_test_id("jump").unwrap();
+    assert!(session.press(view.revision, jump, view.nodes[&jump].generation, 10));
+    let patch = view.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert!(!patch.whole && patch.encoded == 0);
+    let reveal = |name, mode| {
+        let target = view.by_test_id(name).unwrap();
+        wire::Reveal {
+            target,
+            generation: view.nodes[&target].generation,
+            mode,
+            top: 0.,
+            bottom: 0.,
+        }
+    };
+    assert_eq!(patch.reveals, [reveal("last", 2), reveal("first", 31)]);
+    assert!(session.take_and_acknowledge_delta().is_none());
+}
