@@ -259,7 +259,7 @@ fn compute(
             Some(value) => values::font_size(
                 value,
                 Units {
-                    em: inherited.size,
+                    em: Some(inherited.size),
                     rem: initial_rem,
                     ahem: inherited.ready(doc),
                 },
@@ -273,7 +273,7 @@ fn compute(
             _ => size,
         };
         let units = Units {
-            em: size,
+            em: (!native_font).then_some(size),
             rem: if index == 0 { size } else { initial_rem },
             ahem: family == Family::Ahem && weight == 400 && doc.loads_ahem,
         };
@@ -997,7 +997,8 @@ pub fn convert_with_overrides(
             continue;
         }
         let b_units = Units {
-            em: styles[index].font.size,
+            em: (!crate::document::form_control(&doc.elements[index].name))
+                .then_some(styles[index].font.size),
             rem,
             ahem: styles[index].font.ready(doc),
         };

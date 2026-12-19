@@ -66,6 +66,16 @@ fn contained_buttons_fit_their_inner_size_inside_the_authored_edges() {
 }
 
 #[test]
+fn a_generated_block_cannot_borrow_the_body_font_on_a_button() {
+    let button = BOX.replace("div", "button");
+    admit(&button.replace("83px", "5rem"), CHECK);
+    admit(&BOX.replace("83px", "3em"), CHECK);
+    for width in ["3em", "calc(2em + 4px)"] {
+        refuse(&button.replace("83px", width), CHECK, "font");
+    }
+}
+
+#[test]
 fn intrinsic_size_shorthand_resets_both_axes_before_longhand_overrides() {
     let page = r#"<div id="t" style="display:inline-block;contain:size;
         contain-intrinsic-size:23px;contain-intrinsic-height:38px"

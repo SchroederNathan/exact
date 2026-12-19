@@ -180,7 +180,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Size containment.** A horizontal inline block directly under an
   unstyled body can use `contain: size`. An empty `div`, `span` or
   `button` may have a generated block. Keep the button's native font
-  and default border box. Each axis of `contain-intrinsic-size` takes
+  and default border box. Its generated block can use root-relative
+  lengths. Lengths in `em` depend on the unmeasured native font and
+  can change overflow even when the button's size stays fixed.
+  Each axis of `contain-intrinsic-size` takes
   `none` or a nonnegative pixel length. One value sets both axes.
   Physical and logical longhands take part in the same cascade.
   With a 37 px inner width, 5 px of padding and a 2 px border on each

@@ -974,7 +974,8 @@ fn tracks(value: &str, explicit: bool) -> bool {
 
 #[derive(Clone, Copy)]
 pub struct Units {
-    pub em: f32,
+    /// Native controls keep the browser's font, whose size is unknown here.
+    pub em: Option<f32>,
     pub rem: f32,
     pub ahem: bool,
 }
@@ -1013,10 +1014,10 @@ impl Units {
 
     fn scale(self, unit: &str) -> Result<f32, String> {
         Ok(match unit {
-            "em" => self.em,
+            "em" => self.em.ok_or("font")?,
             "rem" => self.rem,
-            "ch" if self.ahem => self.em,
-            "ex" if self.ahem => self.em * 0.8,
+            "ch" if self.ahem => self.em.ok_or("font")?,
+            "ex" if self.ahem => self.em.ok_or("font")? * 0.8,
             "ch" | "ex" => return Err("font".into()),
             _ => viewport_unit_px(unit).ok_or_else(|| format!("unit {unit}"))?,
         })
@@ -1142,7 +1143,7 @@ fn bounded(pixels: f32) -> Result<f32, String> {
 pub fn font_size(value: &str, units: Units) -> Result<f32, String> {
     let (n, unit) = dimension(value).unwrap();
     if unit == "%" {
-        bounded(units.em * (n / 100.))
+        bounded(units.em.ok_or("font")? * (n / 100.))
     } else {
         units.px(n, unit)
     }
