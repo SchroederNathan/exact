@@ -71,10 +71,12 @@ fn a_float_takes_its_replaced_width_from_the_new_percentage_height() {
     let run = fixture(FLOAT, &shorter, HARNESS);
     assert!(matches!(run.outcome, Outcome::Differs(d) if d.got == "60"));
     admit(&FLOAT.replace("80", "60").replace("120", "90"), &shorter);
+    refuse(FLOAT, &script.replace("80px", "max-content"), "font");
     for changed in [
         FLOAT.replace("data-expected-width", "data-offset-y"),
         FLOAT.replace("data-expected-height", "data-expected-client-height"),
         FLOAT.replace("height:140px", "height:auto"),
+        FLOAT.replace("height:140px", "height:50%"),
         FLOAT.replace("height:100%", "height:100%;margin-top:3px"),
         FLOAT.replace("<canvas", "<div></div><canvas"),
         format!("{FLOAT}<div></div>"),

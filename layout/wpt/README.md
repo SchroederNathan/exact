@@ -334,17 +334,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   before the text, zero block margins on the group's children and no
   scripted edits. Each child must float or establish an independent
   formatting context. Check only border-box sizes inside that group.
-
-  A single float can also take its width from a replaced child after
-  a height change. Follow a single chain of static, marginless horizontal
-  blocks from a definite pixel height through pixel or percentage heights.
-  Require automatic widths and one block-level replaced child in the float.
-  Recheck these conditions on each layout read. The preceding paragraph
-  can move the chain but cannot change the percentage basis.
   Exclude sticky, fixed and generated boxes, scripted expectation
   changes and style changes other than width or height. Recheck the
   containing widths at every layout read.
   Both browser replays retain the text and check viewport overflow.
+
+  A single float can also take its width from a replaced child after
+  a height change. At each layout read, follow static, marginless horizontal
+  blocks from a definite pixel height through pixel or percentage heights.
+  Require automatic widths and one block-level replaced child in the float.
+  Each block has only one child. The preceding paragraph can move the
+  chain but cannot change the percentage basis.
 
   An offset inside a sibling can still depend on that sibling's font.
   For a row of fixed-size inline containers in a block directly under the
