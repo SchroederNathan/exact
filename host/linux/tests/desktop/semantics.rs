@@ -204,6 +204,15 @@ fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() 
         .build();
     let _editors = native::Editors::watch(&window, tx);
     window.present();
+    // Wayland can map the window before granting keyboard focus.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !window.is_active() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "window did not activate"
+        );
+        composition::wait_for_editor_frame(&window);
+    }
     let axis = scroll.window.vadjustment();
     let settle = || {
         while glib::MainContext::default().iteration(false) {}
@@ -258,16 +267,35 @@ fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() 
 }
 
 #[test]
+fn seeded_worker_waits_to_open_services_and_propagates_refusal() {
+    let plan = contract::compile("component App:\n  view:\n    text \"Welcome\"\n").unwrap();
+    let (opened, calls) = mpsc::channel();
+    let start = work::<false, (), ()>(plan, false, HashMap::new(), move |_| {
+        opened.send(()).unwrap();
+        Err("service refused".into())
+    });
+    assert_eq!(calls.try_recv(), Err(mpsc::TryRecvError::Empty));
+    let font = text::Font {
+        row: 22.,
+        round: true,
+        description: "Sans 11".into(),
+    };
+    let result = worker_frames(Options::default(), [Action::End], |channels| {
+        start(font, channels)
+    });
+    assert_eq!(result.err().as_deref(), Some("service refused"));
+    assert_eq!(calls.try_recv(), Ok(()));
+}
+
+#[test]
 fn seeded_opening_size_stops_at_the_first_non_resize() {
     let open = |actions: Vec<Action>| {
         let plan = contract::compile("component App:\n  view:\n    text \"Welcome\"\n").unwrap();
+        let start = work::<false, _, _>(plan, false, HashMap::new(), |_| {
+            Ok((api::Images::default(), (), ()))
+        });
         worker_frames(Options::default(), actions, |channels| {
-            work::<false, _>(
-                plan,
-                false,
-                ((), ()),
-                HashMap::new(),
-                api::Images::default(),
+            start(
                 text::Font {
                     row: 22.,
                     round: true,
@@ -593,7 +621,8 @@ fn seeded_desktop_roles_republish_a_retained_label() {
     let mut native = mount(item);
     let label = gtk4::AccessibleProperty::Label;
     let has_label = |w: &Widget| gtk4::test_accessible_has_property(w, label);
-    for title in ["Express", "Décembre 🚆", "عودة"] {
+    item.title.clear();
+    for title in ["Express", "", "Décembre 🚆", "", "عودة"] {
         native.widget.reset_property(label);
         assert!(!has_label(&native.widget));
         item.name = title.to_owned();

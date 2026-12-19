@@ -98,6 +98,13 @@ fn seeded_sources(
         "selection reached a field retired during focus",
     );
     seed(
+        "missed-selection",
+        "Field.swift",
+        "revealInputCaret(field)",
+        "if !$active { revealInputCaret(field) }",
+        "selection waited for a keystroke",
+    );
+    seed(
         "direction",
         "Typography.swift",
         "return raw - 1 == SceneKernelDirection.rtl.rawValue",
@@ -404,7 +411,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
             "TYPOGRAPHY",
         ]);
         if canvas {
-            args.extend(strings(&["-D", "CANVAS_FIELD_EVENTS"]));
+            args.extend(strings(&["-D", "CANVAS_FIELD_EVENTS", "-D", "SCROLL"]));
         }
         args.extend(sources.iter().map(|path| path.display().to_string()));
         args.extend([
@@ -422,6 +429,8 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "ReplaceText.swift",
         "SelectEditorText.swift",
         "TextArea.swift",
+        "TextAreaSelection.swift",
+        "MarkdownMenu.swift",
         "InsetTextField.swift",
         "GrowingTextArea.swift",
         "Typography.swift",
@@ -430,6 +439,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     .map(|file| swift.join(file))
     .to_vec();
     sources.push(manifest.join("../selection/TextReplacement.swift"));
+    sources.push(manifest.join("../selection/MarkdownEdit.swift"));
     sources.push(dir.join("Scene.swift"));
     sources.push(links);
     sources.push(material_source(dir));
@@ -445,16 +455,22 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
             simctl_output(&["spawn", &sim.id, bin.to_str().unwrap(), name], limit).unwrap()
         };
         // Keyboard services can still be starting on the second launch.
-        // Carry unused startup time forward through the three clean runs.
+        // Share the startup allowance across the clean launches.
         let start = Instant::now();
-        for (bin, seconds) in [(&canvas, 120), (&core, 150), (&mutated, 180)] {
+        for (bin, direction, seconds) in [
+            (&canvas, "--ltr", 120),
+            (&core, "--ltr", 150),
+            (&canvas, "--rtl", 160),
+            (&core, "--rtl", 170),
+            (&mutated, "--ltr", 180),
+        ] {
             let remaining = Duration::from_secs(seconds).saturating_sub(start.elapsed());
-            let output = run(bin, "clean", remaining);
+            let output = run(bin, direction, remaining);
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 output.status.success()
                     && stdout.lines().any(|line| line == "S2_TEXTAREA_SIM_PASSED"),
-                "{}: {output:?}",
+                "{} {direction}: {output:?}",
                 bin.display()
             );
         }

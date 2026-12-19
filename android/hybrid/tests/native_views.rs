@@ -1023,6 +1023,8 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
     fun dispatchNativeViewHandoffTouch(event: android.view.MotionEvent): Boolean = false
     internal fun handleNativeGenericMotion(event: android.view.MotionEvent): Boolean = false
     companion object {
+        fun isUnboundedQuiet(quietLo: Float, quietHi: Float): Boolean =
+            quietLo == Float.NEGATIVE_INFINITY && quietHi == Float.POSITIVE_INFINITY
         const val PUNCH_SKIP_HIDDEN = -2
         const val SCROLL_AXIS_NONE = 0
         const val SCROLL_AXIS_Y = 1
@@ -1052,12 +1054,18 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/ExactPickerHostStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ScrollSnapStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/SceneMetadata.kt"))
+            .arg(root.join("app/src/main/java/exact/android/SceneCommands.kt"))
             .arg(root.join("app/src/main/java/exact/android/SceneOcclusion.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasTouchMath.kt"))
+            .arg(root.join("app/src/main/java/exact/android/ExactVideoHostStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasHitTest.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasMotion.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactTransformsStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/ExactGradientsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/LayoutMotionStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/ListRevealsStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/PlacementStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/FieldCommandsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ParagraphStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/LiveRegionTracker.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasAccessibility.kt"))
@@ -1131,6 +1139,22 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             tools::diagnostic(&test_status.stderr)
         );
 
+        std::fs::remove_file(prod_classes.join("exact/android/ExactGradientsStubKt.class"))
+            .unwrap();
+        // D8 keeps field reads even when every backdrop has a null gradient.
+        let plan = jdk
+            .command("javap")
+            .args(["-p", "-c"])
+            .arg(prod_classes.join("exact/android/NativeViewBackdropKt.class"))
+            .output()
+            .expect("inspect the native backdrop without gradients");
+        assert!(plan.status.success(), "{}", tools::diagnostic(&plan.stderr));
+        let code = tools::diagnostic(&plan.stdout);
+        assert!(
+            !code.contains("BackdropLayer.getGradient:")
+                && !code.contains("BackdropLayer.gradient:"),
+            "the solid backdrop must not read a gradient"
+        );
         let cp = std::env::join_paths([
             &test_classes,
             &prod_classes,
@@ -1323,6 +1347,7 @@ fn build_script_uses_positional_args_for_all_optional_kotlin_sources_and_stub_om
     for required in [
         "ibex/ExactIbexBoot.kt",
         "transforms/ExactTransforms.kt",
+        "gradients/ExactGradients.kt",
         "links/ExactExternalLink.kt",
         "colours/ExactDynamicPalette.kt",
         "vectors/ExactVectorRenderer.kt",

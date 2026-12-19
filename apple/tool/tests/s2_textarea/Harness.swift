@@ -22,6 +22,25 @@ extension ExactSceneNode {
   }
 }
 
+// The Rust bridge has a separate UTF-16 wire test. This double makes the
+// delegate boundary observable without linking an engine into the probe.
+func exact_mac_markdown(
+  _: UnsafePointer<CChar>, _: Int, _ start: UInt32, _ end: UInt32, _ command: String, _: String
+) -> UnsafeMutablePointer<CChar>? {
+  switch (command, start, end) {
+  case ("selection", 2, 5), ("selection", 1, 5):
+    return strdup("{\"formats\":\"\",\"unavailable\":\"code\"}")
+  case ("selection", 4, 7), ("selection", 3, 7):
+    return strdup("{\"formats\":\"bold\",\"unavailable\":\"\"}")
+  case ("bold", 2, 5):
+    return strdup("{\"replacements\":[[2,2,\"**\"],[5,5,\"**\"]],\"selection\":[4,7]}")
+  case ("bold", 1, 5):
+    return strdup("{\"replacements\":[[1,1,\"**\"],[5,5,\"**\"]],\"selection\":[3,7]}")
+  default: return nil
+  }
+}
+func exact_mac_markdown_free(_ result: UnsafeMutablePointer<CChar>) { free(result) }
+
 final class ShownAuthority {
   let raw = OpaquePointer(bitPattern: 0x100)!
 }
@@ -97,12 +116,16 @@ final class Snapshot {
     }
   }
 
-  func setRightToLeft(_ id: UInt32) {
-    nodes[id]!.flags |= SceneFlag.layoutRtl
+  func setDirection(_ id: UInt32, rtl: Bool) {
+    if rtl {
+      nodes[id]!.flags |= SceneFlag.layoutRtl
+    } else {
+      nodes[id]!.flags &= ~SceneFlag.layoutRtl
+    }
     var row = ExactSceneTextStyle()
     row.node = id
-    row.direction = SceneKernelDirection.rtl.rawValue + 1
-    row.alignment = SceneKernelTextAlign.right.rawValue + 1
+    row.direction = (rtl ? SceneKernelDirection.rtl : .ltr).rawValue + 1
+    if rtl { row.alignment = SceneKernelTextAlign.right.rawValue + 1 }
     styles[id] = row
   }
 
@@ -193,6 +216,9 @@ final class SessionView: UIView {
   var changeDrafts: [UInt32: FieldChangeDraft] = [:]
   var composingFields: [UInt32: FieldComposition] = [:]
   var postedRuns = 0
+  weak var caretRequest: UIView?
+  let textAreaSelections = TextAreaSelections()
+  var selections: [(UInt32, UInt64, String)] = []
   var acknowledgement: CFRunLoopObserver?
 
   var writes: [UInt32: Int] = [:]
@@ -202,6 +228,7 @@ final class SessionView: UIView {
   func listensToFieldEdits() -> Bool { true }
   func refuse(_ msg: String) {}
   func rememberFloatingSearch(_ field: UITextField) {}
+  func nativeSearchField(_ view: UIView?) -> Bool { false }
   func preserveSearchFont(_ field: UITextField, _ scene: Snapshot, _ id: UInt32) -> Bool { false }
   func sessionError() -> String { "err" }
   func runPosted(shown: Bool = false) {
@@ -232,6 +259,10 @@ final class SessionView: UIView {
       return
     }
     _ = deliverText(shown, delivered, capture: capture)
+  }
+  func nativeInput(_ target: NativeTarget, _ kind: SceneNativeEvent, request: UInt64, value: String)
+  {
+    if kind == .selectionchange { selections.append((target.target.node, request, value)) }
   }
   func nativeInput(_ target: NativeTarget, _ kind: SceneNativeEvent) {
     focus.append((target.target.node, kind))
@@ -273,6 +304,9 @@ func acknowledgeFieldCommands(
 }
 
 @MainActor enum KeyboardHost {
+  static func revealInsertionPoint(_ input: UIView & UITextInput, in owner: SessionView) {
+    owner.caretRequest = input
+  }
   static func owns(_ input: UIView, in view: SessionView) -> Bool { input.isDescendant(of: view) }
   static func firstResponder(in view: UIView) -> UIView? {
     if view.isFirstResponder { return view }
@@ -333,6 +367,8 @@ struct TextAreaProbeMain {
       flags: SceneFlag.editable | SceneFlag.fieldPolicy | SceneFlag.fieldComputed
         | SceneFlag.fieldInput
     )
+    let rtl = CommandLine.arguments.contains("--rtl")
+    s.setDirection(1, rtl: rtl)
     s.texts[1] = "Single"
     host.fieldFace(1)
     check(single.text == "Single", "UITextField initial controlled sync failed")
@@ -348,6 +384,7 @@ struct TextAreaProbeMain {
         | SceneFlag.fieldComputed | SceneFlag.fieldInput | SceneFlag.fieldFocus
         | SceneFlag.fieldBlur
     )
+    s.setDirection(2, rtl: rtl)
     s.fonts[2] = 18
     s.colours[2] = ExactSceneTextColour(node: 2, light: 0x1122_33FF, dark: 0x1122_33FF)
     s.hints[2]!.coloured = 1
@@ -358,6 +395,10 @@ struct TextAreaProbeMain {
     s.texts[2] = ""
     host.fieldFace(2)
     area.layoutIfNeeded()
+    let expected: UIUserInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
+    check(
+      single.effectiveUserInterfaceLayoutDirection == expected
+        && area.effectiveUserInterfaceLayoutDirection == expected, "editor direction mismatch")
     check(area.font?.pointSize == 18, "textarea font size must sync to 18pt")
 
     s.hints[2]!.content_sizing = 1
@@ -528,7 +569,14 @@ struct TextAreaProbeMain {
 
     checkEditSettlement(host, single, area)
 
+    host.caretRequest = nil
     host.textViewDidBeginEditing(area)
+    #if SCROLL
+      check(host.caretRequest === area, "focus skipped the inline editor")
+      host.caretRequest = nil
+      host.textViewDidChangeSelection(area)
+      check(host.caretRequest === area, "selection waited for a keystroke")
+    #endif
     check(
       host.focus.count == 3 && host.focus.last?.0 == 2 && host.focus.last?.1 == .focus,
       "textarea focus event must post")
@@ -551,13 +599,19 @@ struct TextAreaProbeMain {
     NotificationCenter.default.removeObserver(observer)
     host.settleFields()
     check(area.becomeFirstResponder(), "textarea refused focus")
+    checkSelectionEvents(host, s, area)
     for (mark, range, assigned) in [
       ("aאבג", NSRange(location: 2, length: 1), "EngineOverwrite"),
       ("nihao", NSRange(location: 5, length: 0), "Settled"),
     ] {
       let end = area.textStorage.length
       area.selectedRange = NSRange(location: end, length: 0)
+      s.hints[2]!.selection_change = 1
       area.setMarkedText(mark, selectedRange: range)
+      host.textViewDidChangeSelection(area)
+      settleSelection()
+      check(host.selections.isEmpty, "a composing editor reported an unsettled selection")
+      s.hints[2]!.selection_change = 0
       host.settleFields()
       let selection = NSRange(location: end + range.location, length: range.length)
       check(
@@ -646,6 +700,8 @@ struct TextAreaProbeMain {
     check(
       area.isEditable == false && area.isUserInteractionEnabled == false,
       "disabled textarea must disable editing and interaction")
+
+    checkMarkdownMenu(host, s, area.frame)
 
     let changeArea = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
     changeArea.tag = 3
@@ -762,6 +818,161 @@ struct TextAreaProbeMain {
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
+  }
+
+  private static func settleSelection() {
+    var drained = false
+    DispatchQueue.main.async { drained = true }
+    let deadline = Date().addingTimeInterval(2)
+    while !drained && Date() < deadline {
+      RunLoop.main.run(mode: .default, before: deadline)
+    }
+    check(drained, "the selection callback did not finish")
+  }
+
+  private static func checkSelectionEvents(
+    _ host: SessionView, _ s: Snapshot, _ area: SceneTextArea
+  ) {
+    area.text = "B🌊c"
+    area.selectedRange = NSRange(location: 1, length: 2)
+    host.textViewDidChangeSelection(area)
+    settleSelection()
+    check(host.selections.isEmpty, "a textarea without selectionchange posted an event")
+    s.hints[2]!.selection_change = 1
+    host.textViewDidChangeSelection(area)
+    s.nodes[2]!.generation += 1
+    settleSelection()
+    check(host.selections.isEmpty, "a recycled editor posted its old selection")
+    host.textViewDidChangeSelection(area)
+    settleSelection()
+    let firstSelection = host.selections.last
+    check(
+      host.selections.count == 1 && firstSelection?.0 == 2 && (firstSelection?.1 ?? 0) > 0
+        && firstSelection?.2 == "1 3 none change\nB🌊c",
+      "textarea selection must carry UTF-16 offsets and source")
+    area.selectedRange = NSRange(location: 3, length: 0)
+    host.textViewDidChangeSelection(area)
+    settleSelection()
+    check(
+      host.selections.count == 2 && host.selections[1].1 > host.selections[0].1
+        && host.selections[1].2 == "3 3 none change\nB🌊c",
+      "caret must advance the selection revision")
+    area.text = s.texts[2]
+    area.selectedRange = NSRange(location: area.text.utf16.count, length: 0)
+    settleSelection()
+    host.selections.removeAll()
+    s.hints[2]!.selection_change = 0
+  }
+
+  private static func checkMarkdownMenu(_ host: SessionView, _ s: Snapshot, _ frame: CGRect) {
+    // Only the current, writable source editor adds formatting to the system menu.
+    let sourceEditor = SceneTextArea(frame: frame)
+    sourceEditor.tag = 4
+    host.views[4] = sourceEditor
+    host.addSubview(sourceEditor)
+    host.installTextArea(sourceEditor)
+    s.nodes[4] = ExactSceneNode(
+      node: 4, generation: 1,
+      flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
+        | SceneFlag.fieldComputed | SceneFlag.fieldInput
+    )
+    let originalSource = "chapter"
+    s.texts[4] = originalSource
+    host.fieldFace(4)
+    check(sourceEditor.becomeFirstResponder(), "source editor did not focus")
+    let word = NSRange(2..<5)
+    sourceEditor.selectedRange = word
+    let suggested = [UIAction(title: "Cut") { _ in }, UIAction(title: "Copy") { _ in }]
+    func menu() -> UIMenu? {
+      let range = sourceEditor.selectedRange
+      if #available(iOS 26.0, *) {
+        let ranges = sourceEditor.selectedRanges.map { NSValue(range: $0) }
+        return host.textView(
+          sourceEditor, editMenuForTextInRanges: ranges, suggestedActions: suggested)
+      }
+      return host.textView(sourceEditor, editMenuForTextIn: range, suggestedActions: suggested)
+    }
+    check(menu() == nil, "plain textarea gained a format menu")
+    var hints = ExactSceneFieldHints()
+    hints.node = 4
+    hints.markdown = 1
+    s.hints[4] = hints
+    let actions = menu()?.children ?? []
+    check(actions.map { $0.title } == ["Cut", "Copy", "Format"], "system actions must survive")
+    func bold(_ actions: [UIMenuElement]) -> UIAction {
+      let formats = (actions.last as? UIMenu)?.children.compactMap { $0 as? UIAction } ?? []
+      return formats.first { $0.title == "Bold" }!
+    }
+    let formats = (actions.last as? UIMenu)?.children ?? []
+    for range in [
+      NSRange(location: NSNotFound, length: 1), NSRange(location: 3, length: -1),
+      NSRange(location: Int(UInt32.max) - 1, length: 2),
+    ] {
+      check(runMarkdown("text", range, "selection") == nil, "invalid Markdown range")
+    }
+    check(!formats.contains { $0.title == "Inline Code" }, "unavailable command was offered")
+    let command = bold(actions)
+    check(command.state == .off, "unformatted text marked bold")
+    let sender = UIControl()
+    let beforeFormat = host.posts.count
+    if #available(iOS 26.0, *) {
+      let split = [NSRange(2..<3), NSRange(4..<5)]
+      sourceEditor.selectedRanges = split
+      check(
+        sourceEditor.selectedRanges == split && sourceEditor.selectedRange == word,
+        "selection did not split")
+      check(menu() == nil, "multiple selections gained a format menu")
+      sender.sendAction(command)
+      check(sourceEditor.text == originalSource, "stale command formatted an unselected gap")
+      sourceEditor.selectedRange = word
+    }
+    sourceEditor.delegate = nil
+    check(menu() == nil, "detached source editor permitted a command")
+    sourceEditor.delegate = host
+    s.nodes[4]!.generation += 1
+    sender.sendAction(command)
+    check(sourceEditor.text == originalSource, "old menu edited another generation")
+    s.nodes[4]!.generation -= 1
+    sourceEditor.text = "section"
+    sourceEditor.selectedRange = word
+    sender.sendAction(command)
+    check(sourceEditor.text == "section", "old menu edited different source")
+    sourceEditor.text = originalSource
+    sourceEditor.selectedRange = word
+    s.inertIds.insert(4)
+    check(menu() == nil, "inert source editor permitted a command")
+    sender.sendAction(command)
+    check(
+      host.posts.count == beforeFormat && sourceEditor.text == originalSource,
+      "refused formatting changed the field")
+    s.inertIds.remove(4)
+    func applyBold(_ action: UIAction, _ expected: String, _ selection: NSRange) {
+      let original = sourceEditor.textInputText
+      let before = host.posts.count
+      sender.sendAction(action)
+      check(
+        sourceEditor.text == expected && sourceEditor.selectedRange == selection,
+        "formatting lost the source or selection")
+      check(
+        host.posts.count == before + 1 && host.posts.last?.1 == expected,
+        "formatting must deliver one complete edit")
+      check(bold(menu()!.children).state == .on, "active format was lost")
+      sourceEditor.undoManager?.undo()
+      check(sourceEditor.text == original, "undo must remove both delimiters")
+    }
+    applyBold(command, "ch**apt**er", NSRange(4..<7))
+    sourceEditor.text = "ab🌊cd"
+    sourceEditor.selectedRange = NSRange(1..<5)
+    applyBold(bold(menu()!.children), "a**b🌊c**d", NSRange(3..<7))
+    sourceEditor.text = originalSource
+    sourceEditor.selectedRange = word
+    sourceEditor.setMarkedText("apt", selectedRange: NSRange(0..<3))
+    check(sourceEditor.markedTextRange != nil && menu() == nil, "composition gained a format menu")
+    sourceEditor.unmarkText()
+    sourceEditor.selectedRange = word
+    sourceEditor.isEditable = false
+    check(menu() == nil, "read-only source editor permitted a command")
+    sourceEditor.removeFromSuperview()
   }
 
   private static func checkTextMaterial(_ host: SessionView) {
@@ -904,7 +1115,7 @@ struct TextAreaProbeMain {
     _ host: SessionView, _ s: Snapshot, _ area: GrowingTextArea
   ) {
     // The emoji occupies two UTF-16 units. The middle Hebrew letter starts at offset four.
-    s.setRightToLeft(2)
+    s.setDirection(2, rtl: true)
     s.hints[2]!.content_sizing = 1
     s.texts[2] = "A😀Z"
     host.fieldFace(2)
@@ -972,7 +1183,7 @@ struct TextAreaProbeMain {
   }
 
   private static func checkMixedField(_ host: SessionView, _ s: Snapshot, _ single: UITextField) {
-    s.setRightToLeft(1)
+    s.setDirection(1, rtl: true)
     s.texts[1] = "א😀ז"
     host.fieldFace(1)
     func checkAppearance(_ suffix: String = "") {

@@ -49,6 +49,74 @@ fn read_area(hwnd: HWND, store: &Store, area: RECT) -> Result<(Option<RECT>, REC
 }
 
 #[cfg(feature = "gpu-fields")]
+fn compare_painters(
+    hwnd: HWND,
+    store: &Store,
+    cpu: &Line,
+    gpu: &Line,
+    device: &FieldDevice,
+    dpi: u32,
+    selected: bool,
+) -> Result<()> {
+    let mut origin = POINT {
+        x: AREA.left,
+        y: AREA.top,
+    };
+    unsafe {
+        ClientToScreen(hwnd, &mut origin).ok()?;
+    }
+    let width = AREA.right - AREA.left;
+    let (caret, selection, expected) = sample(hwnd, store, cpu, dpi)?;
+    let visible = store.visible_spans()?;
+    let rows = store.span_rects(0..store.value()?.encode_utf16().count())?;
+    let fox = store.span_rects(0..2)?;
+    let [glyph] = fox.as_slice() else {
+        panic!("expected one visible emoji")
+    };
+    let point = POINT {
+        x: glyph.left + 1,
+        y: (glyph.top + glyph.bottom) / 2,
+    };
+    let hit = store.span_at(point)?;
+    let (cursor, bounds, actual) = sample(hwnd, store, gpu, dpi)?;
+    assert!(device.active(), "field still uses software");
+    assert_eq!(store.visible_spans()?, visible);
+    assert_eq!(
+        store.span_rects(0..store.value()?.encode_utf16().count())?,
+        rows
+    );
+    assert_eq!(store.span_rects(0..2)?, fox);
+    assert_eq!(store.span_at(point)?, hit);
+    assert_eq!(cursor, caret);
+    assert_eq!(bounds, selection);
+    assert_eq!(caret.is_none(), selected);
+    assert!(expected.iter().any(|&p| p != 0xffffff));
+    assert_eq!(expected.len(), actual.len());
+    let mut largest = 0;
+    let mut total = 0u64;
+    for (i, (a, b)) in expected.iter().zip(&actual).enumerate() {
+        let x = origin.x + i as i32 % width;
+        let y = origin.y + i as i32 / width;
+        // The antialiased edge of a layered color glyph can
+        // accumulate additional rounding when composited.
+        let emoji =
+            (glyph.left..glyph.right).contains(&x) && (glyph.top..glyph.bottom).contains(&y);
+        for (l, r) in a.to_le_bytes().into_iter().zip(b.to_le_bytes()) {
+            let difference = l.abs_diff(r);
+            assert!(
+                difference <= if emoji { 16 } else { 12 },
+                "{x},{y}: {a:06x} {b:06x}"
+            );
+            largest = largest.max(difference);
+            total += u64::from(difference);
+        }
+    }
+    println!("dpi {dpi} selected {selected} max {largest} total {total}");
+    assert!(32 * total < expected.len() as u64);
+    Ok(())
+}
+
+#[cfg(feature = "gpu-fields")]
 #[test]
 #[ignore = "requires a signed-in Windows session with hardware Direct2D and TSF"]
 fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
@@ -68,14 +136,6 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
     let store = Store::multiline(hwnd, doc);
     let _binding = Binding::focus(&store)?;
     desktop::show(hwnd)?;
-    let mut origin = POINT {
-        x: AREA.left,
-        y: AREA.top,
-    };
-    unsafe {
-        ClientToScreen(hwnd, &mut origin).ok()?;
-    }
-    let width = AREA.right - AREA.left;
     for dpi in [96, 120, 144, 192] {
         store.navigate(Motion::Home, false)?;
         for phase in 0..3 {
@@ -84,53 +144,7 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
                 2 => store.insert("🦊 a café אבג 東京\nDirectWrite!")?,
                 _ => {}
             }
-            let (caret, selection, expected) = sample(hwnd, &store, &cpu, dpi)?;
-            let visible = store.visible_spans()?;
-            let rows = store.span_rects(0..store.value()?.encode_utf16().count())?;
-            let fox = store.span_rects(0..2)?;
-            let [glyph] = fox.as_slice() else {
-                panic!("expected one visible emoji")
-            };
-            let point = POINT {
-                x: glyph.left + 1,
-                y: (glyph.top + glyph.bottom) / 2,
-            };
-            let hit = store.span_at(point)?;
-            let (cursor, bounds, actual) = sample(hwnd, &store, &gpu, dpi)?;
-            assert!(device.active(), "field still uses software");
-            assert_eq!(store.visible_spans()?, visible);
-            assert_eq!(
-                store.span_rects(0..store.value()?.encode_utf16().count())?,
-                rows
-            );
-            assert_eq!(store.span_rects(0..2)?, fox);
-            assert_eq!(store.span_at(point)?, hit);
-            assert_eq!(cursor, caret);
-            assert_eq!(bounds, selection);
-            assert_eq!(caret.is_none(), phase == 1);
-            assert!(expected.iter().any(|&p| p != 0xffffff));
-            assert_eq!(expected.len(), actual.len());
-            let mut largest = 0;
-            let mut total = 0u64;
-            for (i, (a, b)) in expected.iter().zip(&actual).enumerate() {
-                let x = origin.x + i as i32 % width;
-                let y = origin.y + i as i32 / width;
-                // The antialiased edge of a layered color glyph can
-                // accumulate additional rounding when composited.
-                let emoji = (glyph.left..glyph.right).contains(&x)
-                    && (glyph.top..glyph.bottom).contains(&y);
-                for (l, r) in a.to_le_bytes().into_iter().zip(b.to_le_bytes()) {
-                    let difference = l.abs_diff(r);
-                    assert!(
-                        difference <= if emoji { 16 } else { 12 },
-                        "{x},{y}: {a:06x} {b:06x}"
-                    );
-                    largest = largest.max(difference);
-                    total += u64::from(difference);
-                }
-            }
-            println!("dpi {dpi} phase {phase} max {largest} total {total}");
-            assert!(32 * total < expected.len() as u64);
+            compare_painters(hwnd, &store, &cpu, &gpu, &device, dpi, phase == 1)?;
         }
     }
 
@@ -158,6 +172,92 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
     assert_eq!(gpu.draw_cost(&store, AREA, 96, 0)?, (0, false));
     assert!(device.active());
     assert!(read_field(hwnd, &store)? == first);
+    Ok(())
+}
+
+#[cfg(all(feature = "gpu-fields", feature = "markdown"))]
+#[test]
+#[ignore = "requires a signed-in Windows session with hardware Direct2D and TSF"]
+fn seeded_markdown_field_keeps_ink_on_the_device() -> Result<()> {
+    use exact_windows_editor::tsf::Contrast;
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    let device = FieldDevice::default();
+    let cpu = Line::interactive(hwnd)?;
+    let gpu = device.line(hwnd)?;
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let source = "🦊 *sky* ~~old~~ z\nA `code` **B**";
+    let original = Document::new(field, 1, source).unwrap().with_markdown();
+    let store = Store::multiline(hwnd, original);
+    store.enable_history();
+    let _binding = Binding::focus(&store)?;
+    desktop::show(hwnd)?;
+    for dpi in [96, 120, 144, 192] {
+        let compare = |selected| compare_painters(hwnd, &store, &cpu, &gpu, &device, dpi, selected);
+        store.navigate(Motion::Home, false)?;
+        compare(false)?;
+        let normal = read_field(hwnd, &store)?;
+        let mut origin = POINT {
+            x: AREA.left,
+            y: AREA.top,
+        };
+        unsafe {
+            ClientToScreen(hwnd, &mut origin).ok()?;
+        }
+        let bounds = store.span_rects(11..14)?;
+        let [word] = bounds.as_slice() else {
+            panic!("expected one rectangle for old")
+        };
+        // Look for a continuous line across the word, even if both painters
+        // accidentally omit the same drawing effect.
+        let strike = |pixels: &[u32], ink| {
+            let width = AREA.right - AREA.left;
+            let columns = word.left + 1..word.right - 1;
+            assert!(columns.len() > 4);
+            assert!(
+                (word.top..word.bottom).any(|y| {
+                    columns.clone().all(|x| {
+                        let i = (y - origin.y) * width + x - origin.x;
+                        pixels[i as usize] == ink
+                    })
+                }),
+                "missing strike at {dpi} DPI"
+            );
+        };
+        strike(&normal.2, 0x973d71);
+        store.select_span(4..15)?;
+        compare(true)?;
+        let selected = read_field(hwnd, &store)?;
+        strike(&selected.2, unsafe { GetSysColor(COLOR_HIGHLIGHTTEXT) });
+        device.display_changed();
+        assert_eq!(gpu.draw_cost(&store, AREA, dpi, 0)?, (0, false));
+        assert!(device.active());
+        assert!(read_field(hwnd, &store)? == selected);
+        store.insert("**new**")?;
+        compare(false)?;
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, source);
+        compare(true)?;
+        assert!(read_field(hwnd, &store)? == selected);
+        let contrast = Some(Contrast {
+            paper: COLORREF(0),
+            text: COLORREF(0x00ffff),
+        });
+        for mode in [contrast, None] {
+            cpu.set_contrast(mode);
+            gpu.set_contrast(mode);
+            store.navigate(Motion::Home, false)?;
+            compare(false)?;
+            let current = read_field(hwnd, &store)?;
+            strike(&current.2, mode.map_or(0x973d71, |c| c.text.0));
+            assert_eq!(current == normal, mode.is_none());
+        }
+    }
     Ok(())
 }
 
@@ -646,6 +746,20 @@ fn seeded_closed_fences_keep_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_prose_between_tables_keeps_markdown_edits_local() -> Result<()> {
+    markdown_edit("## Visit summary")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_table_edits_stay_in_their_row() -> Result<()> {
+    markdown_edit("Report | Visits")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
@@ -678,8 +792,10 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
+    let table = first_row.contains('|');
     let appendix = first_row == "## Visit report";
     let examples = first_row == "## Code examples";
+    let summaries = first_row == "## Visit summary";
     let sections = first_row.starts_with("## ");
     let indented = first_row.ends_with("Status *pending");
     let fenced = first_row.starts_with("~~~");
@@ -690,11 +806,26 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     } else {
         ""
     };
-    let row = format!("{prefix}*Report* on visits to the museum");
+    let row = if table {
+        "*Report* | Visits".to_owned()
+    } else {
+        format!("{prefix}*Report* on visits to the museum")
+    };
     for i in 1..16384 {
         // Leave an outline after the last example to check that parsing
         // can restart there even without a separating blank line.
         let sample = examples && i < 16384 - 128;
+        // Put a table on each side of the edited section.
+        let offset = i % 8192;
+        if summaries && (4096..4099).contains(&offset) {
+            let rows = ["City | Visits", "--- | ---", "~~~ | *two*"];
+            writeln!(source, "{:<63}", rows[offset - 4096]).unwrap();
+            continue;
+        }
+        if table && i == 1 {
+            writeln!(source, "{:<63}", "--- | ---").unwrap();
+            continue;
+        }
         if (fenced && i == 16383)
             || (sample && i % 4 == 3)
             || (appendix && matches!(i, 16376 | 16383))
@@ -723,7 +854,9 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
-    if examples {
+    if table {
+        assert_eq!(view.context(edited), 8192..8193);
+    } else if examples {
         assert_eq!(view.context(16321), 16320..16328);
         assert_eq!(view.context(edited), 8192..8194);
     } else if sections || indented {
@@ -809,14 +942,22 @@ fn paired_field_copy_cost() -> Result<()> {
             "🦊 Helsinki 東京 אבג 🌍 café 012345\n".repeat(4),
             AREA,
         ),
+        #[cfg(feature = "markdown")]
+        (
+            "markdown",
+            "🦊 *sky* ~~old~~ z\n".repeat(4) + "*edit*",
+            AREA,
+        ),
     ] {
-        let start = prefix.encode_utf16().count();
-        let store = Store::open(
-            hwnd,
-            Document::new(field, 1, &prefix).unwrap(),
-            start != 0,
-            None,
-        );
+        let start = prefix.encode_utf16().count() - usize::from(name == "markdown");
+        let doc = Document::new(field, 1, &prefix).unwrap();
+        #[cfg(feature = "markdown")]
+        let doc = if name == "markdown" {
+            doc.with_markdown()
+        } else {
+            doc
+        };
+        let store = Store::open(hwnd, doc, start != 0, None);
         let binding = Binding::focus(&store)?;
         let mut end = start;
         let mut samples = [Vec::new(), Vec::new()];
@@ -881,8 +1022,80 @@ fn seeded_hardware_repaint_matches_a_fresh_field() -> Result<()> {
     let device = FieldDevice::default();
     compare_top_clip(hwnd, || Ok((device.line(hwnd)?, device.line(hwnd)?)))?;
     assert!(device.active());
+    compare_returns(hwnd, &device.line(hwnd)?)?;
+    assert!(device.active());
     compare_edits(hwnd, device.line(hwnd)?, device.line(hwnd)?)?;
     assert!(device.active());
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone on a Windows desktop with TSF"]
+fn seeded_reverse_scroll_reuses_wrapped_color_text() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    compare_returns(hwnd, &Line::interactive(hwnd)?)
+}
+
+fn compare_returns(hwnd: HWND, line: &Line) -> Result<()> {
+    use exact_windows_editor::tsf::Motion;
+
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let colors = "불🔥떡🍡호랑이🐯콩🌱";
+    for (phrase, copies) in [(colors, 55), (colors, 450), ("🦊 Latin עברית كتب ", 2048)] {
+        let text = phrase.repeat(copies);
+        for dpi in [96, 120, 144, 192] {
+            let store = Store::multiline(hwnd, Document::new(field, 1, &text).unwrap());
+            store.enable_history();
+            let picture = || -> Result<_> {
+                let spans = store.visible_spans()?;
+                let row = store.span_rects(spans[0].clone())?[0];
+                let hit = store.span_at(POINT {
+                    x: row.left + 2,
+                    y: row.top + 2,
+                })?;
+                Ok((spans, row, hit, read_field(hwnd, &store)?))
+            };
+            let scroll = |step| line.draw_cost(&store, AREA, dpi, step);
+            line.paint_for_navigation(&store, AREA, dpi, Motion::Home)?;
+            let first = picture()?;
+            assert_eq!(scroll(1)?, (0, false));
+            let second = picture()?;
+            assert_ne!(second.0, first.0);
+            assert_eq!(scroll(1)?, (0, false));
+            assert_ne!(store.visible_spans()?, second.0);
+            for expected in [&second, &first] {
+                assert_eq!(scroll(-1)?, (0, true), "{copies} copies at {dpi} DPI");
+                assert!(&picture()? == expected);
+            }
+
+            // An undo view takes priority over a scroll position.
+            store.insert("X")?;
+            line.paint_for_navigation(&store, AREA, dpi, Motion::Home)?;
+            let edited = picture()?;
+            assert!(edited != first);
+            assert_eq!(scroll(1)?, (0, false));
+            assert_eq!(scroll(-1)?, (0, true));
+            assert!(picture()? == edited);
+
+            // With two undo groups there is no space left for a scroll.
+            store.insert("Y")?;
+            line.paint_for_navigation(&store, AREA, dpi, Motion::Home)?;
+            assert_eq!(scroll(1)?, (0, false));
+            assert_eq!(scroll(-1)?, (0, false));
+            for expected in [&edited, &first] {
+                assert!(store.undo()?);
+                assert_eq!(scroll(0)?, (0, true));
+                assert!(&picture()? == expected);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -945,6 +1158,16 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     compare_selections(hwnd, &line, &full)?;
     let mixed = "👍👍🏾👍🏻❤️🎶🤝 אבג e\u{301}\u{323} 👩🏾‍🔬 불🔥떡🍡 ".repeat(15);
     compare_scroll(hwnd, &line, &full, AREA, &mixed)?;
+    // A three-row turn can expose ink from both neighbouring rows.
+    let area = RECT {
+        right: 399,
+        bottom: 123,
+        ..AREA
+    };
+    let notes: String = (1..=24)
+        .map(|n| format!("{n} 불🔥떡🍡호랑이🐯콩🌱 👩🏾‍🔬 e\u{301} "))
+        .collect();
+    compare_scroll(hwnd, &line, &full, area, &notes)?;
     let end = [
         "a",
         "a\u{301}\u{302}\u{303}\u{304}",
@@ -1072,9 +1295,13 @@ fn compare_selections(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
     ];
     // Shrink across the bidi boundary, collapse, then reverse at the same anchor.
     let short = [5..5, 3..5, 0..5, 2..5, 5..5, 5..6, 5..10, 5..7, 5..5, 0..5];
+    let sparse = "Latin עברית كتب ".repeat(4096) + " 🦊";
+    let last = sparse.encode_utf16().count();
+    let extend = [last..last, last - 2..last, last - 7..last, last - 15..last];
     for (text, wrap, ranges) in [
         ("🦊 a אב e\u{301} Z", false, &short[..]),
         (text.as_str(), true, &wrapped[..]),
+        (sparse.as_str(), true, &extend[..]),
     ] {
         let open = || Store::open(hwnd, Document::new(field, 1, text).unwrap(), wrap, None);
         let store = open();
@@ -1084,8 +1311,10 @@ fn compare_selections(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
                 let reference = open();
                 store.select_span(range.clone())?;
                 reference.select_span(range.clone())?;
-                let actual = sample(hwnd, &store, line, dpi)?;
-                let expected = sample(hwnd, &reference, full, dpi)?;
+                layout::draw_at(hwnd, line, &store, AREA, dpi)?;
+                let actual = read_field(hwnd, &store)?;
+                layout::draw_at(hwnd, full, &reference, AREA, dpi)?;
+                let expected = read_field(hwnd, &reference)?;
                 assert!(actual == expected, "stale selection {range:?} at {dpi} DPI");
                 if let Some(last) = previous {
                     assert!(actual.2 != last, "unchanged ink at {range:?}");
@@ -1131,7 +1360,7 @@ fn compare_scroll(hwnd: HWND, line: &Line, full: &Line, area: RECT, text: &str) 
         let start = store.visible_spans()?;
         compare(1)?;
         assert_ne!(store.visible_spans()?, start);
-        for turn in [1, -1, -1] {
+        for turn in [1, -1, -1, 3, -3] {
             compare(turn)?;
         }
         assert_eq!(store.visible_spans()?, start);

@@ -570,3 +570,169 @@ fn seeded_prose_before_a_fence_keeps_its_own_styles() {
     source.replace_range(cut..end, "## Visit\n");
     check_styles(&doc, &source, "remove opener");
 }
+
+#[test]
+fn seeded_tables_keep_neighboring_markdown_sections_local() {
+    let section = "## Day\r\n*Report* 🦊\r\nStatus *pending\r\n";
+    let side = section.repeat(40);
+    let table = "City | Visits\r\n-- | --\r\n~~~ | *two*\r\n";
+    let mut source = format!("{side}{table}{side}");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let initial = doc.markdown().unwrap();
+    assert_eq!(initial.context(61), 60..63);
+    assert_eq!(initial.context(122), 122..123);
+    assert_eq!(initial.context(184), 183..186);
+
+    let mut replace = |range: std::ops::Range<usize>, add: &str| {
+        let units = |at| source[..at].encode_utf16().count();
+        doc.replace(units(range.start)..units(range.end), add)
+            .unwrap();
+        source.replace_range(range, add);
+        check_styles(&doc, &source, add);
+        doc.markdown().unwrap()
+    };
+    let after = side.len() + table.len();
+    for (offset, line) in [(0, 61), (after, 184)] {
+        let at = offset + 20 * section.len() + "## Day\r\n*".len();
+        let view = replace(at..at + 1, "X");
+        assert_eq!(view.context(line), line - 1..line + 2);
+    }
+    for (old, next) in [("## Day", "## Day | *more*"), ("## Day | *more*", "## Day")] {
+        replace(after..after + old.len(), next);
+    }
+    let rule = side.len() + "City | Visits\r\n".len();
+    for ch in ["X", "-"] {
+        replace(rule..rule + 1, ch);
+    }
+    // Without the table the tildes open a code fence.
+    let start = side.len() - 2 * section.len();
+    replace(start..rule + "-- | --".len(), "## Join");
+    assert_eq!(initial.context(184), 183..186);
+}
+
+#[test]
+fn seeded_pipe_before_a_table_moves_its_header() {
+    let prefix = "A plain line\n".repeat(96);
+    let before = "*City Count*";
+    let after = "*City | Count*";
+    let mut source = format!("{prefix}{before}\n-- | --\n-- | --\nParis | 2\n");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    assert_eq!(doc.markdown().unwrap().context(48), 32..64);
+    let at = prefix.len();
+    for (old, new) in [(before, after), (after, before)] {
+        doc.replace(at..at + old.len(), new).unwrap();
+        source.replace_range(at..at + old.len(), new);
+        check_styles(&doc, &source, new);
+    }
+}
+
+#[test]
+fn seeded_table_rows_keep_cell_styles_until_the_table_ends() {
+    let row = "| *Report* | 🦊 [link](url) |\r\n";
+    let prefix = format!("Title | Notes\r\n:-- | --:\r\n{}", row.repeat(80));
+    let mut source = format!("{prefix}# Name | **bold**\r\n~~~ | *plain*\n{row}## End\n");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let original = doc.markdown().unwrap();
+    let at = prefix.encode_utf16().count();
+    let mut prior = "# Name | **bold**";
+    for (text, table) in [
+        ("# Name | **bold**", true),
+        ("# *one | two*", true),
+        ("| *one\\|two* | [^a]", true),
+        ("- [x] 東京 | ~~past~~\n| next | `now`", true),
+        ("# Name", false),
+        ("# Name | **bold**", true),
+        ("", false),
+        ("- [ ] *a\\|b*", true),
+        ("| end |", true),
+    ] {
+        doc.replace(at..at + prior.encode_utf16().count(), text)
+            .unwrap();
+        source.replace_range(prefix.len()..prefix.len() + prior.len(), text);
+        prior = text;
+        check_styles(&doc, &source, text);
+        let mut view = doc.markdown().unwrap();
+        assert_eq!(view.context(81), 81..82);
+        if table {
+            assert_eq!(view.context(82), 82..83);
+        }
+        let following = 84 + text.matches('\n').count();
+        assert_eq!(view.line(following).iter().any(|s| s.italic), table);
+    }
+    let rule = "Title | Notes\r\n".len();
+    doc.replace(rule..rule + 1, "X").unwrap();
+    source.replace_range(rule..rule + 1, "X");
+    check_styles(&doc, &source, "break the table rule");
+    assert_eq!(original.context(82), 82..83);
+}
+
+#[test]
+fn seeded_literal_pipes_allow_local_edits_until_a_table_forms() {
+    let line = "*Report* | Visits\n";
+    let mut source = line.repeat(160);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let at = 64 * line.len();
+    let rule = "|--|--|\n";
+    for add in [rule, ""] {
+        let end = if add.is_empty() { at + rule.len() } else { at };
+        doc.replace(at..end, add).unwrap();
+        source.replace_range(at..end, add);
+        check_styles(&doc, &source, add);
+        let view = doc.markdown().unwrap();
+        if add.is_empty() {
+            assert!(view.context(96).len() <= 64);
+        } else {
+            assert_eq!(view.context(96), 96..97);
+        }
+    }
+}
+
+#[test]
+fn seeded_find_italic_uses_the_live_utf16_styles_in_either_direction() {
+    let text = "🦊 *one*\r\n\r\n~~~\n*fake*\n~~~\n\n*two*!";
+    let mut doc = Document::new(FIELD, 1, text).unwrap().with_markdown();
+    let len = doc.units();
+    let two = len - 5..len - 2;
+    let mut view = doc.markdown().unwrap();
+    assert_eq!(view.find_italic(0..len, true, false), Some(4..7));
+    assert_eq!(view.find_italic(0..len, true, true), Some(two.clone()));
+    for backward in [false, true] {
+        assert_eq!(view.find_italic(5..6, true, backward), Some(5..6));
+        assert_eq!(view.find_italic(4..7, false, backward), None);
+        assert_eq!(view.find_italic(4..4, true, backward), Some(4..4));
+        assert_eq!(view.find_italic(7..7, false, backward), Some(7..7));
+        assert_eq!(
+            view.find_italic(6..two.start + 1, false, backward),
+            Some(7..two.start)
+        );
+        assert_eq!(view.find_italic(7..two.start, true, backward), None);
+    }
+    let nested = Document::new(FIELD, 1, "*a **bold** b*")
+        .unwrap()
+        .with_markdown();
+    let mut combined = nested.markdown().unwrap();
+    for backward in [false, true] {
+        assert_eq!(combined.find_italic(0..14, true, backward), Some(1..13));
+        assert_eq!(combined.find_italic(2..12, false, backward), None);
+    }
+    doc.replace(3..4, " ").unwrap();
+    assert_eq!(
+        doc.markdown().unwrap().find_italic(0..len, true, false),
+        Some(two)
+    );
+    assert_eq!(view.find_italic(0..len, true, false), Some(4..7));
+}
+
+#[test]
+fn seeded_italic_search_leaves_plain_groups_at_both_ends() {
+    let plain = "ordinary words\n".repeat(128);
+    let text = format!("{plain}\n*middle*\n\n{plain}");
+    let doc = Document::new(FIELD, 1, &text).unwrap().with_markdown();
+    let mut view = doc.markdown().unwrap();
+    let start = plain.len() + 2;
+    for backward in [false, true] {
+        let found = view.find_italic(0..doc.units(), true, backward);
+        assert_eq!(found, Some(start..start + 6));
+        assert_eq!(view.find_italic(0..start, true, backward), None);
+    }
+}
