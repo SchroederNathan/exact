@@ -8,7 +8,7 @@ use exact_plan::{
     BindingKind, BindingsRow, Code, EventKind, NodesId, NodesRow, Opcode, Plan, StrId,
 };
 
-pub(super) fn svg_part(n: &exact_plan::NodesRow) -> bool {
+pub(super) fn svg_part(n: &NodesRow) -> bool {
     NodeType::from_wire(n.node_type).is_some_and(|ty| ty == NodeType::SvgGroup || ty.is_svg_shape())
 }
 
@@ -28,32 +28,41 @@ pub(super) fn enclosing(p: &Plan, n: NodesId) -> Option<NodesId> {
     enclosing_row(p, &p.node(n))
 }
 
-pub(super) fn enclosing_row(p: &Plan, node: &exact_plan::NodesRow) -> Option<NodesId> {
-    if node.parent.is_some() {
-        return node.parent;
+pub(super) fn enclosing_row(p: &Plan, node: &NodesRow) -> Option<NodesId> {
+    let (mut parent, mut arm) = (node.parent, node.arm);
+    while parent.is_none() {
+        let region = p.region(p.arm(arm?).region);
+        (parent, arm) = (region.parent, region.arm);
     }
-    let mut arm = node.arm;
-    while let Some(a) = arm {
-        let region = p.region(p.arm(a).region);
-        if region.parent.is_some() {
-            return region.parent;
-        }
-        arm = region.arm;
-    }
-    None
+    parent
 }
 
 pub(super) fn literal_string(p: &Plan, code: Code) -> Option<&str> {
     crate::direct(&p.code_at(code), Opcode::Str).map(|id| p.str(StrId(id)))
 }
 
+// Preserve wire order so callers can check every writer or read the last one.
+fn bindings<'p>(p: &'p Plan, n: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'p {
+    n.bindings.iter().map(|id| p.binding(id))
+}
+
+fn props<'p>(p: &'p Plan, n: &NodesRow, key: PropId) -> impl Iterator<Item = BindingsRow> + 'p {
+    bindings(p, n).filter(move |b| b.kind == BindingKind::Prop && b.id == key as u16)
+}
+
+pub(super) fn style_rows<'p>(
+    p: &'p Plan,
+    node: &NodesRow,
+    key: StyleId,
+) -> impl Iterator<Item = BindingsRow> + 'p {
+    bindings(p, node).filter(move |b| b.kind == BindingKind::Style && b.id == key as u16)
+}
+
 pub(super) fn styles<'p>(
     p: &'p Plan,
     node: &NodesRow,
 ) -> impl Iterator<Item = (StyleId, BindingsRow)> + 'p {
-    node.bindings
-        .iter()
-        .map(|id| p.binding(id))
+    bindings(p, node)
         .filter(|b| b.kind == BindingKind::Style)
         .filter_map(|b| Some((StyleId::from_bit(b.id.into())?, b)))
 }
@@ -101,7 +110,7 @@ pub(super) fn native_paragraph<const SELECT: u32>(
 pub(super) fn foreground_text(
     plan: &Plan,
     id: NodesId,
-    opt_out: &impl Fn(exact_plan::BindingsId, &exact_plan::BindingsRow) -> Option<bool>,
+    opt_out: &impl Fn(exact_plan::BindingsId, &BindingsRow) -> Option<bool>,
 ) -> bool {
     use crate::vocab::StyleId as S;
     let node = plan.node(id);
@@ -219,22 +228,18 @@ impl Site {
     }
 
     /// The build selects the editor from the same declaration that supplies its field hints.
-    pub fn growing_textarea(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    pub fn growing_textarea(p: &Plan, node: &NodesRow) -> bool {
         node.node_type == NodeType::TextInput as u8
-            && node.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                b.kind == BindingKind::Style
-                    && b.id == crate::vocab::StyleId::FieldSizing as u16
-                    && crate::direct(&p.code_at(b.expr), Opcode::Str)
-                        .is_some_and(|s| p.str(StrId(s)) == "content")
-            })
+            && style_rows(p, node, StyleId::FieldSizing)
+                .any(|b| literal_string(p, b.expr) == Some("content"))
     }
 
     /// The site with the product's style and clip links; admission through the same
     /// links has refused a plan that needs one the product lacks.
     pub fn with_styles(
         p: &Plan,
-        id: exact_plan::NodesId,
-        styles: Option<crate::StyleLink>,
+        id: NodesId,
+        parse: Option<crate::StyleLink>,
         clips: Option<&'static crate::ClipUnit>,
     ) -> Self {
         let node = p.node(id);
@@ -244,18 +249,12 @@ impl Site {
             clips: axes(clips, p, &node) == [true, true],
             #[cfg(exact_native)]
             content_sizing: Self::growing_textarea(p, &node),
-            placeholder_colour: node
-                .bindings
-                .iter()
-                .map(|id| p.binding(id))
-                .filter(|b| {
-                    b.kind == BindingKind::Style
-                        && b.id == crate::vocab::StyleId::PlaceholderColor as u16
-                })
+            placeholder_colour: style_rows(p, &node, StyleId::PlaceholderColor)
                 .last()
                 .and_then(|b| {
-                    let id = crate::direct(&p.code_at(b.expr), Opcode::Str)?;
-                    match styles?(p, &b, &exact_plan::Value::str(p.str(StrId(id))))? {
+                    let parse = parse?;
+                    let value = exact_plan::Value::str(literal_string(p, b.expr)?);
+                    match parse(p, &b, &value)? {
                         crate::Declaration::PlaceholderColour(pair) => Some(pair),
                         _ => None,
                     }
@@ -274,18 +273,9 @@ impl Site {
         {
             return false;
         }
-        let mut found = false;
-        for id in p.node(NodesId(self.declaration)).bindings.iter() {
-            let b = p.binding(id);
-            if b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::BackgroundColor as u16
-            {
-                if b.written {
-                    return false;
-                }
-                found = true;
-            }
-        }
-        found
+        let node = p.node(NodesId(self.declaration));
+        let mut backgrounds = style_rows(p, &node, StyleId::BackgroundColor).peekable();
+        backgrounds.peek().is_some() && backgrounds.all(|b| !b.written)
     }
 
     /// The literal control type, read from the plan the site was made from.
@@ -294,7 +284,7 @@ impl Site {
     }
 }
 
-pub(super) fn press_handler(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+pub(super) fn press_handler(p: &Plan, node: &NodesRow) -> bool {
     node.handlers
         .iter()
         .any(|id| p.handler(id).event == EventKind::Press)
@@ -302,17 +292,17 @@ pub(super) fn press_handler(p: &Plan, node: &exact_plan::NodesRow) -> bool {
 
 pub(super) const BUTTON_METRICS: bool = cfg!(any(not(exact_core_product), exact_button_metrics));
 
-fn control_size(b: &exact_plan::BindingsRow) -> bool {
-    b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::ControlSize as u16
+fn control_size(b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Style && b.id == StyleId::ControlSize as u16
 }
 
 /// The grouped sheet carries a switch metric for the Mac. It never
 /// contributes a button operand, even in a plan with sized buttons.
-pub fn implicit_control_size(b: &exact_plan::BindingsRow) -> bool {
+pub fn implicit_control_size(b: &BindingsRow) -> bool {
     !b.written && control_size(b)
 }
 
-pub fn button_size_binding(b: &exact_plan::BindingsRow) -> bool {
+pub fn button_size_binding(b: &BindingsRow) -> bool {
     b.written && control_size(b)
 }
 
@@ -321,13 +311,12 @@ pub fn needs_button_metrics(p: &Plan) -> bool {
 }
 
 /// The layout operand of a directly authored button size.
-pub fn button_size(p: &Plan, b: &exact_plan::BindingsRow) -> Option<u32> {
-    let id = crate::direct(&p.code_at(b.expr), Opcode::Str)?;
-    button_size_word(p, p.str(StrId(id)))
+pub fn button_size(p: &Plan, b: &BindingsRow) -> Option<u32> {
+    button_size_word(p, literal_string(p, b.expr)?)
 }
 
 /// Visit each known size. An open binding or an unsupported size fails admission.
-pub fn button_sizes(p: &Plan, b: &exact_plan::BindingsRow, mut visit: impl FnMut(u32)) -> bool {
+pub fn button_sizes(p: &Plan, b: &BindingsRow, mut visit: impl FnMut(u32)) -> bool {
     crate::binding_closed_values(p, b, |value| {
         button_size_word(p, value.as_str()?).map(&mut visit)
     })
@@ -355,25 +344,16 @@ pub fn measured_button_style(word: &str) -> Option<u32> {
     exact_core::layout_seam::measured_button_ordinal(index as u32 + 1)
 }
 
-pub(super) fn control_sizing<const SELECT: u32>(
-    p: &Plan,
-    n: &exact_plan::NodesRow,
-    b: &exact_plan::BindingsRow,
-) -> bool {
+pub(super) fn control_sizing<const SELECT: u32>(p: &Plan, n: &NodesRow, b: &BindingsRow) -> bool {
     if !b.written {
         return SELECT & crate::LISTS != 0
             && form_control(p, n) == Some(LayoutKind::Switch)
-            && crate::direct(&p.code_at(b.expr), Opcode::Str)
-                .is_some_and(|id| p.str(StrId(id)) == "-exact-grouped-switch-size");
+            && literal_string(p, b.expr) == Some("-exact-grouped-switch-size");
     }
     BUTTON_METRICS
         && button(p, n)
         && button_sizes(p, b, |_| {})
-        && n.bindings.iter().all(|id| {
-            let style = p.binding(id);
-            if style.kind != BindingKind::Prop || style.id != PropId::ButtonStyle as u16 {
-                return true;
-            }
+        && props(p, n, PropId::ButtonStyle).all(|style| {
             let mut valid = true;
             crate::closed_string_words(p, &style, |word| {
                 valid &= measured_button_style(word).is_some();
@@ -381,42 +361,32 @@ pub(super) fn control_sizing<const SELECT: u32>(
         })
 }
 
-pub(super) fn editor_sizing(
-    plan: &Plan,
-    node: &exact_plan::NodesRow,
-    binding: &exact_plan::BindingsRow,
-) -> bool {
+pub(super) fn editor_sizing(plan: &Plan, node: &NodesRow, binding: &BindingsRow) -> bool {
     if node.node_type != NodeType::TextInput as u8
         || literal_prop(plan, node, PropId::SemanticTag)
             .is_none_or(|tag| plan.str(tag) != "textarea")
     {
         return false;
     }
-    let value = crate::direct(&plan.code_at(binding.expr), Opcode::Str).map(|s| plan.str(StrId(s)));
-    if binding.id == crate::vocab::StyleId::Resize as u16 {
+    let value = literal_string(plan, binding.expr);
+    if binding.id == StyleId::Resize as u16 {
         return value == Some("none");
     }
     match value {
         Some("fixed") => true,
         Some("content") => {
-            node.bindings
-                .iter()
-                .map(|b| plan.binding(b))
-                .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Value as u16)
+            props(plan, node, PropId::Value).next().is_some()
                 && node
                     .handlers
                     .iter()
-                    .any(|h| plan.handler(h).event == exact_plan::EventKind::Input)
+                    .any(|h| plan.handler(h).event == EventKind::Input)
         }
         _ => false,
     }
 }
 
-pub(super) fn literal_prop(p: &Plan, node: &exact_plan::NodesRow, prop: PropId) -> Option<StrId> {
-    node.bindings
-        .iter()
-        .map(|id| p.binding(id))
-        .filter(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+pub(super) fn literal_prop(p: &Plan, node: &NodesRow, prop: PropId) -> Option<StrId> {
+    props(p, node, prop)
         .last()
         .and_then(|b| crate::direct(&p.code_at(b.expr), Opcode::Str))
         .map(StrId)
@@ -424,34 +394,31 @@ pub(super) fn literal_prop(p: &Plan, node: &exact_plan::NodesRow, prop: PropId) 
 /// A pressable that may lay out as a button box: any pressable without a literal
 /// destination. One with a computed destination starts as a button box and switches to
 /// `LayoutKind::Link` whenever `href` is set.
-pub fn button_box(p: &Plan, n: &exact_plan::NodesRow) -> bool {
+pub fn button_box(p: &Plan, n: &NodesRow) -> bool {
     n.node_type == NodeType::Pressable as u8 && literal_prop(p, n, PropId::Href).is_none()
 }
-pub(super) fn dialog_block(p: &Plan, n: &exact_plan::NodesRow) -> bool {
+pub(super) fn dialog_block(p: &Plan, n: &NodesRow) -> bool {
     n.node_type == NodeType::View as u8
         && literal_prop(p, n, PropId::SemanticTag).is_some_and(|id| p.str(id) == "dialog")
 }
-pub(super) fn view_kind(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+pub(super) fn view_kind(p: &Plan, n: &NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::View as u8 {
         return None;
     }
     let (mut tag, mut popover, mut sticky) = (None, false, false);
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
+    for b in bindings(p, n) {
         if b.kind == BindingKind::Prop {
             if b.id == PropId::SemanticTag as u16 {
-                tag = crate::direct(&p.code_at(b.expr), Opcode::Str).map(StrId);
+                tag = literal_string(p, b.expr);
             } else if b.id == PropId::Popover as u16 {
                 popover = crate::direct(&p.code_at(b.expr), Opcode::Str).is_some();
             }
-        } else if b.written
-            && b.kind == BindingKind::Style
-            && b.id == crate::vocab::StyleId::PositionType as u16
+        } else if b.written && b.kind == BindingKind::Style && b.id == StyleId::PositionType as u16
         {
-            sticky = crate::direct(&p.code_at(b.expr), Opcode::Str)
-                .is_some_and(|s| p.str(StrId(s)) == "sticky");
+            sticky = literal_string(p, b.expr) == Some("sticky");
         }
     }
-    match tag.map(|id| p.str(id)) {
+    match tag {
         Some("dialog") => Some(LayoutKind::Dialog),
         _ if popover && !sticky => Some(LayoutKind::Popover),
         Some(tag) => table_tag(tag),
@@ -470,13 +437,13 @@ fn table_tag(tag: &str) -> Option<LayoutKind> {
         _ => return None,
     })
 }
-pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+pub(crate) fn table_part(p: &Plan, n: &NodesRow) -> Option<LayoutKind> {
     (n.node_type == NodeType::View as u8)
         .then(|| literal_prop(p, n, PropId::SemanticTag))
         .flatten()
         .and_then(|tag| table_tag(p.str(tag)))
 }
-pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+pub(super) fn form_control(p: &Plan, n: &NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::Control as u8 {
         return None;
     }
@@ -516,24 +483,26 @@ pub fn file_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
     })
 }
 
-pub(super) fn button(p: &Plan, n: &exact_plan::NodesRow) -> bool {
+pub(super) fn button(p: &Plan, n: &NodesRow) -> bool {
     n.node_type == NodeType::Control as u8
         && literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "button")
 }
 /// The initial progress kind. A timed bar becomes indeterminate when
 /// its endpoints no longer define a valid interval.
-pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+pub(super) fn progress(p: &Plan, n: &NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::Control as u8
         || !literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "progress")
     {
         return None;
     }
     let mut determinate = false;
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
+    for b in bindings(p, n) {
         if b.kind == BindingKind::Prop
             && (b.id == PropId::Value as u16 || b.id == PropId::Start as u16)
         {
-            if may_emit_none(&p.code_at(b.expr)) {
+            if exact_plan::bytecode::instructions_of(p.read_code_at(b.expr).0)
+                .any(|i| i.map_or(true, |ins| ins.op == Opcode::None))
+            {
                 return None;
             }
             determinate = true;
@@ -546,41 +515,22 @@ pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind>
     })
 }
 
-fn may_emit_none(mut code: &[u8]) -> bool {
-    use exact_plan::Operand;
-    while let Some((&tag, rest)) = code.split_first() {
-        let Some(op) = Opcode::from_wire(tag) else {
-            return true;
-        };
-        if op == Opcode::None {
-            return true;
-        }
-        code = rest;
-        for operand in op.operands() {
-            let width = match operand {
-                Operand::U8 | Operand::Enum(_) => 1,
-                Operand::U16 => 2,
-                Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-                Operand::F64 => 8,
-            };
-            if code.len() < width {
-                return true;
-            }
-            code = &code[width..];
-        }
-    }
-    false
-}
-
 /// Whether the node's clipping needs the clip lowering: a scroll view, or an
 /// overflow declaration on any node.
-pub fn needs_clips(p: &Plan, n: &exact_plan::NodesRow) -> bool {
-    use crate::vocab::{NodeType, StyleId};
+pub fn needs_clips(p: &Plan, n: &NodesRow) -> bool {
     NodeType::from_wire(n.node_type).is_some_and(NodeType::scrolls_by_default)
-        || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-            b.kind == BindingKind::Style
-                && (b.id == StyleId::OverflowX as u16 || b.id == StyleId::OverflowY as u16)
-        })
+        || bindings(p, n).any(|b| overflow_axis(&b).is_some())
+}
+
+fn overflow_axis(b: &BindingsRow) -> Option<usize> {
+    if b.kind != BindingKind::Style {
+        return None;
+    }
+    if b.id == StyleId::OverflowX as u16 {
+        Some(0)
+    } else {
+        (b.id == StyleId::OverflowY as u16).then_some(1)
+    }
 }
 
 /// The bound horizontal axes used by nodes and whether any belongs to a list.
@@ -603,9 +553,8 @@ pub fn bound_overflows(p: &Plan) -> (Vec<bool>, bool) {
 }
 
 /// Only a computed X axis can defer admission until a node uses it.
-pub fn bound_overflow(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
-    b.kind == BindingKind::Style
-        && b.id == crate::vocab::StyleId::OverflowX as u16
+pub fn bound_overflow(p: &Plan, b: &BindingsRow) -> bool {
+    overflow_axis(b) == Some(0)
         && matches!(
             crate::code::Scan::default().literal(&p.code_at(b.expr)),
             Err(crate::code::ExpressionError::Opcode(_))
@@ -613,30 +562,20 @@ pub fn bound_overflow(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
 }
 
 /// The clipped axes through the product's clip link; a node that needs none clips nothing.
-pub(super) fn axes(
-    clips: Option<&'static crate::ClipUnit>,
-    p: &Plan,
-    n: &exact_plan::NodesRow,
-) -> [bool; 2] {
+pub(super) fn axes(clips: Option<&'static crate::ClipUnit>, p: &Plan, n: &NodesRow) -> [bool; 2] {
     clips.map_or([false; 2], |unit| (unit.axes)(p, n))
 }
 
 // Horizontal input can only move right from the start of the scrollport.
 fn scrolls_right(p: &Plan, mut id: NodesId, all_ltr: &mut Option<bool>) -> bool {
-    let direction = |b: &exact_plan::BindingsRow| {
-        b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::Direction as u16
-    };
-    let ltr = |b: exact_plan::BindingsRow| {
-        crate::direct(&p.code_at(b.expr), Opcode::Str).is_some_and(|id| p.str(StrId(id)) == "ltr")
-            && crate::theme::any_token(p, "ltr").is_none()
+    let direction =
+        |b: &BindingsRow| b.kind == BindingKind::Style && b.id == StyleId::Direction as u16;
+    let ltr = |b: BindingsRow| {
+        literal_string(p, b.expr) == Some("ltr") && crate::theme::any_token(p, "ltr").is_none()
     };
     loop {
         let node = p.node(id);
-        let mut rows = node
-            .bindings
-            .iter()
-            .map(|id| p.binding(id))
-            .filter(direction);
+        let mut rows = bindings(p, &node).filter(direction);
         if let Some(b) = rows.next() {
             return rows.next().is_none() && ltr(b);
         }
@@ -652,16 +591,16 @@ fn scrolls_right(p: &Plan, mut id: NodesId, all_ltr: &mut Option<bool>) -> bool 
 
 // A native host can report vertical movement if any leaf extends below the row.
 // An id can make the row a search result whose controller replaces its height.
-fn frame_height(p: &Plan, n: &exact_plan::NodesRow, port: bool) -> Option<f64> {
-    use crate::vocab::StyleId::{self, *};
+fn frame_height(p: &Plan, n: &NodesRow, port: bool) -> Option<f64> {
+    use StyleId::*;
     let node = NodeType::from_wire(n.node_type)?;
     if !port && !matches!(node, NodeType::View | NodeType::Text) {
         return None;
     }
     let mut height = None;
     let mut fixed = n.parent.is_none() && n.arm.is_none();
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
-        let word = || crate::direct(&p.code_at(b.expr), Opcode::Str).map(|id| p.str(StrId(id)));
+    for b in bindings(p, n) {
+        let word = || literal_string(p, b.expr);
         if b.kind == BindingKind::Prop {
             match PropId::from_wire(b.id)? {
                 PropId::TestId | PropId::AccessibilityLabel => {}
@@ -721,9 +660,7 @@ pub(super) fn horizontal_ports<const LISTS: bool>(p: &Plan, children: &[usize]) 
         .iter()
         .enumerate()
         .map(|(i, n)| {
-            if n.bindings
-                .iter()
-                .any(|id| bound_overflow(p, &p.binding(id)))
+            if bindings(p, &n).any(|b| bound_overflow(p, &b))
                 && horizontal_port::<LISTS>(p, NodesId(i as u32), &mut all_ltr)
             {
                 frame_height(p, &n, true)
@@ -754,7 +691,7 @@ pub(super) fn horizontal_ports<const LISTS: bool>(p: &Plan, children: &[usize]) 
 
 // Hosts apply nonnegative offsets from the physical origin. Open values
 // are checked when the driver converts the resolved style.
-pub(super) fn reverses_scroll(p: &Plan, binding: &exact_plan::BindingsRow) -> bool {
+pub(super) fn reverses_scroll(p: &Plan, binding: &BindingsRow) -> bool {
     use exact_core::style_ir::FlexDirection;
     let mut reversed = false;
     // An omitted declaration in a conditional class clears the property.
@@ -772,7 +709,6 @@ pub(super) fn reverses_scroll(p: &Plan, binding: &exact_plan::BindingsRow) -> bo
 // Scroll input takes the horizontal extent of a flex row. A literal hidden Y
 // keeps the published clip on both axes for either scrolling X keyword.
 fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Option<bool>) -> bool {
-    use crate::vocab::StyleId;
     let n = p.node(id);
     let list = match NodeType::from_wire(n.node_type) {
         Some(NodeType::ScrollView) => false,
@@ -780,11 +716,10 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
         _ => return false,
     };
     let unthemed = |word| crate::theme::any_token(p, word).is_none();
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
+    for b in bindings(p, &n) {
         if b.kind == BindingKind::Style
             && b.id == StyleId::JustifyContent as u16
-            && !crate::direct(&p.code_at(b.expr), Opcode::Str).is_some_and(|id| {
-                let word = p.str(StrId(id));
+            && !literal_string(p, b.expr).is_some_and(|word| {
                 matches!(word, "flex-start" | "start" | "normal") && unthemed(word)
             })
         {
@@ -798,11 +733,7 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
         }
     }
     let unique = |key: StyleId| {
-        let mut rows = n
-            .bindings
-            .iter()
-            .map(|id| p.binding(id))
-            .filter(|b| b.kind == BindingKind::Style && b.id == key as u16);
+        let mut rows = style_rows(p, &n, key);
         let row = rows.next()?;
         rows.next().is_none().then_some(row)
     };
@@ -842,29 +773,24 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
         unique(key)
             // Scroll layout replaces an implied Y axis with auto.
             .filter(|b| key != StyleId::OverflowY || b.written)
-            .and_then(|b| crate::direct(&p.code_at(b.expr), Opcode::Str))
-            .is_some_and(|id| p.str(StrId(id)) == word && unthemed(word))
+            .and_then(|b| literal_string(p, b.expr))
+            == Some(word)
+            && unthemed(word)
     })
 }
 
 /// Resolve the two authored axes with the kernel rule and the scroll node's default.
-pub(super) fn clip_axes(p: &Plan, n: &exact_plan::NodesRow) -> [bool; 2] {
-    use crate::vocab::{NodeType, Overflow, StyleId};
+pub(super) fn clip_axes(p: &Plan, n: &NodesRow) -> [bool; 2] {
+    use crate::vocab::Overflow;
     let mut axes = [Overflow::Visible; 2];
     if NodeType::from_wire(n.node_type).is_some_and(NodeType::scrolls_by_default) {
         axes[1] = Overflow::Auto;
     }
-    for id in n.bindings.iter() {
-        let b = p.binding(id);
-        if b.kind != BindingKind::Style
-            || !(b.id == StyleId::OverflowX as u16 || b.id == StyleId::OverflowY as u16)
-        {
-            continue;
-        }
-        if let Some(v) = crate::direct(&p.code_at(b.expr), Opcode::Str)
-            .and_then(|id| Overflow::from_name(p.str(StrId(id))))
-        {
-            axes[usize::from(b.id == StyleId::OverflowY as u16)] = v;
+    for b in bindings(p, n) {
+        if let Some(axis) = overflow_axis(&b) {
+            if let Some(v) = literal_string(p, b.expr).and_then(Overflow::from_name) {
+                axes[axis] = v;
+            }
         }
     }
     let [x, y] = axes;
@@ -878,7 +804,7 @@ pub(super) fn clip_axes(p: &Plan, n: &exact_plan::NodesRow) -> [bool; 2] {
 /// button box, or the kind its node type lowers to.
 pub(super) fn selected_layout_kind<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    n: &exact_plan::NodesRow,
+    n: &NodesRow,
 ) -> Option<LayoutKind> {
     let ty = NodeType::from_wire(n.node_type);
     let special = match ty {
