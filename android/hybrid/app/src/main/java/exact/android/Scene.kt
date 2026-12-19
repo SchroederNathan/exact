@@ -10,6 +10,8 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 
+private const val TRACK_MOUNTS = EXACT_NATIVE_VIEWS_ENABLED || LAYOUT_PANS || HAS_IMAGE_ERRORS
+
 const val KIND_BOX = 0
 const val KIND_TEXT = 1
 const val KIND_PRESSABLE = 2
@@ -478,7 +480,7 @@ class SceneState : CanvasPanState() {
         axTopologyChanged = !trackAx || whole || removedIds.isNotEmpty() || !oldRoots.contentEquals(roots)
 
         var savedScrolls: HashMap<Int, SavedScroll>? = null
-        val savedMounts = if (whole && generation == previousGeneration) {
+        val savedMounts = if (TRACK_MOUNTS && whole && generation == previousGeneration) {
             survivingMounts(removedIds, renewedIds)
         } else null
         val priorFields = beginFieldMounts(whole)
@@ -632,8 +634,10 @@ class SceneState : CanvasPanState() {
                 if (node.generation != nextGeneration && id in gestureNodeIds) gesturesChanged = true
                 node.generation = nextGeneration
                 node.kind = buf.get().toInt() and 0xFF
-                val prior = savedMounts?.get(id)
-                if (prior?.first == nextGeneration) node.mountedAt = prior.second
+                if (TRACK_MOUNTS) {
+                    val prior = savedMounts?.get(id)
+                    if (prior?.first == nextGeneration) node.mountedAt = prior.second
+                }
                 node.role = buf.get().toInt() and 0xFF
                 node.flags = buf.int
                 check((node.flags and (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) != (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) {
