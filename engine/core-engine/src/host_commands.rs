@@ -95,6 +95,19 @@ fn replacement(args: &[Value]) -> Option<Box<TextReplacement>> {
     }))
 }
 
+fn page_zoom(value: f64) -> u64 {
+    // Preserve an invalid dynamic argument for the issuing window to refuse.
+    if !value.is_finite() || value <= 0.0 {
+        return f64::NAN.to_bits();
+    }
+    // An accumulated step around Actual Size must not create fractional overflow (LLP 1021).
+    [0.5, 0.75, 0.85, 1., 1.15, 1.25, 1.5, 1.75, 2., 2.5, 3.]
+        .into_iter()
+        .find(|step| (value - step).abs() <= 1e-9)
+        .unwrap_or_else(|| value.clamp(0.25, 5.0))
+        .to_bits()
+}
+
 fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
     let [title, text, url, files] = args else {
         return None;
@@ -244,13 +257,19 @@ where
         out
     }
 
-    /// The canvas needs reveal coordinates with the frame. Keep URLs subject
-    /// to acknowledgement, refusal and account changes until settlement.
-    #[cfg(any(exact_android_reveals, exact_list_reveals))]
-    pub fn take_list_reveals(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
+    /// Deliver reveals and focus in action order with the frame. URLs still
+    /// wait for acknowledgement and the account check.
+    #[cfg(any(exact_android_reveals, exact_list_reveals, exact_field_commands))]
+    pub fn take_scene_commands(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
         if let Some((ack, commands)) = &mut self.window.in_flight_host_commands {
             if *ack == shown {
-                out.extend(commands.extract_if(.., |c| matches!(c, Reveal(..) | RevealInsets(..))));
+                out.extend(commands.extract_if(.., |c| match c {
+                    Reveal(..) | RevealInsets(..) => {
+                        cfg!(any(exact_android_reveals, exact_list_reveals))
+                    }
+                    Focus(_) | Blur => cfg!(exact_field_commands),
+                    _ => false,
+                }));
             }
         }
     }
@@ -260,14 +279,15 @@ where
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return;
         }
+        // The authored viewport settles element and keyed list reveals itself.
+        let authored = self.authored_test();
         let Some(session) = self.session.as_mut() else {
             return;
         };
         let apple = cfg!(any(exact_host_appkit, target_os = "ios"));
         let hostless_lists = Self::HOST_REVEALS && session.hostless_lists();
         let drained = session.drain_command_overloads(|name, n| {
-            // The authored list settles keyed reveals after measuring its rows.
-            if hostless_lists && n == 7 && name == "scrollIntoView" {
+            if name == "scrollIntoView" && (authored || (hostless_lists && n == 7)) {
                 return false;
             }
             matches!(name, "setScheme" | "focus" | "blur")
@@ -315,6 +335,9 @@ where
                 ("blur", _) => Blur,
                 ("hideWindow", []) => HideWindow,
                 ("exitFullscreen", []) => ExitFullscreen,
+                (exact_core_plan::PAGE_ZOOM_COMMAND, [Value::Number(value)]) => {
+                    SetPageZoom(page_zoom(*value))
+                }
                 ("setWindowOpacity", [Value::Number(value)]) => {
                     // Refuse before rounding a value just outside the range back into it.
                     let opacity = if (0.0..=1.0).contains(value) {
@@ -472,6 +495,7 @@ where
                 Blur => Some(Blur),
                 FocusWindow => Some(FocusWindow),
                 HideWindow => Some(HideWindow),
+                SetPageZoom(bits) => Some(SetPageZoom(bits)),
                 SetWindowOpacity(bits) => Some(SetWindowOpacity(bits)),
                 ExitFullscreen => Some(ExitFullscreen),
             };
@@ -479,3 +503,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/commands/page_zoom.rs"]
+mod tests;

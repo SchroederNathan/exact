@@ -1242,11 +1242,10 @@ component App:
             == 0
     }));
 
-    // Verify exact complete declaration lines for canonical roles and Wave 3 flags in Scene.kt (P11).
-    let scene_kt = std::fs::read_to_string(
-        root.join("android/hybrid/app/src/main/java/exact/android/Scene.kt"),
-    )
-    .unwrap();
+    // Verify complete declaration lines across the scene and its extracted role metadata.
+    let android = root.join("android/hybrid/app/src/main/java/exact/android");
+    let scene = std::fs::read_to_string(android.join("Scene.kt")).unwrap();
+    let roles = std::fs::read_to_string(android.join("SceneMetadata.kt")).unwrap();
     for expected in [
         format!(
             "const val ROLE_ALERT = {}",
@@ -1301,8 +1300,11 @@ component App:
         ),
     ] {
         assert!(
-            scene_kt.lines().any(|line| line.trim() == expected),
-            "Scene.kt missing exact Wave 3 accessibility declaration `{expected}`"
+            scene
+                .lines()
+                .chain(roles.lines())
+                .any(|line| line.trim() == expected),
+            "missing exact Wave 3 accessibility declaration `{expected}`"
         );
     }
 }

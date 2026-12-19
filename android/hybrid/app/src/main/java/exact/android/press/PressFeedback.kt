@@ -47,13 +47,12 @@ internal class PressStyle(val flags: Int, val opacity: Float, val scale: Float, 
 abstract class PressNode : KeyframeNode() {
     internal var pressStyle: PressStyle? = null
     internal var pressMotion: PressMotion? = null
-    internal var pressPaintStamp = 0
+    internal var pressPaintStamp = 0L
     internal var pressEpoch = 0
         private set
 
-    internal fun clearPressStamp() { pressPaintStamp = 0 }
 
-    internal fun replacePressPaint(stamp: Int) {
+    internal fun replacePressPaint(stamp: Long) {
         pressPaintStamp = stamp
         pressStyle = null
     }
@@ -68,12 +67,12 @@ abstract class PressNode : KeyframeNode() {
     internal fun pressedBackground(base: Int) = pressMotion?.let { pressStyle?.fill(base, it.progress) } ?: base
 }
 
-internal fun SceneState.readPressFeedback(buf: ByteBuffer, stamp: Int) {
+internal fun SceneState.readPressFeedback(buf: ByteBuffer, stamp: Long) {
     if (buf.remaining() < 4 || buf.getInt(buf.position()) != EXPF) return
     buf.int
     check(buf.remaining() >= 4) { "Truncated EXPF count" }
     val count = buf.int
-    check(stamp != 0 && count > 0 && count <= buf.remaining() / 24) { "Invalid EXPF count" }
+    check(stamp != 0L && count > 0 && count <= buf.remaining() / 24) { "Invalid EXPF count" }
     repeat(count) {
         val node = checkNotNull(nodes[buf.int]) { "Unknown EXPF node" }
         check(node.generation == buf.int && node.pressPaintStamp == stamp && node.pressStyle == null) {

@@ -240,6 +240,7 @@ class ExactActivity : WakeActivity() {
                     Native.destroy(h)
                     return@post
                 }
+                if (LIST_PLACEMENT) PlacementNative.scale(h, windowInsets.density)
                 sized = initialWindow
                 // Before the first revision is taken: a plan without cover is laid out in the safe area.
                 syncViewportFit(h)
@@ -303,6 +304,20 @@ class ExactActivity : WakeActivity() {
                 if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.syncNativeViewHost()
             },
         )
+        if (LIST_PLACEMENT) scene.placements.attachOwner(scene, owner, ::postOwnerResult, { report ->
+            val h = sessionHandle
+            if (h == 0L) return@attachOwner false
+            if (report.sequence == null) scrollWakeCount += 1
+            report.send(h, nowMs())
+            drainOwner()
+            true
+        }) { node ->
+            val sheet = if (::dialogHost.isInitialized) dialogHost.sheetCanvasFor(node) else null
+            with(sheet ?: canvasView) {
+                scrolledLocally(node)
+                invalidate()
+            }
+        }
         scene.layoutMotion.onFrame {
             canvasView.layoutFrame()
             if (::dialogHost.isInitialized) dialogHost.layoutFrame()
@@ -1077,10 +1092,9 @@ class ExactActivity : WakeActivity() {
                 val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
                 if (ExactPredictiveBack.ENABLED) canvasView.beforePageChange(pageTop, gen, whole)
                 val exit = if (ExactDialogHost.ROUTED_WINDOWS) dialogHost.prepareSheetExit(canvasView, pageTop, gen, whole) else null
-                var reveals: ByteBuffer? = null
-                var applied = try {
-                    reveals = scene.applyDelta(delta)
-                    true
+                var applied = true
+                val commands = try {
+                    scene.applyDelta(delta)
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
                     if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1096,14 +1110,15 @@ class ExactActivity : WakeActivity() {
                         throw e
                     }
                     consecutiveDecodeFailures++
-                    false
+                    applied = false
+                    null
                 }
                 if (applied && nvHost != null) {
                     val err = nvHost.publishNativeViewScene(
                         rev = rev,
                         whole = whole,
                         onCanvasUpdated = { canvasView.syncGesturesFromScene() },
-                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode) },
+                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null) },
                     )
                     if (err != null) {
                         if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1116,6 +1131,7 @@ class ExactActivity : WakeActivity() {
                     }
                 }
                 if (applied) {
+                    if (LIST_PLACEMENT) scene.placements.commit(scene)
                     consecutiveDecodeFailures = 0
                     canvasView.applyAuthoredScroll()
                     syncSceneImages()
@@ -1126,16 +1142,23 @@ class ExactActivity : WakeActivity() {
                         // Preserve exact plain-app publication order (images -> video -> gestures
                         // -> dialogs -> fields) when native views are compiled out.
                         canvasView.syncGesturesFromScene()
-                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode)
+                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null)
                     }
                     if (scene.editableChanged || scene.editableIds.isNotEmpty()) {
                         syncNativeFields()
                     }
-                    if (LIST_REVEALS && reveals != null) {
-                        val canvas = if (::dialogHost.isInitialized && dialogHost.hasOpenDialog()) {
-                            dialogHost.topCanvas()
-                        } else canvasView
-                        canvas?.revealRows(reveals)
+                    if ((LIST_REVEALS || FIELD_COMMANDS) && commands != null) {
+                        // A sheet without a canvas yet drops its reveals rather than move the covered page.
+                        val sheet = ::dialogHost.isInitialized && dialogHost.hasOpenDialog()
+                        val canvas = if (sheet) dialogHost.topCanvas() else canvasView
+                        if (FIELD_COMMANDS) {
+                            commands.applyFieldCommands({ run, last -> canvas?.revealRows(run, last) }) { id ->
+                                val fields = if (sheet) dialogHost.topFields() else fieldHost
+                                fields?.applyFieldCommand(id)
+                            }
+                        } else {
+                            canvas?.revealRows(commands, true)
+                        }
                     }
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true

@@ -107,17 +107,11 @@ private func sceneHitChild(
   #endif
   let panSurface = (event?.type ?? .touches) == .touches && isSceneScrollSurface(hit)
   if panSurface && resolvingLocalDrop(hit) { return hit }
-  if (!panSurface && scrollSurface == nil)
-    || sequence(first: hit, next: \.superview).prefix(while: { $0 !== view }).contains(where: {
-      $0 is UIControl
-    })
-  {
-    return hit
-  }
-  if panSurface {
-    // Keep the front scroll surface for a pan when no control takes the hit.
-    scrollSurface = scrollSurface ?? hit
-  }
+  if !panSurface && scrollSurface == nil { return hit }
+  let ancestors = sequence(first: hit, next: \.superview).prefix { $0 !== view }
+  if ancestors.contains(where: { $0 is UIControl }) { return hit }
+  // Keep the front scroll surface for a pan when no control takes the hit.
+  if panSurface && scrollSurface == nil { scrollSurface = hit }
   return nil
 }
 @MainActor
@@ -136,7 +130,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   if !clipped {
     var subviews = view.subviews
     if subviews.count > 1 && subviews.contains(where: { $0.layer.zPosition != 0 }) {
-      // Stable sort keeps UIKit sibling order for equal paint ranks.
+      // Stable order puts the last sibling first when walking equal depths backwards.
       subviews.sort { $0.layer.zPosition < $1.layer.zPosition }
     }
     for child in subviews.reversed() {
@@ -145,7 +139,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   }
   if let scrollSurface { return scrollSurface }
   if let drop = localDropHit(view, clipped: clipped) { return inside && drop ? view : nil }
-  func receiver() -> UIView? {
+  func hitSelf() -> UIView? {
     #if VISUAL_STYLE
       return inside && cssCanReceive(view) ? view : nil
     #else
@@ -156,7 +150,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
     if let hover = view.gestureRecognizers?.first(where: { $0 is SceneHover }) as? SceneHover,
       let host = hover.host, let node = host.snapshot?.node(UInt32(clamping: view.tag))
     {
-      if event?.type == .hover { return receiver() }
+      if event?.type == .hover { return hitSelf() }
       if view is SceneBox || view is UILabel,
         !(inside && !clipped && hasMenuInteraction(view)),
         node.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
@@ -175,7 +169,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   {
     return nil
   }
-  return receiver()
+  return hitSelf()
 }
 @MainActor func needsFullscreenBackdrop(_ host: SessionView, _ id: UInt32) -> Bool {
   guard let paint: ExactScenePaint = host.snapshot?.row(id, .paint) else { return true }
@@ -267,8 +261,8 @@ extension SessionView {
       }
       for row in revision.chrome {
         let old = chrome(row.node)
-        if old?.large == row.large && old?.bar == row.bar && old?.mode == row.mode
-          && old?.scroll == row.scroll
+        if let old,
+          (old.large, old.bar, old.mode, old.scroll) == (row.large, row.bar, row.mode, row.scroll)
         {
           continue
         }
@@ -532,17 +526,17 @@ extension SessionView {
         if label.textColor != color { label.textColor = color }
       }
     }
-    let clearDirectBackground = {
-      if let view = self.views[id], view is SceneBox || view is UILabel {
-        if view.layer.backgroundColor != nil { view.layer.backgroundColor = nil }
-        if view is UILabel {
-          if view.layer.cornerRadius != 0 { view.layer.cornerRadius = 0 }
-          if view.layer.masksToBounds { view.layer.masksToBounds = false }
-        }
-      }
+    func directBackground(_ color: CGColor?, _ radius: CGFloat = 0) {
+      guard let view = views[id], view is SceneBox || view is UILabel else { return }
+      let layer = view.layer
+      if layer.backgroundColor != color { layer.backgroundColor = color }
+      if view is SceneBox && color == nil { return }
+      if layer.cornerRadius != radius { layer.cornerRadius = radius }
+      if radius > 0 && layer.cornerCurve != .circular { layer.cornerCurve = .circular }
+      if view is UILabel, layer.masksToBounds != (radius > 0) { layer.masksToBounds = radius > 0 }
     }
     guard var p: ExactScenePaint = snapshot.row(id, .paint) else {
-      clearDirectBackground()
+      directBackground(nil)
       if views[id] != nil { removePaintLayer(id) }
       applyPaintCorners(id, nil)
       return
@@ -559,29 +553,26 @@ extension SessionView {
       p.top == 0, p.right == 0, p.bottom == 0, p.left == 0, uniformCorners(p)
     {
       removePaintLayer(id)
-      let bg = packedColour(p.background_light, p.background_dark).cgColor
-      if view.layer.backgroundColor != bg { view.layer.backgroundColor = bg }
       let r = min(CGFloat(max(0, p.top_left_x)), min(n.frame.width, n.frame.height) / 2)
-      if view.layer.cornerRadius != r { view.layer.cornerRadius = r }
-      if r > 0, view.layer.cornerCurve != .circular { view.layer.cornerCurve = .circular }
-      if view is UILabel, view.layer.masksToBounds != (r > 0) { view.layer.masksToBounds = r > 0 }
+      directBackground(packedColour(p.background_light, p.background_dark).cgColor, r)
       clipMaterialCornersHook(self, id, r > 0 ? view.layer : nil)
       clipBoxCorners(id, nil, fallbackRadius: r)
       return
     }
-    clearDirectBackground()
+    directBackground(nil)
     let current = layers[id]
+    let placed = placement(id)
     #if COLOUR_SCOPES
       let layer =
         (current as? ScopedPaintLayer) ?? (takePooledLayer() as? ScopedPaintLayer)
         ?? ScopedPaintLayer()
-      layer.traitOwner = views[id] ?? placement(id)?.0 ?? self
+      layer.traitOwner = views[id] ?? placed?.0 ?? self
     #else
       let layer = current ?? takePooledLayer() ?? CALayer()
     #endif
     suppressLayerActions(layer)
     layers[id] = layer
-    frameLayer(layer, placement(id)?.1 ?? n.frame)
+    frameLayer(layer, placed?.1 ?? n.frame)
     let scale = window?.screen.scale ?? UIScreen.main.scale
     // A border can create a sibling layer without a transform edit or a gesture tick.
     if presentsTransforms(self), current !== layer, let view = views[id] {
@@ -842,51 +833,51 @@ func roundedBoxPath(
   b.close()
   return b.cgPath
 }
-private func clipVideoCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
-private func clipNativeViewCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
-private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-private func isVectorViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
-@inline(__always) private func paintInspectorSheet<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func paintFitSheet<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func refreshRadioGroups<T: UIView>(_: T) {}
-@inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
-private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}
-private func wantsContinuousClip<T: UIView>(_: T, _: UInt32) -> Bool { false }
-private func presentsTransforms<T: UIView>(_: T) -> Bool { false }
-private func boxShadowFaceHook<T: UIView>(_: T, _: UInt32) {}
-private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
-private func refreshBoxShadowAppearanceHook<T: UIView>(_: T) {}
-private func refreshMotionAppearanceHook<T: UIView>(_: T) {}
-private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
-@inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
-@inline(__always) private func isInlineLabel<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func localDropHit<T: UIView>(_: T, clipped: Bool) -> Bool? { nil }
-@inline(__always) private func resolvingLocalDrop<T: UIView>(_: T) -> Bool { false }
+private func clipVideoCornersHook(_: some UIView, _: UInt32, _: CALayer?) {}
+private func clipNativeViewCornersHook(_: some UIView, _: UInt32, _: CALayer?) {}
+private func isVideoViewHook(_: some UIView, _: UIView) -> Bool { false }
+private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
+private func isVectorViewHook(_: some UIView, _: UIView) -> Bool { false }
+private func clipMaterialCornersHook(_: some UIView, _: UInt32, _: CALayer?) {}
+private func paintInspectorSheet(_: some UIView, _: UInt32) {}
+private func paintFitSheet(_: some UIView, _: UInt32) {}
+private func refreshRadioGroups(_: some UIView) {}
+private func refreshHeaderGrounds(_: some UIView) {}
+private func refreshMaterialAppearanceHook(_: some UIView) {}
+private func wantsContinuousClip(_: some UIView, _: UInt32) -> Bool { false }
+private func presentsTransforms(_: some UIView) -> Bool { false }
+private func boxShadowFaceHook(_: some UIView, _: UInt32) {}
+private func outerShadowLayers(_: some UIView, _: UInt32) -> [CALayer] { [] }
+private func refreshBoxShadowAppearanceHook(_: some UIView) {}
+private func refreshMotionAppearanceHook(_: some UIView) {}
+private func notifyScrollRebalanceImages(_: some UIView) {}
+private func paragraphOwner(_: some UIView, _: UInt32) -> Bool { false }
+private func isInlineLabel(_: some UIView) -> Bool { false }
+private func localDropHit(_: some UIView, clipped: Bool) -> Bool? { nil }
+private func resolvingLocalDrop(_: some UIView) -> Bool { false }
 
-@inline(__always) private func detachBackgroundPaint<T: UIView>(_: T, _: UInt32) {}
+private func detachBackgroundPaint(_: some UIView, _: UInt32) {}
 
-@inline(__always) private func applySelectableParagraph<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always) private func refreshGradientForTraits<T: UIView>(_: T) {}
-@inline(__always) private func syncGradient<T: UIView>(_: T, _: UInt32, _: Snapshot) {}
-@inline(__always) private func separateTextPaint<T: UIView>(_: T, _: UIView) -> Bool { false }
+private func applySelectableParagraph(_: some UIView, _: UInt32, _: UIView) {}
+private func refreshGradientForTraits(_: some UIView) {}
+private func syncGradient(_: some UIView, _: UInt32, _: Snapshot) {}
+private func separateTextPaint(_: some UIView, _: UIView) -> Bool { false }
 
 typealias LayerPaint = (paint: ExactScenePaint, patterns: UInt32, size: CGSize, scheme: Int)
 typealias BorderStroke = (Int, CAShapeLayer, CAShapeLayer) -> Void
 
-private func borderPatternsHook<T: UIView>(_: T, _: ExactScenePaint) -> UInt32 { 0 }
+private func borderPatternsHook(_: some UIView, _: ExactScenePaint) -> UInt32 { 0 }
 
-private func borderStrokeHook<T: UIView>(
-  _: T, _: ExactScenePaint, _: UInt32, _: CGSize, _: [CGFloat], _: Radii
+private func borderStrokeHook(
+  _: some UIView, _: ExactScenePaint, _: UInt32, _: CGSize, _: [CGFloat], _: Radii
 ) -> BorderStroke? { nil }
-private func adjustInspectorPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
+private func adjustInspectorPaint(_: some UIView, _: UInt32, _: inout ExactScenePaint) {}
 
-private func adjustSidebarPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
+private func adjustSidebarPaint(_: some UIView, _: UInt32, _: inout ExactScenePaint) {}
 
-@inline(__always) private func paintGroupedLines<T: UIView>(_: T, _: UInt32) {}
+private func paintGroupedLines(_: some UIView, _: UInt32) {}
 
 @inline(__always) private func stripClipWidth<T: UIView>(_: T, _ width: CGFloat) -> CGFloat {
   width
 }
-@MainActor @inline(__always) private func hasMenuInteraction<T: UIView>(_: T) -> Bool { false }
+@MainActor private func hasMenuInteraction(_: some UIView) -> Bool { false }

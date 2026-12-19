@@ -6,7 +6,7 @@ import java.nio.ByteBuffer
 
 // Every use is guarded by the constant. The unselected scene has no reveal storage.
 internal const val CANVAS_REVEALS = false
-typealias CanvasRevealState = ScrollSnapHost
+typealias CanvasRevealState = PlacementOwner
 
 internal fun SceneState.readReveals(buf: ByteBuffer) {}
 internal fun SceneState.applyReveals(view: ExactCanvasView?) {}

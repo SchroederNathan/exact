@@ -871,7 +871,9 @@ pub(crate) fn resolve_with(plan: &Plan, parse: Option<StyleLink>) -> Policies {
                 }
             }
         }
-        if AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas && row.transitions & 6 != 0 {
+        if AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas
+            && row.transitions & 6 != 0
+        {
             row.photo_timing = photo_timing(plan, &node, &row);
             let owned = canvas_channels(plan, NodesId(i as u32), &node, &row);
             row.transitions = (row.transitions & !6) | owned;

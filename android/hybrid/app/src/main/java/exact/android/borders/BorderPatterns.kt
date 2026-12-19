@@ -19,26 +19,25 @@ private const val DASHED = 5
 
 abstract class PatternNode : RouteNode() {
     internal var pattern: BorderPattern? = null
-    internal var patternStamp = 0
+    internal var patternStamp = 0L
 
     internal fun hasPattern() = pattern != null
     // A divider can own a painted side even with zero content height or width.
     internal fun layerWidth(px: Float, density: Float) = pattern?.layerWidth(px, density) ?: px
     internal fun layerHeight(px: Float, density: Float) = pattern?.layerHeight(px, density) ?: px
-    internal fun clearPatternStamp() { patternStamp = 0 }
-    internal fun replacePattern(stamp: Int) {
+    internal fun replacePattern(stamp: Long) {
         patternStamp = stamp
         pattern = null
     }
 }
 
 // Paint owns all four sides. A paint without an EXBP row retires the old pattern.
-internal fun SceneState.readBorderPatterns(buf: ByteBuffer, stamp: Int) {
+internal fun SceneState.readBorderPatterns(buf: ByteBuffer, stamp: Long) {
     if (buf.remaining() < 4 || buf.getInt(buf.position()) != EXBP) return
     buf.int
     check(buf.remaining() >= 4) { "Truncated EXBP count" }
     val count = buf.int
-    check(stamp != 0 && count in 1..(buf.remaining() / 28)) { "Invalid EXBP count" }
+    check(stamp != 0L && count in 1..(buf.remaining() / 28)) { "Invalid EXBP count" }
     repeat(count) {
         val node = checkNotNull(nodes[buf.int]) { "Unknown EXBP owner" }
         check(node.generation == buf.int && node.patternStamp == stamp && !node.hasPattern()) {

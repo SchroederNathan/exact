@@ -92,11 +92,8 @@ enum FieldCompletionBoundary {
 extension SessionView {
   @discardableResult @inline(__always)
   func fieldCompletion<T>(_ field: T, _ boundary: FieldCompletionBoundary) -> Bool { false }
-  @inline(__always)
   func cancelFieldCompletion<T>(_ id: T) -> Bool { false }
-  @inline(__always)
   func fieldCompletionInputsDrained<T>(_ remaining: T) {}
-  @inline(__always)
   func fieldCompletionInputSettled<T>(_ id: T) {}
   @inline(__always) func textInputReadsValue<T>(_ flags: T) -> Bool { true }
   @inline(__always) private func permitsEdit<T>(_ flags: T) -> Bool { true }

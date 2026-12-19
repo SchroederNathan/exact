@@ -56,17 +56,14 @@ pub(super) fn parse_core_gesture_commit(
     kind: exact_scene::NativeEvent,
     value: &str,
 ) -> Option<(exact_plan::EventKind, Vec<Value>)> {
-    use exact_plan::EventKind as Event;
-    use exact_scene::NativeEvent as Native;
-    let empty = |event| value.is_empty().then(|| (event, Vec::new()));
-    match kind {
-        Native::SwipeRight => empty(Event::Swiperight),
-        Native::SwipeLeft => empty(Event::Swipeleft),
-        Native::DoubleTap => empty(Event::Dblclick),
-        Native::LongPress => empty(Event::Longpress),
-        Native::PanCancel => empty(Event::Pancancel),
+    use exact_scene::NativeEvent::*;
+    let event = super::native_kind(kind)?;
+    let args = match kind {
+        SwipeRight | SwipeLeft | DoubleTap | LongPress | PanCancel if value.is_empty() => {
+            Vec::new()
+        }
         #[cfg(exact_host_appkit)]
-        Native::PointerDown | Native::PointerMove | Native::PointerUp => {
+        PointerDown | PointerMove | PointerUp => {
             let [x, y, client_x, client_y, pressure, buttons, flags] = numbers::<7>(value)?;
             let flags = modifiers(flags)?;
             if ![x, y, client_x, client_y].into_iter().all(pixel)
@@ -75,10 +72,10 @@ pub(super) fn parse_core_gesture_commit(
             {
                 return None;
             }
-            let (event, button) = match kind {
-                Native::PointerDown if buttons == 1.0 => (Event::Pointerdown, 0.0),
-                Native::PointerMove => (Event::Pointermove, -1.0),
-                Native::PointerUp if buttons == 0.0 => (Event::Pointerup, 0.0),
+            let button = match kind {
+                PointerDown if buttons == 1.0 => 0.0,
+                PointerMove => -1.0,
+                PointerUp if buttons == 0.0 => 0.0,
                 _ => return None,
             };
             let modifier = |mask: u8| Value::Bool(flags & mask != 0);
@@ -97,38 +94,40 @@ pub(super) fn parse_core_gesture_commit(
                 modifier(4),
                 modifier(8),
             ]);
-            Some((event, vec![record]))
+            vec![record]
         }
-        Native::Pan | Native::PanRelease | Native::DetentRelease | Native::HeightRelease => {
+        Pan | PanRelease | DetentRelease | HeightRelease => {
             let [a, b] = numbers::<2>(value)?;
             // Release velocities must be finite. Pan distances must also fit in an f32.
-            let event = match kind {
-                Native::Pan if pixel(a) && pixel(b) => Event::Pan,
-                Native::PanRelease => Event::Panrelease,
-                Native::DetentRelease if pixel(a) => Event::Detentrelease,
-                Native::HeightRelease if (0.0..=f32::MAX as f64).contains(&a) => {
-                    Event::Heightrelease
-                }
-                _ => return None,
+            let valid = match kind {
+                Pan => pixel(a) && pixel(b),
+                PanRelease => true,
+                DetentRelease => pixel(a),
+                HeightRelease => (0.0..=f32::MAX as f64).contains(&a),
+                _ => unreachable!(),
             };
-            Some((event, vec![Value::Number(a), Value::Number(b)]))
+            if !valid {
+                return None;
+            }
+            vec![Value::Number(a), Value::Number(b)]
         }
-        Native::TransformGeometry => {
+        TransformGeometry => {
             let bounds = numbers::<4>(value)?;
             if !bounds.iter().all(|&n| pixel(n) && n >= 0.0) {
                 return None;
             }
-            Some((Event::Transformgeometry, bounds.map(Value::Number).into()))
+            bounds.map(Value::Number).into()
         }
-        Native::TransformRelease => {
+        TransformRelease => {
             let values = numbers::<6>(value)?;
             if !values[..3].iter().copied().all(pixel) || values[2] as f32 <= 0.0 {
                 return None;
             }
-            Some((Event::Transformrelease, values.map(Value::Number).into()))
+            values.map(Value::Number).into()
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some((event, args))
 }
 
 #[cfg(test)]

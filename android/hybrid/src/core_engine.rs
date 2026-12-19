@@ -108,6 +108,13 @@ fn from_plan(
             exact_vectors => exact_core_link::plan_uses_vectors,
                 "inline SVG requires --cfg exact_vectors on Android";
         }
+        if exact_core_plan::any_command(plan, |name, n| match name {
+            "focus" => !cfg!(exact_field_commands) || n != 1,
+            "blur" => !cfg!(exact_field_commands) || n != 0,
+            _ => false,
+        }) {
+            return Err("Use focus(id) and blur() with --cfg exact_field_commands".into());
+        }
         #[cfg(exact_vectors)]
         if exact_core_link::plan_uses_vectors(plan) {
             let (_, paths) = exact_vector::bake_android(plan)?;
@@ -132,6 +139,8 @@ fn from_plan(
                 "Android press styles require the press feedback presenter";
             all(exact_native, exact_android_selection) => exact_core_plan::uses_selection_group,
                 "Android selectable text requires the selection presenter";
+            all(exact_native, exact_gradients) => exact_core_link::plan_uses_gradient,
+                "Android linear backgrounds require --cfg exact_native --cfg exact_gradients";
             all(exact_native, exact_hrefs) => exact_core_link::plan_uses_hrefs,
                 "Android external links require --cfg exact_native --cfg exact_hrefs";
         }
@@ -173,6 +182,8 @@ fn from_plan(
     if engine.uses_refresh() {
         return Err("Android pull-to-refresh requires the refresh presenter".into());
     }
+    #[cfg(all(exact_native, exact_android_placement))]
+    engine.set_list_placement(true, 0.);
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
     engine.set_drawn_bars(true);

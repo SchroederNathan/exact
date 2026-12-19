@@ -356,10 +356,10 @@ fi
 echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..."
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
-    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-video-controls --has-transforms --has-scroll-snap --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-link-role --has-vectors --has-fonts \
+    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-field-commands --has-list-placement --has-scroll-snap --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-link-role --has-vectors --has-fonts \
     --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-route-sheets --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-text-selection --has-refresh --has-element-reveals --has-pan --has-press-feedback --has-image-events --has-keyframes --has-list-reveals --has-field-sizing --has-border-patterns \
     "$stage/assets/app.plan" > "$stage/plan-flags"
-read -r has_images has_clock has_wall_clock has_ibc has_video has_video_controls has_transforms has_scroll_snap has_layout_motion has_clipboard has_hrefs has_link_role has_vectors has_fonts \
+read -r has_images has_clock has_wall_clock has_ibc has_video has_video_controls has_transforms has_gradients has_field_commands has_placement has_scroll_snap has_layout_motion has_clipboard has_hrefs has_link_role has_vectors has_fonts \
     has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_route_sheets has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_selection has_refresh has_reveals has_pan has_press has_image_events has_keyframes has_list_reveals has_field_sizing has_border_patterns < "$stage/plan-flags"
 if [ "$material_sp" != 0 ]; then
     has_font_typography=1
@@ -428,6 +428,13 @@ if [ "$has_route_sheets" = "1" ]; then
     has_dialogs=1
     rustflags="--cfg exact_route_sheets $rustflags"
 fi
+if [ "$has_field_commands" = "1" ]; then
+    rustflags="--cfg exact_field_commands $rustflags"
+fi
+# Focus and reveals share a single ordered EXRV batch, even without keyed rows.
+if [ "$has_reveals$has_field_commands" = "11" ]; then
+    has_list_reveals=1
+fi
 if [ "$has_list_reveals" = "1" ]; then
     rustflags="--cfg exact_list_reveals $rustflags"
 fi
@@ -454,6 +461,9 @@ fi
 if [ "$has_keyframes" = "1" ]; then
     rustflags="--cfg exact_android_keyframes $rustflags"
 fi
+if [ "$has_placement" = "1" ]; then
+    rustflags="--cfg exact_android_placement $rustflags"
+fi
 if [ "$has_layout_motion" = "1" ]; then
     rustflags="--cfg exact_layout_motion $rustflags"
 fi
@@ -468,6 +478,9 @@ if [ "$has_wakelock" = "1" ]; then
 fi
 if [ "$has_transforms" = "1" ]; then
     rustflags="--cfg exact_transforms $rustflags"
+fi
+if [ "$has_gradients" = "1" ]; then
+    rustflags="--cfg exact_gradients $rustflags"
 fi
 if [ "$has_hrefs" = "1" ]; then
     rustflags="--cfg exact_hrefs $rustflags"
@@ -522,92 +535,51 @@ jni_map_file="$storage/jni.map"
 if [ "$has_dialogs" = "1" ]; then
     jni_map_file="$storage/jni-dialogs.map"
 fi
-if [ "$has_predictive_back" = "1" ]; then
-    jni_map_file="${jni_map_file%.map}-stack.map"
-fi
-if [ "$has_route_sheets" = 1 ]; then
-    jni_map_file="${jni_map_file%.map}-routes.map"
-fi
-if [ "$has_layout_motion" = "1" ]; then
-    jni_map_file="${jni_map_file%.map}-layout.map"
-fi
-if [ "$has_ibc" = "1" ]; then
-    jni_map_file="${jni_map_file%.map}-ibc.map"
-fi
-if [ "$has_colour_roles" = "1" ]; then
-    jni_map_file="${jni_map_file%.map}-colours.map"
-fi
-if [ "$has_hrefs" = "1" ]; then
-    jni_map_file="${jni_map_file%.map}-hrefs.map"
-fi
-if [ "$has_native_views" = "1" ]; then
-    jni_map_file="${jni_map_file%.map}-native-views.map"
-fi
-if [ "$has_local_calls" = 1 ]; then
-    jni_map_file="${jni_map_file%.map}-calls.map"
-fi
-if [ "$has_clipboard" = "1" ]; then
-    jni_map_file="${jni_map_file%.map}-clipboard.map"
-fi
-if [ "$has_root_settings" = 1 ]; then
-    jni_map_file="${jni_map_file%.map}-settings.map"
-fi
-if [ "$has_wakelock" = 1 ]; then
-    jni_map_file="${jni_map_file%.map}-wake.map"
-fi
-if [ "$has_wall_clock" = "1" ]; then
-    jni_map_file="${jni_map_file%.map}-wall-clock.map"
-fi
-if [ "$has_open_url" = 1 ]; then
-    jni_map_file="${jni_map_file%.map}-url.map"
-fi
+jni_variant() {
+    if [ "$1" = 1 ]; then
+        jni_map_file="${jni_map_file%.map}-$2.map"
+    fi
+}
+jni_exports() {
+    if [ "$1" = 1 ]; then
+        shift
+        printf '    %s\n' "$@"
+    fi
+}
+jni_variant "$has_predictive_back" stack
+jni_variant "$has_route_sheets" routes
+jni_variant "$has_layout_motion" layout
+jni_variant "$has_ibc" ibc
+jni_variant "$has_colour_roles" colours
+jni_variant "$has_hrefs" hrefs
+jni_variant "$has_native_views" native-views
+jni_variant "$has_local_calls" calls
+jni_variant "$has_clipboard" clipboard
+jni_variant "$has_root_settings" settings
+jni_variant "$has_wakelock" wake
+jni_variant "$has_wall_clock" wall-clock
+jni_variant "$has_placement" placement
+jni_variant "$has_open_url" url
 {
     echo "{"
     echo "  global:"
     echo "    Java_exact_android_Native_*;"
-    if [ "$has_open_url" = 1 ]; then
-        echo "    Java_exact_android_OpenUrlNative_take;"
-    fi
-    if [ "$has_root_settings" = 1 ]; then
-        echo "    Java_exact_android_SettingsNative_createApp;"
-    fi
-    if [ "$has_wakelock" = 1 ]; then
-        echo "    Java_exact_android_power_WakeNative_takeDelta;"
-    fi
-    if [ "$has_wall_clock" = "1" ]; then
-        echo "    Java_exact_android_WallClockNative_*;"
-    fi
-    if [ "$has_clipboard" = "1" ]; then
-        echo "    Java_exact_android_ClipboardNative_*;"
-    fi
-    if [ "$has_layout_motion" = "1" ]; then
-        echo "    Java_exact_android_LayoutNative_*;"
-    fi
-    if [ "$has_dialogs" = "1" ]; then
-        echo "    Java_exact_android_DialogNative_*;"
-    fi
-    if [ "$has_predictive_back" = "1" ]; then
-        echo "    Java_exact_android_StackNative_*;"
-    fi
-    if [ "$has_route_sheets" = 1 ]; then
-        echo "    Java_exact_android_RouteSheetNative_*;"
-    fi
-    if [ "$has_ibc" = "1" ]; then
-        echo "    Java_exact_android_IbexNative_*;"
-    fi
-    if [ "$has_colour_roles" = "1" ]; then
-        echo "    Java_exact_android_DynamicPaletteNative_*;"
-    fi
-    if [ "$has_hrefs" = "1" ]; then
-        echo "    Java_exact_android_HrefNative_*;"
-    fi
-    if [ "$has_native_views" = "1" ]; then
-        echo "    Java_exact_android_ExactNativeViewHost_nativeCapability;"
-        echo "    Java_exact_android_NativeMeasurement_report;"
-    fi
-    if [ "$has_local_calls" = 1 ]; then
-        echo "    Java_exact_android_LocalCalls_*;"
-    fi
+    jni_exports "$has_placement" "Java_exact_android_PlacementNative_*;"
+    jni_exports "$has_open_url" "Java_exact_android_OpenUrlNative_take;"
+    jni_exports "$has_root_settings" "Java_exact_android_SettingsNative_createApp;"
+    jni_exports "$has_wakelock" "Java_exact_android_power_WakeNative_takeDelta;"
+    jni_exports "$has_wall_clock" "Java_exact_android_WallClockNative_*;"
+    jni_exports "$has_clipboard" "Java_exact_android_ClipboardNative_*;"
+    jni_exports "$has_layout_motion" "Java_exact_android_LayoutNative_*;"
+    jni_exports "$has_dialogs" "Java_exact_android_DialogNative_*;"
+    jni_exports "$has_predictive_back" "Java_exact_android_StackNative_*;"
+    jni_exports "$has_route_sheets" "Java_exact_android_RouteSheetNative_*;"
+    jni_exports "$has_ibc" "Java_exact_android_IbexNative_*;"
+    jni_exports "$has_colour_roles" "Java_exact_android_DynamicPaletteNative_*;"
+    jni_exports "$has_hrefs" "Java_exact_android_HrefNative_*;"
+    jni_exports "$has_native_views" "Java_exact_android_ExactNativeViewHost_nativeCapability;" \
+        "Java_exact_android_NativeMeasurement_report;"
+    jni_exports "$has_local_calls" "Java_exact_android_LocalCalls_*;"
     echo "  local:"
     echo "    *;"
     echo "};"
@@ -633,6 +605,9 @@ fi
 # links no native table and the product refuses every plan with a native property at
 # boot. Each selection builds in its own directory, apart from the other host builds' flags.
 link_cfg="--cfg exact_android_canvas --cfg exact_native"
+if [ "$has_placement" = "1" ]; then
+    link_cfg="$link_cfg --cfg exact_android_placement"
+fi
 if [ -n "$vector_cfg" ]; then link_cfg="$link_cfg $vector_cfg"; fi
 if [ "$has_images" = "1" ]; then
     link_cfg="$link_cfg --cfg exact_typography --cfg exact_canvas_images"
@@ -649,7 +624,7 @@ fi
 if [ "$has_colour_roles" != "1" ]; then
     link_cfg="$link_cfg --cfg exact_no_scene_colours"
 fi
-selection="${has_images}-${has_vectors}-${has_bound_path}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}"
+selection="${has_images}-${has_vectors}-${has_bound_path}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}-${has_placement}"
 if [ "$has_open_url" = 1 ]; then
     link_cfg="$link_cfg --cfg exact_android_open_url"
     selection="$selection-url"
@@ -830,8 +805,14 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$base" = LayoutPanStub.kt ] && [ "$has_pan" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pan/LayoutPan.kt"
     fi
+    if [ "$base" = FieldCommandsStub.kt ] && [ "$has_field_commands" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/fields/FieldCommands.kt"
+    fi
     if [ "$base" = ListRevealsStub.kt ] && [ "$has_list_reveals" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/lists/ListReveals.kt"
+    fi
+    if [ "$base" = PlacementStub.kt ] && [ "$has_placement" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/placement/ListPlacement.kt"
     fi
     if [ "$base" = SettingsStub.kt ] && [ "$has_root_settings" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/settings/Settings.kt"
@@ -908,6 +889,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ "$has_transforms" = "1" ] && [ "$base" = "ExactTransformsStub.kt" ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/transforms/ExactTransforms.kt"
+    fi
+    if [ "$has_gradients" = "1" ] && [ "$base" = "ExactGradientsStub.kt" ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/gradients/ExactGradients.kt"
     fi
     if [ "$has_hrefs" = "1" ] && [ "$base" = "ExactExternalLinkStub.kt" ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/links/ExactExternalLink.kt"
@@ -1203,8 +1187,19 @@ compile_host() {
     if [ "$has_reveals" = 0 ]; then
         rm -f "$stage/classes/exact/android/CanvasRevealStubKt.class"
     fi
+    if [ "$has_field_commands" = 0 ]; then
+        rm -f "$stage/classes/exact/android/FieldCommandsStubKt.class"
+    fi
+    if [ "$has_field_commands$has_list_reveals" = "00" ]; then
+        rm -f "$stage/classes/exact/android/SceneCommandsKt.class"
+    fi
     if [ "$has_list_reveals" = 0 ]; then
         rm -f "$stage/classes/exact/android/ListRevealsStubKt.class"
+    fi
+    if [ "$has_placement" = 0 ]; then
+        rm -f "$stage/classes/exact/android/PlacementStubKt.class" \
+            "$stage/classes/exact/android/PlacementStub.class" \
+            "$stage/classes/exact/android/PlacementNative.class"
     fi
     if [ "$has_local_calls" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactLocalCallsStubKt.class"

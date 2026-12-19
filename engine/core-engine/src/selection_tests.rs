@@ -13,7 +13,7 @@ fn selection_host(
         None => CoreEngine::new(plan, 7, inputs),
     };
     if matches!(
-        AdmissionHost::CURRENT,
+        AdmissionHost::CURRENT.presenter(),
         AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
     ) {
         let error = engine.err().expect("selection groups require UIKit");

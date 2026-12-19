@@ -327,8 +327,8 @@ pub(super) fn emit_for(
         development,
         &mut Vec::new(),
     )?;
-    if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas) && super::plan_uses_vectors(p)
-    {
+    let android = target.is_some_and(|t| t.host.presenter() == AdmissionHost::AndroidCanvas);
+    if android && super::plan_uses_vectors(p) {
         #[cfg(not(exact_vectors))]
         return Err(
             "Android inline SVG requires the vector presenter. Rebuild with --cfg exact_vectors."
@@ -351,9 +351,7 @@ pub(super) fn emit_for(
             );
         }
     }
-    if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas)
-        && super::plan_uses_border_patterns(p)
-    {
+    if android && super::plan_uses_border_patterns(p) {
         links = format!(
             r#"{{
     #[cfg(not(exact_android_border_patterns))]
@@ -362,9 +360,7 @@ pub(super) fn emit_for(
 }}"#
         );
     }
-    if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas)
-        && super::plan_uses_route_sheets(p)
-    {
+    if android && super::plan_uses_route_sheets(p) {
         links = format!(
             r#"{{
     #[cfg(not(all(exact_native, exact_dialogs, exact_route_sheets)))]
@@ -373,9 +369,7 @@ pub(super) fn emit_for(
 }}"#
         );
     }
-    if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas)
-        && super::plan_uses_android_keyframes(p)
-    {
+    if android && super::plan_uses_android_keyframes(p) {
         links = format!(
             r#"{{
     #[cfg(not(all(exact_native, exact_android_keyframes)))]
@@ -495,12 +489,15 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
     if scene.is_none() && p.handlers.iter().any(|h| h.event == Scrolldragstart) {
         return Err("scrolldragstart requires the native UIKit scroll delegate".into());
     }
-    let host = target.map(|t| t.host);
+    let host = target.map(|t| t.host.presenter());
     let android = host == Some(AdmissionHost::AndroidCanvas);
     if scene.is_none() && !android && exact_core_plan::uses_text_selection(p) {
         return Err("selectable paragraphs require a native text presenter".into());
     }
-    if scene.is_none() && super::plan_uses_gradient(p) {
+    let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
+    // The Apple metric column alone does not select a scene presenter.
+    let presents_gradients_and_rotation = android || (apple && scene.is_some());
+    if !presents_gradients_and_rotation && super::plan_uses_gradient(p) {
         return Err("linear backgrounds require a native LinearGradient presenter".into());
     }
     if android {
@@ -515,10 +512,12 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
                     .into(),
             );
         }
+        let wrong = |cmd, n| exact_core_plan::any_command(p, |name, argc| name == cmd && argc != n);
+        if wrong("focus", 1) || wrong("blur", 0) {
+            return Err("Android field commands require focus(id) or blur()".into());
+        }
     }
-    // The metric column alone cannot supply a transform presenter.
-    let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
-    if !(android || (apple && scene.is_some())) && p.bindings.iter().any(|b| rotates(&b)) {
+    if !presents_gradients_and_rotation && p.bindings.iter().any(|b| rotates(&b)) {
         return Err("Select the native UIKit transform presenter, use a literal z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
     }
     if scene.is_none() && host != Some(AdmissionHost::UIKit) {

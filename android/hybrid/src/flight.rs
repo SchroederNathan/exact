@@ -57,7 +57,12 @@ impl FlightState {
 }
 
 impl Session {
-    #[cfg(any(exact_android_open_url, exact_list_reveals, exact_android_reveals))]
+    #[cfg(any(
+        exact_android_open_url,
+        exact_list_reveals,
+        exact_android_reveals,
+        exact_field_commands
+    ))]
     fn queue_commands(&mut self, shown: Option<Acknowledgement>) {
         use exact_core_engine::HostCommand::*;
         let commands = match shown {
@@ -76,7 +81,9 @@ impl Session {
                 #[cfg(exact_android_open_url)]
                 OpenUrl(url) => self.open_urls.1.push(url),
                 #[cfg(any(exact_list_reveals, exact_android_reveals))]
-                Reveal(..) | RevealInsets(..) => self.reveals.push(command),
+                Reveal(..) | RevealInsets(..) => self.host_commands.push(command),
+                #[cfg(exact_field_commands)]
+                Focus(_) | Blur => self.host_commands.push(command),
                 _ => {}
             }
         }
@@ -117,8 +124,8 @@ impl Session {
         if self.dialogs.pending_tail_sync || !self.dialogs.deferred_invokers.is_empty() {
             return true;
         }
-        #[cfg(any(exact_list_reveals, exact_android_reveals))]
-        if !self.reveals.is_empty() {
+        #[cfg(any(exact_list_reveals, exact_android_reveals, exact_field_commands))]
+        if !self.host_commands.is_empty() {
             return true;
         }
         self.flight.is_in_flight() || self.pending_theme_refresh || self.need_whole_delta
@@ -144,6 +151,8 @@ impl Session {
         self.live_vectors.clear();
         #[cfg(all(exact_native, exact_transforms))]
         self.live_transforms.clear();
+        #[cfg(all(exact_native, exact_gradients))]
+        self.gradient_schemes.clear();
         #[cfg(all(exact_native, exact_dialogs))]
         self.dialogs.clear_cache();
         #[cfg(all(exact_native, exact_scene_admission))]
@@ -178,7 +187,12 @@ impl Session {
             if self.engine.acknowledge(ack) != Verdict::Accepted {
                 return false;
             }
-            #[cfg(any(exact_android_open_url, exact_list_reveals, exact_android_reveals))]
+            #[cfg(any(
+                exact_android_open_url,
+                exact_list_reveals,
+                exact_android_reveals,
+                exact_field_commands
+            ))]
             self.queue_commands(Some(ack));
         }
         self.flight = FlightState::Idle;
@@ -208,6 +222,8 @@ impl Session {
             if self.engine.refuse(ack) != Verdict::Accepted {
                 return false;
             }
+            #[cfg(all(exact_native, exact_dialogs, exact_field_commands))]
+            self.host_commands.clear();
             self.need_whole_delta = !skip_reset;
         } else {
             self.pending_theme_refresh = true;
@@ -232,6 +248,15 @@ impl Session {
     pub fn take_delta(&mut self) -> Option<&[u8]> {
         if self.flight.is_in_flight() {
             return None;
+        }
+        // Deliver the accepted scene's commands with its dialog stack before
+        // another revision can replace their targets.
+        #[cfg(all(exact_native, exact_dialogs, exact_field_commands))]
+        if !self.host_commands.is_empty() {
+            let h = self.snapshot.header;
+            self.encode_tail_only(h.revision, h.generation);
+            self.loan(false, true);
+            return Some(&self.delta_buf);
         }
         let rev = {
             let mut chosen = None;
@@ -302,7 +327,8 @@ impl Session {
                         #[cfg(any(
                             exact_android_open_url,
                             exact_list_reveals,
-                            exact_android_reveals
+                            exact_android_reveals,
+                            exact_field_commands
                         ))]
                         self.queue_commands(None);
                         break;
@@ -320,15 +346,13 @@ impl Session {
             if self.roots.is_empty() {
                 return None;
             }
+            #[cfg(all(exact_native, exact_dialogs))]
+            self.flush_deferred_invokers(self.dialogs.last_now_ms);
             let whole = self.pending_theme_refresh || self.need_whole_delta;
             if whole {
                 self.pending_theme_refresh = false;
                 self.encode_whole_from_snapshot(hdr.revision, hdr.generation);
             } else {
-                #[cfg(all(exact_native, exact_dialogs))]
-                if !self.dialogs.deferred_invokers.is_empty() {
-                    self.flush_deferred_invokers(self.dialogs.last_now_ms);
-                }
                 if !self.has_pending_delta() {
                     return None;
                 }
@@ -337,8 +361,9 @@ impl Session {
             self.loan(whole, true);
             return Some(&self.delta_buf);
         };
-        #[cfg(any(exact_list_reveals, exact_android_reveals))]
-        self.engine.take_list_reveals(ack, &mut self.reveals);
+        #[cfg(any(exact_list_reveals, exact_android_reveals, exact_field_commands))]
+        self.engine
+            .take_scene_commands(ack, &mut self.host_commands);
         let renewed = self.engine_mut().take_renewed_views();
         #[cfg(all(exact_native, exact_dialogs))]
         {
@@ -353,7 +378,15 @@ impl Session {
         let force_whole = self.pending_theme_refresh || self.need_whole_delta;
         self.pending_theme_refresh = false;
         let whole = rev.header.whole != 0 || force_whole;
+        #[cfg(all(exact_native, exact_dialogs, exact_field_commands))]
+        let held = (self.engine.has_in_flight_dialog_commands()
+            || !self.dialogs.deferred_invokers.is_empty())
+        .then(|| std::mem::take(&mut self.host_commands));
         self.encode_delta(&rev, &renewed, force_whole);
+        #[cfg(all(exact_native, exact_dialogs, exact_field_commands))]
+        if let Some(commands) = held {
+            self.host_commands = commands;
+        }
         if self.seed_eager_ack {
             let _ = self.engine.acknowledge(ack);
             self.need_whole_delta = false;
@@ -363,13 +396,44 @@ impl Session {
         Some(&self.delta_buf)
     }
 
-    // A linked list presenter carries all reveals on EXRV in command order. Element-only
+    #[cfg(any(exact_list_reveals, exact_field_commands))]
+    pub(crate) fn encode_scene_commands(&mut self, buf: &mut Vec<u8>) {
+        use exact_core_engine::{HostCommand as Command, RevealPosition::*};
+        buf.extend_from_slice(&0x4558_5256_u32.to_le_bytes()); // EXRV
+        buf.extend_from_slice(&(self.host_commands.len() as u32).to_le_bytes());
+        for command in self.host_commands.drain(..) {
+            let words = match command {
+                Command::RevealInsets(id, edges) => {
+                    let [t, r, b, l] = edges.map(|v| v as u32);
+                    [id, 0, t, r, b, l]
+                }
+                Command::Reveal(
+                    id,
+                    Align {
+                        block,
+                        inline,
+                        smooth,
+                    },
+                ) => [id, 1, block.into(), inline.into(), smooth.into(), 0],
+                Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
+                Command::Focus(id) => [id, 3, 0, 0, 0, 0],
+                Command::Blur => [0, 4, 0, 0, 0, 0],
+                _ => unreachable!("only reveal and field commands enter this tail"),
+            };
+            buf.extend(words.into_iter().flat_map(u32::to_le_bytes));
+        }
+    }
+
+    // List or field presenters carry all commands on EXRV in order. Element-only
     // hosts keep the generation-tagged RVL1 tail after the optional native tails.
-    #[cfg(all(exact_android_reveals, not(exact_list_reveals)))]
+    #[cfg(all(
+        exact_android_reveals,
+        not(any(exact_list_reveals, exact_field_commands))
+    ))]
     pub(crate) fn encode_element_reveals(&mut self, buf: &mut Vec<u8>) {
         use exact_core_engine::{HostCommand::*, RevealPosition::Align};
         let (mut margins, mut out) = (None, Vec::new());
-        for command in self.reveals.drain(..) {
+        for command in self.host_commands.drain(..) {
             match command {
                 RevealInsets(id, [top, 0, bottom, 0]) => margins = Some((id, top, bottom)),
                 Reveal(

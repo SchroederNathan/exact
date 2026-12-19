@@ -601,8 +601,8 @@
         "skips-order"
       ],
       "infrastructure": false,
-      "find": "    var (ordered, tailOrdered) = (whole ? frames : [UInt32](), [UInt32]())\n    let skipOrder = false\n    var stacked = Set<Int64>()\n",
-      "replace": "    var (ordered, tailOrdered) = (whole ? frames : [UInt32](), [UInt32]())\n    let skipOrder = seeded(\"skips-order\")\n    var stacked = Set<Int64>()\n"
+      "find": "          id, ordering: orderSet.contains(id), tail: tailSet.contains(id),\n",
+      "replace": "          id, ordering: !seeded(\"skips-order\") && orderSet.contains(id),\n          tail: !seeded(\"skips-order\") && tailSet.contains(id),\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -769,8 +769,8 @@
         "skips-order"
       ],
       "infrastructure": false,
-      "find": "    _ = s.mount(\n      id, ordering: true, tail: false, framing: live.contains(id), skipOrder: false,\n      lastView: &lv, lastLayer: &ll)\n",
-      "replace": "    _ = s.mount(\n      id, ordering: true, tail: false, framing: live.contains(id),\n      skipOrder: s.seeded(\"skips-order\"), lastView: &lv, lastLayer: &ll)\n"
+      "find": "    _ = s.mount(\n      id, ordering: true, tail: false, framing: live.contains(id),\n",
+      "replace": "    _ = s.mount(\n      id, ordering: !s.seeded(\"skips-order\"), tail: false, framing: live.contains(id),\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -1096,8 +1096,8 @@
         "steals-inline-dialog"
       ],
       "infrastructure": false,
-      "find": "  func row(_ id: UInt32) -> ExactSceneDialog? {\n    guard let r: ExactSceneDialog = host?.snapshot?.row(id, .dialog), r.commanded != 0 else {\n      return nil\n    }\n    return r\n",
-      "replace": "  func row(_ id: UInt32) -> ExactSceneDialog? {\n    guard let r: ExactSceneDialog = host?.snapshot?.row(id, .dialog),\n      r.commanded != 0 || host?.seeded(\"steals-inline-dialog\") == true\n    else { return nil }\n    return r\n"
+      "find": "    return dialog?.commanded == 0 ? nil : dialog\n",
+      "replace": "    return dialog?.commanded == 0 && host?.seeded(\"steals-inline-dialog\") != true ? nil : dialog\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1105,8 +1105,8 @@
         "unscoped-dialog-access"
       ],
       "infrastructure": false,
-      "find": "    guard let presented = presenter?.presentedViewController else { return false }\n    guard !presented.isBeingDismissed, controllerIDs[ObjectIdentifier(presented)] != nil else {\n",
-      "replace": "    guard let presented = presenter?.presentedViewController else { return false }\n    if host?.seeded(\"unscoped-dialog-access\") == true { return presenter === hostController() }\n    guard !presented.isBeingDismissed, controllerIDs[ObjectIdentifier(presented)] != nil else {\n"
+      "find": "    guard let presented = presenter?.presentedViewController, !presented.isBeingDismissed,\n      controllerIDs[ObjectIdentifier(presented)] != nil\n    else { return false }\n",
+      "replace": "    guard let presented = presenter?.presentedViewController else { return false }\n    if host?.seeded(\"unscoped-dialog-access\") == true { return presenter === hostController() }\n    guard !presented.isBeingDismissed, controllerIDs[ObjectIdentifier(presented)] != nil else {\n      return false\n    }\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1134,8 +1134,8 @@
         "alert-allows-inert-action"
       ],
       "infrastructure": false,
-      "find": "      #endif\n      return !s.inert(node)\n",
-      "replace": "      #endif\n      return host.seeded(\"alert-allows-inert-action\") || !s.inert(node)\n"
+      "find": "      return !s.inert(node)\n",
+      "replace": "      return host.seeded(\"alert-allows-inert-action\") || !s.inert(node)\n"
     },
     {
       "file": "Dialogs.swift",
@@ -2413,8 +2413,8 @@
         "viewport-loses-scroll-origin"
       ],
       "infrastructure": false,
-      "find": "let previous = rebase ?",
-      "replace": "let previous = rebase && !seeded(\"viewport-loses-scroll-origin\") ?"
+      "find": "        scroll.contentOffset = restored\n",
+      "replace": "        scroll.contentOffset = rebase && seeded(\"viewport-loses-scroll-origin\")\n          ? CGPoint(x: restored.x, y: restored.y + 1) : restored\n"
     },
     {
       "file": "Viewport.swift",

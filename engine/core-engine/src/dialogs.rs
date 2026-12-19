@@ -24,13 +24,6 @@ impl DialogState {
         self.presented.clear();
     }
 
-    pub(super) fn discard_replay(&mut self) -> bool {
-        if self.selected {
-            self.clear_commands();
-        }
-        self.selected
-    }
-
     fn projected(&self) -> impl Iterator<Item = &DialogCommand> {
         self.in_flight.iter().flat_map(|(_, batch)| batch)
     }

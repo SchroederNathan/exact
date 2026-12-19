@@ -118,7 +118,7 @@ final class SessionView: UIView {
   func isNonInteractiveTextView(_ view: UIView) -> Bool { false }
   func paintChildren(_ id: UInt32, in snapshot: Snapshot) -> [UInt32] { snapshot.children(id) }
   @discardableResult func mount(
-    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool, skipOrder: Bool,
+    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool,
     lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
   ) -> UIView? { nil }
 }

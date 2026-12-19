@@ -652,6 +652,7 @@ fn hybrid_build_script_handles_relative_out_paths_and_isolates_rustflags() {
 root={tmp:?}
 storage="$root/target/android"
 export_kit=""
+apk_version=""
 ln -s . alias
 out_apk=alias/rel/sub/app.apk
 {stage}
@@ -1207,7 +1208,7 @@ fn refresh_rows_and_reveal_commands_share_a_delta() {
     assert!(!active.whole);
     assert_eq!(view.nodes[&feed].refresh_flags, Some(3));
     let marker = view.by_test_id("marker").unwrap();
-    #[cfg(exact_list_reveals)]
+    #[cfg(any(exact_list_reveals, exact_field_commands))]
     assert_eq!(
         view.reveals,
         [
@@ -1215,7 +1216,7 @@ fn refresh_rows_and_reveal_commands_share_a_delta() {
             [marker, 1, 1, 2, 1, 0]
         ]
     );
-    #[cfg(not(exact_list_reveals))]
+    #[cfg(not(any(exact_list_reveals, exact_field_commands)))]
     assert_eq!(
         active.reveals,
         [wire::Reveal {
@@ -1230,17 +1231,17 @@ fn refresh_rows_and_reveal_commands_share_a_delta() {
     for (tag, offset, value) in [
         (b"EXRF", 12, generation.wrapping_add(1)),
         (b"EXRF", 16, 4),
-        #[cfg(not(exact_list_reveals))]
+        #[cfg(not(any(exact_list_reveals, exact_field_commands)))]
         (b"RVL1", 4, 0),
-        #[cfg(not(exact_list_reveals))]
+        #[cfg(not(any(exact_list_reveals, exact_field_commands)))]
         (b"RVL1", 8, 0),
-        #[cfg(not(exact_list_reveals))]
+        #[cfg(not(any(exact_list_reveals, exact_field_commands)))]
         (b"RVL1", 16, 32),
-        #[cfg(exact_list_reveals)]
+        #[cfg(any(exact_list_reveals, exact_field_commands))]
         (b"VRXE", 4, 0),
-        #[cfg(exact_list_reveals)]
+        #[cfg(any(exact_list_reveals, exact_field_commands))]
         (b"VRXE", 8, 0),
-        #[cfg(exact_list_reveals)]
+        #[cfg(any(exact_list_reveals, exact_field_commands))]
         (b"VRXE", 40, 4),
     ] {
         let at = delta.windows(4).rposition(|w| w == tag).unwrap() + offset;
@@ -1295,7 +1296,7 @@ fn reveal_only_delta_preserves_command_order_without_replay() {
     assert!(session.press(view.revision, jump, view.nodes[&jump].generation, 10));
     let patch = view.apply(&session.take_and_acknowledge_delta().unwrap());
     assert!(!patch.whole && patch.encoded == 0);
-    #[cfg(exact_list_reveals)]
+    #[cfg(any(exact_list_reveals, exact_field_commands))]
     assert_eq!(
         view.reveals,
         [
@@ -1303,7 +1304,7 @@ fn reveal_only_delta_preserves_command_order_without_replay() {
             [view.by_test_id("first").unwrap(), 1, 3, 3, 1, 0],
         ]
     );
-    #[cfg(not(exact_list_reveals))]
+    #[cfg(not(any(exact_list_reveals, exact_field_commands)))]
     {
         let reveal = |name, mode| {
             let target = view.by_test_id(name).unwrap();

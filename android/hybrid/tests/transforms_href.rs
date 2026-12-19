@@ -419,6 +419,7 @@ fn plain_plan_emits_zero_transform_or_href_bytes_and_kotlin_contracts_hold() {
             .unwrap();
     let build_sh = std::fs::read_to_string(root.join("build.sh")).unwrap();
 
+    assert!(tf_real.contains("TRANSFORM_TAIL_MAGIC = 0x45585446"));
     assert!(!tf_stub.contains("HashMap") && !tf_stub.contains("0x45585446"));
     assert!(!stub.contains("ACTION_VIEW") && !stub.contains("HashMap"));
     assert!(

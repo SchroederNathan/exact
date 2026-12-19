@@ -198,6 +198,7 @@ class ExactCanvasView(
         if (activeScrollId != 0 && (downHit?.live(scene, activeScrollId) == false ||
                 (edgeOwner != null && scene.nodes[activeScrollId]?.inputToken !== edgeOwner) ||
                 scene.isHiddenByCoverOrInert(activeScrollId, renderRootOverride))) {
+            finishPlacementDrag()
             if (dragging) {
                 releaseEdges()
                 reportVelocity(0f)
@@ -233,10 +234,10 @@ class ExactCanvasView(
         reports.queueWrites(renderRootOverride)
     }
 
-    internal fun revealRows(buf: java.nio.ByteBuffer) {
+    internal fun revealRows(buf: java.nio.ByteBuffer, finalBatch: Boolean = true) {
         if (!LIST_REVEALS) return
         val busy = dragging || gestures.isReorderAutoScrolling()
-        fling.revealRows(buf, velocityTracker != null || busy, if (busy) activeScrollId else 0)
+        fling.revealRows(buf, !finalBatch || velocityTracker != null || busy, if (busy) activeScrollId else 0)
     }
 
     internal fun cancelInteraction() {
@@ -253,7 +254,14 @@ class ExactCanvasView(
         releaseEdges()
     }
 
+    private fun finishPlacementDrag() {
+        if (LIST_PLACEMENT && activeScrollAxis == SCROLL_AXIS_Y && !fling.owns(activeScrollId)) {
+            scene.placements.rest(scene, activeScrollId, downHit)
+        }
+    }
+
     private fun finishTouch() {
+        finishPlacementDrag()
         if (CANVAS_REFRESH) cancelRefresh()
         dragging = false
         activeScrollAxis = SCROLL_AXIS_NONE
@@ -513,7 +521,9 @@ class ExactCanvasView(
     }
 
     internal fun applyScroll(node: SceneNode, step: ScrollStepResult, force: Boolean, syncOverlays: Boolean = true) {
-        if (fling.running) fling.stop(report = !fling.owns(node.id))
+        if (fling.running && (!LIST_PLACEMENT || fling.owns(node.id))) {
+            fling.stop(report = !fling.owns(node.id))
+        }
         val report = node.moveScroll(step.nextX, step.nextY)
         scrolledLocally(node, syncOverlays)
         if (report) reports.offer(node, force)
@@ -677,7 +687,7 @@ class ExactCanvasView(
         val isOutgoingPreview = ExactPredictiveBack.ENABLED && pb != null && node.id == pb.outgoingNodeId
         if ((!allowCovered && node.coveredForPaint) || (node.isDialogRoot && !allowDialogRoot) ||
             node.opacity <= 0f || node.id == gestures.hiddenReorderRowId ||
-            (primitives.isInvisibleLeaf(node) && !(CANVAS_KEYFRAMES && scene.keyframes.hasExits(node.id)))) return
+            (primitives.isInvisibleLeaf(node, scene) && !(CANVAS_KEYFRAMES && scene.keyframes.hasExits(node.id)))) return
         if (CANVAS_KEYFRAMES && (!ExactPredictiveBack.ENABLED || !recordingPage)) scene.keyframes.painted(node, this)
         val gt = gestures.transformFor(node.id)
         val colEntry = scene.columnOf(node.id)
@@ -911,8 +921,10 @@ class ExactCanvasView(
                 primitives.roundedBox.apply { set(originXPx, originYPx, originXPx + wPx, originYPx + hPx) }
             } else null
             punchVideoShape(canvas, node, wPx, hPx, bounds)
-        } else if (node.bgColor != 0 && wPx > 0f && hPx > 0f && !isOccludedByOpaqueChild(node, hasRadius)) {
-            primitives.drawBackground(canvas, node, wPx, hPx, hasRadius, roundedBox)
+        } else if ((node.bgColor != 0 || (EXACT_GRADIENTS_ENABLED && scene.gradients.hasGradient(node.id))) &&
+            wPx > 0f && hPx > 0f && !isOccludedByOpaqueChild(node, hasRadius)
+        ) {
+            primitives.drawBackground(canvas, scene, node, wPx, hPx, hasRadius, roundedBox)
         }
 
         if (wPx > 0f) {
@@ -1155,6 +1167,7 @@ class ExactCanvasView(
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 if (CANVAS_REVEALS) scene.cancelReveals(this)
+                finishPlacementDrag()
                 fling.onDown()
                 if (CANVAS_SELECTION && selectionTouch(event)) {
                     finishTouch()
@@ -1225,6 +1238,9 @@ class ExactCanvasView(
                     if (lock.nodeId != 0) {
                         activeScrollId = lock.nodeId
                         activeScrollAxis = lock.axis
+                        if (LIST_PLACEMENT && lock.axis == SCROLL_AXIS_Y) {
+                            downHit?.let { scene.placements.begin(scene, activeScrollId, it) }
+                        }
                     }
                     if (LAYOUT_PANS) downHit?.discardPans()
                     dragging = true
@@ -1311,13 +1327,14 @@ class ExactCanvasView(
                 else -> -it.getYVelocity(owner)
             }
         } ?: 0f
-        if (node == null || !fling.release(node, across, velocity, minFlingVel)) {
+        if (node == null || !fling.release(node, across, velocity, minFlingVel, downHit)) {
             reportVelocity(0f)
             reports.flush()
         }
     }
 
     private fun cancelScroll() {
+        finishPlacementDrag()
         activeScrollAxis = SCROLL_AXIS_NONE
         releaseEdges()
         reportVelocity(0f)
@@ -1421,24 +1438,6 @@ class ExactCanvasView(
 
         fun isRippleTargetLive(scene: SceneState, nodeId: Int, generation: Int, rootOverride: Int = 0): Boolean =
             isCanvasTargetLive(scene, nodeId, generation, rootOverride)
-
-        fun shouldFirePressOnUp(
-            dragging: Boolean,
-            downTargetId: Int,
-            downTargetGen: Int,
-            scene: SceneState,
-            downX: Float,
-            downY: Float,
-            upX: Float,
-            upY: Float,
-            touchSlopPx: Float,
-        ): Boolean {
-            if (dragging || downTargetId == 0) return false
-            // The down point passed the transformed hit test. Motion within slop stays a tap.
-            if (exceededTouchSlop(abs(upX - downX), abs(upY - downY), touchSlopPx)) return false
-            val live = scene.nodes[downTargetId] ?: return false
-            return !live.inert && !live.isDisabled && !live.isPointerNone && live.isPressable && live.generation == downTargetGen
-        }
 
         fun pickScrollAxisLock(
             scene: SceneState, scrollChain: IntArray, fallbackScrollId: Int, totalDxPx: Float, totalDyPx: Float,

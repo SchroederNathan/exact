@@ -608,11 +608,9 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       modals.reportedBounds[item.group] = size
       if status > 0 { changedGroups.append(item.group) }
     }
-    if !changedGroups.isEmpty {
-      take()
-      for group in changedGroups {
-        modals.navigation[group]?.sheetPresentationController?.invalidateDetents()
-      }
+    if !changedGroups.isEmpty { take() }
+    for group in changedGroups {
+      modals.navigation[group]?.sheetPresentationController?.invalidateDetents()
     }
     if let failure { refuse(failure) }
   }
@@ -1026,12 +1024,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           let chrome =
             cover || usesOwnerViewport(self)
             ? 0 : nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom
-          frame.size.height = min(frame.height + chrome, max(0, bounds.maxY - frame.minY))
+          let height = frame.height + chrome
         #else
-          frame.size.height = min(
-            frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom,
-            max(0, bounds.maxY - frame.minY))
+          let height = frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom
         #endif
+        frame.size.height = min(height, max(0, bounds.maxY - frame.minY))
         frame.size.width = min(frame.width, max(0, bounds.maxX - frame.minX))
       }
       frame = searchSidebar(self, outlet, frame)
@@ -1315,21 +1312,24 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
   }
 }
-@MainActor @inline(__always)
-private func prepareTabStack<T: UIView>(_: T, _: UInt32, _: [ExactSceneEntry]) {}
-private func hidesNavigationBar<T: UIView>(_: T, _: [ExactSceneEntry]) -> Bool { false }
-private func needsFullscreenBackdrop<T: UIView>(_: T, _: UInt32) -> Bool { false }
-private func tabBarOwnsOutletHook<T: UIView>(_: T, _: UInt32) -> Bool { false }
-private func layoutTabBarHostHook<T: UIView>(_: T) {}
-private func restoreExitOrderHook<T: UIView>(_: T) {}
-private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
+@MainActor private func prepareTabStack(_: some UIView, _: UInt32, _: [ExactSceneEntry]) {}
+private func hidesNavigationBar(_: some UIView, _: [ExactSceneEntry]) -> Bool { false }
+private func needsFullscreenBackdrop(_: some UIView, _: UInt32) -> Bool { false }
+private func tabBarOwnsOutletHook(_: some UIView, _: UInt32) -> Bool { false }
+private func layoutTabBarHostHook(_: some UIView) {}
+private func restoreExitOrderHook(_: some UIView) {}
+private func scheduleModalBoundsSyncHook(_: some UIView) {}
 private func applyModalBackGuardsHook<T: UIView, G>(_: T, _: G) {}
 @MainActor @inline(__always)
 func deferPendingNavigationBarHidden(
   _ view: SessionView, outlet: UInt32, column: UInt32 = 0, hidden: Bool
 ) -> Bool {
-  let owner = view.pendingPops[outlet]?.navigationController.flatMap { view.splitColumnOwner($0) }
-  return (owner?.column ?? 0) == column && view.deferBarHidden(hidden, key: outlet, modal: false)
+  if let nav = view.pendingPops[outlet]?.navigationController {
+    guard (view.splitColumnOwner(nav)?.column ?? 0) == column else { return false }
+  } else if column != 0 {
+    return false
+  }
+  return view.deferBarHidden(hidden, key: outlet, modal: false)
 }
 @MainActor @inline(__always)
 func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool) -> Bool {
@@ -1349,27 +1349,23 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
 @inline(__always) private func columnContainer<T: UIViewController>(_ nav: T) -> UIViewController {
   nav
 }
-@inline(__always) private func inspectorGuardsDetail<T: UIView>(_: T, _: UINavigationController)
-  -> Bool
-{ false }
-@inline(__always) private func mountedInspector<T: UIView>(_: T) -> UInt64? { nil }
-@inline(__always) private func syncInspector<T: UIView>(_: T, _: [ExactSceneEntry]) -> UInt64? {
-  nil
-}
+private func inspectorGuardsDetail(_: some UIView, _: UINavigationController) -> Bool { false }
+private func mountedInspector(_: some UIView) -> UInt64? { nil }
+private func syncInspector(_: some UIView, _: [ExactSceneEntry]) -> UInt64? { nil }
 
-@inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
+private func usesOwnerViewport(_: some UIView) -> Bool { false }
+private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
   nil
 }
 @MainActor private func makeSystemBarStack<T: UIView>(_: T, _: UInt32) -> UINavigationController? {
   nil
 }
 @MainActor private func refreshSystemBars<T: UIView>(_: T) {}
-@inline(__always) private func routeInitialDetent<T: UIView>(_: T, _: UInt32)
-  -> UISheetPresentationController.Detent.Identifier?
+private func routeInitialDetent(_: some UIView, _: UInt32) -> UISheetPresentationController.Detent
+  .Identifier?
 { nil }
-@inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+private func isRefreshControlHook(_: some UIView, _: UIView) -> Bool { false }
 
-@inline(__always) private func searchDetailStack<T: UINavigationController>(
+private func searchDetailStack<T: UINavigationController>(
   _ nav: T, _ pages: [UIViewController]
 ) -> [UIViewController]? { nil }

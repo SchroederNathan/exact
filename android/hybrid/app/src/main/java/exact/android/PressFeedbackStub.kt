@@ -8,11 +8,10 @@ typealias PressNode = KeyframeNode
 internal typealias PressMotion = Any
 
 internal fun SceneNode.retirePress() {}
-internal fun SceneNode.clearPressStamp() {}
-internal fun SceneNode.replacePressPaint(stamp: Int) {}
+internal fun SceneNode.replacePressPaint(stamp: Long) {}
 internal fun SceneNode.pressedOpacity(base: Float) = base
 internal fun SceneNode.pressedBackground(base: Int) = base
-internal fun SceneState.readPressFeedback(buf: ByteBuffer, stamp: Int) {}
+internal fun SceneState.readPressFeedback(buf: ByteBuffer, stamp: Long) {}
 internal fun PressMotion.startFeedback(view: ExactCanvasView, scene: SceneState, target: SceneNode) {}
 internal fun PressMotion.releaseFeedback() {}
 internal fun PressMotion.cancelFeedback() {}

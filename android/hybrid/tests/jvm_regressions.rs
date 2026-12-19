@@ -144,13 +144,27 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
     let deleted: Vec<_> = include_str!("../build.sh")
         .split('"')
         .filter_map(|arg| arg.strip_prefix("$stage/classes/exact/android/"))
-        .filter(|file| file.ends_with("StubKt.class") || *file == "images/ImageErrors.class")
+        .filter(|file| {
+            file.ends_with("StubKt.class")
+                || matches!(
+                    *file,
+                    "images/ImageErrors.class"
+                        | "PlacementStub.class"
+                        | "PlacementNative.class"
+                        | "SceneCommandsKt.class"
+                )
+        })
         .filter(|file| dir.join(file).is_file())
         .collect();
     assert!(deleted.iter().any(|name| name.starts_with("images/")));
     for name in [
         "ExactPickerHostStubKt.class",
         "ListRevealsStubKt.class",
+        "FieldCommandsStubKt.class",
+        "PlacementStubKt.class",
+        "PlacementStub.class",
+        "PlacementNative.class",
+        "SceneCommandsKt.class",
         "ImageEventsStubKt.class",
         "OpenUrlStubKt.class",
         "BorderPatternsStubKt.class",
@@ -283,7 +297,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         None,
         &mut jvm_stubs,
     );
-    // The image fixture supplies Context with files, cache and assets.
+    // The image fixture supplies Context and uses the shared AssetManager.
     jvm_stubs.retain(|p| !p.ends_with("android/content/Context.java"));
     collect_files(
         &root.join("android/hybrid/tests/jvm/image_stubs"),
@@ -328,8 +342,10 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/CanvasFlingTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/BorderPatternsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/TextBaselinePhaseTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/GradientCanvasTest.kt"));
     let full_cp = std::env::join_paths([&android_jar, &shell_classes, &stdlib]).unwrap();
     run_checked(
         kotlinc()
@@ -433,8 +449,8 @@ object PlainStubParityTest {
         check(!EXACT_FIELD_SIZING_ENABLED) { "stub build must compile with EXACT_FIELD_SIZING_ENABLED=false" }
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
-        check(!LIST_REVEALS)
-        check(!CANVAS_BORDER_PATTERNS)
+        check(!LIST_REVEALS && !FIELD_COMMANDS && !LIST_PLACEMENT)
+        check(!CANVAS_BORDER_PATTERNS && !EXACT_GRADIENTS_ENABLED)
         val s = SceneState()
         val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         check(s.applyDelta(empty.putLong(1L).putInt(1).put(1.toByte()).array()) == null)
@@ -479,6 +495,7 @@ object PlainStubParityTest {
             "plain stub build must not retire video under rounded cover inside translucent group"
         }
         check(!s.isOverflowAncestor(1)) { "plain stub build disables overflow ancestry" }
+        check(!s.gradients.hasGradient(1) && !s.gradients.isOpaque(1)) { "plain stub build disables gradients" }
         val btn = SceneNode(4).apply {
             parentId = 1
             kind = KIND_BUTTON
@@ -574,6 +591,35 @@ object PlainStubParityTest {
     assert!(!android.join("ExactWallClockStubKt.class").exists());
     assert!(!android.join("ScrollSnapStubKt.class").exists());
     assert!(!android.join("SettingsNative.class").exists());
+    // D8 keeps unused methods and the callbacks Kotlin generates for them.
+    for entry in fs::read_dir(&android).unwrap() {
+        let file = entry.unwrap().path();
+        if file.extension().is_some_and(|ext| ext == "class") {
+            let bytes = fs::read(&file).unwrap();
+            for name in [
+                "readSceneCommands",
+                "applyFieldCommand",
+                "focusCommand",
+                "FieldCommandsStubKt",
+                "ListRevealsStubKt",
+            ] {
+                if bytes
+                    .windows(name.len())
+                    .any(|part| part == name.as_bytes())
+                {
+                    // Inlining can leave a source map entry for an erased facade.
+                    let code = run_checked(
+                        jdk.command("javap").args(["-p", "-c", "-s"]).arg(&file),
+                        "javap on a possible plain host reference",
+                    );
+                    assert!(
+                        !code.contains(name),
+                        "plain host retained {name} in {file:?}"
+                    );
+                }
+            }
+        }
+    }
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
         for name in ["LinkRole", "LinkRoleKt"] {
             let link = classes.join(format!("exact/android/{name}.class"));
@@ -776,6 +822,13 @@ object PlainStubParityTest {
         stdout.contains("AndroidHybridRegressionTest passed"),
         "unexpected JVM output: {stdout}"
     );
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.ListPlacementTest"),
+        "java ListPlacementTest",
+    );
     let video_stdout = run_checked(
         jdk.command("java")
             .arg("-cp")
@@ -797,6 +850,17 @@ object PlainStubParityTest {
     assert!(
         wall_clock_stdout.contains("WallClockTest passed"),
         "unexpected WallClockTest output: {wall_clock_stdout}"
+    );
+    let gradient_stdout = run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.GradientCanvasTest"),
+        "java GradientCanvasTest",
+    );
+    assert!(
+        gradient_stdout.contains("GradientCanvasTest: all 6 suites passed"),
+        "unexpected GradientCanvasTest output: {gradient_stdout}"
     );
 }
 

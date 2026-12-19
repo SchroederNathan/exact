@@ -77,7 +77,7 @@ internal val SceneNode.textContentWidth: Float
 
 // The normal child array serves draw, hit testing and occlusion. Keep the
 // authored sequence for text and accessibility only when the two differ.
-internal fun SceneState.readPaintOrder(buf: ByteBuffer, stamp: Int): Boolean {
+internal fun SceneState.readPaintOrder(buf: ByteBuffer, stamp: Long): Boolean {
     if (buf.remaining() < 4 || buf.getInt(buf.position()) != 0x4f5a5845) return false // EXZO
     buf.int
     check(buf.remaining() >= 4) { "Missing stacking count" }
@@ -87,7 +87,7 @@ internal fun SceneState.readPaintOrder(buf: ByteBuffer, stamp: Int): Boolean {
         check(buf.remaining() >= 4) { "Missing stacking parent id" }
         val node = checkNotNull(nodes[buf.int]) { "Missing stacking parent" }
         val source = node.children
-        check(stamp != 0 && node.lastApplyStamp == stamp && node.childListSupplied && node.sourceOrder == null) {
+        check(stamp != 0L && node.lastApplyStamp == stamp && node.childListSupplied && node.sourceOrder == null) {
             "Duplicate or stale stacking parent"
         }
         check(source.size in 2..buf.remaining() / 4) { "Invalid stacking list" }
@@ -325,12 +325,12 @@ internal class ScrollRequest(
     val generation: Int,
     val left: Float?,
     val top: Float?,
-    var stamp: Int,
+    val stamp: Long,
     val across: Boolean,
     previous: ScrollRequest?,
 ) {
     val writeX = left != null && left != previous?.left
-    val writeY = top != null && top != previous?.top
+    var writeY = top != null && top != previous?.top
     var reportDue: Boolean = previous != null && previous.across == across && previous.reportDue
 }
 
@@ -374,7 +374,7 @@ internal fun SceneState.readScrollRequest(node: SceneNode, geometry: Int, buf: B
     return request
 }
 
-internal fun SceneNode.applyScrollBounds(saved: SavedScroll?, request: ScrollRequest?): Boolean {
+internal fun SceneNode.applyScrollBounds(saved: SavedScroll?, request: ScrollRequest?, deferY: Boolean): Boolean {
     if (saved != null && saved.gen == generation) {
         scrollX = saved.x
         scrollY = saved.y
@@ -384,7 +384,7 @@ internal fun SceneNode.applyScrollBounds(saved: SavedScroll?, request: ScrollReq
     if (request?.writeX == true) scrollX = checkNotNull(request.left)
     if (request?.writeY == true) scrollY = checkNotNull(request.top)
     scrollX = scrollX.coerceIn(0f, maxScrollX)
-    scrollY = scrollY.coerceIn(0f, maxScrollY)
+    if (!deferY || request?.writeY == true) scrollY = scrollY.coerceIn(0f, maxScrollY)
     if (request != null) {
         if (reportsScrollX && request.writeX && scrollX != beforeX) request.reportDue = true
         if (!reportsScrollX && request.writeY && scrollY != beforeY) request.reportDue = true
@@ -426,6 +426,8 @@ internal fun SceneState.queueScrollWrites(
         val node = nodes[id] ?: continue
         if (!canReplayScroll(node, root)) continue
         request.reportDue = false
+        // Placement reports authored vertical writes when it commits the mount.
+        if (LIST_PLACEMENT && !node.reportsScrollX && placements.owns(node)) continue
         if (reports == null) reports = LinkedHashMap()
         reports[id] = request.generation to node.reportsScrollX
     }

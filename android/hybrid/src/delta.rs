@@ -274,6 +274,17 @@ impl Session {
             }
         };
 
+        // Preserve first-touch order when several scene tables update the same node.
+        macro_rules! mark_rows {
+            ($mask:expr, $($table:ident),+) => {
+                $(
+                    for row in &rev.$table {
+                        add_mask(row.node, $mask);
+                    }
+                )+
+            };
+        }
+
         let mut restacked = BTreeSet::new();
         if !whole {
             stacking::changed_parents(snapshot, rev, &mut restacked);
@@ -326,9 +337,7 @@ impl Session {
                     }
                 }
             }
-            for row in &rev.scroll_extents {
-                add_mask(row.node, MASK_SCROLL);
-            }
+            mark_rows!(MASK_SCROLL, scroll_extents);
             let mut feedback = std::mem::take(&mut self.prev_quiet);
             for (&id, previous) in &mut feedback {
                 let current = self.scroll_feedback(id);
@@ -341,9 +350,7 @@ impl Session {
                 *previous = current;
             }
             self.prev_quiet = feedback;
-            for n in &rev.nodes {
-                add_mask(n.node, MASK_GEOM | MASK_CHILDREN);
-            }
+            mark_rows!(MASK_GEOM | MASK_CHILDREN, nodes);
             if !inert_toggled.is_empty() {
                 let mut visited: BTreeSet<u32> = inert_toggled.keys().copied().collect();
                 for (&root, &root_inert) in &inert_toggled {
@@ -374,59 +381,24 @@ impl Session {
                 self.sent_entry_nodes.clear();
             }
             #[cfg(exact_native)]
-            for row in &rev.scroll_positions {
-                add_mask(row.node, MASK_GEOM);
-            }
+            mark_rows!(MASK_GEOM, scroll_positions);
             #[cfg(exact_native)]
             if crate::core_engine::SNAP {
-                for row in &rev.snapports {
-                    add_mask(row.node, MASK_GEOM);
-                }
-                for row in &rev.snapareas {
-                    add_mask(row.node, MASK_GEOM);
-                }
+                mark_rows!(MASK_GEOM, snapports, snapareas);
             }
-            for row in &rev.roles {
-                add_mask(row.node, MASK_GEOM);
-            }
+            mark_rows!(MASK_GEOM, roles);
             #[cfg(all(exact_native, exact_android_press))]
-            for id in rev
-                .press_feedback
-                .iter()
-                .map(|row| row.node)
-                .chain(renewed.iter().copied())
-            {
-                add_mask(id, MASK_PAINT);
-            }
-            for row in &rev.paints {
-                add_mask(row.node, MASK_PAINT);
-            }
+            mark_rows!(MASK_PAINT, press_feedback);
+            mark_rows!(MASK_PAINT, paints);
             #[cfg(exact_android_border_patterns)]
-            for row in &rev.border_patterns {
-                add_mask(row.node, MASK_PAINT);
-            }
-            for id in rev
-                .colours
-                .iter()
-                .map(|row| row.node)
-                .chain(rev.fonts.iter().map(|row| row.node))
-                .chain(rev.headings.iter().map(|row| row.node))
-                .chain(rev.typography.iter().map(|row| row.node))
-            {
-                add_mask(id, MASK_TEXT_STYLE);
-            }
+            mark_rows!(MASK_PAINT, border_patterns);
+            mark_rows!(MASK_TEXT_STYLE, colours, fonts, headings, typography);
             #[cfg(all(exact_native, exact_android_selection))]
-            for row in &rev.text_selections {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
+            mark_rows!(MASK_TEXT_STYLE, text_selections);
             #[cfg(exact_native)]
-            for row in &rev.effects {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
+            mark_rows!(MASK_TEXT_STYLE, effects);
             #[cfg(exact_native)]
-            for row in &rev.materials {
-                add_mask(row.node, MASK_PAINT);
-            }
+            mark_rows!(MASK_PAINT, materials);
             #[cfg(all(exact_native, exact_scene_admission))]
             let need_scope_reparent =
                 had_sent_scopes || !self.sent_scopes.is_empty() || !rev.scopes.is_empty();
@@ -526,36 +498,20 @@ impl Session {
                 add_mask(id, MASK_PAINT | MASK_TEXT_STYLE);
             }
             #[cfg(exact_canvas_images)]
-            for row in &rev.images {
-                add_mask(row.node, MASK_META_STR | MASK_TEXT_STYLE);
-            }
+            mark_rows!(MASK_META_STR | MASK_TEXT_STYLE, images);
             #[cfg(all(exact_native, exact_date_input))]
             for row in &rev.form_controls {
                 if crate::fields::is_date(snapshot, row.node) {
                     add_mask(row.node, MASK_META_STR);
                 }
             }
-            for row in &rev.clips {
-                add_mask(row.node, MASK_CLIP);
-            }
-            for row in &rev.texts {
-                add_mask(row.node, MASK_TEXT_STR);
-            }
-            for row in &rev.labels {
-                add_mask(row.node, MASK_META_STR);
-            }
+            mark_rows!(MASK_CLIP, clips);
+            mark_rows!(MASK_TEXT_STR, texts);
+            mark_rows!(MASK_META_STR, labels);
             #[cfg(exact_native)]
-            for row in &rev.fields {
-                add_mask(row.node, MASK_META_STR);
-            }
-            #[cfg(exact_native)]
-            for row in &rev.field_insets {
-                add_mask(row.node, MASK_META_STR);
-            }
+            mark_rows!(MASK_META_STR, fields, field_insets);
             #[cfg(exact_canvas_images)]
-            for row in &rev.imagery {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
+            mark_rows!(MASK_TEXT_STYLE, imagery);
             for r in &rev.removals {
                 let Some(table) = Table::of(r.table) else {
                     continue;
@@ -1084,6 +1040,8 @@ impl Session {
                         let (x, y) = scroll_extent(&self.snapshot, &item.children, 0., 0.);
                         (if w > 0. { w } else { x }, if h > 0. { h } else { y })
                     };
+                    #[cfg(all(exact_native, exact_android_placement))]
+                    let eh = self.list_extent_height(id).unwrap_or(eh);
                     [ew.max(n.width), eh.max(n.height), lo, hi]
                 } else {
                     [0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY]
@@ -1247,6 +1205,8 @@ impl Session {
             node_entries,
             &mut self.live_transforms,
         );
+        #[cfg(all(exact_native, exact_gradients))]
+        self.encode_gradient_tail(&mut buf, whole, _rev, node_entries, ignore_colour_scope);
         #[cfg(all(exact_native, exact_dialogs))]
         crate::dialogs::encode_dialog_tail(
             &mut buf,
@@ -1255,31 +1215,12 @@ impl Session {
             &self.test_ids,
             &mut self.dialogs,
         );
-        #[cfg(exact_list_reveals)]
-        if !self.reveals.is_empty() {
-            use exact_core_engine::{HostCommand as Command, RevealPosition::*};
-            push_u32(&mut buf, 0x4558_5256); // EXRV
-            push_u32(&mut buf, self.reveals.len() as u32);
-            for command in self.reveals.drain(..) {
-                let words = match command {
-                    Command::RevealInsets(id, edges) => {
-                        let [t, r, b, l] = edges.map(|v| v as u32);
-                        [id, 0, t, r, b, l]
-                    }
-                    Command::Reveal(
-                        id,
-                        Align {
-                            block,
-                            inline,
-                            smooth,
-                        },
-                    ) => [id, 1, block.into(), inline.into(), smooth.into(), 0],
-                    Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
-                    _ => unreachable!("only list reveals enter this tail"),
-                };
-                buf.extend(words.into_iter().flat_map(u32::to_le_bytes));
-            }
+        #[cfg(any(exact_list_reveals, exact_field_commands))]
+        if !self.host_commands.is_empty() {
+            self.encode_scene_commands(&mut buf);
         }
+        #[cfg(all(exact_native, exact_android_placement))]
+        self.encode_placements(&mut buf);
         #[cfg(all(exact_native, exact_native_views))]
         {
             let live_set_changed = crate::native_views::encode_native_views_tail(
@@ -1383,7 +1324,10 @@ impl Session {
                 }
             }
         }
-        #[cfg(all(exact_android_reveals, not(exact_list_reveals)))]
+        #[cfg(all(
+            exact_android_reveals,
+            not(any(exact_list_reveals, exact_field_commands))
+        ))]
         self.encode_element_reveals(&mut buf);
         self.delta_buf = buf;
     }

@@ -5,22 +5,34 @@ mod wire;
 
 #[test]
 fn transparent_unloaded_image_does_not_paint_opaque_placeholder_in_canvas() {
-    let canvas_kt = std::fs::read_to_string(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("app/src/main/java/exact/android/ExactCanvasView.kt"),
-    )
-    .unwrap();
-    let img_start = canvas_kt
-        .find("if (node.kind == KIND_IMAGE && node.imageUrl.isNotEmpty()")
-        .expect("KIND_IMAGE draw branch in ExactCanvasView.kt");
-    let img_end = img_start
-        + canvas_kt[img_start..]
-            .find("if (node.kind == KIND_TEXT")
-            .expect("KIND_TEXT branch after KIND_IMAGE");
-    let img_block = &canvas_kt[img_start..img_end];
+    let android =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app/src/main/java/exact/android");
+    let canvas = std::fs::read_to_string(android.join("ExactCanvasView.kt")).unwrap();
+    let primitives = std::fs::read_to_string(android.join("CanvasPrimitives.kt")).unwrap();
+    let branch = canvas
+        .split_once("KIND_IMAGE ->")
+        .unwrap()
+        .1
+        .split_once("KIND_SVG ->")
+        .unwrap()
+        .0;
+    assert!(branch.contains("primitives.drawImage(canvas, node,"));
+    let image = primitives
+        .split_once("fun drawImage(")
+        .unwrap()
+        .1
+        .split_once("fun drawNodeText(")
+        .unwrap()
+        .0;
+    let img_block = format!("{branch}\n{image}");
+    let fetch = image.split_once("images.getOrFetch(").unwrap().1;
     assert!(
-        img_block.contains("drawFittedBitmap(canvas, bmp, node, wPx, hPx, hasRadius)"),
-        "KIND_IMAGE must draw decoded bitmaps via drawFittedBitmap"
+        fetch
+            .split_once("drawFittedBitmap(canvas, bmp, node,")
+            .unwrap()
+            .0
+            .contains("?: return"),
+        "an unloaded bitmap must leave the authored background visible"
     );
     assert!(
         !img_block.contains("0xFFE2E8F0") && !img_block.contains("node.bgColor == 0"),

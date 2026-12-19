@@ -19,6 +19,8 @@ const GLYPH_TAIL_MAGIC: u32 = 0x4C47_5845;
 const VIDEO_TAIL_MAGIC: u32 = 0x4558_5644;
 const VECTOR_TAIL_MAGIC: u32 = 0x4558_5643;
 const TRANSFORM_TAIL_MAGIC: u32 = 0x4558_5446;
+#[cfg(all(exact_native, exact_gradients))]
+pub mod gradients;
 const DIALOG_TAIL_MAGIC: u32 = 0x4558_4447;
 const NATIVE_VIEW_TAIL_MAGIC: u32 = 0x4558_4E56;
 
@@ -110,6 +112,8 @@ pub struct Applied {
     pub removed: usize,
     pub masks: HashMap<u32, u8>,
     pub reveals: Vec<Reveal>,
+    #[cfg(all(exact_native, exact_video))]
+    pub video: Option<exact_android::video::VideoTail>,
 }
 
 /// The node table built from every delta applied in order.
@@ -121,6 +125,10 @@ pub struct Mirror {
     pub entries: Vec<Entry>,
     pub reveals: Vec<[u32; 6]>,
     pub glyph_lines: HashMap<u32, String>,
+    #[cfg(all(exact_native, exact_gradients))]
+    pub gradients: Option<gradients::GradientTail>,
+    #[cfg(all(exact_native, exact_android_placement))]
+    pub placements: HashMap<u32, [u32; 5]>,
     #[cfg(all(exact_native, exact_dialogs))]
     pub dialogs: Option<exact_android::dialogs::DialogTail>,
     #[cfg(all(exact_native, exact_native_views))]
@@ -462,6 +470,8 @@ impl Mirror {
                 self.glyph_lines.remove(&id);
             }
         }
+        #[cfg(all(exact_native, exact_video))]
+        let video_start = r.at;
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == VIDEO_TAIL_MAGIC
         {
@@ -479,6 +489,11 @@ impl Mirror {
                 let _src = r.string();
             }
         }
+        #[cfg(all(exact_native, exact_video))]
+        let video = (r.at != video_start).then(|| {
+            exact_android::video::decode_video_tail(&bytes[video_start..r.at])
+                .expect("valid EXVD video tail")
+        });
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == VECTOR_TAIL_MAGIC
         {
@@ -522,6 +537,19 @@ impl Mirror {
                 }
             }
         }
+        #[cfg(all(exact_native, exact_gradients))]
+        {
+            self.gradients = None;
+            if r.at + 4 <= bytes.len()
+                && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap())
+                    == gradients::GRADIENT_TAIL_MAGIC
+            {
+                let (tail, consumed) = gradients::decode_gradient_tail_prefix(&bytes[r.at..])
+                    .expect("valid EXGR gradient tail");
+                self.gradients = Some(tail);
+                r.at += consumed;
+            }
+        }
         #[cfg(all(exact_native, exact_dialogs))]
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == DIALOG_TAIL_MAGIC
@@ -540,16 +568,33 @@ impl Mirror {
             for _ in 0..count {
                 let command = std::array::from_fn(|_| r.u32());
                 let [target, kind, x, y, smooth, reserved] = command;
-                assert_ne!(target, 0, "invalid EXRV target");
+                assert_eq!(target == 0, kind == 4, "invalid EXRV target");
                 match kind {
                     0 => {}
                     1 => assert!(x <= 3 && y <= 3 && smooth <= 1 && reserved == 0),
                     2 => assert!(
                         f32::from_bits(x).is_finite() && y == 0 && smooth == 0 && reserved == 0
                     ),
+                    3 | 4 => {
+                        assert!(cfg!(exact_field_commands) && [x, y, smooth, reserved] == [0; 4])
+                    }
                     _ => panic!("invalid EXRV command"),
                 }
                 self.reveals.push(command);
+            }
+        }
+        #[cfg(all(exact_native, exact_android_placement))]
+        {
+            assert_eq!(r.take(4), b"EXLP");
+            self.placements.clear();
+            for _ in 0..r.u32() {
+                let id = r.u32();
+                assert_eq!(self.nodes[&id].generation, r.u32());
+                let sequence = r.u32();
+                if sequence != 0 {
+                    let row = [sequence, r.u32(), r.u32(), r.u32(), r.u32()];
+                    assert!(self.placements.insert(id, row).is_none());
+                }
             }
         }
         #[cfg(all(exact_native, exact_native_views))]
@@ -690,6 +735,8 @@ impl Mirror {
             removed: removed.len(),
             masks,
             reveals,
+            #[cfg(all(exact_native, exact_video))]
+            video,
         }
     }
 

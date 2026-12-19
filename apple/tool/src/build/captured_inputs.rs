@@ -288,7 +288,7 @@ impl CapturedInputs {
                 (
                     "update_scroll_geometry",
                     "int32_t",
-                    "void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *",
+                    "void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *",
                 ),
                 ("resize_placed", "int32_t", "void *, const ExactViewportSample *, float"),
                 (
@@ -298,7 +298,7 @@ impl CapturedInputs {
                 ),
                 ("column_rects", "size_t", "void *, ExactColumnRect *, size_t"),
                 ("next_view_geometry", "uint8_t", "void *, size_t *, ExactContentOwnerId *"),
-                ("next_scroll_geometry", "bool", "void *, size_t *, ExactContentOwnerId *"),
+                ("next_scroll_geometry", "uint8_t", "void *, size_t *, ExactContentOwnerId *"),
             ] {
                 emit(session, name, result, args);
             }

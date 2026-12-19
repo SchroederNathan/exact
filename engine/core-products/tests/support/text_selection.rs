@@ -29,7 +29,7 @@ fn generated_selection_groups_keep_keyed_exclusions_while_ancestors_change() {
     };
     let selected = product(WITH);
     if matches!(
-        AdmissionHost::CURRENT,
+        AdmissionHost::CURRENT.presenter(),
         AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
     ) {
         assert!(selected.err().unwrap().contains("value.style.user_select"));
@@ -107,7 +107,7 @@ fn check_presenter<const SELECT: u32, const CONTROLS_SELECT: u32>(
     let index = plan.strings.iter().position(|s| s == "none").unwrap();
     plan.strings.set(index, "text");
     let changed = Plan::decode(&plan.encode()).unwrap();
-    if AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas
+    if AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas
         || group && AdmissionHost::CURRENT == AdmissionHost::AppKit
     {
         assert!(product(&changed, selectable).is_err());

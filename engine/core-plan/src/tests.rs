@@ -546,8 +546,12 @@ component App:
     hidePopover("options")
   action changed:
     count = count + 1
+  action measure(w: number, h: number):
+    count = w + h
+  action observe(e: IntersectionObserverEntry):
+    count = e.intersectionRatio
   view:
-    column:
+    column resize=measure intersect=observe:
       button id="anchor" press=show:
         text "Open"
       column id="options" popover="auto" toggle=changed:
@@ -560,12 +564,14 @@ component App:
         .admit_on(AdmissionHost::AppKit, &popover, |_, _| {})
         .unwrap();
     assert!(popover.missing.is_empty(), "{:?}", popover.missing);
-    let popover_keys = [
+    let appkit_keys = [
         "command.showPopover",
         "command.hidePopover",
         "handlers.event.toggle",
+        "handlers.event.resize",
+        "handlers.event.intersect",
     ];
-    for key in popover_keys {
+    for key in appkit_keys {
         assert_eq!(popover.used.get(key), Some(&1), "{key}");
         keys.insert(key.into());
     }
@@ -632,13 +638,9 @@ component App:
         } else {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
         }
-        if !apple {
-            let key = "style.background_image";
-            assert!(expected.remove(key), "{key}");
-            assert!(lookup(key).is_none(), "{key}");
-        }
         if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
             for key in [
+                "style.background_image",
                 "style.field_sizing",
                 "style.layout_transition",
                 "style.rotate",
@@ -652,7 +654,11 @@ component App:
                 lookup("style.field_sizing"),
                 Some(Lower::Style(StylePropId::FIELD_SIZING))
             ));
-            for key in ["style.layout_transition", "style.rotate"] {
+            for key in [
+                "style.background_image",
+                "style.layout_transition",
+                "style.rotate",
+            ] {
                 assert!(matches!(lookup(key), Some(Lower::Paint(_))), "{key}");
             }
             assert!(matches!(lookup("style.rotate_axis"), Some(Lower::Metadata)));
@@ -676,7 +682,7 @@ component App:
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
-            for key in popover_keys {
+            for key in appkit_keys {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }

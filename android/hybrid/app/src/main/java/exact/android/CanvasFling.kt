@@ -17,7 +17,9 @@ internal class CanvasFling(
     private val root get() = view.renderRootOverride
     private var owner = 0
     private var token: Any? = null
-    private var glide: CanvasHitResult? = null
+    // Carry the initiating hit past finger-up so placement settles the same mount.
+    private var gesture: CanvasHitResult? = null
+    private val gliding get() = LIST_REVEALS && gesture?.landing != null
     val running get() = owner != 0
     fun owns(id: Int) = owner == id
 
@@ -31,8 +33,11 @@ internal class CanvasFling(
         view.postOnAnimation(this)
     }
 
-    fun release(node: SceneNode, across: Boolean, velocity: Float, minVelocity: Int): Boolean {
+    fun release(
+        node: SceneNode, across: Boolean, velocity: Float, minVelocity: Int, hit: CanvasHitResult?,
+    ): Boolean {
         if (!scroller.releaseScroll(scene, node, across, velocity, minVelocity, density, travel)) return false
+        if (LIST_PLACEMENT && !across) gesture = hit
         view.reportVelocity(velocity)
         begin(node)
         return true
@@ -40,11 +45,13 @@ internal class CanvasFling(
 
     fun stop(report: Boolean = true) {
         if (!running) return
-        if (LIST_REVEALS && glide != null) {
-            val node = scene.glideOwner(glide, owner, root)
+        if (LIST_REVEALS && gliding) {
+            val node = scene.glideOwner(gesture, owner, root)
             if (report && node != null) reports.offer(node, force = true) else reports.discard(owner)
-            glide = null
+        } else if (LIST_PLACEMENT) {
+            scene.placements.rest(scene, owner, gesture)
         }
+        gesture = null
         owner = 0
         token = null
         scroller.abortAnimation()
@@ -54,7 +61,7 @@ internal class CanvasFling(
 
     fun onDown() {
         if (!running) return
-        val cur = if (glide == null) live() else null
+        val cur = if (gliding) null else live()
         stop()
         if (cur != null && (cur.reportOffset < cur.quietLo || cur.reportOffset > cur.quietHi)) {
             reports.offer(cur, force = false)
@@ -62,12 +69,12 @@ internal class CanvasFling(
     }
 
     fun interruptWrites() {
-        if (running) scene.interruptScroll(owner, travel.horizontal, LIST_REVEALS && glide != null, ::stop)
+        if (running) scene.interruptScroll(owner, travel.horizontal, gliding, ::stop)
     }
 
     fun reconcile() {
         if (!running) return
-        val landing = if (LIST_REVEALS) glide?.landing else null
+        val landing = if (LIST_REVEALS) gesture?.landing else null
         if (live() == null || (landing != null && landing() == null)) stop()
     }
 
@@ -79,7 +86,7 @@ internal class CanvasFling(
             if (end == null || !ValueAnimator.areAnimatorsEnabled()) {
                 view.applyScroll(node, ExactCanvasView.ScrollStepResult(x, y), force = true)
             } else {
-                glide = CanvasHitResult().apply { trackScroll(node, end) }
+                gesture = CanvasHitResult().apply { trackScroll(node, end) }
                 startListScroll(scroller, node, x, y, density)
                 view.scrolledLocally(node)
                 begin(node)
@@ -98,7 +105,7 @@ internal class CanvasFling(
         }
         val oldX = node.scrollX
         val oldY = node.scrollY
-        val landing = if (LIST_REVEALS) glide?.landing else null
+        val landing = if (LIST_REVEALS) gesture?.landing else null
         if (landing != null) {
             val end = if (scroller.isFinished) landing() ?: return stop() else null
             node.scrollX = end?.first ?: (scroller.currX / density).coerceIn(0f, node.maxScrollX)

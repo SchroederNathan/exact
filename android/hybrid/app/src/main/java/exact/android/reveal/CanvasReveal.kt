@@ -10,7 +10,7 @@ internal const val CANVAS_REVEALS = true
 // The final delta tail belongs to this publication only. Apply it after all surfaces sync.
 internal fun SceneState.applyReveals(view: ExactCanvasView?) = presentReveals(this, view)
 
-open class CanvasRevealState : ScrollSnapHost() {
+open class CanvasRevealState : PlacementOwner() {
     private class Running(
         val target: Int,
         val animator: ValueAnimator,

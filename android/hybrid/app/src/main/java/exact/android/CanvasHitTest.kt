@@ -268,7 +268,8 @@ private fun hitTestNode(
         return true
     }
     if (!node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
-        node.bgColor == 0 && (!node.isPressable || node.isDisabled) && node.hitPolicy == 0) return false
+        node.bgColor == 0 && (!EXACT_GRADIENTS_ENABLED || !scene.gradients.isPainted(node.id)) &&
+        (!node.isPressable || node.isDisabled) && node.hitPolicy == 0) return false
     if (EXACT_NATIVE_VIEWS_ENABLED && nativeViewsEnabled &&
         !node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
         (!node.isPressable || node.isDisabled) && node.hitPolicy == 0 &&

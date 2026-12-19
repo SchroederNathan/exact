@@ -142,7 +142,7 @@ class SceneNode(var id: Int) : PatternNode() {
     var quietHi: Float = Float.NEGATIVE_INFINITY
     var inert: Boolean = false
     var axValue: Int = 0
-    internal var lastApplyStamp: Int = 0
+    internal var lastApplyStamp: Long = 0
     internal var childListSupplied = false
 
     var children: IntArray = EMPTY_INTS
@@ -276,6 +276,7 @@ class SceneNode(var id: Int) : PatternNode() {
 class SceneState : CanvasPanState() {
     internal val layoutMotion = LayoutMotion(this)
     internal val transforms = ExactTransforms()
+    internal val gradients = ExactGradients()
     var revision: Long = 0L
     var generation: Int = 0
     var roots: IntArray = SceneNode.EMPTY_INTS
@@ -347,7 +348,8 @@ class SceneState : CanvasPanState() {
     private val dirtyVisual = ArrayList<Int>(64)
     private val dirtyPos = ArrayList<Int>(64)
     private val nodePool = ArrayList<SceneNode>(256)
-    internal var applyStamp: Int = 0
+    // Command-only deltas can share a revision. Each publication gets its own stamp.
+    internal var applyStamp: Long = 0
         private set
     private val utf8Decoder = StandardCharsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
@@ -369,6 +371,7 @@ class SceneState : CanvasPanState() {
     /** Clear a partially mutated scene after a decode failure before requesting a whole snapshot (`LLP 1247.000` D2). */
     fun resetOnDecodeFailure() {
         if (LAYOUT_PANS) interruptPan()
+        if (LIST_PLACEMENT) placements.resetOnDecodeFailure()
         revision = 0L
         generation = 0
         roots = SceneNode.EMPTY_INTS
@@ -419,6 +422,7 @@ class SceneState : CanvasPanState() {
         dialogClearHook?.invoke()
         vectorClearHook?.invoke()
         transforms.clear()
+        if (EXACT_GRADIENTS_ENABLED && hardReset) gradients.clear()
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewClearHook?.invoke(hardReset)
         if (hardReset && CANVAS_KEYFRAMES) keyframes.clearKeyframes()
         if (hardReset) layoutMotion.clear()
@@ -519,6 +523,7 @@ class SceneState : CanvasPanState() {
                 vectorRemoveHook?.invoke(id)
                 layoutMotion.remove(id)
                 if (transforms.removeNode(id)) gesturesChanged = true
+                if (EXACT_GRADIENTS_ENABLED) gradients.removeNode(id)
                 tier2.removeNode(id)
                 if (editableIds.remove(id)) editableChanged = true
                 if (trackAx) _liveRegionIds?.remove(id)
@@ -586,17 +591,8 @@ class SceneState : CanvasPanState() {
         var ovChildTouched: ArrayList<Int>? = null
         var ovParentTouched: ArrayList<Int>? = null
         if (EXACT_NATIVE_VIEWS_ENABLED) sceneOverflowBeginDelta(this)
-        // A command-only delta may reuse the preceding revision.
-        if (applyStamp == Int.MAX_VALUE) {
-            for (node in nodes.values) {
-                node.lastApplyStamp = 0
-                if (CANVAS_PRESS) node.clearPressStamp()
-                if (CANVAS_BORDER_PATTERNS) node.clearPatternStamp()
-            }
-            scrollRequests?.values?.forEach { it.stamp = 0 }
-            applyStamp = 0
-        }
-        val stamp = ++applyStamp
+        val stamp = Math.incrementExact(applyStamp)
+        applyStamp = stamp
         for (i in 0 until nodeCount) {
             val id = buf.int
             val mask = buf.get().toInt() and 0xFF
@@ -670,6 +666,7 @@ class SceneState : CanvasPanState() {
                     node.scrollY = 0f
                 }
                 if (node.generation != nextGeneration && id in gestureNodeIds) gesturesChanged = true
+                if (LIST_PLACEMENT && node.generation != nextGeneration && placements.owns(node)) node.scrollY = 0f
                 node.generation = nextGeneration
                 node.kind = buf.get().toInt() and 0xFF
                 node.role = buf.get().toInt() and 0xFF
@@ -908,7 +905,9 @@ class SceneState : CanvasPanState() {
                 layoutMotion.geometry(node, oldGen, oldParent, oldX, oldY, oldW, oldH)
             }
             if (oldParent != node.parentId) parentsChanged = true
-            val scrolled = node.isScrollable && node.applyScrollBounds(savedScrolls?.get(id), request)
+            val scrolled = node.isScrollable && node.applyScrollBounds(
+                savedScrolls?.get(id), request, LIST_PLACEMENT && placements.owns(node),
+            )
             if (node.isScrollable) {
                 if (scrollableIds.add(id) || oldParent != node.parentId) scrollableTopologyChanged = true
                 if (scrolled) {
@@ -1256,8 +1255,12 @@ class SceneState : CanvasPanState() {
             if (trackNativeViews) nvLayoutTouched = true
             if (trackAx) axTopologyChanged = true
         }
+        if (EXACT_GRADIENTS_ENABLED && gradients.applyTail(buf, this, whole)) {
+            if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nvLayoutTouched = true
+        }
         dialogTailHook?.invoke(buf)
-        val reveals = if (LIST_REVEALS) readListReveals(buf) else null
+        val commands = if (LIST_REVEALS || FIELD_COMMANDS) readSceneCommands(buf) else null
+        if (LIST_PLACEMENT) placements.read(this, buf, renewed)
         if (EXACT_NATIVE_VIEWS_ENABLED) {
             nativeViewTailHook?.invoke(buf, whole)
             if (trackNativeViews) {
@@ -1281,7 +1284,7 @@ class SceneState : CanvasPanState() {
         if (CANVAS_REVEALS) readReveals(buf)
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()
-        return reveals
+        return commands
     }
 
     internal fun isOverflowAncestor(id: Int): Boolean =

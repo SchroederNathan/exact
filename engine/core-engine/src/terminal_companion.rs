@@ -563,6 +563,7 @@ where
                 match cmd {
                     // The terminal collects its own scroll commands.
                     crate::state::PendingHostCommand::Share(_)
+                    | crate::state::PendingHostCommand::SetPageZoom(_)
                     | crate::state::PendingHostCommand::RevealInsets(..)
                     | crate::state::PendingHostCommand::ScrollBy(..)
                     | crate::state::PendingHostCommand::Reveal(..) => continue,
@@ -1179,4 +1180,5 @@ where
 }
 
 #[cfg(test)]
+#[path = "terminal_companion_tests.rs"]
 mod tests;

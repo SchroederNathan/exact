@@ -107,7 +107,7 @@ pub(super) fn native_padding(
     use exact_core::style_ir::StylePropId as P;
     use exact_core_plan::AdmissionHost;
     let edges = [P::PAD_TOP, P::PAD_RIGHT, P::PAD_BOTTOM, P::PAD_LEFT];
-    matches!(AdmissionHost::CURRENT, AdmissionHost::AndroidCanvas)
+    AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas
         && kind == Kind::Field
         && style.is_some_and(|s| {
             s.appearance != 2 && (s.written(P::PADDING) || edges.into_iter().any(|p| s.written(p)))
