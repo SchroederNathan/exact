@@ -195,6 +195,7 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
 1. **Lazy `nextKeyView` Tab-loop rebuild (hooked at AppKit's actual traversal entry points):**
    - Set `window.autorecalculatesKeyViewLoop = false` and set `window.initialFirstResponder = sessionView` at attach time so AppKit never builds an implicit loop on first key.
    - Invalidate the cached order when controls move, appear, disappear or change focus eligibility. Compare focus and editing flags and crossings between empty and positive sizes on changed nodes. When an ancestor gains or loses `inert`, refresh its descendants even through layout-only groups. The scene publishes the flag on the ancestor and each native control holds its own enabled state. Text, colour and highlight edits alone keep the cached order.
+   - When a video's playback controls become disabled or disappear while they hold focus, restore the document as first responder. `mail::video::video_controls_on_appkit` checks both transitions.
    - `list_fields_on_appkit` and `list_fields_on_main` check the links in both directions and the editor AppKit selects. Each eligibility change defers a single rebuild until traversal. An ordinary letter key leaves the order intact.
    - Keep ordinary buttons subject to AppKit's Keyboard Navigation setting. Explicit nonnegative ranks participate even when it is off. A custom pressable with its own key handler or an explicit rank can take focus on a click. If it or an ancestor sets `retainFocus=true`, leave focus where it was. Resolve this through the current scene so a group needs no view and a binding can change between clicks.
    - A focused box handles Tab and Shift-Tab before a key listener, including when explicit focus placed it at a negative rank. Leave modified shortcuts and ordinary keys to the responder chain. Hit test a focusable box after its children and before allowing a window drag. The mail key exercises check both directions through a custom listener, explicit focus at a skipped box, Control-Tab delivery and click eligibility.
@@ -202,6 +203,8 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
    - Space presses the focused control. Return and keypad Enter activate a link. For a button or pressable, read the nearest ancestor's `-exact-return-presses` from the displayed scene, including groups with no native view. Under `descendants`, activate it as for Space. Under `none` or with no declaration, leave Return to the responder chain. A modified key remains available to the shortcut or key handler. Link the ancestor lookup only for plans that use the property.
    - Select the native `KeyboardHints` rank reader when the plan uses `tabindex`. Keep negative ranks out of the key-view loop without changing explicit focus, click handling or accessibility order. Visit positive ranks first, in ascending order with ties in reading order. Follow with zero and implicit stops in reading order. Sort only the positive ranks. Adding, changing or removing a rank invalidates the loop for its next traversal. From a focused negative rank, resume at the next eligible stop in reading order in the requested direction. Leave native validation to AppKit.
    - When the window or its content view holds focus, offer Tab and Shift-Tab to the app once, before AppKit routes the event to a toolbar with Keyboard Navigation on. A handled key leaves the loop untouched. Otherwise start Tab at the first eligible control and Shift-Tab at the last. Follow the declared key-view links between scene buttons, including inside sheets. A segmented control takes the row’s place. Route Tab and Shift-Tab from that control through the owning window’s forward and backward traversal commands. Leave editor traversal to AppKit. The navigation exercises check both origins with key events and window commands. The mail key exercises check that a list can handle Tab without rebuilding the loop.
+   - After Tab or Shift-Tab changes focus, reveal the mounted control in its own window or sheet. Ask AppKit to scroll each enclosing document from the inside out. Convert the control’s bounds again after each move. AppKit accounts for the clip insets, so extend the rectangle only by the safe area the document supplies (LLP 1263.000 D5.1). Leave a live scroll alone.
+   - In the navigation exercise, put Pause halfway behind the toolbar. Shift-Tab from Edit must bring Pause to the safe edge within half a point with automatic insets and with document padding. A live scroll keeps its position. Tab back to the visible Edit button must leave the clip still. Moving back to the draft must expose the multiline editor at the same safe edge. In the sheet, Shift-Tab from the root must expose Done in both a horizontal strip and its enclosing vertical list.
    - The navigation exercises change ranks on the same controls and restore natural order. A click on a focused Back control with `tabindex=-1` removes it while the mounted inbox retains the same list, row and native offset. The field exercises skip a negative rank with Tab and Shift-Tab and focus the same editor explicitly.
    - Keep the platform focus ring unless the control declares `outline="none"` or `outline-style="none"`. Apply `suppressFocusRing` to the wrapper and its native focus target, including the document view of a text area. Restore the normal ring when a recycled view loses the flag. Tab traversal and focus events are independent of this visual choice.
    - Rebuild the closed `nextKeyView` cycle only for sequential focus traversal. Prepare it when an editor receives `insertTab:` or `insertBacktab:` because AppKit checks the next valid view before calling the window. The window also prepares the cycle for `selectKeyView(following:)`, `selectKeyView(preceding:)`, `selectNextKeyView(_:)` and `selectPreviousKeyView(_:)`, covering Full Keyboard Access and VoiceOver traversal. Fieldbook checks the first Tab from title to tags. The mail composer checks both directions between To and Cc.
@@ -266,6 +269,18 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      already claimed through either lookup cannot be claimed again.
      The AppKit wire and reuse test claims one of 32 siblings through
      the other parent and takes the other 31 in order.
+   - **First mount.** Assemble new subtrees from the leaves up in sibling
+     order. On a whole revision into an empty host this already gives the
+     final paint order unless a nonzero z rank, an outer shadow or a
+     material can interleave views. In those cases run the usual ordering
+     pass. Only newly allocated views can rely on AppKit defaults.
+     The cold mount window compares pixels and accessibility with a full
+     refresh and checks focus after moving a field and opening a modal.
+     With 664 list rows in `ColdMount.contract` (2,016 views), the median
+     time from the first apply through layout, display and Core Animation
+     flush fell from 63.0 to 55.6 ms across 24 alternating pairs of fresh
+     offscreen release processes. The median paired reduction in retired
+     instructions was 13.6%.
    - **Detached leaves.** After matching rows, keep up to 128 plain boxes,
      128 static labels and 128 glyph views per session. Reuse only detached
      leaves whose drawing, input and accessibility state the host can reset.
@@ -1193,7 +1208,16 @@ A burst of scripted reveals inside the quiet range reports the final offset once
   1. Async HTTP transport via reused `apple/transport/Carrier.swift` + `EXLS`/`EXKP` kept answers (single `transport`/`inputs` archive).
   2. Shared CoreGraphics/ImageIO `ImageDiskCache` / `ImageDecodeScheduler` core (cleanly factored out of `apple/image-pipeline/` without touching `apple/swift/`), `CGImage` image layers + `exact_session_image_sizes` intrinsic sizing, `SceneVectorView` (`exact_vector::bake_uikit`), and route `Entry` stack/tab switching.
      A vector paint row with no resolved colour uses the current appearance’s label colour (LLP 1177.019 §6). An explicit zero RGBA value is transparent. The bitmap cache skips drawings that depend on the system label colour.
-     Bound shapes keep their layers live and outside the bitmap cache. Each view owns its outline and metrics. Only a bound `d` selects the path reader in the per-app archive and the Swift presenter. Bound radii and strokes select the metric updates independently. The shared vector development host includes both.
+     For fixed geometry, defer the first paint until display so the window
+     supplies the scale and appearance. Put a cached image directly on the
+     backing layer. Build shape layers only on a cache miss and release
+     them once the image is cached. Snapshot capture flushes pending paint.
+     Create layers for bound shapes before reading their rows, even before
+     the view has a frame. Keep them live and outside the bitmap cache.
+     Each view owns its outline and metrics. Only a bound `d` selects the
+     path reader in the per-app archive and the Swift presenter. Bound radii
+     and strokes select the metric updates independently. The shared vector
+     development host includes both.
   3. `exact dev macos` (`MacosRunner` backed by a fast-reloading dynamic-core macOS host so `.contract` edits do not trigger a fat-LTO Rust relink, updating `cli/tables/operations.toml`, `help_bytes`, and `cli/REFERENCE.md`).
   4. **Measured Slice 1c Apps:** `apps/apple-list` (against local fixture server), `apps/notes`, and `apps/shop`.
 
@@ -1688,14 +1712,20 @@ unreturned replies in addition to the store. An edit can still be queued
 when the store is idle and the window looks clean. Review uses the
 published unsaved state once those turns finish (LLP 1115.002).
 
+Standalone AppKit apps link AVKit's inline player only when a video
+requests `controls=true` or binds `controls` to an expression that can
+enable them. A change to the controls or loop setting keeps the player
+and playhead. An Origin app reports each request at its binding.
+Both products refuse audio elements, which share the video node type.
+
 A video in a virtualized list uses the same engine owner as the list.
 AppKit reads the source, fit and playback flags from the displayed
 snapshot. Changing pause or mute keeps the player and its position.
 Recycling, removing a view and closing a session release the old player
 even when another object still holds the view (LLP 1253.000 D1).
 
-The AppKit tests `mail::list_video_on_appkit` and
-`mail::list_video_on_main` decode a bundled clip, play and pause it,
+The AppKit tests `mail::video::list_video_on_appkit` and
+`mail::video::list_video_on_main` decode a bundled clip, play and pause it,
 scroll to another clip and remove the list. They retain each departed
 view to check its player directly, including at shutdown.
 

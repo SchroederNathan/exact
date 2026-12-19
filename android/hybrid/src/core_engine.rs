@@ -71,6 +71,10 @@ fn from_plan(
     viewport: Viewport,
 ) -> Result<CoreEngine, String> {
     // Product links handle admission. The dynamic reader also needs the projections compiled into this host.
+    #[cfg(all(not(exact_core_product), not(exact_android_open_url)))]
+    if exact_core_plan::open_url_required(plan) {
+        return Err("Android openURL requires --cfg exact_android_open_url".into());
+    }
     #[cfg(all(not(exact_core_product), not(exact_canvas_images)))]
     if exact_core_link::plan_uses_images(plan) {
         return Err(
@@ -87,6 +91,14 @@ fn from_plan(
     #[cfg(all(not(exact_core_product), not(all(exact_native, exact_date_input))))]
     if exact_core_plan::needs_date_picker(plan) {
         return Err("date inputs require --cfg exact_native --cfg exact_date_input".into());
+    }
+    #[cfg(not(exact_core_product))]
+    if exact_core_plan::any_command(plan, |name, n| {
+        name == "scrollIntoView" && (n != 7 || !cfg!(exact_list_reveals))
+    }) {
+        return Err(
+            "Android supports only keyed scrollIntoView with --cfg exact_list_reveals".into(),
+        );
     }
     #[cfg(all(not(exact_core_product), not(exact_dialogs)))]
     if exact_core_link::plan_uses_dialogs(plan) {

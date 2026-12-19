@@ -215,6 +215,7 @@ selection_flags! {
         key_capture: true,
         focus_ring_override: true,
         video: true,
+        video_controls: false,
         webview: false,
         prewarm_reader: false,
         native_views: false,
@@ -486,6 +487,7 @@ pub(crate) fn select_with_modules(
     let webview = crate::reader::selected(plan);
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
     let video = exact_core_link::plan_uses_video(plan);
+    let video_controls = video && exact_core_link::plan_uses_video_controls(plan);
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
     let system_scheme = selection::reads_resource(plan, "exactViewport", &["prefersColorScheme"]);
     let viewport =
@@ -819,6 +821,7 @@ pub(crate) fn select_with_modules(
         editor_keys,
         focus_ring_override,
         video,
+        video_controls,
         webview,
         prewarm_reader: webview && config.prewarm_reader,
         reader_loads,
