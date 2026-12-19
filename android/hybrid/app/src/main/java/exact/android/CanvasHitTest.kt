@@ -35,12 +35,12 @@ internal data class CanvasHitResult(
     }
 
     private var axes = 3
-    private class Candidate(node: SceneNode, val axes: Int) {
+    private class Candidate(node: SceneNode, var axes: Int) {
         val id = node.id
         private val generation = node.generation
         private val token = node.inputIdentity()
-        fun live(node: SceneNode) = node.generation == generation && node.inputToken === token &&
-            node.isScrollable && !node.inert
+        fun mounted(node: SceneNode) = node.generation == generation && node.inputToken === token
+        fun live(node: SceneNode) = mounted(node) && node.isScrollable && !node.inert
         fun scroller(scene: SceneState, axis: Int, root: Int): SceneNode? {
             if (axes and axis == 0) return null
             return scene.nodes[id]?.takeIf { live(it) && isCanvasTargetLive(scene, id, generation, root) }
@@ -86,6 +86,17 @@ internal data class CanvasHitResult(
             beforeSlop -> it.scroller(scene, it.axes, rootOverride) != null
             else -> scene.nodes[id]?.let(it::live) == true
         }
+    }
+
+    fun retireScroller(scene: SceneState, id: Int): Boolean {
+        val candidate = candidates.firstOrNull { it.id == id } ?: return false
+        val node = scene.nodes[id] ?: return false
+        if (node.isScrollable || !candidate.mounted(node) ||
+            !isCanvasTargetLive(scene, id, node.generation, rootOverride)
+        ) return false
+        // Keep pan and refresh indices stable. This contact cannot regain these axes.
+        candidate.axes = 0
+        return true
     }
 
     fun choose(scene: SceneState, dx: Float, dy: Float): ExactCanvasView.ScrollAxisLock {

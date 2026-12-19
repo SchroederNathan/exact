@@ -28,6 +28,7 @@ final class CanvasHandoffTest {
     private final List<Float> reports = new ArrayList<>();
     private final List<Float> moves = new ArrayList<>();
     private final List<Integer> listeners = new ArrayList<>();
+    private final List<Integer> commits = new ArrayList<>();
     private int presses;
     private long time;
 
@@ -54,7 +55,7 @@ final class CanvasHandoffTest {
                 new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
                 (revision, id, generation) -> { presses++; return Unit.INSTANCE; },
                 (id, y) -> { listeners.add(id); reports.add(y); return Unit.INSTANCE; },
-                (rev, id, gen, kind, value) -> Unit.INSTANCE,
+                (rev, id, gen, kind, value) -> { commits.add(kind); return Unit.INSTANCE; },
                 () -> { moves.add(list.getReportOffset()); return Unit.INSTANCE; });
         canvas.setSizeForTest(400, 700);
         canvas.syncGesturesFromScene$main();
@@ -1389,6 +1390,11 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().revealBeforeDrag();
         new CanvasHandoffTest().dragCatchesReveal();
         for (var change : BeforeSlop.values()) new CanvasHandoffTest().hiddenBeforeSlop(change);
+        var pending = new CanvasHandoffTest();
+        pending.registerSheet(false);
+        LayoutPanTestKt.testScrollFlagBeforeSlop(pending.canvas, pending.scene);
+        pending.expect(pending.presses == 1, "lost tap or accidental press on scroll loss");
+        pending.expect(pending.commits.equals(List.of(29, 16)), "lost layout pan " + pending.commits);
         new CanvasHandoffTest().topListRetiresBeforeSlop(false);
         new CanvasHandoffTest().topListRetiresBeforeSlop(true);
         new CanvasHandoffTest().sheetKeepsClaimAfterRetirement();

@@ -208,8 +208,9 @@ class ExactCanvasView(
                 releaseEdges()
                 reportVelocity(0f)
             }
-            // Before slop a plain list still has a hit that could claim the next move.
-            val pending = downHit != null && activeScrollAxis == SCROLL_AXIS_NONE && gestures.handoffPointerId < 0
+            // Losing only scrollability leaves the original press, outer scrolls and pans eligible.
+            val pending = beforeSlop && gestures.handoffPointerId < 0 &&
+                downHit?.retireScroller(scene, activeScrollId) == false
             if (gestures.retireScrollHandoff(activeScrollId) || pending) finishHandoff {}
             activeScrollId = 0
             activeScrollAxis = SCROLL_AXIS_NONE

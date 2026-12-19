@@ -146,6 +146,38 @@ internal fun testCanvasMotion() {
     check(shownHit(90f) == photo.id)
 }
 
+internal fun testScrollFlagBeforeSlop(canvas: ExactCanvasView, scene: SceneState) {
+    val touch = touchStream(canvas)
+    val list = scene.nodes.getValue(3)
+    val outer = scene.nodes.getValue(1)
+    fun begin() {
+        list.flags = FLAG_SCROLLS or FLAG_PRESSABLE
+        canvas.onSceneUpdated()
+        touch(MotionEvent.ACTION_DOWN, 316)
+        touch(MotionEvent.ACTION_MOVE, 312)
+        list.flags = FLAG_PRESSABLE
+        canvas.onSceneUpdated()
+    }
+    begin()
+    touch(MotionEvent.ACTION_UP, 312)
+
+    outer.kind = KIND_SCROLL
+    outer.flags = FLAG_SCROLLS
+    outer.contentHeight = 1000f
+    begin()
+    list.flags = FLAG_SCROLLS or FLAG_PRESSABLE
+    canvas.onSceneUpdated()
+    touch(MotionEvent.ACTION_MOVE, 260)
+    touch(MotionEvent.ACTION_UP, 260)
+    check(list.scrollY == 0f && outer.scrollY == 40f) { "the original outer list must take the drag" }
+
+    outer.flags = 0
+    outer.motion = CanvasMotion(0, 0, 12, 0f, 0f, 1f, null)
+    begin()
+    touch(MotionEvent.ACTION_MOVE, 260)
+    touch(MotionEvent.ACTION_UP, 260)
+}
+
 internal fun testLayoutPan(pan: Int, release: Int, cancel: Int) {
     val scene = SceneState().apply { roots = intArrayOf(1) }
     fun motion(policy: Int) = CanvasMotion(0, 0, policy, 0f, 0f, 1f, null)

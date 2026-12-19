@@ -19,6 +19,7 @@ public final class VelocityTracker {
 
     // Tests choose a separate estimate for each finger, independent of Android's friction.
     public static final Map<Integer, Float> yForTest = new HashMap<>();
+    public void computeCurrentVelocity(int units) { computeCurrentVelocity(units, Float.MAX_VALUE); }
     public void computeCurrentVelocity(int units, float maximum) {}
     public float getXVelocity() { return 0; }
     public float getYVelocity() { return getYVelocity(samples.get(samples.size() - 1).pointerId()); }
