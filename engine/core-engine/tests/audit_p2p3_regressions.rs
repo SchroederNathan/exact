@@ -917,19 +917,7 @@ fn dialog_sheet_heights_and_grabber_follow_closed_bindings() {
     ).unwrap();
     let mut inputs = host(VIEWPORT);
     inputs.column = exact_core_plan::StyleColumn::Ios;
-    let engine = CoreEngine::new(&plan, 1, inputs);
-    if exact_core_plan::AdmissionHost::CURRENT.presenter()
-        == exact_core_plan::AdmissionHost::AndroidCanvas
-    {
-        assert_eq!(
-            engine.err().as_deref(),
-            Some(
-                r#"implement missing format-7 constructs: {"prop.navigationDetent": 1, "prop.navigationGrabber": 1}"#
-            )
-        );
-        return;
-    }
-    let mut engine = engine.unwrap();
+    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
     engine.open("/").unwrap();
     let mut snap = Snapshot::default();
     for (heights, grabber) in [("medium large", 2), ("240", 1)] {
