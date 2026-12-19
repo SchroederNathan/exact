@@ -738,10 +738,10 @@ pub(crate) fn script(
     let runtime = crate::app_data::esm::wire(plan, runtime, delivery)?;
     let runtime = crate::web_keep::wire_runtime(plan, &kept_indices, routed, runtime, &mut head);
     if plan.facts.app_module.enabled() {
-        head = crate::app_data::esm::wire_route_gates(head, crate::routes::repeat_page_gates(plan));
+        head = crate::app_data::esm::wire_route_gates(head, repeat_page_gates(plan));
     }
     let runtime = if delivery && !plan.resource_pages.is_empty() {
-        crate::resource::sources::order_gates(plan, &mut head, runtime)?
+        gates::order_page_gates(plan, &mut head, runtime)?
     } else {
         runtime
     };
@@ -1478,7 +1478,8 @@ pub(crate) fn script(
 #[path = "mutation_gates.rs"]
 mod gates;
 pub(crate) use gates::{
-    can_cycle_gates, guard_gates, guarded, keyed_gate, resource_gate, unread_router,
+    can_cycle_gates, guard_gates, guarded, keyed_gate, order_route_gates, repeat_page_gates,
+    resource_gate, unread_router,
 };
 
 #[path = "mutation_host.rs"]

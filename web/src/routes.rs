@@ -927,28 +927,6 @@ pub(crate) fn activated(plan: &Plan, development: bool) -> bool {
     plan.router.is_some() && (development || enabled(plan)) && plan.facts.cold_region.is_none()
 }
 
-// Evaluate pending dependencies before their readers. The resources table
-// stays in declaration order so release keeps the source request order.
-pub(crate) fn order_gate_rows(source: &mut String, order: &[usize]) -> Result<(), String> {
-    if !order.iter().copied().eq(0..order.len()) {
-        *source = replace_once(
-            source,
-            "for(const [index,row]of resources.entries()){",
-            &format!("for(const index of {order:?}){{const row=resources[index];"),
-        )?;
-    }
-    Ok(())
-}
-
-fn dependent_route_gates(plan: &Plan) -> bool {
-    !crate::resource::sources::keyed(plan) && crate::mutation::can_cycle_gates(plan)
-}
-
-pub(crate) fn repeat_page_gates(plan: &Plan) -> bool {
-    (!plan.resource_pages.is_empty() || plan.facts.app_module.has_owned_sources())
-        && dependent_route_gates(plan)
-}
-
 pub(crate) fn session(
     plan: &Plan,
     deferred_local: bool,
@@ -1080,16 +1058,7 @@ pub(crate) fn session(
     let source = select_template(&source, "startup", startup);
     let viewport = crate::resource::sources::platforms(plan);
     let mut source = select_template(&source, "refresh", requests::refreshable(plan));
-    let mut sweep = repeat_page_gates(plan);
-    // A viewport or a mutation changes request handling, not the order in
-    // which a scalar gate can observe another resource's pending flag.
-    if !deferred_local && !sweep && dependent_route_gates(plan) {
-        match crate::derive::reply_order(plan, true) {
-            Ok(order) => order_gate_rows(&mut source, &order)?,
-            Err("derives.cycle") => sweep = true,
-            Err(error) => return Err(error.into()),
-        }
-    }
+    let sweep = !deferred_local && crate::mutation::order_route_gates(plan, &mut source)?;
     let source = select_template(&source, "gate-sweep", sweep);
     let source = select_template(&source, "platform-gates", viewport);
     let source = select_template(&source, "page-gates", !plan.resource_pages.is_empty());

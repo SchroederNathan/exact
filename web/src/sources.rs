@@ -12,7 +12,7 @@ mod pages;
 mod topology;
 #[cfg(test)]
 pub(crate) use pages::page_helpers;
-pub(crate) use pages::{order_gates, row as paginated_row};
+pub(crate) use pages::row as paginated_row;
 pub(crate) use topology::paint_guard;
 #[path = "viewport_rows.rs"]
 mod viewport_rows;
@@ -445,7 +445,7 @@ fn scalar_gate_rows(plan: &Plan, runtime: &str) -> Checked<String> {
         request.push_str("if(r.world)return;");
     }
     if crate::app_data::esm::enabled(plan) {
-        if !crate::routes::repeat_page_gates(plan) {
+        if !crate::mutation::repeat_page_gates(plan) {
             transition.push_str("if(r.appEsm)continue;");
         }
         request.push_str("if(r.appEsm)return;");

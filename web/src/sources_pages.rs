@@ -3,31 +3,6 @@ use super::*;
 
 const RUNTIME: &str = include_str!("sources-pages.js");
 
-// A transient gate closure would discard a committed prefix even if a later
-// pass reopened it. Settle the inputs first, keeping the request slots fixed.
-pub(crate) fn order_gates(plan: &Plan, head: &mut String, runtime: String) -> Checked<String> {
-    use crate::active::events::replace_once;
-    let order = crate::derive::reply_order(plan, true)?;
-    if order.iter().copied().eq(0..order.len()) {
-        return Ok(runtime);
-    }
-    if super::keyed(plan) {
-        return replace_once(
-            &runtime,
-            "resources.forEach((f,family)=>{",
-            &format!("{order:?}.forEach(family=>{{const f=resources[family];"),
-        );
-    }
-    if head.contains("function routeGates(){") {
-        crate::routes::order_gate_rows(head, &order)?;
-    }
-    replace_once(
-        &runtime,
-        "for(const [index,r]of resources.entries()){",
-        &format!("for(const index of {order:?}){{const r=resources[index];"),
-    )
-}
-
 pub(crate) fn page_helpers(app: bool) -> String {
     use exact_plan::bytecode::{MAX_LIST_STEPS, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES};
     let runtime = crate::routes::select_template(RUNTIME, "page-app", app);
