@@ -69,6 +69,27 @@ pub(super) fn prepare(
         if i <= body || metadata(&node.name) {
             continue;
         }
+        // An ordinary paragraph and its inline code can move the column,
+        // but have no part in its available width or the checked sizes.
+        if node.name == "p" && node.parent == Some(body) && styles[i].unstyled {
+            result.labels.insert(i);
+            for child in &node.children {
+                if let Child::Element(id) = *child {
+                    let code = &doc.elements[id];
+                    if code.name != "code"
+                        || !styles[id].unstyled
+                        || !code.children.iter().all(|c| matches!(c, Child::Text(_)))
+                    {
+                        return None;
+                    }
+                    result.labels.insert(id);
+                }
+            }
+            continue;
+        }
+        if result.labels.contains(&i) {
+            continue;
+        }
         let s = &computed[i].style;
         if node.name != "div" || !plain(s) || computed[i].text.white_space != WhiteSpace::Normal {
             return None;
@@ -102,12 +123,11 @@ pub(super) fn prepare(
             .lines
             .insert(i, metrics(&styles[i], LineStyle::default()).ok()?);
     }
-    crate::compare::only_subtree_geometry(
-        doc,
-        |i, axis| {
-            axis == 1 && (styles[i].display == Display::Flex || result.lines.contains_key(&i))
-        },
-        |_| false,
-    )
+    if result.lines.is_empty() {
+        return None;
+    }
+    crate::compare::only_box_sizes(doc, |i, axis| {
+        axis == 1 && (styles[i].display == Display::Flex || result.lines.contains_key(&i))
+    })
     .then_some(result)
 }

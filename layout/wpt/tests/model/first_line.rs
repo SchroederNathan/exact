@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{css::Subject, document::DomNode, reading::LineStyle};
 use exact_layout::{LayoutUnit, LeafMetrics, LengthValue};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod flex_items;
 
@@ -13,6 +13,7 @@ mod flex_items;
 pub(super) struct Formatted {
     pub rules: BTreeMap<usize, LineStyle>,
     pub lines: BTreeMap<usize, LeafMetrics>,
+    pub labels: BTreeSet<usize>,
 }
 
 const CONTEXT: &str = "first line context";
@@ -223,5 +224,9 @@ pub(super) fn prepare(
     ) {
         return Err("first line geometry".into());
     }
-    Ok(Formatted { rules, lines })
+    Ok(Formatted {
+        rules,
+        lines,
+        ..Formatted::default()
+    })
 }

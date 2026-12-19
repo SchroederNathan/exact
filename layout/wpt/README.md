@@ -568,12 +568,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   It fills the available width or has a fixed content width. Each item
   stretches across that width. Subtract the item's borders before testing
   the fit. Exclude margins, padding, width limits, preferred ratios and
-  generated content. Check only the column and item border-box heights.
+  generated content. Check only the column and item border-box and client
+  heights. An unstyled paragraph with text and plain inline `code` can
+  move the column without changing these heights. Exclude any measurement
+  of the paragraph or its contents.
   Keep the text in both browser documents. The flex solver uses the line's
   block size for the [automatic minimum](https://www.w3.org/TR/css-flexbox-1/#min-size-auto)
   and the content basis. In a column capped at zero height, an item with
   a 13 px line can shrink to zero with a percentage minimum. An automatic
-  minimum keeps it at 13 px.
+  minimum keeps it at 13 px. In an auto-height column, a `stretch` minimum
+  lets an item with a zero basis keep a zero client height even when its
+  content needs an 18 px line.
 
   A literal `.style.fontSize` assignment can resize verified Ahem text between
   checks. The browser reading preserves inherited sizes and unitless line

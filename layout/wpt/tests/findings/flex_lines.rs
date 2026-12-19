@@ -62,3 +62,32 @@ fn a_stretched_line_must_fit_inside_the_item_borders() {
     let edit = "<script>t.style.width = '80px'; checkLayout('#t')</script>";
     refuse(page, edit, "font");
 }
+
+#[test]
+fn an_indefinite_stretch_minimum_does_not_raise_a_zero_flex_basis() {
+    let page = r#"<p>A <code>stretch</code> minimum.</p>
+        <div id="t" style="display:flex;flex-direction:column;border:solid;
+            min-height:100px;width:200px" data-expected-height="106">
+          <div style="min-height:stretch;flex-basis:0;border:solid"
+               data-expected-client-height="0">Visible line</div>
+        </div>"#;
+    let run = fixture(page, CHECK, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.elements, run.reading.expectations), (2, 2));
+    let html = run.html.unwrap();
+    assert!(html.contains(">stretch</code> minimum.") && html.contains(">Visible line</div>"));
+    let auto = page.replace("min-height:stretch", "min-height:auto");
+    assert!(matches!(fixture(&auto, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-client-height" && d.got == "18"));
+    for dependent in [
+        page.replace("<p>", "<p data-expected-height='18'>"),
+        page.replace("<code>", "<code data-expected-client-height='0'>"),
+        page.replace("<code>", "<code style='float:left'>"),
+        page.replace("<code>", "<code><span>Text</span>"),
+        page.replace("client-height", "client-width"),
+        page.replace("client-height", "scroll-height"),
+        page.replace("200px", "190px"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
