@@ -54,7 +54,7 @@ struct Fresh {
 }
 
 /// A structural revision's rows, held beside the last projection until it is published.
-#[cfg_attr(test, derive(Default))]
+#[derive(Default)]
 pub(crate) struct Built {
     numbers: StagedNumbers,
     splices: Vec<Splice>,
@@ -596,33 +596,14 @@ impl<const SELECT: u32> Sites<SELECT> {
         };
         let mut staged = StagedNumbers::default();
         let mut built = Built {
-            numbers: StagedNumbers::default(),
-            splices: Vec::new(),
-            fresh: Vec::new(),
-            fresh_rows: None,
-            rebuilt: Vec::new(),
-            removed: Vec::new(),
             entries: entries.clone(),
-            keyed: Default::default(),
-            backs: Vec::new(),
-            items: Vec::new(),
-            rows: Sides::default(),
-            removals: Vec::new(),
-            held: Vec::new(),
-            #[cfg(exact_native)]
-            nav_updates: Vec::new(),
-            #[cfg(exact_native)]
-            nav_unchanged: false,
-            #[cfg(exact_native)]
-            dialog_updates: Vec::new(),
             #[cfg(exact_native)]
             has_dialogs: SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs,
-            #[cfg(exact_native)]
-            staged_menus: None,
             #[cfg(exact_native)]
             links: self.native.copied(),
             #[cfg(test)]
             defects: self.defects,
+            ..Built::default()
         };
         // Every node holding a changed parent: its ancestors, by slot, and the parent.
         let mut holds_change = BTreeSet::new();
@@ -944,41 +925,46 @@ impl<const SELECT: u32> Sites<SELECT> {
                     built.keyed.insert(node, Some((key, outlet)));
                 }
             }
-            let host = HostRow {
-                node,
-                generation: row.mount_generation,
-                children,
-                row,
-                outlet: None,
-                key: None,
-            };
+            let host = HostRow::update(node, row, children).map_err(fault)?;
             #[cfg(exact_native)]
-            if self.navigation {
-                let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-                let update = crate::native::Navigation::extract(
-                    node,
-                    &host.row,
-                    site,
-                    &self.plan,
-                    Some(host.children.clone()),
-                )?;
-                built.nav_updates.push((node, update));
-            }
-            #[cfg(exact_native)]
-            if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-                let entry = crate::native::Dialogs::entry(
-                    &host,
-                    self.has_press(core, host.row.id),
-                    self.native.copied(),
-                )?;
-                built.dialog_updates.push((node, entry));
-            }
+            self.stage_native(core, &host, Some(&host.children), built)?;
             let sides = built.fresh_rows.get_or_insert_with(Box::default);
             let item = self.row(core, host, sides)?;
             core.table_work().count(|c| c.sites_projected += 1);
             built.fresh.push(Fresh { id, item });
         }
         Ok(Some(start..built.fresh.len()))
+    }
+
+    #[cfg(exact_native)]
+    fn stage_native(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+        host: &HostRow,
+        children: Option<&[u32]>,
+        built: &mut Built,
+    ) -> Result<(), String> {
+        let node = host.node;
+        if self.navigation {
+            let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
+            let update = crate::native::Navigation::extract(
+                node,
+                &host.row,
+                site,
+                &self.plan,
+                children.map(<[u32]>::to_vec),
+            )?;
+            built.nav_updates.push((node, update));
+        }
+        if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
+            let entry = crate::native::Dialogs::entry(
+                host,
+                self.has_press(core, host.row.id),
+                self.native.copied(),
+            )?;
+            built.dialog_updates.push((node, entry));
+        }
+        Ok(())
     }
 
     /// One held node's record rebuilt, with its new child list where its children changed:
@@ -1000,26 +986,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         let read = children.clone().unwrap_or_else(stand_in);
         let host = HostRow::update(node, row, read).map_err(fault)?;
         #[cfg(exact_native)]
-        if self.navigation {
-            let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-            let update = crate::native::Navigation::extract(
-                node,
-                &host.row,
-                site,
-                &self.plan,
-                children.clone(),
-            )?;
-            built.nav_updates.push((node, update));
-        }
-        #[cfg(exact_native)]
-        if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            let entry = crate::native::Dialogs::entry(
-                &host,
-                self.has_press(core, host.row.id),
-                self.native.copied(),
-            )?;
-            built.dialog_updates.push((node, entry));
-        }
+        self.stage_native(core, &host, children.as_deref(), built)?;
         let mut fresh = Sides::default();
         let record = self.row(core, host, &mut fresh)?.node;
         self.keep_paint_order(node, &last.tables.sides, &mut fresh);
