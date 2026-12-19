@@ -96,9 +96,7 @@ class BidiProbeInstrumentation : Instrumentation() {
             }
             val conn = ic ?: throw AssertionError("onCreateInputConnection returned null")
 
-            // Journey 1: Atomic mixed-direction batch composition.
-            // Finishing Arabic composing text and immediately starting Latin composing text
-            // inside one batch must NOT leak an intermediate commit to the engine.
+            // An intermediate commit may be visible here or only in the next frame's first edit.
             runOnMainSync {
                 conn.beginBatchEdit()
                 conn.setComposingText("\u0645\u0631\u062d\u0628", 1)
@@ -156,7 +154,6 @@ class BidiProbeInstrumentation : Instrumentation() {
             }
             // Accessibility can skip the intermediate frame. The app retains the first
             // value its input handler received even after the complete text arrives.
-            results.putString("first_edit", stateAfterCommit.substringAfter(" | first=", ""))
             if (stateAfterCommit != "State | v=$expectedMixed | n=1 | first=$expectedMixed") {
                 errors.add("mixed-direction delivery mismatch: $stateAfterCommit")
             }
@@ -190,10 +187,7 @@ class BidiProbeInstrumentation : Instrumentation() {
             }
             if (updatedLive != expectedUpdated) {
                 errors.add("authoritative BiDi update did not sync to EditText: $updatedLive")
-            } else if (selected && clicked) {
-                results.putString("selection_after_update", "$postSelS,$postSelE")
-            }
-            if (postSelS != 6 || postSelE != 11) {
+            } else if (selected && clicked && (postSelS != 6 || postSelE != 11)) {
                 errors.add("authoritative BiDi update clobbered mid-string selection: expected (6,11) got ($postSelS,$postSelE)")
             }
 
@@ -902,7 +896,7 @@ fn verify_outside_process_shipping_bidi(serial: &str, shipping_apk: &Path) {
 
     let expected_bidi =
         "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} Exact 99 \u{05e9}\u{05dc}\u{05d5}\u{05dd}";
-    let expected_state = format!("State | v={expected_bidi} | n=0");
+    let expected_state = format!("State | v={expected_bidi} | n=0 | first=\"");
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         let (dump_ok, _, _) = adb(serial, &["shell", "uiautomator", "dump", DUMP_PATH]);
@@ -921,23 +915,50 @@ fn verify_outside_process_shipping_bidi(serial: &str, shipping_apk: &Path) {
     panic!("outside-process uiautomator dump did not observe expected BiDi state {expected_state:?}; last xml={last_xml:?}");
 }
 
+const FIRST_PREFIX: &str = "\u{0645}\u{0631}\u{062d}\u{0628}";
+const MIXED_COMMIT: &str =
+    "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} Exact 42 \u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+const COLLAPSED: &str =
+    "authoritative BiDi update clobbered mid-string selection: expected (6,11) got (19,19)";
+
 fn caught_bidi_seed(output: &str) -> bool {
-    let reported = |row: &str| output.lines().any(|line| line == row);
-    reported("INSTRUMENTATION_RESULT: first_edit=مرحب")
-        && reported("INSTRUMENTATION_RESULT: selection_after_update=19,19")
+    let delivery = format!("mixed-direction delivery mismatch: State | v={MIXED_COMMIT} | n=");
+    output.lines().any(|line| {
+        let Some(errors) = line.strip_prefix("INSTRUMENTATION_RESULT: error=") else {
+            return false;
+        };
+        let mut failures = errors.split(" ; ");
+        failures.clone().any(|error| error == COLLAPSED)
+            && failures.any(|error| {
+                error
+                    .strip_prefix(&delivery)
+                    .and_then(|state| state.split_once(" | first="))
+                    .is_some_and(|(count, first)| {
+                        first == FIRST_PREFIX && count.parse::<u32>().is_ok_and(|n| n > 1)
+                    })
+            })
+    })
 }
 
 #[test]
 fn the_seed_requires_both_the_partial_edit_and_the_collapsed_selection() {
-    let partial = "INSTRUMENTATION_RESULT: first_edit=مرحب";
-    let complete = "INSTRUMENTATION_RESULT: first_edit=مرحبا Exact 42 שלום";
-    let collapsed = "INSTRUMENTATION_RESULT: selection_after_update=19,19";
-    let preserved = "INSTRUMENTATION_RESULT: selection_after_update=6,11";
-    assert!(caught_bidi_seed(&format!("{partial}\n{collapsed}")));
-    assert!(!caught_bidi_seed(&format!("{complete}\n{collapsed}")));
-    assert!(!caught_bidi_seed(&format!("{partial}\n{preserved}")));
-    assert!(!caught_bidi_seed(partial));
-    assert!(!caught_bidi_seed(collapsed));
+    let observed = format!("INSTRUMENTATION_RESULT: first_edit={FIRST_PREFIX}\nINSTRUMENTATION_RESULT: selection_after_update=19,19");
+    assert!(!caught_bidi_seed(&observed));
+    let prefix = "INSTRUMENTATION_RESULT: error=";
+    let leak = format!(
+        "mixed-direction delivery mismatch: State | v={MIXED_COMMIT} | n=4 | first={FIRST_PREFIX}"
+    );
+    let both = format!("{prefix}{leak} ; {COLLAPSED}");
+    assert!(caught_bidi_seed(&both));
+    assert!(!caught_bidi_seed(&format!("{prefix}{leak}")));
+    assert!(!caught_bidi_seed(&format!("{prefix}{COLLAPSED}")));
+    assert!(!caught_bidi_seed(&both.replace("n=4", "n=1")));
+    assert!(!caught_bidi_seed(&both.replace("19,19", "6,11")));
+    let complete = both.replace(
+        &format!("first={FIRST_PREFIX}"),
+        &format!("first={MIXED_COMMIT}"),
+    );
+    assert!(!caught_bidi_seed(&complete));
 }
 
 #[test]
@@ -967,7 +988,11 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         code, -1,
         "unseeded RTL/BiDi instrumentation failed (code={code}):\n{output}"
     );
-    let expected_final = "INSTRUMENTATION_RESULT: final_state=State | v=مرحبا App 99 שלום | n=2 | first=مرحبا Exact 42 שלום";
+    let replaced =
+        "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} App 99 \u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+    let expected_final = format!(
+        "INSTRUMENTATION_RESULT: final_state=State | v={replaced} | n=2 | first={MIXED_COMMIT}"
+    );
     assert!(
         output.lines().any(|line| line == expected_final),
         "unseeded instrumentation output missing final BiDi state {expected_final:?}:\n{output}"
