@@ -89,6 +89,59 @@ fn stretch_sizes_text_before_distributing_auto_margins() {
 }
 
 #[test]
+fn a_definite_text_height_obeys_stretch_limits() {
+    let block = r#"<div id="t" style="width:140px;height:0;min-height:stretch;border:2px solid"
+        data-expected-client-height="0">A line can overflow</div>"#;
+    admit(block, CHECK);
+    let forced = block.replace("min-height:stretch", "min-height:32px");
+    assert!(
+        matches!(fixture(&forced, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-client-height" && d.got == "32")
+    );
+    let row = r#"<div style="display:inline-flex;vertical-align:top;width:140px;height:120px">
+        <div id="t" style="height:210px;max-height:stretch;min-height:155px"
+             data-expected-height="155">A line of text</div></div>"#;
+    admit(row, CHECK);
+    let clamped = row.replace("155px", "25px");
+    assert!(
+        matches!(fixture(&clamped, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "120")
+    );
+    for dependent in [
+        block.replace("height:0", "height:auto"),
+        block.replace("min-height:stretch", "min-height:min-content"),
+        block.replace("height:0", "height:0.25px"),
+        block.replace("height:0", "height:0;padding-top:0.5px"),
+        row.replace("210px", "fit-content"),
+        row.replace("155px", "min-content"),
+        row.replace("120px", "auto"),
+        row.replace("inline-flex", "inline-flex;flex-wrap:wrap"),
+        row.replace("inline-flex", "inline-flex;flex-direction:column"),
+        row.replace("vertical-align:top", "vertical-align:baseline"),
+        row.replace("data-expected-height", "data-expected-width"),
+        row.replace("data-expected-height", "data-expected-client-height"),
+        row.replace("data-expected-height", "data-offset-y"),
+        row.replace("210px", "210px;aspect-ratio:2"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+    let edit = r#"<script>t.style.height = "120px"; checkLayout('#t');</script>"#;
+    refuse(row, edit, "font");
+}
+
+#[test]
+fn percentage_block_margins_can_read_a_rows_intrinsic_width() {
+    let row = r#"<div style="display:flex;width:120px;height:180px">
+        <div id="t" style="height:250px;max-height:stretch;margin-block:10%"
+            data-expected-height="156">AnUnbrokenWordWiderThanTheRow</div></div>"#;
+    admit(row, CHECK);
+    for bound in ["min-width:min-content", "max-width:max-content"] {
+        let intrinsic = row.replace("width:120px", &format!("width:120px;{bound}"));
+        refuse(&intrinsic, CHECK, "font");
+    }
+}
+
+#[test]
 fn text_blocks_between_containers_preserve_local_offsets() {
     let page = r#"<div id="log"></div>
         <p>Flex items</p>

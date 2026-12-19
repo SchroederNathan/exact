@@ -1245,8 +1245,7 @@ impl Build<'_, '_, '_> {
                     let all_atoms_safe = node.children.iter().all(|child| match child {
                         Child::Text(t) => css_whitespace(t) && !maintained_space,
                         Child::Element(id) => {
-                            self.independent_text.contains(id)
-                                || !self.subtree_has_text(*id)
+                            !self.subtree_needs_text_metrics(*id)
                                 || (self.styles[*id].font.ready(self.doc)
                                     && atomic(self.styles[*id].display))
                         }

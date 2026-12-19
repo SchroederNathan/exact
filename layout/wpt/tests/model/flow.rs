@@ -34,7 +34,7 @@ pub(super) fn independent_text(
     {
         return None;
     }
-    if let Some(text) = super::definite::widths(doc, styles, computed, body) {
+    if let Some(text) = super::definite::text(doc, styles, computed, body) {
         return Some(text);
     }
     // The DOM is in preorder. Descend only through blocks whose width

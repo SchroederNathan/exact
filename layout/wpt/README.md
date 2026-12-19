@@ -314,22 +314,31 @@ refuse lost matches by name, and the ordinary replay names new matches.
   containing widths at every layout read.
   Both browser replays retain the text and check viewport overflow.
 
-  A text block's own width can also be independent of its lines. Under an
-  unstyled root and body, follow the available width through horizontal
-  blocks and single-line flex columns. A column item with automatic width
-  must stretch without automatic inline margins. Allow numeric and
-  `stretch` limits. In a 240 px column, a stretched item with a 10% left
-  margin and `max-width:60%` is 144 px wide.
-
-  Check only border-box widths below the body and horizontal offsets from
-  a relatively positioned block parent. Require visible overflow, normal
-  whitespace and plain serif text in leaf blocks. Exclude intrinsic widths,
-  preferred ratios, floats, generated boxes and rules that depend on later
-  siblings or style attributes. An existing harness log must be an empty,
-  unstyled `div` directly under the body with only its ID. Recheck the
-  constraints after each width or height edit that forces layout. Both
+  A text block's own size can also be independent of its lines. Check
+  one axis per document under an unstyled root and body. Require horizontal
+  flow, visible overflow, normal whitespace and plain serif text in leaf
+  blocks. Exclude intrinsic widths, preferred ratios, floats, generated
+  boxes and rules that depend on later siblings or style attributes. Both
   browser documents retain the text and must fit the viewport.
+
+  For width, follow the available space through blocks and single-line
+  flex columns. A column item with automatic width must stretch without
+  automatic inline margins. In a 240 px column, a stretched item with a
+  10% left margin and `max-width:60%` is 144 px wide. Check only border-box
+  widths below the body and horizontal offsets from a relatively positioned
+  block parent. An existing harness log must be an empty, unstyled `div`
+  directly under the body with only its ID. Recheck the constraints at
+  each layout read after a width or height edit.
+
+  For height, allow blocks and single-line flex rows directly under the
+  body and block items in those rows. Require whole pixels for heights,
+  vertical padding and row widths. Align inline flex rows to the top.
+  A height limit can be in whole pixels or `stretch`. A row's intrinsic
+  width could change that limit through percentage margins. Check only
+  border-box heights and the client heights of direct body children.
+  Refuse scripted edits.
   [CSS 2 §10.3.3](https://www.w3.org/TR/CSS22/visudet.html#blockwidth) ·
+  [CSS Sizing 4 stretch fit](https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing) ·
   [CSS Flexbox §9.4](https://www.w3.org/TR/css-flexbox-1/#cross-sizing)
 
   An offset inside a sibling can still depend on that sibling's font.

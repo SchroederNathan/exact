@@ -155,15 +155,30 @@ pub fn only_subtree_geometry(
     })
 }
 
-pub fn only_widths(doc: &Document<'_>, body: usize, local_offset: impl Fn(usize) -> bool) -> bool {
-    doc.elements.iter().enumerate().all(|(i, node)| {
-        ATTRIBUTES.iter().all(|&(name, metric)| {
-            !node.attrs.contains_key(name)
-                || i > body
-                    && (matches!(metric, Metric::OffsetSize(0) | Metric::Bounds(0))
-                        || metric == Metric::Offset(0) && local_offset(i))
-        })
-    })
+pub fn checked_size_axis(
+    doc: &Document<'_>,
+    body: usize,
+    local_offset: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let mut axis = None;
+    for (i, node) in doc.elements.iter().enumerate() {
+        for &(name, metric) in &ATTRIBUTES {
+            if !node.attrs.contains_key(name) {
+                continue;
+            }
+            let current = match metric {
+                Metric::OffsetSize(a) | Metric::Bounds(a) => a,
+                Metric::Offset(0) if local_offset(i) => 0,
+                Metric::Client(1) if node.parent == Some(body) => 1,
+                _ => return None,
+            };
+            if i <= body || axis.is_some_and(|previous| previous != current) {
+                return None;
+            }
+            axis = Some(current);
+        }
+    }
+    axis
 }
 
 pub fn only_table_widths(doc: &Document<'_>) -> bool {
@@ -253,7 +268,7 @@ fn px_string(value: f32) -> String {
     }
 }
 
-fn integer_px(value: LengthValue) -> bool {
+pub(crate) fn integer_px(value: LengthValue) -> bool {
     matches!(value, LengthValue::Px(value) if value.fract() == 0.)
 }
 
