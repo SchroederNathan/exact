@@ -73,6 +73,7 @@ printf '%s' "$rustflags""#
         assert_eq!(result.stdout, flags.as_bytes());
     }
     assert!(build_sh.contains("ExactGradientsStub.kt"));
+    assert!(build_sh.contains("ExactGradientsStubKt.class"));
     assert!(build_sh.contains("gradients/ExactGradients.kt"));
 }
 

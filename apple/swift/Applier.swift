@@ -138,6 +138,23 @@ final class SessionView: UIView {
       }
       if host.backgroundColor != ground { host.backgroundColor = ground }
     }
+    var objectIDs: Set<UInt32> { Set(views.keys).union(layers.keys) }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      sceneHit(self, point, event)
+    }
+    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
+      var stack = snapshot.children(scrollId)
+      while let id = stack.popLast() {
+        if let view = views[id] {
+          let editor = view is UITextField || view is UITextView
+          if editor || view is UIButton || view.canBecomeFocused { return true }
+        }
+        stack.append(contentsOf: snapshot.children(id))
+      }
+      return false
+    }
+  #else
+    var objectIDs: Set<UInt32> { Set(views.keys) }
   #endif
   #if COLOUR_SCOPES
     var installedColourScopes = Set<UInt32>()
@@ -170,6 +187,7 @@ final class SessionView: UIView {
     var pendingPops: [UInt32: UIViewController] = [:],
       pendingModalPops: Set<UInt32> = [], pendingBarHidden: [UInt32: Bool] = [:],
       pendingModalBarHidden: [UInt32: Bool] = [:],
+      postedPops: [ObjectIdentifier: ObjectIdentifier] = [:],
       interactiveReconcileOutlets: [UInt32: ObjectIdentifier] = [:],
       interactiveReconcileModals: [UInt32: ObjectIdentifier] = [:],
       interactiveDivergedNavs: [ObjectIdentifier: ObjectIdentifier] = [:],
@@ -196,6 +214,7 @@ final class SessionView: UIView {
     var postedRuns = 0
   #endif
   #if FIELD
+    let textAreaSelections = TextAreaSelections()
     var applyingFieldRevision = false
     var fieldValues: [UInt32: String] = [:], dirtyFields: [UInt32: String?] = [:]
     #if DEVELOPMENT
@@ -372,18 +391,6 @@ final class SessionView: UIView {
         hatchFace(self, id, replacing: previous)
       }
     #endif
-  #endif
-  var objectIDs: Set<UInt32> {
-    #if APPEARANCE
-      return Set(views.keys).union(layers.keys)
-    #else
-      return Set(views.keys)
-    #endif
-  }
-  #if APPEARANCE
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-      sceneHit(self, point, event)
-    }
   #endif
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
@@ -822,6 +829,7 @@ final class SessionView: UIView {
       }
       (navigation, controllers, pendingPops, pendingModalPops) = ([:], [:], [:], [])
       (pendingBarHidden, pendingModalBarHidden) = ([:], [:])
+      postedPops.removeAll()
       (interactiveReconcileOutlets, interactiveReconcileModals) = ([:], [:])
       (interactiveDivergedNavs, interactiveChromeCoords) = ([:], [:])
     #endif
@@ -833,19 +841,6 @@ final class SessionView: UIView {
       return baseAccessibility(root, forAutomation: forAutomation)
     #endif
   }
-  #if APPEARANCE
-    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
-      var stack = snapshot.children(scrollId)
-      while let id = stack.popLast() {
-        if let view = views[id] {
-          let editor = view is UITextField || view is UITextView
-          if editor || view is UIButton || view.canBecomeFocused { return true }
-        }
-        stack.append(contentsOf: snapshot.children(id))
-      }
-      return false
-    }
-  #endif
   func platformFont(_ id: UInt32) -> UIFont {
     func bodyStyle() -> UIFont {
       let body = bodyFont ?? .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)

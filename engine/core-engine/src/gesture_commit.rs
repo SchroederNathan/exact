@@ -39,7 +39,8 @@ where
     ) -> Option<bool> {
         use exact_plan::EventKind;
         use exact_scene::NativeEvent::{Pan, PanRelease};
-        let (event, _) = parse_core_gesture_commit(kind, value)?;
+        let event = super::native_kind(kind)?;
+        parse_core_gesture_commit(kind, value)?;
         if kind == PanRelease && self.finishing_pan(target, kind).is_some() {
             return Some(true);
         }
@@ -115,9 +116,8 @@ pub(super) fn mouse(value: &str) -> Option<Value> {
 pub(super) fn parse_core_gesture_commit(
     kind: exact_scene::NativeEvent,
     value: &str,
-) -> Option<(exact_plan::EventKind, Vec<Value>)> {
+) -> Option<Vec<Value>> {
     use exact_scene::NativeEvent::*;
-    let event = super::native_kind(kind)?;
     let args = match kind {
         SwipeRight | SwipeLeft | DoubleTap | LongPress | PanCancel if value.is_empty() => {
             Vec::new()
@@ -187,9 +187,13 @@ pub(super) fn parse_core_gesture_commit(
         }
         _ => return None,
     };
-    Some((event, args))
+    Some(args)
 }
 
 #[cfg(test)]
-#[path = "../tests/gestures/payloads.rs"]
+#[path = "gesture_commit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/gestures/payloads.rs"]
+mod pan_tests;

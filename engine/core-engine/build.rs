@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(exact_mac_selection)");
+    println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
@@ -10,8 +10,8 @@ fn main() {
     let std = !has("CORE_NO_STD");
     let android = has("ANDROID_CANVAS");
     let dynamic = !has("CORE_PRODUCT");
-    if std && dynamic && has("HOST_APPKIT") && has("NATIVE") {
-        println!("cargo:rustc-cfg=exact_mac_selection");
+    if std && dynamic && has("NATIVE") {
+        println!("cargo:rustc-cfg=exact_selection_events");
     }
     let images = android && has("CANVAS_IMAGES");
     let image_events = images && (dynamic || has("CANVAS_IMAGE_EVENTS"));

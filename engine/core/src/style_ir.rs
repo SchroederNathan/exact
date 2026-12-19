@@ -1119,7 +1119,7 @@ impl ComputedStyle {
     }
     #[inline]
     pub(crate) fn has_custom_tokens(&self) -> bool {
-        !self.custom_tokens().is_empty()
+        self.tokens.first().is_some_and(|(id, _)| *id < 0x8000)
     }
 
     fn custom_tokens(&self) -> &[(u16, Option<StyleValue>)] {
@@ -1153,7 +1153,11 @@ impl ComputedStyle {
     }
 
     pub fn extension(&self, property: StylePropId) -> Option<StyleValue> {
-        self.token(property.0 | 0x8000)
+        let key = property.0 | 0x8000;
+        if self.tokens.last()?.0 < key {
+            return None;
+        }
+        self.token(key)
     }
 
     fn set_extension(&mut self, property: StylePropId, value: StyleValue) -> Result<(), CoreFault> {

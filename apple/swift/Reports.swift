@@ -4,8 +4,7 @@ class ReportingScroll: ReportingScrollBase {
   var reportAxis: UInt32 = 0
 }
 
-// Before iOS 17.4 UIKit exposes the animation's end but no in-progress query.
-// Observe the native requests without changing their timing or destination.
+// Before iOS 17.4 UIKit reports animation completion but offers no live progress query.
 class CompletionScroll: ReportingScroll {
   var requestedAnimation = false
   override func setContentOffset(_ offset: CGPoint, animated: Bool) {
@@ -13,8 +12,7 @@ class CompletionScroll: ReportingScroll {
     super.setContentOffset(offset, animated: animated)
   }
   override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
-    // A reveal with nothing to move has no end callback of its own and
-    // can leave an earlier animation running.
+    // A no-op reveal can leave the previous animation running with no new callback.
     let reachable = rect.intersection(CGRect(origin: .zero, size: contentSize))
     let port = bounds.inset(by: adjustedContentInset)
     if !reachable.isNull && !port.contains(reachable) { requestedAnimation = animated }
@@ -61,8 +59,7 @@ final class ScrollReports {
     (observer, pending, settleWork) = (nil, [:], [:])
   }
 }
-// A resized scroll view can switch axes. Compare the new position with
-// the same coordinate of the preceding sample, before and after adjustment.
+// A resize can switch axes. Compare the same coordinate across both samples.
 struct ScrollOrigins {
   let position: CGPoint
   let raw: CGPoint
@@ -79,8 +76,7 @@ func mainAxis(_ s: UIScrollView) -> (
   let size = s.contentSize
   let port = s.bounds.size
   let raw = s.contentOffset
-  // Insets alone can make either axis scroll. Core interprets a listener’s
-  // scalar offset on the axis it published with this document.
+  // The published axis identifies the scalar offset even when both axes can scroll.
   let axis = (s as? ReportingScroll)?.reportAxis ?? 0
   let across =
     axis == 0
@@ -119,8 +115,7 @@ extension SessionView: UIScrollViewDelegate {
     if next != scroll.contentOffset { scroll.setContentOffset(next, animated: false) }
   }
 
-  // The first delegate call may already be a jump. Read the native origin
-  // after mounting has established the viewport, extent and adjusted insets.
+  // Read the mounted origin after insets settle. The first callback may already be a jump.
   func recordMountedScrollOrigins(_ scrolls: Set<UInt32>) {
     for id in scrolls where reports.lastOffset[id] == nil {
       if let scroll = views[id] as? CompletionScroll { recordCompletionOrigin(id, scroll) }
@@ -225,8 +220,7 @@ extension SessionView: UIScrollViewDelegate {
     enqueueScroll(scroll, allowQuiet: interactive, interactive: interactive, ending: !interactive)
   }
   private func scheduleProgrammaticSettle(_ id: UInt32, _ scroll: UIScrollView) {
-    // Only schedule one settle timer per idle period; resetting on every 120 Hz scroll
-    // tick allocates a DispatchWorkItem + GCD timer 120×/s (~2.7% main CPU).
+    // One timer per idle period avoids allocating work on every 120 Hz scroll tick.
     guard reports.settleWork[id] == nil else { return }
     let target = mainAxis(scroll).offset
     let item = DispatchWorkItem { [weak self, weak scroll] in
@@ -246,8 +240,7 @@ extension SessionView: UIScrollViewDelegate {
   ) {
     let id = UInt32(clamping: scroll.tag)
     let active = interactive || (!ending && (scroll as? CompletionScroll)?.animatingOffset == true)
-    // A new interaction must not absorb the preceding jump, even if it
-    // starts before the next run-loop wait. Re-read the snapshot after take.
+    // Finish the previous jump before the next interaction can absorb it.
     if active && reports.pending[id]?.completed == true && views[id] === scroll {
       flushReports(finishedOnly: true)
     }
@@ -264,11 +257,9 @@ extension SessionView: UIScrollViewDelegate {
     }
     var completed = false
     if listens {
-      // UIKit can keep the raw origin or clamp it when the safe area changes.
-      // A distinct jump after a resize still has to finish.
+      // A separate jump after resize must finish whether UIKit clamps the origin or keeps it.
       let old = previous?.position ?? 0
-      // Project the previous native origin through the current inset and range.
-      // Clamping can hide it while the document is shorter than the port.
+      // Project the old origin through the new range before comparing clamped offsets.
       let raw = previous?.raw ?? 0
       let adjusted = max(0, min(axis.maximum, raw + axis.inset))
       let rounding = 4 * max(1, abs(old), abs(raw), abs(axis.inset)).ulp
@@ -340,8 +331,7 @@ extension SessionView: UIScrollViewDelegate {
   }
   func flushReports(finishedOnly: Bool = false) {
     let pending: [UInt32: ScrollReport]
-    // A take can acknowledge a new scene. Dispatch all finished jumps
-    // from this scene together, leaving live positions to coalesce.
+    // Flush finished jumps together before a take can acknowledge a new scene.
     if finishedOnly && reports.pending.count > 1 {
       pending = reports.pending.filter { !$0.value.interactive }
       for key in pending.keys { reports.pending.removeValue(forKey: key) }
@@ -355,8 +345,7 @@ extension SessionView: UIScrollViewDelegate {
     }
     guard let session = session else { return }
     var sent = false
-    // Reports go in the scene's order, which is every engine's. An id says which node
-    // reported and never which reported first; one no longer shown follows the rest.
+    // Use scene order for reports and place nodes that left the scene last.
     let scene = pending.count < 2 ? nil : snapshot
     let placed = pending.map { (scene?.place($0.key) ?? Int.max, $0.key, $0.value) }
     for (_, id, report) in placed.sorted(by: { $0.0 < $1.0 }) {
@@ -364,8 +353,7 @@ extension SessionView: UIScrollViewDelegate {
       var target = report.target
       var offset = report.offset
       var maximum = report.maximum
-      // An adjacent completion may already have advanced the scene.
-      // Sample live motion again only on the surviving native view.
+      // Another completion may have advanced the scene. Resample only surviving views.
       if report.interactive, let snapshot, snapshot.header.revision != target.revision {
         let header = snapshot.header
         guard header.session == report.session, header.generation == report.publicationGeneration,

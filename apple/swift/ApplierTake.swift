@@ -250,8 +250,8 @@ extension SessionView {
     renewNearbyImagesHook(self)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
-    // A push can receive data and field commands while its bar moves. Back waits for the
-    // outgoing bar items to disappear, which can happen after didShow.
+    // A push can receive data and field commands while its bar moves. Acknowledge Back
+    // once the outgoing bar items disappear, which can happen after didShow.
     acknowledgement = observePendingFrame(self) { [weak self] observer, keyboard in
       guard let self = self, let session = self.session, let snapshot = self.snapshot else {
         CFRunLoopObserverInvalidate(observer)

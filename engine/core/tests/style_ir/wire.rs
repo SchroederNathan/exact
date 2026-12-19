@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn style_preflight_and_decode_agree_on_each_changed_bit() {
+    let mut rule = StyleRule::initial_content_box();
+    rule.selector.hover = true;
+    rule.selector.attribute = Some((7, 3));
+    let mut second = rule;
+    second.selector = Selector {
+        focus: true,
+        ..Selector::default()
+    };
+    second.order = 1;
+    let ir = StyleIr::compile(&[rule, second]).unwrap();
+    let mut bytes = ir.encode().unwrap();
+    assert_eq!(StyleIr::validate(&bytes), Ok(()));
+    assert_eq!(StyleIr::decode(&bytes).unwrap(), ir);
+    for bit in 0..8 * bytes.len() {
+        bytes[bit / 8] ^= 1 << (bit % 8);
+        assert_eq!(
+            StyleIr::validate(&bytes),
+            StyleIr::decode(&bytes).map(drop),
+            "bit {bit}"
+        );
+        bytes[bit / 8] ^= 1 << (bit % 8);
+    }
+}
+
+#[test]
 fn linked_lengths_require_a_compatible_property_and_a_finite_term() {
     let size = |id, px: f64| StyleValue::MathPx(id, px.to_le_bytes());
     let value = size(7, -17.375);

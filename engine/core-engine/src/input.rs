@@ -358,7 +358,7 @@ where
                 return false;
             }
             let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                || cfg!(exact_mac_selection)
+                || cfg!(exact_selection_events)
                     && matches!(kind, E::SelectionChange | E::RangeReplacement);
             !scene.inert(t.node)
                 || kind == E::Navigate
@@ -653,7 +653,7 @@ where
                     }
                     (EventKind::Press, None)
                 };
-                #[cfg(exact_mac_selection)]
+                #[cfg(exact_selection_events)]
                 if matches!(event, Event::Text { .. }) {
                     self.session.as_mut().unwrap().forget_selection_frame();
                 }
@@ -748,7 +748,7 @@ where
                 }
                 return verdict;
             }
-            #[cfg(exact_mac_selection)]
+            #[cfg(exact_selection_events)]
             N::SelectionChange | N::RangeReplacement => {
                 return self.dispatch_selection(target, event, request, value, writes);
             }
@@ -809,9 +809,7 @@ where
             | N::Pan
             | N::PanCancel
             | N::PanRelease => {
-                let Some((event_kind, args)) =
-                    gesture_commit::parse_core_gesture_commit(kind, value)
-                else {
+                let Some(args) = gesture_commit::parse_core_gesture_commit(kind, value) else {
                     return Verdict::AppRefused;
                 };
                 let slot = live();
@@ -833,8 +831,8 @@ where
                 #[cfg(exact_canvas_pans)]
                 if let Some(id) = self.finishing_pan(target, kind) {
                     self.receiver.pan = None;
-                    let (event, values) = if slot.is_some() && event_kind != E::Pancancel {
-                        (event_kind, args)
+                    let (event, values) = if slot.is_some() && event != E::Pancancel {
+                        (event, args)
                     } else if session.handler(id, E::Pancancel).is_some() {
                         (E::Pancancel, Vec::new())
                     } else {
@@ -857,13 +855,13 @@ where
                 {
                     return Verdict::Dropped;
                 }
-                if session.handler(id, event_kind).is_none()
+                if session.handler(id, event).is_none()
                     || (kind == N::HeightRelease
                         && !gesture_commit::height_release_allowed(session, id))
                 {
                     return Verdict::Dropped;
                 }
-                let result = self.deliver_action_args(id, event_kind, &args, writes);
+                let result = self.deliver_action_args(id, event, &args, writes);
                 #[cfg(exact_canvas_pans)]
                 if kind == N::Pan && result == Verdict::Accepted {
                     self.receiver.pan = Some((target, id));
@@ -894,7 +892,7 @@ where
             return Verdict::Dropped;
         };
         if matches!(kind, N::Focus | N::Blur) {
-            #[cfg(exact_mac_selection)]
+            #[cfg(exact_selection_events)]
             self.session.as_mut().unwrap().forget_selection_frame();
             return self.dispatch_focus(id, kind == N::Focus, writes, Verdict::Accepted);
         }
@@ -1461,5 +1459,5 @@ pub(super) mod controls;
 #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
 mod back_guard;
 
-#[cfg(exact_mac_selection)]
+#[cfg(exact_selection_events)]
 mod selection;

@@ -166,6 +166,7 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
         "SceneCommandsKt.class",
         "ImageEventsStubKt.class",
         "OpenUrlStubKt.class",
+        "ExactGradientsStubKt.class",
         "BorderPatternsStubKt.class",
         "BoxShadowsStubKt.class",
     ] {
@@ -612,6 +613,7 @@ object PlainStubParityTest {
                 "readSceneCommands",
                 "applyFieldCommand",
                 "focusCommand",
+                "ExactGradientsStubKt",
                 "FieldCommandsStubKt",
                 "ListRevealsStubKt",
             ] {

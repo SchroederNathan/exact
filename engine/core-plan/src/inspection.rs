@@ -975,6 +975,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
                 #[cfg(not(exact_core_no_std))]
                 E::Pan if android && presentation::owns_drag(p, &n) => Some("handlers.pan-target"),
+                E::Selectionchange if uikit && !native_tables::is_textarea(p, &n) => {
+                    Some("handlers.selectionchange-target")
+                }
                 E::Submit if has_submit && !sites::submit_target(p, &n, name) => {
                     Some("handlers.submit-target")
                 }
