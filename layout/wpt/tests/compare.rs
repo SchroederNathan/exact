@@ -155,6 +155,17 @@ pub fn only_subtree_geometry(
     })
 }
 
+pub fn only_widths(doc: &Document<'_>, body: usize, local_offset: impl Fn(usize) -> bool) -> bool {
+    doc.elements.iter().enumerate().all(|(i, node)| {
+        ATTRIBUTES.iter().all(|&(name, metric)| {
+            !node.attrs.contains_key(name)
+                || i > body
+                    && (matches!(metric, Metric::OffsetSize(0) | Metric::Bounds(0))
+                        || metric == Metric::Offset(0) && local_offset(i))
+        })
+    })
+}
+
 pub fn only_table_widths(doc: &Document<'_>) -> bool {
     doc.actions.is_empty()
         && doc.checked.iter().flatten().all(|&i| {

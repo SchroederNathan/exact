@@ -21,6 +21,7 @@ use std::{
 
 mod baseline;
 mod controls;
+mod definite;
 mod fieldset;
 mod flow;
 mod grid_labels;
@@ -1150,9 +1151,6 @@ impl Build<'_, '_, '_> {
         let key = self.tree.insert(parent, computed.style.clone());
         self.nodes[index] = key;
         self.tree.set_text_style(key, computed.text.clone());
-        if self.independent_text.contains(&index) {
-            return Ok(());
-        }
         if !style.hidden && style.display == Display::Table {
             return self.table(index, key);
         }
@@ -1179,7 +1177,7 @@ impl Build<'_, '_, '_> {
         let verified_font = style.font.ready(self.doc);
         let local_scroll =
             node.name == "body" && !maintained_space && self.local_scroll_checks(index);
-        let mut independent_labels = false;
+        let mut independent_labels = self.independent_text.contains(&index);
         // An in-flow inline box takes part in its line with its own font's
         // metrics, even when it is empty. Replaced inline elements are atomic inlines.
         if !style.hidden

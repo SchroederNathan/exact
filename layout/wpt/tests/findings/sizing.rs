@@ -1,6 +1,94 @@
 use super::*;
 
 #[test]
+fn a_column_limits_stretched_text_to_its_percentage_maximum() {
+    let page = r#"<p>Column widths</p>
+        <div id="t" style="display:flex;flex-direction:column;width:240px">
+          <div style="width:50%;margin-left:10%" data-expected-width="120">First</div>
+          <div style="max-width:60%;margin-left:10%" data-expected-width="144">Second</div>
+        </div>"#;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.elements, run.reading.expectations), (2, 2));
+    let html = run.html.unwrap();
+    assert!(html.contains(">First</div>") && html.contains(">Second</div>"));
+    let smaller = page.replace("60%", "40%");
+    assert!(
+        matches!(fixture(&smaller, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "96")
+    );
+    for dependent in [
+        page.replace("column", "row"),
+        page.replace("column", "column;flex-wrap:wrap"),
+        page.replace("column", "column;align-items:start"),
+        page.replace("max-width:60%", "max-width:60%;align-self:center"),
+        page.replace("max-width:60%", "max-width:60%;margin-right:auto"),
+        page.replace("max-width:60%", "max-width:min-content"),
+        page.replace("max-width:60%", "width:fit-content"),
+        page.replace("max-width:60%", "aspect-ratio:2"),
+        page.replace("240px", "max-content"),
+        page.replace("width:50%", "writing-mode:vertical-rl;width:50%"),
+        page.replace("max-width:60%", "max-width:60%;overflow:auto"),
+        page.replace("Second", "<span>Second</span>"),
+        page.replace("144\">", "144\" data-expected-height=\"18\">"),
+        format!("<style>#t:last-child {{ width:100px }}</style>{page}"),
+        format!("<div id='log'>{page}</div>"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+    refuse(
+        r#"<div style="display:flex;flex-direction:column;width:140px">
+            <fieldset id="t" style="margin:0;min-width:0" data-expected-width="140">Text</fieldset>
+        </div>"#,
+        CHECK,
+        "fieldset legend",
+    );
+}
+
+#[test]
+fn a_column_resize_rechecks_the_width_of_nested_text() {
+    let page = r#"<div id="log"></div><div id="t" style="width:120px" data-expected-width="260">
+        <div style="display:flex;flex-direction:column" data-expected-width="260">
+          <div style="width:75%;height:3em" data-expected-width="195">
+            <div data-expected-width="195">A nested label</div>
+          </div>
+        </div></div>"#;
+    let edit = r#"<script>t.offsetWidth; t.style.width = "260px"; checkLayout('#t');</script>"#;
+    let run = fixture(page, edit, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.expectations, 4);
+    refuse(page, &edit.replace("260px", "fit-content"), "font");
+    let interim = edit.replace(
+        "t.offsetWidth;",
+        "t.style.width = 'max-content'; t.offsetWidth;",
+    );
+    refuse(page, &interim, "font");
+    refuse(&page.replace("75%", "min-content"), edit, "font");
+}
+
+#[test]
+fn stretch_sizes_text_before_distributing_auto_margins() {
+    let page = r#"<div id="t" style="width:180px;position:relative;border:3px solid">
+        <div style="margin:0 auto;width:stretch" data-expected-width="180" data-offset-x="0">One</div>
+        <div style="margin:0 auto;width:60px;min-width:stretch" data-expected-width="180" data-offset-x="0">Two</div>
+        </div>"#;
+    admit(page, CHECK);
+    let narrower = page.replace("min-width:stretch", "min-width:80px").replace(
+        "180\" data-offset-x=\"0\">Two",
+        "80\" data-offset-x=\"50\">Two",
+    );
+    admit(&narrower, CHECK);
+    for dependent in [
+        page.replace("data-offset-x", "data-offset-y"),
+        page.replace("width:180px", "width:fit-content"),
+        page.replace("width:stretch", "width:max-content"),
+        page.replace("position:relative", "float:left"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
 fn text_blocks_between_containers_preserve_local_offsets() {
     let page = r#"<div id="log"></div>
         <p>Flex items</p>
