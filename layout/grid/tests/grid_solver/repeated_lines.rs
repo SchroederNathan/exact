@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn coincident_absolute_lines_span_one_track_before_clipping_to_the_grid() {
+    use GridLine::{Auto, Line};
+    let mut grid = source(vec![length(60.), length(32.)], vec![length(26.)]);
+    grid.position = Position::Relative;
+    grid.size[0] = LengthValue::Px(100.);
+    grid.padding[1] = LengthValue::Px(13.);
+    grid.padding[3] = LengthValue::Px(13.);
+    grid.gap[0] = LengthValue::Px(8.);
+    let cases = [
+        ([Line(1), Line(1)], 13, 60),
+        ([Line(2), Line(-2)], 81, 32),
+        ([Line(1), Auto], 13, 113),
+        ([Line(3), Line(3)], 113, 13),
+        ([Line(-4), Line(-4)], 0, 13),
+        ([Line(3), Line(1)], 13, 100),
+    ];
+    for budget in [1, u32::MAX] {
+        let (mut tree, root, children) = fixture(grid.clone(), cases.len());
+        for (node, (lines, _, _)) in children.into_iter().zip(cases) {
+            let mut child = absolute_leaf();
+            child.inset[3] = LengthValue::Px(0.);
+            child.size[0] = LengthValue::Percent(1.);
+            child.grid_item.placement[0] = lines;
+            tree.set_style(node, child);
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let (id, _, _) = run(&mut job, root, budget);
+        let actual = geometry(&job, id)
+            .into_iter()
+            .map(|(offset, size)| (offset.x, size.width))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, cases.map(|(_, x, w)| (px(x), px(w))));
+    }
+}
+
+#[test]
 fn a_named_span_needs_an_anchor_to_count_matching_lines() {
     use GridLine::*;
     let (_, lines) = GridLineNames::split_template("[x] 30px [x] 40px [x] 50px").unwrap();
