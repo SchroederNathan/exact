@@ -6,10 +6,7 @@ import UIKit
 @MainActor
 func applyTextSelection(_ host: SessionView, _ id: UInt32, _ owner: UIView, _ enabled: Bool) {
   let row: ExactSceneTextSelection? = host.snapshot?.row(id, .textselection)
-  guard row?.enabled == 1 && enabled else {
-    retireTextSelection(host, owner)
-    return
-  }
+  guard row?.enabled == 1 && enabled else { return retireTextSelection(host, owner) }
   owner.isUserInteractionEnabled = true
   if let previous = SelectionInput.on(owner), previous.ownerID != id {
     retireTextSelection(host, owner)
@@ -160,12 +157,11 @@ private final class SelectionInput: UIView, UITextInput, UITextInteractionDelega
         let boundary: ExactSceneTextSelection? = scene.row(id, .textselection)
         if boundary != nil || node.flags & SceneFlag.scrolls != 0 { continue }
       }
-      if node.kind == SceneKind.text.rawValue {
-        if let label = host.views[id] as? UILabel, label.window === window, !label.isHidden,
-          label.alpha > 0.01, !label.bounds.isEmpty, body(label)
-        {
-          return true
-        }
+      if node.kind == SceneKind.text.rawValue, let label = host.views[id] as? UILabel,
+        label.window === window, !label.isHidden, label.alpha > 0.01, !label.bounds.isEmpty,
+        body(label)
+      {
+        return true
       } else if node.kind == SceneKind.box.rawValue {
         pending.append(contentsOf: scene.children(id).reversed())
       }

@@ -92,11 +92,7 @@ extension UIView {
       if view.isAccessibilityElement || isSemanticContainer(view) {
         return entered
       }
-      if let id = view.accessibilityIdentifier, !id.isEmpty {
-        entered = true
-      } else if publishes(view) {
-        entered = true
-      }
+      if view.accessibilityIdentifier?.isEmpty == false || publishes(view) { entered = true }
       current = view.superview
     }
     return entered

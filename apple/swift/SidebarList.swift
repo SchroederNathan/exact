@@ -6,6 +6,23 @@ import UIKit
   fileprivate var columns: [ObjectIdentifier: SidebarColumn] = [:]
 }
 
+// A sidebar needs every disclosure. An inspector only needs the first marked row per card.
+@MainActor private func visitSidebarRows(
+  _ scene: Snapshot, _ scroll: UInt32, firstOnly: Bool = false, _ visit: (UInt32, UInt32) -> Void
+) {
+  guard scroll != 0 else { return }
+  for section in scene.children(scroll) {
+    for card in scene.children(section) {
+      for id in scene.children(card) {
+        guard let site: ExactSceneSite = scene.row(id, .site), site.grouped_edges & 1 != 0
+        else { continue }
+        visit(card, id)
+        if firstOnly { break }
+      }
+    }
+  }
+}
+
 @MainActor private final class SidebarColumn {
   weak var primary: UINavigationController?
   weak var detail: UINavigationController?
@@ -75,36 +92,22 @@ import UIKit
     let path = destination.map { visit in
       stringBytes { exact_snapshot_side_text(scene.raw, SceneTable.entry.rawValue, visit, $0) }
     }
-    if scroll != 0 {
-      for section in scene.children(scroll) {
-        for card in scene.children(section) {
-          for id in scene.children(card) {
-            guard let site: ExactSceneSite = scene.row(id, .site), site.grouped_edges & 1 != 0
-            else {
-              continue
-            }
-            cards.insert(card)
-            guard let href: ExactSceneHref = scene.row(id, .href), href.external == 0 else {
-              continue
-            }
-            if let path, !path.isEmpty,
-              path
-                == stringBytes({
-                  exact_snapshot_side_text(scene.raw, SceneTable.href.rawValue, UInt64(id), $0)
-                })
-            {
-              matches.append(id)
-            }
-            let children = scene.children(id)
-            if children.count > 1, let tail = children.last,
-              let child = scene.node(tail), groupedSymbol(scene, child),
-              host.currentImageSource(scene, tail) == "chevron.forward",
-              let arrow = host.views[tail], !arrow.isHidden || disclosures[tail] === arrow
-            {
-              arrows[tail] = arrow
-            }
-          }
+    visitSidebarRows(scene, scroll) { card, id in
+      cards.insert(card)
+      guard let href: ExactSceneHref = scene.row(id, .href), href.external == 0 else { return }
+      if let path, !path.isEmpty {
+        let address = stringBytes {
+          exact_snapshot_side_text(scene.raw, SceneTable.href.rawValue, UInt64(id), $0)
         }
+        if path == address { matches.append(id) }
+      }
+      let children = scene.children(id)
+      if children.count > 1, let tail = children.last,
+        let child = scene.node(tail), groupedSymbol(scene, child),
+        host.currentImageSource(scene, tail) == "chevron.forward",
+        let arrow = host.views[tail], !arrow.isHidden || disclosures[tail] === arrow
+      {
+        arrows[tail] = arrow
       }
     }
     for (id, view) in disclosures where arrows[id] !== view { view.isHidden = false }
@@ -161,16 +164,7 @@ import UIKit
   guard force || lists.inspectorScroll != scroll else { return }
   var cards = Set<UInt32>()
   if scroll != 0, let scene = host.snapshot {
-    for section in scene.children(scroll) {
-      for card in scene.children(section) {
-        if scene.children(card).contains(where: { row in
-          guard let site: ExactSceneSite = scene.row(row, .site) else { return false }
-          return site.grouped_edges & 1 != 0
-        }) {
-          cards.insert(card)
-        }
-      }
-    }
+    visitSidebarRows(scene, scroll, firstOnly: true) { card, _ in cards.insert(card) }
   }
   lists.inspectorScroll = scroll
   for id in cards.symmetricDifference(lists.inspectorCards.keys) {

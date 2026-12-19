@@ -277,21 +277,19 @@ import UIKit
     if presenter.isBeingPresented || chain.contains(where: \.isBeingPresented) {
       let coordinator =
         chain.compactMap(\.transitionCoordinator).first ?? presenter.transitionCoordinator
-      waitAndRetry(coordinator, checkCancel: false)
-      return
+      return waitAndRetry(coordinator, checkCancel: false)
     }
     if nav.isBeingDismissed {
-      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: true)
-      return
+      return waitAndRetry(
+        nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: true)
     }
     if chain.dropFirst().contains(where: { child in
       child.isBeingDismissed
         || (child.modalPresentationStyle == .fullScreen && retiring.contains { $0 === child })
     }) {
-      waitAndRetry(
+      return waitAndRetry(
         chain.dropFirst().compactMap(\.transitionCoordinator).first ?? nav.transitionCoordinator,
         checkCancel: false)
-      return
     }
     let visibleView =
       chain.last(where: { $0.viewIfLoaded?.window != nil })?.viewIfLoaded ?? nav.viewIfLoaded
@@ -325,8 +323,7 @@ import UIKit
     _ nav: UINavigationController, attemptsLeft: Int = modalRetryLimit
   ) {
     guard let presenter = nav.presentingViewController else {
-      nav.setViewControllers([], animated: false)
-      return
+      return nav.setViewControllers([], animated: false)
     }
     let chain = Array(sequence(first: nav as UIViewController, next: \.presentedViewController))
     if !nav.isBeingDismissed, !presenter.isBeingPresented,
@@ -338,8 +335,7 @@ import UIKit
       if !fs.contains(where: { $0.presentingViewController != nil }) {
         presenter.dismiss(animated: false) { nav.setViewControllers([], animated: false) }
         if nav.presentingViewController == nil {
-          nav.setViewControllers([], animated: false)
-          return
+          return nav.setViewControllers([], animated: false)
         }
         if nav.isBeingDismissed { return }
       }
@@ -581,8 +577,7 @@ import UIKit
       DispatchQueue.main.asyncAfter(deadline: .now() + modalRetryDelay) { [weak nav] in
         guard isActive() else { return }
         if let nav, let active = nav.transitionCoordinator, ObjectIdentifier(active) == coordId {
-          pollFallback()
-          return
+          return pollFallback()
         }
         guard let nav, let toVC, nav.topViewController === toVC else {
           return completion(true, fromVC, toVC)

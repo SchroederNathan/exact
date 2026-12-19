@@ -246,10 +246,7 @@ final class GestureSessionHost {
   }
 
   fileprivate func tickDisplayLink(_ link: CADisplayLink) {
-    guard raw != nil else {
-      setDisplayLink(false)
-      return
-    }
+    guard raw != nil else { return setDisplayLink(false) }
     if overlayContainer != nil {
       refreshReorder(now: link.timestamp)
       drainHaptics()
@@ -742,14 +739,12 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
       view.addGestureRecognizer(ExactHeightDrag(session, id, depth))
       return
     }
-    let values: [(Float, Float)]
-    if row.style_mask == 0 {
-      values = []
-    } else {
-      values = [
+    let values: [(Float, Float)] =
+      row.style_mask == 0
+      ? []
+      : [
         (row.tx, row.ty), (row.scale, 0), (row.rotate, 0), (row.opacity, 0), (row.height, 0),
       ]
-    }
     let current = only as? ExactGestureBridge
     let bridge: ExactGestureBridge
     if let current, current.hostSession === session, current.nodeId == id, current.dsl == dsl,
@@ -1190,11 +1185,9 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
   @objc private func step() {
     guard let host = session?.sessionView, host.views[UInt32(node)] === view,
       let id = dragTarget(host, node, depth), let target = host.views[id]
-    else {
-      cancelHold()
-      return
-    }
-    switch state {
+    else { return cancelHold() }
+    let phase = state
+    switch phase {
     case .began:
       guard let row = host.snapshot?.node(id) else { return }
       pinnedBottom = row.flags & SceneFlag.heightDragPinnedBottom != 0
@@ -1202,24 +1195,15 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
       targetNode = id
       start = target.bounds.height
       syncFoldHeightDrag(self, node: id, view: target, active: true)
-      display(max(0, start - translation(in: target.window).y))
-    case .changed:
-      guard target === sheet else {
-        cancelHold()
-        return
-      }
-      display(max(0, start - translation(in: target.window).y))
-    case .ended:
-      guard target === sheet else {
-        cancelHold()
-        return
-      }
-      let height = max(0, start - translation(in: target.window).y)
-      let payload = "\(Double(height)),\(Double(-velocity(in: target.window).y))"
-      cancelHold()
-      session?.onCommit?(node, SceneNativeEvent.heightrelease.rawValue, payload)
-    case .cancelled, .failed: cancelHold()
-    default: break
+    case .changed, .ended:
+      guard target === sheet else { return cancelHold() }
+    case .cancelled, .failed: return cancelHold()
+    default: return
     }
+    let height = max(0, start - translation(in: target.window).y)
+    guard phase == .ended else { return display(height) }
+    let payload = "\(Double(height)),\(Double(-velocity(in: target.window).y))"
+    cancelHold()
+    session?.onCommit?(node, SceneNativeEvent.heightrelease.rawValue, payload)
   }
 }

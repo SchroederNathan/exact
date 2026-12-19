@@ -52,6 +52,13 @@ fn acquire_duo_or_ios_simulator() -> Option<SimulatorLease> {
     // Prefer newest iOS runtime first.
     runtimes.sort_by(|a, b| b.0.cmp(a.0));
 
+    let lease = |(udid, name, runtime), booted_by_us| SimulatorLease {
+        udid,
+        name,
+        runtime,
+        booted_by_us,
+        _guard: guard,
+    };
     let mut booted_duo: Option<(String, String, String)> = None;
     let mut shutdown_duo: Option<(String, String, String)> = None;
     let mut booted_any: Option<(String, String, String)> = None;
@@ -89,14 +96,8 @@ fn acquire_duo_or_ios_simulator() -> Option<SimulatorLease> {
         }
     }
 
-    if let Some((udid, name, runtime)) = booted_duo {
-        return Some(SimulatorLease {
-            udid,
-            name,
-            runtime,
-            booted_by_us: false,
-            _guard: guard,
-        });
+    if let Some(device) = booted_duo {
+        return Some(lease(device, false));
     }
     if let Some((udid, name, runtime)) = shutdown_duo {
         let boot = Command::new("xcrun")
@@ -114,27 +115,15 @@ fn acquire_duo_or_ios_simulator() -> Option<SimulatorLease> {
                 .output()
                 .ok();
             if ready.as_ref().is_some_and(|r| r.status.success()) {
-                return Some(SimulatorLease {
-                    udid,
-                    name,
-                    runtime,
-                    booted_by_us: true,
-                    _guard: guard,
-                });
+                return Some(lease((udid, name, runtime), true));
             }
             let _ = Command::new("xcrun")
                 .args(["simctl", "shutdown", &udid])
                 .output();
         }
     }
-    if let Some((udid, name, runtime)) = booted_any {
-        return Some(SimulatorLease {
-            udid,
-            name,
-            runtime,
-            booted_by_us: false,
-            _guard: guard,
-        });
+    if let Some(device) = booted_any {
+        return Some(lease(device, false));
     }
     let (udid, name, runtime) = fallback_iphone?;
     let boot = Command::new("xcrun")
@@ -157,13 +146,7 @@ fn acquire_duo_or_ios_simulator() -> Option<SimulatorLease> {
             .output();
         return None;
     }
-    Some(SimulatorLease {
-        udid,
-        name,
-        runtime,
-        booted_by_us: true,
-        _guard: guard,
-    })
+    Some(lease((udid, name, runtime), true))
 }
 
 fn sim_sdk() -> String {
@@ -455,6 +438,8 @@ final class SessionView: UIView {
   var rotatingFrom: CGSize?
   var viewportInsets = UIEdgeInsets.zero
   var viewportUpdatePending = false
+  var acknowledgement: UInt64?
+  var restoredPlacements: [CGSize] = []
   var contentRect: CGRect { bounds }
   var queries: [UInt32] = []
   var refreshes = 0
@@ -1240,6 +1225,7 @@ struct FoldHostProbeMain {
     check(view.scrollInsets.applied.isEmpty && view.scrollInsets.routes.isEmpty,
       "outgoing list left a contribution on a reusable id")
     rotatingOwner()
+    unchangedPlacement()
     movingScrollGroup()
     movingUnreportedGroup()
     headerSearchOrigin()

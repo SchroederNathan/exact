@@ -134,10 +134,7 @@ final class ImageLoadHost {
       guard current == entry.identity else { continue }
       // The action can synchronously apply a new source, retiring this identity.
       delivered[id] = entry.identity
-      if sessionView.postImageResult(applied, id, entry.event) {
-        schedule(sessionView)
-        return
-      }
+      if sessionView.postImageResult(applied, id, entry.event) { return schedule(sessionView) }
       if delivered[id] == entry.identity { delivered.removeValue(forKey: id) }
     }
   }

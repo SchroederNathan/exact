@@ -151,13 +151,8 @@ import UIKit
       if n.flags & SceneFlag.disabled != 0 {
         traits.insert(.notEnabled)
       }
-      var cachedName: String?
-      func resolvedName() -> String {
-        if let cachedName { return cachedName }
-        let value = snapshot.name(id)
-        cachedName = value
-        return value
-      }
+      lazy var cachedName = snapshot.name(id)
+      func resolvedName() -> String { cachedName }
       if let bar = view as? UIProgressView {
         bar.setProgress(accessValue(id), animated: false)
       } else if let spinner = view as? UIActivityIndicatorView {
@@ -195,12 +190,10 @@ import UIKit
         } else {
           containerAccess.insert(ObjectIdentifier(view))
         }
-      } else {
-        if containerAccess.contains(ObjectIdentifier(view)) {
-          view.accessibilityContainerType = .none
-          view.accessibilityViewIsModal = false
-          clearContainerElements(view)
-        }
+      } else if containerAccess.contains(ObjectIdentifier(view)) {
+        view.accessibilityContainerType = .none
+        view.accessibilityViewIsModal = false
+        clearContainerElements(view)
       }
       #if !ACCESSIBILITY_HIDDEN
         view.accessibilityElementsHidden =

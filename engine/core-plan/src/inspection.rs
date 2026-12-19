@@ -38,7 +38,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         record("resources.unlinked", 1);
     }
     let mutation_slots: BTreeSet<_> = if DATA {
-        resources::inspect::<SELECT>(p, &links, &mut site, &mut record);
+        resources::inspect::<SELECT>(p, &links, host, &mut site, &mut record);
         p.mutations.iter().map(|m| m.slot).collect()
     } else {
         Default::default()

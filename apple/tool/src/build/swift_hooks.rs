@@ -4,6 +4,7 @@ pub(super) mod background;
 #[path = "control_hooks.rs"]
 mod control_hooks;
 pub use control_hooks::standalone_search_hooks;
+pub(super) use control_hooks::{link_markdown, markdown_source};
 #[path = "row_raster.rs"]
 mod row_raster;
 pub(super) use row_raster::{attach_optional_bridges, worker_engine_enabled};

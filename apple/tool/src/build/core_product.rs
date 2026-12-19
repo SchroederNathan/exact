@@ -325,11 +325,12 @@ impl Selected {
         plan: Option<&exact_plan::Plan>,
         dedicated_base: bool,
         ibex_carrier: bool,
-    ) -> (bool, Option<super::session_archive::SessionArchive>) {
+        development_app: Option<&Path>,
+    ) -> (bool, Option<SessionArchive>) {
         let dedicated = self.is_some() || dedicated_base;
         let archive = plan
             .filter(|_| !dedicated)
-            .and_then(|plan| super::session_archive::SessionArchive::for_plan(plan, ibex_carrier));
+            .and_then(|plan| SessionArchive::for_plan(plan, ibex_carrier, development_app));
         (dedicated, archive)
     }
 
@@ -908,7 +909,7 @@ fn dynamic_recipe(
         flags.extend(["--cfg", "exact_bound_path"]);
     }
     if !extra_cfgs.contains(&"exact_host_appkit") {
-        flags.extend(["--cfg", "exact_key_routes"]);
+        flags.extend(["--cfg", IOS_DEVELOPMENT, "--cfg", "exact_key_routes"]);
         flags.extend(["--cfg", "exact_file_input"]);
         flags.extend(["--cfg", "exact_switch_control"]);
         flags.extend(["--cfg", "exact_grouped_rows"]);
@@ -1088,6 +1089,7 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
     let calls = inputs && (plan.ibex_carrier || plan.mac_store.is_some());
     let mac = plan.appkit_host;
     [
+        (!mac && plan.development, IOS_DEVELOPMENT),
         (plan.mac_store.is_some(), "exact_mac_store"),
         (plan.literal_colours, "exact_no_scene_colours"),
         (mac, "exact_host_appkit"),

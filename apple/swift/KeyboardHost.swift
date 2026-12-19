@@ -534,8 +534,7 @@ final class KeyboardHost: NSObject {
     guard let onRest, let controller, let window = pendingWindow, Self.belongs(note, to: window)
     else { return }
     guard controller.viewIfLoaded?.window === window, !window.isHidden, window.isKeyWindow else {
-      cancelPending()
-      return
+      return cancelPending()
     }
     guard let view = owner else { return }
     let current = generation
@@ -592,25 +591,15 @@ final class KeyboardHost: NSObject {
   }
 
   static func overlapRect(in host: UIView) -> CGRect? {
-    var at: UIResponder? = host.next
-    var controller: ScreenController?
-    while let responder = at {
-      if let found = responder as? ScreenController {
-        controller = found
-        break
-      }
-      at = responder.next
-    }
-    guard let screenRect = controller.flatMap({ attached(to: $0)?.observedFrame }) else {
-      return nil
-    }
+    var responder = host.next
+    while let current = responder, !(current is ScreenController) { responder = current.next }
+    guard let controller = responder as? ScreenController,
+      let screenRect = attached(to: controller)?.observedFrame
+    else { return nil }
     guard !screenRect.isEmpty else { return .zero }
-    let local: CGRect
-    if let space = host.window?.screen.coordinateSpace {
-      local = host.convert(screenRect, from: space)
-    } else {
-      local = host.convert(screenRect, from: nil)
-    }
+    let local =
+      (host.window?.screen.coordinateSpace).map { host.convert(screenRect, from: $0) }
+      ?? host.convert(screenRect, from: nil)
     // A floating keyboard may cross the bottom of a smaller window. Only
     // a keyboard spanning its usable width creates a shared bottom inset.
     let safe = host.bounds.inset(by: host.safeAreaInsets)

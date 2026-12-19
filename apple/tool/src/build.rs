@@ -322,6 +322,7 @@ fn build_at(
         compiled.as_ref().map(|((plan, _), _, _)| plan),
         origin.is_some() || resident.is_some() || !standalone_drawers.is_empty(),
         ibex_carrier,
+        development.then_some(app_dir),
     );
     let archive_root = if unpublished || dedicated || session_archive.is_some() {
         root().join("target/skelios")
@@ -620,7 +621,9 @@ fn build_at(
                 || image_events.any()
                 || input_controls,
         );
+        let markdown = swift_hooks::markdown_source(&plan, textarea, reloadable);
         native_hints |= crate::selection::native_hints(&plan)
+            || markdown
             || padded_fields
             || scene_admission
             || alerts
@@ -687,6 +690,7 @@ fn build_at(
             &mut header,
             &mut registry,
         )?;
+        swift_hooks::link_markdown(markdown, &mut sources, &mut header);
         multiple_scenes = publication::supports_multiple_scenes(&plan);
         let appearance = canvas
             || hosts.hatches
@@ -1243,6 +1247,7 @@ fn build_at(
         images::refresh_assets(
             &bundle,
             app_dir,
+            &map,
             images
                 || canvas
                 || media

@@ -134,14 +134,11 @@ final class SceneImageView: UIImageView {
     recycledImage = true
     frame = .zero
     cancelImage()
-    source = ""
     label = nil
     kind = 0
     fit = 0
     loader = nil
     onNatural = nil
-    deferredLazyLoad = false
-    deferredLazySize = nil
     lazyLoading = false
     decodedOnMain = false
     authoredTint = nil

@@ -28,10 +28,7 @@ final class ArrangementBar {
     primary: UIScrollView?, secondary: UIScrollView?
   ) {
     defer { settings = next }
-    guard let title = next.title else {
-      release(owner)
-      return
-    }
+    guard let title = next.title else { return release(owner) }
     let item = owner.navigationItem
     if original == nil { original = (item.largeTitleDisplayMode, item.navigationBarMinimization) }
     if next.title != settings?.title {

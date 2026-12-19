@@ -338,10 +338,7 @@ final class ImageLoader {
     guard let flight = flights[url], let demand = flight.demands.removeValue(forKey: ticket) else {
       return
     }
-    if !flight.demands.isEmpty {
-      refreshPriority(flight)
-      return
-    }
+    if !flight.demands.isEmpty { return refreshPriority(flight) }
     let speculative = demand.priority == .nearby
     guard !flight.cancellationPosted else { return }
     flight.cancellationPosted = true

@@ -979,12 +979,16 @@ extension SessionView {
     }
     guard let result = send() else { return nil }
     guard result >= 0 else { return sessionError() }
+    let previous = viewport
     viewport = size
     self.font = font
     viewportInsets = insets
     if publish {
       reportKeyboardResize(self, source: self, changed: result > 0)
       if result > 0 { take() }
+      if previous != size && rotatingFrom == nil && acknowledgement == nil {
+        settleWindowPlacement(self, from: previous)
+      }
       refreshScrollTerms(self)
     }
     return nil
@@ -994,6 +998,7 @@ extension SessionView {
 // Default zero-cost viewport sample hooks when `FoldHost.swift` is not linked (`P9`).
 // Plans that select fold/env/regions emit concrete `SessionView` overrides in `Links.swift`.
 private func prepareFoldHost(_: some UIView) {}
+private func settleWindowPlacement(_: some UIView, from _: CGSize) {}
 
 @inline(__always)
 private func sendViewportSample<T: UIView>(

@@ -325,15 +325,11 @@ extension SessionView: UIScrollViewDelegate {
       target: ExactSceneTarget(revision: header.revision, node: id, generation: node.generation),
       offset: reportOffset, maximum: axis.maximum, interactive: active, completed: completed)
     // A direct jump can follow an end callback before the run loop waits.
-    if ending && completed {
-      flushReports(finishedOnly: true)
-      return
-    }
     // Send a lone fast prefetch early. Keep authored offsets coalesced
     // and preserve scene order when more than one scroller has moved.
-    if predict && abs(delta) > 60 && reports.pending.count == 1 {
-      flushReports()
-      return
+    let finished = ending && completed
+    if finished || (predict && abs(delta) > 60 && reports.pending.count == 1) {
+      return flushReports(finishedOnly: finished)
     }
     guard reports.observer == nil else { return }
     let observer = CFRunLoopObserverCreateWithHandler(

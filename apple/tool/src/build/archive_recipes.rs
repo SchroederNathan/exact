@@ -15,6 +15,9 @@ fn session_catalogue_flags(catalogue: &str) -> Vec<&'static str> {
     flags
 }
 
+// Both flavors use Cargo's release profile. Only development hosts select this fact.
+const IOS_DEVELOPMENT: &str = "exact_ios_development";
+
 fn rust_archive_in(target: &str, directory: &str, package: &str) -> Vec<String> {
     strings(&[
         "rustc",

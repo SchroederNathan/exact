@@ -109,10 +109,7 @@ private func clampedLeewayMicroseconds(_ ms: Double) -> Int {
       let source = DispatchSource.makeTimerSource(queue: .main)
       let handler = { [weak self, weak host, weak source] in
         guard let self, let host else { return }
-        if self.allowsUnscopedCanvasWake() {
-          self.fire(host)
-          return
-        }
+        if self.allowsUnscopedCanvasWake() { return self.fire(host) }
         guard let source, self.timer === source, host.session == session else { return }
         self.fire(host)
       }
@@ -139,12 +136,9 @@ private func clampedLeewayMicroseconds(_ ms: Double) -> Int {
       armedAt = nil
     }
     func dispose() {
-      if keepsCanvasClockOwnership() {
-        cancel()
-        return
-      }
+      let keep = keepsCanvasClockOwnership()
       cancel()
-      live = false
+      if !keep { live = false }
     }
   }
 #endif
