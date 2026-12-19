@@ -215,6 +215,35 @@ fn sheet_drag_registration_requires_a_destination_and_a_sheet() {
 }
 
 #[test]
+fn transform_and_hover_reads_follow_the_selected_scene() {
+    let config = MacosAppConfig::defaults_for("hello");
+    let common = [
+        include_str!("../swift/Applier.swift"),
+        include_str!("../swift/Input.swift"),
+    ];
+    for (attrs, transform, hover) in [
+        ("", false, false),
+        ("scale=0.5", true, false),
+        ("hover=point", false, true),
+        ("scale=0.5 hover=point", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state over = false\n  action point(inside: bool):\n    over = inside\n  view:\n    view width=40 height=40 {attrs}\n"
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.native_hints, transform || hover, "{attrs}");
+        let (_, links) = emit_links(&selected);
+        let reads = |name: &str| links.contains(name) || common.iter().any(|s| s.contains(name));
+        assert_eq!(
+            (reads(".transforms"), reads("SceneNativeEvent")),
+            (transform, hover),
+            "{attrs}"
+        );
+    }
+}
+
+#[test]
 fn mac_scale_pivot_uses_the_native_transform_and_only_links_when_needed() {
     let config = MacosAppConfig::defaults_for("Cover");
     for (style, expected) in [
@@ -474,6 +503,11 @@ fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
     for (view, expected) in [
         ("column:\n      text \"A\"\n      text \"B\"", false),
         ("text:\n      text \"A\"\n      text \"B\"", true),
+        (r#"text "A" href="https://example.test/""#, false),
+        (
+            "text:\n      text \"A\" href=\"https://example.test/\"\n      text \"B\"",
+            true,
+        ),
         (r#"text "**Updated**" markup="markdown""#, true),
         (r#"text "Today" markup="none""#, false),
     ] {
@@ -490,6 +524,11 @@ fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
             assert_eq!(
                 links.contains(include_str!("../swift/MarkdownRuns.swift")),
                 reader
+            );
+            assert_eq!(
+                links.contains(include_str!("../swift/InlineLinks.swift")),
+                expected && view.contains("href="),
+                "{view}"
             );
             assert_eq!(
                 links.contains(include_str!("../swift/InlineRuns.swift")),
