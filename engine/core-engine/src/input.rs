@@ -748,9 +748,11 @@ where
                 }
                 return verdict;
             }
-            #[cfg(exact_selection_events)]
             N::SelectionChange | N::RangeReplacement => {
+                #[cfg(exact_selection_events)]
                 return self.dispatch_selection(target, event, request, value, writes);
+                #[cfg(not(exact_selection_events))]
+                return Verdict::Dropped;
             }
             N::LocalDrop | N::LocalDropPreviewed | N::LocalEnter | N::LocalOver | N::LocalLeave => {
                 if request != 0 {
