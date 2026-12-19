@@ -1001,6 +1001,7 @@ component NotFound:
             .arg(root.join("app/src/main/java/exact/android/CanvasSelectionStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/PressFeedbackStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/BorderPatternsStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/BoxShadowsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasRefreshStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactDynamicPaletteStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasMotion.kt"))

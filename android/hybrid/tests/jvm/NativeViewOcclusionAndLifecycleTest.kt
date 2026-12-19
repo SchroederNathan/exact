@@ -61,6 +61,7 @@ internal object NativeViewOcclusionAndLifecycleTest {
         testBackdropPlanAncestorGeometryMasks()
         testTargetLevelDisabledSemanticsParity()
         testVirtualLinkRoleAndActivation()
+        testHostedMenuAccessibilityClick()
         testNestedTinyScaleContainerHitTest()
         testZeroWidthAndClippedSplitColumnAccessibilityHitTest()
         testDeferredSyncReplayOnFlushAndDiscard()
@@ -609,6 +610,80 @@ internal object NativeViewOcclusionAndLifecycleTest {
         verify(ROLE_BUTTON, FLAG_PRESSABLE, true)
         verify(ROLE_MENUITEM, FLAG_PRESSABLE, true)
         verify(ROLE_NONE, FLAG_PRESSABLE, true)
+    }
+
+    private fun testHostedMenuAccessibilityClick() {
+        val ctx = Context().apply { resources.displayMetrics.density = 1f }
+        ctx.getAccessibilityManagerForTest().setEnabledForTest(true)
+        val root = FrameLayout(ctx)
+        val canvas = ExactCanvasView(ctx).apply { setSizeForTest(200, 200) }
+        root.addView(canvas)
+        val scene = SceneState().apply {
+            trackNativeViews = true
+            roots = intArrayOf(1)
+            nativeViewIds = hashSetOf(2)
+        }
+        addNode(scene, 1, kind = KIND_SCROLL, flags = FLAG_SCROLLS, children = intArrayOf(2))
+        val node = addNode(scene, 2, parentId = 1, kind = KIND_NATIVE_VIEW, w = 48f, h = 48f).apply {
+            label = "Actions"
+            testId = "actions"
+        }
+        var activations = 0
+        val menu = View(ctx).apply {
+            isClickable = true
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = "android.widget.Button"
+                    info.isFocusable = true
+                }
+
+                override fun performAccessibilityAction(host: View, action: Int, args: android.os.Bundle?): Boolean {
+                    if (action != AccessibilityNodeInfo.ACTION_CLICK) return false
+                    activations++
+                    return true
+                }
+            }
+        }
+        val mc = ExactModuleContext(ctx, postDelayedHook = { _, _ -> }, removeCallbacksHook = {}, postMainHook = { it() })
+        val module = object : ExactModule(mc) {
+            override val views = mapOf("menu" to ExactNativeFactory { _, _, events ->
+                object : ExactNativeInstance(events) {
+                    override val view = menu
+                    override fun setProps(props: Map<String, String>) {}
+                }
+            })
+        }
+        val host = ExactNativeViewHost(ctx, "dev.exact.test", root, scene, canvas, { _, _, _, _, _ -> },
+            moduleFactory = { module }, moduleContext = mc)
+        try {
+            host.shared.specs[2] = NativeViewSpec("menu", "{}")
+            host.shared.specsVersion++
+            fun verify(enabled: Boolean, count: Int) {
+                node.flags = if (enabled) 0 else FLAG_DISABLED
+                scene.nativeViewLayoutSeq++
+                host.sync(failClosed = true)
+                val container = (root.getChildAt(0) as NativeViewport).container
+                requireEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, container.importantForAccessibility, "one focus stop")
+                val child = container.getChildAt(0)
+                val info = child.createAccessibilityNodeInfo()
+                requireEquals("dev.exact.test:id/actions", info.viewIdResourceName, "mounted target")
+                requireEquals("Actions", info.contentDescription, "menu label")
+                requireEquals("android.widget.Button", info.className, "native role")
+                requireEquals(enabled, info.isEnabled, "enabled")
+                requireEquals(enabled, info.isFocusable, "focusable")
+                requireEquals(enabled, info.isClickable, "clickable")
+                val click = AccessibilityNodeInfo.ACTION_CLICK
+                requireEquals(enabled, info.actionList.any { it.id == click }, "advertised action")
+                requireEquals(enabled, child.performAccessibilityAction(click, null), "dispatched action")
+                requireEquals(count, activations, "native menu activations")
+            }
+            verify(true, 1)
+            verify(false, 1)
+            verify(true, 2)
+        } finally {
+            host.onDestroy()
+        }
     }
 
     private fun testTargetLevelDisabledSemanticsParity() {

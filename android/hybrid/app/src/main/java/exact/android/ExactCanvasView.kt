@@ -965,6 +965,9 @@ class ExactCanvasView(
                 target.clipRect(0f, 0f, wPx, hPx)
                 val scrollX = node.scrollX
                 val scrollY = node.scrollY
+                // A nonzero scroll is rounded separately on the canvas.
+                val alignChildren = EXACT_NATIVE_VIEWS_ENABLED && alignNative && alphaSave < 0 &&
+                    scrollX == 0f && scrollY == 0f
                 target.translate(-(scrollX * density).roundToInt().toFloat(), -(scrollY * density).roundToInt().toFloat())
                 val visLeft = scrollX - 64f
                 val visRight = scrollX + node.shownWidth + 64f
@@ -999,8 +1002,7 @@ class ExactCanvasView(
                         suppressVideoPunch = suppressVideoPunch,
                         parentXPx = originXPx,
                         parentYPx = originYPx,
-                        // Scroll translation is rounded separately on the target.
-                        alignNative = false,
+                        alignNative = alignChildren,
                     )
                 }
                 if (CANVAS_KEYFRAMES) scene.keyframes.drawExits(this, target, node.id, 0)

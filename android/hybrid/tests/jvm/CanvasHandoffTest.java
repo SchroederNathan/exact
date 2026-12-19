@@ -3,6 +3,7 @@ package exact.android;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.graphics.Canvas;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import exact.android.images.ImageStore;
@@ -1177,12 +1178,84 @@ final class CanvasHandoffTest {
                 "unexpected reveal settlement " + sent);
     }
 
+    private void nativeCutoutInNestedScroll() {
+        list.setY(12.25f);
+        list.setChildren(new int[]{4});
+        var inner = new SceneNode(4);
+        inner.setParentId(3);
+        inner.setKind(KIND_SCROLL);
+        inner.setFlags(FLAG_SCROLLS);
+        inner.setWidth(300);
+        inner.setHeight(200);
+        inner.setY(20.25f);
+        inner.setChildren(new int[]{5});
+        scene.getNodes().put(4, inner);
+        var menu = new SceneNode(5);
+        menu.setParentId(4);
+        menu.setKind(KIND_NATIVE_VIEW);
+        menu.setX(10.25f);
+        menu.setY(13.25f);
+        menu.setWidth(112.5f);
+        menu.setHeight(24);
+        scene.getNodes().put(5, menu);
+
+        // The projected box spans x=10.25..122.75 and y=45.75..69.75.
+        var placed = new NativeBinding(5, new ExactNativeContainer(context), 0);
+        placed.setLeftPx(10);
+        placed.setTopPx(46);
+        placed.setWidthPx(113);
+        placed.setHeightPx(24);
+        canvas.setNativeViewAncestorCheck$main(id -> id == 1 || id == 3 || id == 4);
+        canvas.setNativeViewPunchClipOut$main((target, id, density, w, h, rect) -> {
+            expect(id == 5, "unexpected native cutout");
+            if (rect != null) placed.localPunchBounds(rect, w, h);
+            return -1;
+        });
+        checkMenuClear(true);
+        // These offsets round to zero for drawing but change the native projection.
+        list.setScrollY(0.125f);
+        checkMenuClear(false);
+        list.setScrollY(0);
+        inner.setScrollX(0.125f);
+        checkMenuClear(false);
+        inner.setScrollX(0);
+        list.setOpacity(0.5f);
+        checkMenuClear(false);
+        list.setOpacity(1);
+        inner.setOpacity(0.5f);
+        checkMenuClear(false);
+        inner.setOpacity(1);
+        placed.setScale(1.25f);
+        checkMenuClear(false);
+        placed.setScale(1);
+        placed.setClipRect(new android.graphics.Rect(0, 0, 100, 24));
+        checkMenuClear(false);
+        placed.setClipRect(null);
+        checkMenuClear(true);
+    }
+
+    private void checkMenuClear(boolean aligned) {
+        var target = new Canvas();
+        canvas.draw(target);
+        var cuts = target.ops.stream().filter(op -> op.isClear).toList();
+        expect(cuts.size() == 1, "expected one cutout " + target.ops);
+        var cut = cuts.get(0);
+        if (aligned) {
+            expect(cut.l == -0.25f && cut.t == 0.25f && cut.r == 112.75f && cut.b == 24.25f,
+                    "clear must end on the placed edges " + cut);
+        } else {
+            expect(cut.l == 0 && cut.t == 0 && cut.r == 112.5f && cut.b == 24,
+                    "keep the local cutout " + cut);
+        }
+    }
+
     // This entry point also runs in a host with just the RVL1 presenter.
     public static void main(String[] args) {
         new CanvasHandoffTest().nestedReports();
     }
 
     static void run() {
+        new CanvasHandoffTest().nativeCutoutInNestedScroll();
         new CanvasHandoffTest().revealFieldDuringAnimation(false);
         new CanvasHandoffTest().revealFieldDuringAnimation(true);
         new CanvasHandoffTest().horizontalRevealOutlivesY();
