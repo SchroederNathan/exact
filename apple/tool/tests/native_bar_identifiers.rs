@@ -933,7 +933,7 @@ fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
             "a flag change must use the retained Back binding",
         ),
         (
-            "if backAction != nil { backAction = nil }",
+            "if bound != nil && backAction != nil { backAction = nil }",
             "",
             "a second UIKit Back action",
         ),
