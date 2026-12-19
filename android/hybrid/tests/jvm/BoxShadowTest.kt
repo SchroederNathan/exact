@@ -78,9 +78,15 @@ internal fun testBoxShadows() {
     val inset = ShadowShape(owner, 160f, 88f, 2f, outer.copy(inset = true, spread = 2f))
     check(inset.left == 8f && inset.top == 12f && inset.radii[0] == 32f)
     val capsule = SceneNode(10)
+    val spread = outer.copy(spread = 3f)
+    val square = ShadowShape(capsule, 160f, 88f, 2f, spread)
+    check(square.left == -2f && square.right == 170f)
+    check(square.radii.all { it == 0f }) { "Outer spread must preserve square corners" }
     capsule.radiusTL = 40f
     val asymmetric = ShadowShape(capsule, 80f, 44f, 1f, outer)
     check(asymmetric.clipRadii[0] == 40f && asymmetric.clipRadii[2] == 0f)
+    val expanded = ShadowShape(capsule, 80f, 44f, 1f, spread)
+    check(expanded.radii[0] == 43f && expanded.radii[2] == 0f)
     capsule.radiusTL = 999f
     capsule.radiusTR = 999f
     capsule.radiusBR = 999f

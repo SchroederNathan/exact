@@ -142,7 +142,10 @@ internal data class ShadowShape(
         clipRadii = FloatArray(8) { i ->
             ((corners[i / 2] * factor).toFloat() - insetBy[i]).coerceAtLeast(0f)
         }
-        radii = FloatArray(8) { (clipRadii[it] + spread).coerceAtLeast(0f) }
+        radii = FloatArray(8) {
+            val radius = clipRadii[it]
+            if (!inset && radius == 0f) 0f else (radius + spread).coerceAtLeast(0f)
+        }
     }
 }
 
