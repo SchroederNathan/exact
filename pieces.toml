@@ -1431,6 +1431,7 @@ grow = [
   [537, "Wire local/* async modules into iOS background tasks via wake-scoped LocalBridge FFI, BackgroundModules.swift, and P9 background_calls selection (LLP 1266.003)."],
   [880, "Add opt-in UIKit element hatches (HatchHost.swift, ExactHatchProvider.swift, Hatch table selection, retained editor/prompt restoration, and TestIdentifiers cursor lifetime fix; LLP 1075.003.000)."],
   [19, "Read the local list margin with the UIKit cell inset (LLP 1263.004 D6)."],
+  [6, "Distinguish active bar motion from previous geometry during display changes (LLP 1245.000 S3)."],
 ]
 
 [[piece]]

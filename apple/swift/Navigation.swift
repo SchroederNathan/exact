@@ -1192,7 +1192,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
 
   // A detached sidebar can keep its last presentation layer until it returns.
   func barsMoving(ignoringPushes: Bool = false) -> Bool {
-    func moving(_ l: CALayer) -> Bool {
+    func moving(_ l: CALayer, in nav: UINavigationController) -> Bool {
       if let v = l.delegate as? UIView,
         isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true
       {
@@ -1207,16 +1207,22 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
               || $0.repeatCount >= .greatestFiniteMagnitude
           } ?? false
         }
-      if !standing, let p = l.presentation(),
-        p.opacity != l.opacity || p.position != l.position || p.bounds != l.bounds
-          || !CATransform3DEqualToTransform(p.transform, l.transform)
-      {
-        return true
+      if !standing, let p = l.presentation() {
+        if p.opacity != l.opacity || !CATransform3DEqualToTransform(p.transform, l.transform) {
+          return true
+        }
+        // A display change can leave the previous frame in the presentation layer.
+        // Without an animation or a transition, waiting for it stalls the new page.
+        if (p.position != l.position || p.bounds != l.bounds)
+          && (!ignoringPushes || !keys.isEmpty || nav.transitionCoordinator != nil)
+        {
+          return true
+        }
       }
-      return l.sublayers?.contains(where: moving) ?? false
+      return l.sublayers?.contains { moving($0, in: nav) } ?? false
     }
     func blocks(_ nav: UINavigationController) -> Bool {
-      nav.navigationBar.window != nil && moving(nav.navigationBar.layer)
+      nav.navigationBar.window != nil && moving(nav.navigationBar.layer, in: nav)
         && !(ignoringPushes && isPushing(nav.topViewController))
     }
     return navigation.values.contains(where: blocks) || splitColumnNavs().contains(where: blocks)
