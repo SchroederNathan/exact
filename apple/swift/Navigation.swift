@@ -436,6 +436,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         guard let hidden = self[keyPath: pending].removeValue(forKey: key),
           snapshot != nil, !installing
         else { return }
+        if cancelled, !modal, let from, nav.topViewController !== from { return }
         if !cancelled, transitionAwaitsBack(nav, from: from, to: to) { return }
         UIView.performWithoutAnimation {
           #if NAV_CHROME

@@ -251,6 +251,24 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "native Back did not follow the UIKit transition",
         ),
         (
+            "replace-cancel-owner",
+            "if cancelled, !modal, let from, nav.topViewController !== from { return }",
+            "",
+            "the bar was wrong at Back completion",
+        ),
+        (
+            "restore-hidden-edge",
+            "if !hidden { restoreBarEdge(nav) }",
+            "restoreBarEdge(nav)",
+            "cancelled Back missed the restored scroll edge",
+        ),
+        (
+            "early-cancelled-bar",
+            "DispatchQueue.main.async { [weak self, weak nav, weak from] in",
+            "do {",
+            "cancelled Back wrote the bar before UIKit finished restoring it",
+        ),
+        (
             "forget-cancelled-bar",
             "nav.setNavigationBarHidden(restoreHidden, animated: false)",
             "_ = nav",
@@ -258,7 +276,7 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         ),
         (
             "defer-cancel-layout",
-            "nav.view.layoutIfNeeded()\n            if !restoreHidden",
+            "nav.view.layoutIfNeeded()\n              if !restoreHidden",
             "if !restoreHidden",
             "cancelled Back left the destination safe area in place",
         ),
