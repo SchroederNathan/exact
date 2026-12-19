@@ -669,8 +669,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     for (group, nav) in modals.navigation where !keeping.contains(group) {
       clearModalInteractiveState(group, nav)
     }
+    let reusing = reusesRetiringModalController(keeping, liveVisits)
     modals.retire(
-      keeping: keeping, animated: animated && !reusesRetiringModalController(keeping, liveVisits),
+      keeping: keeping, animated: animated && !reusing,
+      preserving: reusing ? [] : departingLayers,
       onSettled: { [weak self] in self?.reconcileAfterModalRetirement() })
   }
   private func reusesRetiringModalController(
@@ -897,6 +899,9 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         for group in modals.order where !desiredModalGroups.contains(group) {
           guard let nav = modals.navigation[group], nav.presentingViewController != nil,
             nav.isBeingDismissed
+              // UIKit can still display a sheet after a nonanimated Close.
+              || (snapshot.header.whole == 0 && nav.sheetPresentationController != nil
+                && nav.viewIfLoaded?.window != nil && nav.viewIfLoaded?.isHidden == false)
               || shouldAnimateTransition(
                 animate,
                 in: nav.viewIfLoaded?.window != nil ? nav.viewIfLoaded : activeTransitionView

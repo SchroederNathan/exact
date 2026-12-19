@@ -140,6 +140,7 @@ final class InteractiveModalDelegate: NSObject, UIViewControllerTransitioningDel
 
 final class GuardedPresenterVC: UIViewController {
   var dismissCalledDuringPresent = 0
+  var willDismiss: ((Bool) -> Void)?
   override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
     var cur = presentedViewController
     var childPresenting = false
@@ -154,6 +155,7 @@ final class GuardedPresenterVC: UIViewController {
       dismissCalledDuringPresent += 1
       return
     }
+    willDismiss?(flag)
     super.dismiss(animated: flag, completion: completion)
   }
 }
@@ -353,10 +355,24 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             && !nav.isBeingPresented
         }
         await drain()
-        install([home], animate: false)
-        _ = await waitUntil {
-          nav.presentingViewController == nil && host.modals.navigation[2] == nil
+        let page = nav.topViewController
+        snap.entries = [home]
+        host.retainDepartingLayers([2], replacing: [], with: snap, animated: false)
+        let retained = page?.viewIfLoaded.map { host.departingLayers.contains($0.layer) }
+        check(retained == true, "visible sheet lost its body before synchronous Close")
+        var liveAtDismiss = false
+        rootVC.willDismiss = { animated in
+          liveAtDismiss = !animated && page != nil && nav.topViewController === page
         }
+        install([home], animate: false)
+        host.departingLayers.removeAll()
+        let closed = await waitUntil {
+          nav.presentingViewController == nil && host.modals.navigation[2] == nil
+            && nav.viewControllers.isEmpty
+        }
+        rootVC.willDismiss = nil
+        check(liveAtDismiss, "visible sheet cleared its stack before synchronous Close")
+        check(closed, "dismissed sheet retained its stack")
       } else {
         check(false, "gating: failed to present synchronous modal")
       }

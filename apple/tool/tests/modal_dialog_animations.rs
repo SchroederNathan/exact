@@ -353,15 +353,6 @@ impl TestSim {
     }
 }
 
-fn run_probe(
-    device: &mut TestSim,
-    product: &exact_apple_tool::build::Product,
-    record: &str,
-    args: &[&str],
-) -> exact_apple_tool::Result<(Vec<String>, String)> {
-    device.run_probe(product, record, args)
-}
-
 #[test]
 #[ignore = "creates and deletes its own simulator; verifies modal/dialog race fixes, departing dialog retention, retried modal Back guards, and W1 seeds"]
 fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_tool::Result<()> {
@@ -1094,7 +1085,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         ] {
             let arg = format!("--only={case}");
             let (case_failures, case_stderr) =
-                run_probe(&mut device, &modal_control, "modal-races.json", &[&arg])?;
+                device.run_probe(&modal_control, "modal-races.json", &[&arg])?;
             assert!(
                 case_failures.is_empty(),
                 "modal control case {case} failed: {case_failures:?}"
@@ -1121,7 +1112,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         ] {
             let arg = format!("--only={case}");
             let (dialog_failures, dialog_stderr) =
-                run_probe(&mut device, &dialog_control, "dialog-races.json", &[&arg])?;
+                device.run_probe(&dialog_control, "dialog-races.json", &[&arg])?;
             assert!(
                 dialog_failures.is_empty(),
                 "dialog control case {case} failed: {dialog_failures:?}"
@@ -1132,7 +1123,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
             );
         }
         let (cross_failures, cross_stderr) =
-            run_probe(&mut device, &cross_control, "cross-presenter.json", &[])?;
+            device.run_probe(&cross_control, "cross-presenter.json", &[])?;
         assert!(
             cross_failures.is_empty(),
             "cross-subsystem presenter control probe failed: {cross_failures:?}"
@@ -1148,55 +1139,60 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
                             case: &str|
          -> exact_apple_tool::Result<(Vec<String>, String)> {
             let arg = format!("--only={case}");
-            run_probe(&mut device, product, record, &[&arg])
+            device.run_probe(product, record, &[&arg])
         };
-        let (f1, _) = seed_run(
-            &modal_present_race_seed,
-            "modal-races.json",
-            "present_dismiss_race",
-        )?;
-        let (f2, _) = seed_run(&modal_cancel_seed, "modal-races.json", "cancelled_swipe")?;
-        let (f3, _) = seed_run(&modal_guard_seed, "modal-races.json", "retry_back_guards")?;
-        let (f3b, _) = seed_run(
-            &modal_reorder_seed,
-            "modal-races.json",
-            "reorder_revert_race",
-        )?;
-        let (f3c, _) = seed_run(
-            &modal_resize_seed,
-            "modal-races.json",
-            "compact_to_regular_resize",
-        )?;
-        let (f3d, _) = seed_run(
-            &modal_retiring_presenter_seed,
-            "modal-races.json",
-            "retiring_modal_presenter",
-        )?;
-        let (f3e, _) = seed_run(
-            &modal_dispose_seed,
-            "modal-races.json",
-            "dispose_modal_chain",
-        )?;
-        let (_, f3e2_stderr) = seed_run(
-            &modal_dispose_order_seed,
-            "modal-races.json",
-            "dispose_modal_chain",
-        )?;
-        let (f3f, _) = seed_run(
-            &modal_non_contig_seed,
-            "modal-races.json",
-            "non_contiguous_retire",
-        )?;
-        let (f3g, f3g_stderr) = seed_run(
-            &modal_fs_retire_seed,
-            "modal-races.json",
-            "stacked_fullscreen_retire",
-        )?;
-        let (f3h, _) = seed_run(
-            &modal_lower_retain_seed,
-            "modal-races.json",
-            "stacked_fullscreen_retire",
-        )?;
+        let mut modal_case = |app: &exact_apple_tool::build::Product, case: &str| {
+            seed_run(app, "modal-races.json", case)
+        };
+        let (f1, _) = modal_case(&modal_present_race_seed, "present_dismiss_race")?;
+        let (f2, _) = modal_case(&modal_cancel_seed, "cancelled_swipe")?;
+        let (f3, _) = modal_case(&modal_guard_seed, "retry_back_guards")?;
+        let (f3b, _) = modal_case(&modal_reorder_seed, "reorder_revert_race")?;
+        let (f3c, _) = modal_case(&modal_resize_seed, "compact_to_regular_resize")?;
+        let (f3d, _) = modal_case(&modal_retiring_presenter_seed, "retiring_modal_presenter")?;
+        let (f3e, _) = modal_case(&modal_dispose_seed, "dispose_modal_chain")?;
+        let (_, f3e2_stderr) = modal_case(&modal_dispose_order_seed, "dispose_modal_chain")?;
+        let (f3f, _) = modal_case(&modal_non_contig_seed, "non_contiguous_retire")?;
+        let (f3g, f3g_stderr) = modal_case(&modal_fs_retire_seed, "stacked_fullscreen_retire")?;
+        let (f3h, _) = modal_case(&modal_lower_retain_seed, "stacked_fullscreen_retire")?;
+        // A synchronous dismissal keeps both the view and its controller until completion.
+        for (tag, navigation, find, replace, expected) in [
+            (
+                "modal-no-body",
+                true,
+                "snapshot.header.whole == 0 && nav.sheetPresentationController != nil",
+                "false",
+                "visible sheet lost its body",
+            ),
+            (
+                "modal-no-stack",
+                false,
+                "if preserved.contains(ObjectIdentifier(retired)) { continue }",
+                "",
+                "visible sheet cleared its stack",
+            ),
+            (
+                "modal-no-cleanup",
+                false,
+                "for nav in self.retiring where nav.presentingViewController == nil {",
+                "for nav in self.retiring where false {",
+                "dismissed sheet retained its stack",
+            ),
+        ] {
+            let source = if navigation { &nav_src } else { &modal_src };
+            assert_eq!(source.matches(find).count(), 1, "{tag} anchor");
+            let changed = source.replace(find, replace);
+            let app = if navigation {
+                build_modal_seed(tag, Some(&changed), None)?
+            } else {
+                build_modal_seed(tag, None, Some(&changed))?
+            };
+            let (failures, _) = modal_case(&app, "gating")?;
+            assert!(
+                failures.iter().any(|f| f.contains(expected)),
+                "{tag}: {failures:?}"
+            );
+        }
         let (f4, _) = seed_run(&dialog_retain_seed, "dialog-races.json", "retain_content")?;
         let (f5, _) = seed_run(
             &dialog_present_race_seed,

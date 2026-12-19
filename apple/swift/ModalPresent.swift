@@ -380,6 +380,7 @@ import UIKit
   /// Dismisses and forgets every group not in `desired`, the topmost first.
   func retire(
     keeping desired: Set<UInt32>, animated: Bool = false,
+    preserving layers: Set<CALayer> = [],
     onSettled: (@MainActor () -> Void)? = nil
   ) {
     var retiredNavs: [UINavigationController] = []
@@ -390,6 +391,13 @@ import UIKit
     }
     order.removeAll { !desired.contains($0) }
     guard !retiredNavs.isEmpty else { return }
+    // Keep identities across retries without holding the outgoing layers.
+    let preserved = Set(
+      retiredNavs.compactMap { nav -> ObjectIdentifier? in
+        guard let layer = nav.topViewController?.viewIfLoaded?.layer, layers.contains(layer)
+        else { return nil }
+        return ObjectIdentifier(nav)
+      })
     retiring.append(contentsOf: retiredNavs.filter { $0.presentingViewController != nil })
     let retiringSet = Set(retiring.map(ObjectIdentifier.init))
     displaced.removeAll { retiringSet.contains(ObjectIdentifier($0.nav)) }
@@ -432,6 +440,8 @@ import UIKit
             sequence(first: nav as UIViewController, next: \.presentedViewController)
               .map(ObjectIdentifier.init))
           for retired in self.retiring where subtree.contains(ObjectIdentifier(retired)) {
+            // clearRetired releases the displayed stack after dismissal.
+            if preserved.contains(ObjectIdentifier(retired)) { continue }
             retired.setViewControllers([], animated: false)
           }
         },
