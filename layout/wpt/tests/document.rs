@@ -295,6 +295,7 @@ pub struct Document<'a> {
     /// Ordered script actions when the document uses `support/style-change.js` or inline
     /// `.style.<prop> = "..."` mutations executed via `LayoutJob::txn_set_style`.
     pub actions: Vec<ScriptAction>,
+    pub grid_resize: Option<mutations::GridResize>,
     pub harness_tests: usize,
     pub calls: usize,
     pub loads_ahem: bool,
@@ -590,6 +591,7 @@ impl<'a> Document<'a> {
             elements: vec![],
             checked: vec![],
             actions: vec![],
+            grid_resize: None,
             harness_tests: 0,
             calls: 0,
             loads_ahem: false,
@@ -818,6 +820,7 @@ impl<'a> Document<'a> {
             }
             result.calls = check_count;
             result.actions = parsed.actions;
+            result.grid_resize = parsed.grid_resize;
             return Ok(result);
         }
         if let Some(name) = marker {

@@ -1,5 +1,5 @@
 use super::{css_whitespace, parity, Child, Document};
-use crate::mutations::{ElementRef, ScriptAction};
+use crate::mutations::{GridChecks, GridResize};
 use exact_layout::*;
 use std::collections::BTreeSet;
 
@@ -128,63 +128,23 @@ pub(super) fn independent(doc: &Document<'_>, computed: &[parity::Computed], gri
     true
 }
 
-pub(super) enum Resize {
-    IntrinsicWidth(usize),
-    TrackList(usize),
-}
-
-pub(super) fn resize(doc: &Document<'_>) -> Option<Resize> {
-    if let Some(index) = doc.actions.iter().find_map(|a| match a {
-        ScriptAction::WidthClass { index, .. } => Some(*index),
-        _ => None,
-    }) {
-        return Some(Resize::IntrinsicWidth(index));
-    }
-    let [ScriptAction::ForceLayout, edits @ .., ScriptAction::Check { selectors, .. }] =
-        doc.actions.as_slice()
-    else {
-        return None;
-    };
-    let selected = doc.select_indices(selectors);
-    let [grid] = selected.as_slice() else {
-        return None;
-    };
-    let on_grid = |action: &ScriptAction| match action {
-        ScriptAction::SetStyle {
-            target: ElementRef::Index(i),
-            prop,
-            ..
-        } => {
-            i == grid
-                && matches!(
-                    prop.as_str(),
-                    "grid-template-columns" | "grid-template-rows"
-                )
-        }
-        _ => false,
-    };
-    (!edits.is_empty() && edits.iter().all(on_grid)).then_some(Resize::TrackList(*grid))
-}
-
 // Sibling text can move the grid without changing its track sizes. Offsets
 // also need the grid as their origin, including offsets set by the script.
 pub(super) fn labels(
     doc: &Document<'_>,
     styles: &[super::Resolved],
     computed: &[parity::Computed],
-    resize: Resize,
+    resize: &GridResize,
     generated: bool,
 ) -> Option<BTreeSet<usize>> {
-    let grid = match resize {
-        Resize::IntrinsicWidth(i) | Resize::TrackList(i) => i,
-    };
+    let grid = resize.grid;
     let elements = &doc.elements;
     let body = elements[grid].parent?;
     let plain = |i: usize| super::inline_spacing::plain_block(&styles[i]);
     let container = &computed[grid].style;
     let item = |i: usize| elements[i].parent == Some(grid);
-    let local = match resize {
-        Resize::IntrinsicWidth(_) => {
+    let local = match resize.checks {
+        GridChecks::SizesAndOffsets => {
             container.position == Position::Relative
                 && crate::compare::only_subtree_geometry(
                     doc,
@@ -192,7 +152,7 @@ pub(super) fn labels(
                     |i| i == grid,
                 )
         }
-        Resize::TrackList(_) => {
+        GridChecks::Edges => {
             matches!(container.position, Position::Static | Position::Relative)
                 && crate::compare::only_item_edges(doc, grid)
         }

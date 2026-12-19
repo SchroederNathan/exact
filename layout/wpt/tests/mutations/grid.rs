@@ -422,6 +422,7 @@ pub(super) fn parse(source: &str, entry: Option<&str>) -> Option<ParsedScript> {
         actions,
         has_done_call: true,
         guard: None,
+        grid_resize: None,
     })
 }
 
@@ -675,5 +676,6 @@ pub(super) fn track_pairs(source: &str, entry: &str, doc: &Document<'_>) -> Opti
         actions,
         has_done_call: true,
         guard: None,
+        grid_resize: None,
     })
 }

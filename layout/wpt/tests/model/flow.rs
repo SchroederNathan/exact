@@ -11,7 +11,7 @@ pub(super) fn labels(
     computed: &[parity::Computed],
     has_generated_boxes: bool,
 ) -> Result<BTreeSet<usize>, String> {
-    if let Some(resize) = grid_labels::resize(doc) {
+    if let Some(resize) = &doc.grid_resize {
         return grid_labels::labels(doc, styles, computed, resize, has_generated_boxes)
             .ok_or_else(|| "grid resize context".into());
     }

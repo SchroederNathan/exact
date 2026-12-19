@@ -1,7 +1,10 @@
 //! A named load handler can change an intrinsic grid width between checks.
 //! Every item lookup and expectation still addresses the original element.
 use super::*;
-use crate::{css, mutations::global_function_name};
+use crate::{
+    css,
+    mutations::{global_function_name, GridChecks, GridResize},
+};
 
 impl<'a> Input<'a> {
     fn array_field(&mut self, list: &str, index: &str) -> Option<Binding<'a>> {
@@ -198,11 +201,16 @@ pub(crate) fn grid_load(
     {
         return None;
     }
-    bind_targets(&mut actions, doc, grid?, &ids)?;
+    let grid = grid?;
+    bind_targets(&mut actions, doc, grid, &ids)?;
     Some(ParsedScript {
         actions,
         has_done_call: true,
         guard: None,
+        grid_resize: Some(GridResize {
+            grid,
+            checks: GridChecks::SizesAndOffsets,
+        }),
     })
 }
 
@@ -303,5 +311,9 @@ pub(in crate::mutations) fn track_edits(body: &str, doc: &Document<'_>) -> Optio
         actions,
         has_done_call: false,
         guard: None,
+        grid_resize: Some(GridResize {
+            grid: *grid,
+            checks: GridChecks::Edges,
+        }),
     })
 }

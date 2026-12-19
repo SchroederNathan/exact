@@ -61,11 +61,23 @@ pub enum ElementRef {
     Index(usize),
 }
 
+pub enum GridChecks {
+    SizesAndOffsets,
+    Edges,
+}
+
+/// Recheck these measurements after each edit before leaving sibling text unmeasured.
+pub struct GridResize {
+    pub grid: usize,
+    pub checks: GridChecks,
+}
+
 /// Actions in execution order, including any expanded size loop.
 pub struct ParsedScript {
     pub actions: Vec<ScriptAction>,
     pub has_done_call: bool,
     pub guard: Option<String>,
+    pub grid_resize: Option<GridResize>,
 }
 
 const LINE_END: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
@@ -610,6 +622,7 @@ fn box_sizing_recheck(source: &str, doc: &Document<'_>) -> Option<ParsedScript> 
         actions,
         has_done_call: false,
         guard: guard.map(str::to_owned),
+        grid_resize: None,
     })
 }
 
@@ -753,6 +766,7 @@ fn parse_mutation_body(
             ],
             has_done_call: false,
             guard: None,
+            grid_resize: None,
         });
     }
     let mut vars: BTreeMap<String, ElementRef> = BTreeMap::new();
@@ -1033,6 +1047,7 @@ fn parse_mutation_body(
         actions,
         has_done_call,
         guard: None,
+        grid_resize: None,
     })
 }
 
