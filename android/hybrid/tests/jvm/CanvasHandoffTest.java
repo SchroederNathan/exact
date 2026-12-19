@@ -492,19 +492,27 @@ final class CanvasHandoffTest {
         owner(ACTION_CANCEL, 220);
     }
 
-    private void directGestureTakesScroll() {
+    private void expectClaimedScroll(boolean windowed, List<ListReport> sent) {
+        var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
+        expect(context.edgeReleases == 4 && canvas.frameForTest == null
+                && ends.equals(windowed ? List.of(40f) : List.of())
+                && reports.equals(windowed ? List.of() : List.of(40f)),
+                "claimed gesture must settle the drag once " + sent);
+    }
+
+    private void directGestureTakesScroll(boolean windowed) {
         scene.getNodes().get(1).setGestureSpec("pan");
         registerSheet(true);
         var sent = new ArrayList<ListReport>();
-        mountList(sent);
+        if (windowed) mountList(sent);
         drag();
         expect(context.edgeReleases == 0 && sent.stream().noneMatch(ListReport::getCompleted), "premature rest");
         send(ACTION_POINTER_DOWN | (1 << 8), 7, 260, 11, 260);
-        expect(context.edgeReleases == 4 && sent.stream().filter(ListReport::getCompleted).count() == 1,
-                "claimed gesture stranded the scroll " + sent);
+        expectClaimedScroll(windowed, sent);
+        if (!windowed) canvas.onScrollReportComplete(3, false, 0, 300);
         send(ACTION_POINTER_UP | (1 << 8), 7, 260, 11, 260);
         owner(ACTION_UP, 260);
-        expect(sent.stream().filter(ListReport::getCompleted).count() == 1, "duplicate rest " + sent);
+        expectClaimedScroll(windowed, sent);
     }
 
     private void addRevealTarget() {
@@ -752,7 +760,8 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().topListRetiresBeforeSlop(true);
         new CanvasHandoffTest().sheetKeepsClaimAfterRetirement();
         new CanvasHandoffTest().catchPlacementFling();
-        new CanvasHandoffTest().directGestureTakesScroll();
+        new CanvasHandoffTest().directGestureTakesScroll(true);
+        new CanvasHandoffTest().directGestureTakesScroll(false);
         new CanvasHandoffTest().swappedIndices();
         new CanvasHandoffTest().secondaryChanges();
         new CanvasHandoffTest().ownerLift();
