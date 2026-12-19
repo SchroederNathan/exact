@@ -164,6 +164,18 @@ refuse lost matches by name, and the ordinary replay names new matches.
   The browser uses the native control and font in both the original page
   and the converter's reading. The solver uses the button's default border
   box and the text controls' content boxes.
+- **Flex and grid buttons.** A `button` directly under the unstyled body
+  can establish a flex or grid formatting context. An automatic width
+  fits the contents. The pinned browser supplies 1 px of block padding,
+  6 px of inline padding and a 2 px outset border on each unset edge.
+  A gap separates adjacent items, so an empty flex button with these
+  defaults measures 16 by 6 px regardless of the gap.
+  Admit horizontal left-to-right buttons with empty `div` or `span` items,
+  automatic or pixel sizes, pixel margins, padding, gaps and fixed grid
+  columns. Keep the native font on the button and its items. Require
+  stable logging and border-box size checks as above. Exclude generated
+  content and scripted changes.
+  [HTML §15.5.3](https://html.spec.whatwg.org/multipage/rendering.html#button-layout)
 - **Named grid lines.** Track lists retain line names and `repeat()` in the
   browser reading. For placement, the grid solver numbers lines before
   `auto-fit` collapses empty tracks. Adjacent copies share an edge and each

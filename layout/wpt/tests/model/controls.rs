@@ -1,12 +1,67 @@
-//! Empty form controls whose border boxes are independent of native text metrics.
+//! Form controls whose checked sizes are independent of native text metrics.
 use super::{
     css_whitespace, parity, values, BTreeMap, Child, Display, Document, FloatSide, LengthValue,
-    Position, Resolved, VerticalAlign, WhiteSpace, Writing,
+    Position, Resolved, SizeKeyword, VerticalAlign, WhiteSpace, Writing,
 };
 use crate::{document::form_control, mutations::ScriptAction};
 
-pub(super) fn declarations(rules: &BTreeMap<String, String>) -> Result<(), String> {
-    let pixel = |value: &str| matches!(values::dimension(value), Some((_, "px")));
+fn pixel(value: &str) -> bool {
+    matches!(values::dimension(value), Some((_, "px")))
+}
+
+fn box_declaration(name: &str, value: &str) -> bool {
+    match name {
+        "box-sizing" | "background" | "background-color" | "color" => true,
+        key if key.starts_with("border-") => true,
+        key if key.starts_with("margin-") || key.starts_with("padding-") => pixel(value),
+        _ => false,
+    }
+}
+
+fn button_defaults(rules: &mut BTreeMap<String, String>) {
+    // Pinned Chrome supplies each edge independently of the author's other edges.
+    for (side, padding) in [
+        ("top", "1px"),
+        ("right", "6px"),
+        ("bottom", "1px"),
+        ("left", "6px"),
+    ] {
+        for (property, value) in [
+            (format!("padding-{side}"), padding),
+            (format!("border-{side}-width"), "2px"),
+            (format!("border-{side}-style"), "outset"),
+        ] {
+            rules.entry(property).or_insert_with(|| value.into());
+        }
+    }
+}
+
+pub(super) fn declarations(
+    name: &str,
+    item: bool,
+    rules: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let display = rules.get("display").map(String::as_str);
+    let button = name == "button" && matches!(display, Some("flex" | "grid"));
+    if button || item {
+        if !rules.iter().all(|(key, value)| match key.as_str() {
+            "display" => button,
+            "flex-direction" => display == Some("flex"),
+            "grid-template-columns" => {
+                display == Some("grid") && value.split_ascii_whitespace().all(pixel)
+            }
+            "row-gap" | "column-gap" => button && pixel(value),
+            "width" | "height" => value == "auto" || pixel(value),
+            "border-spacing" => false,
+            _ => box_declaration(key, value),
+        }) {
+            return Err("form control".into());
+        }
+        if button {
+            button_defaults(rules);
+        }
+        return Ok(());
+    }
     let edges = ["top", "right", "bottom", "left"].into_iter().all(|side| {
         rules.contains_key(&format!("padding-{side}"))
             && rules.contains_key(&format!("border-{side}-width"))
@@ -19,10 +74,7 @@ pub(super) fn declarations(rules: &BTreeMap<String, String>) -> Result<(), Strin
             "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" => {
                 value == "stretch" || pixel(value)
             }
-            "box-sizing" | "background" | "background-color" | "color" => true,
-            key if key.starts_with("border-") => true,
-            key if key.starts_with("margin-") || key.starts_with("padding-") => pixel(value),
-            _ => false,
+            _ => box_declaration(name, value),
         })
     {
         Ok(())
@@ -31,10 +83,10 @@ pub(super) fn declarations(rules: &BTreeMap<String, String>) -> Result<(), Strin
     }
 }
 
-pub(super) fn validate(
+pub(super) fn prepare(
     doc: &Document<'_>,
     styles: &[Resolved],
-    computed: &[parity::Computed],
+    computed: &mut [parity::Computed],
     generated: bool,
 ) -> Result<(), String> {
     let elements = &doc.elements;
@@ -66,6 +118,29 @@ pub(super) fn validate(
     }
     for (id, control) in controls {
         let parent = control.parent.ok_or("form control")?;
+        if control.name == "button" && matches!(styles[id].display, Display::Flex | Display::Grid) {
+            if parent != body
+                || !doc.actions.is_empty()
+                || styles[id].writing != Writing::default()
+                || !control.children.iter().all(|child| match child {
+                    Child::Text(text) => css_whitespace(text),
+                    Child::Element(i) => {
+                        matches!(elements[*i].name.as_str(), "div" | "span")
+                            && styles[*i].writing == Writing::default()
+                            && elements[*i].children.is_empty()
+                    }
+                })
+            {
+                return Err("form control".into());
+            }
+            // HTML §15.5.3 keeps the computed display but fits an automatic
+            // inline size to the contents even on a block-level button.
+            let width = &mut computed[id].style.size[0];
+            if *width == LengthValue::Auto {
+                *width = LengthValue::Keyword(SizeKeyword::FitContent);
+            }
+            continue;
+        }
         let container = &computed[parent].style;
         let isolated = elements[parent].children.iter().all(|child| match child {
             Child::Element(child) => *child == id,

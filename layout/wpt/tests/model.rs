@@ -192,9 +192,12 @@ fn compute(
         let writing = Writing { mode, direction };
         let mut rules = cascade.physical(writing);
         fieldset::defaults(name, writing, &mut rules)?;
-        let control = crate::document::form_control(name);
-        if control {
-            controls::declarations(&rules)?;
+        let button_item = element
+            .parent
+            .is_some_and(|i| doc.elements[i].name == "button");
+        let native_font = crate::document::form_control(name) || button_item;
+        if native_font {
+            controls::declarations(name, button_item, &mut rules)?;
         }
         let br_clear_attr = if name == "br" {
             element
@@ -373,7 +376,7 @@ fn compute(
                 }
             }
         }
-        if !control {
+        if !native_font {
             emit("font-size", &size.to_string());
             emit("line-height", &font.line_height.css(font.size)?);
         }
@@ -775,7 +778,7 @@ fn compute(
             reading.push(';');
         }
         reading.push_str(&reading_extras);
-        if !control {
+        if !native_font {
             // An unverified Ahem face can change the line strut around vertical inline grids.
             let reading_font = if font.ready(doc) {
                 "Ahem"
@@ -980,10 +983,10 @@ pub fn convert_with_overrides(
         )?;
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
-    controls::validate(
+    controls::prepare(
         doc,
         &styles,
-        &computed,
+        &mut computed,
         before_boxes.iter().any(Option::is_some),
     )?;
     let mut nodes = vec![NodeKey::default(); styles.len()];
