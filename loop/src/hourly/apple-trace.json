@@ -21547,6 +21547,23 @@
     "slots": 1
   },
   {
+    "id": "apple-tool-native-bar-ignored",
+    "command": "cargo test -p exact-apple-tool --test native_bar_identifiers -- --ignored --nocapture --test-threads=1",
+    "recording": "0273ac8c35c9289acdfdef4225ab4f8852c7dcd4d4b7da5809d47a4edf861438",
+    "writes": [],
+    "simctl": [
+      "boot",
+      "create",
+      "delete",
+      "install",
+      "launch",
+      "list",
+      "shutdown",
+      "spawn"
+    ],
+    "slots": 1
+  },
+  {
     "id": "apple-sheet-dismissal-focus-defect",
     "command": "cargo test -p exact-apple-tool --test dialog_access -- --ignored --nocapture --exact sheet_dismissal_restores_editor_focus",
     "recording": "48ab5e4f52912279df2ba169307aee801e2268c31ec47c0bcd79eabd1070d6d5",
