@@ -455,8 +455,8 @@ where
             (extent + padding - f64::from(client)).max(0.)
         };
         drop(style);
-        let previous = self.view.numbers.reported_scroll_offset(id);
-        let next = apply(previous.max(0.), maximum);
+        let (previous, last_report) = self.view.numbers.scroll_offsets(id);
+        let next = apply(previous, maximum);
         if !next.is_finite() {
             return Err(Verdict::AppRefused);
         }
@@ -464,25 +464,25 @@ where
         let reported = if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 }
             && native_maximum.is_some()
             && !horizontal
-            && next < 0.
+            && next != offset
             && session.handler(id, Scroll).is_some()
         {
             next
         } else {
             offset
         };
-        self.view.numbers.remember_offset(id, reported);
-        if previous != reported {
+        self.view.numbers.remember_scroll(id, offset, reported);
+        if previous != offset || last_report != reported {
             self.view.forget_frames();
         }
         let observed = ScrollPosition {
             offset: reported,
             maximum,
         };
-        let prior_action = self.scroll_action(id, previous, observed, horizontal, writes)?;
+        let prior_action = self.scroll_action(id, last_report, observed, horizontal, writes)?;
         Ok(Some(outcome(
             ScrollPosition { offset, maximum },
-            previous.max(0.) != offset,
+            previous != offset,
             prior_action,
         )))
     }

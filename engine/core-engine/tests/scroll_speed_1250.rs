@@ -1390,3 +1390,58 @@ fn pull_to_zoom_observes_native_overscroll_and_release_without_moving_the_docume
         "{writes:?}"
     );
 }
+
+#[test]
+fn trailing_bounce_reaches_the_listener_without_extending_the_scroll_range() {
+    let source = VERTICAL_SCROLL
+        .replace("y: number)", "y: number, e: ScrollEvent)")
+        .replace(
+            "${x}:${y}",
+            "${y}:${e.scrollTop}:${e.scrollHeight}:${max(0, y + e.clientHeight - e.scrollHeight)}",
+        );
+    let (mut engine, list) = boot_report(&source);
+    for (offset, expected) in [
+        ("300/300", Some("300:300:400:0")),
+        ("451/300", Some("451:451:400:151")),
+        ("451/300", None),
+        ("322/300", Some("322:322:400:22")),
+        ("300/300", Some("300:300:400:0")),
+        ("451", None),
+        ("451/300", Some("451:451:400:151")),
+    ] {
+        assert_eq!(
+            report(&mut engine, list, offset, exact_scene::Phase::Changed),
+            Verdict::Accepted
+        );
+        let writes = engine.turns(0).pop().unwrap().writes;
+        match expected {
+            Some(value) => assert!(
+                writes.iter().any(|w| w.value.contains(value)),
+                "{offset} {writes:?}"
+            ),
+            None => assert!(writes.is_empty(), "{offset} {writes:?}"),
+        }
+    }
+    scroll_and_take(&mut engine, list.node, ScrollMotion::By(-12.));
+    let writes = engine.turns(0).pop().unwrap().writes;
+    assert!(
+        writes.iter().any(|w| w.value.contains("288:288:400:0")),
+        "{writes:?}"
+    );
+}
+
+#[test]
+fn a_short_vertical_scroller_can_rebound_to_zero() {
+    let (mut engine, list) = boot_report(VERTICAL_SCROLL);
+    for (offset, expected) in [("50/0", "0:50"), ("0/0", "0:0")] {
+        assert_eq!(
+            report(&mut engine, list, offset, exact_scene::Phase::Changed),
+            Verdict::Accepted
+        );
+        let writes = engine.turns(0).pop().unwrap().writes;
+        assert!(
+            writes.iter().any(|w| w.value.contains(expected)),
+            "{writes:?}"
+        );
+    }
+}

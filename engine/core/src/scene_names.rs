@@ -248,28 +248,35 @@ struct ReusedNumbers {
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct NodeNumbers {
     reused: Option<Arc<ReusedNumbers>>,
-    scroll_offsets: Option<Arc<BTreeMap<SlotId, f64>>>,
+    scroll_offsets: Option<Arc<BTreeMap<SlotId, (f64, f64)>>>,
 }
 impl NodeNumbers {
     fn rebound(&self, slot: u32) -> Option<(SlotId, u32)> {
         self.reused.as_ref()?.rebound.get(slot)
     }
-    /// The last offset accepted through the host input boundary.
-    pub fn scroll_offset(&self, id: SlotId) -> f64 {
-        self.reported_scroll_offset(id).max(0.)
-    }
-    /// Preserve leading rubber-band movement for scroll listeners only.
-    pub fn reported_scroll_offset(&self, id: SlotId) -> f64 {
+    /// The document position and the listener's last sample. Only the latter
+    /// includes the elastic travel before the start or beyond the end.
+    pub fn scroll_offsets(&self, id: SlotId) -> (f64, f64) {
         self.scroll_offsets
             .as_ref()
             .and_then(|m| m.get(&id))
             .copied()
-            .unwrap_or(0.)
+            .unwrap_or_default()
+    }
+    pub fn scroll_offset(&self, id: SlotId) -> f64 {
+        self.scroll_offsets(id).0
+    }
+    pub fn reported_scroll_offset(&self, id: SlotId) -> f64 {
+        self.scroll_offsets(id).1
+    }
+    pub fn remember_offset(&mut self, id: SlotId, offset: f64) {
+        self.remember_scroll(id, offset.max(0.), offset);
     }
     /// Geometry commits before an edge action and survives its refusal.
-    pub fn remember_offset(&mut self, id: SlotId, offset: f64) {
-        if offset != 0. {
-            Arc::make_mut(self.scroll_offsets.get_or_insert_default()).insert(id, offset);
+    pub fn remember_scroll(&mut self, id: SlotId, offset: f64, reported: f64) {
+        if offset != 0. || reported != 0. {
+            Arc::make_mut(self.scroll_offsets.get_or_insert_default())
+                .insert(id, (offset, reported));
             return;
         }
         let Some(offsets) = &mut self.scroll_offsets else {
