@@ -212,7 +212,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
   An empty size-contained inline block can have columns. Require a
   positive count, a column width of at least 1 px and a pixel or
-  `normal` gap. The column solver measures three 32 px columns with
+  `normal` gap. With a 16.5 px font, the pinned browser uses 17 px
+  for a normal gap and keeps an explicit 16.5 px gap.
+  The column solver measures three 32 px columns with
   two 5 px gaps at 106 px for `max-content` and 0 px for `min-content`.
   With `contain-intrinsic-width: 42px`, the entire column set contributes
   42 px at both limits. An explicit zero sets both limits to zero.

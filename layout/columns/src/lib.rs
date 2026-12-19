@@ -119,7 +119,7 @@ impl Gap {
     ) -> Result<Self, LayoutRefusal> {
         let terms = match value {
             LengthValue::Auto => CalcExpression {
-                px: f64::from(font),
+                px: f64::from(font.round()),
                 ..Default::default()
             },
             LengthValue::Keyword(k) => return Err(LayoutRefusal::UnlinkedSolver(k.name())),

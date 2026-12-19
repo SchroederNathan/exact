@@ -211,9 +211,16 @@ fn the_explicit_inner_width_overrides_the_whole_column_set() {
             CHECK,
         );
     }
-    for gap in ["column-gap:normal", ""] {
+    for (gap, width) in [
+        ("column-gap:normal", "128"),
+        ("", "128"),
+        ("font-size:16.5px;column-gap:normal", "130"),
+        ("font-size:16.5px;column-gap:16.5px", "129"),
+        ("font-size:16.25px", "128"),
+        ("font-size:110%", "132"),
+    ] {
         admit(
-            &COLUMNS.replace("column-gap:5px", gap).replace("106", "128"),
+            &COLUMNS.replace("column-gap:5px", gap).replace("106", width),
             CHECK,
         );
     }
