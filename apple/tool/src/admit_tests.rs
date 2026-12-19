@@ -911,11 +911,26 @@ component App:
         .unwrap_err()
         .iter()
         .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
-    let shared = header("").replace(
+    let calls = header("").replace(
         r#"row role="group":"#,
         "row role=\"group\":\n              Space()\n              Space()",
-    ) + "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
-    for (fixture, calls) in [(hidden, 0), (shared, 2)] {
+    );
+    let spaces = |body: &str| format!("{calls}\ncomponent Space:\n  view:\n    {body}\n");
+    let label = r#"text "Space" visibility="hidden""#;
+    let shared = spaces(label);
+    let boxed = spaces(&format!("column:\n      {label}"));
+    let nested_boxes = spaces(&format!("column:\n      view:\n        {label}"));
+    for extra in [
+        "text \"Note\"",
+        "button \"Action\" popovertarget=\"choices\"",
+    ] {
+        let (dir, plan) = compile_ios_plan(&format!("{boxed}      {extra}\n"));
+        assert!(admit_ios_plan(&plan, dir.path(), false)
+            .unwrap_err()
+            .iter()
+            .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+    }
+    for (fixture, calls) in [(hidden, 0), (shared, 2), (boxed, 2), (nested_boxes, 2)] {
         let (dir, plan) = compile_ios_plan(&fixture);
         assert_eq!(plan.component_uses.len(), calls);
         let refused = crate::selection::style_refusals(&plan);
@@ -923,7 +938,9 @@ component App:
         assert!(exact_apple_stamp::popovers::inspect(&plan, |_, _| false)
             .refused
             .is_empty());
-        admit_ios_plan(&plan, dir.path(), false).unwrap();
+        for origin in [false, true] {
+            admit_ios_plan(&plan, dir.path(), origin).unwrap();
+        }
     }
     for shown in [r#"text "Space""#, r#"text "Space" visibility="visible""#] {
         let (dir, plan) = compile_ios_plan(&header(shown));

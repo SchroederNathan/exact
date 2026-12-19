@@ -411,10 +411,11 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         };
         // The header shape above must hold for every mount. A conditional
         // or repeated heading can change which controls have a native slot.
-        let mut header_nodes = vec![shape.header];
+        let mut header_nodes = vec![(shape.header, false)];
         let mut fixed = true;
-        while let Some(id) = header_nodes.pop() {
-            if read(id) & (fact::METADATA | fact::HIDDEN) != 0 {
+        while let Some((id, inside_spacer)) = header_nodes.pop() {
+            let facts = read(id);
+            if facts & (fact::METADATA | fact::HIDDEN) != 0 {
                 continue;
             }
             // A single optional search field has its own native slot. Showing it
@@ -426,14 +427,17 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                         && region.parent == Some(shape.header)
                         && region.arm == plan.node(route).arm
                 });
-            let guarded_button = plan.node(id).arm != plan.node(route).arm
+            let variable = plan.node(id).arm != plan.node(route).arm;
+            let guarded_button = variable
                 && same_guard(id, root)
                 && (has(id, Popovertarget)
                     || plan.node(id).parent.is_some_and(|p| has(p, Popovertarget)));
+            // A retained box can appear or disappear without moving an item
+            // only if the whole subtree contributes no bar content.
+            let spacer = inside_spacer || (variable && !optional_search && !guarded_button);
             if shared.contains(&id)
-                || (plan.node(id).arm != plan.node(route).arm
-                    && !optional_search
-                    && !guarded_button)
+                || (spacer
+                    && (facts != fact::BOX || !standalone(id) || children(id).next().is_none()))
                 || !visible(id, true)
                 || [Type, SemanticTag, AccessibilityRole, Commandfor]
                     .into_iter()
@@ -442,7 +446,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 fixed = false;
                 break;
             }
-            header_nodes.extend(children(id));
+            header_nodes.extend(children(id).map(|child| (child, spacer)));
         }
         if !fixed
             || contexts.iter().any(|&(id, owner)| {
