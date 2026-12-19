@@ -806,7 +806,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
     let mut offsets = bound_styles.and_then(|s| Some((s.offsets?, s.parse, Default::default())));
-    let opt_outs = StyleOptOuts::<SELECT>::new(p, if uikit { AdmissionHost::UIKit } else { host });
+    // When the style checks own the index, text-only products retain its destructor.
+    let index = (SELECT & COMPONENTS != 0).then(Default::default);
+    let mounts = Mounts::<SELECT> {
+        plan: p,
+        components: index.as_ref(),
+    };
+    let opt_outs = StyleOptOuts::new(mounts, if uikit { AdmissionHost::UIKit } else { host });
     let filters = host == AdmissionHost::UIKit && has_style(StyleId::Filter);
     let has_semantic_tag = has_prop(PropId::SemanticTag);
     let has_refreshing = has_prop(PropId::Refreshing);

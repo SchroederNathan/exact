@@ -931,7 +931,9 @@ fn bar_menu_checks_the_header_of_a_route_shared_by_two_parents() {
         slot.arm = Some(arm);
         for (_, wire) in call_orders(plan) {
             let mut parents = BTreeSet::new();
-            exact_core_plan::Mounts::new(&wire).visit_child_sites(|child, parent, _| {
+            let mut index = exact_core_plan::ComponentCache::default();
+            let mounts = exact_core_plan::Mounts::<{ u32::MAX }>::new(&wire, &mut index);
+            mounts.visit_child_sites(|child, parent, _| {
                 if child == route {
                     parents.insert(parent);
                 }
@@ -1124,7 +1126,9 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         assert_eq!(plan.component_uses.len(), 2);
         let panel = plan.component_slots[0].parent.unwrap();
         let mut parents = std::collections::BTreeSet::new();
-        exact_core_plan::Mounts::new(&plan).visit_child_sites(|child, parent, _| {
+        let mut index = exact_core_plan::ComponentCache::default();
+        let mounts = exact_core_plan::Mounts::<{ u32::MAX }>::new(&plan, &mut index);
+        mounts.visit_child_sites(|child, parent, _| {
             if child == panel {
                 parents.insert(parent);
             }

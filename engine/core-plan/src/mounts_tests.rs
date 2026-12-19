@@ -2,6 +2,12 @@ use super::*;
 use crate::{state, tests::DYNAMIC, visibility, Links, COMPONENTS, HIDDEN_TEXT};
 
 #[test]
+fn text_selection_alone_needs_no_component_cleanup() {
+    type TextOnly<'p> = crate::StyleOptOuts<'p, { crate::support::PLAIN_TEXT_NONE }>;
+    assert!(!core::mem::needs_drop::<TextOnly<'_>>());
+}
+
+#[test]
 fn a_single_parent_query_allocates_nothing_for_unrelated_calls_without_fills() {
     let measure = |count, slot: &str| {
         let calls = "      Other()\n".repeat(count);
@@ -35,13 +41,15 @@ fn a_single_parent_query_allocates_nothing_for_unrelated_calls_without_fills() {
                 [label.parent.unwrap()]
             );
         });
-        let mounts = crate::Mounts::new(&plan);
+        let mut index = ComponentCache::default();
+        let mounts = crate::Mounts::<{ u32::MAX }>::new(&plan, &mut index);
         let site = plan.nodes.iter().find(|n| n.arm == Some(arm)).unwrap();
         for indexed in [false, true] {
             assert_eq!(mounts.ancestors(&site), [label.parent.unwrap()]);
-            assert_eq!(mounts.calls.get().is_some(), indexed);
+            assert_eq!(mounts.components.unwrap().calls.get().is_some(), indexed);
         }
-        let labels = Mounts::<COMPONENTS>::new(&plan);
+        let mut label_index = ComponentCache::default();
+        let labels = Mounts::<COMPONENTS>::new(&plan, &mut label_index);
         let (_, hidden) = state::work_tests::allocation_work(|| assert!(labels.independent(&site)));
         let repeat = state::work_tests::allocation_work(|| assert!(labels.independent(&site)));
         assert_eq!(repeat, (0, 0), "the same root repeated its parent check");
@@ -93,7 +101,8 @@ component App:
         let outlet = plan.component_slots[0].parent.unwrap();
         let (_, bytes) = state::work_tests::allocation_work(|| {
             let mut seen = BTreeSet::new();
-            let mounts = crate::Mounts::new(&plan);
+            let mut index = ComponentCache::default();
+            let mounts = crate::Mounts::<{ u32::MAX }>::new(&plan, &mut index);
             mounts.visit_child_sites(|child, parent, _| {
                 if parent == outlet {
                     assert!(seen.insert(child));
@@ -125,7 +134,8 @@ fn a_root_outlet_does_not_scan_sibling_calls_for_each_fill() {
     assert_eq!(plan.component_slots.len(), 1);
     plan.component_slots[0].parent = None;
     let plan = Plan::decode(&plan.encode()).unwrap();
-    let mounts = Mounts::<COMPONENTS>::new(&plan);
+    let mut index = ComponentCache::default();
+    let mounts = Mounts::<COMPONENTS>::new(&plan, &mut index);
     let mut checked = 0;
     for node in plan.nodes.iter() {
         if visibility::passive_hidden_text(&plan, &node) {
@@ -134,7 +144,7 @@ fn a_root_outlet_does_not_scan_sibling_calls_for_each_fill() {
         }
     }
     assert_eq!(checked, count);
-    let visits = mounts.body_visits.get();
+    let visits = mounts.components.unwrap().body_visits.get();
     println!("{visits} body calls examined for {count} fills");
     assert_eq!(visits, count);
 }

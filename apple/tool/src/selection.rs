@@ -3,7 +3,7 @@ use exact_apple_stamp::classify::{self, container_nodes, has_heading};
 pub(crate) use exact_apple_stamp::kinds::kind_refusals;
 pub use exact_apple_stamp::kinds::{control_kind, literal_string};
 use exact_apple_stamp::kinds::{native_kind, scene_table};
-use exact_core_plan::{AdmissionHost, StyleOptOuts};
+use exact_core_plan::{AdmissionHost, ComponentCache, Mounts, StyleOptOuts};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::bytecode::instructions_of;
 use exact_plan::collection::{Admission, CollectionPlan};
@@ -670,8 +670,9 @@ pub(crate) fn style_refusals_for_product(
     canvas: bool,
 ) -> Vec<(u32, &'static str)> {
     use exact_schema::StyleId;
-    let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
-    let mounts = opt_outs.mounts();
+    let mut index = ComponentCache::default();
+    let opt_outs = StyleOptOuts::new(Mounts::new(plan, &mut index), AdmissionHost::UIKit);
+    let mounts = &opt_outs.mounts;
     let vectors = exact_apple_stamp::classify::authored_vector_sites(plan);
     // An unrelated promotion can coexist with a native row. A promotion
     // inherited by the row or introduced within its content cannot.

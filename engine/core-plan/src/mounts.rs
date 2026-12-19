@@ -3,7 +3,7 @@ use crate::sites::enclosing_row;
 use crate::vocab::NodeType;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{boxed::Box, vec, vec::Vec};
-use core::cell::{Cell, LazyCell, OnceCell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 use exact_plan::{
     ArmsId, ComponentDefsId, ComponentSlotsRow, ComponentUsesRow, NodesId, NodesRow, Plan,
 };
@@ -11,7 +11,9 @@ use exact_plan::{
 /// Nodes above a mounted site, including the starting node. A definition can
 /// mount at every use. A fill mounts only at the outlets of its own caller.
 pub fn ancestor_nodes(p: &Plan, start: Option<NodesId>, start_arm: Option<ArmsId>) -> Vec<NodesId> {
-    Mounts::<{ u32::MAX }>::new(p).ancestors_until(start, start_arm, None, |_, _| false)
+    let mut index = Default::default();
+    let mounts = Mounts::<{ u32::MAX }>::new(p, &mut index);
+    mounts.ancestors_until(start, start_arm, None, |_, _| false)
 }
 
 /// A region, call or outlet can add children even when its first mount is empty.
@@ -63,14 +65,12 @@ impl<'p> Calls<'p> {
     fn carries(&self, p: &Plan, start: Option<ArmsId>, owner: ComponentDefsId) -> bool {
         let Some(start) = start else { return false };
         let body = p.component_def(owner).arm;
-        if p.frame_cut(Some(start), Some(body)).is_some() {
-            return true;
-        }
-        *self
-            .linked
-            .borrow_mut()
-            .entry((start, owner))
-            .or_insert_with(|| self.reaches(p, start, body))
+        p.frame_cut(Some(start), Some(body)).is_some()
+            || *self
+                .linked
+                .borrow_mut()
+                .entry((start, owner))
+                .or_insert_with(|| self.reaches(p, start, body))
     }
 
     fn reaches(&self, p: &Plan, start: ArmsId, body: ArmsId) -> bool {
@@ -98,14 +98,19 @@ impl<'p> Calls<'p> {
     }
 }
 
-/// Reuse one call and outlet index for the plan during a host check.
-pub struct Mounts<'p, const SELECT: u32> {
-    pub(super) plan: &'p Plan,
+#[derive(Default)]
+pub struct ComponentCache<'p> {
     calls: OnceCell<Box<Calls<'p>>>,
     scanned: Cell<bool>,
     independent: RefCell<BTreeMap<ArmsId, bool>>,
     #[cfg(test)]
-    body_visits: core::cell::Cell<usize>,
+    body_visits: Cell<usize>,
+}
+
+/// Reuse one call and outlet index for the plan during a host check.
+pub struct Mounts<'p, const SELECT: u32 = { u32::MAX }> {
+    pub(super) plan: &'p Plan,
+    pub(super) components: Option<&'p ComponentCache<'p>>,
 }
 
 impl<'p> Mounts<'p, { u32::MAX }> {
@@ -147,15 +152,10 @@ impl<'p> Mounts<'p, { u32::MAX }> {
 }
 
 impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
-    pub fn new(plan: &'p Plan) -> Self {
-        Self {
-            plan,
-            calls: OnceCell::new(),
-            scanned: Cell::new(false),
-            independent: RefCell::default(),
-            #[cfg(test)]
-            body_visits: Default::default(),
-        }
+    /// The exclusive borrow keeps two plans from sharing a populated index.
+    pub fn new(plan: &'p Plan, index: &'p mut ComponentCache<'p>) -> Self {
+        let components = (SELECT & crate::COMPONENTS != 0).then_some(&*index);
+        Self { plan, components }
     }
 
     pub(super) fn independent(&self, n: &NodesRow) -> bool {
@@ -172,13 +172,13 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         if p.component_defs.is_empty() || n.arm.is_none() {
             return true;
         }
-        if const { SELECT & crate::COMPONENTS == 0 } {
+        let Some(cache) = self.components else {
             return false;
-        }
+        };
         let root = core::iter::successors(n.arm, |&a| p.region(p.arm(a).region).arm)
             .last()
             .unwrap();
-        let mut roots = self.independent.borrow_mut();
+        let mut roots = cache.independent.borrow_mut();
         *roots.entry(root).or_insert_with(|| {
             let parents = self.ancestors_until(None, Some(root), None, |_, _| true);
             if !parents.is_empty() {
@@ -186,7 +186,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
             }
             // Leave a missing container in an ordinary region to the region check.
             let region = p.arm(root).region;
-            let Some(calls) = self.calls.get() else {
+            let Some(calls) = cache.calls.get() else {
                 return !p.is_component_region(region);
             };
             let carriers = calls.carriers.get_or_init(|| p.component_regions());
@@ -214,12 +214,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         let mut stack = Vec::new();
         // One lookup without fills can scan the calls without allocating an index.
         // A second lookup shares the index with every later one.
-        let scan = LazyCell::new(|| {
-            self.calls.get().is_none()
-                && !self.scanned.replace(true)
-                && (p.component_slots.is_empty()
-                    || !p.component_use_frames.iter().any(|f| f.slot_arm.is_some()))
-        });
+        let mut scan = None;
         let mut initial = Some((start, start_arm, None::<Outlet>, first.is_some(), 0));
         while let Some((node, arm, path, pending, order)) = initial.take().or_else(|| stack.pop()) {
             if let Some(id) = node {
@@ -244,10 +239,17 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 stack.push((r.parent, r.arm, path, pending, r.order));
                 continue;
             }
-            if const { SELECT & crate::COMPONENTS == 0 } || p.component_uses.is_empty() {
+            let Some(cache) = self
+                .components
+                .filter(|_| SELECT & crate::COMPONENTS != 0 && !p.component_uses.is_empty())
+            else {
                 continue;
-            }
-            if *scan {
+            };
+            if *scan.get_or_insert_with(|| {
+                !cache.scanned.replace(true)
+                    && (p.component_slots.is_empty()
+                        || !p.component_use_frames.iter().any(|f| f.slot_arm.is_some()))
+            }) {
                 for u in &p.component_uses {
                     if p.component_def(u.def).arm == arm {
                         stack.push((u.parent, u.arm, None, pending, u.order));
@@ -260,34 +262,33 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                     stack.push((parent, arm, outer, pending, order));
                 }
             }
-            let calls = self.calls.get_or_init(|| Calls::new(p));
+            let calls = cache.calls.get_or_init(|| Calls::new(p));
             let Some(entries) = calls.entries.get(&arm) else {
                 continue;
             };
-            let mut follow =
+            let follow =
                 |u: &ComponentUsesRow| stack.push((u.parent, u.arm, path, pending, u.order));
             if let Some((owner, _)) = path {
                 // Each fill returns to its own caller above. Only other linked
                 // definitions can also forward this outlet through their body.
                 let mut forwarding = calls.forwarding.borrow_mut();
                 let callers = forwarding.entry((arm, owner)).or_insert_with(|| {
-                    let mut callers = Vec::new();
-                    for &(u, linked) in &entries.bodies {
-                        #[cfg(test)]
-                        self.body_visits.set(self.body_visits.get() + 1);
-                        if u.def != owner && linked && calls.carries(p, u.arm, owner) {
-                            callers.push(u);
-                        }
-                    }
-                    callers
+                    #[cfg(test)]
+                    cache
+                        .body_visits
+                        .set(cache.body_visits.get() + entries.bodies.len());
+                    entries
+                        .bodies
+                        .iter()
+                        .filter_map(|&(u, linked)| {
+                            (u.def != owner && linked && calls.carries(p, u.arm, owner))
+                                .then_some(u)
+                        })
+                        .collect()
                 });
-                for &u in callers.iter() {
-                    follow(u);
-                }
+                callers.iter().copied().for_each(follow);
             } else {
-                for &(u, _) in &entries.bodies {
-                    follow(u);
-                }
+                entries.bodies.iter().map(|&(u, _)| u).for_each(follow);
             }
             for u in &entries.fills {
                 if path.is_some_and(|(def, _)| !calls.carries(p, u.arm, def)) {

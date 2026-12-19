@@ -10,7 +10,7 @@ use crate::plist::{
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
-use exact_core_plan::{AdmissionHost, Mounts, StyleOptOuts};
+use exact_core_plan::{AdmissionHost, ComponentCache, Mounts, StyleOptOuts};
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
@@ -1074,7 +1074,7 @@ pub fn uikit_node_style<'p, 'plan>(
     leaf: &'p dyn Fn(NodesId) -> bool,
 ) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + use<'p, 'plan> {
     use exact_core_plan::presentation;
-    let mounts = opt_outs.mounts();
+    let mounts = &opt_outs.mounts;
     let plan = mounts.plan();
     let node = plan.node(site);
     let opt_out = opt_outs.for_node(node);
@@ -1113,7 +1113,8 @@ pub fn uikit_node_style<'p, 'plan>(
 }
 
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
-    let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
+    let mut index = ComponentCache::default();
+    let opt_outs = StyleOptOuts::new(Mounts::new(plan, &mut index), AdmissionHost::UIKit);
     let leaf = leaf_test(plan);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {

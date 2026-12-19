@@ -143,7 +143,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     let word =
         |n, prop| last_prop(plan, &plan.node(n), prop).and_then(|b| single_constant_word(plan, &b));
     let has = |n, prop| last_prop(plan, &plan.node(n), prop).is_some();
-    let mounts = exact_core_plan::Mounts::new(plan);
+    let mut index = exact_core_plan::ComponentCache::default();
+    let mounts = exact_core_plan::Mounts::new(plan, &mut index);
     let (by_parent, shared) = menu_children(&mounts);
     let children = |id: NodesId| by_parent[id.0 as usize].iter().copied();
     let standalone = |id| {

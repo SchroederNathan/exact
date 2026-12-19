@@ -141,22 +141,18 @@ pub(super) fn opt_out_row(style: u16) -> bool {
 
 /// Share theme and component lookups across the style checks for one host.
 pub struct StyleOptOuts<'p, const SELECT: u32> {
-    pub(super) mounts: Mounts<'p, SELECT>,
+    pub mounts: Mounts<'p, SELECT>,
     host: AdmissionHost,
     unthemed: core::cell::OnceCell<bool>,
 }
 
 impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
-    pub fn new(plan: &'p Plan, host: AdmissionHost) -> Self {
+    pub fn new(mounts: Mounts<'p, SELECT>, host: AdmissionHost) -> Self {
         Self {
-            mounts: Mounts::new(plan),
+            mounts,
             host,
             unthemed: core::cell::OnceCell::new(),
         }
-    }
-
-    pub fn mounts(&self) -> &Mounts<'p, SELECT> {
-        &self.mounts
     }
 
     /// A paragraph can draw its descendants' glyphs. Only an independent label
