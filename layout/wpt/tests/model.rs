@@ -25,6 +25,7 @@ mod controls;
 mod definite;
 mod fieldset;
 mod first_line;
+mod flex_percentages;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
@@ -410,7 +411,12 @@ fn compute(
                 _ => unreachable!(),
             },
         );
-        if matches!(name, "body" | "p" | "figure" | "pre") || heading.is_some() {
+        // Quirks mode discards a leading paragraph's default top margin
+        // at the body edge. An explicit author margin would move the body.
+        if matches!(name, "body" | "figure" | "pre")
+            || name == "p" && !doc.quirks
+            || heading.is_some()
+        {
             for (index, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
                 let key = format!("margin-{side}");
                 if !rules.contains_key(&key) {
@@ -1004,6 +1010,9 @@ pub fn convert_with_overrides(
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
+    if doc.quirks && !flex_percentages::local_sizes(doc, &styles, &computed) {
+        return Err("quirks mode".into());
+    }
     let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
     let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
     independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);

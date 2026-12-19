@@ -78,6 +78,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   encoding declaration. Non-ASCII bytes require UTF-8 with a BOM or a
   `meta charset` of `utf-8` or `utf8` in the head within the first 1,024 bytes. Other declarations and
   response headers are refused. The DOM is depth-checked before conversion.
+- **Flex percentages in quirks mode.** With a missing doctype or
+  `<!doctype quirks>`, require that adding the standard doctype in its place
+  removes the only parse error and preserves every other node. Keep quirks
+  mode and the browser’s default paragraph margins in the replay. Require
+  lowercase IDs, classes and selectors because quirks mode folds ASCII
+  case. Exclude attribute selectors, later-sibling dependencies, generated
+  boxes and mutations. One checker call may measure border-box sizes of
+  static horizontal flex containers and their empty or replaced items.
+  Only items can use percentage heights and bounds. An automatic flex
+  container stops the [percentage height search](https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk)
+  before it reaches the root and body, whose sizes can depend on the viewport.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,

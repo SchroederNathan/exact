@@ -148,6 +148,21 @@ impl Selectors {
         self.reads_attributes
     }
 
+    // In quirks mode Chrome folds ASCII case in ID and class selectors.
+    // The checker can append a log before reading the boxes.
+    pub fn quirks_safe(&self) -> bool {
+        use scraper::selector::ToCss;
+        !self.reads_later_siblings
+            && !self.reads_attributes
+            && self.parts.iter().all(|(subject, selector, _)| {
+                *subject == Subject::Element
+                    && !selector
+                        .to_css_string()
+                        .bytes()
+                        .any(|b| b.is_ascii_uppercase())
+            })
+    }
+
     fn specificity(&self, element: ElementRef<'_>, subject: Subject) -> Option<Specificity> {
         self.parts
             .iter()
@@ -303,6 +318,10 @@ impl Rule {
 
     pub fn reads_id(&self) -> bool {
         self.0.parts.iter().any(|(_, _, (ids, _, _))| *ids != 0)
+    }
+
+    pub fn quirks_safe(&self) -> bool {
+        self.0.quirks_safe()
     }
 
     pub fn reads_attributes(&self) -> bool {
