@@ -148,7 +148,7 @@ internal class PressRipple(
 
     private fun draw(canvas: Canvas?) {
         val active = wave ?: return
-        val recording = false
+        val recording = ExactPredictiveBack.ENABLED && view.recordingPage
         if (recording && (!active.released || !live())) return
         val still = !android.animation.ValueAnimator.areAnimatorsEnabled()
         val progress = active.frame(SystemClock.uptimeMillis(), still, CANVAS_PRESS && feedbackActive) ?: return
@@ -167,7 +167,8 @@ internal class PressRipple(
         } else {
             canvas.clipRect(rect)
         }
-        active.draw(canvas, rect.width(), rect.height(), progress)
+        if (recording) view.recordPageRipple(canvas, active, rect.width(), rect.height())
+        else active.draw(canvas, rect.width(), rect.height(), progress)
         canvas.restoreToCount(save)
     }
 }

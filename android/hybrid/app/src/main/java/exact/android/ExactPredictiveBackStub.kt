@@ -94,7 +94,7 @@ internal class PredictiveBackController {
         renderConflict: Boolean = false,
     ): Boolean = false
 
-    fun suppressVisualPreviewKeepSwipe() {}
+    fun suppressVisualPreviewKeepSwipe(atStart: Boolean = false) {}
 
     fun onProgressed(
         progress: Float,
@@ -189,3 +189,22 @@ internal object Api34PredictiveBack {
         onInvoked: () -> Unit,
     ): OnBackInvokedCallback = OnBackInvokedCallback { onInvoked() }
 }
+
+// Route motion adds no view fields to a product without a router.
+typealias StackSurface = RefreshSurface
+internal val ExactCanvasView.recordingPage get() = false
+internal var ExactCanvasView.pageArtwork: ((Canvas, SceneNode) -> Unit)?
+    get() = null
+    set(value) {}
+internal fun stackBackTop(handle: Long) = -1L
+internal fun ExactCanvasView.recordPageRipple(canvas: Canvas, wave: MaterialRipple, width: Float, height: Float) {}
+internal fun ExactCanvasView.beforePageChange(nextBackTop: Long, generation: Int, whole: Boolean) {}
+internal fun ExactCanvasView.afterPageChange(dialog: Boolean) {}
+internal fun ExactCanvasView.cancelPageMotion(publish: Boolean = true) = false
+internal fun ExactCanvasView.pageTransform(id: Int, base: GestureController.TransformState?) = base
+internal fun ExactCanvasView.ignoreDepartureTouch(event: android.view.MotionEvent) = false
+internal fun ExactCanvasView.bypassPageCache(id: Int) = false
+internal fun ExactCanvasView.drawDeparture(canvas: Canvas, id: Int, x: Float, y: Float) = false
+internal fun ExactCanvasView.drawPopExit(canvas: Canvas, id: Int, x: Float, y: Float) {}
+internal fun ExactCanvasView.pageRoot() = 0
+internal fun ExactCanvasView.outgoingHasRenderConflict(pb: PredictiveBackController) = false

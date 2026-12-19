@@ -78,6 +78,7 @@ object AndroidHybridRegressionTest {
         val (pan, release, cancel, imageError) = args.take(4).map(String::toInt)
         requireHybridEquals(imageError, IMAGE_ERROR, "image error wire ordinal")
         testLayoutPan(pan, release, cancel)
+        PageMotionTest.run()
         testSymbolPixelEdges()
         testCanvasFling()
         testTextBaselinePhase()

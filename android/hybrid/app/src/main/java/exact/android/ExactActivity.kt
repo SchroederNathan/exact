@@ -995,6 +995,7 @@ class ExactActivity : WakeActivity() {
         if (h == 0L) return DrainOutcome.IDLE
         val delta = if (SCREEN_WAKE) takeWakeDelta(h) else Native.takeDelta(h)
         val flightSeq = if (delta != null) Native.inFlightSeq(h) else 0L
+        val pageTop = if (ExactPredictiveBack.ENABLED && delta != null) stackBackTop(h) else -1L
         if (flightSeq > lastIssuedFlightSeq) lastIssuedFlightSeq = flightSeq
         val err = Native.lastError(h)
         if (err.isNotEmpty()) {
@@ -1066,12 +1067,14 @@ class ExactActivity : WakeActivity() {
                 canvasView.syncAccessibilityTrackingBeforeDelta()
                 if (::dialogHost.isInitialized) dialogHost.syncAccessibilityTrackingBeforeDelta()
                 val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
+                if (ExactPredictiveBack.ENABLED) canvasView.beforePageChange(pageTop, gen, whole)
                 var applied = try {
                     scene.applyDelta(delta)
                     true
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
                     if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
+                    if (ExactPredictiveBack.ENABLED) canvasView.cancelPageMotion(false)
                     if (::dialogHost.isInitialized) dialogHost.cancelPredictiveBackImmediate()
                     if (EXACT_NATIVE_VIEWS_ENABLED && nvHost != null) {
                         nvHost.runNativeViewDecodeFailureReset { scene.resetOnDecodeFailure() }
@@ -1094,6 +1097,7 @@ class ExactActivity : WakeActivity() {
                     )
                     if (err != null) {
                         if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
+                        if (ExactPredictiveBack.ENABLED) canvasView.cancelPageMotion(false)
                         if (::dialogHost.isInitialized) dialogHost.cancelPredictiveBackImmediate()
                         syncBackCallback()
                         if (whole || consecutiveDecodeFailures >= 1) throw err
@@ -1119,6 +1123,9 @@ class ExactActivity : WakeActivity() {
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true
                         window.setBackgroundDrawable(null)
+                    }
+                    if (ExactPredictiveBack.ENABLED) {
+                        canvasView.afterPageChange(::dialogHost.isInitialized && dialogHost.hasOpenDialog())
                     }
                     canvasView.onSceneUpdated()
                     if (CANVAS_REVEALS) {

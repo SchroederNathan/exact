@@ -108,6 +108,9 @@ internal class ExactNativeViewHost private constructor(
         canvasView.nativeViewSpecAncestorCheck = ::isAnyNativeViewSpecAncestor
         canvasView.nativeViewPreLayerPunch = ::punchNativeViewDescendants
         canvasView.nativeViewPunchClipOut = ::applyCanvasPunchClipOut
+        if (PAGE_ARTWORK) canvasView.pageArtwork = { canvas, node ->
+            bindings[node.id]?.paintPageArtwork(canvas, node)
+        }
         canvasView.hasVisibleNativeViewAt = ::hasVisibleNativeViewAt
         canvasView.setOnGenericMotionListener { _, ev -> canvasView.handleNativeGenericMotion(ev) }
         try {
@@ -648,6 +651,7 @@ internal class ExactNativeViewHost private constructor(
             canvasView.nativeViewSpecAncestorCheck = null
             canvasView.nativeViewPreLayerPunch = null
             canvasView.nativeViewPunchClipOut = null
+            if (PAGE_ARTWORK) canvasView.pageArtwork = null
             canvasView.hasVisibleNativeViewAt = null
             canvasView.setOnGenericMotionListener(null)
             accessibilityManager?.removeAccessibilityStateChangeListener(accessibilityStateListener)

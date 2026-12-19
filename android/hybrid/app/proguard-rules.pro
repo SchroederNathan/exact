@@ -34,6 +34,9 @@
 -keep class exact.android.LayoutNative {
     public static native <methods>;
 }
+-keep class exact.android.StackNative {
+    public static native long backTop(long);
+}
 -keep class exact.android.RouteSheetNative {
     public static native java.lang.String detents(long,long);
     public static native void resize(long,long,long,int,int,float,float,float,float);

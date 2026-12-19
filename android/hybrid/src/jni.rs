@@ -743,6 +743,22 @@ pub unsafe extern "C" fn Java_exact_android_Native_takeDelta(
     }
 }
 
+/// Read the same navigation snapshot as the unacknowledged delta. A later action
+/// on the engine must not turn an unrelated UI update into a departure capture.
+#[cfg(exact_back_fence)]
+#[no_mangle]
+pub unsafe extern "C" fn Java_exact_android_StackNative_backTop(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: JLong,
+) -> JLong {
+    if handle == 0 {
+        return -1;
+    }
+    let session = &*(handle as *const Session);
+    session.snapshot_back_top.map_or(-1, |visit| visit as JLong)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn Java_exact_android_Native_inFlightSeq(
     _env: JNIEnv,

@@ -19,6 +19,8 @@ import exact.android.GestureController.TouchDecision
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal const val PAGE_ARTWORK = ExactPredictiveBack.ENABLED && EXACT_NATIVE_VIEWS_ENABLED
+
 /**
  * HWUI RenderNode-backed scene canvas with native OverScroller physics, API 35+ adaptive
  * refresh rate velocity hints, quiet-interval scroll filtering, hardware BitmapShader
@@ -36,7 +38,7 @@ class ExactCanvasView(
     private val onGestureCommit: (Long, Int, Int, Int, String) -> Unit,
     // A scroll the view applies itself, before the session hears of it: native fields move.
     private val onLocalScroll: () -> Unit,
-) : RefreshSurface(context) {
+) : StackSurface(context) {
     private val density = resources.displayMetrics.density
     private val symbols = ExactSymbolRenderer()
     internal fun heightSettlement(id: Int) = gestures.heightSettlement(id)
@@ -324,25 +326,6 @@ class ExactCanvasView(
         }
     }
 
-    private fun nodeHasRenderOverlay(id: Int): Boolean {
-        val k = scene.nodes[id]?.kind
-        val vidCheck = if (EXACT_NATIVE_VIEWS_ENABLED) (videoSpecAncestorCheck ?: videoAncestorCheck) else videoAncestorCheck
-        return k == KIND_VIDEO ||
-            (nativeViewsEnabled && k == KIND_NATIVE_VIEW) ||
-            vidCheck?.invoke(id) == true ||
-            (nativeViewsEnabled && (nativeViewSpecAncestorCheck ?: nativeViewAncestorCheck)?.invoke(id) == true)
-    }
-
-    private fun outgoingHasRenderConflict(pb: PredictiveBackController): Boolean {
-        val outId = pb.outgoingNodeId
-        if (outId == 0 || scene.nodes[outId] == null) return false
-        if (nodeHasRenderOverlay(outId) || (EXACT_NATIVE_VIEWS_ENABLED && pb.anyIncomingMatches(::nodeHasRenderOverlay))) {
-            return true
-        }
-        val gt = gestures.transformFor(outId)
-        return gt != null && (gt.hasNonIdentity() || !gt.heightOverride.isNaN())
-    }
-
     private var commitSafetyRunnable: Runnable? = null
     private var commitSafetyToken: Long = 0L
 
@@ -375,11 +358,12 @@ class ExactCanvasView(
         if (pb.phase != ExactPredictiveBack.Phase.COMMITTING) {
             pbRender?.discardExitSnapshot()
         }
-        val started = pb.onStarted(scene, swipeEdge, touchYPx, ExactPredictiveBack.isReducedMotion(), hasOpenDialog)
+        val crossing = cancelPageMotion()
+        val started = pb.onStarted(scene, swipeEdge, touchYPx, ExactPredictiveBack.isReducedMotion(), hasOpenDialog, crossing)
         if (started) {
             if (outgoingHasRenderConflict(pb)) {
-                if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
-                pb.suppressVisualPreviewKeepSwipe()
+                cancelInteraction()
+                pb.suppressVisualPreviewKeepSwipe(atStart = true)
             } else {
                 ensurePbRender()
                 cancelActiveInteractionForPredictiveBack()
@@ -602,7 +586,8 @@ class ExactCanvasView(
 
     internal val ripple = PressRipple(this, scene, density)
 
-    private var predictiveBack: PredictiveBackController? = null
+    internal var predictiveBack: PredictiveBackController? = null
+        private set
     private var pbRender: ExactPredictiveBackRenderer? = null
     internal var onPredictiveBackTransformChanged: ((ExactPredictiveBack.StackFrame?, Int, Float, Float) -> Unit)? = null
     private var drawPbFrame: ExactPredictiveBack.StackFrame? = null
@@ -685,7 +670,9 @@ class ExactCanvasView(
     private fun ink(dark: Boolean = isDarkMode): Int = themeState.onSurfaceArgb(dark)
 
     private fun isOccludedByOpaqueChild(node: SceneNode, parentHasRadius: Boolean): Boolean {
-        val pbOutId = if (ExactPredictiveBack.ENABLED && drawPbFrame != null) predictiveBack?.outgoingNodeId ?: 0 else 0
+        val pbOutId = if (ExactPredictiveBack.ENABLED) {
+            if (drawPbFrame == null) pageRoot() else predictiveBack?.outgoingNodeId ?: 0
+        } else 0
         return isNodeOccludedByOpaqueChild(
             scene,
             node,
@@ -732,12 +719,13 @@ class ExactCanvasView(
         if ((!allowCovered && node.isCovered) || (node.isDialogRoot && !allowDialogRoot) ||
             node.opacity <= 0f || node.id == gestures.hiddenReorderRowId ||
             (primitives.isInvisibleLeaf(node) && !(CANVAS_KEYFRAMES && scene.keyframes.hasExits(node.id)))) return
-        if (CANVAS_KEYFRAMES && true) scene.keyframes.painted(node, this)
+        if (CANVAS_KEYFRAMES && (!ExactPredictiveBack.ENABLED || !recordingPage)) scene.keyframes.painted(node, this)
         val gt = gestures.transformFor(node.id)
         val colEntry = scene.columnOf(node.id)
         val colOffsetXPx = (colEntry?.colX ?: 0f) * density
         val xPx = (node.shownX + scene.transforms.dx(node)) * density + colOffsetXPx
         val yPx = (node.shownY + scene.transforms.dy(node)) * density
+        if (ExactPredictiveBack.ENABLED && drawDeparture(canvas, node.id, xPx, yPx)) return
         val wPx = node.shownWidth * density
         val effHeightDp = gt.heightOr(node.shownHeight)
         val hPx = effHeightDp * density
@@ -750,6 +738,7 @@ class ExactCanvasView(
         if (nativeViewsEnabled && gt != null && (gt.opacity <= 0f || gt.scale <= 0f) && (isOverlayLeaf || hasNativeViewDescendant)) return
 
         val shouldCache = canCache &&
+            (!ExactPredictiveBack.ENABLED || !bypassPageCache(node.id)) &&
             canvas.isHardwareAccelerated &&
             !node.isScrollable && !node.animatingLayout &&
             !scene.scrollAncestors.contains(node.id) &&
@@ -874,6 +863,7 @@ class ExactCanvasView(
             alignNative = alignNative,
         )
         canvas.restoreToCount(save)
+        if (ExactPredictiveBack.ENABLED) drawPopExit(canvas, node.id, xPx, yPx)
     }
 
     private fun punchVideoShape(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, bounds: RectF?) {
@@ -917,6 +907,10 @@ class ExactCanvasView(
         // opaque root pixels hiding the TextureView underneath.
         val isOverlayLeaf = node.kind == KIND_VIDEO || (nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW)
         val hasNativeViewDescendant = nativeViewsEnabled && nativeViewAncestorCheck?.invoke(node.id) == true
+        if (ExactPredictiveBack.ENABLED && recordingPage && isOverlayLeaf) {
+            if (PAGE_ARTWORK && node.kind == KIND_NATIVE_VIEW) pageArtwork?.invoke(canvas, node)
+            return
+        }
         val alphaSave = if (opacity < 0.999f && !isOverlayLeaf) {
             if (!suppressVideoPunch) {
                 if (hasVideoDescendant) invokePreLayerPunch(videoPreLayerPunch, canvas, node, wPx, hPx)
@@ -1053,7 +1047,7 @@ class ExactCanvasView(
         // An authored feedback layer shares the pressed opacity group.
         val grouped = CANVAS_PRESS && ripple.feedbackActive
         if (!grouped && alphaSave >= 0) canvas.restoreToCount(alphaSave)
-        if (ripple.isActive && !suppressVideoPunch) {
+        if (ripple.isActive && (!suppressVideoPunch || (ExactPredictiveBack.ENABLED && recordingPage))) {
             ripple.drawLocal(canvas, node, wPx, hPx)
         }
         if (grouped && alphaSave >= 0) canvas.restoreToCount(alphaSave)
@@ -1107,6 +1101,7 @@ class ExactCanvasView(
     private fun processTouch(event: MotionEvent, handoffHit: CanvasHitResult?): Boolean {
         val action = event.actionMasked
         if (LAYOUT_PANS && action != MotionEvent.ACTION_MOVE) downHit?.discardPans()
+        if (ExactPredictiveBack.ENABLED && ignoreDepartureTouch(event)) return true
         if (CANVAS_REFRESH && (action == MotionEvent.ACTION_DOWN || event.pointerCount != 1)) cancelRefresh()
         if (action == MotionEvent.ACTION_DOWN) {
             if (LAYOUT_PANS) gestures.cancelLayoutPan()
@@ -1389,12 +1384,14 @@ class ExactCanvasView(
         surfaceActive = active
         if (CANVAS_REFRESH) refreshActivity(active)
         if (!active) cancelInteraction()
+        if (ExactPredictiveBack.ENABLED && !active) cancelPageMotion()
         ax.onSurfaceActivityChanged(active)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE) {
+            if (ExactPredictiveBack.ENABLED) cancelPageMotion()
             if (CANVAS_KEYFRAMES) scene.keyframes.detach(this)
             cancelInteraction()
         }
@@ -1404,6 +1401,7 @@ class ExactCanvasView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (ExactPredictiveBack.ENABLED && (w != oldw || h != oldh)) {
+            cancelPageMotion()
             pbRender?.discardExitSnapshot()
             if (predictiveBack?.isActive == true) notifyPredictiveBackTransform()
         }
@@ -1425,6 +1423,7 @@ class ExactCanvasView(
 
     override fun onDetachedFromWindow() {
         if (EXACT_NATIVE_VIEWS_ENABLED) touchOwner = -1
+        if (ExactPredictiveBack.ENABLED) cancelPageMotion(false)
         if (CANVAS_KEYFRAMES) scene.keyframes.detach(this)
         cancelInteraction()
         if (ExactPredictiveBack.ENABLED) cancelPredictiveBackImmediate(clearGestureFence = true)

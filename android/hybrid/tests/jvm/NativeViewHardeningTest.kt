@@ -724,11 +724,15 @@ internal object NativeViewHardeningTest {
         s.roots = intArrayOf(1)
         s.nativeViewIds = hashSetOf(3, 4, 11)
 
+        var artCount = 0
         val mc = ExactModuleContext(ctx, postDelayedHook = { _, _ -> }, removeCallbacksHook = {}, postMainHook = { it() })
         val mod = object : ExactModule(mc) {
             override val views: Map<String, ExactNativeFactory> = mapOf(
                 "box" to ExactNativeFactory { _, _, ev ->
-                    object : ExactNativeInstance(ev) {
+                    object : ExactNativeInstance(ev), ExactNativeInstance.PageArtwork {
+                        override fun paintPageArtwork(canvas: Canvas) {
+                            artCount++
+                        }
                         override val view = View(ctx)
                         override fun setProps(props: Map<String, String>) {}
                     }
@@ -757,6 +761,11 @@ internal object NativeViewHardeningTest {
             partialPunched.add(n.id)
         }
         requireEquals(listOf(3, 4), partialPunched, "partial overlap punches both visible native views")
+        val paint = checkNotNull(canvasView.pageArtwork)
+        paint(Canvas(), s.nodes.getValue(3))
+        paint(Canvas(), s.nodes.getValue(11))
+        paint(Canvas(), SceneNode(3))
+        requireEquals(1, artCount, "only a visible mount on this surface supplies artwork")
 
         cover.x = 0f
         cover.width = 100f
@@ -768,6 +777,8 @@ internal object NativeViewHardeningTest {
             canvasView.nativeViewPunchClipOut?.invoke(Canvas(), 3, 1f, 100f, 100f, null),
             "fully occluded hidden native view returns PUNCH_SKIP_HIDDEN so leaf punch is skipped",
         )
+        paint(Canvas(), s.nodes.getValue(3))
+        requireEquals(1, artCount, "an occluded native control supplies no artwork")
         val mixedPunched = ArrayList<Int>()
         host.punchNativeViewDescendants(Canvas(), group, 300f, 200f, 1f, 300f, 0, { null }) { _, n, _, _ ->
             mixedPunched.add(n.id)

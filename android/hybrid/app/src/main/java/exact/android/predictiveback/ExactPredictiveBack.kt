@@ -620,6 +620,7 @@ internal class PredictiveBackController {
     private var swipeActive: Boolean = false
     private var swipeExpectedVisit: Long = ExactPredictiveBack.UNSET_VISIT
     private var swipeInvalidated: Boolean = false
+    private var hiddenPreviewVisit: Long = ExactPredictiveBack.UNSET_VISIT
     private var commitExpectedVisit: Long = ExactPredictiveBack.UNSET_VISIT
     private var priorCommitVisit: Long = ExactPredictiveBack.UNSET_VISIT
     private var bypassCacheIds: IntArray = SceneNode.EMPTY_INTS
@@ -628,6 +629,19 @@ internal class PredictiveBackController {
     private var cachedFrameW: Float = -1f
     private var cachedFrameH: Float = -1f
     private var cachedFrameDensity: Float = -1f
+
+    // A direct hardware Back has no swipe target. Its committed pop uses normal page motion.
+    val ownsPageMotion: Boolean
+        get() = isActive || swipeActive || (phase == ExactPredictiveBack.Phase.COMMITTING && commitExpectedVisit >= 0L)
+
+    // A native overlay can prevent the interactive preview. Only a committed
+    // pop of that same visit may paint an exit, from rest, beneath no live preview.
+    fun hiddenExitSign(visit: Long): Int {
+        if (phase != ExactPredictiveBack.Phase.COMMITTING || target != null || swipeActive ||
+            priorCommitVisit >= 0L || visit < 0L || visit != hiddenPreviewVisit ||
+            visit != commitExpectedVisit) return 0
+        return if (swipeEdge == ExactPredictiveBack.EDGE_RIGHT) -1 else 1
+    }
 
     val isActive: Boolean
         get() = phase != ExactPredictiveBack.Phase.IDLE && target != null
@@ -711,6 +725,7 @@ internal class PredictiveBackController {
             return false
         }
         this.reducedMotion = false
+        hiddenPreviewVisit = ExactPredictiveBack.UNSET_VISIT
         this.target = resolved
         this.swipeEdge = swipeEdge
         this.startTouchYPx = touchYPx
@@ -727,11 +742,12 @@ internal class PredictiveBackController {
     }
 
     /** Drop visual preview on a mid-scrub/commit render conflict while preserving visit and commit fencing. */
-    fun suppressVisualPreviewKeepSwipe() {
+    fun suppressVisualPreviewKeepSwipe(atStart: Boolean = false) {
         val keepCommitting = phase == ExactPredictiveBack.Phase.COMMITTING
         val savedCommitVisit = commitExpectedVisit
         val savedPriorVisit = priorCommitVisit
         resetPreviewOnly()
+        if (atStart && swipeActive && !keepCommitting) hiddenPreviewVisit = swipeExpectedVisit
         if (keepCommitting) {
             phase = ExactPredictiveBack.Phase.COMMITTING
             commitExpectedVisit = savedCommitVisit
@@ -837,6 +853,7 @@ internal class PredictiveBackController {
         swipeExpectedVisit = ExactPredictiveBack.UNSET_VISIT
         commitToken++
         val invokedVisit = lastInvokedExpectedVisit
+        val hidden = phase == ExactPredictiveBack.Phase.IDLE && invokedVisit == hiddenPreviewVisit
         if (phase == ExactPredictiveBack.Phase.SCRUBBING && target != null) {
             phase = ExactPredictiveBack.Phase.COMMITTING
             priorCommitVisit = ExactPredictiveBack.UNSET_VISIT
@@ -854,6 +871,7 @@ internal class PredictiveBackController {
             priorCommitVisit = ExactPredictiveBack.UNSET_VISIT
         }
         commitExpectedVisit = invokedVisit
+        if (hidden) hiddenPreviewVisit = invokedVisit
         return commitToken
     }
 
@@ -1156,6 +1174,7 @@ internal class PredictiveBackController {
         commitExitStartProgress = 0f
         commitExitStartMs = 0L
         commitExitProgress = 0f
+        hiddenPreviewVisit = ExactPredictiveBack.UNSET_VISIT
         commitExpectedVisit = ExactPredictiveBack.UNSET_VISIT
         priorCommitVisit = ExactPredictiveBack.UNSET_VISIT
         bypassCacheIds = SceneNode.EMPTY_INTS
@@ -1195,4 +1214,23 @@ internal object Api34PredictiveBack {
             }
         }
     }
+}
+
+private fun ExactCanvasView.nodeHasRenderOverlay(id: Int): Boolean {
+    val k = scene.nodes[id]?.kind
+    val vidCheck = if (EXACT_NATIVE_VIEWS_ENABLED) (videoSpecAncestorCheck ?: videoAncestorCheck) else videoAncestorCheck
+    return k == KIND_VIDEO ||
+        (nativeViewsEnabled && k == KIND_NATIVE_VIEW) ||
+        vidCheck?.invoke(id) == true ||
+        (nativeViewsEnabled && (nativeViewSpecAncestorCheck ?: nativeViewAncestorCheck)?.invoke(id) == true)
+}
+
+internal fun ExactCanvasView.outgoingHasRenderConflict(pb: PredictiveBackController): Boolean {
+    val outId = pb.outgoingNodeId
+    if (outId == 0 || scene.nodes[outId] == null) return false
+    if (nodeHasRenderOverlay(outId) || (EXACT_NATIVE_VIEWS_ENABLED && pb.anyIncomingMatches(this::nodeHasRenderOverlay))) {
+        return true
+    }
+    val gt = gestureTransform(outId)
+    return gt != null && (gt.hasNonIdentity() || !gt.heightOverride.isNaN())
 }
