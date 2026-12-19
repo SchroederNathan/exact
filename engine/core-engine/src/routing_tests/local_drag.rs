@@ -41,21 +41,21 @@ component App:
         assert!(policy.ends_with("old\na%0Ab\n%C3%89\n"), "{policy:?}");
         let revision = h.scene.header.revision;
         let generation = h.scene.item(id).unwrap().node.generation;
-        let post = |kind: &str, x: &str, data: &str, generation| Event::Shown {
-            revision,
-            generation,
-            input: Box::new(Event::Native {
-                target: exact_scene::Target::new(revision, id, generation),
-                kind: exact_scene::NativeEvent::LocalDrop,
-                request: 0,
-                value: format!("{kind}\n{x}\n74\n8\n12.5\n{data}"),
-            }),
+        let identity = h.engine.shown_identity();
+        let post = |kind: &str, x: &str, data: &str, generation| Event::Native {
+            target: exact_scene::Target::new(revision, id, generation),
+            kind: exact_scene::NativeEvent::LocalDrop,
+            request: 0,
+            value: format!("{kind}\n{x}\n74\n8\n12.5\n{data}"),
         };
         let t = "x-exact/landmark";
-        assert!(h
-            .engine
-            .admit_shown_input(post(t, "9", "stale", generation + 1), true)
-            .is_err());
+        let stale = post(t, "9", "stale", generation + 1);
+        assert_eq!(
+            h.engine
+                .post_shown(identity, revision, generation + 1, stale),
+            Verdict::Queued
+        );
+        assert_eq!(h.engine.run(), Verdict::Dropped);
         for (kind, x, data) in [
             ("x-exact/place", "9", "wrong"),
             (t, "NaN", "bad"),
@@ -65,11 +65,11 @@ component App:
             (t, "17.25", "山\n42"),
             (t, "21", "山\n42"),
         ] {
-            let event = h
-                .engine
-                .admit_shown_input(post(kind, x, data, generation), true)
-                .unwrap();
-            assert_eq!(h.engine.post(event), Verdict::Queued);
+            let current = post(kind, x, data, generation);
+            assert_eq!(
+                h.engine.post_shown(identity, revision, generation, current),
+                Verdict::Queued
+            );
             h.engine.run();
         }
         h.apply(&Op::Present);

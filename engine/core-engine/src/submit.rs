@@ -4,7 +4,7 @@ use super::*;
 use exact_plan::{BindingKind, NodesId};
 use exact_plan::{EventKind, Value};
 #[cfg(exact_native)]
-use exact_scene::{flag, Text};
+use exact_scene::{flag, NativeEvent, Text};
 #[cfg(exact_native)]
 use exact_schema::{NodeType, PropId};
 
@@ -568,7 +568,7 @@ where
         }
     }
 
-    fn check_captured_session(&self, identity: &ShownIdentity) -> Result<(), Verdict> {
+    fn check_shown_identity(&self, identity: &ShownIdentity) -> Result<(), Verdict> {
         self.receiver.epoch.check_construction(
             self.view.scene.session(),
             &identity.construction,
@@ -580,6 +580,37 @@ where
             .ok_or(Verdict::StaleGeneration)
     }
 
+    // Companions supply a published target. A queued callback checks its
+    // receiver when dequeued, after earlier inputs have run.
+    #[cfg(exact_native)]
+    fn refuse_shown(&self, input: &Event, published: Option<Target>) -> Option<Verdict> {
+        let expected = match input {
+            Event::Submit { .. } if !self.view.sites.submit => return Some(Verdict::AppRefused),
+            Event::Submit { target } => target,
+            Event::Native {
+                target,
+                kind,
+                request,
+                value,
+            } => {
+                if published.is_some() && !self.native_receiver_installed(*kind) {
+                    return Some(Verdict::AppRefused);
+                }
+                if let Some(v) = self.validate_native_payload(*kind, published, *request, value) {
+                    return Some(v);
+                }
+                if !matches!(kind, NativeEvent::Refresh | NativeEvent::ScrollDragStart) {
+                    return None;
+                }
+                target
+            }
+            _ => return None,
+        };
+        published
+            .is_some_and(|t| t != *expected)
+            .then_some(Verdict::Dropped)
+    }
+
     /// Dispatch an input already checked against a companion scene publisher.
     pub fn dispatch_published_shown(
         &mut self,
@@ -588,8 +619,8 @@ where
         event: Event,
         accepts: impl FnOnce(&Self, exact_scene::Target) -> bool,
     ) -> Verdict {
-        if let Err(verdict) = self.check_captured_session(&identity) {
-            return verdict;
+        if let Err(v) = self.check_shown_identity(&identity) {
+            return v;
         }
         if !self.queue.is_empty() {
             return Verdict::OutOfOrder;
@@ -598,32 +629,8 @@ where
             return Verdict::Dropped;
         }
         #[cfg(exact_native)]
-        match &event {
-            Event::Submit { .. } if !self.view.sites.submit => return Verdict::AppRefused,
-            Event::Submit { target: submit } if *submit != target => return Verdict::Dropped,
-            Event::Native {
-                target: native_target,
-                kind,
-                request,
-                value,
-            } => {
-                if !self.native_receiver_installed(*kind) {
-                    return Verdict::AppRefused;
-                }
-                if let Some(verdict) =
-                    self.validate_native_payload(*kind, Some(target), *request, value)
-                {
-                    return verdict;
-                }
-                if matches!(
-                    kind,
-                    exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart
-                ) && *native_target != target
-                {
-                    return Verdict::Dropped;
-                }
-            }
-            _ => {}
+        if let Some(v) = self.refuse_shown(&event, Some(target)) {
+            return v;
         }
         if !accepts(self, target) {
             return Verdict::Dropped;
@@ -643,25 +650,15 @@ where
         input: ShownInput,
         (arrival, order): (Option<Arrival>, clock_arm::PostedOrder),
     ) -> Verdict {
-        if let Err(verdict) = self.check_captured_session(&identity) {
-            return verdict;
+        if let Err(v) = self.check_shown_identity(&identity) {
+            return v;
         }
         let (input, secure) = input.into_parts();
+        #[cfg(exact_native)]
+        if let Some(v) = self.refuse_shown(&input, None) {
+            return v;
+        }
         let event = match input {
-            #[cfg(exact_native)]
-            Event::Submit { .. } if !self.view.sites.submit => return Verdict::AppRefused,
-            #[cfg(exact_native)]
-            Event::Native {
-                kind,
-                request,
-                ref value,
-                ..
-            } if self
-                .validate_native_payload(kind, None, request, value)
-                .is_some() =>
-            {
-                return Verdict::AppRefused;
-            }
             Event::Observed { record, .. } => {
                 if record.kind != exact_scene::Observed::Composition as u32 {
                     return Verdict::AppRefused;
