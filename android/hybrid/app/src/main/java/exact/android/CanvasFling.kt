@@ -15,6 +15,9 @@ internal class CanvasFling(
     private val scroller = OverScroller(view.context)
     private val travel = CanvasFlingTravel()
     private var glideMoved = false
+    private var glideFrom = 0f
+    // Scene publication can clamp the owner before any animation sample moves it.
+    private fun glideChanged(node: SceneNode) = glideMoved || node.reportOffset != glideFrom
     private val root get() = view.renderRootOverride
     private var owner = 0
     private var token: Any? = null
@@ -50,7 +53,7 @@ internal class CanvasFling(
         if (LIST_REVEALS && landing != null) {
             val node = scene.glideOwner(gesture, owner, root)
             if (!report || node == null || node.placed()) reports.discard(owner)
-            else if (glideMoved) reports.offer(node, force = true)
+            else if (glideChanged(node)) reports.offer(node, force = true)
         }
         if (LIST_PLACEMENT) scene.placements.rest(scene, owner, gesture)
         gesture = null
@@ -85,7 +88,7 @@ internal class CanvasFling(
             // Only a move on the observed axis replaces the interrupted glide's last sample.
             val replaces = node.changesReportOffset(x, y)
             // A finger can stop the replacement before its first animation frame.
-            val carry = replaces && owner == node.id && landing != null && glideMoved
+            val carry = replaces && owner == node.id && landing != null && glideChanged(node)
             if (replaces) reports.discard(node.id)
             stop(report = owner != node.id || !replaces)
             if (end == null || !ValueAnimator.areAnimatorsEnabled()) {
@@ -97,9 +100,9 @@ internal class CanvasFling(
                     trackScroll(node, end)
                     if (LIST_PLACEMENT && vertical) scene.placements.begin(scene, node.id, this)
                 }
-                val from = node.reportOffset
+                glideFrom = node.reportOffset
                 view.startListScroll(scroller, node, x, y, density)
-                glideMoved = carry || node.reportOffset != from
+                glideMoved = carry || node.reportOffset != glideFrom
                 if (vertical && fromY != node.scrollY) reports.offer(node, force = false)
                 begin(node)
             }

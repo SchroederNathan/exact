@@ -724,6 +724,27 @@ final class CanvasHandoffTest {
                 "caught replacement lost the displayed offset " + reports);
     }
 
+    private void clampedGlide(boolean cancel) {
+        addRevealTarget();
+        list.setScrollY(200);
+        startGlide();
+        var frame = canvas.frameForTest;
+        list.setContentHeight(820);
+        scene.setRevision(2);
+        expect(SceneMetadataKt.applyScrollBounds(list, null, null, false), "expected a tighter range");
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        expect(list.getScrollY() == 120 && reports.isEmpty(), "unexpected early clamp report");
+        if (cancel) {
+            owner(ACTION_DOWN, 220);
+            owner(ACTION_UP, 220);
+        }
+        frame.run();
+        canvas.onScrollReportComplete(3, false, 0, 120);
+        expect(list.getScrollY() == 120 && reports.equals(List.of(120f)) && canvas.frameForTest == null,
+                "clamped glide lost its final offset, cancel=" + cancel);
+    }
+
     private void realignedGlide(boolean shifted) {
         addRevealTarget();
         var row = scene.getNodes().get(4);
@@ -1065,6 +1086,8 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().interruptGlide(true, false, true);
         new CanvasHandoffTest().catchReplacementGlide(false);
         new CanvasHandoffTest().catchReplacementGlide(true);
+        new CanvasHandoffTest().clampedGlide(false);
+        new CanvasHandoffTest().clampedGlide(true);
         new CanvasHandoffTest().realignedGlide(true);
         new CanvasHandoffTest().realignedGlide(false);
         new CanvasHandoffTest().revealFieldDuringRowGlide(true);
