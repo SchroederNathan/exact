@@ -353,14 +353,49 @@ fn history_draws_from_a_literal_and_a_bound_source() {
 }
 
 #[test]
+fn material_actions_keep_their_solid_shapes_and_portable_names() {
+    use exact_android::symbols::encode_symbol;
+    for (role, alias, first) in [
+        ("close", "sf/xmark", "M6.4,19;"),
+        ("add", "sf/plus", "M11,13;"),
+        ("minus", "sf/minus", "M5,13;"),
+        ("search", "sf/magnifyingglass", "M19.6,21;"),
+        ("share", "sf/square.and.arrow.up", "M17,22;"),
+        ("forward-chevron", "sf/chevron.forward", "M12.6,12;"),
+    ] {
+        let encoded = encode_symbol(role).expect("Material role");
+        assert_eq!(encode_symbol(alias).as_deref(), Some(encoded.as_str()));
+        assert!(encoded.starts_with(&format!("exact-vec:0,0,24,24,3:{first}")));
+        assert!(encoded.ends_with("Z;"));
+        let web = exact_schema::symbol_path(role).expect("portable outline");
+        assert!(!web.filled, "keep the web path independent");
+        if role == "share" {
+            assert_eq!(encoded.matches("Z;").count(), 4, "three open circles");
+        }
+        if role == "search" {
+            assert!(encoded.contains("Z;M9.5,14;"));
+            assert_eq!(encoded.matches("Z;").count(), 2, "the centre must be open");
+        }
+    }
+    for name in ["play-fill", "play-arrow", "sf/play.fill"] {
+        assert_eq!(
+            encode_symbol(name).as_deref(),
+            Some("exact-vec:0,0,24,24,3:M8,19;L8,5;L19,12;Z;")
+        );
+    }
+    let web = exact_schema::symbol_path("play-fill").expect("portable play");
+    assert!(web.filled && web.d != "M8 19V5L19 12Z");
+    let custom = "icon|plus|0 0 2 2|M0 0L2 0L0 2Z|icons/custom.svg";
+    assert!(encode_symbol(custom)
+        .unwrap()
+        .starts_with("exact-vec:0,0,2,2,1:M0,0;"));
+}
+
+#[test]
 fn android_toolbar_and_drawer_symbols_use_material_geometry() {
     use exact_android::symbols::encode_symbol;
     use exact_schema::{symbol_path, symbol_path_in, SymbolSet};
 
-    assert_eq!(
-        encode_symbol("play-fill").as_deref(),
-        Some("exact-vec:0,0,24,24,3:M8,19;L8,5;L19,12;L8,19;Z;")
-    );
     assert_eq!(
         encode_symbol("filter").as_deref(),
         Some(concat!(
@@ -374,8 +409,7 @@ fn android_toolbar_and_drawer_symbols_use_material_geometry() {
     assert!(gear.contains("Z;M11,20;L12.975,20;"));
     assert!(gear.contains("Z;M12.05,15.5;C"));
 
-    let controls: [(&str, &[&str]); 3] = [
-        ("play-fill", &["play-arrow", "sf/play.fill"]),
+    let controls: [(&str, &[&str]); 2] = [
         ("filter", &["filter-list", "sf/line.3.horizontal.decrease"]),
         ("settings", &["gear", "cog", "sf/gearshape"]),
     ];
