@@ -32,6 +32,7 @@ pub(crate) struct Mounted {
     pub(crate) values: Option<Box<dyn Baked>>,
     pub(crate) dynamic: Option<(
         &'static crate::StyleUnit,
+        Option<crate::StyleColumn>,
         BTreeMap<(u32, StylePropId, bool), BindingsRow>,
     )>,
 }
@@ -71,20 +72,22 @@ impl Mounted {
         written: bool,
         value: Literal<'_>,
     ) -> Option<Declaration> {
-        let (unit, bindings) = self.dynamic.as_ref()?;
+        let (unit, column, bindings) = self.dynamic.as_ref()?;
         let binding = bindings.get(&(node?, prop, written))?;
-        let val = match value {
+        let value = match value {
             Literal::Number(n) => Value::Number(n),
             Literal::Str(s) => Value::str(s),
             Literal::Bool(b) => Value::Bool(b),
         };
-        (unit.parse)(&self.plan, binding, &val).or_else(|| {
-            (prop == StylePropId::LINE_HEIGHT).then_some(())?;
-            match (unit.line_height?.open?)(&self.plan, binding, &val)? {
-                Declaration::Set(v) if unit.missing_environment(prop, v).is_some() => None,
-                d => Some(d),
+        match unit.reader(*column)(&self.plan, binding, &value)? {
+            Declaration::Set(v)
+                if prop == StylePropId::LINE_HEIGHT
+                    && unit.missing_environment(prop, v).is_some() =>
+            {
+                None
             }
-        })
+            d => Some(d),
+        }
     }
 }
 impl Baked for Mounted {
@@ -160,7 +163,8 @@ pub(crate) fn mount_operands(
                 let slot = (index as u32, prop, b.written);
                 if crate::computed::open_style_supported(prop)
                     && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none()
-                    && (links.product.is_none() || unit.prepare(p, &b, false).is_some())
+                    && (links.product.is_none()
+                        || unit.prepare(p, &b, false, links.style_column).is_some())
                 {
                     map.insert(slot, b);
                 } else {
@@ -168,7 +172,7 @@ pub(crate) fn mount_operands(
                 }
             }
         }
-        dynamic = (!map.is_empty()).then_some((unit, map));
+        dynamic = (!map.is_empty()).then_some((unit, links.style_column, map));
     }
     let sheet_headers = links.sheet_headers(p, links.admission_host());
     (paint.is_some() || values.is_some() || dynamic.is_some() || sheet_headers.is_some()).then(
@@ -294,14 +298,14 @@ pub(crate) fn region_value(
     b: &BindingsRow,
     prop: StylePropId,
     v: &Value,
-    unit: Option<&crate::StyleUnit>,
+    styles: crate::regions::Styles<'_>,
 ) -> Option<()> {
-    let names = unit.and_then(|unit| unit.named);
+    let names = styles.and_then(|(unit, _)| unit.named);
     if scalar(prop, v, names).is_some() {
         return Some(());
     }
-    let unit = unit?;
-    match (unit.parse)(p, b, v)? {
+    let (unit, column) = styles?;
+    match unit.reader(column)(p, b, v)? {
         Declaration::Set(value) if unit.missing_environment(prop, value).is_some() => None,
         Declaration::Clear if table_clear(v).is_none() => Some(()),
         Declaration::Clear | Declaration::Set(_) => unit.baked.map(drop),
@@ -391,7 +395,8 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                 {
                     continue;
                 }
-                if let Some(forms) = crate::guarded_forms::<SELECT>(p, &b, unit.parse) {
+                let parse = unit.reader(links.style_column);
+                if let Some(forms) = crate::guarded_forms::<SELECT>(p, &b, parse) {
                     for (v, d) in forms {
                         let value = match d {
                             Declaration::Clear if table_clear(&v).is_some() => None,
@@ -402,7 +407,8 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                         };
                         table.store((prop, b.written), &v, value)?;
                     }
-                } else if (links.product.is_some() && unit.prepare(p, &b, false).is_none())
+                } else if (links.product.is_some()
+                    && unit.prepare(p, &b, false, links.style_column).is_none())
                     || !crate::computed::open_style_supported(prop)
                     || crate::code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_some()
                 {

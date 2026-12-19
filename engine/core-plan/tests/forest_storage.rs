@@ -480,7 +480,7 @@ fn cold_tabs_keep_a_compact_forest_and_initialize_local_slots_on_entry() {
     let lowered = (rlink.lower)(
         admitted.plan(),
         links.body.lower,
-        links.styles,
+        links.styles.map(|unit| (unit, links.style_column)),
         links.columns,
         None,
     )

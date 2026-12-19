@@ -2,7 +2,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use crate::{regions, sites, state, support, theme, StyleUnit};
+use crate::{regions, sites, state, support, theme};
 use exact_plan::Plan;
 
 pub use exact_plan::input::{IntoPlan, PlanInput, PlanRef};
@@ -177,14 +177,12 @@ pub struct ThemeLink {
     /// A dynamic parser may prepare one table for the declarations in a pass.
     pub batch: Option<fn(&Plan, &mut dyn FnMut())>,
     pub colour: for<'p> fn(&'p Plan, &str) -> Option<&'p str>,
-    pub rows: fn(&Plan, &mut [exact_core::keyed::tree::Node<exact_plan::Value>]),
     pub themed: fn(&Plan, exact_core::scene_delta::Field, exact_plan::Value) -> exact_plan::Value,
     pub contextual: bool,
 }
 pub const THEME: ThemeLink = ThemeLink {
     batch: None,
     colour: theme::colour,
-    rows: theme::rows::<false>,
     themed: theme::themed::<false>,
     contextual: false,
 };
@@ -262,7 +260,7 @@ pub type RunLink = fn(
     &mut dyn exact_core_eval::Scope,
 ) -> Result<exact_plan::Value, exact_core_eval::Trap>;
 pub type RegionShape =
-    fn(&Plan, Option<&StyleUnit>, Option<&'static crate::ColumnLink>) -> Result<(), &'static str>;
+    fn(&Plan, regions::Styles<'_>, Option<&'static crate::ColumnLink>) -> Result<(), &'static str>;
 
 /// The entries that keep a keyed region's rows one occurrence at a time.
 #[derive(Clone, Copy)]

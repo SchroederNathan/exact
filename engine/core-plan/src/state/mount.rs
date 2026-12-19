@@ -4,6 +4,25 @@ use super::*;
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 
+pub(super) fn prepare_style(
+    links: crate::Links,
+    p: &Plan,
+    binding: &exact_plan::BindingsRow,
+    field: Field,
+) -> Result<Box<dyn crate::BoundStyle>, String> {
+    let paint = matches!(field, Field::HostStyle(_));
+    links
+        .styles
+        .ok_or("link the computed style")?
+        .prepare(p, binding, paint, links.style_column)
+        .ok_or_else(|| {
+            format!(
+                "unrepresented style alternative for {}",
+                crate::binding_name(binding)
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     admitted: &Admitted<DATA, SELECT>,
@@ -578,6 +597,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         p,
         links.selected_columns::<SELECT>(),
         session.styles.as_deref(),
+        links.theme,
         links.regions.and_then(|r| r.descriptions),
     );
     let mut region = if let Some((parent, cut)) = marker {
@@ -590,7 +610,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         } else {
             None
         };
-        let program = (link.lower)(p, lower, links.styles, columns, template)?;
+        let styles = links.styles.map(|unit| (unit, links.style_column));
+        let program = (link.lower)(p, lower, styles, columns, template)?;
         let (mut link, program) =
             if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
                 crate::lists::cells::select(p, &links, link, program)
@@ -730,18 +751,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 && (paint || matches!(field, Field::Style(..)))
                 && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none()
             {
-                Some(
-                    links
-                        .styles
-                        .ok_or("link the computed style")?
-                        .prepare(p, &b, paint)
-                        .ok_or_else(|| {
-                            format!(
-                                "unrepresented style alternative for {}",
-                                crate::binding_name(&b)
-                            )
-                        })?,
-                )
+                Some(prepare_style(links, p, &b, field)?)
             } else {
                 None
             };

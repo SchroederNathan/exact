@@ -1,5 +1,8 @@
 use exact_plan::{ActionsId, Plan, SlotsId, Value};
 
+#[path = "state/design.rs"]
+mod design;
+
 fn compile(source: &str) -> Plan {
     Plan::decode(&contract::compile(source).unwrap().encode()).unwrap()
 }
@@ -256,4 +259,296 @@ fn bound_rem_box_styles_update_with_root_font_command_and_match_open_parser() {
         session.core().computed_style(stack).unwrap().gap,
         [points(12.0); 2]
     );
+}
+
+#[test]
+fn conditional_height_checks_defaults_at_mount_and_open_writes_at_commit() {
+    let plan = |initial: &str, next: &str| {
+        compile(&format!(
+            r#"component App:
+  state height = "{initial}" persist
+  state tall = true
+  action change:
+    height = "{next}"
+  view:
+    column:
+      if true:
+        text "First" line-height=(tall ? height : "24px")
+"#
+        ))
+    };
+    let missing = exact_core_link::admit(&plan("1.5", "20px"))
+        .unwrap()
+        .missing;
+    assert!(
+        missing.contains_key("regions.style-binding.computed"),
+        "{missing:?}"
+    );
+    let plan = plan("20px", "1.5");
+    let mut session = exact_core_link::boot(
+        &plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
+    let error = session.action(ActionsId(0), &[]).unwrap_err();
+    assert!(format!("{error:?}").contains("MalformedStyle"), "{error:?}");
+    assert_eq!(
+        session.slot(SlotsId(0)).and_then(Value::as_str),
+        Some("20px")
+    );
+}
+
+fn heights(p: &Plan) -> (Vec<Value>, bool) {
+    let binding = p
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    exact_core_plan::LineHeights::known(p, &binding)
+}
+
+fn open_heights(p: &Plan) -> Vec<Value> {
+    let (values, closed) = heights(p);
+    assert!(!closed);
+    values
+}
+
+#[test]
+fn height_templates_map_a_fixed_suffix_without_crossing_two_choices() {
+    let choices = |expr: &str| {
+        let p = compile(&format!(
+            r#"fn named(s: string) -> string = `${{s}}.md`
+component App:
+  state a = true
+  state b = false
+  view:
+    text "Line" line-height={expr}
+"#
+        ));
+        open_heights(&p)
+    };
+    let values = choices(r#"named(a ? "space" : "radius")"#);
+    assert!(values.contains(&Value::str("space.md")));
+    assert!(values.contains(&Value::str("radius.md")));
+    assert!(choices(r#"((a ? "space." : "radius.") + (b ? "md" : "sm"))"#).is_empty());
+}
+
+#[test]
+fn shared_height_choices_do_not_multiply_paths() {
+    use std::fmt::Write;
+    let chain = |steps: usize, offset: usize| {
+        let mut source = String::from(
+            r#"component App:
+  state height = "26px" persist
+  state tall = false
+  action change:
+    let h0 = "space.sm"
+    let h1 = "space.md"
+"#,
+        );
+        for i in 2..=steps {
+            writeln!(source, "    let h{i} = tall ? h{} : h{}", i - 1, i - offset).unwrap();
+        }
+        writeln!(
+            source,
+            "    height = h{steps}\n  view:\n    text \"A\" line-height=height"
+        )
+        .unwrap();
+        open_heights(&compile(&source))
+    };
+    // The same result survives hundreds of aliases without copying either arm.
+    assert_eq!(chain(400, 1), [Value::str("26px"), Value::str("space.md")]);
+    // Crossed dependencies must not enumerate all paths or close a partial result.
+    let values = chain(48, 2);
+    assert_eq!(values.len(), 3);
+    for expected in ["26px", "space.md", "space.sm"] {
+        assert!(values.contains(&Value::str(expected)));
+    }
+}
+
+#[test]
+fn a_height_prefix_survives_other_operands_in_a_choice() {
+    for expr in [
+        r#"(mode == "large" ? "md" : "sm")"#,
+        r#"(!([mode].map((s, i) => s == "").length == 0) ? "md" : "sm")"#,
+        r#"(match option { case some(n) => "md", case none => "sm" })"#,
+    ] {
+        let p = compile(&format!(
+            r#"component App:
+  state mode = "large"
+  state option = some(1)
+  view:
+    text "A" line-height=("space." + {expr})
+"#
+        ));
+        let values = open_heights(&p);
+        for expected in ["space.md", "space.sm"] {
+            assert!(values.contains(&Value::str(expected)), "{expr} {values:?}");
+        }
+    }
+}
+
+#[test]
+fn a_derived_fixed_height_remains_closed() {
+    let p = compile(
+        r#"fn named(s: string) -> string = `space.${s}`
+component App:
+  derive h = named("md")
+  view:
+    text "A" line-height=h
+"#,
+    );
+    assert_eq!(heights(&p), (vec![Value::str("space.md")], true));
+}
+
+#[test]
+fn a_height_read_in_a_cycle_can_still_supply_another_arm() {
+    let p = compile(
+        r#"component App:
+  state a = "space.md" persist
+  state b = "20px"
+  action swap:
+    let t = a
+    a = b
+    b = t
+  view:
+    text "A" line-height=(a != "" ? b : "24px")
+"#,
+    );
+    let values = open_heights(&p);
+    for expected in ["space.md", "20px", "24px"] {
+        assert!(values.contains(&Value::str(expected)), "{values:?}");
+    }
+}
+
+#[test]
+fn interned_action_bodies_leave_room_for_a_distinct_height_writer() {
+    use std::fmt::Write;
+    let mut src = String::from("component App:\n  state height = \"20px\" persist\n");
+    for n in 0..200 {
+        writeln!(src, "  action small{n}:\n    height = \"space.sm\"").unwrap();
+    }
+    src.push_str(
+        "  action large:\n    height = \"space.md\"\n  view:\n    text \"A\" line-height=height\n",
+    );
+    let p = compile(&src);
+    assert_eq!(p.actions[0].body, p.actions[199].body);
+    let values = open_heights(&p);
+    assert_eq!(values, ["20px", "space.sm", "space.md"].map(Value::str));
+}
+
+#[test]
+fn a_large_height_template_spends_budget_on_bytes() {
+    let p = compile(&format!(
+        r#"component App:
+  state query = "md" persist
+  view:
+    text "A" line-height=("{}" + query)
+"#,
+        "x".repeat(65_536)
+    ));
+    assert!(open_heights(&p).is_empty());
+
+    // Small literals also expand quickly when a local is reused on both sides.
+    use std::fmt::Write;
+    let mut src = String::from(
+        r#"component App:
+  state height = "26px" persist
+  action change:
+    let h0 = "x"
+"#,
+    );
+    for i in 0..20 {
+        writeln!(src, "    let h{} = h{i} + h{i}", i + 1).unwrap();
+    }
+    src.push_str("    height = h20\n  view:\n    text \"A\" line-height=height\n");
+    let values = open_heights(&compile(&src));
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0], Value::str("26px"));
+}
+
+#[test]
+fn unrelated_guard_reads_leave_room_for_height_writers() {
+    for numeric in [false, true] {
+        use std::fmt::Write;
+        let mut src = String::from("component App:\n  state height = \"26px\" persist\n");
+        let mut guards = Vec::new();
+        for n in 0..16 {
+            if numeric {
+                writeln!(src, "  state x{n} = {n}").unwrap();
+                guards.push(format!("x{n}"));
+            } else {
+                writeln!(
+                    src,
+                    "  state items{n} = [1]\n  state x{n} = {n}\n  derive set{n} = x{n} > 0"
+                )
+                .unwrap();
+                guards.push(format!("items{n}.length > 0 && set{n}"));
+            }
+        }
+        let guard = if numeric {
+            format!("{} > 0", guards.join(" + "))
+        } else {
+            guards.join(" && ")
+        };
+        for n in 0..512 {
+            writeln!(src, "  action small{n}:\n    height = \"space.sm\"").unwrap();
+        }
+        writeln!(
+            src,
+            r#"  action large:
+    height = "space.md"
+  view:
+    text "A" line-height=({} ? height : "24px")"#,
+            guard
+        )
+        .unwrap();
+        let values = open_heights(&compile(&src));
+        for expected in ["26px", "space.md", "space.sm", "24px"] {
+            assert!(values.contains(&Value::str(expected)), "{values:?}");
+        }
+    }
+}
+
+#[test]
+fn optional_height_reads_keep_the_initial_payload_and_writes() {
+    let p = compile(
+        r#"component App:
+  state size = some("space.md")
+  action change:
+    size = some("space.sm")
+  view:
+    text "A" line-height=(match size { case some(h) => h, case none => "20px" })
+"#,
+    );
+    let values = open_heights(&p);
+    for expected in ["space.md", "space.sm", "20px"] {
+        assert!(values.contains(&Value::str(expected)), "{values:?}");
+    }
+}
+
+#[test]
+fn a_deep_guard_does_not_hide_the_height_of_a_shallower_alias() {
+    use std::fmt::Write;
+    let mut src = String::from(
+        r#"component App:
+  state saved = "space.md" persist
+  derive h0 = saved
+"#,
+    );
+    for n in 0..32 {
+        writeln!(src, "  derive h{} = h{n}", n + 1).unwrap();
+    }
+    src.push_str(
+        r#"  view:
+    text "A" line-height=(h32 != "" ? h8 : "20px")
+"#,
+    );
+    let values = open_heights(&compile(&src));
+    assert!(values.contains(&Value::str("space.md")), "{values:?}");
 }

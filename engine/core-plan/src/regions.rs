@@ -10,9 +10,12 @@ use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_regions::template::{component_scopes, Template};
 use exact_plan::{NodesId, Plan, Value};
 
+// A region without a style unit has no use for a host metric column.
+pub(crate) type Styles<'a> = Option<(&'a crate::StyleUnit, Option<crate::StyleColumn>)>;
+
 pub(crate) type RegionTemplate = fn(
     &Plan,
-    Option<&'static crate::StyleUnit>,
+    Styles<'static>,
     Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str>;
 
@@ -48,7 +51,7 @@ pub struct RegionLinks {
     pub lower: fn(
         &Plan,
         crate::BodyLink,
-        Option<&'static crate::StyleUnit>,
+        Styles<'static>,
         Option<&'static crate::ColumnLink>,
         Option<RegionTemplate>,
     ) -> Result<Box<dyn Any>, String>,
@@ -80,6 +83,14 @@ pub(crate) fn in_forest(
     }
 }
 
+/// Replayed declarations use the same key as their last keyed render.
+pub(crate) fn computed_field(ordinal: u16, field: Field) -> Field {
+    match field {
+        Field::Style(p, written) => Field::border(ordinal, p, written).unwrap_or(field),
+        _ => field,
+    }
+}
+
 type CheckedBindings = alloc::collections::BTreeMap<(u8, u16, bool, u32, u32), Option<Field>>;
 
 fn unread<const ROWS: u32>(b: &exact_plan::BindingsRow) -> bool {
@@ -92,7 +103,7 @@ fn unread<const ROWS: u32>(b: &exact_plan::BindingsRow) -> bool {
 fn classify_binding<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
     b: &exact_plan::BindingsRow,
-    unit: Option<&crate::StyleUnit>,
+    styles: Styles<'_>,
     columns: Option<&'static crate::ColumnLink>,
     checked: &core::cell::RefCell<CheckedBindings>,
 ) -> Result<Option<Field>, &'static str> {
@@ -109,6 +120,8 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
     if let Some(field) = key.and_then(|k| checked.borrow().get(&k).copied()) {
         return Ok(field);
     }
+    let prepare =
+        |paint| styles.and_then(|(unit, column)| unit.prepare_for(p, b, paint, column, true));
     let result = (|| match crate::rule_of(b, columns) {
         Some(Lower::Metadata) => Ok(None),
         Some(Lower::ControlType) => {
@@ -118,7 +131,7 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
             if scalar {
                 return Ok(None);
             }
-            unit.and_then(|unit| unit.prepare(p, b, true))
+            prepare(true)
                 .map(|_| rule.field(b.written))
                 .ok_or("regions.style-binding.computed")
         }
@@ -133,18 +146,18 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
             if let Field::Style(property, _) = f {
                 if !scalar {
                     let closed = super::code::guarded_values::<ROWS>(p, b, |v| {
-                        crate::baked::region_value(p, b, property, &v, unit)
+                        crate::baked::region_value(p, b, property, &v, styles)
                     });
                     if closed.is_none()
                         && (super::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_some()
                             // Regional line heights read live values through the mounted table.
                             || (property == exact_core::style_ir::StylePropId::LINE_HEIGHT
-                                && unit.and_then(|u| u.baked).is_none())
-                            || unit.and_then(|u| u.prepare(p, b, false)).is_none())
+                                && styles.and_then(|(u, _)| u.baked).is_none())
+                            || prepare(false).is_none())
                     {
                         return Err("regions.style-binding.computed");
                     }
-                    f = Field::border(b.id, property, b.written).unwrap_or(f);
+                    f = computed_field(b.id, f);
                 }
             }
             Ok(Some(f))
@@ -182,7 +195,7 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
 /// and component calls an arm can declare.
 pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    unit: Option<&'static crate::StyleUnit>,
+    styles: Styles<'static>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str> {
     let checked = core::cell::RefCell::new(CheckedBindings::new());
@@ -199,13 +212,13 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
             None
         },
         move |p, n| selected_layout_kind::<LISTS, ROWS>(p, n),
-        move |p, b| classify_binding::<LISTS, ROWS>(p, b, unit, columns, &checked),
+        move |p, b| classify_binding::<LISTS, ROWS>(p, b, styles, columns, &checked),
     )
 }
 
 pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    styles: Option<&crate::StyleUnit>,
+    styles: Styles<'_>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str> {
     let checked = core::cell::RefCell::new(CheckedBindings::new());
@@ -224,7 +237,7 @@ pub(super) fn check<const LISTS: bool, const ROWS: u32>(
 pub(super) fn lower<const ROWS: u32>(
     p: &Plan,
     body: crate::BodyLink,
-    styles: Option<&'static crate::StyleUnit>,
+    styles: Styles<'static>,
     columns: Option<&'static crate::ColumnLink>,
     template: Option<RegionTemplate>,
 ) -> Result<Box<dyn Any>, String> {

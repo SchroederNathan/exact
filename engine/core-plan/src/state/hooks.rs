@@ -540,25 +540,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else {
             Vec::new()
         };
-        let mut mounted_slots: Vec<(SlotId, exact_plan::NodesId, Option<Context<Value>>)> =
-            Vec::new();
+        let mut mounted_slots = Vec::new();
         {
             let reader = self.core.reader();
             let mut stack: Vec<SlotId> = roots.iter().copied().rev().collect();
             while let Some(slot) = stack.pop() {
-                if let Some((id, ctx)) = self.occurrence(slot) {
-                    mounted_slots.push((slot, exact_plan::NodesId(*id), Some(ctx.clone())));
-                } else if let Some(id) = self.mounted.node(slot) {
-                    mounted_slots.push((slot, id, None));
-                } else if let Some(id) = self
-                    .core
-                    .declaration(slot)
-                    .filter(|&id| id != crate::lists::VIEW)
-                {
-                    mounted_slots.push((slot, exact_plan::NodesId(id), None));
+                if let Some(id) = self.node_site(slot) {
+                    if id.0 != crate::lists::VIEW {
+                        mounted_slots.push((slot, id));
+                    }
                 } else if !stateful && slot.generation == 0 {
                     if let Some(id) = order.get(slot.slot as usize) {
-                        mounted_slots.push((slot, *id, None));
+                        mounted_slots.push((slot, *id));
                     }
                 }
                 let order = reader.child_order(slot);
@@ -579,8 +572,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             Option<exact_core::style_ir::StyleOperand>,
         )> = Vec::new();
         let mut dynamic = Vec::new();
+        let mut rows = Vec::new();
+        let mut prepared = BTreeMap::new();
         let mut labels = Vec::new();
-        for (slot, node_id, ctx) in &mounted_slots {
+        for (slot, node_id) in &mounted_slots {
             let node = p.node(*node_id);
             for b_id in node.bindings.iter() {
                 let b = p.binding(b_id);
@@ -628,40 +623,52 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else if let (Some(field), Some(eval), Some(state)) =
                     (rule.field(b.written), run, self.state.as_ref())
                 {
+                    // Row fields follow the last committed render, including moves and
+                    // replacements. Handler-free rows have no item scope to evaluate again.
+                    let cached = crate::regions::computed_field(b.id, field);
+                    if let Some((_, value)) = state.region.as_ref().and_then(|region| {
+                        self.instances(region, *slot)
+                            .fields(*slot)
+                            .iter()
+                            .rfind(|(f, _)| *f == cached)
+                    }) {
+                        rows.push((*slot, cached, value.clone()));
+                        continue;
+                    }
                     let body = lower(&p.code_at(b.expr))?;
                     let mut image = Image::<DATA>::new(state, &changes);
-                    if let Some(ctx) = ctx {
+                    if let Some((_, ctx)) = self.occurrence(*slot) {
                         image.context = ctx.clone();
                     }
                     let value = match eval(&body, p, &mut image) {
                         Err(e) if e.refused() && field.unsets_on_refusal() => None,
                         v => Some(v.map_err(|e| format!("binding {}: {e:?}", b_id.0))?),
                     };
-                    let forms = if SELECT & crate::BOUND_STYLE != 0
+                    let value = if SELECT & crate::BOUND_STYLE != 0
+                        && matches!(field, Field::Style(..) | Field::HostStyle(_))
                         && self.core.declaration(*slot).is_none()
                     {
-                        let paint = matches!(field, Field::HostStyle(_));
-                        links.styles.and_then(|u| u.prepare(p, &b, paint))
+                        prepared.insert((*slot, b_id), mount::prepare_style(links, p, &b, field)?);
+                        value
+                    } else if let Some(t) = links.theme {
+                        value.map(|v| (t.themed)(p, field, v))
                     } else {
-                        None
+                        value
                     };
-                    let value = match links.theme {
-                        Some(t) if forms.is_none() => value.map(|v| (t.themed)(p, field, v)),
-                        _ => value,
-                    };
-                    dynamic.push((*slot, field, value, forms));
+                    dynamic.push((*slot, field, value, b_id));
                 }
             }
         }
         let baked = styles.and_then(|s| s.values());
         let columns = links.selected_columns::<SELECT>();
+        let publish_row = crate::field::repeated::<SELECT>(p, columns, styles, links.theme, None);
         let mounted = &mut self.mounted;
         let mut journal = Vec::new();
         self.core
             .turn(|turn| {
                 turn.with_baked_styles(baked, |turn| {
                     if next_styles.is_some() {
-                        for (slot, id, _) in &mounted_slots {
+                        for (slot, id) in &mounted_slots {
                             turn.set_body_paint(
                                 *slot,
                                 next_paint.is_some_and(|p| p.reads_body(id.0)),
@@ -674,8 +681,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     for (slot, prop, val) in updates {
                         turn.set_style_value(slot, prop, val)?;
                     }
-                    for (slot, field, val, forms) in dynamic {
-                        match forms {
+                    for (slot, field, value) in rows {
+                        publish_row(field, turn, slot, value.as_ref())?;
+                    }
+                    for (slot, field, val, binding) in dynamic {
+                        match prepared.get(&(slot, binding)) {
                             Some(forms) => forms.publish(
                                 p,
                                 next_paint,
@@ -713,6 +723,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             self.styles = styles;
         }
         if let Some(state) = self.state.as_mut() {
+            // Later actions must see the new alternatives, even those that were inactive
+            // during replay. Keep the old choices until every publication has succeeded.
+            if !prepared.is_empty() {
+                for binding in &mut state.graph.bindings {
+                    if let Destination::Style(style) = &mut binding.target {
+                        if let Some(forms) = prepared.remove(&(style.0, style.4)) {
+                            style.2 = forms;
+                        }
+                    }
+                }
+            }
             state.theme = links.theme;
             if let Some(region) = &mut state.region {
                 region.reads.invalidate();

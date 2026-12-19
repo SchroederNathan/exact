@@ -74,7 +74,8 @@ pub struct StyleUnit {
 #[derive(Clone, Copy)]
 pub struct LineHeights {
     pub(crate) open: Option<StyleLink>,
-    prepare: fn(&StyleUnit, &Plan, &BindingsRow) -> Option<Binding>,
+    prepare:
+        fn(&StyleUnit, &Plan, &BindingsRow, Option<crate::StyleColumn>, bool) -> Option<Binding>,
 }
 
 impl LineHeights {
@@ -91,6 +92,29 @@ impl LineHeights {
             open: Some(reader),
             prepare: StyleUnit::prepare_height::<true, true>,
         }
+    }
+    /// Collect authored line heights and report whether the list is exhaustive.
+    /// A restored setting can still read its initializer and the plan's literal writes.
+    pub fn known(p: &Plan, b: &BindingsRow) -> (Vec<Value>, bool) {
+        let (values, closed) = Self::collect(p, b);
+        (values.into_iter().map(|(v, _)| v).collect(), closed)
+    }
+
+    // A slot initializer can reach the first mount. Writes to an open slot
+    // are checked when the action publishes and may roll back independently.
+    fn collect(p: &Plan, b: &BindingsRow) -> (Vec<(Value, bool)>, bool) {
+        let mut values = Vec::new();
+        let closed = guarded_values::<{ crate::GUARD_CALLS }>(p, b, |v| {
+            values.push((v, true));
+            Some(())
+        })
+        .or_else(|| {
+            values.clear();
+            let expr = crate::code::value_expr(p, b)?;
+            HeightReads::default().heights::<false>(p, expr, None, &mut values)
+        })
+        .is_some();
+        (values, closed)
     }
     pub fn needs_theme(p: &Plan) -> bool {
         p.theme.iter().any(|row| matches!(row.kind, 1 | 2))
@@ -145,45 +169,86 @@ impl StyleUnit {
         }
     }
 
-    pub(crate) fn prepare(&self, p: &Plan, b: &BindingsRow, paint: bool) -> Option<Binding> {
+    pub(crate) fn prepare(
+        &self,
+        p: &Plan,
+        b: &BindingsRow,
+        paint: bool,
+        column: Option<crate::StyleColumn>,
+    ) -> Option<Binding> {
+        self.prepare_for(p, b, paint, column, false)
+    }
+
+    pub(crate) fn prepare_for(
+        &self,
+        p: &Plan,
+        b: &BindingsRow,
+        paint: bool,
+        column: Option<crate::StyleColumn>,
+        mounted: bool,
+    ) -> Option<Binding> {
         let bind = (if paint { self.paint?.bind } else { self.bind })?;
         if !paint && b.id == crate::vocab::StyleId::LineHeight as u16 {
             if let Some(readers) = self.line_height {
-                return (readers.prepare)(self, p, b);
+                return (readers.prepare)(self, p, b, column, mounted);
             }
         }
         bind(p, b, self.parse)
+    }
+
+    pub(crate) fn reader(
+        &self,
+        column: Option<crate::StyleColumn>,
+    ) -> impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration> {
+        let (metric, parse) = (self.metric, self.parse);
+        let open = self.line_height.and_then(|reader| reader.open);
+        move |p, b, v| {
+            if b.id != crate::vocab::StyleId::LineHeight as u16 {
+                return parse(p, b, v);
+            }
+            column
+                .and_then(|c| metric?(p, b, v, c))
+                .or_else(|| parse(p, b, v))
+                .or_else(|| open?(p, b, v))
+        }
     }
 
     fn prepare_height<const OPEN: bool, const THEMED: bool>(
         &self,
         p: &Plan,
         b: &BindingsRow,
+        column: Option<crate::StyleColumn>,
+        mounted: bool,
     ) -> Option<Binding> {
-        if guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_some() {
-            return self.bind?(p, b, self.parse);
-        }
-        let open_height = if let Some(value) = crate::fixed_template(p, b) {
-            match (self.parse)(p, b, &value)? {
-                Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {
-                    None
-                }
-                Declaration::Clear => None,
+        let parse = self.reader(column);
+        let (known, closed) = LineHeights::collect(p, b);
+        let mut forms = Alternatives::default();
+        for (v, initial) in known {
+            let d = parse(p, b, &v)?;
+            match d {
+                Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {}
+                Declaration::Clear => {}
+                // Only direct sites journal invalid declarations. Regional sites
+                // must be able to mount every known default and closed choice.
+                Declaration::Invalid(_) if !mounted || (!closed && !initial) => {}
                 _ => return None,
             }
-        } else {
-            if !OPEN
-                || (!THEMED && LineHeights::needs_theme(p))
-                || (self.named.is_none() && may_return_unit(p, b, "rem"))
-            {
-                return None;
+            if closed {
+                forms.insert(v, d)?;
             }
-            self.line_height?.open
-        };
+        }
+        if closed {
+            return Some(Box::new(forms));
+        }
+        if !OPEN
+            || (!THEMED && LineHeights::needs_theme(p))
+            || (self.named.is_none() && may_return_unit(p, b, "rem"))
+        {
+            return None;
+        }
         Some(Box::new(DynamicStyle {
             binding: *b,
-            parse: self.parse,
-            open_height,
+            parse,
             tracked: None,
         }))
     }
@@ -247,28 +312,15 @@ pub(crate) struct Alternatives {
     strings: BTreeMap<String, Declaration>,
 }
 
-/// Whether an open (unbounded) runtime style expression can be parsed dynamically by
-/// the dynamic style link (`exact_core_link::parse_style`). Display, overflow, grid
-/// templates, and shorthand keep closed admission so layout solver selection stays exact.
-pub fn open_style_supported(p: P) -> bool {
-    p.limit().is_some()
-        || p.scroll_spacing()
-        || p.padding_side().is_some()
-        || p.margin_side().is_some()
+/// Box properties accepted by both open bindings and the closed declaration parser.
+pub fn open_box_style_supported(p: P) -> bool {
+    // Letter spacing is font-relative but uses the text setter.
+    (p.font_relative_length() && p != P::LETTER_SPACING)
         || p.border_style_side().is_some()
         || p.border_width_side().is_some()
         || matches!(
             p,
-            P::WIDTH
-                | P::HEIGHT
-                | P::ROW_GAP
-                | P::COLUMN_GAP
-                | P::TOP
-                | P::RIGHT
-                | P::BOTTOM
-                | P::LEFT
-                | P::FLEX_BASIS
-                | P::SHRINK
+            P::SHRINK
                 | P::FLEX_GROW
                 | P::BOX_SIZING
                 | P::APPEARANCE
@@ -280,7 +332,22 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::ALIGN_CONTENT
                 | P::JUSTIFY
                 | P::POSITION
-                | P::COLOR
+                | P::WHITE_SPACE
+                | P::TEXT_OVERFLOW
+                | P::TEXT_DECORATION
+                | P::TEXT_TRANSFORM
+                | P::OPACITY
+        )
+}
+
+/// Whether an open (unbounded) runtime style expression can be parsed dynamically by
+/// the dynamic style link (`exact_core_link::parse_style`). Display, overflow, grid
+/// templates, and shorthand keep closed admission so layout solver selection stays exact.
+pub fn open_style_supported(p: P) -> bool {
+    open_box_style_supported(p)
+        || matches!(
+            p,
+            P::COLOR
                 | P::FONT_SIZE
                 | P::LINE_HEIGHT
                 | P::FONT_STYLE
@@ -296,16 +363,11 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::ASPECT_RATIO
                 | P::LETTER_SPACING
                 | P::LINE_CLAMP
-                | P::WHITE_SPACE
-                | P::TEXT_OVERFLOW
-                | P::TEXT_DECORATION
                 | P::OVERFLOW_WRAP
                 | P::HYPHENS
                 | P::TEXT_WRAP_STYLE
                 | P::TEXT_BOX_TRIM
                 | P::TEXT_BOX_EDGE
-                | P::TEXT_TRANSFORM
-                | P::OPACITY
         )
 }
 
@@ -332,7 +394,6 @@ fn dynamic_style(
         Box::new(DynamicStyle {
             binding: *b,
             parse,
-            open_height: None,
             tracked,
         }) as Binding
     })
@@ -386,6 +447,15 @@ fn strip_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
 pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<Declaration> {
     let resolved = crate::theme::line_height(p, value);
     open_line_height(resolved.as_ref().unwrap_or(value))
+}
+
+mod heights;
+use heights::HeightReads;
+
+pub(crate) fn fixed_code(p: &Plan, code: exact_plan::Code) -> Option<Value> {
+    let mut values = Vec::new();
+    HeightReads::default().heights::<true>(p, code, None, &mut values)?;
+    Some(values.pop()?.0)
 }
 
 /// Read live px and rem lengths, numeric factors, normal and inherited clears.
@@ -809,14 +879,13 @@ fn choice_scalar(d: &Declaration, height: bool) -> Result<u32, CoreFault> {
     }
 }
 
-struct DynamicStyle {
+struct DynamicStyle<F> {
     binding: BindingsRow,
-    parse: StyleLink,
-    open_height: Option<StyleLink>,
+    parse: F,
     tracked: Option<(u16, bool)>,
 }
 
-impl BoundStyle for DynamicStyle {
+impl<F: Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>> BoundStyle for DynamicStyle<F> {
     fn publish(
         &self,
         plan: &Plan,
@@ -831,16 +900,7 @@ impl BoundStyle for DynamicStyle {
         let d = if matches!(value, Value::Option(None)) {
             Declaration::Clear
         } else {
-            (self.parse)(plan, &self.binding, value)
-                .or_else(|| {
-                    let read = self.open_height?;
-                    read(plan, &self.binding, value).or_else(|| {
-                        let word = literal::Literal::Str(value.as_str()?);
-                        turn.baked_style(None, P::LINE_HEIGHT, self.binding.written, word)
-                            .map(Declaration::Set)
-                    })
-                })
-                .ok_or(CoreFault::InvalidPlan)?
+            (self.parse)(plan, &self.binding, value).ok_or(CoreFault::InvalidPlan)?
         };
         if let Some((id, height)) = self.tracked {
             let scalar = choice_scalar(&d, height)?;
@@ -873,6 +933,15 @@ pub fn bind_guarded_border(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Optio
 struct BorderBinding(u16, bool, Alternatives);
 
 impl Alternatives {
+    fn insert(&mut self, value: Value, d: Declaration) -> Option<()> {
+        match value {
+            Value::Option(None) => self.none.replace(d),
+            Value::Number(n) => self.numbers.insert(n.to_bits(), d),
+            s => self.strings.insert(s.as_str()?.to_owned(), d),
+        };
+        Some(())
+    }
+
     fn get(&self, value: &Value) -> Result<&Declaration, CoreFault> {
         match value {
             Value::Option(None) => self.none.as_ref(),
@@ -955,21 +1024,20 @@ impl Declaration {
 pub(crate) fn alternatives<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
-    parse: StyleLink,
+    parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Alternatives> {
     let mut out = Alternatives::default();
     guarded_values::<SELECT>(p, b, |v: Value| {
         let d = parse(p, b, &v)?;
-        // A repeated tree may allocate intervening view identities.
-        if matches!(d, Declaration::Invalid(_)) && !p.regions.is_empty() {
+        // Direct heights keep their view number in the binding graph. Rows
+        // reject invalid heights in region_value before mounting.
+        if matches!(d, Declaration::Invalid(_))
+            && !p.regions.is_empty()
+            && b.id != crate::vocab::StyleId::LineHeight as u16
+        {
             return None;
         }
-        match v {
-            Value::Option(None) => out.none.replace(d),
-            Value::Number(n) => out.numbers.insert(n.to_bits(), d),
-            s => out.strings.insert(s.as_str()?.to_owned(), d),
-        };
-        Some(())
+        out.insert(v, d)
     })?;
     Some(out)
 }
@@ -993,7 +1061,7 @@ pub fn forms(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Vec<(Value, 
 pub fn guarded_forms<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
-    parse: StyleLink,
+    parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Vec<(Value, Declaration)>> {
     let a = alternatives::<SELECT>(p, b, parse)?;
     let numbers = a

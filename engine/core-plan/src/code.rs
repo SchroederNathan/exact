@@ -353,7 +353,7 @@ pub fn resource_evaluation_order(plan: &exact_plan::Plan) -> Result<Vec<usize>, 
         .collect())
 }
 
-const MAX_CHOICE_DEPTH: usize = 32;
+pub(crate) const MAX_CHOICE_DEPTH: usize = 32;
 
 mod domain {
     use super::Scan;
@@ -474,7 +474,7 @@ mod domain {
             .collect()
     }
 
-    pub(super) fn alternative_body(p: &Plan, id: u32) -> Option<exact_plan::Code> {
+    pub(crate) fn alternative_body(p: &Plan, id: u32) -> Option<exact_plan::Code> {
         let row = p.derives.get(id as usize)?;
         // The evaluator substitutes the caller's argument for a component prop.
         if row.unsettled && p.component_prop(id).is_some() {
@@ -695,16 +695,20 @@ mod domain {
             return values.into_iter().try_for_each(add);
         };
         let row = p.slot(slot);
-        if Some(slot) == p.router || row.owner.is_some() || (strict_slots && host_supplied(p, slot))
+        let height = b.kind == exact_plan::BindingKind::Style
+            && b.id == crate::vocab::StyleId::LineHeight as u16;
+        if Some(slot) == p.router
+            || row.owner.is_some()
+            || ((height || strict_slots) && host_supplied(p, slot))
         {
             return None;
         }
-        let initial = Scan::scalar(&p.code_at(p.slot(slot).init))?;
-        add(match initial {
-            crate::code::Value::Number(n) => Value::Number(n),
-            crate::code::Value::Str(s) => Value::str(p.str(s)),
+        let init = p.code_at(row.init);
+        match Scan::scalar(&init) {
+            Some(super::Value::Number(n)) => add(Value::Number(n))?,
+            Some(super::Value::Str(s)) => add(Value::str(p.str(s)))?,
             _ => return None,
-        })?;
+        }
         'writers: for action in p
             .actions
             .iter()
@@ -734,7 +738,10 @@ mod domain {
                 if op == Opcode::StoreSlot && args[0] == u64::from(slot.0) {
                     add(last.take()?)?;
                 }
-                last = literal(p, op, args[0]);
+                // An inlined helper drops its parameters but leaves the result on the stack.
+                if !height || op != Opcode::DropLocal {
+                    last = literal(p, op, args[0]);
+                }
             }
         }
         Some(())
@@ -793,6 +800,7 @@ mod domain {
     }
 }
 
+pub(crate) use domain::alternative_body;
 pub use domain::{display_toggles, literal_numbers, optional_displays};
 pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
 
@@ -1305,56 +1313,8 @@ pub fn closed_values(
 /// A helper can construct a fixed CSS expression after lowering its arguments
 /// to locals. Evaluate only straight-line templates with the plan's own text
 /// conversions. The emitted guard still compares the entire runtime string.
-pub fn fixed_template(
-    p: &exact_plan::Plan,
-    b: &exact_plan::BindingsRow,
-) -> Option<exact_plan::Value> {
-    use exact_core_eval::{op, Scope, Step, Trap};
-    use exact_plan::{Opcode, Stdlib, Value};
-    struct Closed;
-    impl Scope for Closed {
-        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
-            Err(Trap::Malformed { pc })
-        }
-        fn executable(&self, _: u32) -> Option<alloc::rc::Rc<[Step]>> {
-            None
-        }
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            None
-        }
-    }
-    let code = p.code_at(b.expr);
-    let mut reader = exact_plan::bytes::Reader::new(&code);
-    let mut steps = Vec::new();
-    let mut joined = false;
-    while !reader.is_empty() {
-        let pc = reader.position();
-        let (opcode, [mut operand, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
-        // Select only the template instructions. A product never links the dynamic resolver.
-        let run: fn(&mut exact_core_eval::Frame<'_>, &Step) -> Result<(), Trap> = match opcode {
-            Opcode::Number => op::number,
-            Opcode::Str => op::string,
-            Opcode::BindLocal => op::bind,
-            Opcode::LoadLocal => op::local,
-            Opcode::DropLocal => op::drop_local,
-            Opcode::Neg => op::neg,
-            Opcode::Return => op::finish,
-            Opcode::Call if operand == Stdlib::ToString as u64 => {
-                operand = Stdlib::ToString.arity() as u64;
-                exact_core_eval::calls::to_string
-            }
-            Opcode::Concat => {
-                joined = true;
-                op::concat
-            }
-            _ => return None,
-        };
-        steps.push(Step { run, pc, operand });
-    }
-    if !joined {
-        return None;
-    }
-    exact_core_eval::run(&steps, p, &mut Closed).ok()
+pub fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<exact_plan::Value> {
+    crate::computed::fixed_code(p, b.expr)
 }
 
 /// [`closed_values`] with the selected guard calls and display option matches.

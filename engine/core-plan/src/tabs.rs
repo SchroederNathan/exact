@@ -136,21 +136,6 @@ pub(crate) fn panel_sites(p: &Plan) -> Vec<u32> {
             .map(|id| p.binding(id))
             .filter(move |b| b.kind == BindingKind::Prop && b.id == prop as u16)
     };
-    let enclosing = |n: NodesId| {
-        let node = p.node(n);
-        if node.parent.is_some() {
-            return node.parent;
-        }
-        let mut arm = node.arm;
-        while let Some(a) = arm {
-            let region = p.region(p.arm(a).region);
-            if region.parent.is_some() {
-                return region.parent;
-            }
-            arm = region.arm;
-        }
-        None
-    };
     let panel = |n: NodesId| {
         let role = bound(n, PropId::AccessibilityRole).last();
         let role = role.and_then(|b| {
@@ -164,12 +149,12 @@ pub(crate) fn panel_sites(p: &Plan) -> Vec<u32> {
         if role.map(|id| p.str(StrId(id))) != Some("tabpanel") {
             return false;
         }
-        let mut at = enclosing(n);
+        let mut at = crate::sites::enclosing(p, n);
         while let Some(a) = at {
             if bound(a, PropId::NavigationKey).next().is_some() {
                 return bound(a, PropId::NavigationBack).next().is_some();
             }
-            at = enclosing(a);
+            at = crate::sites::enclosing(p, a);
         }
         false
     };
@@ -419,7 +404,7 @@ impl Sole for Holes<'_, '_> {
 fn lower<const ROWS: u32, const WINDOWS: bool>(
     p: &Plan,
     body: crate::BodyLink,
-    styles: Option<&'static crate::StyleUnit>,
+    styles: crate::regions::Styles<'static>,
     columns: Option<&'static crate::ColumnLink>,
     template: Option<crate::regions::RegionTemplate>,
 ) -> Result<Box<dyn Any>, String> {
