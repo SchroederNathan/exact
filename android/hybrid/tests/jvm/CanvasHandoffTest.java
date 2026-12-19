@@ -408,6 +408,43 @@ final class CanvasHandoffTest {
         freshTap();
     }
 
+    private void hiddenPlacementFling(boolean cover) {
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        VelocityTracker.yForTest.put(7, -400f);
+        retire();
+        send(ACTION_UP, 11, 100, -1, 0);
+        var frame = canvas.frameForTest;
+        scene.setRevision(scene.getRevision() + 1);
+        publishList(false, true);
+        expect(frame != null && list.getScrollY() == 40 && sent.stream().noneMatch(
+                r -> r.getCompleted() || Integer.valueOf(7).equals(r.getSequence())),
+                "the correction must wait for the fling " + sent);
+
+        var route = scene.getNodes().get(1);
+        if (cover) route.setFlags(route.getFlags() | FLAG_COVERED);
+        else list.setInert(true);
+        canvas.onSceneUpdated();
+        var epochs = sent.stream().filter(r -> Integer.valueOf(0).equals(r.getSequence()))
+                .map(ListReport::getEpoch).toList();
+        var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
+        expect(epochs.equals(List.of(1, 1)) && ends.equals(List.of(40f)) && canvas.frameForTest == null,
+                "the hidden list must settle once before the next frame " + sent);
+        var answers = sent.stream().filter(r -> Integer.valueOf(7).equals(r.getSequence())).toList();
+        expect(answers.size() == 1 && !answers.get(0).getCancelled() && answers.get(0).getRun() == 11
+                && answers.get(0).getApplied() == 12f && answers.get(0).getOffset() == 52f
+                && list.getScrollY() == 52f, "lost or repeated correction " + sent);
+
+        var settled = List.copyOf(sent);
+        route.setFlags(route.getFlags() & ~FLAG_COVERED);
+        list.setInert(false);
+        canvas.onSceneUpdated();
+        frame.run();
+        expect(sent.equals(settled) && reports.isEmpty() && list.getScrollY() == 52f
+                && moves.equals(List.of(40f)) && canvas.frameForTest == null, "late frame moved the list " + sent);
+        freshTap();
+    }
+
     private void flingAfterLift() {
         VelocityTracker.yForTest.put(7, -400f);
         retire();
@@ -504,6 +541,28 @@ final class CanvasHandoffTest {
                 && ends.equals(windowed ? List.of(40f) : List.of())
                 && reports.equals(windowed ? List.of() : List.of(40f)),
                 "claimed gesture must settle the drag once " + sent);
+    }
+
+    private void hiddenFlingWithReportInFlight() {
+        list.setQuietHi(30);
+        VelocityTracker.yForTest.put(7, -400f);
+        owner(ACTION_DOWN, 316);
+        owner(ACTION_MOVE, 260);
+        owner(ACTION_MOVE, 240);
+        owner(ACTION_UP, 240);
+        var frame = canvas.frameForTest;
+        expect(frame != null && moves.equals(List.of(40f, 60f)) && reports.equals(List.of(40f)),
+                "expected a fling with its second sample deferred");
+        list.setInert(true);
+        canvas.onSceneUpdated();
+        expect(canvas.frameForTest == null, "inert list kept its fling");
+        list.setInert(false);
+        canvas.onSceneUpdated();
+        frame.run();
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(reports.equals(List.of(40f)) && list.getScrollY() == 60 && canvas.frameForTest == null,
+                "the hidden fling replayed its deferred sample");
+        freshTap();
     }
 
     private void directGestureWithReportInFlight() {
@@ -1167,12 +1226,15 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().sheetRemovedDuringSnap();
         new CanvasHandoffTest().sheetRemovedAfterLift();
         new CanvasHandoffTest().flingAfterLift();
+        new CanvasHandoffTest().hiddenPlacementFling(true);
+        new CanvasHandoffTest().hiddenPlacementFling(false);
         new CanvasHandoffTest().sheetTakeover();
         new CanvasHandoffTest().cancelledOwnerSnap();
         new CanvasHandoffTest().cancelledOwnerFling();
         new CanvasHandoffTest().cancelledSecondary();
         new CanvasHandoffTest().cancelledSheetOwner();
         new CanvasHandoffTest().cancelledDrag();
+        new CanvasHandoffTest().hiddenFlingWithReportInFlight();
         new CanvasHandoffTest().interruptGlide(false, true, false);
         new CanvasHandoffTest().interruptGlide(false, true, true);
         new CanvasHandoffTest().interruptGlide(true, true, true);

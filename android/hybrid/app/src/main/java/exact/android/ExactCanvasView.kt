@@ -195,9 +195,11 @@ class ExactCanvasView(
         if (CANVAS_REFRESH) validateRefresh()
         syncGesturesFromScene()
         fling.reconcile()
-        if (activeScrollId != 0 && (downHit?.live(scene, activeScrollId) == false ||
-                (edgeOwner != null && scene.nodes[activeScrollId]?.inputToken !== edgeOwner) ||
-                scene.isHiddenByCoverOrInert(activeScrollId, renderRootOverride))) {
+        val hidden = activeScrollId != 0 && scene.isHiddenByCoverOrInert(activeScrollId, renderRootOverride)
+        if (activeScrollId != 0 && (hidden || downHit?.live(scene, activeScrollId) == false ||
+                (edgeOwner != null && scene.nodes[activeScrollId]?.inputToken !== edgeOwner))) {
+            // A report in flight can finish after the same mount becomes visible again.
+            if (hidden) reports.discard(activeScrollId)
             finishPlacementDrag()
             if (dragging) {
                 releaseEdges()
