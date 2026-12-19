@@ -396,6 +396,9 @@ struct ProbeEntry {
   (host.subviews.first { $0 is SessionView } as? SessionView)?.observed
 }
 @MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
+@MainActor func reportKeyboardResize(_ view: SessionView, source: UIView, changed: Bool) {
+  if source !== view { view.ownerResizes.append((ObjectIdentifier(source), changed)) }
+}
 @MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }
 @MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool { route == 1 }
 func bindLinkDestination(_: SessionView, _: UIView) {}
@@ -455,6 +458,7 @@ final class SessionView: UIView {
   var contentRect: CGRect { bounds }
   var queries: [UInt32] = []
   var refreshes = 0
+  var ownerResizes: [(ObjectIdentifier, Bool)] = []
   var onOwnerRefresh: ((Float) -> Void)?
   var takes = 0
   var refusals: [String] = []
@@ -770,6 +774,11 @@ struct FoldHostProbeMain {
     verifyControllerMinimum(view, controller)
     verifyNativeChain(view, content)
     verifyDocumentChain()
+    // Dialogs use the same sample transport without joining the routed owner transaction.
+    view.ownerResizes.removeAll()
+    let direct = view.submitControllerSample(controller, content, 7, 2, view.session!,
+      safe: content.safeAreaInsets, cover: false)
+    check(direct == 1 && view.ownerResizes.isEmpty, "shared sample claimed an owner transaction")
     let beforeBurst = probe_owner_calls()
     let beforeTakes = view.takes
     for i in 0..<8 {
@@ -788,6 +797,8 @@ struct FoldHostProbeMain {
     check(burst == 1 && view.takes == beforeTakes + 1, "duplicate owner reports: \(burst)")
     check(probe_owner().safe_area.top == 68, "owner used intermediate geometry")
     check(probe_owner_keyboard() == 20, "keyboard inside the controller band was lost")
+    check(view.ownerResizes.count == 1 && view.ownerResizes.first?.0 == ObjectIdentifier(content)
+      && view.ownerResizes.first?.1 == true, "missing changed owner resize")
     view.observed = .zero
     view.top = 47
     content.safeAreaInsetsDidChange()
@@ -1052,6 +1063,7 @@ struct FoldHostProbeMain {
     let beforeOwner = view.takes
     for top: Float in [106, 47, 0] {
       let beforeRefresh = view.refreshes
+      view.ownerResizes.removeAll()
       view.queries.removeAll()
       view.terms.overlap.top = top
       content.layoutSubviews()
@@ -1064,6 +1076,8 @@ struct FoldHostProbeMain {
           && neighbor.adjustedContentInset.top == neighborTop && neighbor.contentOffset == neighborOrigin,
         "one controller moved another controller's rows")
       check(view.takes == beforeOwner && probe_owner().cover == 1, "unexpected cover revision")
+      check(view.ownerResizes.count == 1 && view.ownerResizes.first?.1 == false,
+        "idle owner claimed a resize")
       check(port.adjustedContentInset.top == max(nativeTop, CGFloat(top)) && port.contentOffset == portOrigin,
         "idle owner changed the reading position or left stale content")
       check(port.verticalScrollIndicatorInsets.top == max(0, CGFloat(top) - port.safeAreaInsets.top),

@@ -444,6 +444,24 @@ pub fn compile_seeds(
             "rotation waited for the next turn",
         ),
         (
+            "controller_sample_joins_keyboard",
+            "    return submit(&depth)",
+            "    let result = submit(&depth)\n    reportKeyboardResize(self, source: content, changed: result > 0)\n    return result",
+            "shared sample claimed an owner transaction",
+        ),
+        (
+            "owner_resize_missing",
+            "reportKeyboardResize(self, source: content, changed: result > 0)",
+            "_ = result",
+            "missing changed owner resize",
+        ),
+        (
+            "owner_resize_always",
+            "reportKeyboardResize(self, source: content, changed: result > 0)",
+            "reportKeyboardResize(self, source: content, changed: true)",
+            "idle owner claimed a resize",
+        ),
+        (
             "window_depth",
             "content.bounds.intersection(content.convert(rect, from: host)).height",
             "content.convert(content.bounds, to: host).intersection(rect).height",
