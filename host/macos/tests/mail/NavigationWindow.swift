@@ -128,6 +128,23 @@ extension ExactMacAppDelegate {
           window.firstResponder === draft.textArea,
           abs(draft.convert(draft.bounds, to: pane).minY - top) <= 0.5
         else { fatalError("Shift-Tab did not expose the draft below the toolbar") }
+        func draftTop() -> CGFloat { draft.convert(draft.bounds, to: pane).minY }
+        func send(_ command: String) {
+          precondition(host.performAccessiblePress(find(command)!))
+          until(command) { window.firstResponder === draft.textArea && macEditsSettled(host) }
+        }
+        for command in ["focus-draft", "select-draft"] {
+          precondition(window.makeFirstResponder(host))
+          pane.moveClip(to: saved)
+          precondition(draftTop() < top)
+          send(command)
+          guard abs(draftTop() - top) <= 0.5 else {
+            fatalError("\(command) left the draft at \(draftTop()) under a \(top) point toolbar")
+          }
+          pane.moveClip(to: saved)
+          send("focus-draft")
+          precondition(pane.contentView.bounds.origin == saved, "repeat focus reclaimed a scroll")
+        }
         precondition(window.makeFirstResponder(host))
         pane.moveClip(to: saved)
       }
@@ -1020,6 +1037,22 @@ extension ExactMacAppDelegate {
       list.moveClip(to: .zero)
       precondition(done.convert(done.bounds, to: strip).minX >= strip.bounds.maxX)
       precondition(done.convert(done.bounds, to: list).minY >= list.bounds.maxY)
+      // A focus change must not move one list under a gesture in the other.
+      for moving in [list, strip] {
+        let center = NotificationCenter.default
+        center.post(name: NSScrollView.willStartLiveScrollNotification, object: moving)
+        precondition(moving.isLiveScrolling)
+        let stripOrigin = strip.contentView.bounds.origin
+        let listOrigin = list.contentView.bounds.origin
+        sendKey("\u{19}", code: 48, to: paneWindow, modifiers: .shift)
+        precondition(paneWindow.firstResponder === done, "a live scroll blocked focus")
+        precondition(
+          strip.contentView.bounds.origin == stripOrigin
+            && list.contentView.bounds.origin == listOrigin,
+          "Shift-Tab moved a nested sheet list during live scrolling")
+        center.post(name: NSScrollView.didEndLiveScrollNotification, object: moving)
+        precondition(!moving.isLiveScrolling && paneWindow.makeFirstResponder(nil))
+      }
       sendKey("\u{19}", code: 48, to: paneWindow, modifiers: .shift)
       precondition(paneWindow.firstResponder === done, "Shift-Tab missed the last control")
       for port in [strip, list] {
@@ -1027,6 +1060,22 @@ extension ExactMacAppDelegate {
           fatalError("Shift-Tab left Done outside its scroll view")
         }
       }
+      let point = done.convert(NSPoint(x: done.bounds.midX, y: done.bounds.midY), to: nil)
+      guard let hit = host.contentHit(at: point), hit.isDescendant(of: done) else {
+        fatalError("Done must receive the pointer after Shift-Tab")
+      }
+      let center = NotificationCenter.default
+      center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+      host.currentCursor = .crosshair
+      host.updatePointerTarget(windowPoint: point, resting: true)
+      precondition(
+        host.currentCursor == .crosshair, "moving the outer list changed a resting cursor")
+      host.updatePointerTarget(windowPoint: point)
+      precondition(host.currentCursor != .crosshair, "motion did not update the cursor")
+      center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+      host.currentCursor = .crosshair
+      host.updatePointerTarget(windowPoint: point, resting: true)
+      precondition(host.currentCursor != .crosshair, "a settled list kept the old cursor")
       paneWindow.selectNextKeyView(nil)
       precondition(paneWindow.firstResponder === head)
       paneWindow.selectPreviousKeyView(nil)
