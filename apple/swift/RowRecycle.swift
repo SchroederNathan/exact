@@ -66,12 +66,14 @@ extension SessionView {
     guard !hasActiveHatch(self, view), isPoolableView(vt), (pool.views[k]?.count ?? 0) < 128 else {
       return false
     }
+    // Reset can clear both the view and its sibling paint layer. Detach the
+    // outgoing content first so it never sits over the page without its fill.
+    view.removeFromSuperview()
     resetRecycledCommon(id, view)
     (view as? UIControl)?.isEnabled = true
     (view.isHidden, view.alpha) = (false, 1)
     (view.layer.zPosition, view.layer.mask, view.layer.backgroundColor) = (0, nil, nil)
     if view.layer.cornerRadius != 0 { view.layer.cornerRadius = 0 }
-    view.removeFromSuperview()
     pool.views[k, default: []].append(view)
     return true
   }

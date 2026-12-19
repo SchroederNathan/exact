@@ -525,6 +525,18 @@ final class ReentrantInitModule: ExactModule {
   }
 }
 
+// Model the optional motion hook clearing the sibling paint of a removed box.
+private final class PoolPaintProbe: UIView {
+  var attachedAtReset: Bool?
+}
+
+@MainActor func resetRecycledMotion(_ host: SessionView, _ id: UInt32, _ view: UIView) {
+  guard let probe = view as? PoolPaintProbe else { return }
+  probe.attachedAtReset = probe.superview != nil
+  probe.layer.backgroundColor = nil
+  host.layers[id]?.backgroundColor = nil
+}
+
 @main
 @MainActor
 struct HatchProbeMain {
@@ -686,6 +698,22 @@ struct HatchProbeMain {
     // 3. Real RowRecycle.swift pairing & pooling exclusion: outgoing hatched control keeps tag 10
     // until endHatch, is neither paired nor pooled, and never clobbers incoming control alpha 0.5!
     let sRecy = SessionView()
+    // Removing a painted overlay without an exit animation can leave a populated
+    // subtree above another page. Preserve its fill until the subtree detaches.
+    let overlay = PoolPaintProbe()
+    let backing = CALayer()
+    backing.backgroundColor = UIColor.white.cgColor
+    sRecy.layers[9] = backing
+    sRecy.layer.addSublayer(backing)
+    sRecy.addSubview(overlay)
+    overlay.addSubview(UILabel())
+    check(sRecy.poolRemovedView(9, overlay), "ordinary overlay should enter the pool")
+    check(overlay.attachedAtReset == false, "overlay must detach before the motion reset")
+    check(
+      backing.backgroundColor == nil && sRecy.takePooledView(PoolPaintProbe.self) === overlay,
+      "detached overlay should lose its old paint and remain reusable")
+    backing.removeFromSuperlayer()
+    sRecy.layers[9] = nil
     let outCtrl = UIControl()
     outCtrl.tag = 10
     outCtrl.alpha = 0.8
