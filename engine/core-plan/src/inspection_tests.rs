@@ -45,11 +45,11 @@ fn a_root_outlet_does_not_scan_sibling_calls_for_each_fill() {
     assert_eq!(plan.component_slots.len(), 1);
     plan.component_slots[0].parent = None;
     let plan = Plan::decode(&plan.encode()).unwrap();
-    let mounts = crate::mounts::Mounts::new(&plan);
+    let mounts = crate::mounts::Mounts::<COMPONENTS>::new(&plan);
     let mut checked = 0;
     for node in plan.nodes.iter() {
         if visibility::passive_hidden_text(&plan, &node) {
-            assert!(mounts.independent::<COMPONENTS>(&node));
+            assert!(mounts.independent(&node));
             checked += 1;
         }
     }

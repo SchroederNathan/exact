@@ -146,7 +146,7 @@ pub(super) fn opt_out_row(style: u16) -> bool {
 
 /// Share theme and component lookups across the style checks for one host.
 pub struct StyleOptOuts<'p, const SELECT: u32> {
-    mounts: Mounts<'p>,
+    pub(super) mounts: Mounts<'p, SELECT>,
     host: AdmissionHost,
     unthemed: core::cell::OnceCell<bool>,
 }
@@ -164,7 +164,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
     /// can suppress its drawing and accessibility rows at its own site.
     pub fn hidden_label(&self, node: &NodesRow) -> bool {
         crate::visibility::passive_hidden_text(self.mounts.plan, node)
-            && self.mounts.independent::<SELECT>(node)
+            && self.mounts.independent(node)
     }
 
     /// `Some(true)` means the host already honours the opt-out. For `Some(false)`,
@@ -207,7 +207,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
 
 // UIKit collects a whole paragraph as one label. An exclusion on a run
 // cannot remove its substring from that label's selection document.
-fn grouped_inline_run(mounts: &Mounts<'_>, node: &NodesRow) -> bool {
+fn grouped_inline_run<const SELECT: u32>(mounts: &Mounts<'_, SELECT>, node: &NodesRow) -> bool {
     let p = mounts.plan;
     use NodeType::{Control, List, Pressable, ScrollView, TextInput, View};
     let boundary = |n: &NodesRow| {

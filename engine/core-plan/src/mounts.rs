@@ -11,7 +11,7 @@ use exact_plan::{
 /// Nodes above a mounted site, including the starting node. A definition can
 /// mount at every use. A fill mounts only at the outlets of its own caller.
 pub fn ancestor_nodes(p: &Plan, start: Option<NodesId>, start_arm: Option<ArmsId>) -> Vec<NodesId> {
-    Mounts::new(p).ancestors_until(start, start_arm, None, |_| false)
+    Mounts::<{ u32::MAX }>::new(p).ancestors_until(start, start_arm, None, |_| false)
 }
 
 /// A component body can be entered by several definitions. A fill can also
@@ -87,14 +87,14 @@ impl<'p> Calls<'p> {
     }
 }
 
-pub(super) struct Mounts<'p> {
+pub(super) struct Mounts<'p, const SELECT: u32> {
     pub plan: &'p Plan,
     calls: OnceCell<Calls<'p>>,
     #[cfg(test)]
     pub body_visits: core::cell::Cell<usize>,
 }
 
-impl<'p> Mounts<'p> {
+impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
     pub fn new(plan: &'p Plan) -> Self {
         Self {
             plan,
@@ -104,7 +104,7 @@ impl<'p> Mounts<'p> {
         }
     }
 
-    pub fn independent<const SELECT: u32>(&self, n: &NodesRow) -> bool {
+    pub fn independent(&self, n: &NodesRow) -> bool {
         let p = self.plan;
         let independent = |id| {
             matches!(
@@ -176,6 +176,9 @@ impl<'p> Mounts<'p> {
             let r = p.region(p.arm(arm).region);
             if r.parent.is_some() || r.arm.is_some() {
                 stack.push((r.parent, r.arm, path, pending));
+                continue;
+            }
+            if const { SELECT & crate::COMPONENTS == 0 } {
                 continue;
             }
             // A single lookup without outlets needs only the matching calls.

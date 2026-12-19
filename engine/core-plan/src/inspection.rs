@@ -1267,7 +1267,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     && selection_binding(p, &b)
                     && selectable_text::<SELECT>(p, node_id)
                     && is_leaf(i)
-                    && sites::native_paragraph(p, node_id, &mut glyph_sites))
+                    && sites::native_paragraph(&opt_outs.mounts, node_id, &mut glyph_sites))
             {
                 mark(location, &format!("value.{bname}"), true);
             }

@@ -22,6 +22,20 @@ fn a_row_with_no_unit_is_held_only_where_it_is_selected() {
         "seeded state: {} B of rows with no unit",
         seeded.family(ROWS)
     );
+    let calls: u64 = seeded
+        .sections
+        .iter()
+        .filter(|s| s.names_item("mounts") && (s.names_item("Calls") || s.names_item("Entries")))
+        .map(|s| s.size)
+        .sum();
+    assert_eq!(calls, 0, "text selection alone holds the component index");
+    for lookup in ["component_scopes", "use_frames", "reachable_outlets"] {
+        assert_eq!(
+            seeded.family(&["exact_core_regions", "template", "components", lookup]),
+            0,
+            "text selection without components holds {lookup}"
+        );
+    }
     let refused = refusals("state", &seeded);
     let rows = [
         "content_visibility",

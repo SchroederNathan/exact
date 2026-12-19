@@ -42,18 +42,19 @@ pub(super) fn enclosing_row(p: &Plan, node: &exact_plan::NodesRow) -> Option<Nod
 }
 
 /// The text view must own a single paragraph and be the one drawing its lines.
-pub(super) fn native_paragraph(
-    p: &Plan,
+pub(super) fn native_paragraph<const SELECT: u32>(
+    mounts: &crate::mounts::Mounts<'_, SELECT>,
     id: NodesId,
     glyph_sites: &mut Option<alloc::collections::BTreeSet<u32>>,
 ) -> bool {
+    let p = mounts.plan;
     let promoted = glyph_sites.get_or_insert_with(|| {
         crate::tier2_text_promotions(p, &Default::default())
             .into_iter()
             .map(|r| r.node)
             .collect()
     });
-    for at in crate::ancestor_nodes(p, Some(id), None) {
+    for at in mounts.ancestors_until(Some(id), None, None, |_| false) {
         let node = p.node(at);
         if promoted.contains(&at.0)
             || (at != id
