@@ -1,7 +1,7 @@
 //! Form controls whose checked sizes are independent of native text metrics.
 use super::{
-    css_whitespace, parity, values, BTreeMap, Child, Display, Document, FloatSide, LengthValue,
-    Position, Resolved, SizeKeyword, VerticalAlign, WhiteSpace, Writing,
+    css_whitespace, grid_labels, parity, values, BTreeMap, BTreeSet, Child, Display, Document,
+    FloatSide, LengthValue, Position, Resolved, SizeKeyword, VerticalAlign, WhiteSpace, Writing,
 };
 use crate::{document::form_control, mutations::ScriptAction};
 
@@ -83,12 +83,51 @@ pub(super) fn declarations(
     }
 }
 
+fn button_items(
+    doc: &Document<'_>,
+    computed: &[parity::Computed],
+    button: usize,
+    labels: &mut BTreeSet<usize>,
+) -> Result<(), String> {
+    let style = &computed[button].style;
+    // With row auto-placement and no explicit placements or spans, every
+    // item stays in a fixed column even if its label needs another line.
+    let fixed_columns = style.display == Display::Grid && grid_labels::fixed(&style.grid.columns);
+    for child in &doc.elements[button].children {
+        let id = match child {
+            Child::Text(t) if css_whitespace(t) => continue,
+            Child::Text(_) => return Err("form control".into()),
+            Child::Element(id) => *id,
+        };
+        let item = &doc.elements[id];
+        if !matches!(item.name.as_str(), "div" | "span")
+            || computed[id].style.writing != Writing::default()
+            || item.children.iter().any(|c| matches!(c, Child::Element(_)))
+        {
+            return Err("form control".into());
+        }
+        if item
+            .children
+            .iter()
+            .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+        {
+            if !fixed_columns {
+                return Err("form control".into());
+            }
+            labels.insert(id);
+        }
+    }
+    Ok(())
+}
+
+/// Return the text-only items whose native font cannot affect a checked width.
 pub(super) fn prepare(
     doc: &Document<'_>,
     styles: &[Resolved],
     computed: &mut [parity::Computed],
     generated: bool,
-) -> Result<(), String> {
+) -> Result<BTreeSet<usize>, String> {
+    let mut labels = BTreeSet::new();
     let elements = &doc.elements;
     let mut controls = elements
         .iter()
@@ -96,7 +135,7 @@ pub(super) fn prepare(
         .filter(|(_, e)| form_control(&e.name))
         .peekable();
     if controls.peek().is_none() {
-        return Ok(());
+        return Ok(labels);
     }
     let body = elements
         .iter()
@@ -119,20 +158,11 @@ pub(super) fn prepare(
     for (id, control) in controls {
         let parent = control.parent.ok_or("form control")?;
         if control.name == "button" && matches!(styles[id].display, Display::Flex | Display::Grid) {
-            if parent != body
-                || !doc.actions.is_empty()
-                || styles[id].writing != Writing::default()
-                || !control.children.iter().all(|child| match child {
-                    Child::Text(text) => css_whitespace(text),
-                    Child::Element(i) => {
-                        matches!(elements[*i].name.as_str(), "div" | "span")
-                            && styles[*i].writing == Writing::default()
-                            && elements[*i].children.is_empty()
-                    }
-                })
+            if parent != body || !doc.actions.is_empty() || styles[id].writing != Writing::default()
             {
                 return Err("form control".into());
             }
+            button_items(doc, computed, id, &mut labels)?;
             // HTML §15.5.3 keeps the computed display but fits an automatic
             // inline size to the contents even on a block-level button.
             let width = &mut computed[id].style.size[0];
@@ -168,5 +198,15 @@ pub(super) fn prepare(
             return Err("form control".into());
         }
     }
-    Ok(())
+    let grid_button = |i: usize| elements[i].name == "button" && styles[i].display == Display::Grid;
+    if !labels.is_empty()
+        && !crate::compare::only_subtree_geometry(
+            doc,
+            |i, axis| axis == 0 && (grid_button(i) || elements[i].parent.is_some_and(grid_button)),
+            |_| false,
+        )
+    {
+        return Err("form control".into());
+    }
+    Ok(labels)
 }

@@ -1,7 +1,7 @@
 use super::{css_whitespace, parity, Child, Document};
 use exact_layout::*;
 
-fn fixed(tracks: &[GridTrackSize]) -> bool {
+pub(super) fn fixed(tracks: &[GridTrackSize]) -> bool {
     !tracks.is_empty()
         && tracks
             .iter()

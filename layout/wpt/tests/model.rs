@@ -983,12 +983,11 @@ pub fn convert_with_overrides(
         )?;
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
-    controls::prepare(
-        doc,
-        &styles,
-        &mut computed,
-        before_boxes.iter().any(Option::is_some),
-    )?;
+    let generated = before_boxes.iter().any(Option::is_some);
+    let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
+    if let Some(labels) = flow::independent_text(doc, &styles, &computed, generated) {
+        independent_text.extend(labels);
+    }
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
     let mut add = Build {
@@ -999,21 +998,13 @@ pub fn convert_with_overrides(
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
-        independent_text: flow::independent_text(
-            doc,
-            &styles,
-            &computed,
-            before_boxes.iter().any(Option::is_some),
-        )
-        .unwrap_or_default(),
+        independent_text,
         unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,
         before_boxes: &before_boxes,
-        group_sizes_only: before_boxes.iter().all(Option::is_none)
-            && inline_spacing::group_sizes_only(doc, &styles, &computed),
-        table_widths_only: before_boxes.iter().all(Option::is_none)
-            && tables::independent_widths(doc, &computed),
+        group_sizes_only: !generated && inline_spacing::group_sizes_only(doc, &styles, &computed),
+        table_widths_only: !generated && tables::independent_widths(doc, &computed),
         leaves: &leaves,
         font,
         glyphs: &mut glyphs,

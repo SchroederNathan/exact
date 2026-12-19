@@ -67,3 +67,47 @@ fn button_geometry_requires_known_edges_and_stable_contents() {
         "form control",
     );
 }
+
+#[test]
+fn grid_button_labels_keep_the_native_font_in_fixed_columns() {
+    let grid = r#"<button id="t" style="display:grid;grid-template-columns:41px 83px;
+            column-gap:9px;border:2px solid" data-expected-width="149">
+        <span style="border:1px solid;box-sizing:border-box" data-expected-width="41">A longer label</span>
+        <span data-expected-width="83">other</span></button>"#;
+    let run = fixture(grid, CHECK, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.expectations, 3);
+    let reading = run.html.unwrap();
+    let button = reading
+        .split_once("<button ")
+        .unwrap()
+        .1
+        .split_once("</button>")
+        .unwrap()
+        .0;
+    assert!(button.contains(">A longer label</span>"));
+    assert!(!button.contains("font-") && !button.contains("line-height"));
+    let moved = grid.replace("41px 83px", "51px 73px");
+    assert!(matches!(fixture(&moved, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "51"));
+}
+
+#[test]
+fn native_button_text_cannot_determine_a_checked_size() {
+    let label = r#"<button id="t" style="display:grid;grid-template-columns:50px">
+        <div data-expected-width="50">This label can occupy several lines</div>
+        <span data-expected-width="50">Next row</span></button>"#;
+    admit(label, CHECK);
+    for page in [
+        label.replace("grid-template-columns:50px", ""),
+        label.replace("grid-template-columns:50px", "grid-template-columns:auto"),
+        label.replace("display:grid;grid-template-columns:50px", "display:flex"),
+        label.replace("data-expected-width", "data-expected-height"),
+        label.replace("id=\"t\"", "id=\"t\" data-expected-height=\"6\""),
+        label.replace("<div ", "<div style='padding:1em' "),
+        label.replace("Next row", "<span>Nested label</span>"),
+        label.replace("Next row", "Next row</span>text<span>"),
+    ] {
+        refuse(&page, CHECK, "form control");
+    }
+}

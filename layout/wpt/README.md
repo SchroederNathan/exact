@@ -175,7 +175,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   columns. Keep the native font on the button and its items. Require
   stable logging and border-box size checks as above. Exclude generated
   content and scripted changes.
+
+  A grid button with explicit pixel columns can also have text-only
+  items. Each item takes one cell in row order. A new row can change
+  the height without changing any column width. In this case check only
+  the border-box widths of grid buttons and their direct items. Both
+  browser documents keep the labels and must fit the viewport.
   [HTML §15.5.3](https://html.spec.whatwg.org/multipage/rendering.html#button-layout)
+  · [CSS Grid 2 §§6.6, 8.5](https://www.w3.org/TR/css-grid-2/#min-size-auto)
 - **Named grid lines.** Track lists retain line names and `repeat()` in the
   browser reading. For placement, the grid solver numbers lines before
   `auto-fit` collapses empty tracks. Adjacent copies share an edge and each
