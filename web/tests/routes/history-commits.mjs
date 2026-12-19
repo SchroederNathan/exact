@@ -840,17 +840,17 @@ const checks = {
   },
 
   async 'synchronous-history-failure'({open}) {
-    const readings = [];
+    const changed = [];
     for (const [method, button, source] of [['pushState','push-effect','/'], ['replaceState','replace','/detail']]) {
       await open(async page => {
         if (method === 'replaceState') await openDetail(page);
         const before = await page.evaluate('matrix.records()');
         await page.evaluate(`matrix.breakHistory=${JSON.stringify(method)}; matrix.node(${JSON.stringify(button)}).click()`);
         await frame(page);
-        const {url,view,modal,focus} = await read(page);
-        const modals = await page.evaluate('matrix.modals');
-        const records = await page.evaluate('matrix.records()');
-        readings.push({method,source,url,view,modal,focus,modals,unchanged:JSON.stringify(records)===JSON.stringify(before)});
+        const state = await page.evaluate('({...matrix.read(),modals:matrix.modals,records:matrix.records()})');
+        assertFrame(`refused ${method} restores the view without opening a dialog`, state,
+          {url:source,view:source,modal:false,focus:'0',modals:0});
+        if (JSON.stringify(state.records)!==JSON.stringify(before)) changed.push(method);
       });
       await open(async page => {
         if (method === 'replaceState') await openDetail(page);
@@ -862,10 +862,7 @@ const checks = {
           'the real successful browser call returns before its effect releases');
       });
     }
-    assert.deepEqual(readings, ['pushState','replaceState'].map((method,index)=>{
-      const source=index?'/detail':'/';
-      return {method,source,url:source,view:source,modal:false,focus:'0',modals:0,unchanged:true};
-    }), 'synchronous push and replace failures reconcile without effects or records');
+    assert.deepEqual(changed, [], 'refused history writes preserve the saved records');
   },
 
   async 'asynchronous-refusal'({page, mode}) {
