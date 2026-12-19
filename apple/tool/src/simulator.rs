@@ -80,19 +80,15 @@ pub fn simctl(args: &[&str]) -> Result<String> {
 }
 
 fn simctl_with_limit(args: &[&str], limit: Duration) -> Result<String> {
+    crate::checked_output("simctl", args, simctl_output(args, limit)?)
+}
+
+/// Return both streams and the status even when simctl exits unsuccessfully.
+/// Launch, capture and deadline failures return an error.
+pub fn simctl_output(args: &[&str], limit: Duration) -> Result<Output> {
     let mut command = tool_command("xcrun");
     command.arg("simctl").args(args).current_dir(root());
-    let stage = args.join(" ");
-    let out = simctl_until(command, &stage, limit)?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(Failure::Internal(format!(
-            "simctl {stage} refused ({}):\n{stdout}\n{stderr}",
-            out.status
-        )));
-    }
-    Ok(stdout.trim().into())
+    simctl_until(command, &args.join(" "), limit)
 }
 
 fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<Output> {
@@ -106,7 +102,7 @@ fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<Ou
         .map_err(|e| {
             Failure::environment(format!("cannot start simctl {stage}: {e}; check Xcode"))
         })?;
-    let status = wait_for_simctl(&mut child, stage, limit)?;
+    let mut status = wait_for_simctl(&mut child, stage, limit);
     let read = |file: &mut fs::File| {
         let mut bytes = Vec::new();
         file.rewind()
@@ -114,10 +110,19 @@ fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<Ou
             .map_err(|e| format!("read simctl {stage}: {e}"))?;
         Ok::<_, String>(bytes)
     };
+    let stdout = read(&mut stdout)?;
+    let stderr = read(&mut stderr)?;
+    if let Err(Failure::Environment(message)) = &mut status {
+        for (name, bytes) in [("stdout", &stdout), ("stderr", &stderr)] {
+            if !bytes.is_empty() {
+                message.push_str(&format!("\n{name}:\n{}", String::from_utf8_lossy(bytes)));
+            }
+        }
+    }
     Ok(Output {
-        status,
-        stdout: read(&mut stdout)?,
-        stderr: read(&mut stderr)?,
+        status: status?,
+        stdout,
+        stderr,
     })
 }
 
@@ -141,7 +146,7 @@ fn wait_for_simctl(child: &mut Child, stage: &str, limit: Duration) -> Result<Ex
                     }
                 }
                 return Err(Failure::environment(format!(
-                    "simctl {stage} exceeded its {limit:?} deadline; inspect CoreSimulator"
+                    "simctl {stage} exceeded its {limit:?} deadline. Check the command and CoreSimulator logs."
                 )));
             }
         }
