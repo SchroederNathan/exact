@@ -623,6 +623,7 @@ final class SessionView: UIView {
       #endif
       (viewport, self.font) = (size, font)
       if exact_session_resize(session, Float(size.width), Float(size.height), font) {
+        reportKeyboardResize(self, source: self, changed: true)
         take()
       } else {
         refuse(sessionError())
@@ -1024,3 +1025,5 @@ private func resolveFontFamilyHook(_: some UIView, _: UInt32, _ f: UIFont) -> UI
 {
   size == Float(body.pointSize) ? body : body.withSize(CGFloat(size))
 }
+
+private func reportKeyboardResize(_: some UIView, source: UIView, changed: Bool) {}

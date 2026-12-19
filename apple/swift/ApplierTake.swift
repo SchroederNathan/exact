@@ -1,6 +1,8 @@
 import UIKit
 
 private func refreshUnpublishedPadding(_: some UIView) {}
+@MainActor @inline(__always)
+private func applyKeyboardLayout(_: some UIView, enabled: Bool, _ layout: () -> Void) { layout() }
 
 // Keep the same ordering for a normal frame and a keyboard-driven layout.
 @MainActor func observeLayoutFrame(
@@ -114,6 +116,8 @@ extension SessionView {
     drainClipboardWrites(self)
     syncScreenRequests(self)
     guard let raw = taken else {
+      // A completed take consumes the resize even when it produces no rows.
+      applyKeyboardLayout(self, enabled: false) {}
       let error = sessionError()
       completeModuleCommands(self, error.isEmpty)
       guard hatchSessionAlive(self, session) else { return }
@@ -160,6 +164,7 @@ extension SessionView {
       try loadVectorsIfNeeded()
       #if CANVAS
         if canvasFrame.drawingOnly, let snapshot {
+          applyKeyboardLayout(self, enabled: false) {}
           guard exact_canvas_apply_drawing(session, snapshot.raw, revision.raw) else {
             throw NSError(domain: stringBytes { exact_snapshot_error(snapshot.raw, $0) }, code: 1)
           }

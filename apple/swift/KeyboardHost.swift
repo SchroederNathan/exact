@@ -145,12 +145,8 @@ final class KeyboardHost: NSObject {
 
   fileprivate static func apply(_ view: SessionView, enabled: Bool, _ layout: () -> Void) {
     guard let movement = moving(view) else { return layout() }
-    #if VIEWPORT
-      guard movement.pending.contains(view) else { return layout() }
-      movement.pending.remove(view)
-    #else
-      guard UIView.inheritedAnimationDuration > 0 else { return layout() }
-    #endif
+    guard movement.pending.contains(view) else { return layout() }
+    movement.pending.remove(view)
     guard enabled else { return layout() }
     movement.animate(layout)
   }

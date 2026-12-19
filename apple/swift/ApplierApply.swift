@@ -293,6 +293,7 @@ extension SessionView {
     #endif
     snapshot.updateGrid(revision, traitCollection.displayScale, &geometry)
     if geometry.isEmpty && applyTransformOnlyHook(self, revision, revision.header.tables, whole) {
+      applyKeyboardLayout(self, enabled: false) {}
       settleFoldDisplay(self)
       return []
     }
