@@ -427,3 +427,35 @@ fn android_toolbar_and_drawer_symbols_use_material_geometry() {
         Some("exact-vec:0,0,24,24,0:M9,5;L9,19;M15,5;L15,19;")
     );
 }
+
+#[test]
+fn android_person_fill_and_camera_use_material_geometry() {
+    use exact_android::symbols::encode_symbol;
+    use exact_schema::{apple_symbol_name, symbol_path, symbol_path_in, SymbolSet};
+
+    let person = encode_symbol("person-fill").unwrap();
+    assert!(person.starts_with("exact-vec:0,0,24,24,3:M5.85,17.1;C"));
+    assert!(person.contains(",8.5,9.5;C"));
+    assert!(person.contains("Z;M12,22;C"));
+    assert_eq!(person.matches("Z;").count(), 3);
+
+    let camera = encode_symbol("camera").unwrap();
+    assert!(camera.starts_with("exact-vec:0,0,24,24,3:M12,17.5;C"));
+    assert!(camera.contains("Z;M12,15.5;C"));
+    assert!(camera.contains("Z;M4,21;C"));
+    assert!(camera.contains("Z;M4,19;L20,19;L20,7;"));
+    assert_eq!(camera.matches("Z;").count(), 4);
+
+    assert_eq!(encode_symbol("photo-camera"), Some(camera));
+    assert_eq!(encode_symbol("person.crop.circle.fill"), Some(person));
+    for (role, sf) in [
+        ("person-fill", "person.crop.circle.fill"),
+        ("camera", "camera"),
+    ] {
+        assert_eq!(apple_symbol_name(role), sf);
+        assert_eq!(encode_symbol(&format!("sf/{sf}")), encode_symbol(role));
+        let neutral = symbol_path(role).unwrap();
+        assert_eq!(symbol_path_in(role, SymbolSet::Fluent), Some(neutral));
+        assert_ne!(symbol_path_in(role, SymbolSet::Material), Some(neutral));
+    }
+}
