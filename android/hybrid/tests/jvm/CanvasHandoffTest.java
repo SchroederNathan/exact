@@ -506,6 +506,25 @@ final class CanvasHandoffTest {
                 "claimed gesture must settle the drag once " + sent);
     }
 
+    private void directGestureWithReportInFlight() {
+        scene.getNodes().get(1).setGestureSpec("pan");
+        registerSheet(true);
+        list.setQuietHi(30);
+        owner(ACTION_DOWN, 316);
+        owner(ACTION_MOVE, 260);
+        owner(ACTION_MOVE, 240);
+        expect(moves.equals(List.of(40f, 60f)) && reports.equals(List.of(40f)), "pending second sample");
+        send(ACTION_POINTER_DOWN | (1 << 8), 7, 240, 11, 240);
+        expect(context.edgeReleases == 4 && reports.equals(List.of(40f)), "claim while report is pending");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(reports.equals(List.of(40f, 60f)), "claim lost the final offset inside the new quiet interval");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        send(ACTION_POINTER_UP | (1 << 8), 7, 240, 11, 240);
+        owner(ACTION_UP, 240);
+        expect(context.edgeReleases == 4 && canvas.frameForTest == null && reports.equals(List.of(40f, 60f)),
+                "duplicate settlement after claim");
+    }
+
     private void directGestureTakesScroll(boolean windowed) {
         scene.getNodes().get(1).setGestureSpec("pan");
         registerSheet(true);
@@ -936,6 +955,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().catchPlacementFling();
         new CanvasHandoffTest().directGestureTakesScroll(true);
         new CanvasHandoffTest().directGestureTakesScroll(false);
+        new CanvasHandoffTest().directGestureWithReportInFlight();
         new CanvasHandoffTest().swappedIndices();
         new CanvasHandoffTest().secondaryChanges();
         new CanvasHandoffTest().ownerLift();
