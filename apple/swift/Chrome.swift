@@ -70,12 +70,16 @@ private func replacingProjectedButtons(
     return item is ProjectedBarButton ? replacements.next() : item
   }
   result.append(contentsOf: replacements)
-  // The guard and native pop action live on the first leading item.
-  if let back = buttons.first as? BoundBackItem, let index = result.firstIndex(of: back), index > 0
-  {
-    result.insert(result.remove(at: index), at: 0)
-  }
+  if let back = buttons.first as? BoundBackItem { moveBackFirst(back, in: &result) }
   return groupedBarItems(result)
+}
+
+// The visible Back item owns both the guard and the native pop gesture.
+@MainActor @discardableResult
+private func moveBackFirst(_ back: BoundBackItem, in items: inout [UIBarButtonItem]) -> Bool {
+  guard let index = items.firstIndex(of: back), index > 0 else { return false }
+  items.insert(items.remove(at: index), at: 0)
+  return true
 }
 
 private struct WeakViewRef: Equatable {
@@ -398,15 +402,25 @@ extension SessionView {
     guard nav.isNavigationBarHidden != hidden else { return }
     // The stack can leave its tab before a cancelled swipe returns to the departing page.
     if let change = nav.transitionCoordinator, change.initiallyInteractive || change.isInteractive {
-      guard let from = change.viewController(forKey: .from),
+      guard let from = change.viewController(forKey: .from), let origin = entries.last,
         change.animate(
           alongsideTransition: nil,
-          completion: { [weak nav, weak from] context in
-            guard context.isCancelled, let nav, let from, nav.topViewController === from,
-              nav.isNavigationBarHidden == hidden
+          completion: { [weak self, weak nav, weak from] context in
+            guard context.isCancelled, let self, let nav, let from, nav.topViewController === from,
+              self.controllers[origin.visit] === from
             else { return }
-            nav.setNavigationBarHidden(!hidden, animated: false)
+            // A revision can change the departing bar or replace its stack mid-swipe.
+            let page =
+              self.navigation[outlet] === nav
+              ? self.entryGroups()[outlet]?.last { $0.column == origin.column }
+              : self.snapshot?.entries.first { $0.visit == origin.visit }
+            guard let page, page.visit == origin.visit else { return }
+            let restoreHidden = self.barHidden(page, depth: nav.viewControllers.count)
+            if nav.isNavigationBarHidden != restoreHidden {
+              nav.setNavigationBarHidden(restoreHidden, animated: false)
+            }
             nav.view.layoutIfNeeded()
+            if !restoreHidden { restoreBarEdge(nav) }
           })
       else { return }
     }
@@ -643,6 +657,22 @@ extension SessionView {
     return row
   }
 
+  private func notifyNavigationObservers(_ controller: UIViewController) {
+    #if BACK_GUARDS || TEST_IDENTIFIERS
+      let item = controller.navigationItem
+      let back = item.leftBarButtonItem as? BoundBackItem
+    #endif
+    projectNativeNavigationItem(self, controller)
+    #if BACK_GUARDS || TEST_IDENTIFIERS
+      // A module may prepend a menu. Only move the original item if it is still present.
+      if let back, item.leftBarButtonItem !== back, var items = item.leftBarButtonItems,
+        moveBackFirst(back, in: &items)
+      {
+        item.leftBarButtonItems = items
+      }
+    #endif
+  }
+
   func refreshChromeTitles(_ touched: Set<UInt32>?, restored nav: UINavigationController? = nil) {
     guard let cache = ChromeBarCache.attached(to: self), let scene = snapshot else { return }
     if let nav, cache.restoredBars?.insert(nav) != nil { return }
@@ -660,7 +690,7 @@ extension SessionView {
       if touched == nil || title.needsAppearance {
         title.updateAppearance(traitCollection, on: bar)
       }
-      projectNativeNavigationItem(self, controller)
+      notifyNavigationObservers(controller)
     }
   }
 
@@ -725,7 +755,7 @@ extension SessionView {
         }
       }
       applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
-      projectNativeNavigationItem(self, c)
+      notifyNavigationObservers(c)
     }
     if pending { return }
     if !hidden && nav.isNavigationBarHidden {

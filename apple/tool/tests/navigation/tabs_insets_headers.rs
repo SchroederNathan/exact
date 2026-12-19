@@ -197,6 +197,18 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "pushAnimated must install disabled Back item before pushViewController",
         ),
         (
+            "menu-before-back",
+            "moveBackFirst(back, in: &items)",
+            "false",
+            "a leading menu bypassed disabled Back",
+        ),
+        (
+            "ignore-back-on-title-refresh",
+            "notifyNavigationObservers(controller)",
+            "projectNativeNavigationItem(self, controller)",
+            "a title refresh bypassed guarded Back",
+        ),
+        (
             "forget-native-back",
             "|| transitionAwaitsBack(",
             "|| false && transitionAwaitsBack(",
@@ -222,15 +234,27 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         ),
         (
             "forget-cancelled-bar",
-            "nav.setNavigationBarHidden(!hidden, animated: false)",
+            "nav.setNavigationBarHidden(restoreHidden, animated: false)",
             "_ = nav",
             "tab switch lost cancelled Back recovery",
         ),
         (
             "defer-cancel-layout",
-            "nav.setNavigationBarHidden(!hidden, animated: false)\n            nav.view.layoutIfNeeded()",
-            "nav.setNavigationBarHidden(!hidden, animated: false)",
+            "nav.view.layoutIfNeeded()\n            if !restoreHidden",
+            "if !restoreHidden",
             "cancelled Back left the destination safe area in place",
+        ),
+        (
+            "obsolete-cancel-bar",
+            "self.barHidden(page, depth: nav.viewControllers.count)",
+            "!hidden",
+            "cancelled Back revived an obsolete bar",
+        ),
+        (
+            "forget-cancel-edge",
+            "if !restoreHidden { restoreBarEdge(nav) }",
+            "",
+            "cancelled Back missed the restored scroll edge",
         ),
         (
             "leak-diverged-nav",

@@ -161,7 +161,15 @@ final class Snapshot {
   }
 }
 
+@MainActor
+func projectNativeNavigationItem(_ host: SessionView, _ controller: UIViewController) {
+  guard let menu = host.menu, controller === host.controllers[2] else { return }
+  let item = controller.navigationItem
+  item.leftBarButtonItems = [menu] + (item.leftBarButtonItems ?? []).filter { $0 !== menu }
+}
+
 final class SessionView: UIView {
+  var menu: UIBarButtonItem?
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
@@ -199,7 +207,7 @@ final class SessionView: UIView {
   func drainWindowIntents() {}
   func dispatchPress(_ node: UInt32, generation: UInt32, snapshot: Snapshot) {}
   func symbolImage(_ key: String, points: CGFloat = 17) -> UIImage? { nil }
-  func testIdentifier(_ id: UInt32) -> String? { nil }
+  func testIdentifier(_ id: UInt32) -> String? { menu != nil && id == 22 ? "back" : nil }
   func projectBackTestIdentifier(_ id: UInt32, native: Bool) {}
   func syncSplitColumns(
     _ outlet: UInt32, _ entries: [ExactSceneEntry], animatePush _: Bool,
@@ -257,7 +265,12 @@ private final class BackTransition: NSObject, UIViewControllerTransitionCoordina
   }
 }
 
+@MainActor func restoreBarEdge(_ nav: UINavigationController) {
+  (nav as? PopNav)?.edgeRestored = true
+}
+
 private final class PopNav: UINavigationController {
+  var edgeRestored = false
   var transition: BackTransition?
   override var transitionCoordinator: UIViewControllerTransitionCoordinator? { transition }
   var barNeedsLayout = false
@@ -351,9 +364,51 @@ struct PrePushAndInsetProbeMain {
       "settled chrome reconciliation must preserve pre-push trailing bar button identity"
     )
 
+    // A module can prepend its own menu while preserving the host's Back action.
+    do {
+      let session = SessionView()
+      let nav = GuardedNavigationController(outlet: 100)
+      let root = UIViewController()
+      let page = UIViewController()
+      nav.setViewControllers([root, page], animated: false)
+      nav.loadViewIfNeeded()
+      session.controllers = [1: root, 2: page]
+      session.navigation[100] = nav
+      let scene = Snapshot()
+      scene.entries = [home, detail]
+      scene.chromes[20] = ExactSceneChrome(node: 20, back: 22, title_weight: 500)
+      scene.nodes[22] = ExactSceneNode(node: 22, flags: SceneFlag.disabled)
+      session.snapshot = scene
+      let menu = UIBarButtonItem(title: "Options", menu: UIMenu(children: []))
+      session.menu = menu
+      let item = page.navigationItem
+      func canSwipe() -> Bool {
+        nav.updatePopGuard()
+        guard let edge = nav.interactivePopGestureRecognizer else { return true }
+        return edge.delegate?.gestureRecognizerShouldBegin?(edge) != false
+      }
+      session.applyNavigationChrome(changed: true, coverage: [])
+      check(!canSwipe(), "a leading menu bypassed disabled Back")
+      check(item.leftBarButtonItems?.last === menu, "Back displaced the module menu")
+      scene.nodes[22]?.flags = 0
+      session.applyNavigationChrome(changed: false, coverage: [], gates: [22])
+      check(canSwipe(), "an enabled Back button blocked a swipe")
+      var guarded = 0
+      let action = UIAction { _ in guarded += 1 }
+      item.routeBackAction = action
+      session.refreshChromeTitles(nil)
+      check(!canSwipe(), "a title refresh bypassed guarded Back")
+      let back = item.leftBarButtonItems?.first { $0.accessibilityIdentifier == "back" }
+      back?.primaryAction?.performWithSender(nil, target: nil)
+      check(guarded == 1 && nav.topViewController === page, "decorated Back lost its guard")
+      scene.nodes[22]?.flags = SceneFlag.disabled
+      session.applyNavigationChrome(changed: false, coverage: [], gates: [22])
+      check(item.routeBackAction === action, "a button rebuild discarded the Back guard")
+    }
+
     func checkNativeBack(
       interactive: Bool, switchTab: Bool, rootHidden: Bool, cancel: Bool = false,
-      replace: Bool = false
+      replace: Bool = false, revise: Bool = false, diverge: Bool = false
     ) {
       let page = UIViewController()
       let leaving = UIViewController()
@@ -377,6 +432,8 @@ struct PrePushAndInsetProbeMain {
       session.navigationController(nav, willShow: page, animated: true)
       check(nav.isNavigationBarHidden == rootHidden, "native Back missed the destination bar")
       check(nav.lastAnimation == true, "native Back did not follow the UIKit transition")
+      if revise { scene.chromes[20]?.bar = rootHidden ? 2 : 1 }
+      if diverge { scene.entries = [home] }
       session.applyNavigationChrome(changed: true, coverage: [])
       check(nav.isNavigationBarHidden == rootHidden, "a revision undid the native Back transition")
       if switchTab {
@@ -394,7 +451,15 @@ struct PrePushAndInsetProbeMain {
         if cancel && !replace { nav.setViewControllers([page, leaving], animated: false) }
       }
       nav.transition = nil
+      nav.edgeRestored = false
       change.completions.forEach { $0(change) }
+      if revise || diverge {
+        check(nav.isNavigationBarHidden == rootHidden, "cancelled Back revived an obsolete bar")
+        return
+      }
+      if cancel && !replace && rootHidden {
+        check(nav.edgeRestored, "cancelled Back missed the restored scroll edge")
+      }
       if cancel && !replace {
         check(!nav.barNeedsLayout, "cancelled Back left the destination safe area in place")
       }
@@ -404,6 +469,12 @@ struct PrePushAndInsetProbeMain {
           ? "tab switch lost cancelled Back recovery" : "the bar was wrong at Back completion")
     }
     for hidden in [false, true] {
+      for switched in [false, true] {
+        checkNativeBack(
+          interactive: true, switchTab: switched, rootHidden: hidden, cancel: true, revise: true)
+      }
+      checkNativeBack(
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, diverge: true)
       checkNativeBack(interactive: false, switchTab: false, rootHidden: hidden)
       checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden)
       checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden, cancel: true)
