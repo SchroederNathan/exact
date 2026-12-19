@@ -50,6 +50,30 @@ fn inherited_tracks_bound_negative_lines_before_auto_placement() {
 }
 
 #[test]
+fn shared_lines_inherit_edges_and_split_the_gap_difference() {
+    let project =
+        |local, reversed, gap| project_subgrid_axis([-1, 3], local, reversed, [px(7), px(9)], gap);
+    assert_eq!(
+        project([0, 1], false, px(6)),
+        Some(([-1, 0], [px(7), px(3)]))
+    );
+    assert_eq!(
+        project([0, 1], true, px(-4)),
+        Some(([2, 3], [px(-2), px(9)]))
+    );
+    assert_eq!(
+        project([1, 3], true, px(5)),
+        Some(([0, 2], [LayoutUnit::from_raw(160); 2]))
+    );
+    let odd = LayoutUnit::from_raw(1);
+    assert_eq!(project([0, 4], false, odd), Some(([-1, 3], [px(7), px(9)])));
+    assert_eq!(project([0, 1], false, odd), None);
+    for outside in [[-1, 2], [1, 1], [2, 1], [0, 5]] {
+        assert_eq!(project(outside, false, px(0)), None);
+    }
+}
+
+#[test]
 fn missing_occurrences_count_outward_from_either_edge() {
     let (_, lines) = GridLineNames::split_template("[a] 20px [a] 40px").unwrap();
     for sign in [-1, 1] {

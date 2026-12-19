@@ -40,6 +40,37 @@ fn line_index(line: i32, explicit: i64) -> i64 {
     }
 }
 
+/// Map local lines to a parent span (CSS Grid 2 §9). Return the lines
+/// and extra margins in parent order. Supply the subgrid gap minus the
+/// parent gap. Refuse clamped spans and inexact half gutters.
+pub fn project_subgrid_axis(
+    parent: [i64; 2],
+    [start, end]: [i64; 2],
+    reversed: bool,
+    edges: [LayoutUnit; 2],
+    gap_difference: LayoutUnit,
+) -> Option<([i64; 2], [LayoutUnit; 2])> {
+    let [first, last] = parent;
+    if start < 0 || end <= start || end > last.checked_sub(first)? {
+        return None;
+    }
+    let lines = if reversed {
+        [last - end, last - start]
+    } else {
+        [first + start, first + end]
+    };
+    let mut margins = edges;
+    for i in 0..2 {
+        if lines[i] != parent[i] {
+            if gap_difference.raw() % 2 != 0 {
+                return None;
+            }
+            margins[i] = LayoutUnit::from_raw(gap_difference.raw() / 2);
+        }
+    }
+    Some((lines, margins))
+}
+
 fn placement([start, end]: [GridLine; 2], explicit: i64) -> (Option<i64>, i64) {
     use GridLine::*;
     let line = |line| line_index(line, explicit);

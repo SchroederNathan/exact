@@ -35,7 +35,7 @@ use exact_layout::*;
 use geometry::*;
 pub use named_lines::{valid_name as is_grid_line_name, GridLineNames};
 use placement::Item;
-pub use placement::{GridPlacement, MAX_GRID_TRACKS};
+pub use placement::{project_subgrid_axis, GridPlacement, MAX_GRID_TRACKS};
 use position::Positioned;
 pub use repeat::auto_repeat_count;
 use repeat::RepeatPlan;
