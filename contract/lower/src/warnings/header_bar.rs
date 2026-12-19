@@ -96,7 +96,8 @@ fn part(node: &Node, styles: &[StyleDecl]) -> Part {
     if has(attrs, "press")
         || (tag == "button" && item)
         || tag == "link"
-        || (tag == "text" && (role == Some("link") || has(attrs, "href")))
+        || (tag == "text"
+            && (role == Some("link") || literal(attrs, "href").is_some_and(|s| !s.is_empty())))
     {
         return Part::Pressable;
     }
@@ -107,6 +108,7 @@ fn part(node: &Node, styles: &[StyleDecl]) -> Part {
         "text" if !positional.is_empty() && children.is_empty() && hidden_label(attrs, styles) => {
             Part::Hidden
         }
+        "text" if computed(attrs, "href") => Part::Doubt,
         "text" if role.is_none() => Part::Text,
         "input" if computed(attrs, "type") => Part::Doubt,
         "input" if literal(attrs, "type") == Some("search") => Part::Search,
@@ -166,7 +168,7 @@ fn has_style(node: &Node, styles: &[StyleDecl], test: fn(&Attr) -> bool) -> bool
             && super::styled_attrs(tag, attrs, styles).is_some_and(|rows| rows.iter().any(test))
 }
 
-/// A colour fill before the heading marks an avatar.
+/// A passive box with a colour fill before the heading can be an avatar.
 fn colour_fill(a: &Attr) -> bool {
     matches!(a.name.as_str(), "background-color" | "background")
 }
@@ -383,16 +385,11 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
             Part::Box if bar.passed && !bar.subtitle && glyph_line(node, styles) => {
                 bar.subtitle = true
             }
-            Part::Box
-                if !bar.passed
-                    && !bar.avatar
-                    && has_style(node, styles, colour_fill)
-                    && !holds_heading(node, styles) =>
-            {
-                bar.avatar = true;
-            }
             Part::Box if holds_placed(node, bar.passed && !bar.subtitle, styles) => {
                 walk(node, bar, styles)
+            }
+            Part::Box if !bar.passed && !bar.avatar && has_style(node, styles, colour_fill) => {
+                bar.avatar = true;
             }
             Part::Box if kids(node).is_empty() || spacer(node, styles) => {}
             Part::Box => bar.unplaced.push((span, "this box".into())),

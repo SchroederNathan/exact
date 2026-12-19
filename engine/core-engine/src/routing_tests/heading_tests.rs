@@ -78,7 +78,7 @@ component App:
               Reserved()
               text "Notice" role="alert"
               Reserved()
-              text (phase == 0 ? "Running" : "Ready")
+              text (phase == 0 ? "Running" : "Ready") href=""
               text "Extra"
         button "Advance" testId="next" press=advance
 component Reserved:

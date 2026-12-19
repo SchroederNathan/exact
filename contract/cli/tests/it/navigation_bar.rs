@@ -176,7 +176,10 @@ fn a_role_on_grouped_text_leaves_the_plain_subtitle_for_the_bar() {
     for (attr, line) in [
         (r#"role="alert""#, Some(13)),
         (r#"role="link""#, None),
+        (r#"role="link" href="""#, None),
         (r#"href="/""#, None),
+        (r#"href="""#, Some(16)),
+        (r#"href=(n == 1 ? "/" : "")"#, None),
         (r#"role="status""#, None),
         ("", Some(16)),
     ] {
@@ -190,6 +193,28 @@ fn a_role_on_grouped_text_leaves_the_plain_subtitle_for_the_bar() {
             expected,
             "{header}"
         );
+    }
+}
+
+#[test]
+fn an_untitled_bar_keeps_the_actions_in_a_painted_row() {
+    for paint in ["class=Painted", r#"background-color="-exact-system-blue""#] {
+        for (extra, no_bar) in [
+            ("", false),
+            ("    text \"Space\" visibility=\"hidden\"\n", false),
+            ("    text \"Notice\"\n", true),
+        ] {
+            let row = format!("  row {paint}\n{extra}    button \"Add\" press=go");
+            let app = format!(
+                "style Painted\n  background-color=\"-exact-system-blue\"\n{}",
+                route(&row)
+            );
+            let expected: Vec<_> = no_bar
+                .then(|| ("lower-header-no-bar".to_owned(), 13))
+                .into_iter()
+                .collect();
+            assert_eq!(crate::warnings::warned(&app), expected, "{row}");
+        }
     }
 }
 
