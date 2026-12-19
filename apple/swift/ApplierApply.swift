@@ -1291,7 +1291,7 @@ private func isVideoViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func nativeViewType(_: some UIView) -> UIView.Type? { nil }
 private func nativeViewFace(_: some UIView, _: UInt32) {}
 private func frameNewNativeView(_: some UIView, _: UIView, _: CGRect) -> Bool { false }
-private func retireNativeView(_: some UIView, _: UIView) {}
+private func retireNativeView(_: some UIView, _: UIView, keepingDisplay: Bool) {}
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func affectsNativeRootScroll(_: some UIView, _: UIView) -> Bool { false }
 private func materialFace(_: some UIView, _: UInt32) {}

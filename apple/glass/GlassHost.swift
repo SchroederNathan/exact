@@ -590,7 +590,7 @@ extension SessionView {
     var lastLayer = [ObjectIdentifier: CALayer]()
     while let child = stack.popLast() {
       mount(
-        child, ordering: true, tail: false, framing: true, skipOrder: false,
+        child, ordering: true, tail: false, framing: true,
         lastView: &lastView, lastLayer: &lastLayer)
       if views[child] == nil {
         stack.append(contentsOf: paintChildren(child, in: snapshot).reversed())
