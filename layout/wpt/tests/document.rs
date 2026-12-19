@@ -367,6 +367,11 @@ fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), Strin
             return Ok(());
         }
         if crate::replaced::allowed_svg_child(name) {
+            // HTML parsing resumes inside SVG title and desc. Their children
+            // can have HTML display values even without a rendered box.
+            if matches!(name, "title" | "desc") && element.child_elements().next().is_some() {
+                return Err("SVG content".into());
+            }
             if element.value().attrs().any(|(key, _)| {
                 !matches!(
                     key,

@@ -245,6 +245,15 @@ fn svg_viewbox_sizes_the_flex_item_independently_of_its_shapes() {
         "SVG content",
     );
     refuse(&page.replace("<g>", "<g><svg/>"), CHECK, "SVG content");
+    for tag in ["title", "desc"] {
+        let wrap = |text: &str| page.replace("<g>", &format!("<{tag}>{text}</{tag}><g>"));
+        admit(&wrap("Illustration"), CHECK);
+        refuse(
+            &wrap(r#"<div data-expected-display="none"></div>"#),
+            CHECK,
+            "SVG content",
+        );
+    }
     refuse(
         page,
         r#"<script>document.getElementById('t').style.width = "90px";checkLayout('#t')</script>"#,

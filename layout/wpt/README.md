@@ -113,6 +113,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Static SVG shapes with geometry and paint attributes remain in the
   browser reading. The outer SVG is one measured leaf. Refuse nested SVGs,
   style declarations, scripted edits and expectations on the shapes.
+  Allow only text inside `title` and `desc` because the HTML parser can
+  create HTML elements there.
   [SVG 2 §8.12](https://www.w3.org/TR/SVG2/coords.html#IntrinsicSizing)
 - **Attributes.** `id class style title data-*`, `dir=ltr|rtl`, and empty or English
   `lang` are admitted globally. `dir` supplies direction and bidi isolation.
