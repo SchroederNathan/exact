@@ -18,7 +18,7 @@ internal const val EXACT_NATIVE_VIEWS_ENABLED: Boolean = true
 /**
  * Session-owned Android host for app-owned `NativeView` nodes (`LLP 1024`, `P9`, `P12`).
  *
- * Mounts each live `KIND_NATIVE_VIEW` node inside a clipped `FrameLayout` placed behind a
+ * Mounts ordinary `KIND_NATIVE_VIEW` nodes inside a clipped `FrameLayout` placed behind a
  * hardware-layered punch-hole `ExactCanvasView` (matching `ExactVideoHost`) so partial and
  * semi-transparent Contract overlays paint and hit-test above the native view in true scene order,
  * while preserving stateful view instances across offscreen scroll, occlusion, `opacity == 0`,
@@ -225,14 +225,14 @@ internal class ExactNativeViewHost private constructor(
         bounds: android.graphics.RectF?,
     ): Int {
         val b = bindings[nodeId] ?: return ExactCanvasView.PUNCH_SKIP_HIDDEN
-        if (b.isHidden || b.instance == null) return ExactCanvasView.PUNCH_SKIP_HIDDEN
+        if (b.isHidden || b.instance == null || b.instance is ExactNativeInstance.WindowOverlay) return ExactCanvasView.PUNCH_SKIP_HIDDEN
         if (bounds != null) b.localPunchBounds(bounds, wPx, hPx)
         return punchClipScratch.clipOutAll(canvas, b.canvasPunchExclusions, density, wPx, hPx)
     }
 
-    private fun isVisibleNativeView(nodeId: Int): Boolean {
+    private fun isVisibleUnderlay(nodeId: Int): Boolean {
         val b = bindings[nodeId] ?: return false
-        return !b.isHidden && b.instance != null
+        return !b.isHidden && b.instance != null && b.instance !is ExactNativeInstance.WindowOverlay
     }
 
     fun punchNativeViewDescendants(
@@ -241,7 +241,7 @@ internal class ExactNativeViewHost private constructor(
         punchLeaf: (Canvas, SceneNode, Float, Float) -> Unit,
     ) = punchNativeViewDescendantsGeometry(
         canvas, scene, container, wPx, hPx, density, viewHeightPx, hiddenReorderRowId,
-        canvasView.renderRootOverride, transformFor, ::isNativeViewAncestor, ::isVisibleNativeView, punchLeaf,
+        canvasView.renderRootOverride, transformFor, ::isNativeViewAncestor, ::isVisibleUnderlay, punchLeaf,
     )
 
     fun createSheetHost(sheetCard: FrameLayout, sheetCanvas: ExactCanvasView): ExactNativeViewHost =
@@ -744,7 +744,6 @@ internal class ExactNativeViewHost private constructor(
             throw t
         }
         bindings[id] = binding
-        lastVisibleOrder.clear()
         if (!wasDeferring) shared.flushPendingEvents()
         return binding
     }
@@ -916,6 +915,7 @@ internal class ExactNativeViewHost private constructor(
                 binding.container.logTag = spec.tag
                 binding.lastPropsJson = spec.propsJson
                 binding.instance = inst
+                lastVisibleOrder.clear()
             }
             if (!wasDeferring) shared.flushPendingEvents()
         } catch (t: Throwable) {
@@ -1017,7 +1017,9 @@ internal class ExactNativeViewHost private constructor(
         val viewportClip = if (aligned) binding.clipRect else null
         binding.viewport.place(leftPx, topPx, widthPx, heightPx, viewportClip)
 
-        val backdropPlan = resolveNativeBackdropPlan(
+        val backdropPlan = if (binding.instance is ExactNativeInstance.WindowOverlay) {
+            NativeViewProjection.BackdropPlan(containerAlpha = projection.alpha)
+        } else resolveNativeBackdropPlan(
             scene = scene,
             nodeId = node.id,
             rootOverride = canvasView.renderRootOverride,
@@ -1321,12 +1323,14 @@ internal class ExactNativeViewHost private constructor(
             }
             cachedZPlan
         }
-        // Assign strictly increasing negative z-order behind ExactCanvasView (z == 0f) using the
-        // unified video + native-view scene paint order so overlapping underlays stack consistently
-        // without detaching surfaces or lifting above Contract overlays or floating EditText fields.
+        // Keep the unified video and native paint order. A window cover uses the corresponding
+        // positive slot above the canvas. Ordinary native content keeps its negative slot.
         for (id in visibleIds) {
             val binding = bindings[id] ?: continue
-            val targetZ = zPlan[id] ?: continue
+            val underlayZ = zPlan[id] ?: continue
+            val targetZ = if (binding.instance is ExactNativeInstance.WindowOverlay) {
+                underlayZ + zPlan.size + 1f
+            } else underlayZ
             if (binding.viewport.z != targetZ) {
                 binding.viewport.z = targetZ
             }

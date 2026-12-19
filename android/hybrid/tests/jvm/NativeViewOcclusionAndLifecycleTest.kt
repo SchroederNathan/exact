@@ -1,9 +1,11 @@
 package exact.android
 
 import android.content.Context
+import android.graphics.Canvas
 import android.view.Choreographer
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Random
@@ -70,6 +72,55 @@ internal object NativeViewOcclusionAndLifecycleTest {
         testCanvasHitTestTinyScaleAndZeroWidthNativeView()
         testHiddenBindingAccessibilityModeStaysHidden()
         testNativePunchBounds()
+        testWindowOverlayPreservesCanvas()
+    }
+
+    private fun testWindowOverlayPreservesCanvas() {
+        val ctx = Context().apply { resources.displayMetrics.density = 1f }
+        val root = FrameLayout(ctx)
+        val canvas = ExactCanvasView(ctx).apply { setSizeForTest(100, 100) }
+        root.addView(canvas)
+        val scene = SceneState().apply {
+            trackNativeViews = true
+            roots = intArrayOf(1)
+            nativeViewIds = hashSetOf(3)
+        }
+        val group = addNode(scene, 1, children = intArrayOf(2, 3)).apply { bgColor = -1 }
+        addNode(scene, 2, parentId = 1, kind = KIND_TEXT).text = "Welcome"
+        addNode(scene, 3, parentId = 1, kind = KIND_NATIVE_VIEW, opacity = 0.5f)
+        open class Content(events: ExactNativeEvents) : ExactNativeInstance(events) {
+            override val view = View(ctx)
+            override fun setProps(props: Map<String, String>) {}
+        }
+        val mc = ExactModuleContext(ctx, postDelayedHook = { _, _ -> }, removeCallbacksHook = {}, postMainHook = { it() })
+        val module = object : ExactModule(mc) {
+            override val views = mapOf(
+                "ordinary" to ExactNativeFactory { _, _, e -> Content(e) },
+                "cover" to ExactNativeFactory { _, _, e -> object : Content(e), ExactNativeInstance.WindowOverlay {} },
+            )
+        }
+        val host = ExactNativeViewHost(ctx, "dev.exact.test", root, scene, canvas, { _, _, _, _, _ -> },
+            moduleFactory = { module }, moduleContext = mc)
+        // Reuse the same node to catch a cached stack order surviving a change in presentation.
+        for (cover in listOf(false, true, false)) {
+            host.shared.specs[3] = NativeViewSpec(if (cover) "cover" else "ordinary", "{}")
+            host.shared.specsVersion++
+            host.sync(failClosed = true)
+            val viewport = root.getChildAt(0) as NativeViewport
+            requireTrue(if (cover) viewport.z > canvas.z else viewport.z < canvas.z) { "wrong layer for cover=$cover" }
+            val punched = canvas.nativeViewPunchClipOut!!.invoke(Canvas(), 3, 1f, 100f, 100f, null)
+            requireEquals(cover, punched == ExactCanvasView.PUNCH_SKIP_HIDDEN, "leaf punch")
+            val descendants = ArrayList<Int>()
+            host.punchNativeViewDescendants(Canvas(), group, 100f, 100f, 1f, 100f, 0, { null }) { _, n, _, _ ->
+                descendants.add(n.id)
+            }
+            requireEquals(if (cover) emptyList() else listOf(3), descendants, "ancestor punch")
+            val draw = Canvas()
+            viewport.container.draw(draw)
+            requireEquals(!cover, draw.ops.any { it.op == "drawRect" && it.color == -1 }, "background replay")
+            if (cover) requireEquals(0.5f, viewport.container.alpha, "overlay opacity")
+        }
+        host.onDestroy()
     }
 
     private fun testBackdropPlanSinglePassAncestorGroupOpacity() {

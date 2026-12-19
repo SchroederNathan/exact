@@ -637,6 +637,13 @@ class ExactNativeEvents internal constructor(
 /** Base class for an app-owned Android native view instance (`modules/<slug>/android/`). */
 abstract class ExactNativeInstance(val events: ExactNativeEvents) {
     /**
+     * A transient cover intentionally above the entire window's Contract canvas and native
+     * controls. Transparent regions reveal the original scene, including text and images.
+     * Use only for a full-window presentation that has no Contract content above it.
+     */
+    interface WindowOverlay
+
+    /**
      * Optional artwork for a departing route. Emit only static, non-sensitive drawing
      * commands in local pixels. Never draw the View tree, retain the Canvas, request
      * frames or emit events. The host may discard the picture at any time.
