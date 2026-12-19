@@ -28,7 +28,10 @@ extension SessionView {
     #endif
   }
   @discardableResult
-  private func applyFieldCommands<T>(_ session: T, _ ack: ExactSceneAcknowledgement?) -> Bool {
+  private func applyFieldCommands<T>(
+    _ session: T, _ ack: ExactSceneAcknowledgement?,
+    afterFrame: ((@escaping () -> Void) -> Void)? = nil
+  ) -> Bool {
     false
   }
   private func applyAutofocus<T>(_ ids: T, owner: UnsafeMutableRawPointer) {}
@@ -281,11 +284,16 @@ extension SessionView {
       // Placement precedes the turn's reveals, which supersede it (LLP 1172.002.001).
       if accepted { applyListPlacementsHook(self) }
       #if !CANVAS
-        if accepted, !self.applyFieldCommands(session, ack) {
+        var blur: (() -> Void)?
+        if accepted, !self.applyFieldCommands(session, ack, afterFrame: { blur = $0 }) {
           self.applyAutofocus(autofocus, owner: session)
         }
       #endif
+      guard self.acknowledgement === observer else { return }
       self.acknowledgement = nil
+      #if !CANVAS
+        blur?()
+      #endif
       if accepted {
         settleBarSelection(self, true)
         self.drainWorldCommands()

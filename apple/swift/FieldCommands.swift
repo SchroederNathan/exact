@@ -9,9 +9,10 @@ extension SessionView {
   @inline(__always) private func revealElement<T>(_ batch: T) {}
 
   @discardableResult
-  func applyFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: ExactSceneAcknowledgement?)
-    -> Bool
-  {
+  func applyFieldCommands(
+    _ owner: UnsafeMutableRawPointer, _ ack: ExactSceneAcknowledgement?,
+    afterFrame: ((@escaping () -> Void) -> Void)? = nil
+  ) -> Bool {
     guard session == owner else { return false }
     // Responder changes may reenter the host. Finish borrowing Core first.
     var commands: [(UInt32, UInt32)] = []
@@ -35,7 +36,16 @@ extension SessionView {
         applyWindowScheme(argument)
       case 2, 3, 60:
         explicit = true
-        applyEditorCommand(kind, argument)
+        // A final blur can synchronously publish the keyboard's next viewport.
+        // Earlier commands must finish in order, before the frame is released.
+        if kind == 3, index + 1 == commands.count, let afterFrame {
+          afterFrame { [weak self] in
+            guard let self, self.session == owner else { return }
+            self.applyEditorCommand(kind, argument)
+          }
+        } else {
+          applyEditorCommand(kind, argument)
+        }
       case 16...47, 56, Float.leastNormalMagnitude.bitPattern...:
         revealElement(commands[start...index])
       case 65:

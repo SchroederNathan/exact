@@ -191,6 +191,10 @@ final class FakeRootView: UIView {
     case 9: receive(buffer, 2, 7)
     case 10: receive(buffer, 3, 0)
     case 11: receive(buffer, 60, 7)
+    case 12:
+      receive(buffer, 3, 0)
+      receive(buffer, 2, 7)
+      return 2
     default: return 0
     }
     return 1
@@ -209,7 +213,7 @@ final class SessionView: UIView {
       if !collectingKeyboardLayout(self) { takes += 1 }
     }
     var rotatingFrom: CGSize?
-    let session = UnsafeMutableRawPointer(bitPattern: 1)
+    var session = UnsafeMutableRawPointer(bitPattern: 1)
     var views: [UInt32: UIView] = [:]
     struct Insets {
       struct Contribution {
@@ -391,6 +395,26 @@ struct KeyboardResizeMain {
       check(session.calls == ["focus", "blur"], "command-only order and local dismissal")
       session.applyFieldCommands(owner, accepted)
       check(session.calls == ["focus", "blur", "focus"], "focus newly acknowledged editor")
+      session.calls.removeAll()
+      var blur: (() -> Void)?
+      let last = ExactSceneAcknowledgement(revision: 10)
+      check(
+        session.applyFieldCommands(owner, last, afterFrame: { blur = $0 }),
+        "a final blur must exclude autofocus")
+      check(session.calls.isEmpty && blur != nil, "the final blur ran before frame release")
+      blur?()
+      check(session.calls == ["blur"], "the accepted frame lost its final blur")
+      session.session = UnsafeMutableRawPointer(bitPattern: 2)
+      blur?()
+      session.session = owner
+      check(session.calls == ["blur"], "an old frame dismissed another session's keyboard")
+      session.calls.removeAll()
+      blur = nil
+      session.applyFieldCommands(
+        owner, ExactSceneAcknowledgement(revision: 12), afterFrame: { blur = $0 })
+      check(
+        session.calls == ["blur", "focus"] && blur == nil,
+        "a blur before another field command moved past it")
       session.calls.removeAll()
       session.applyFieldCommands(UnsafeMutableRawPointer(bitPattern: 2)!, nil)
       session.applyFieldCommands(owner, ExactSceneAcknowledgement(revision: 8))
