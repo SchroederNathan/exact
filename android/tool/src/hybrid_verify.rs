@@ -1091,24 +1091,31 @@ pub(crate) fn verify_hybrid_with(
     }
     {
         let plan = &decoded_plan;
-        let needs_vectors = exact_core_link::plan_uses_vectors(plan);
-        if needs_vectors {
-            let Some(vb) = vectors_bytes else {
+        let paths = match (exact_core_link::plan_uses_vectors(plan), vectors_bytes) {
+            (true, Some(vb)) => {
+                let (baked, paths) = exact_vector::bake_android(plan)
+                    .map_err(|e| format!("bake vectors check failed: {e}"))?;
+                if vb != baked {
+                    return Err(format!(
+                        "{HYBRID_VECTORS} does not match canonical bake of {HYBRID_PLAN}"
+                    ));
+                }
+                paths
+            }
+            (true, None) => {
                 return Err(format!(
                     "plan declares inline <svg> but {HYBRID_VECTORS} is missing"
-                ));
-            };
-            let baked =
-                exact_vector::bake(plan).map_err(|e| format!("bake vectors check failed: {e}"))?;
-            if vb != baked.as_slice() {
-                return Err(format!(
-                    "{HYBRID_VECTORS} does not match canonical bake of {HYBRID_PLAN}"
-                ));
+                ))
             }
-        } else if vectors_bytes.is_some() {
-            return Err(format!(
-                "{HYBRID_VECTORS} present on non-vector plan (violates P9)"
-            ));
+            (false, Some(_)) => {
+                return Err(format!(
+                    "{HYBRID_VECTORS} present on non-vector plan (violates P9)"
+                ))
+            }
+            (false, None) => false,
+        };
+        if paths != dex_classes.contains("exact.android.BoundPathKt") {
+            return Err("DEX bound path decoder mismatch. Rebuild the Android host.".into());
         }
         let needs_ibc = exact_core_plan::has_app_sources(plan);
         let has_ibex_native_class = dex_classes.contains(IBEX_NATIVE_CLASS);
@@ -1398,46 +1405,39 @@ pub(crate) fn verify_hybrid_with(
     Ok(sizes)
 }
 
-fn validate_vectors_bin(bytes: &[u8]) -> Result<()> {
-    if bytes.len() < 4 {
-        return Err(format!("{HYBRID_VECTORS} is truncated"));
+fn validate_vectors_bin(mut input: &[u8]) -> Result<()> {
+    fn word(bytes: &mut &[u8]) -> Option<u32> {
+        let (head, rest) = bytes.split_at_checked(4)?;
+        *bytes = rest;
+        Some(u32::from_le_bytes(head.try_into().ok()?))
     }
-    let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+    let truncated = || format!("{HYBRID_VECTORS} is truncated");
+    let count = word(&mut input).ok_or_else(truncated)?;
     if count == 0 {
         return Err(format!("{HYBRID_VECTORS} has zero records (violates P9)"));
     }
-    let mut at = 4usize;
     let mut sites = HashSet::new();
     for _ in 0..count {
-        let Some(hdr) = bytes.get(at..at + 8) else {
-            return Err(format!("{HYBRID_VECTORS} is truncated"));
-        };
-        let site = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
-        let len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
-        at += 8;
+        let site = word(&mut input).ok_or_else(truncated)?;
+        let len = word(&mut input).ok_or_else(truncated)?;
         if len == 0 {
-            let Some(alias_b) = bytes.get(at..at + 4) else {
-                return Err(format!("{HYBRID_VECTORS} alias is truncated"));
-            };
-            let alias = u32::from_le_bytes(alias_b.try_into().unwrap());
+            let alias =
+                word(&mut input).ok_or_else(|| format!("{HYBRID_VECTORS} alias is truncated"))?;
             if !sites.contains(&alias) {
                 return Err(format!(
                     "{HYBRID_VECTORS} has unresolved alias {site} -> {alias}"
                 ));
             }
-            at += 4;
         } else {
-            let end = at
-                .checked_add(len)
-                .filter(|&e| e <= bytes.len())
+            input = input
+                .get(len as usize..)
                 .ok_or_else(|| format!("{HYBRID_VECTORS} record is truncated"))?;
-            at = end;
         }
         if !sites.insert(site) {
             return Err(format!("duplicate site {site} in {HYBRID_VECTORS}"));
         }
     }
-    if at != bytes.len() {
+    if !input.is_empty() {
         return Err(format!("{HYBRID_VECTORS} has trailing bytes"));
     }
     Ok(())
