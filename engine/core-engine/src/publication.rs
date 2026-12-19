@@ -844,6 +844,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         } else {
             None
         };
+        let computed_style = (SELECT & exact_core_plan::STYLED != 0)
+            .then(|| core.computed_style(row.id))
+            .flatten();
         #[cfg(exact_native)]
         {
             let mut site = site;
@@ -859,7 +862,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             });
             let control = dynamic_type.as_deref().or_else(|| site.control(&self.plan));
             crate::native::field(sides, node, kind, site, control, row, linked)?;
-            if let Some(edges) = extended.map(|e| e.field_insets).filter(|e| *e != [0; 4]) {
+            let edges = extended.map_or([0; 4], |e| e.field_insets);
+            if edges != [0; 4] || helpers::native_padding(kind, computed_style.as_deref()) {
                 let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.0);
                 side(
                     sides,
@@ -887,9 +891,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
             }
         }
-        let computed_style = (SELECT & exact_core_plan::STYLED != 0)
-            .then(|| core.computed_style(row.id))
-            .flatten();
         #[cfg(feature = "development")]
         if !self.unsupported_colours.is_empty() {
             if let Some((_, prop, raw)) = self

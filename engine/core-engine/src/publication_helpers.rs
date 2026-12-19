@@ -97,6 +97,23 @@ pub(super) fn editor_flags(kind: Kind, row: &TextNode) -> u32 {
     flags
 }
 
+// A bare field already starts at zero. A native field with explicit zero
+// padding needs an inset row to suppress the platform's default padding.
+#[cfg(exact_native)]
+pub(super) fn native_padding(
+    kind: Kind,
+    style: Option<&exact_core::style_ir::ComputedStyle>,
+) -> bool {
+    use exact_core::style_ir::StylePropId as P;
+    use exact_core_plan::AdmissionHost;
+    let edges = [P::PAD_TOP, P::PAD_RIGHT, P::PAD_BOTTOM, P::PAD_LEFT];
+    matches!(AdmissionHost::CURRENT, AdmissionHost::AndroidCanvas)
+        && kind == Kind::Field
+        && style.is_some_and(|s| {
+            s.appearance != 2 && (s.written(P::PADDING) || edges.into_iter().any(|p| s.written(p)))
+        })
+}
+
 /// The rows a navigation entry is read from: each node with a back action, and each node
 /// with a navigation key below one, with its key and outlet, by node and by key. A visit's
 /// entry names the first such node in preorder whose key is the visit's, and its outlet.
