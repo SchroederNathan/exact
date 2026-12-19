@@ -924,6 +924,12 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
     let source = BAR_MENU;
     let (dir, plan) = compile_ios_plan(source);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
+    let entry = dir.path().join("app.contract");
+    let compile = |source: &str| {
+        contract::compile_path_source_mapped(&entry, source)
+            .unwrap()
+            .0
+    };
     let untitled = source.replace(
         r#"role="menu" testId"#,
         r#"role="menu" position-area="right span-bottom" testId"#,
@@ -931,7 +937,7 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
     let header = |spacer: &str| untitled.replace(r#"h2 "Page""#, spacer);
     let menu = header("view");
     let check_mounts = |fixture: &str, count, legal| {
-        let (dir, mut plan) = compile_ios_plan(fixture);
+        let mut plan = compile(fixture);
         assert_eq!(plan.component_uses.len(), count);
         for reversed in [false, true] {
             if reversed {
@@ -979,7 +985,7 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         let invalid = header(&format!(
             "text \"Space\" visibility=\"hidden\":\n              {child}"
         ));
-        let (dir, plan) = compile_ios_plan(&invalid);
+        let plan = compile(&invalid);
         let popovers = exact_apple_stamp::popovers::inspect(&plan, |_, _| false);
         assert!(
             popovers.menus.is_empty() && !popovers.refused.is_empty(),
@@ -1059,7 +1065,7 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         nested.clone(),
         nested.replace(r#"text "Note""#, r#"text "Note" visibility="hidden""#),
     ] {
-        let (dir, plan) = compile_ios_plan(&fixture);
+        let plan = compile(&fixture);
         assert_eq!(plan.component_uses.len(), 2);
         let panel = plan.component_slots[0].parent.unwrap();
         let mut parents = std::collections::BTreeSet::new();
@@ -1102,7 +1108,7 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         (sibling, 2),
         (nested_boxes, 2),
     ] {
-        let (dir, plan) = compile_ios_plan(&fixture);
+        let plan = compile(&fixture);
         assert_eq!(plan.component_uses.len(), calls);
         let refused = crate::selection::style_refusals(&plan);
         assert!(refused.is_empty(), "{refused:?}");
@@ -1114,7 +1120,7 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         }
     }
     for shown in [r#"text "Space""#, r#"text "Space" visibility="visible""#] {
-        let (dir, plan) = compile_ios_plan(&header(shown));
+        let plan = compile(&header(shown));
         assert!(exact_apple_stamp::popovers::inspect(&plan, |_, _| false)
             .menus
             .is_empty());
@@ -1133,11 +1139,11 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         "h2 \"Page\"\n            if checked:\n              input type=\"search\" aria-label=\"Search\"",
     );
     for fixture in [history, conditional, search] {
-        let (dir, plan) = compile_ios_plan(&fixture);
+        let plan = compile(&fixture);
         admit_ios_plan(&plan, dir.path(), false).unwrap();
     }
     let radio = source.replace("menuitemcheckbox", "menuitemradio");
-    let (dir, plan) = compile_ios_plan(&radio);
+    let plan = compile(&radio);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
     for invalid in [
         radio.replace("aria-checked=checked ", ""),
@@ -1147,7 +1153,7 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         ),
         radio.replace("action=\"hide\"", "action=\"show\""),
     ] {
-        let (dir, plan) = compile_ios_plan(&invalid);
+        let plan = compile(&invalid);
         assert!(admit_ios_plan(&plan, dir.path(), false).is_err());
     }
     for (from, to) in [
@@ -1171,7 +1177,7 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         ),
         ("text i", "text i\n                text i"),
     ] {
-        let (dir, plan) = compile_ios_plan(&source.replace(from, to));
+        let plan = compile(&source.replace(from, to));
         assert!(
             admit_ios_plan(&plan, dir.path(), false).is_err(),
             "{from} -> {to}"
