@@ -699,8 +699,7 @@ struct FoldApplierProbeMain {
     for extra: Float in [0, 1] {
       galleryScene.nodes[8] = .init(node: 8, height: 183.390625 + extra)
       galleryScene.extent = .init(node: 7, width: 840, height: 0)
-      var ids: Set<UInt32> = [7]
-      gallery.syncScrollExtents(&ids, removals: [ExactSceneRemoval](), snapshot: galleryScene) {
+      gallery.syncScrollExtents([7], snapshot: galleryScene) {
         scroll, _, size in scroll.contentSize = size
       }
       let expected = extra == 0 ? strip.bounds.height : 184.390625
