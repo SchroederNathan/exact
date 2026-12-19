@@ -99,6 +99,11 @@ Without one of the two, a reviewer refuses the change.
 
 ## Authoring and verification
 
+- **Compile-time selection of `page.platform` branches** ([LLP 1258.003 D4](../llp/1258.003-button-sizing-layered-shadows-and-admission-parity.rfc.md)).
+  Both arms remain subject to target admission in the beta. Reopen selection
+  after beta once every reader shares one resolved tree, both arms pass the
+  language checks now in lowering, and the migration preserves plan bytes,
+  web output and diagnostics across the app corpus.
 - **Verification-only syntax in ordinary app source** (`Id<T, carrier>`, `parseId`, `formatId`;
   LLP 1196). It stays opt-in until real apps show it earns its place (D6).
 - **A second primary authoring surface.** Contract is the primary surface (LLP 1207 D6).

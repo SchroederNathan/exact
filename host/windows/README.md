@@ -285,6 +285,12 @@ while the first is still wrapping. The editor can [reuse the first
 layout](editor/src/tsf/prepare.rs) across several keystrokes. Narrow
 the window and check that both paragraphs wrap to the new width.
 
+Paste several paragraphs into Notes. End the last one with a long
+run of English and Hebrew words ending in `parcel`. While the text
+wraps, press Ctrl+Left and Enter. The last word should start a new
+paragraph. Press Ctrl+Z to rejoin it. Check the earlier paragraphs
+for changes.
+
 When a key needs the positions of wrapped lines, the field queues
 the key and following text while Windows measures the paragraph.
 The caret hides until the field paints. A drag can pause for layout.

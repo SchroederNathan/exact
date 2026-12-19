@@ -188,8 +188,10 @@ An empty displayed string contributes no text. The retained snapshot and
 a later edit are checked by `display_text_and_roles_follow_the_published_row`.
 
 A shared pool uses 16 entries per page because a single entry can hold
-a scene directory node with 16 links. A free entry stores the next free
-slot in the space a live entry uses for its value and owner count.
+a scene directory node with 16 links. A 16-bit occupancy mask per page
+lets the allocator fill the lowest hole on a resident page before it
+allocates another page. A long-lived handle can then reuse a low slot
+even when the most recent releases came from the end of a burst.
 Both page sizes address all 65,536 slots. If growth fails, the next slot
 and every live handle remain unchanged. Releasing the last owner returns
 the slot to the pool before dropping its value outside the pool borrow.
@@ -224,16 +226,25 @@ When a bulk revision releases its pending records, trim each empty
 scratch list to at most 2 KiB. Shrink the layout preimage directory
 when at most a quarter of its capacity is in use. Release bulk mark and
 staged text pages. A single edit at a high slot keeps its scratch pages for reuse.
-Once the journal is empty, discard node and layout pages with no live rows.
-Keep the slot generations and acknowledgement quarantine intact.
+Once the journal is empty, check the node and layout pages touched by
+the frozen removals and discard those with no live rows.
 
-A pool spanning more than 16 KiB and more than twice its live count plus
-32 slots releases empty pages. A borrowed pool waits for another bulk
-release. Reuse free slots on the remaining pages in ascending order, then
-fill gaps from the lowest page up. A refused allocation leaves the next
-slot available for retry. In `unmount_reclamation`, removing 1,500 rows
-must leave less than a quarter of the additional bytes live across each
-of three cycles, including the turn that reuses the slots.
+Freezing a revision links its removed slots in the delta's ascending
+slot order. A replacement for a refused revision keeps the earlier
+batch in quarantine too. Acknowledgement links the batch to the front
+of the ready list in constant work. Cancelled creations are reused first.
+After 1,000 rows unmount, 30 replacements of a 12-row window must stay
+within the first 64 slots and add at most 32 KiB after five replacements
+(`small_post_burst_scroll_reuses_low_slots_and_bounds_retention`).
+
+At each release, skip borrowed pools and pools without empty pages.
+A pool with at most 16 KiB in live entries and empty pages can keep
+one empty page while active or all its pages while idle. Other pools
+drop empty pages. Refill gaps from the lowest page up after all resident
+pages fill. A refused allocation leaves the next slot available for retry.
+In `unmount_reclamation`, removing 1,500 rows must leave less than a
+quarter of the additional bytes live across each of three cycles,
+including the turn that reuses the slots.
 
 In a release build on arm64 macOS, the Rows product holds 148,177 bytes
 at one row and 62,171,876 bytes at 10,000 rows through the first presented
@@ -1436,6 +1447,15 @@ During a list refill, index a published row by slot and check its
 generation before using the stored position. Keep colliding generations
 under their full identities. Layout pages likewise compare the full key
 when a recycled node shares an index with a live node.
+
+When a list sheds rows at one end and creates rows at the other, compare
+the overlapping child numbers directly. If they match, publish the two
+end splices without computing an increasing subsequence. A single changed
+parent can keep its staged child numbers because it determines their
+order. With multiple parents, stage the numbers in preorder across all
+runs. The 32 forward and backward steps in
+`virtualized_window_shift_matches_whole_walk_parity` must match a fresh
+walk without falling back to one.
 
 A native refill can reuse navigation rows when the edits leave the
 routes, visited entries, back actions, headers and named targets unchanged.

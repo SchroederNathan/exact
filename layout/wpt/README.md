@@ -524,6 +524,46 @@ refuse lost matches by name, and the ordinary replay names new matches.
   selectors, later-sibling dependencies and a preexisting harness log.
   Keep local names distinct and preserve the bindings of `document`,
   `checkLayout` and `done`.
+- **Flex block sizes after a layout read.** A final body script can read
+  an item's `offsetHeight` by unique ID and set its padding to one
+  nonnegative integer pixel length. Check its flex container by class
+  on body load. With 17 px of padding, an empty item and its column
+  both measure 34 px when their heights are automatic. Revalidate the
+  column before the check. Keep the read, write and load handler
+  in both browser documents.
+
+  After a body offset read, a script can remove the final item from
+  each checked flex container. Walk one live class collection from
+  last to first. Reject global bindings that discard or coerce the
+  collection. Require an empty item without data attributes so that
+  no assertion leaves the tree. Apply every removal to the layout job
+  before the load handler checks the surviving boxes. Removing a 108 px
+  item lets a stretched sibling shrink to its 14 px minimum. For a
+  vertical sibling, the inline minimum still sizes the row. With 3 px
+  margins the row measures 20 px. The read, each removal and the
+  check share the 256-action limit.
+  [CSS Flexbox §9.4](https://www.w3.org/TR/css-flexbox-1/#cross-sizing) ·
+  [DOM live collections](https://dom.spec.whatwg.org/#concept-collection-live)
+
+  A body class can change the height of each checked block from a
+  pixel length to `auto` before an immediate check. Each block must
+  be a direct child of the body with one percentage-height flex
+  container in horizontal writing mode. A vertical container can
+  resolve its height against the viewport after the change.
+  Compare the cascade on both class lists. Require the
+  same checker targets and exclude any other change. Restore the
+  height rule in the reading so that the script can override the
+  initial inline heights. With 48 px of content, flex heights of
+  0% and 200% both resolve to 48 px once the 160 px basis is gone.
+  [CSS Sizing §5.2](https://www.w3.org/TR/css-sizing-3/#percentage-sizing)
+
+  Require static blocks and flex boxes under an unstyled root and body.
+  Check only their border-box sizes. An unstyled `p` or `pre` label and
+  the empty harness log can move boxes without changing these sizes. Keep
+  them in both documents for the viewport checks. Exclude generated
+  boxes, floats, selectors that read attributes or later siblings and
+  padding writes that compete with logical or important declarations.
+  [CSS Flexbox §9.3](https://www.w3.org/TR/css-flexbox-1/#main-sizing)
 - **Intrinsic flex sizes.** A script may iterate one literal class
   with `for (const item of document.querySelectorAll(".class"))` and finish
   with `checkLayout` on that class. The loop may read `offsetWidth` or

@@ -128,6 +128,10 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let local = ios(&plan, root).unwrap();
     assert!(local.providers[0].bindings.contains("AsyncStream<String>"));
+    assert_eq!(
+        local.provider_archives(root),
+        [root.join("libLocalFirst.a")]
+    );
     assert!(local.calls);
     assert!(!local.background_calls);
 }
