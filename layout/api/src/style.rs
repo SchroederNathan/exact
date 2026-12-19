@@ -219,6 +219,11 @@ pub struct CalcTable {
     pub(crate) compare: Option<Compare>,
 }
 impl CalcTable {
+    pub(crate) fn next_id(&self) -> CalcId {
+        let index = self.expressions.len();
+        CalcId(index.try_into().expect("calc table exhausted"))
+    }
+
     /// Store a linear expression. One whose fraction is not finite is stored
     /// as not a number, refused as any is: an infinite fraction marks a
     /// comparison's entry, which only `insert_value` writes.
@@ -226,12 +231,7 @@ impl CalcTable {
         if expression.fraction.is_infinite() {
             expression.px = f64::NAN;
         }
-        let id = CalcId(
-            self.expressions
-                .len()
-                .try_into()
-                .expect("calc table exhausted"),
-        );
+        let id = self.next_id();
         self.expressions.push(expression);
         id
     }
