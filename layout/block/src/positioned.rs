@@ -228,7 +228,7 @@ impl PositionedBox {
                 let inline = usize::from(writing.mode != WritingMode::HorizontalTb);
                 let shift = match (style.margin[start], style.margin[end]) {
                     (LengthValue::Auto, LengthValue::Auto) if axis != inline || spare >= Z => {
-                        U::from_raw(spare.raw() / 2)
+                        abspos_margin_share(spare, style.writing.reversed_physical_axes()[axis])
                     }
                     (LengthValue::Auto, LengthValue::Auto) if !reverse => Z,
                     (LengthValue::Auto, _) => spare,

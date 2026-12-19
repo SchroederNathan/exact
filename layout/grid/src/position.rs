@@ -16,6 +16,7 @@ struct Axis {
     static_size: U,
     align: AlignSelf,
     safe: bool,
+    start_is_child_end: bool,
 }
 
 impl Axis {
@@ -31,7 +32,9 @@ impl Axis {
             [Some(lo), Some(_)] => {
                 let free = self.available() - before - after - extent;
                 let shift = match self.margin {
-                    [None, None] if axis == 1 || free >= ZERO => U::from_raw(free.raw() / 2),
+                    [None, None] if axis == 1 || free >= ZERO => {
+                        abspos_margin_share(free, self.start_is_child_end)
+                    }
                     [None, None] | [Some(_), None] => ZERO,
                     [None, Some(_)] => free,
                     [Some(_), Some(_)] => match self.align {
@@ -185,7 +188,10 @@ impl Positioned {
             // block also supplies the positioned grid area's static rectangle.
             let static_grid_area =
                 establishes && inherited.is_none() && style.position == Position::Absolute;
+            let physical = axis ^ usize::from(writing.mode.is_vertical());
             Axis {
+                start_is_child_end: writing.reversed_physical_axes()[physical]
+                    != style.writing.reversed_physical_axes()[physical],
                 bounds: bounds[axis],
                 origin: origins[axis],
                 inset: inset[axis],

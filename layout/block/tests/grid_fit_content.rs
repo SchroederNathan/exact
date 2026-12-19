@@ -51,6 +51,75 @@ fn crossed_insets_leave_room_for_negative_margins_at_both_budgets() {
 }
 
 #[test]
+fn positioned_auto_margins_split_from_the_childs_logical_start() {
+    use LengthValue::{Auto, Px};
+    let unit = LayoutUnit::from_raw(1);
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+    ] {
+        for (budget, direction) in [
+            (1, Direction::Ltr),
+            (u32::MAX, Direction::Ltr),
+            (1, Direction::Rtl),
+            (u32::MAX, Direction::Rtl),
+        ] {
+            let mut offer = space(100);
+            offer.writing.direction = direction;
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    writing: offer.writing,
+                    position: Position::Relative,
+                    ..sized(100., 100.)
+                },
+            );
+            let reversed = Writing {
+                mode: WritingMode::VerticalRl,
+                direction: Direction::Rtl,
+            };
+            let overflowing_x = match direction {
+                Direction::Ltr => px(10),
+                Direction::Rtl => px(-10) - unit,
+            };
+            let cases = [
+                (Writing::default(), 40., [px(30) - unit; 2]),
+                (reversed, 40., [px(30); 2]),
+                (reversed, 100., [overflowing_x, px(0) - unit]),
+            ];
+            for (writing, size, _) in cases {
+                let side = size + 1. / LayoutUnit::SCALE as f32;
+                tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        writing,
+                        position: Position::Absolute,
+                        inset: [Px(10.); 4],
+                        margin: [Auto; 4],
+                        ..sized(side, side)
+                    },
+                );
+            }
+            let mut job = session(tree);
+            job.start(root, offer, solver).unwrap();
+            let id = finish(&mut job, budget).root;
+            let parent = job.arena().get(id);
+            for (i, (writing, size, expected)) in cases.into_iter().enumerate() {
+                let at = parent.children.get(i).unwrap().offset;
+                assert_eq!(
+                    [at.x, at.y],
+                    expected,
+                    "{display:?} {direction:?} {writing:?} {size} budget {budget}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn positioned_stretch_fits_the_space_left_by_insets() {
     use LengthValue::{Auto, Keyword, Percent, Px};
     let stretch = Keyword(SizeKeyword::Stretch);

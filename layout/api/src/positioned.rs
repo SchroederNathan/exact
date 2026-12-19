@@ -44,6 +44,17 @@ pub fn abspos_self_alignment(style: &BoxStyle, axis: usize) -> GridAlignment {
     }
 }
 
+/// Paired auto margins split from the positioned child's start edge.
+/// Its end receives any remaining layout unit, including a negative one.
+pub fn abspos_margin_share(space: U, child_end: bool) -> U {
+    let start = U::from_raw(space.raw() / 2);
+    if child_end {
+        space - start
+    } else {
+        start
+    }
+}
+
 pub struct PositionedMargins {
     pub placement: [Option<U>; 4],
     pub sizing: [U; 4],
