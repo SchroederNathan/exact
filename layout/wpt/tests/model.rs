@@ -24,6 +24,7 @@ mod containment;
 mod controls;
 mod definite;
 mod fieldset;
+mod first_line;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
@@ -989,7 +990,7 @@ pub fn convert_with_overrides(
     let mut before_boxes: Vec<Option<(parity::Computed, String)>> =
         (0..styles.len()).map(|_| None).collect();
     let rem = styles.first().map_or(16., |r| r.font.size);
-    for (index, maybe_before) in doc.before_cascades().enumerate() {
+    for (index, maybe_before) in doc.sheet_cascades(crate::css::Subject::Before).enumerate() {
         let Some(before_cascade) = maybe_before? else {
             continue;
         };
@@ -1012,9 +1013,12 @@ pub fn convert_with_overrides(
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
+    let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
     let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
     independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
-    independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
+    if formatted.lines.is_empty() {
+        independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
+    }
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
     let mut buttons = BTreeMap::new();
@@ -1041,6 +1045,7 @@ pub fn convert_with_overrides(
         nodes: &mut nodes,
         fixed_grids: vec![false; styles.len()],
         fixed_lines: BTreeMap::new(),
+        single_lines: &formatted.lines,
         atomic_tables: BTreeSet::new(),
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
@@ -1083,6 +1088,7 @@ pub fn convert_with_overrides(
         reading: crate::reading::Styles {
             elements,
             before: before_reading,
+            first: formatted.rules,
         },
         rtl,
         area,
@@ -1109,6 +1115,7 @@ struct Build<'a, 'doc, 'font> {
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
     fixed_lines: BTreeMap<usize, LeafMetrics>,
+    single_lines: &'a BTreeMap<usize, LeafMetrics>,
     atomic_tables: BTreeSet<usize>,
 }
 
@@ -1349,8 +1356,7 @@ impl Build<'_, '_, '_> {
                         continue;
                     }
                     if !verified_font && !zero_spaces {
-                        if let Some(&line) = self.fixed_lines.get(&index) {
-                            self.add_lines(key, style.writing, text, line)?;
+                        if self.add_fixed_lines(index, key, text)? {
                             continue;
                         }
                         if unmeasured_text || node.parent.is_some_and(|p| self.fixed_grids[p]) {

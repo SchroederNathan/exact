@@ -123,6 +123,7 @@ mod seeds {
             "",
             r#"<div id="t" style="width:20px;height:10px" data-expected-width="20"></div>"#,
         );
+        let lines = simple("", crate::findings::first_line::GRID);
         let graphic = simple(
             "",
             r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
@@ -216,6 +217,15 @@ mod seeds {
                     simple("", crate::findings::containment::BOX),
                     "reading-differs",
                 )
+            },
+            same("first-line-grid", lines.clone(), "pass"),
+            Seed {
+                edit: Some(("::first-line{line-height:8px}", "::first-line{line-height:35px}")),
+                ..same("taller-first-line", lines.clone(), "reading-differs")
+            },
+            Seed {
+                edit: Some(("::first-letter{line-height:56px}", "::first-letter{line-height:32px}")),
+                ..same("shorter-first-letter", lines, "reading-differs")
             },
             Seed {
                 edit: Some(("height = '60px'", "height = '90px'")),
