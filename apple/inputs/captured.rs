@@ -632,50 +632,10 @@ macro_rules! host_entries {
             if n == 0 {
                 return true;
             }
-            if records.is_null() || (arena.is_null() && len != 0) {
-                return s.record(Err(
-                    "image size records and source arena must be present; report the shown source"
-                        .into(),
-                ));
-            }
-            let recs = slice::from_raw_parts(records, n);
-            let bytes = if len == 0 {
-                &[]
-            } else {
-                slice::from_raw_parts(arena, len)
-            };
-            let verdict = match s.engine() {
-                Ok(loaded) => {
-                    let mut decoded = Vec::with_capacity(n);
-                    for r in recs {
-                        let Some(source) = bytes
-                            .get(r.source_offset as usize..)
-                            .and_then(|b| b.get(..r.source_count as usize))
-                            .and_then(|b| core::str::from_utf8(b).ok())
-                        else {
-                            return s.record(Err(
-                                "image size source is outside its UTF-8 arena; report the shown source"
-                                    .into(),
-                            ));
-                        };
-                        decoded.push(exact_apple_session::ImageSize {
-                            session: r.session,
-                            revision: r.revision,
-                            node: r.node,
-                            generation: r.generation,
-                            width: r.width,
-                            height: r.height,
-                            source: source.into(),
-                        });
-                    }
-                    let v = exact_apple_session::CoreEngine::image_sizes(&mut loaded.engine, &decoded);
-                    if v == Verdict::Accepted {
-                        let _ = loaded.engine.run();
-                    }
-                    Ok(v)
-                }
-                Err(e) => Err(e),
-            };
+            let verdict = exact_apple_session::captured_session::ImageSizeBatch::read(
+                records, n, arena, len,
+            )
+            .and_then(|batch| batch.apply(&mut s.engine()?.engine));
             match verdict {
                 Ok(Verdict::Accepted | Verdict::Idle | Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration) => true,
                 Ok(v) => s.record(Err(format!("image sizes {v:?}; report the shown source"))),
@@ -683,83 +643,16 @@ macro_rules! host_entries {
             }
         }
 
-        #[export_name = concat!($prefix, "carrier_poll")]
-        unsafe extern "C" fn carrier_poll(
-            raw: *mut c_void,
-            context: *mut c_void,
-            start: extern "C" fn(*mut c_void, *mut c_void),
-            abort: extern "C" fn(*mut c_void, u64),
-        ) {
-            let s = &mut *raw.cast::<Session<$e>>();
-            s.advance_live_clock();
-            let e = s.engine().expect("transport session did not boot; recreate it with a valid plan");
-            for ticket in e.take_cancelled() {
-                abort(context, ticket);
-            }
-            for request in e.take_work() {
-                start(context, Box::into_raw(Box::new(request)).cast());
-            }
-        }
+        crate::transport::carrier_entries!(
+            Session<$e>,
+            fn carrier_poll => export_name = concat!($prefix, "carrier_poll"),
+            carrier_deliver => export_name = concat!($prefix, "carrier_deliver"),
+            carrier_open_kept => export_name = concat!($prefix, "carrier_open_kept"),
+            carrier_take_kept => export_name = concat!($prefix, "carrier_take_kept"),
+        );
 
-        #[export_name = concat!($prefix, "carrier_deliver")]
-        unsafe extern "C" fn carrier_deliver(raw: *mut c_void, request: *const c_void, reply: *mut c_void, len: *mut usize) -> *const u8 {
-            let s = &mut *raw.cast::<Session<$e>>();
-            s.advance_live_clock();
-            let reply = *Box::from_raw(reply.cast::<Reply>());
-            let value = match s.engine() {
-                Ok(e) => format!("{:?}", e.deliver(&(*request.cast::<Work<Exchange>>()).capability, reply)),
-                Err(e) => e,
-            };
-            let bytes = s.output(value);
-            *len = bytes.len();
-            bytes.as_ptr()
-        }
 
-        #[export_name = concat!($prefix, "carrier_open_kept")]
-        unsafe extern "C" fn carrier_open_kept(
-            raw: *mut c_void,
-            url: *const u8,
-            url_len: usize,
-            kept: *const u8,
-            kept_len: usize,
-        ) -> bool {
-            let s = &mut *raw.cast::<Session<$e>>();
-            let Ok(original) = std::str::from_utf8(if url.is_null() || url_len == 0 {
-                b"/"
-            } else {
-                slice::from_raw_parts(url, url_len)
-            }) else {
-                return false;
-            };
-            let kept_slice = if kept.is_null() || kept_len == 0 {
-                &[]
-            } else {
-                slice::from_raw_parts(kept, kept_len)
-            };
-            let settle = s.settler();
-            let stripped = exact_apple_session::strip_app_scheme(original);
-            let result = s.engine().and_then(|e| {
-                e.open_kept(&stripped, kept_slice)
-                    .map_err(|err| format!("unknown location {original}: {err:?}; open exact3:///"))?;
-                settle(e);
-                Ok(())
-            });
-            s.record(result)
-        }
 
-        #[export_name = concat!($prefix, "carrier_take_kept")]
-        unsafe extern "C" fn carrier_take_kept(raw: *mut c_void, len: *mut usize) -> *const u8 {
-            let s = &mut *raw.cast::<Session<$e>>();
-            let Some(bytes) = s.engine().ok().and_then(|e| e.take_kept()) else {
-                *len = 0;
-                return ptr::null();
-            };
-            let mut boxed = bytes.into_boxed_slice();
-            *len = boxed.len();
-            let ptr = boxed.as_mut_ptr();
-            std::mem::forget(boxed);
-            ptr
-        }
     }
 }
 
@@ -768,10 +661,58 @@ pub(crate) fn prepare_window(
     engine: exact_apple_session::CoreEngine,
     initial: Option<&str>,
     open_default: bool,
-) -> Result<Session<exact_apple_session::CoreEngine>, String> {
+) -> Result<Session<CoreEngine>, String> {
     #[cfg(exact_native)]
     let engine = select_dialog_carrier(engine)?;
     Session::prepare_with_url(engine, initial.or_else(|| open_default.then_some("/")))
+}
+
+#[cfg(all(exact_core_product, not(exact_apple_canvas)))]
+macro_rules! window_constructor {
+    ($prefix:literal, $name:ident, $factory:ident, $ty:ty) => {
+        /// # Safety
+        /// The app handle, URL bytes, measurement and wake callbacks must remain valid
+        /// for the same lifetimes as in the corresponding direct window constructor.
+        #[export_name = concat!($prefix, stringify!($name))]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "C" fn $name(
+            app_raw: *mut c_void,
+            id: u64,
+            primary: bool,
+            rooted: bool,
+            width: f32,
+            height: f32,
+            font: f32,
+            measure: $ty,
+            links: *mut c_void,
+            initial_url: *const u8,
+            initial_url_len: usize,
+            wake_ctx: *mut c_void,
+            wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+            wake_drop: Option<unsafe extern "C" fn(*mut c_void)>,
+        ) -> *mut c_void {
+            let open_default = links.is_null();
+            let res = exact_apple_session::window::$factory(
+                app_raw,
+                id,
+                primary,
+                rooted,
+                Viewport {
+                    width,
+                    height,
+                    font,
+                },
+                measure,
+                initial_url,
+                initial_url_len,
+                wake_ctx,
+                wake_fn,
+                wake_drop,
+            )
+            .and_then(|(engine, initial)| prepare_window(engine, initial.as_deref(), open_default));
+            Box::into_raw(Box::new(res.unwrap_or_else(Session::failed))).cast()
+        }
+    };
 }
 
 macro_rules! host {
@@ -794,77 +735,9 @@ macro_rules! host {
                 styled_scroll: "create_styled_inputs", styled_engine_paired, StyledMeasure;
             );
             #[cfg(all(exact_core_product, not(exact_apple_canvas)))]
-            #[export_name = concat!($prefix, "create_in_app")]
-            #[allow(clippy::too_many_arguments)]
-            pub unsafe extern "C" fn create_in_app(
-                app_raw: *mut c_void,
-                id: u64,
-                primary: bool,
-                rooted: bool,
-                width: f32,
-                height: f32,
-                font: f32,
-                measure: Option<Measure>,
-                links: *mut c_void,
-                initial_url: *const u8,
-                initial_url_len: usize,
-                wake_ctx: *mut c_void,
-                wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-                wake_drop: Option<unsafe extern "C" fn(*mut c_void)>,
-            ) -> *mut c_void {
-                let open_default = links.is_null();
-                let res = exact_apple_session::window::build_core_in_app(
-                    app_raw,
-                    id,
-                    primary,
-                    rooted,
-                    Viewport { width, height, font },
-                    measure,
-                    initial_url,
-                    initial_url_len,
-                    wake_ctx,
-                    wake_fn,
-                    wake_drop,
-                )
-                .and_then(|(engine, initial)| prepare_window(engine, initial.as_deref(), open_default));
-                Box::into_raw(Box::new(res.unwrap_or_else(Session::failed))).cast()
-            }
+            window_constructor!($prefix, create_in_app, build_core_in_app, Option<Measure>);
             #[cfg(all(exact_core_product, not(exact_apple_canvas)))]
-            #[export_name = concat!($prefix, "create_styled_in_app")]
-            #[allow(clippy::too_many_arguments)]
-            pub unsafe extern "C" fn create_styled_in_app(
-                app_raw: *mut c_void,
-                id: u64,
-                primary: bool,
-                rooted: bool,
-                width: f32,
-                height: f32,
-                font: f32,
-                measure: StyledMeasure,
-                links: *mut c_void,
-                initial_url: *const u8,
-                initial_url_len: usize,
-                wake_ctx: *mut c_void,
-                wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-                wake_drop: Option<unsafe extern "C" fn(*mut c_void)>,
-            ) -> *mut c_void {
-                let open_default = links.is_null();
-                let res = exact_apple_session::window::build_core_styled_in_app(
-                    app_raw,
-                    id,
-                    primary,
-                    rooted,
-                    Viewport { width, height, font },
-                    measure,
-                    initial_url,
-                    initial_url_len,
-                    wake_ctx,
-                    wake_fn,
-                    wake_drop,
-                )
-                .and_then(|(engine, initial)| prepare_window(engine, initial.as_deref(), open_default));
-                Box::into_raw(Box::new(res.unwrap_or_else(Session::failed))).cast()
-            }
+            window_constructor!($prefix, create_styled_in_app, build_core_styled_in_app, StyledMeasure);
         }
     }
 }

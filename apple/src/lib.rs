@@ -1104,55 +1104,19 @@ pub unsafe extern "C" fn exact_session_image_sizes(
     if n == 0 {
         return true;
     }
-    if records.is_null() || (arena.is_null() && len != 0) {
-        return s.record(Err(
-            "image size records and source arena must be present; report the shown source".into(),
-        ));
-    }
-    let recs = slice::from_raw_parts(records, n);
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(arena, len)
-    };
-    let verdict = match s.engine() {
-        Ok(loaded) => {
-            let mut decoded = Vec::with_capacity(n);
-            for r in recs {
-                let Some(source) = bytes
-                    .get(r.source_offset as usize..)
-                    .and_then(|b| b.get(..r.source_count as usize))
-                    .and_then(|b| core::str::from_utf8(b).ok())
-                else {
-                    return s.record(Err(
-                        "image size source is outside its UTF-8 arena; report the shown source"
-                            .into(),
-                    ));
-                };
-                decoded.push(exact_image_api::ImageSize {
-                    session: r.session,
-                    revision: r.revision,
-                    node: r.node,
-                    generation: r.generation,
-                    source: source.into(),
-                    width: r.width,
-                    height: r.height,
-                });
+    let verdict =
+        captured_session::ImageSizeBatch::read(records, n, arena, len).and_then(|batch| {
+            match s.engine() {
+                Ok(loaded) => batch.apply(&mut loaded.engine),
+                Err(_) => Ok(Verdict::Ended),
             }
-            let v = CoreEngine::image_sizes(&mut loaded.engine, &decoded);
-            if v == Verdict::Accepted {
-                let _ = loaded.engine.run();
-            }
-            v
-        }
-        Err(_) => Verdict::Ended,
-    };
-    s.record(match verdict {
+        });
+    s.record(verdict.and_then(|v| match v {
         Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
         v => Err(format!(
             "image size {v:?}; report positive finite dimensions for the shown source, or zero for a cleared one"
         )),
-    })
+    }))
 }
 
 #[cfg(not(exact_core_no_std))]

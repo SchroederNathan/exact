@@ -500,148 +500,90 @@ unsafe fn create_non_core_in_app(
     Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
 }
 
-/// # Safety
-/// `app_raw` was returned by `exact_app_create`; `links` is transferred once (matching
-/// `exact_session_create`); `initial_url` (when non-null) is readable for `initial_url_len`;
-/// `wake_drop(wake_ctx)` is invoked exactly once when the last `Arc<WindowWaker>` drops.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn exact_session_create_in_app(
-    app_raw: *mut c_void,
-    id: u64,
-    primary: bool,
-    rooted: bool,
-    width: f32,
-    height: f32,
-    font: f32,
-    measure: Option<Measure>,
-    links: *mut c_void,
-    initial_url: *const u8,
-    initial_url_len: usize,
-    wake_ctx: *mut c_void,
-    wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-    wake_drop: Option<unsafe extern "C" fn(*mut c_void)>,
-) -> *mut c_void {
-    let viewport = Viewport {
-        width,
-        height,
-        font,
-    };
-    #[cfg(exact_core_product)]
-    {
-        let _ = links;
-        let result = build_core_in_app(
-            app_raw,
-            id,
-            primary,
-            rooted,
-            viewport,
-            measure,
-            initial_url,
-            initial_url_len,
-            wake_ctx,
-            wake_fn,
-            wake_drop,
-        )
-        .and_then(|(engine, initial)| Session::prepare_with_url(engine, initial.as_deref()));
-        Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
-    }
-    #[cfg(not(exact_core_product))]
-    {
-        let _ = (primary, rooted);
-        create_non_core_in_app(
-            app_raw,
-            links,
-            initial_url,
-            initial_url_len,
-            wake_ctx,
-            wake_fn,
-            wake_drop,
-            |plan_bytes, links| {
-                let Some(m) = measure else {
-                    return Err("missing text measurer; supply the platform callback".into());
-                };
-                Session::boot_selected::<true>(
-                    plan_bytes,
+macro_rules! window_constructor {
+    ($name:ident, $factory:ident, $measure:ident: $ty:ty, $boot:ident, $platform:expr) => {
+        /// # Safety
+        /// Pass a live `exact_app_create` handle and transfer `links` once, as for the corresponding
+        /// plain or styled constructor. A non-null `initial_url` is readable for `initial_url_len` bytes.
+        /// `wake_drop(wake_ctx)` is invoked exactly once when the last `Arc<WindowWaker>` drops.
+        #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "C" fn $name(
+            app_raw: *mut c_void,
+            id: u64,
+            primary: bool,
+            rooted: bool,
+            width: f32,
+            height: f32,
+            font: f32,
+            $measure: $ty,
+            links: *mut c_void,
+            initial_url: *const u8,
+            initial_url_len: usize,
+            wake_ctx: *mut c_void,
+            wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+            wake_drop: Option<unsafe extern "C" fn(*mut c_void)>,
+        ) -> *mut c_void {
+            let viewport = Viewport {
+                width,
+                height,
+                font,
+            };
+            #[cfg(exact_core_product)]
+            {
+                let _ = links;
+                let result = $factory(
+                    app_raw,
                     id,
+                    primary,
+                    rooted,
                     viewport,
-                    Box::new(PlatformMeasure(m)),
-                    links,
+                    $measure,
+                    initial_url,
+                    initial_url_len,
+                    wake_ctx,
+                    wake_fn,
+                    wake_drop,
                 )
-            },
-        )
-    }
+                .and_then(|(engine, initial)| {
+                    Session::prepare_with_url(engine, initial.as_deref())
+                });
+                Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
+            }
+            #[cfg(not(exact_core_product))]
+            {
+                let _ = (primary, rooted);
+                create_non_core_in_app(
+                    app_raw,
+                    links,
+                    initial_url,
+                    initial_url_len,
+                    wake_ctx,
+                    wake_fn,
+                    wake_drop,
+                    |plan_bytes, links| {
+                        Session::$boot::<true>(plan_bytes, id, viewport, Box::new($platform), links)
+                    },
+                )
+            }
+        }
+    };
 }
 
-/// # Safety
-/// `app_raw` was returned by `exact_app_create`; `links` is transferred once (matching
-/// `exact_session_create_styled`); `initial_url` (when non-null) is readable for `initial_url_len`;
-/// `wake_drop(wake_ctx)` is invoked exactly once when the last `Arc<WindowWaker>` drops.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn exact_session_create_styled_in_app(
-    app_raw: *mut c_void,
-    id: u64,
-    primary: bool,
-    rooted: bool,
-    width: f32,
-    height: f32,
-    font: f32,
+window_constructor!(
+    exact_session_create_in_app,
+    build_core_in_app,
+    measure: Option<Measure>,
+    boot_selected,
+    PlatformMeasure(measure.ok_or("missing text measurer; supply the platform callback")?)
+);
+window_constructor!(
+    exact_session_create_styled_in_app,
+    build_core_styled_in_app,
     measure: StyledMeasure,
-    links: *mut c_void,
-    initial_url: *const u8,
-    initial_url_len: usize,
-    wake_ctx: *mut c_void,
-    wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-    wake_drop: Option<unsafe extern "C" fn(*mut c_void)>,
-) -> *mut c_void {
-    let viewport = Viewport {
-        width,
-        height,
-        font,
-    };
-    #[cfg(exact_core_product)]
-    {
-        let _ = links;
-        let result = build_core_styled_in_app(
-            app_raw,
-            id,
-            primary,
-            rooted,
-            viewport,
-            measure,
-            initial_url,
-            initial_url_len,
-            wake_ctx,
-            wake_fn,
-            wake_drop,
-        )
-        .and_then(|(engine, initial)| Session::prepare_with_url(engine, initial.as_deref()));
-        Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
-    }
-    #[cfg(not(exact_core_product))]
-    {
-        let _ = (primary, rooted);
-        create_non_core_in_app(
-            app_raw,
-            links,
-            initial_url,
-            initial_url_len,
-            wake_ctx,
-            wake_fn,
-            wake_drop,
-            |plan_bytes, links| {
-                Session::boot_styled_selected::<true>(
-                    plan_bytes,
-                    id,
-                    viewport,
-                    Box::new(crate::PlatformStyledMeasure(measure)),
-                    links,
-                )
-            },
-        )
-    }
-}
+    boot_styled_selected,
+    crate::PlatformStyledMeasure(measure)
+);
 
 #[doc(hidden)]
 pub use exact_core_engine::HostCommand;

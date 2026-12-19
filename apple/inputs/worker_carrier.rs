@@ -374,38 +374,15 @@ pub unsafe extern "C" fn exact_worker_image_sizes_try(
         return 0;
     }
     let s = &mut *raw.cast::<WorkerSession>();
-    if records.is_null() || (arena.is_null() && len != 0) {
-        s.error =
-            "image size records and source arena must be present; report the shown source".into();
-        return 0;
-    }
-    let recs = slice::from_raw_parts(records, n);
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(arena, len)
-    };
-    let mut decoded = Vec::with_capacity(n);
-    for r in recs {
-        let Some(source) = bytes
-            .get(r.source_offset as usize..)
-            .and_then(|b| b.get(..r.source_count as usize))
-            .and_then(|b| core::str::from_utf8(b).ok())
-        else {
-            s.error =
-                "image size source is outside its UTF-8 arena; report the shown source".into();
-            return 0;
+    use exact_apple_session::captured_session::ImageSizeBatch;
+    let decoded =
+        match ImageSizeBatch::read(records, n, arena, len).and_then(ImageSizeBatch::decode) {
+            Ok(sizes) => sizes,
+            Err(error) => {
+                s.error = error;
+                return 0;
+            }
         };
-        decoded.push(exact_apple_session::ImageSize {
-            session: r.session,
-            revision: r.revision,
-            node: r.node,
-            generation: r.generation,
-            width: r.width,
-            height: r.height,
-            source: source.into(),
-        });
-    }
     match s.queue_signal(WorkerSignal::ImageSizes(decoded)) {
         Ok(_) => 1,
         Err(Verdict::QueueFull) => -1,

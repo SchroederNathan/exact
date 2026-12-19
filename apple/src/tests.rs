@@ -1372,3 +1372,46 @@ fn only_the_complete_bundle_can_outlive_a_constructor() {
     assert!(bundled_plan(&BUNDLE[..BUNDLE.len() - 1]).is_none());
     assert!(bundled_plan(&BUNDLE.to_vec()).is_none());
 }
+
+#[cfg(all(exact_canvas_images, not(exact_core_no_std)))]
+#[test]
+fn image_size_batches_keep_offsets_and_require_every_source_to_be_valid() {
+    use captured_session::ImageSizeBatch;
+    let mut row = exact_scene::NaturalImageSize {
+        session: 7,
+        revision: 9,
+        node: 11,
+        generation: 13,
+        width: 29.5,
+        height: 42.,
+        source_offset: 1,
+        source_count: 2,
+    };
+    let decode = |rows: &[exact_scene::NaturalImageSize], arena: &[u8]| {
+        let bytes = if arena.is_empty() {
+            ptr::null()
+        } else {
+            arena.as_ptr()
+        };
+        unsafe { ImageSizeBatch::read(rows.as_ptr(), rows.len(), bytes, arena.len()) }
+            .and_then(ImageSizeBatch::decode)
+    };
+    let arena = "aéb".as_bytes();
+    let decoded = decode(&[row], arena).unwrap();
+    let size = &decoded[0];
+    assert_eq!(
+        (size.session, size.revision, size.node, size.generation),
+        (7, 9, 11, 13)
+    );
+    assert_eq!((&*size.source, size.width, size.height), ("é", 29.5, 42.));
+    let first = row;
+    row.source_offset = 2;
+    assert!(decode(&[first, row], arena).is_err());
+    row.source_offset = u32::MAX;
+    assert!(decode(&[first, row], arena).is_err());
+    row.source_offset = 0;
+    row.source_count = 0;
+    assert!(decode(&[row], &[]).unwrap()[0].source.is_empty());
+    assert!(unsafe { ImageSizeBatch::read(ptr::null(), 1, ptr::null(), 0) }.is_err());
+    assert!(unsafe { ImageSizeBatch::read(&row, 1, ptr::null(), 1) }.is_err());
+}

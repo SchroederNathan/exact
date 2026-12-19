@@ -70,42 +70,60 @@ fn exact_app_c_abi_raii_wake_drop_runs_exactly_once_on_success_and_error_1212_00
             0
         );
 
-        // 1. Error path (null app handle): wake_drop MUST still run exactly once (zero leak).
-        let err_drops = Arc::new(AtomicUsize::new(0));
-        let err_ctx = Box::into_raw(Box::new(WakeState {
-            wakes: AtomicUsize::new(0),
-            drops: err_drops.clone(),
-        }))
-        .cast::<c_void>();
-        let bad = exact_session_create_in_app(
-            ptr::null_mut(),
-            1,
-            true,
-            false,
-            390.0,
-            844.0,
-            16.0,
-            Some(fixed_measure),
-            ptr::null_mut(),
-            ptr::null(),
-            0,
-            err_ctx,
-            Some(on_wake),
-            Some(on_wake_drop),
-        );
-        assert!(!bad.is_null());
-        let mut err_len = 0usize;
-        assert!(!exact_session_error(bad, &mut err_len).is_null());
-        assert!(err_len > 0);
-        assert_eq!(
-            err_drops.load(Ordering::SeqCst),
-            1,
-            "error path must invoke wake_drop exactly once"
-        );
-        exact_session_free(bad);
-        assert_eq!(err_drops.load(Ordering::SeqCst), 1);
+        // A refusal releases the wake context before the failed session is freed.
+        for (handle, measure, expected) in [
+            (
+                ptr::null_mut(),
+                Some(fixed_measure as exact_apple_session::Measure),
+                "missing ExactApp handle",
+            ),
+            (
+                app,
+                None,
+                "missing text measurer; supply the platform callback",
+            ),
+        ] {
+            let err_drops = Arc::new(AtomicUsize::new(0));
+            let err_ctx = Box::into_raw(Box::new(WakeState {
+                wakes: AtomicUsize::new(0),
+                drops: err_drops.clone(),
+            }))
+            .cast::<c_void>();
+            let bad = exact_session_create_in_app(
+                handle,
+                1,
+                true,
+                false,
+                390.0,
+                844.0,
+                16.0,
+                measure,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+                err_ctx,
+                Some(on_wake),
+                Some(on_wake_drop),
+            );
+            assert!(!bad.is_null());
+            let mut err_len = 0usize;
+            let message = exact_session_error(bad, &mut err_len);
+            assert!(!message.is_null());
+            assert!(err_len > 0);
+            assert_eq!(
+                core::slice::from_raw_parts(message, err_len),
+                expected.as_bytes()
+            );
+            assert_eq!(
+                err_drops.load(Ordering::SeqCst),
+                1,
+                "error path must invoke wake_drop exactly once"
+            );
+            exact_session_free(bad);
+            assert_eq!(err_drops.load(Ordering::SeqCst), 1);
+        }
 
-        // 2. Success path: wake_drop must NOT run prematurely while session is live, and MUST
+        // Success path: wake_drop must NOT run prematurely while session is live, and MUST
         // run exactly once when the session is freed.
         let ok_drops = Arc::new(AtomicUsize::new(0));
         let ok_ctx = Box::into_raw(Box::new(WakeState {
