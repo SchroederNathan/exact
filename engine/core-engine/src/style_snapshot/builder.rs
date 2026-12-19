@@ -171,55 +171,14 @@ impl<'a> Builder<'a> {
         let Ok(subject) = self.eval.eval_in(self.plan, r.subject, frames) else {
             return;
         };
-        match r.kind {
-            RegionKind::When => {
-                let idx = if matches!(subject, Value::Bool(true)) {
-                    0
-                } else {
-                    1
-                };
-                if let Some(arm) = r.arms.iter().nth(idx) {
-                    self.active_regions.insert((region_id, idx, use_id));
-                    frames.push(Rc::new(DevFrame::When {
-                        region: region_id.0,
-                        arm: idx,
-                        slots: HashMap::new(),
-                    }));
-                    self.init_arm_slots(arm, frames);
-                    let children =
-                        self.collect_children(None, Some(arm), frames, slot_links, tuple, use_id);
-                    frames.pop();
-                    out.extend(children);
-                }
-            }
+        let (idx, bound) = match r.kind {
+            RegionKind::When => (usize::from(!matches!(subject, Value::Bool(true))), None),
             RegionKind::Match => {
                 // Arm 0 = `some(v)`, Arm 1 = `none` (matches `exact-core-regions` and `contract-lower`).
-                let (idx, bound) = match subject {
+                match subject {
                     Value::Option(Some(v)) => (0, Some((*v).clone())),
                     Value::Option(None) => (1, None),
                     _ => return,
-                };
-                if let Some(arm) = r.arms.iter().nth(idx) {
-                    self.active_regions.insert((region_id, idx, use_id));
-                    let frame = match bound {
-                        Some(value) => DevFrame::Bound {
-                            region: region_id.0,
-                            arm: idx,
-                            value,
-                            slots: HashMap::new(),
-                        },
-                        None => DevFrame::When {
-                            region: region_id.0,
-                            arm: idx,
-                            slots: HashMap::new(),
-                        },
-                    };
-                    frames.push(Rc::new(frame));
-                    self.init_arm_slots(arm, frames);
-                    let children =
-                        self.collect_children(None, Some(arm), frames, slot_links, tuple, use_id);
-                    frames.pop();
-                    out.extend(children);
                 }
             }
             RegionKind::Each => {
@@ -233,54 +192,75 @@ impl<'a> Builder<'a> {
                     self.active_regions.insert((region_id, 0, use_id));
                 }
                 for (index, item) in items.iter().enumerate() {
-                    let (key, key_value) = self.eval_row_key(region_id, r.key, item, index, frames);
-                    frames.push(Rc::new(DevFrame::Row {
-                        region: region_id.0,
-                        item: item.clone(),
-                        index,
-                        key,
-                        key_value,
-                        slots: HashMap::new(),
-                    }));
+                    self.push_row(region_id, r.key, item, index, frames);
                     self.init_arm_slots(arm, frames);
                     let children =
                         self.collect_children(None, Some(arm), frames, slot_links, tuple, use_id);
                     frames.pop();
                     out.extend(children);
                 }
+                return;
             }
+        };
+        if let Some(arm) = r.arms.iter().nth(idx) {
+            self.active_regions.insert((region_id, idx, use_id));
+            let frame = match bound {
+                Some(value) => DevFrame::Bound {
+                    region: region_id.0,
+                    arm: idx,
+                    value,
+                    slots: HashMap::new(),
+                },
+                None => DevFrame::When {
+                    region: region_id.0,
+                    arm: idx,
+                    slots: HashMap::new(),
+                },
+            };
+            frames.push(Rc::new(frame));
+            self.init_arm_slots(arm, frames);
+            let children =
+                self.collect_children(None, Some(arm), frames, slot_links, tuple, use_id);
+            frames.pop();
+            out.extend(children);
         }
     }
 
-    fn eval_row_key(
+    fn push_row(
         &self,
         region_id: RegionsId,
         key_code: Code,
         item: &Value,
         index: usize,
         frames: &mut Vec<Rc<DevFrame>>,
-    ) -> (String, Value) {
-        if key_code.len == 0 {
-            return (index.to_string(), Value::Number(index as f64));
-        }
-        frames.push(Rc::new(DevFrame::Row {
-            region: region_id.0,
-            item: item.clone(),
-            index,
-            key: String::new(),
-            key_value: Value::Unit,
-            slots: HashMap::new(),
-        }));
-        let val = self.eval.eval_in(self.plan, key_code, frames).ok();
-        frames.pop();
-        match val {
+    ) {
+        let row = |key, key_value| {
+            Rc::new(DevFrame::Row {
+                region: region_id.0,
+                item: item.clone(),
+                index,
+                key,
+                key_value,
+                slots: HashMap::new(),
+            })
+        };
+        let value = if key_code.len == 0 {
+            None
+        } else {
+            frames.push(row(String::new(), Value::Unit));
+            let value = self.eval.eval_in(self.plan, key_code, frames).ok();
+            frames.pop();
+            value
+        };
+        let (key, key_value) = match value {
             Some(v) => {
                 let mut s = String::new();
                 exact_core_plan::untyped(&v, &mut s);
                 (s, v)
             }
             None => (index.to_string(), Value::Number(index as f64)),
-        }
+        };
+        frames.push(row(key, key_value));
     }
 
     fn emit_node(
@@ -464,15 +444,7 @@ impl<'a> Builder<'a> {
         let mut rows = Vec::with_capacity(cap);
         let mut children = Vec::with_capacity(cap);
         for (index, item) in items.iter().take(cap).enumerate() {
-            let (key, key_value) = self.eval_row_key(region_id, r.key, item, index, frames);
-            frames.push(Rc::new(DevFrame::Row {
-                region: region_id.0,
-                item: item.clone(),
-                index,
-                key,
-                key_value,
-                slots: HashMap::new(),
-            }));
+            self.push_row(region_id, r.key, item, index, frames);
             self.init_arm_slots(row_arm, frames);
             let row_children =
                 self.collect_children(None, Some(row_arm), frames, slot_links, tuple, use_id);

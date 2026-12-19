@@ -549,6 +549,39 @@ fn frames_to_steps(frames: &[Rc<DevFrame>]) -> Vec<SsrInstanceStep> {
 }
 
 impl DevStyleSnapshot {
+    fn build(
+        eval: EvalState,
+        context: &str,
+        live: Option<(f32, &[String])>,
+    ) -> Result<Self, String> {
+        let plan = &eval.index.plan;
+        let mut builder = Builder::new(plan, &eval.index, &eval);
+        let mut tree = StyleTree::new();
+        if let Some((points, journal)) = live {
+            tree.set_root_font_size(points)?;
+            builder.journal.extend_from_slice(journal);
+        }
+        builder.build_roots();
+        if !builder.ops.is_empty() {
+            tree.apply(&builder.ops)
+                .map_err(|e| format!("{context} apply failed: {e}"))?;
+        }
+        Ok(Self {
+            plan: Arc::clone(plan),
+            tree,
+            core_to_kernel: HashMap::new(),
+            kernel_to_core: HashMap::new(),
+            sites: builder.sites,
+            tokens: builder.tokens,
+            tuples: builder.tuples,
+            collections: builder.collections,
+            active_regions: builder.active_regions,
+            viewport_dark: false,
+            journal: builder.journal,
+            eval,
+        })
+    }
+
     /// Authored plan backing this snapshot.
     pub fn plan(&self) -> &Plan {
         &self.plan
@@ -861,7 +894,7 @@ impl DevStyleSnapshot {
         Ok(SsrEvalOutcome { value, reads })
     }
 
-    /// Evaluate `program.code(code)` in `node`'s committed lexical frame using `exact-core-eval`.
+    /// Evaluate `program.code_at(code)` in `node`'s committed lexical frame using `exact-core-eval`.
     pub fn eval_at(&self, node: Node, program: &Plan, code: Code) -> Result<Value, String> {
         let view = *self
             .core_to_kernel
@@ -990,8 +1023,8 @@ where
                 Some((row.resource.0 as usize, session.resource_tail(name)?))
             })
             .collect();
-        let authored_arc = Arc::new(authored);
-        let index = Rc::new(PlanIndex::new(Arc::clone(&authored_arc)));
+        let index = Rc::new(PlanIndex::new(Arc::new(authored)));
+        let authored_arc = &index.plan;
         let mut eval = EvalState {
             slots,
             resources,
@@ -1011,22 +1044,18 @@ where
         // inside mounted regions/component uses evaluate against real values.
         for (i, s) in authored_arc.slots.iter().enumerate() {
             if s.owner.is_some() && s.init.len > 0 {
-                if let Ok(val) = eval.eval_in(&authored_arc, s.init, &[]) {
+                if let Ok(val) = eval.eval_in(authored_arc, s.init, &[]) {
                     eval.slots[i] = val;
                 }
             }
         }
 
-        let mut builder = Builder::new(&authored_arc, &index, &eval);
-        builder.journal.extend_from_slice(session.journal());
-        builder.build_roots();
-
-        let mut tree = StyleTree::new();
-        tree.set_root_font_size(session.core().body_font().points())?;
-        if !builder.ops.is_empty() {
-            tree.apply(&builder.ops)
-                .map_err(|e| format!("dev style snapshot apply failed: {e}"))?;
-        }
+        let mut snapshot = DevStyleSnapshot::build(
+            eval,
+            "dev style snapshot",
+            Some((session.core().body_font().points(), session.journal())),
+        )?;
+        let tree = &mut snapshot.tree;
 
         // Pair CoreEngine Node IDs with snapshot ViewIds by (authored NodesId, row_keys) in tree order.
         let core = session.core();
@@ -1063,7 +1092,7 @@ where
             let Some(shown) = tree.node(view) else {
                 continue;
             };
-            if let Some((site, frames)) = builder.sites.get(&view) {
+            if let Some((site, frames)) = snapshot.sites.get(&view) {
                 let keys = frames
                     .iter()
                     .filter_map(|frame| match frame.as_ref() {
@@ -1076,14 +1105,12 @@ where
             rstack.extend(shown.children().into_iter().rev());
         }
 
-        let mut core_to_kernel = HashMap::new();
-        let mut kernel_to_core = HashMap::new();
         let mut live_overrides = Vec::new();
         for (key, core_nodes) in core_entries {
             if let Some(snap_nodes) = snap_entries.get(&key) {
                 for ((c, slot_id), r) in core_nodes.into_iter().zip(snap_nodes.iter().copied()) {
-                    core_to_kernel.insert(c, r);
-                    kernel_to_core.insert(r, c);
+                    snapshot.core_to_kernel.insert(c, r);
+                    snapshot.kernel_to_core.insert(r, c);
                     if let Some(row) = reader.get(slot_id) {
                         use exact_core::scene_delta::{columns::Value as Column, StringProperty};
                         use exact_kernel_style::{PropId, PropValue};
@@ -1127,30 +1154,7 @@ where
             tree.apply(&live_overrides)?;
         }
 
-        let Builder {
-            sites,
-            tokens,
-            tuples,
-            collections,
-            active_regions,
-            journal,
-            ..
-        } = builder;
-
-        Ok(DevStyleSnapshot {
-            plan: authored_arc,
-            tree,
-            core_to_kernel,
-            kernel_to_core,
-            sites,
-            tokens,
-            tuples,
-            collections,
-            active_regions,
-            viewport_dark: false,
-            journal,
-            eval,
-        })
+        Ok(snapshot)
     }
 }
 
@@ -1219,42 +1223,12 @@ pub fn project_static_snapshot_indexed(
             }
         }
     }
-    let mut builder = Builder::new(plan, index, &eval);
-    builder.build_roots();
-    let mut tree = StyleTree::new();
-    if !builder.ops.is_empty() {
-        tree.apply(&builder.ops)
-            .map_err(|e| format!("static style tree apply failed: {e}"))?;
+    let mut snapshot = DevStyleSnapshot::build(eval, "static style tree", None)?;
+    for &view in snapshot.sites.keys() {
+        snapshot.core_to_kernel.insert(view, view);
+        snapshot.kernel_to_core.insert(view, view);
     }
-    let mut core_to_kernel = HashMap::new();
-    let mut kernel_to_core = HashMap::new();
-    for &view in builder.sites.keys() {
-        core_to_kernel.insert(view, view);
-        kernel_to_core.insert(view, view);
-    }
-    let Builder {
-        sites,
-        tokens,
-        tuples,
-        collections,
-        active_regions,
-        journal,
-        ..
-    } = builder;
-    Ok(DevStyleSnapshot {
-        plan: Arc::clone(plan),
-        tree,
-        core_to_kernel,
-        kernel_to_core,
-        sites,
-        tokens,
-        tuples,
-        collections,
-        active_regions,
-        viewport_dark: false,
-        journal,
-        eval,
-    })
+    Ok(snapshot)
 }
 
 /// Project a static [`Plan`] (at its initial state, or with explicit root slot overrides) into a
@@ -1266,23 +1240,5 @@ pub fn project_static_snapshot(
     project_static_snapshot_at(plan, "/", None, slot_overrides)
 }
 
-#[test]
-fn views_in_one_row_share_a_frame() {
-    let plan = contract::compile(
-        r#"component App:
-  view:
-    column:
-      for item in ["a", "b"] key=item:
-        column testId=item:
-          text item
-"#,
-    )
-    .unwrap();
-    let snapshot = project_static_snapshot(&plan, &[]).unwrap();
-    let frame = |view| -> &DevFrame { snapshot.sites[&view].1.last().unwrap() };
-    let a = snapshot.find_views_by_test_id("a")[0];
-    let b = snapshot.find_views_by_test_id("b")[0];
-    let child = snapshot.view_node(a).unwrap().children()[0];
-    assert!(std::ptr::eq(frame(a), frame(child)));
-    assert!(!std::ptr::eq(frame(a), frame(b)));
-}
+#[cfg(test)]
+mod tests;
