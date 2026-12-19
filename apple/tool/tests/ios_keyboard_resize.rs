@@ -80,7 +80,11 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let (rotation, _) = include_str!("../../swift/Viewport.swift")
         .split_once("#if SCROLL && VIEWPORT")
         .unwrap();
-    let kb_src = format!("{rotation}\n{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
+    let (observer, _) = include_str!("../../swift/ApplierTake.swift")
+        .split_once("extension SessionView {")
+        .unwrap();
+    let kb_src =
+        format!("{rotation}\n{observer}\n{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
     let fold_src = fs::read_to_string(swift_dir.join("FoldHost.swift")).unwrap();
 
     let compile_full = |dir: &Path, kb: &str, name: &str| -> PathBuf {
@@ -99,6 +103,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             [
                 KEYBOARD_RESIZE_HARNESS_SWIFT,
                 include_str!("navigation/KeyboardCaret.swift"),
+                include_str!("navigation/KeyboardMotion.swift"),
             ]
             .concat(),
         )
@@ -437,6 +442,29 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
     assert_ne!(selection, kb_src);
     let selection_bin = compile_full(tmp.path(), &selection, "keyboard_selection");
+    let motion = [
+        ("motion_dropped_motion", "movement.animate(layout)", "layout()", "a queued viewport lost the keyboard duration"),
+        ("motion_borrowed_motion", "guard movement.pending.contains(view) else { return layout() }", "", "a non-geometry revision borrowed the keyboard animation"),
+        ("motion_replayed_motion", "movement.pending.remove(view)", "", "a later revision replayed the keyboard animation"),
+        ("motion_reported_twice", "!movement.reported.contains(source)", "true", "a duplicate viewport restarted keyboard motion"),
+        ("motion_missing_panel", "source.window === movement.window", "source === view", "a full-height sheet lost its keyboard animation"),
+        ("motion_suppressed_navigation", "guard enabled else { return layout() }", "", "navigation or replacement left a keyboard animation pending"),
+        ("motion_stale_session", "screen.sessions.contains(where: { $0 === view })", "true", "a detached session retained keyboard motion"),
+        ("motion_stale_settled", "if let window = motion?.window, Self.belongs(note, to: window) { motion = nil }", "", "settled keyboard motion leaked into a later layout"),
+        ("motion_disabled_layout", "UIView.setAnimationsEnabled(true)", "UIView.setAnimationsEnabled(false)", "a queued viewport lost the keyboard duration"),
+        ("motion_stale_interactive", "motion = root.window.flatMap { Motion(notification, in: $0, controller: controller) }", "motion = root.window.flatMap { Motion(notification, in: $0, controller: controller) } ?? motion", "interactive keyboard movement inherited a previous duration"),
+        ("motion_no_collect", "collect(motion)", "_ = motion", "the viewport and owner must publish together"),
+        ("motion_double_publication", "motion.requested = true", "return false", "the viewport and owner must publish together"),
+        ("motion_late_keyboard", "frame.finish(observer, keyboard: true)", "view.take()", "the keyboard must finish its waiting frame once"),
+        ("motion_early_field", "guard !view.applyingFieldRevision else { continue }", "", "keyboard capture interrupted a field revision"),
+        ("motion_ack_loop", "identity == ObjectIdentifier(observer), !busy", "identity == ObjectIdentifier(observer)", "the keyboard must finish its waiting frame once"),
+        ("motion_ack_unrelated", "motion.pending.contains(view),", "true,", "an unchanged keyboard update finished an unrelated frame"),
+    ]
+    .map(|(name, original, replacement, failure)| {
+        assert_eq!(kb_src.matches(original).count(), 1, "{name}");
+        let changed = kb_src.replacen(original, replacement, 1);
+        (compile_full(tmp.path(), &changed, name), failure)
+    });
     let sim = Simulator::fresh_named("keyboard-resize").expect("owned simulator");
     let res = sim.run_probe(&bin).expect("run keyboard probe");
     let stdout = String::from_utf8_lossy(&res.stdout);
@@ -583,7 +611,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             "first-open keyboardWillChangeFrameNotification must shrink",
         ),
         (&stale_hide_bin, "keyboardWillHideNotification must restore"),
-    ] {
+    ]
+    .into_iter()
+    .chain(motion.iter().map(|(binary, failure)| (binary, *failure)))
+    {
         let result = sim.run_probe(binary).expect("run keyboard mutation");
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(

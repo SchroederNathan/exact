@@ -2,6 +2,24 @@ import UIKit
 
 private func refreshUnpublishedPadding(_: some UIView) {}
 
+// Keep the same ordering for a normal frame and a keyboard-driven layout.
+@MainActor func observeLayoutFrame(
+  _ action: @escaping (CFRunLoopObserver?) -> Void
+) -> CFRunLoopObserver? {
+  CFRunLoopObserverCreateWithHandler(
+    nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000
+  ) { observer, _ in action(observer) }
+}
+
+@MainActor @inline(__always)
+private func observePendingFrame(
+  _ view: some UIView, _ action: @escaping (CFRunLoopObserver?, Bool) -> Void
+) -> CFRunLoopObserver? {
+  observeLayoutFrame { action($0, false) }
+}
+
+@inline(__always) private func collectingKeyboardLayout(_: some UIView) -> Bool { false }
+
 extension SessionView {
   @inline(__always)
   func rearmWakeIfClock() {
@@ -36,6 +54,7 @@ extension SessionView {
       // The acknowledgement will take that resize after the field value is current.
       guard !applyingFieldRevision else { return }
     #endif
+    if collectingKeyboardLayout(self) { return }
     #if VIEWPORT && DEVELOPMENT
       operationWork["viewport-takes", default: 0] += 1
     #endif
@@ -205,13 +224,15 @@ extension SessionView {
     // The acknowledgement is after this turn's layout and before another input turn.
     // A push can receive data and field commands while its bar moves. Back waits for the
     // outgoing bar items to disappear, which can happen after didShow.
-    acknowledgement = CFRunLoopObserverCreateWithHandler(
-      nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000
-    ) { [weak self] observer, _ in
+    acknowledgement = observePendingFrame(self) { [weak self] observer, keyboard in
       guard let self = self, let session = self.session, let snapshot = self.snapshot else {
         CFRunLoopObserverInvalidate(observer)
         return
       }
+      guard self.acknowledgement === observer else { return }
+      #if RESIDENT
+        if keyboard && opening != nil { return }
+      #endif
       self.layoutIfNeeded()
       self.notifyLateScrollFrame()
       #if ALERTS
@@ -279,14 +300,14 @@ extension SessionView {
         if accepted { held.forEach { $0() } }
       #endif
       if accepted { self.notifyCanvasImageMountAcknowledged() }
-      // Apply the destination's measured layout before Core Animation commits the frame.
-      let tookPushLayout = takePushLayout && accepted
-      if tookPushLayout { self.take() }
+      // Place the measured destination before Core Animation commits this frame.
+      let tookLayout = accepted && (takePushLayout || keyboard)
+      if tookLayout { self.take() }
       DispatchQueue.main.async { [weak self] in
         #if CANVAS && IMAGES
           if accepted { self?.flushCanvasImageSizes() }
         #endif
-        if !tookPushLayout { self?.take() }
+        if !tookLayout { self?.take() }
         if let self {
           resumeImageLoadHost(self)
           reconcileRefreshHost(self, 0)

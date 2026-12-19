@@ -199,6 +199,15 @@ final class FakeRootView: UIView {
 
 final class SessionView: UIView {
   #if VIEWPORT
+    var applyingFieldRevision = false
+    var viewportUpdatePending = false
+    var acknowledgement: CFRunLoopObserver?
+    var measure: (() -> Void)?
+    var takes = 0
+    func flushKeyboardViewport() { measure?() }
+    func take() {
+      if !collectingKeyboardLayout(self) { takes += 1 }
+    }
     var rotatingFrom: CGSize?
     let session = UnsafeMutableRawPointer(bitPattern: 1)
     var views: [UInt32: UIView] = [:]
@@ -960,6 +969,9 @@ struct KeyboardResizeMain {
     )
     postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: nil)
 
+    #if VIEWPORT
+      motion(controller, session, window)
+    #endif
     window.isHidden = true
     window.rootViewController = nil
     print("IOS_KEYBOARD_RESIZE_PASSED")

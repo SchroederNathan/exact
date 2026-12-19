@@ -17,6 +17,144 @@ final class KeyboardHost: NSObject {
   private var observedFrame: CGRect?
   private var laidOutMinY: CGFloat?
 
+  // A window and its full-height controllers can report different overlaps.
+  // Collect them in the keyboard transaction and animate only the changed frame.
+  @MainActor private final class Motion {
+    weak var window: UIWindow?
+    let deadline: TimeInterval
+    let options: UIView.AnimationOptions
+    let sessions = NSHashTable<SessionView>.weakObjects()
+    let reported = NSHashTable<UIView>.weakObjects()
+    let pending = NSHashTable<SessionView>.weakObjects()
+    #if VIEWPORT && !CANVAS
+      weak var measuring: SessionView?
+      var requested = false
+    #endif
+
+    init?(_ note: NSNotification?, in window: UIWindow, controller: ScreenController) {
+      guard let note, window.isKeyWindow, !window.isHidden, !UIAccessibility.isReduceMotionEnabled,
+        controller.transitionCoordinator?.isInteractive != true,
+        let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double,
+        duration.isFinite, duration > 0
+      else { return nil }
+      self.window = window
+      deadline = CACurrentMediaTime() + duration
+      let curve = note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 7
+      options = [
+        .beginFromCurrentState, .allowUserInteraction,
+        UIView.AnimationOptions(rawValue: (curve <= 7 ? curve : 7) << 16),
+      ]
+      for view in controller.sessions where view.window === window { sessions.add(view) }
+    }
+
+    func animate(_ layout: () -> Void) {
+      let remaining = deadline - CACurrentMediaTime()
+      guard remaining > 0, !UIAccessibility.isReduceMotionEnabled else { return layout() }
+      let previous = UIView.areAnimationsEnabled
+      UIView.setAnimationsEnabled(true)
+      defer { UIView.setAnimationsEnabled(previous) }
+      if UIView.inheritedAnimationDuration > 0 {
+        layout()
+      } else {
+        UIView.animate(withDuration: remaining, delay: 0, options: options, animations: layout)
+      }
+    }
+  }
+
+  #if VIEWPORT && !CANVAS
+    // The run loop owns the callback. A keyboard notification may finish that
+    // same frame after layout, before UIKit commits its animation transaction.
+    @MainActor private final class PendingFrame {
+      let apply: (CFRunLoopObserver?, Bool) -> Void
+      var identity: ObjectIdentifier?
+      var busy = false
+
+      init(_ apply: @escaping (CFRunLoopObserver?, Bool) -> Void) { self.apply = apply }
+
+      func finish(_ observer: CFRunLoopObserver?, keyboard: Bool) {
+        guard let observer, identity == ObjectIdentifier(observer), !busy,
+          CFRunLoopObserverIsValid(observer)
+        else { return }
+        busy = true
+        defer { busy = false }
+        apply(observer, keyboard)
+      }
+    }
+
+    private let frames = NSMapTable<SessionView, PendingFrame>.weakToWeakObjects()
+
+    fileprivate static func observe(
+      _ view: SessionView, _ apply: @escaping (CFRunLoopObserver?, Bool) -> Void
+    ) -> CFRunLoopObserver? {
+      guard let screen = view.window?.rootViewController as? ScreenController,
+        let host = attached(to: screen)
+      else { return observeLayoutFrame { apply($0, false) } }
+      let frame = PendingFrame(apply)
+      let observer = observeLayoutFrame { frame.finish($0, keyboard: false) }
+      frame.identity = observer.map(ObjectIdentifier.init)
+      host.frames.setObject(frame, forKey: view)
+      return observer
+    }
+
+    fileprivate static func collecting(_ view: SessionView) -> Bool {
+      guard let motion = moving(view), motion.measuring === view else { return false }
+      motion.requested = true
+      return true
+    }
+
+    private func collect(_ motion: Motion) {
+      for view in motion.sessions.allObjects where Self.moving(view) === motion {
+        #if FIELD
+          guard !view.applyingFieldRevision else { continue }
+        #endif
+        guard view.viewportUpdatePending else { continue }
+        motion.measuring = view
+        motion.requested = false
+        view.flushKeyboardViewport()
+        motion.measuring = nil
+        guard motion.requested else { continue }
+        if Self.moving(view) === motion, motion.pending.contains(view),
+          let observer = view.acknowledgement, let frame = frames.object(forKey: view)
+        {
+          frame.finish(observer, keyboard: true)
+        } else {
+          view.take()
+        }
+      }
+    }
+  #endif
+
+  private var motion: Motion?
+
+  private static func moving(_ view: SessionView) -> Motion? {
+    guard let window = view.window, window.isKeyWindow, !window.isHidden,
+      let screen = window.rootViewController as? ScreenController,
+      let motion = attached(to: screen)?.motion, motion.window === window,
+      motion.sessions.contains(view), screen.sessions.contains(where: { $0 === view })
+    else { return nil }
+    return motion
+  }
+
+  fileprivate static func report(_ view: SessionView, source: UIView, changed: Bool) {
+    guard let movement = moving(view), source.window === movement.window,
+      !movement.reported.contains(source)
+    else { return }
+    movement.reported.add(source)
+    if changed { movement.pending.add(view) }
+  }
+
+  fileprivate static func apply(_ view: SessionView, enabled: Bool, _ layout: () -> Void) {
+    guard let movement = moving(view) else { return layout() }
+    #if VIEWPORT
+      guard movement.pending.contains(view) else { return layout() }
+      movement.pending.remove(view)
+    #else
+      guard UIView.inheritedAnimationDuration > 0 else { return layout() }
+    #endif
+    guard enabled else { return layout() }
+    movement.animate(layout)
+  }
+
   @inline(__always)
   private static func assocKey() -> UnsafeRawPointer {
     UnsafeRawPointer(Unmanaged.passUnretained(KeyboardHost.self as AnyObject).toOpaque())
@@ -231,13 +369,13 @@ final class KeyboardHost: NSObject {
       observe(
         #selector(editingBegan(_:)), UITextField.textDidBeginEditingNotification,
         UITextView.textDidBeginEditingNotification)
-      observe(
-        #selector(expire(_:)), UIWindow.didResignKeyNotification,
-        UIWindow.didBecomeHiddenNotification)
-      observe(
-        #selector(settled(_:)), UIResponder.keyboardDidChangeFrameNotification,
-        UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification)
     }
+    observe(
+      #selector(expire(_:)), UIWindow.didResignKeyNotification,
+      UIWindow.didBecomeHiddenNotification)
+    observe(
+      #selector(settled(_:)), UIResponder.keyboardDidChangeFrameNotification,
+      UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification)
   }
 
   deinit {
@@ -270,10 +408,10 @@ final class KeyboardHost: NSObject {
       rect =
         (end.origin.x + end.origin.y + end.size.width + end.size.height).isFinite ? end : .zero
     }
-    applyKeyboardFrame(rect)
+    applyKeyboardFrame(rect, notification: notification)
   }
 
-  private func applyKeyboardFrame(_ rect: CGRect) {
+  private func applyKeyboardFrame(_ rect: CGRect, notification: NSNotification? = nil) {
     if onRest != nil { cancelPending() }
     let moved = observedFrame != rect && undockedFrame != rect
     if rect == .zero || (moved && !rect.isEmpty) { undockedFrame = nil }
@@ -290,7 +428,17 @@ final class KeyboardHost: NSObject {
     }
     if minY != laidOutMinY {
       root.setNeedsLayout()
-      if root.window != nil { root.layoutIfNeeded() }
+      motion = root.window.flatMap { Motion(notification, in: $0, controller: controller) }
+      if let motion {
+        motion.animate {
+          root.layoutIfNeeded()
+          #if VIEWPORT && !CANVAS
+            collect(motion)
+          #endif
+        }
+      } else if root.window != nil {
+        root.layoutIfNeeded()
+      }
     }
     if moved { keyboardGuideMoved(controller) }
     #if FIELD && SCROLL
@@ -362,10 +510,9 @@ final class KeyboardHost: NSObject {
   }
 
   @objc private func expire(_ note: NSNotification) {
-    guard let window = note.object as? UIWindow,
-      window === pendingWindow || window === owner?.window
-    else { return }
-    retireEditor()
+    guard let window = note.object as? UIWindow else { return }
+    if window === motion?.window { motion = nil }
+    if window === pendingWindow || window === owner?.window { retireEditor() }
   }
 
   private func retireEditor() {
@@ -380,17 +527,18 @@ final class KeyboardHost: NSObject {
   }
 
   @objc private func settled(_ note: NSNotification) {
+    let end =
+      note.name == UIResponder.keyboardDidHideNotification
+      ? CGRect.zero
+      : (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+    guard let end, end == observedFrame else { return }
+    if let window = motion?.window, Self.belongs(note, to: window) { motion = nil }
     guard let onRest, let controller, let window = pendingWindow, Self.belongs(note, to: window)
     else { return }
     guard controller.viewIfLoaded?.window === window, !window.isHidden, window.isKeyWindow else {
       cancelPending()
       return
     }
-    let end =
-      note.name == UIResponder.keyboardDidHideNotification
-      ? CGRect.zero
-      : (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
-    guard let end, end == observedFrame else { return }
     guard let view = owner else { return }
     let current = generation
     // Removing a focused field can synchronously finish hiding its keyboard
@@ -512,3 +660,22 @@ final class KeyboardHost: NSObject {
 
 @inline(__always) private func followsKeyboardGuide<T: UIViewController>(_: T) -> Bool { false }
 @inline(__always) private func keyboardGuideMoved<T: UIViewController>(_: T) {}
+@MainActor func reportKeyboardResize(_ view: SessionView, source: UIView, changed: Bool) {
+  KeyboardHost.report(view, source: source, changed: changed)
+}
+
+@MainActor func applyKeyboardLayout(_ view: SessionView, enabled: Bool, _ layout: () -> Void) {
+  KeyboardHost.apply(view, enabled: enabled, layout)
+}
+
+#if VIEWPORT && !CANVAS
+  @MainActor func observePendingFrame(
+    _ view: SessionView, _ action: @escaping (CFRunLoopObserver?, Bool) -> Void
+  ) -> CFRunLoopObserver? {
+    KeyboardHost.observe(view, action)
+  }
+
+  @MainActor func collectingKeyboardLayout(_ view: SessionView) -> Bool {
+    KeyboardHost.collecting(view)
+  }
+#endif

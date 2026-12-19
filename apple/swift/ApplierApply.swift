@@ -504,7 +504,7 @@ extension SessionView {
       preGrowScrollExtents(revision, frames: frameSet, scrolls: &scrolls, resize: resizeScroll)
     #endif
     var nativeParentChanged = false
-    applyFoldLayout(self, enabled: prevAnim && !whole, frames: frames, replaced: replacedSet) {
+    func placeFrames() {
       // Only the retained frames join UIKit’s resize. Keep configuration
       // and navigation changes out of the surrounding animation.
       let animateFrames = inheritResize && !whole && !navChanged
@@ -574,6 +574,9 @@ extension SessionView {
       }
       orderIndex = nil
       orderKeeps.removeAll(keepingCapacity: true)
+    }
+    applyFoldLayout(self, enabled: prevAnim && !whole, frames: frames, replaced: replacedSet) {
+      applyKeyboardLayout(self, enabled: prevAnim && !whole && !navChanged, placeFrames)
     }
     #if SCROLL || NOTES
       scrolls.formUnion(removedNodes(.scrollextent))
@@ -1399,3 +1402,6 @@ private func applyFoldLayout<T: UIView>(
 ) { layout() }
 
 private func resizingWindowOwner(_: some UIView) -> Bool { false }
+
+@MainActor @inline(__always)
+private func applyKeyboardLayout(_: some UIView, enabled: Bool, _ layout: () -> Void) { layout() }

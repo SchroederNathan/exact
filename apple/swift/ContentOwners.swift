@@ -52,6 +52,16 @@ private final class OwnerReport {
   OwnerReport.forContent(content).deliver(content)
 }
 
+@MainActor func flushKeyboardOwners(_ host: SessionView) {
+  guard usesOwnerKeyboard(host) else { return }
+  for controller in host.controllers.values {
+    guard let content = controller.viewIfLoaded as? SceneContent,
+      content.window === host.window, content.host === host
+    else { continue }
+    OwnerReport.forContent(content).deliver(content)
+  }
+}
+
 extension SessionView {
   // UIKit may call both layout and safe-area callbacks during apply. Resolve the
   // mount again after layout, either inside the resize animation or on the next turn.
@@ -90,17 +100,18 @@ extension SessionView {
       let result = submitControllerSample(
         controller, content, node, generation, session, safe: safe, cover: cover && !sheet)
     else { return }
-    if result < 0 { self.refuse(self.sessionError()) }
-    if result >= 0 {
-      let measured = sampleViewGeometry(self)
-      if result > 0, acknowledgement != nil, isPushing(controller) {
-        pendingPushOwner = controller
-      }
-      if result > 0 || measured { self.take() }
+    if usesOwnerKeyboard(self) {
+      reportKeyboardResize(self, source: content, changed: result > 0)
     }
+    guard result >= 0 else { return refuse(sessionError()) }
+    let measured = sampleViewGeometry(self)
+    if result > 0, acknowledgement != nil, isPushing(controller) { pendingPushOwner = controller }
+    if result > 0 || measured { take() }
     // Cover can change only the inset terms, with no new scene to take.
     if result == 0 { refreshScrollTerms(self, within: content) }
   }
 }
 
 @inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+
+private func reportKeyboardResize(_: some UIView, source: UIView, changed: Bool) {}
