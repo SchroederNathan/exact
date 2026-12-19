@@ -396,7 +396,7 @@ fn handles_blur(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Blur)
 }
 
-fn change_without_blur(plan: &Plan) -> bool {
+fn change_without_blur(plan: &crate::plan::Plan) -> bool {
     plan.nodes.iter().any(|node| {
         let listens = |event| {
             node.handlers
@@ -406,18 +406,22 @@ fn change_without_blur(plan: &Plan) -> bool {
         node.node_type == exact_kernel_style::NodeType::TextInput as u8
             && listens(EventKind::Change)
             && !listens(EventKind::Blur)
+            // An admitted editor that stays mounted already stored the value
+            // at input. Its change reader can only repeat that store.
+            && (!crate::control::unconditional(plan, &node)
+                || crate::control::admission::outside(plan))
     })
 }
 
 /// Both the document and deferred navigation select the same field delivery code.
-pub(crate) fn departing_field(plan: &Plan) -> bool {
+pub(crate) fn departing_field(plan: &crate::plan::Plan) -> bool {
     handles_blur(plan) || change_without_blur(plan)
 }
 
 /// A query edit keeps its editor. An intercepted link has already moved the
 /// browser, so deliver the edit before a handler replaces that address, even
 /// when the handler reuses the current visit.
-pub(crate) fn focused_field(plan: &Plan, replace_arrival: bool) -> String {
+pub(crate) fn focused_field(plan: &crate::plan::Plan, replace_arrival: bool) -> String {
     let mut listeners = Vec::new();
     if handles_blur(plan) {
         listeners.push(if multiple(plan) {
