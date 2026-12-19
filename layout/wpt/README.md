@@ -596,6 +596,28 @@ refuse lost matches by name, and the ordinary replay names new matches.
   or depend on later siblings. Appending the log can
   change which boxes match a rule such as `:last-child`. Important
   declarations on the edited property also exclude this replay.
+- **Flex sizes with overlay scrollbars.** The last script in the body may
+  look up one fixed-size inline-block probe by ID, read its
+  `offsetWidth - clientWidth` and iterate a single class in document order.
+  Require automatic overflow on both probe axes and a single ASCII letter
+  for the global loop counter. The loop assigns each
+  flex container an expected height or width. One empty marker on a div
+  selects height. A second determines whether to add the measured difference
+  to a nonnegative integer. For example, a 40.5 px probe with a 3 px right
+  border gives 44 − 41 = 3 px. An expectation starting at 26 px becomes
+  29 px only on the marked boxes. Preserve the script, markers and spaces
+  between boxes in both browser documents.
+
+  Require the body load handler's single check to select exactly the loop
+  targets by class. The two reads, writes and check share the 256-action
+  limit. Exclude other expectations, attribute selectors and selectors
+  that depend on later siblings. With an unstyled root and body, the
+  flex containers, probe and optional empty harness log are siblings.
+  Wrapping can move them without changing their sizes. Exclude floats,
+  out-of-flow or sticky boxes, generated content and text other than
+  collapsible spaces.
+  [CSSOM View §6](https://drafts.csswg.org/cssom-view/#extensions-to-the-element-interface) ·
+  [CSSOM View §7](https://drafts.csswg.org/cssom-view/#extensions-to-the-htmlelement-interface)
 - **Viewport sizes.** A viewport check may assign the selected element's expected width or
   height from `window.innerWidth` or `window.innerHeight` immediately before
   one final checker call. It may subtract one or two copies of a single

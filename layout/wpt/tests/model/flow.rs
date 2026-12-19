@@ -79,6 +79,10 @@ pub(super) fn labels(
     computed: &[parity::Computed],
     has_generated_boxes: bool,
 ) -> Result<BTreeSet<usize>, String> {
+    if let Some(ScriptAction::SetMeasuredSizes { probe, targets, .. }) = doc.actions.first() {
+        return measured_flex_sizes(doc, styles, computed, has_generated_boxes, *probe, targets)
+            .ok_or_else(|| "script".into());
+    }
     if let Some(resize) = &doc.grid_resize {
         return grid_labels::labels(doc, styles, computed, resize, has_generated_boxes)
             .ok_or_else(|| "grid resize context".into());
@@ -97,6 +101,67 @@ pub(super) fn labels(
         .ok_or_else(|| "flex relayout context".into());
     }
     Ok(independent_text(doc, styles, computed, has_generated_boxes).unwrap_or_default())
+}
+
+// Spaces can wrap the inline flex boxes and the probe onto new lines.
+// Only their own sizes are read. The browser still checks the full viewport.
+fn measured_flex_sizes(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    generated: bool,
+    probe: usize,
+    targets: &[crate::mutations::MeasuredSize],
+) -> Option<BTreeSet<usize>> {
+    let body = doc.elements.iter().position(|e| e.name == "body")?;
+    let direct = |i: usize| doc.elements[i].parent == Some(body);
+    if generated
+        || !doc.elements[body].attrs.contains_key("onload")
+        || !inline_spacing::plain_block(&styles[0])
+        || !inline_spacing::plain_block(&styles[body])
+        || !direct(probe)
+        || doc.elements[probe].name != "div"
+        || !computed[probe]
+            .style
+            .size
+            .into_iter()
+            .all(LengthValue::is_nonneg_finite_px)
+        || !targets.iter().all(|t| {
+            direct(t.index)
+                && matches!(styles[t.index].display, Display::Flex | Display::InlineFlex)
+        })
+    {
+        return None;
+    }
+    for (i, node) in doc.elements.iter().enumerate().skip(body) {
+        if super::metadata(&node.name) {
+            continue;
+        }
+        let s = &computed[i].style;
+        if s.float != FloatSide::None
+            || !matches!(s.position, Position::Static | Position::Relative)
+            || node
+                .children
+                .iter()
+                .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+        {
+            return None;
+        }
+        if node.attrs.get("id").is_some_and(|id| id == "log") {
+            if !direct(i)
+                || node.name != "div"
+                || !inline_spacing::plain_block(&styles[i])
+                || !node.children.is_empty()
+                || doc.unique_id("log") != Some(i)
+            {
+                return None;
+            }
+        } else if direct(i) && i != probe && targets.binary_search_by_key(&i, |t| t.index).is_err()
+        {
+            return None;
+        }
+    }
+    Some(BTreeSet::from([body]))
 }
 
 // Sibling labels and the harness log can move the flex container between

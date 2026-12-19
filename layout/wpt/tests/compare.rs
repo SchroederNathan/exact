@@ -172,7 +172,9 @@ pub fn only_local_geometry(
         !doc.actions.iter().any(|action| {
             matches!(
                 action,
-                ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. }
+                ScriptAction::SetDataAttr { .. }
+                    | ScriptAction::SetViewportSize { .. }
+                    | ScriptAction::SetMeasuredSizes { .. }
             )
         }) && (0..doc.elements.len()).all(local)
     }
@@ -196,7 +198,7 @@ pub fn only_subtree_geometry(
             } => ATTRIBUTES.iter().any(|&(name, metric)| {
                 name == attr && local_metric(metric, |axis| local_size(*i, axis), || offset(*i))
             }),
-            ScriptAction::SetDataAttr { .. } => false,
+            ScriptAction::SetDataAttr { .. } | ScriptAction::SetMeasuredSizes { .. } => false,
             ScriptAction::SetViewportSize { target, axis, .. } => {
                 target.resolve(doc).is_some_and(|i| local_size(i, *axis))
             }
@@ -828,14 +830,15 @@ pub fn width_difference(
     nodes: &[NodeKey],
     hidden: &[bool],
     laid: &LaidOut,
-    id: &str,
+    index: usize,
+    display: Display,
+    overflow: Overflow,
 ) -> Result<f64, String> {
-    let index = doc.unique_id(id).ok_or("script")?;
     let style = laid.job.tree().style(nodes[index]);
     if matches!(doc.elements[index].name.as_str(), "html" | "body")
         || hidden[index]
-        || style.display != Display::Block
-        || style.overflow != [Overflow::Scroll; 2]
+        || style.display != display
+        || style.overflow != [overflow; 2]
     {
         return Err("script".into());
     }

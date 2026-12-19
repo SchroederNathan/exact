@@ -121,3 +121,115 @@ fn automatic_horizontal_overflow_needs_a_fixed_child_and_zero_flex_minima() {
         refuse(&page, CHECK, "scrollbar geometry");
     }
 }
+
+pub(crate) const MEASURED: &str = r#"<style>
+    .row, .column {position:relative;border:2px solid}
+    .row {display:flex;width:46px}
+    .column {display:inline-flex;writing-mode:vertical-rl;flex-direction:column;height:46px}
+    .port {overflow:auto;min-width:0;min-height:0;border:1px solid}
+    </style><body onload="checkLayout('.row, .column')">
+    <div id="log"></div>
+    <div class="row boxes" read-height add-gap>
+        <div class="port"><div style="width:87px;height:23px"></div></div></div>
+    <div class="row boxes" read-height>
+        <div class="port"><div style="width:87px;height:20px"></div></div></div>
+    <div class="column boxes" read-width add-gap>
+        <div class="port"><div style="width:23px;height:87px"></div></div></div>
+    <div class="column boxes" read-width>
+        <div class="port"><div style="width:20px;height:87px"></div></div></div>
+    <div id="gauge" style="display:inline-block;overflow:auto;width:40.5px;height:20px;border-right:3px solid">
+        <div style="height:80px"></div></div>
+    <script>
+    var box = document.getElementById('gauge');
+    var gap = box.offsetWidth - box.clientWidth;
+    var list = document.getElementsByClassName('boxes');
+    for (var j = 0; j < list.length; j++) {
+        var item = list[j];
+        // Include the outer and inner borders.
+        var base = 26;
+        if (item.hasAttribute('read-height')) {
+            var dy = item.hasAttribute('add-gap') ? gap : 0;
+            item.setAttribute('data-expected-height', base + dy);
+        } else {
+            var dx = item.hasAttribute('add-gap') ? gap : 0;
+            item.setAttribute('data-expected-width', base + dx);
+        }
+    }
+    </script>"#;
+
+#[test]
+fn a_single_probe_supplies_each_selected_flex_size_before_load() {
+    let run = fixture(MEASURED, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.harness_tests, run.reading.calls), (4, 1));
+    assert_eq!((run.reading.elements, run.reading.expectations), (4, 4));
+    let html = run.html.unwrap();
+    assert!(html.contains("box.offsetWidth - box.clientWidth"));
+    assert!(html.contains("base + dx"));
+    let border = MEASURED.replace("3px solid", "4px solid");
+    assert!(matches!(fixture(&border, "", HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.expected == "30" && d.got == "29"));
+    let marker = MEASURED.replace("read-width add-gap", "read-width");
+    assert!(matches!(fixture(&marker, "", HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.expected == "26" && d.got == "29"));
+}
+
+#[test]
+fn the_probe_loop_requires_one_measurement_and_stable_checked_targets() {
+    for page in [
+        MEASURED.replace("base", "onload"),
+        MEASURED.replace("base", "status"),
+        MEASURED.replace("list", "localStorage"),
+        MEASURED.replace("list", "screen"),
+        MEASURED.replace("var j = 0", "var j = 1"),
+        MEASURED
+            .replace("var j =", "var scrollX =")
+            .replace("j <", "scrollX <")
+            .replace("j++", "scrollX++")
+            .replace("list[j]", "list[scrollX]"),
+        MEASURED.replace("box.clientWidth", "item.clientWidth"),
+        MEASURED.replace("box.offsetWidth", "box.offsetHeight"),
+        MEASURED.replace("gap =", "gap = 0; gap ="),
+        MEASURED.replace("j++", "j--"),
+        MEASURED.replace("j++", "j\n++"),
+        MEASURED.replace("list[j]", "list[0]"),
+        MEASURED.replace("26;", "026;"),
+        MEASURED.replace("var dy", "var base"),
+        MEASURED.replace("base + dx", "base + dy"),
+        MEASURED.replace("base + dx", "base - dx"),
+        MEASURED.replace(
+            "dx = item.hasAttribute('add-gap')",
+            "dx = item.hasAttribute('read-width')",
+        ),
+        MEASURED.replace("data-expected-height", "data-expected-width"),
+        MEASURED.replace("read-width add-gap", "read-height read-width"),
+        MEASURED.replace("id=\"gauge\"", "id=\"gauge\" add-gap"),
+        MEASURED.replace("id=\"log\"", "id=\"gauge\""),
+        MEASURED.replace("id=\"log\"></div>", "id=\"log\"><div></div></div>"),
+        MEASURED.replace(".row, .column')", ".row')"),
+        MEASURED.replace(".row, .column')", "[data-expected-height], .column')"),
+        MEASURED.replace(".row, .column')", ".row, .column', false)"),
+        MEASURED.replace("</style>", "[data-expected-width] {width:12px}</style>"),
+        MEASURED.replace("</style>", "div:last-child {width:12px}</style>"),
+        MEASURED.replace("inline-block", "block"),
+        MEASURED.replace("40.5px", "50%"),
+        MEASURED.replace("overflow:auto;width:40", "overflow:scroll;width:40"),
+        MEASURED.replace("read-width add-gap", "read-width add-gap data-offset-y='0'"),
+        MEASURED.replace("position:relative", "position:sticky"),
+        MEASURED.replace("<body ", "<body style='width:320px' "),
+        MEASURED.replace("var base = 26;", "var base = '26';"),
+        MEASURED.replace("</script>", "alert(1);</script>"),
+        format!("{MEASURED}<div></div>"),
+    ] {
+        refuse(&page, "", "script");
+    }
+}
+
+#[test]
+fn both_probe_reads_count_toward_the_script_limit() {
+    let extra = r#"<div class="row boxes" style="width:26px;border:0"></div>"#;
+    let page = |n| MEASURED.replace("<script>", &format!("{}<script>", extra.repeat(n)));
+    // The four original targets leave room for 249 writes after two reads and one check.
+    admit(&page(249), "");
+    refuse(&page(250), "", "script");
+}

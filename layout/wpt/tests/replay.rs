@@ -150,6 +150,10 @@ mod seeds {
             </div>"#
         );
         let lines = simple("", crate::findings::first_line::GRID);
+        let measured = format!(
+            "<!doctype html>{HARNESS}{}",
+            crate::findings::overflow::MEASURED
+        );
         let shifted_grid = simple("", crate::findings::overflow::SPANNING);
         let vertical = simple(
             "",
@@ -256,6 +260,11 @@ mod seeds {
                 )
             },
             same("contained-scroll", simple("", crate::findings::containment::SCROLL), "pass"),
+            same("measured-flex-sizes", measured.clone(), "pass"),
+            Seed {
+                edit: Some(("base + dx", "base - dx")),
+                ..same("stale-flex-expectation", measured, "reading-differs")
+            },
             same("flex-scrollport", simple("", crate::findings::overflow::FLEX_ITEM), "pass"),
             same("intrinsic-scrollport", simple("", crate::findings::overflow::COLUMNS), "pass"),
             same("grid-scroll-height", shifted_grid.clone(), "pass"),
