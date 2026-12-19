@@ -1,12 +1,20 @@
 import CoreText
 import UIKit
 
-@inline(never)
-func loadBundledPlan() throws -> Data {
-  guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
-    throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
+extension Data {
+  fileprivate func withSessionBytes<T>(_ read: (UnsafePointer<UInt8>?, Int) -> T) -> T {
+    withUnsafeBytes { read($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+  }
+}
+private func bundledData(_ name: String, _ ext: String, _ description: String) throws -> Data {
+  guard let url = Bundle.main.url(forResource: name, withExtension: ext) else {
+    throw NSError(domain: "embed \(description); rebuild the bundle", code: 1)
   }
   return try Data(contentsOf: url)
+}
+@inline(never)
+func loadBundledPlan() throws -> Data {
+  try bundledData("hello", "plan", "a compiled plan")
 }
 func clampBaseline(_ baseline: CGFloat, height: Float) -> Float {
   let b = Float(baseline)
@@ -33,10 +41,8 @@ func measureText(
   _ output: UnsafeMutablePointer<ExactSceneMetrics>?
 ) {
   guard let bytes, let output else { return }
-  let (raw, font) = (
-    UnsafeBufferPointer(start: bytes, count: count),
-    UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
-  )
+  let raw = UnsafeBufferPointer(start: bytes, count: count)
+  let font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
   if let fast = measureSingleLineCoreText(raw, font, width) {
     output.pointee = fast
     return
@@ -405,9 +411,7 @@ final class SessionView: UIView {
         if raw == nil {
           let bytes = try loadDeliveryPlan(self) ?? loadBundledPlan()
           #if RESIDENT && (DIALOG_COMMANDS || BACK_GUARDS || AUTHORED_INERT)
-            let flags = bytes.withUnsafeBytes {
-              exact_session_plan_flags($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
-            }
+            let flags = bytes.withSessionBytes { exact_session_plan_flags($0, $1) }
             #if DIALOG_COMMANDS || BACK_GUARDS
               let features = Int(flags & 7)
               dialogFeatures = features
@@ -416,11 +420,11 @@ final class SessionView: UIView {
               authoredInert = flags & 8 != 0
             #endif
           #endif
-          raw = bytes.withUnsafeBytes({
+          raw = bytes.withSessionBytes {
             createAppSession(
-              $0.bindMemory(to: UInt8.self).baseAddress, $0.count, identity,
-              Float(viewport.width), Float(viewport.height), font, openImmediately)
-          })
+              $0, $1, identity, Float(viewport.width), Float(viewport.height), font, openImmediately
+            )
+          }
         }
         guard let raw else {
           throw NSError(domain: "session creation refused; inspect the app log", code: 1)
@@ -428,39 +432,26 @@ final class SessionView: UIView {
         var committed = false
         defer { if !committed { exact_session_free(raw) } }
         enableListPlacement(raw)
-        func rawError() -> String { stringBytes { exact_session_error(raw, $0) } }
+        func require(_ installed: Bool) throws {
+          if !installed {
+            throw NSError(domain: stringBytes { exact_session_error(raw, $0) }, code: 1)
+          }
+        }
         try prepareButtonMetrics(self, raw, openAtCreation)
         #if DEVELOPMENT
-          guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else {
-            throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1)
-          }
-          let sites = try Data(contentsOf: table)
-          if !sites.withUnsafeBytes({
-            exact_session_development_sites(
-              raw, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
-          }) {
-            throw NSError(domain: rawError(), code: 1)
-          }
+          let sites = try bundledData("hello", "sites", "the development site table")
+          try require(sites.withSessionBytes { exact_session_development_sites(raw, $0, $1) })
         #endif
         #if NOTES && !RESIDENT
           if !CommandLine.arguments.contains("--notes-suite") {
-            guard let url = Bundle.main.url(forResource: "fixtures", withExtension: "json") else {
-              throw NSError(domain: "embed fixtures.json; rebuild the bundle", code: 1)
-            }
-            let fixtures = try Data(contentsOf: url)
-            if !fixtures.withUnsafeBytes({
-              exact_session_fixtures(raw, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
-            }) {
-              throw NSError(domain: rawError(), code: 1)
-            }
+            let fixtures = try bundledData("fixtures", "json", "fixtures.json")
+            try require(fixtures.withSessionBytes { exact_session_fixtures(raw, $0, $1) })
           }
         #endif
-        guard installAppInputs(raw) else { throw NSError(domain: rawError(), code: 1) }
+        try require(installAppInputs(raw))
         #if CLOCK && !RESIDENT && !CANVAS
           if openAtCreation {
-            guard exact_session_live_clock(raw, { hostNow() }) else {
-              throw NSError(domain: rawError(), code: 1)
-            }
+            try require(exact_session_live_clock(raw, { hostNow() }))
             wake.live = true
           }
         #endif
@@ -483,13 +474,12 @@ final class SessionView: UIView {
           do {
             prepareDeliveryHost(self)
             let raw = try makeMountedCanvasSession()
-            var committed = false
-            defer { if !committed { exact_session_free(raw) } }
             guard installAppInputs(raw) else {
-              throw NSError(domain: stringBytes { exact_session_error(raw, $0) }, code: 1)
+              let message = stringBytes { exact_session_error(raw, $0) }
+              exact_session_free(raw)
+              throw NSError(domain: message, code: 1)
             }
             session = raw
-            committed = true
             #if !VIEWPORT
               take()
             #endif
@@ -498,9 +488,7 @@ final class SessionView: UIView {
       #endif
       if snapshot?.header.revision != 0 { presentDocumentTitle() }
       #if NAVIGATION
-        var responder: UIResponder? = next
-        while responder != nil && !(responder is UIViewController) { responder = responder?.next }
-        if let owner = responder as? UIViewController {
+        if let owner = hostViewController() {
           for nav in navigation.values where nav.parent == nil {
             owner.addChild(nav)
             nav.didMove(toParent: owner)

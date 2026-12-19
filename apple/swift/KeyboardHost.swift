@@ -77,28 +77,24 @@ final class KeyboardHost: NSObject {
     self.controller = controller
     super.init()
     let center = NotificationCenter.default
-    let selector = #selector(handleKeyboard(_:))
-    center.addObserver(
-      self, selector: selector, name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-    center.addObserver(
-      self, selector: selector, name: UIResponder.keyboardWillShowNotification, object: nil)
-    center.addObserver(
-      self, selector: selector, name: UIResponder.keyboardWillHideNotification, object: nil)
+    func observe(_ selector: Selector, _ names: Notification.Name...) {
+      for name in names {
+        center.addObserver(self, selector: selector, name: name, object: nil)
+      }
+    }
+    observe(
+      #selector(handleKeyboard(_:)), UIResponder.keyboardWillChangeFrameNotification,
+      UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillHideNotification)
     if onRest != nil {
-      for name in [
-        UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification,
-      ] {
-        center.addObserver(self, selector: #selector(editingBegan(_:)), name: name, object: nil)
-      }
-      for name in [UIWindow.didResignKeyNotification, UIWindow.didBecomeHiddenNotification] {
-        center.addObserver(self, selector: #selector(expire(_:)), name: name, object: nil)
-      }
-      for name in [
-        UIResponder.keyboardDidChangeFrameNotification,
-        UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification,
-      ] {
-        center.addObserver(self, selector: #selector(settled(_:)), name: name, object: nil)
-      }
+      observe(
+        #selector(editingBegan(_:)), UITextField.textDidBeginEditingNotification,
+        UITextView.textDidBeginEditingNotification)
+      observe(
+        #selector(expire(_:)), UIWindow.didResignKeyNotification,
+        UIWindow.didBecomeHiddenNotification)
+      observe(
+        #selector(settled(_:)), UIResponder.keyboardDidChangeFrameNotification,
+        UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification)
     }
   }
 
