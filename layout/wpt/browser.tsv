@@ -177,6 +177,7 @@ css/css-flexbox/flex-base-size-ignores-min-max-width-001.html	pass	4	1
 css/css-flexbox/flex-base-size-ignores-min-max-width-002.html	pass	4	1
 css/css-flexbox/flex-basis-014.html	pass	9	1
 css/css-flexbox/flex-basis-min-content-dynamic-001.html	pass	1	1
+css/css-flexbox/flex-item-contains-strict.html	pass	8	1
 css/css-flexbox/flex-item-min-max-width-intrinsic-contribution-001.html	pass	2	1
 css/css-flexbox/flex-item-percentage-height-img-001.html	pass	2	1
 css/css-flexbox/flex-minimum-height-flex-items-009.html	pass	2	1
@@ -520,6 +521,9 @@ css/css-sizing/aspect-ratio/replaced-element-042.html	pass	4	1
 css/css-sizing/aspect-ratio/replaced-element-044.html	pass	4	1
 css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html	pass	1	1
 css/css-sizing/available-height-for-replaced-content-001.html	pass	1	1
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html	pass	8	1
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-030.html	pass	24	1
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-031.html	pass	12	1
 css/css-sizing/intrinsic-percent-replaced-028.html	pass	8	1
 css/css-sizing/intrinsic-size-fallback-video.html	pass	4	1
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html	pass	3	1
