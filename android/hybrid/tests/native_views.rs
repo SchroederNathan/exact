@@ -1064,92 +1064,19 @@ component NotFound:
         std::fs::create_dir_all(&test_classes).unwrap();
 
         let stub_kt = scratch.0.join("TestStubs.kt");
+        // CanvasMotion samples the same transform as the canvas. Use the production
+        // type in this small host fixture so fields and sample readers stay in sync.
+        let gesture = std::fs::read_to_string(
+            root.join("app/src/main/java/exact/android/GestureController.kt"),
+        )
+        .unwrap();
+        let (transform, _) = gesture
+            .split_once("    class TransformState {")
+            .and_then(|(_, fields)| fields.split_once("\n    }"))
+            .expect("GestureController.TransformState");
         std::fs::write(
             &stub_kt,
-            r#"package exact.android
-internal const val HAS_IMAGE_ERRORS = false
-class TextMeasurer
-class CanvasPrimitives
-class Tier2Host {
-    fun clear() {}
-    fun removeNode(id: Int) {}
-    fun applyTail(buf: java.nio.ByteBuffer, scene: SceneState, markDirty: (Int) -> Unit) {}
-    fun render(canvas: android.graphics.Canvas, node: SceneNode, l: Float, t: Float, r: Float, b: Float) {}
-    fun invalidate(id: Int) {}
-}
-class GestureController : CanvasGestureState() {
-    var scene = SceneState()
-    var canvasRoot = 0
-    var density = 1f
-    var onCommit: (Int, Int, String) -> Unit = { _, _, _ -> }
-    class TransformState {
-        var tx: Float = 0f
-        var ty: Float = 0f
-        var scale: Float = 1f
-        var rotateDeg: Float = 0f
-        var opacity: Float = 1f
-        var heightOverride: Float = Float.NaN
-        fun hasNonIdentity(): Boolean =
-            kotlin.math.abs(tx) > 0.01f || kotlin.math.abs(ty) > 0.01f ||
-                kotlin.math.abs(scale - 1f) > 0.0005f ||
-                kotlin.math.abs(rotateDeg) > 0.01f ||
-                kotlin.math.abs(opacity - 1f) > 0.002f
-    }
-    var hiddenReorderRowId: Int = 0
-    var testTransforms: Map<Int, TransformState> = emptyMap()
-    fun transformFor(id: Int): TransformState? = testTransforms[id]
-    fun reorderAvailableActions(id: Int): Array<String>? = null
-    fun performReorderAction(id: Int, kind: Int, target: Long): Boolean = false
-}
-internal fun GestureController.TransformState?.heightOr(layoutHeight: Float): Float {
-    val sampled = this?.heightOverride ?: return layoutHeight
-    return if (sampled.isFinite() && sampled >= 0f) sampled else layoutHeight
-}
-class ExactCanvasView(context: android.content.Context) : android.view.View(context) {
-    class ScrollAxisLock(val nodeId: Int, val axis: Int)
-    class ScrollStepResult(val nextX: Float, val nextY: Float)
-    var renderRootOverride: Int = 0
-    val touchSlop = 16
-    internal var fieldTouch: (android.view.MotionEvent, CanvasHitResult?) -> Boolean = { _, _ -> false }
-    internal fun handleTouch(event: android.view.MotionEvent, hit: CanvasHitResult?) = fieldTouch(event, hit)
-    override fun onTouchEvent(event: android.view.MotionEvent) = fieldTouch(event, null)
-    var isAnnouncementSurfaceActive: () -> Boolean = { true }
-    var videoLiveSpecCheck: ((Int) -> Boolean)? = null
-    var nativeViewAncestorCheck: ((Int) -> Boolean)? = null
-    var nativeViewSpecAncestorCheck: ((Int) -> Boolean)? = null
-    var nativeViewPreLayerPunch: NativeViewPreLayerPunch? = null
-    var nativeViewPunchClipOut: ((android.graphics.Canvas, Int, Float, Float, Float) -> Int)? = null
-    var hasVisibleNativeViewAt: ((Float, Float) -> Boolean)? = null
-    var hardwareLayerAcquireCount: Int = 0
-    var invalidateCount: Int = 0
-    var exposedIdsForTest: Set<Int> = emptySet()
-    override fun invalidate() { invalidateCount++ }
-    fun gestureTransform(id: Int): GestureController.TransformState? = null
-    fun hasActiveGestureTransforms(): Boolean = false
-    fun hiddenReorderRowId(): Int = 0
-    fun setNativeViewTransformListener(listener: (() -> Unit)?) {}
-    fun acquireHardwareLayer() { hardwareLayerAcquireCount++ }
-    fun releaseHardwareLayer() { if (hardwareLayerAcquireCount > 0) hardwareLayerAcquireCount-- }
-    fun exposedAccessibilityIds(): Set<Int> = exposedIdsForTest
-    var nativeTouch: (Int, android.view.MotionEvent) -> Boolean = { _, _ -> false }
-    fun dispatchNativeViewHandoffTouch(origin: Int, event: android.view.MotionEvent) = nativeTouch(origin, event)
-    internal fun handleNativeGenericMotion(event: android.view.MotionEvent): Boolean = false
-    companion object {
-        const val PUNCH_SKIP_HIDDEN = -2
-        const val SCROLL_AXIS_NONE = 0
-        const val SCROLL_AXIS_Y = 1
-        const val SCROLL_AXIS_X = 2
-        fun exceededTouchSlop(totalDxPx: Float, totalDyPx: Float, touchSlopPx: Float): Boolean =
-            totalDxPx * totalDxPx + totalDyPx * totalDyPx > touchSlopPx * touchSlopPx
-        fun pickScrollAxisLock(scene: SceneState, scrollChain: IntArray, fallbackScrollId: Int, dx: Float, dy: Float): ScrollAxisLock =
-            pickCanvasScrollAxisLock(scene, scrollChain, fallbackScrollId, dx, dy)
-        fun accessibilityScrollAxis(node: SceneNode, forward: Boolean, preferredAxis: Int = SCROLL_AXIS_NONE): Int =
-            computeCanvasAccessibilityScrollAxis(node, forward, preferredAxis)
-        fun computeAccessibilityScrollStep(node: SceneNode, forward: Boolean, preferredAxis: Int = SCROLL_AXIS_NONE): ScrollStepResult? =
-            computeCanvasAccessibilityScrollStep(node, forward, preferredAxis)
-    }
-}
-"#,
+            include_str!("jvm/NativeViewShell.kt.in").replace("__TRANSFORM_BODY__", transform),
         )
         .unwrap();
 
