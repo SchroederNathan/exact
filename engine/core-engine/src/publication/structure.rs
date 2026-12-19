@@ -954,7 +954,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             };
             #[cfg(exact_native)]
             if self.navigation {
-                let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
+                let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
                 let update = crate::native::Navigation::extract(
                     node,
                     &host.row,
@@ -1001,7 +1001,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         let host = HostRow::update(node, row, read).map_err(fault)?;
         #[cfg(exact_native)]
         if self.navigation {
-            let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
+            let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
             let update = crate::native::Navigation::extract(
                 node,
                 &host.row,

@@ -12,6 +12,10 @@ use exact_scene::{Font, Item, Kind, Node, Tables, Text, TextColour, TextStyle};
 
 mod structure;
 
+pub(super) fn hidden_label(kind: Kind, site: Site) -> bool {
+    kind == Kind::Box && site.node_type == NodeType::Text as u8
+}
+
 pub(super) struct Sites<const SELECT: u32> {
     authored: Vec<(Kind, Site)>,
     clips: Option<&'static exact_core_plan::ClipUnit>,
@@ -378,7 +382,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             #[cfg(exact_native)]
             if let Some(tree) = &mut navigation {
-                let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
+                let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
                 tree.node(&host, site, &self.plan)?;
             }
             #[cfg(exact_native)]
@@ -638,7 +642,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let host = HostRow::update(node, row, children).map_err(fault)?;
             #[cfg(exact_native)]
             if let Some(nav) = &mut next.nav {
-                let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
+                let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
                 let update =
                     crate::native::Navigation::extract(node, &host.row, site, &self.plan, None)?;
                 nav.apply(node, update);
@@ -820,10 +824,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         } else {
             host.generation
         };
-        if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 }
-            && kind == Kind::Box
-            && site.node_type == NodeType::Text as u8
-        {
+        if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 } && hidden_label(kind, site) {
             return Ok(Item {
                 node: Node::new(
                     node,

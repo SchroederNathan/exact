@@ -760,6 +760,8 @@ A native button that inherits a direction can have one direct text leaf with an 
 
 A literal `visibility="hidden"` on a noninteractive text leaf preserves text measurement. The scene publishes its frame and identity as an inert box with no paint, label or glyphs. Text queries skip that box. A label must have its own frame at the root or under a view or scroll view.
 
+Native navigation reads the projected box when it classifies a header. A hidden label leaves the first visible subtitle available and lets an untitled bar keep its actions.
+
 Admission follows enclosing regions to the nearest parent node at every component call and slot outlet that can mount the label. A shared label needs at least one parent, and every parent must be a view or scroll view. One inline use would let a paragraph draw the hidden text.
 
 An outlet reads the fill of the nearest call of its own definition. A nested component retains that caller only when it has lazy arguments or a reachable fill. A fill runs in the scope of the call that supplied it. These rules also apply when two definitions share a body or a forwarding arm doubles as a body.

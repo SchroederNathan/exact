@@ -76,9 +76,14 @@ component App:
           text "Hidden" display="none"
           if phase < 2:
             column:
+              Reserved()
+              Reserved()
               text (phase == 0 ? "Running" : "Ready")
               text "Extra"
         button "Advance" testId="next" press=advance
+component Reserved:
+  view:
+    text "Space" visibility="hidden"
 "#;
     let plan = contract::compile(source).unwrap();
     let (mut h, _) = host(&plan);
@@ -108,6 +113,7 @@ component App:
             subtitle
         );
     }
+    assert_eq!(plan.component_uses.len(), 2);
 }
 
 #[cfg(exact_scene_admission)]
