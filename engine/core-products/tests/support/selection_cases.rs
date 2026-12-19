@@ -654,10 +654,19 @@ component App:
     shown = !shown
   view:
     scroll height=40:
-      if shown:
-        for i in range(2) key=i:
-          text "Reserved" font-size=16 height=24 visibility="hidden"
-      button "Toggle" testId="apply" press=toggle
+      column:
+        Panel():
+          if shown:
+            for i in range(2) key=i:
+              text "Reserved" font-size=16 height=24 visibility="hidden"
+          button "Toggle" testId="apply" press=toggle
+        Panel():
+          text "Footer"
+component Panel:
+  slot
+  view:
+    column:
+      children
 "#,
         " visibility=\"hidden\"",
         "",
