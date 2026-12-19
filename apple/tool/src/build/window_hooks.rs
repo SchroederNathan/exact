@@ -836,7 +836,17 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         }
         let _ = writeln!(
             out,
-            r#"@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
+            r#"#if SCROLL && VIEWPORT && NAV_CHROME
+@MainActor func fittedAxis(_ view: SessionView, _ node: UInt32, _ id: UInt32) -> UInt32? {{
+  guard let entry = view.entryByNode[node], entry.modal_group != 0,
+    entry.presentation != ScenePresentation.fullscreen.rawValue,
+    ({fit:?} as [UInt32]).contains(entry.route)
+  else {{ return nil }}
+  let extent: ExactSceneScrollExtent? = view.snapshot?.row(id, .scrollextent)
+  return extent?.report_axis ?? 0
+}}
+#endif
+@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
   guard !view.modals.navigation.isEmpty else {{ return }}
   for id in geometry {{
     guard let entry = view.entryByNode[id], entry.modal_group != 0,

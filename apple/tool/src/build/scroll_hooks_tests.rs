@@ -72,6 +72,32 @@ fn scroll_edge_hooks_are_emitted_only_when_selected() {
 }
 
 #[test]
+fn fitted_sheet_scroll_uses_only_routes_with_a_content_detent() {
+    let mut hooks = SwiftHooks {
+        window_host: true,
+        modal_sheets: true,
+        viewport: true,
+        scroll: true,
+        route_detents: vec![(2, vec!["large".into()])],
+        ..Default::default()
+    };
+    let mut output = String::new();
+    hooks.emit(&mut output);
+    assert!(!output.contains("func fittedAxis("));
+    hooks.route_detents.push((3, vec!["fit-content".into()]));
+    output.clear();
+    hooks.emit(&mut output);
+    let (_, axis) = output
+        .split_once("func fittedAxis(")
+        .expect("fitted reader");
+    let (body, _) = axis.split_once("\n}").unwrap();
+    assert!(body.contains("[3] as [UInt32]"));
+    assert!(body.contains("entry.modal_group != 0"));
+    assert!(body.contains("ScenePresentation.fullscreen"));
+    assert!(body.contains("report_axis"));
+}
+
+#[test]
 fn refresh_hooks_are_opt_in_and_ios_admission_accepts_refresh_on_scroll_and_list() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);

@@ -10,10 +10,84 @@ private final class SheetNavigation: UINavigationController {
   override var presentingViewController: UIViewController? { presenter }
 }
 
+// This fixture supplies the scene's scroll axis for the fitted route.
+@MainActor func fittedAxis(_ host: SessionView, _ node: UInt32, _ id: UInt32) -> UInt32? {
+  guard let entry = host.entryByNode[node], entry.modal_group == 88 else { return nil }
+  return entry.route
+}
+
 extension FoldHostProbeMain {
+  private static func fittedReader() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+    host.snapshot?.header.revision = 9
+    let page = SceneContent(frame: host.bounds)
+    page.tag = 73
+    host.entryByNode[73] = ProbeEntry(modal_group: 88, route: 2)
+    host.addSubview(page)
+    let list = ViewportScroll(frame: page.bounds)
+    list.contentSize = list.bounds.size
+    page.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: page)
+    host.applyReportedInsets()
+    check(list.alwaysBounceVertical, "a fitted reader swallowed upward drags")
+    check(!list.alwaysBounceHorizontal, "a vertical reader gained sideways travel")
+    check(list.contentSize == list.bounds.size, "a fitted page grew artificial scroll space")
+    host.terms.keyboard.bottom = 120
+    host.applyReportedInsets()
+    check(list.contentInset.bottom == 120, "fitted bounce displaced keyboard clearance")
+    host.terms.keyboard.bottom = 0
+    host.applyReportedInsets()
+    check(list.contentInset == .zero, "the dismissed keyboard left an inset")
+
+    list.alwaysBounceHorizontal = true
+    host.entryByNode[73]?.route = 1
+    host.applyReportedInsets()
+    check(!list.alwaysBounceVertical && list.alwaysBounceHorizontal, "horizontal reader changed")
+    list.refreshControl = UIRefreshControl()
+    list.alwaysBounceVertical = true
+    host.applyReportedInsets()
+    check(list.alwaysBounceVertical, "a refresh control lost its pull")
+    list.refreshControl = nil
+    list.alwaysBounceVertical = false
+    host.entryByNode[73]?.route = 2
+    list.maximumZoomScale = 2
+    host.applyReportedInsets()
+    check(!list.alwaysBounceVertical, "a zoom surface gained vertical travel")
+    list.maximumZoomScale = 1
+    // A painted route adds its own mounted view above the controller's root.
+    let route = UIView(frame: page.bounds)
+    route.tag = page.tag
+    page.addSubview(route)
+    host.views[73] = route
+    route.addSubview(list)
+    host.applyReportedInsets()
+    check(list.alwaysBounceVertical, "a painted route lost vertical bounce")
+    let group = UIScrollView(frame: page.bounds)
+    route.addSubview(group)
+    group.addSubview(list)
+    host.applyReportedInsets()
+    check(!list.alwaysBounceVertical, "a nested reader intercepted sheet dismissal")
+    page.addSubview(list)
+    host.views[73] = nil
+    route.removeFromSuperview()
+    host.entryByNode[73]?.modal_group = 0
+    host.applyReportedInsets()
+    check(!list.alwaysBounceVertical, "an ordinary route acquired fitted bounce")
+    let other = ViewportScroll(frame: page.bounds)
+    page.addSubview(other)
+    host.entryByNode[73]?.modal_group = 88
+    host.views[12] = other
+    host.locateScrollInset(12, under: page)
+    host.applyReportedInsets()
+    check(!other.alwaysBounceVertical, "a secondary reader acquired the primary gesture")
+    check(list.alwaysBounceVertical, "the primary reader lost its gesture")
+  }
+
   // The medium sheet observed in LLP 1263 R9 has a smaller frame than its
   // allocation. The keyboard stays in the window as the sheet changes size.
   static func sheetInsets() {
+    fittedReader()
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
     let host = SessionView(frame: window.bounds)
     window.addSubview(host)

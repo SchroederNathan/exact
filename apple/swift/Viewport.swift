@@ -568,6 +568,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       ) {
         #if NAV_CHROME
           let route = reconcileScrollRoute(id, scroll, registered)
+          if let route, let axis = fittedAxis(self, route, id), chrome(route)?.scroll == id,
+            scroll is ViewportScroll, scroll.refreshControl == nil, scroll.maximumZoomScale == 1
+          {
+            let bounce = axis == 2 && scroll.superview?.tag == Int(route)
+            if scroll.alwaysBounceVertical != bounce { scroll.alwaysBounceVertical = bounce }
+          }
           let updatePolicy =
             route != registered || scrollInsets.mounted[id] == false || policies.contains(id)
         #else
@@ -1017,6 +1023,7 @@ private func sendViewportSample<T: UIView>(
 }
 
 @inline(__always) func refreshScrollTerms<T: UIView>(_: T, within: UIView? = nil) {}
+@inline(__always) private func fittedAxis<T: UIView>(_: T, _: UInt32, _: UInt32) -> UInt32? { nil }
 @inline(__always) private func usesScrollTerms<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func scrollTermsHook<T: UIView>(
   _: T, _: UInt64, _: UInt32
