@@ -197,6 +197,21 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     pending.nextDeferred(3, outer.generation, true, 1, defer = true)
     outer.reportsScrollX = false
     check(scene.takePendingScroll(pending, 0) == null && pending.isEmpty())
+    // The inner offset waits between an outer report in flight and its final sample.
+    val sent = mutableListOf<Int>()
+    val queue = CanvasScrollReports(scene) { id, _ -> sent.add(id) }
+    queue.offer(outer, force = true)
+    queue.offer(list, force = true)
+    outer.scrollY += 1f
+    queue.offer(outer, force = true)
+    list.flags = 0
+    queue.discardAuthored()
+    list.flags = FLAG_SCROLLS
+    queue.complete(outer.id, false, 0f, 1000f)
+    queue.sendPending(0)
+    queue.flush(0)
+    check(sent == listOf(outer.id, outer.id)) { "a retired inner offset displaced the outer settlement $sent" }
+
     fun checkHiddenOwner() {
         pending[1] = list.generation to false
         check(!scene.canReplayScroll(list, 0))

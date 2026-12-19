@@ -487,6 +487,7 @@ internal class CanvasScrollReports(private val scene: SceneState, private val on
             discard(lastReportedScrollNodeId)
             lastReportedScrollNodeId = 0
         }
+        pendingScrolls?.let { if (it.isNotEmpty()) it.keys.removeAll(::lostScroll) }
         if (lostScroll(deferredScrollNodeId) ||
             scene.replaceDeferredScroll(deferredScrollNodeId, deferredGeneration, deferredAcross)
         ) deferredScrollNodeId = 0
