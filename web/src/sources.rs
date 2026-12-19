@@ -1192,16 +1192,12 @@ pub(crate) fn scalar_row(
         "{{value:{},pending:false,failed:false,failure:null,active:null,gate:{},{request},decode:v=>{},source:{},origin:{}}}",
         initial,
         crate::mutation::resource_gate(&gates, &initial),
-        crate::admission::auth::seen(
+        decode(
             plan,
-            row,
-            decode(
-                plan,
-                row.ty,
-                &selected(plan, plan.fetches[source].pointer, "v"),
-                Some(plan.str(row.name))
-            )?
-        ),
+            row.ty,
+            &selected(plan, plan.fetches[source].pointer, "v"),
+            Some(plan.str(row.name)),
+        )?,
         quote(plan.str(row.source)),
         quote(plan.str(plan.fetches[source].origin))
     ))
