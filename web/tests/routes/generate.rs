@@ -491,8 +491,9 @@ pub(super) const fn operations_classified(mut source: &[u8]) -> bool {
                 | b"replace" | b"replace_entity" | b"reset" | b"back" | b"dismiss"
                 | b"dismiss_group" | b"select" | b"go" | b"validate_restored" => true,
                 // Constructors and table inspection methods add no top-level operations.
-                b"launch" | b"launch_rooted" | b"counts" | b"new" | b"observed" | b"matches"
-                | b"matches_pattern" | b"index_named" => !top_level,
+                b"launch" | b"launch_rooted" | b"new" | b"observed" => !top_level,
+                b"counts" | b"index_named" | b"matches_pattern_index" => !top_level,
+                b"matches" | b"matches_pattern" | b"matches_canonical" => !top_level,
                 _ => false,
             };
             if !known || end == name.len() {
