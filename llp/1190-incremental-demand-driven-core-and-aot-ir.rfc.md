@@ -796,7 +796,9 @@ A native button that inherits a direction can have one direct text leaf with an 
 
 A noninteractive text leaf with literal `visibility="hidden"` keeps its measured frame at the root or under a view or scroll view. The scene publishes an inert box with the label’s identity. It carries no paint, text, accessibility label or glyphs. Text queries skip it. After a resize or a change of text, the box and its siblings have the same frames as they would with visible text.
 
-Native navigation treats the box as a spacer. The first visible text after the heading can supply the subtitle, including when both labels share a column. An untitled bar keeps its buttons. A visible text label beside a button still prevents an untitled header from becoming a bar. Contract’s header warnings and UIKit’s menu checks follow the same rule. A retained box around hidden labels can come and go without changing the menu anchor. UIKit checks every possible parent before it accepts the anchor.
+Native navigation treats a hidden label inside the header as a spacer. The first visible text after the heading can supply the subtitle, including when both labels share a column. An untitled bar keeps its buttons. A visible label beside a button still prevents an untitled header from becoming a bar. Contract checks the label’s named styles before its own attributes. A box with a background can still need a warning when every label in it is hidden.
+
+UIKit accepts a bar menu only when its button has a place in the mounted header. The header must be the first child of the route after metadata. The earliest call that can put a box before the header counts, even when the component body is declared later. Inside the header, a shared box can reserve space if every possible child is a passive spacer or metadata. A cycle leaves placement unproved.
 
 Admission follows enclosing regions to the nearest parent node at every component call and slot outlet that can mount the label. A shared label needs at least one parent, and every parent must be a view or scroll view. One inline use would let a paragraph draw the hidden text.
 
@@ -805,6 +807,8 @@ An outlet reads the fill of the nearest call of its own definition. A nested com
 Each admission or UIKit style check builds one index of calls and outlets on demand. Labels in the same root arm share a parent check. Each declaration still needs its own value and leaf checks. At a root outlet, the walk examines 64 calls once for 64 fills (`a_root_outlet_does_not_scan_sibling_calls_for_each_fill`). Repeated checks of a forwarded outlet reuse the caller path. With the outlet inside a column, `hidden_labels_share_the_component_index_across_fills` compares allocations for 64 and 4,096 fills against the same plans with visible labels.
 
 A single parent lookup without fills allocates nothing for unrelated calls, even if the plan declares slots. Selecting text without `COMPONENTS` adds no bytes for the call index or the component frame readers.
+
+Run `RUSTFLAGS='--cfg exact_tier2_text' cargo test -p exact-core-engine --test contract shared_hidden_labels_reflow` to check the glyph rows. The visible labels must publish glyphs and their hidden twins must keep the same frames through resizing and text changes without publishing glyphs.
 
 Conditional and keyed rows use the same projection each time they mount. A scroll view counts the hidden frames in its content extent, including the last frame. Removing two hidden labels of 24 points each moves the footer up by 48 points. Remounting them restores both the footer position and the scroll range through its bottom edge. UIKit reads the extent from the scene. Hiding a label alone selects no appearance code.
 
