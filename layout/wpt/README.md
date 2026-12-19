@@ -581,8 +581,11 @@ inline basis for those margins.
 Padding and fixed margin checks require whole pixels. For `auto` margins,
 require a non-replaced block or flow root directly inside another such box.
 The DOM, layout tree and published fragment must agree on the parent.
-Compare the pixel strings exactly, using the pinned browser’s six significant
-digits for automatic margins. Refuse exponential notation.
+Keep automatic margins in layout units until the CSSOM read. The pinned
+browser converts the result to single-precision pixels before formatting
+six significant digits. For example, 524288.515625 px rounds to 524288.5 px
+and prints as `524288`. Compare the strings exactly and refuse exponential
+notation.
 [CSSOM §9](https://drafts.csswg.org/cssom/#resolved-values)
 
 - In horizontal block flow, measure a static, non-floating box from its

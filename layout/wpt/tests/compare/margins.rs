@@ -4,9 +4,9 @@ use exact_layout::*;
 use std::collections::HashMap;
 
 fn serialize(value: LayoutUnit) -> Option<String> {
-    // Blink serializes these pixel lengths with six significant digits.
-    // A fraction of one pixel already fits in six decimal places at 1/64 px.
-    let px = value.to_f64();
+    // Chrome converts the used margin to single precision before
+    // formatting six significant digits. Below 1 px every unit fits.
+    let px = value.to_f64() as f32;
     let Some(order) = (px.abs() as u32).checked_ilog10() else {
         return Some(px.to_string());
     };

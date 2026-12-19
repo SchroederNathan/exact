@@ -128,3 +128,16 @@ fn crossed_insets_keep_the_containing_blocks_start_edge() {
         .replace("-40.0156", "0");
     admit(&one_inset, CHECK);
 }
+
+#[test]
+fn automatic_margins_round_to_css_pixel_precision_before_formatting() {
+    let page = r#"<div style="position:relative;width:100px">
+        <div id="t" style="position:absolute;left:-524288px;right:-0.515625px;width:100px;margin-left:auto"
+            data-expected-margin-left="524288"></div></div>"#;
+    admit(page, CHECK);
+    let exponential = page
+        .replace("-524288px", "-999999px")
+        .replace("-0.515625px", "-0.46875px")
+        .replace("524288", "1e+06");
+    refuse(&exponential, CHECK, "margin serialization");
+}
