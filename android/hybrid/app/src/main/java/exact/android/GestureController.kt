@@ -81,6 +81,8 @@ class GestureController(
     internal val canvasRoot get() = (hostView as? ExactCanvasView)?.renderRootOverride ?: 0
     private val scales = HashMap<Int, CanvasScale>()
     private val photos = HashMap<Int, Int>()
+    // Null when no direct gesture owns a paired translate/scale clock.
+    private var photoAnimationsEnabled: Boolean? = null
     private val sheets = HashMap<Int, Int>()
     private val delivered = HashMap<Int, PhotoSize>()
     private val pending = HashSet<Int>()
@@ -177,6 +179,7 @@ class GestureController(
             val dt = if (lastFrameS > 0.0) (nowS - lastFrameS).coerceIn(0.0, 0.05) else 0.0
             lastFrameS = nowS
             settleDisabledScales(nowS)
+            syncPhotoClocks(nowS)
             Native.gestureAdvance(handle, nowS)
             drainHaptics()
             drainCommits()
@@ -366,6 +369,7 @@ class GestureController(
         }
         photos.clear()
         sheets.clear()
+        photoAnimationsEnabled = null
         for ((id, binding) in next) {
             val node = scene.nodes[id] ?: continue
             val fresh = id !in registrations
@@ -399,7 +403,8 @@ class GestureController(
             if (smask != 0 && registrations.containsKey(id)) {
                 val nowS = nowSeconds()
                 val pair = node.motion?.timing
-                val clock = pair?.takeIf { animationsEnabled() }
+                if (pair != null && photoAnimationsEnabled == null) photoAnimationsEnabled = animationsEnabled()
+                val clock = pair?.takeIf { photoAnimationsEnabled == true }
                 // The first pose mounts immediately. Later writes use the shared photo clock.
                 if (pair != null) setTransform(id.toLong(), null, clock.takeUnless { fresh }, nowS)
                 var wake = false
@@ -482,6 +487,22 @@ class GestureController(
             if (latest == delivered[id]) return@post
             delivered[id] = latest
             onCommit(id, binding.kind, latest.payload())
+        }
+    }
+
+    // Animator settings can change without a scene delta, even during a hold.
+    // Replace the clock without detaching the recognizer or replaying the pose.
+    private fun syncPhotoClocks(now: Double) {
+        val previous = photoAnimationsEnabled ?: return
+        val enabled = animationsEnabled()
+        if (enabled == previous) return
+        photoAnimationsEnabled = enabled
+        for ((id, binding) in registrations) {
+            if (binding.kind != 0) continue
+            val node = scene.nodes[id] ?: continue
+            if (node.gestureStyleMask == 0) continue
+            val pair = node.motion?.timing ?: continue
+            setTransform(id.toLong(), null, pair.takeIf { enabled }, now)
         }
     }
 
@@ -1161,6 +1182,7 @@ class GestureController(
         val right = (viewWDp - xDp).coerceAtLeast(0.0)
         val leading = if (isRtl) right else left
         val trailing = if (isRtl) left else right
+        syncPhotoClocks(timeS)
         val state = Native.gestureStepPointer(
             h, pointerId, phase, relX, relY, timeS, leading, trailing, hitNodes,
         )
@@ -1184,6 +1206,7 @@ class GestureController(
         if (h == 0L || target < 0.0) return@Runnable
         val advanceS = maxOf(nowSeconds(), target)
         lastNowS = advanceS
+        syncPhotoClocks(advanceS)
         val st = Native.gestureAdvance(h, advanceS)
         if (st == STATE_BEGAN || st == STATE_CHANGED) {
             gestureRecognized = true
@@ -1304,6 +1327,7 @@ class GestureController(
         scales.clear()
         sheets.clear()
         photos.clear()
+        photoAnimationsEnabled = null
         for (it in settlements.values) hostView.removeCallbacks(it)
         settlements.clear()
         delivered.clear()

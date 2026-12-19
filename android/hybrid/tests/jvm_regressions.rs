@@ -408,6 +408,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         &mut gestures,
     );
     gestures.push(root.join("android/hybrid/tests/jvm/CanvasHandoffTest.java"));
+    gestures.push(root.join("android/hybrid/tests/jvm/PhotoTimingTest.java"));
     let gesture_cp = format!("{}:{}:{full_cp}", full_classes.display(), stdlib.display());
     run_checked(
         Command::new("javac")

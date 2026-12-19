@@ -12,7 +12,7 @@ import static android.view.MotionEvent.*;
 
 // Run the full controller with a recording boundary in place of JNI.
 public final class GestureHandoffTest {
-    private static Field field(String name) throws ReflectiveOperationException {
+    static Field field(String name) throws ReflectiveOperationException {
         Field field = GestureController.class.getDeclaredField(name);
         field.setAccessible(true);
         return field;
@@ -75,6 +75,7 @@ public final class GestureHandoffTest {
         send(c, ACTION_MOVE, 11, 121, -1, 0);
         send(c, ACTION_UP, 11, 122, -1, 0);
         expect("7:0:20", "7:3:0");
+        PhotoTimingTest.run();
         CanvasHandoffTest.run();
         System.out.println("GestureHandoffTest passed");
     }
@@ -84,7 +85,7 @@ final class Native {
     static final List<String> received = new ArrayList<>();
 
     static long gestureCreate(double touchSlop) { return 1L; }
-    static void gestureDetachNode(long handle, long id) {}
+    static void gestureDetachNode(long handle, long id) { motion.add(new Detach(id)); }
     static int gestureRegisterDsl(long handle, long id, String spec, boolean height) { return 1; }
     static boolean gestureSyncReorder(long handle, byte[] data, double now) { return false; }
 
@@ -93,14 +94,45 @@ final class Native {
         return true;
     }
 
+    // Record the actual JNI requests. A test can request another frame without simulating physics.
+    record Clock(long node, boolean photo, double scale, int curve, double duration, double delay,
+                 double p1, double p2, double p3, double p4, double now) {}
+    record Style(long node, int property, double x, double y, double now) {}
+    record Sample(long node, double now) {}
+    record Advance(double now) {}
+    record Pointer(int phase, double now) {}
+    record Detach(long node) {}
+    static final List<Object> motion = new ArrayList<>();
+    static boolean activeSample;
+
+    static boolean gestureSetTransform(long handle, long id, boolean photo, double scale, int curve,
+            double duration, double delay, double p1, double p2, double p3, double p4, double now) {
+        motion.add(new Clock(id, photo, scale, curve, duration, delay, p1, p2, p3, p4, now));
+        return true;
+    }
+
+    static boolean gestureObserveStyle(long handle, long id, int property, double x, double y, double now) {
+        motion.add(new Style(id, property, x, y, now));
+        return false;
+    }
+
+    static int gestureAdvance(long handle, double now) {
+        motion.add(new Advance(now));
+        return 0;
+    }
+
+    static boolean gestureReorderAutoscroll(long handle, double[] out) { return false; }
+
     static boolean gestureSampleTransform(long handle, long id, double now, double[] sample) {
+        motion.add(new Sample(id, now));
         sample[2] = sample[4] = 1;
         sample[5] = Double.NaN;
-        return false;
+        return activeSample;
     }
 
     static int gestureStepPointer(long handle, int id, int phase, double x, double y,
             double time, double leading, double trailing, long[] hits) {
+        motion.add(new Pointer(phase, time));
         received.add(id + ":" + phase + ":" + (int) y);
         return 0;
     }
