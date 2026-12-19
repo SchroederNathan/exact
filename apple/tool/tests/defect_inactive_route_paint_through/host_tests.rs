@@ -1,13 +1,23 @@
 use super::*;
 
 pub(super) fn run_all() {
-    check_pixel_verifier_accepts_clean_and_refuses_leaks();
-    check_png_decoder_and_content_crop();
-    check_seed_patch_registered_and_applies();
-    check_unavailable_env_error_classification();
+    route_fixture_is_admitted_on_ios();
+    pixel_verifier_accepts_clean_and_refuses_leaks();
+    png_decoder_and_content_crop();
+    seed_patch_registered_and_applies();
+    unavailable_env_error_classification();
 }
 
-fn check_unavailable_env_error_classification() {
+#[test]
+fn route_fixture_is_admitted_on_ios() {
+    let plan = contract::compile(PAINT_PROBE_APP).unwrap();
+    assert_eq!(plan.routes.iter().filter(|r| r.tab).count(), 2);
+    assert!(exact_apple_tool::selection::navigation_chrome(&plan));
+    exact_apple_tool::admit_ios_plan(&plan, &root().join("apps/hello"), false).unwrap();
+}
+
+#[test]
+fn unavailable_env_error_classification() {
     assert!(is_unavailable_env_error(
         &Failure::environment(
             "cannot start simctl list devicetypes runtimes -j: No such file or directory (os error 2); check Xcode"
@@ -121,100 +131,64 @@ fn check_unavailable_env_error_classification() {
         false,
     ));
 
-    // Operational runtime diagnostics and malformed simulator inventories must fail hard (never exit 77),
-    // while genuinely absent runtimes/device types classify as unavailable (exit 77).
     let pin = simulator::pin();
-    let operational_io = json!({
-        "runtimes": [{
-            "identifier": pin.runtime,
-            "isAvailable": false,
-            "availabilityError": "Input/output error",
-            "version": "26.5",
-            "buildversion": "23F77",
-            "supportedDeviceTypes": [{"identifier": pin.device_type}]
-        }],
-        "devicetypes": [{"identifier": pin.device_type}]
-    });
-    let io_err = pin.validate(&operational_io.to_string()).unwrap_err();
-    assert!(!is_unavailable_env_error(&io_err, false), "{io_err:?}");
-    assert!(
-        io_err.to_string().contains("Input/output error"),
-        "{io_err}"
-    );
-
-    let operational_arch = json!({
-        "runtimes": [{
-            "identifier": pin.runtime,
-            "isAvailable": false,
-            "availabilityError": "Bad CPU type in executable",
-            "version": "26.5",
-            "buildversion": "23F77",
-            "supportedDeviceTypes": [{"identifier": pin.device_type}]
-        }],
-        "devicetypes": [{"identifier": pin.device_type}]
-    });
-    let arch_err = pin.validate(&operational_arch.to_string()).unwrap_err();
-    assert!(!is_unavailable_env_error(&arch_err, false), "{arch_err:?}");
-    assert!(
-        arch_err.to_string().contains("Bad CPU type in executable"),
-        "{arch_err}"
-    );
-
-    let missing_avail = json!({
-        "runtimes": [{
-            "identifier": pin.runtime,
-            "version": "26.5",
-            "buildversion": "23F77",
-            "supportedDeviceTypes": [{"identifier": pin.device_type}]
-        }],
-        "devicetypes": [{"identifier": pin.device_type}]
-    });
-    assert!(!is_unavailable_env_error(
-        &pin.validate(&missing_avail.to_string()).unwrap_err(),
-        false
-    ));
-
-    let bad_supported = json!({
+    let devices = json!([{"identifier": pin.device_type}]);
+    let inventory = json!({
         "runtimes": [{
             "identifier": pin.runtime,
             "isAvailable": true,
             "version": "26.5",
             "buildversion": "23F77",
-            "supportedDeviceTypes": "malformed"
+            "supportedDeviceTypes": devices
         }],
-        "devicetypes": [{"identifier": pin.device_type}]
+        "devicetypes": devices
     });
-    assert!(!is_unavailable_env_error(
-        &pin.validate(&bad_supported.to_string()).unwrap_err(),
-        false
-    ));
+    let hard_error = |text: &str| {
+        let error = pin.validate(text).unwrap_err();
+        assert!(matches!(error, Failure::Internal(_)), "{error:?}");
+        assert!(!is_unavailable_env_error(&error, false), "{error:?}");
+        error.to_string()
+    };
+    for detail in ["Input/output error", "Bad CPU type in executable"] {
+        let mut broken = inventory.clone();
+        broken["runtimes"][0]["isAvailable"] = false.into();
+        broken["runtimes"][0]["availabilityError"] = detail.into();
+        assert!(hard_error(&broken.to_string()).contains(detail));
+    }
+    for key in [
+        "isAvailable",
+        "supportedDeviceTypes",
+        "version",
+        "buildversion",
+    ] {
+        let mut missing = inventory.clone();
+        missing["runtimes"][0].as_object_mut().unwrap().remove(key);
+        assert!(hard_error(&missing.to_string()).contains(key));
+    }
+    for bad in [json!({"bad":true}), json!("malformed"), json!([{}])] {
+        let mut malformed = inventory.clone();
+        malformed["runtimes"][0]["supportedDeviceTypes"] = bad.clone();
+        hard_error(&malformed.to_string());
+        malformed["devicetypes"] = bad;
+        malformed["runtimes"] = json!([]);
+        hard_error(&malformed.to_string());
+    }
+    let duplicate = inventory.to_string().replace(
+        r#""isAvailable":true"#,
+        r#""isAvailab\u006ce":false,"isAvailable":true"#,
+    );
+    assert!(hard_error(&duplicate).contains("duplicate JSON object key"));
 
-    let absent_runtime = json!({
-        "runtimes": [],
-        "devicetypes": [{"identifier": pin.device_type}]
-    });
-    assert!(is_unavailable_env_error(
-        &pin.validate(&absent_runtime.to_string()).unwrap_err(),
-        false
-    ));
-
-    let absent_device = json!({
-        "runtimes": [{
-            "identifier": pin.runtime,
-            "isAvailable": true,
-            "version": "26.5",
-            "buildversion": "23F77",
-            "supportedDeviceTypes": []
-        }],
-        "devicetypes": []
-    });
-    assert!(is_unavailable_env_error(
-        &pin.validate(&absent_device.to_string()).unwrap_err(),
-        false
-    ));
+    for key in ["runtimes", "devicetypes"] {
+        let mut absent = inventory.clone();
+        absent[key] = json!([]);
+        let error = pin.validate(&absent.to_string()).unwrap_err();
+        assert!(is_unavailable_env_error(&error, false), "{error:?}");
+    }
 }
 
-fn check_pixel_verifier_accepts_clean_and_refuses_leaks() {
+#[test]
+fn pixel_verifier_accepts_clean_and_refuses_leaks() {
     // Exhaustively verify all 16,777,216 RGB triples match at most one predicate.
     for r in 0u8..=255 {
         for g in 0u8..=255 {
@@ -282,13 +256,17 @@ fn check_pixel_verifier_accepts_clean_and_refuses_leaks() {
         ([0x0f, 0x17, 0x2a], FrameCounts::default()),
     ];
     for (rgb, expected) in samples {
-        assert_eq!(count_frame_pixels(&rgb, 1, 1, 3, None), expected, "{rgb:?}");
+        assert_eq!(
+            count_frame_pixels(&rgb, 1, 1, 3, 1, None),
+            expected,
+            "{rgb:?}"
+        );
     }
 
     // Semi-transparent RGBA pixels (alpha < 255) must be ignored.
     let translucent = [0xdc, 0x26, 0x26, 200, 0xdc, 0x26, 0x26, 255];
     assert_eq!(
-        count_frame_pixels(&translucent, 2, 1, 4, None),
+        count_frame_pixels(&translucent, 2, 1, 4, 1, None),
         FrameCounts {
             red_beacon: 1,
             ..Default::default()
@@ -313,6 +291,45 @@ fn check_pixel_verifier_accepts_clean_and_refuses_leaks() {
     verify_route_pixels(ExpectedRoute::Home, clean_home, "clean home").unwrap();
     verify_route_pixels(ExpectedRoute::Detail, clean_detail, "clean detail").unwrap();
     verify_route_pixels(ExpectedRoute::Other, clean_other, "clean other").unwrap();
+
+    for (route, confirmed_counts) in [
+        (
+            ExpectedRoute::Home,
+            FrameCounts {
+                teal_banner: MIN_BANNER_PIXELS,
+                ..clean_home
+            },
+        ),
+        (
+            ExpectedRoute::Detail,
+            FrameCounts {
+                red_beacon: MIN_BEACON_PIXELS,
+                ..clean_detail
+            },
+        ),
+        (
+            ExpectedRoute::Other,
+            FrameCounts {
+                red_beacon: MIN_BEACON_PIXELS,
+                ..clean_other
+            },
+        ),
+    ] {
+        let frame = WalkFrame {
+            url: route.url().into(),
+            first_counts: confirmed_counts,
+            confirmed_counts,
+            shot_path: PathBuf::new(),
+            confirm_path: PathBuf::new(),
+            heading_shown: true,
+            leaked_headings: vec![],
+        };
+        let refusal = seeded_refusal(&frame, route);
+        assert!(refusal.contains(&format!(
+            "seeded {}: inactive route painted through",
+            route.url()
+        )));
+    }
 
     // All 6 single-color inactive-route leak branches must be refused.
     for (route, counts, expected_fragment) in [
@@ -365,7 +382,9 @@ fn check_pixel_verifier_accepts_clean_and_refuses_leaks() {
             "inactive route painted through active /other route",
         ),
     ] {
-        let err = verify_route_pixels(route, counts, "seeded").unwrap_err();
+        let err = verify_route_pixels(route, counts, "seeded").expect_err(&format!(
+            "missed one inactive pixel on {route:?}: {counts:?}"
+        ));
         assert!(err.contains(expected_fragment), "{route:?}: {err}");
     }
 
@@ -386,8 +405,7 @@ fn check_pixel_verifier_accepts_clean_and_refuses_leaks() {
     assert!(verify_route_pixels(ExpectedRoute::Detail, blank, "blank").is_err());
     assert!(verify_route_pixels(ExpectedRoute::Other, blank, "blank").is_err());
 
-    // Two-frame walk verification must fail if either the first or confirmation frame leaks,
-    // and must retain and report the failing screenshot path.
+    // Both initial and late leaks must leave the failing screenshot for inspection.
     let shot_dir = tempfile::tempdir().unwrap();
     let kept_shot = shot_dir.path().join("first.png");
     let kept_confirm = shot_dir.path().join("confirm.png");
@@ -488,7 +506,8 @@ fn write_test_png(
     writer.write_image_data(data).unwrap();
 }
 
-fn check_png_decoder_and_content_crop() {
+#[test]
+fn png_decoder_and_content_crop() {
     let dir = tempfile::tempdir().unwrap();
 
     // 8-bit RGB PNG with 2x2 pixels: red, blue, teal, green.
@@ -601,7 +620,8 @@ fn check_png_decoder_and_content_crop() {
     );
 }
 
-fn check_seed_patch_registered_and_applies() {
+#[test]
+fn seed_patch_registered_and_applies() {
     let reg = build::seed_patches::registry();
     assert!(
         reg.contains_seed(SEED_NAME),
@@ -629,24 +649,4 @@ fn check_seed_patch_registered_and_applies() {
         all.contains(&format!("seeded(\"{SEED_NAME}\")")),
         "SeedSelection::All must keep {SEED_NAME} in ApplierApply.swift"
     );
-}
-
-#[test]
-fn pixel_verifier_accepts_clean_and_refuses_leaks() {
-    check_pixel_verifier_accepts_clean_and_refuses_leaks();
-}
-
-#[test]
-fn png_decoder_and_content_crop() {
-    check_png_decoder_and_content_crop();
-}
-
-#[test]
-fn seed_patch_registered_and_applies() {
-    check_seed_patch_registered_and_applies();
-}
-
-#[test]
-fn unavailable_env_error_classification() {
-    check_unavailable_env_error_classification();
 }

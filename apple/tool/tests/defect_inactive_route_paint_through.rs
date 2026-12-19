@@ -1,10 +1,6 @@
-//! Seeded defect witness for `inactive-route-paint-through-ios-simulator` (`LLP 1207` D7):
-//! builds and runs a multi-tab, multi-route Contract app on a real iOS Simulator in both
-//! release and development builds, comparing live framebuffer PNG pixels cropped to the app's
-//! `contentArea` across active routes (`/`, `/detail`, Back `/`, `/other`, `/`, plus cold
-//! `/detail` and `/other`), verifies that release builds ignore `--applier-seed`, and refuses
-//! the out-of-band `ios-inactive-route-paint-through` seed that bypasses `entryPlacement`
-//! controller isolation in `ApplierApply.swift`.
+//! Check the presented pixels of each stack and tab in release and development
+//! (LLP 1207 D7). The seed bypasses controller placement in the development
+//! build. Only the active route should paint when release gets the same flag.
 
 use exact_apple_tool::{
     build::{self, Options, Product},
@@ -17,12 +13,9 @@ use std::{
     fs,
     io::{self, BufReader},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     thread::sleep,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-
-static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const SEED_NAME: &str = "ios-inactive-route-paint-through";
 const MIN_MARKER_PIXELS: usize = 2_000;
@@ -344,63 +337,27 @@ fn count_frame_pixels(
     width: usize,
     height: usize,
     channels: usize,
+    sample_bytes: usize,
     crop: Option<ContentCrop>,
 ) -> FrameCounts {
-    assert!(channels == 3 || channels == 4, "RGB/RGBA pixels required");
-    assert_eq!(pixels.len(), width * height * channels);
+    let stride = channels * sample_bytes;
+    assert_eq!(pixels.len(), width * height * stride);
     let mut counts = FrameCounts::default();
-    for y in 0..height {
-        for x in 0..width {
-            if let Some(area) = crop {
-                if !area.contains_pixel(x, y) {
-                    continue;
-                }
+    for (y, row) in pixels.chunks_exact(width * stride).enumerate() {
+        for (x, pixel) in row.chunks_exact(stride).enumerate() {
+            if crop.is_some_and(|area| !area.contains_pixel(x, y)) {
+                continue;
             }
-            let offset = (y * width + x) * channels;
-            if channels == 4 && pixels[offset + 3] < 255 {
+            // PNG stores the high byte first. Check both alpha bytes before
+            // reducing a 16-bit sample so 0xfffe cannot count as opaque.
+            if channels == 4 && pixel[3 * sample_bytes..].iter().any(|&a| a != 255) {
                 continue;
             }
             tally_rgb_pixel(
                 &mut counts,
-                pixels[offset],
-                pixels[offset + 1],
-                pixels[offset + 2],
-            );
-        }
-    }
-    counts
-}
-
-fn count_frame_pixels_16(
-    pixels: &[u8],
-    width: usize,
-    height: usize,
-    channels: usize,
-    crop: Option<ContentCrop>,
-) -> FrameCounts {
-    assert!(channels == 3 || channels == 4, "RGB/RGBA pixels required");
-    let stride = channels * 2;
-    assert_eq!(pixels.len(), width * height * stride);
-    let mut counts = FrameCounts::default();
-    for y in 0..height {
-        for x in 0..width {
-            if let Some(area) = crop {
-                if !area.contains_pixel(x, y) {
-                    continue;
-                }
-            }
-            let offset = (y * width + x) * stride;
-            if channels == 4 {
-                let alpha = u16::from_be_bytes([pixels[offset + 6], pixels[offset + 7]]);
-                if alpha < u16::MAX {
-                    continue;
-                }
-            }
-            tally_rgb_pixel(
-                &mut counts,
-                pixels[offset],
-                pixels[offset + 2],
-                pixels[offset + 4],
+                pixel[0],
+                pixel[sample_bytes],
+                pixel[2 * sample_bytes],
             );
         }
     }
@@ -436,28 +393,25 @@ fn read_png_counts(path: &Path, crop: Option<ContentCrop>) -> Result<FrameCounts
             .into());
         }
     };
-    let data = &buf[..info.buffer_size()];
-    match info.bit_depth {
-        png::BitDepth::Eight => Ok(count_frame_pixels(
-            data,
-            info.width as usize,
-            info.height as usize,
-            channels,
-            crop,
-        )),
-        png::BitDepth::Sixteen => Ok(count_frame_pixels_16(
-            data,
-            info.width as usize,
-            info.height as usize,
-            channels,
-            crop,
-        )),
-        other => Err(format!(
-            "screenshot {} has unsupported bit depth {other:?}",
-            path.display()
-        )
-        .into()),
-    }
+    let sample_bytes = match info.bit_depth {
+        png::BitDepth::Eight => 1,
+        png::BitDepth::Sixteen => 2,
+        other => {
+            return Err(format!(
+                "screenshot {} has unsupported bit depth {other:?}",
+                path.display()
+            )
+            .into())
+        }
+    };
+    Ok(count_frame_pixels(
+        &buf[..info.buffer_size()],
+        info.width as usize,
+        info.height as usize,
+        channels,
+        sample_bytes,
+        crop,
+    ))
 }
 
 fn active_marker_settled(route: ExpectedRoute, counts: FrameCounts) -> bool {
@@ -600,15 +554,7 @@ fn walk_and_measure(
         &strings(&["--force", "--sign", "-", product.bundle.to_str().unwrap()]),
     )?;
     device.install(product)?;
-    let capture = format!(
-        "{}-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos(),
-        CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed),
-    );
+    let capture = getrandom::u64().map_err(|e| format!("choose a capture name: {e}"))?;
     let tree_name = format!("paint-through-{capture}.json");
     let mut args = vec![
         "--tree",
@@ -659,10 +605,8 @@ fn walk_and_measure(
                 .filter(|heading| label_shown(state, heading))
                 .collect();
 
-            // Wait for the compositor to settle on the active route's dedicated marker color
-            // (independent of the defect predicate), then confirm on a second frame after
-            // CONFIRM_DELAY so mid-transition dissolves and late leaks cannot sneak past.
-            // Keep both screenshots through pixel verification so a failing frame path is preserved.
+            // Only the active marker controls readiness. Waiting for inactive pixels
+            // to disappear would hide the leak. Check both captures and keep failures.
             let shot_name = format!("paint-through-{capture}-{index}.png");
             let confirm_name = format!("paint-through-{capture}-{index}-confirm.png");
             let deadline = Instant::now() + SETTLE_TIMEOUT;
@@ -785,17 +729,41 @@ fn verify_walk_frames(
     Ok(())
 }
 
+fn seeded_refusal(frame: &WalkFrame, route: ExpectedRoute) -> String {
+    let url = route.url();
+    assert_eq!(frame.url, url);
+    assert!(
+        frame.heading_shown,
+        "missing active heading on seeded {url}"
+    );
+    let counts = frame.confirmed_counts;
+    let refusal = verify_route_pixels(route, counts, &format!("seeded {url}"))
+        .expect_err("the seed must expose an inactive route");
+    assert!(
+        refusal.contains(&format!(
+            "inactive route painted through active {url} route"
+        )),
+        "{refusal}"
+    );
+    // Home exposes the other tab. Both destinations expose the home beacon.
+    let leaked = match route {
+        ExpectedRoute::Home => counts.teal_banner >= MIN_BANNER_PIXELS,
+        ExpectedRoute::Detail | ExpectedRoute::Other => counts.red_beacon >= MIN_BEACON_PIXELS,
+    };
+    assert!(
+        leaked,
+        "insufficient inactive pixels on seeded {url}: {counts:?}"
+    );
+    refusal
+}
+
 #[path = "defect_inactive_route_paint_through/host_tests.rs"]
 mod host_tests;
-
-fn run_host_checks() {
-    host_tests::run_all();
-}
 
 #[test]
 #[ignore = "builds and compares live iOS Simulator screenshots across active routes and seeded inactive-route paint-through"]
 fn ios_sim_inactive_route_does_not_paint_through() -> Result<()> {
-    run_host_checks();
+    host_tests::run_all();
 
     let has_borrowed_override = std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_some();
     let check_prereqs = || -> Result<()> {
@@ -908,52 +876,8 @@ fn ios_sim_inactive_route_does_not_paint_through() -> Result<()> {
         &seeded_detail_routes,
         SEED_NAME,
     )?;
-    assert_eq!(seeded_detail_frames[0].url, "/");
-    assert!(
-        seeded_detail_frames[0].heading_shown,
-        "seeded / must still mount Home Active"
-    );
-    let home_refusal = verify_route_pixels(
-        ExpectedRoute::Home,
-        seeded_detail_frames[0].confirmed_counts,
-        "seeded /",
-    )
-    .expect_err("seeded tab paint-through must be refused on /");
-    assert!(
-        home_refusal.contains("inactive route painted through active / route"),
-        "unexpected / refusal message: {home_refusal}"
-    );
-    assert!(
-        seeded_detail_frames[0].confirmed_counts.teal_banner >= MIN_BANNER_PIXELS,
-        "seeded / paint-through must expose clear teal banner pixels from inactive /other, observed {:?}",
-        seeded_detail_frames[0].confirmed_counts
-    );
-
-    assert_eq!(seeded_detail_frames[1].url, "/detail");
-    assert!(
-        seeded_detail_frames[1].heading_shown,
-        "seeded /detail must still mount Detail Active"
-    );
-    assert!(
-        seeded_detail_frames[1].confirmed_counts.blue_banner >= MIN_BANNER_PIXELS,
-        "seeded /detail must still paint its active blue banner, observed {:?}",
-        seeded_detail_frames[1].confirmed_counts
-    );
-    let detail_refusal = verify_route_pixels(
-        ExpectedRoute::Detail,
-        seeded_detail_frames[1].confirmed_counts,
-        "seeded /detail",
-    )
-    .expect_err("seeded stack paint-through must be refused on /detail");
-    assert!(
-        detail_refusal.contains("inactive route painted through active /detail route"),
-        "unexpected /detail refusal message: {detail_refusal}"
-    );
-    assert!(
-        seeded_detail_frames[1].confirmed_counts.red_beacon >= MIN_BEACON_PIXELS,
-        "seeded /detail paint-through must expose clear red beacon pixels, observed {:?}",
-        seeded_detail_frames[1].confirmed_counts
-    );
+    let home_refusal = seeded_refusal(&seeded_detail_frames[0], ExpectedRoute::Home);
+    let detail_refusal = seeded_refusal(&seeded_detail_frames[1], ExpectedRoute::Detail);
     cleanup_walk_frames(&seeded_detail_frames);
 
     let seeded_other_steps = [json!({"press": "Switch Other"})];
@@ -966,31 +890,7 @@ fn ios_sim_inactive_route_does_not_paint_through() -> Result<()> {
         &seeded_other_routes,
         SEED_NAME,
     )?;
-    assert_eq!(seeded_other_frames[1].url, "/other");
-    assert!(
-        seeded_other_frames[1].heading_shown,
-        "seeded /other must still mount Other Tab Active"
-    );
-    assert!(
-        seeded_other_frames[1].confirmed_counts.teal_banner >= MIN_BANNER_PIXELS,
-        "seeded /other must still paint its active teal banner, observed {:?}",
-        seeded_other_frames[1].confirmed_counts
-    );
-    let other_refusal = verify_route_pixels(
-        ExpectedRoute::Other,
-        seeded_other_frames[1].confirmed_counts,
-        "seeded /other",
-    )
-    .expect_err("seeded tab paint-through must be refused on /other");
-    assert!(
-        other_refusal.contains("inactive route painted through active /other route"),
-        "unexpected /other refusal message: {other_refusal}"
-    );
-    assert!(
-        seeded_other_frames[1].confirmed_counts.red_beacon >= MIN_BEACON_PIXELS,
-        "seeded /other paint-through must expose clear red beacon pixels, observed {:?}",
-        seeded_other_frames[1].confirmed_counts
-    );
+    let other_refusal = seeded_refusal(&seeded_other_frames[1], ExpectedRoute::Other);
     cleanup_walk_frames(&seeded_other_frames);
 
     device.delete()?;
