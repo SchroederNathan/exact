@@ -669,6 +669,8 @@ pub(crate) fn style_refusals_for_product(
     canvas: bool,
 ) -> Vec<(u32, &'static str)> {
     use exact_schema::StyleId;
+    let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
+    let mounts = opt_outs.mounts();
     let vectors = exact_apple_stamp::classify::authored_vector_sites(plan);
     // An unrelated promotion can coexist with a native row. A promotion
     // inherited by the row or introduced within its content cannot.
@@ -698,17 +700,21 @@ pub(crate) fn style_refusals_for_product(
             }
         }
         for &site in &promoted {
-            parents
-                .extend(ancestor_nodes(plan, Some(exact_plan::NodesId(site)), None).map(|id| id.0));
+            parents.insert(site);
+            parents.extend(
+                mounts
+                    .ancestors(&plan.node(exact_plan::NodesId(site)))
+                    .into_iter()
+                    .map(|id| id.0),
+            );
         }
     }
     let leaf = classify::leaf_test(plan);
-    let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
     let menus = std::cell::OnceCell::new();
     classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
-            let mut style = classify::uikit_node_style(plan, exact_plan::NodesId(i as u32), &opt_outs, &leaf);
+            let mut style = classify::uikit_node_style(exact_plan::NodesId(i as u32), &opt_outs, &leaf);
             let reorder_handle = has_reorder_handle(plan, &n);
             let (parents, promoted) = (&parents, &promoted);
             let menus = &menus;
@@ -738,8 +744,7 @@ pub(crate) fn style_refusals_for_product(
                         || id == StyleId::TextBoxTrim as u32)
                         && !promoted.is_empty()
                         && (parents.contains(&(i as u32))
-                            || ancestor_nodes(plan, n.parent, n.arm)
-                                .any(|id| promoted.contains(&id.0)));
+                            || mounts.ancestors(&n).into_iter().any(|id| promoted.contains(&id.0)));
                     let (name, carried) = style(&b, conflicts);
                     if canvas
                         && (id == StyleId::BackgroundImage as u32

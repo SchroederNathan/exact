@@ -154,6 +154,10 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
         }
     }
 
+    pub fn mounts(&self) -> &Mounts<'p, SELECT> {
+        &self.mounts
+    }
+
     /// A paragraph can draw its descendants' glyphs. Only an independent label
     /// can suppress its drawing and accessibility rows at its own site.
     pub fn hidden_label(&self, node: &NodesRow) -> bool {

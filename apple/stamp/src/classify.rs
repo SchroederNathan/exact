@@ -10,7 +10,7 @@ use crate::plist::{
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
-use exact_core_plan::{AdmissionHost, StyleOptOuts};
+use exact_core_plan::{AdmissionHost, Mounts, StyleOptOuts};
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
@@ -1027,19 +1027,18 @@ pub fn leaf_test(plan: &Plan) -> impl Fn(NodesId) -> bool + '_ {
 
 // UIKit takes each run’s paragraph settings from the enclosing label.
 // Selection supports automatic hyphenation but takes over the baselines used for trimming.
-fn owns_paragraph(plan: &Plan, node: &NodesRow, style: StyleId) -> bool {
+fn owns_paragraph(mounts: &Mounts, node: &NodesRow, style: StyleId) -> bool {
     use exact_schema::NodeType;
+    let plan = mounts.plan();
     let selected = |id| exact_core_plan::selection_binding(plan, &plan.binding(id));
-    ancestor_nodes(plan, node.parent, node.arm)
-        .into_iter()
-        .all(|id| {
-            let parent = plan.node(id);
-            match NodeType::from_wire(parent.node_type) {
-                Some(NodeType::Text | NodeType::Control | NodeType::TextInput) => false,
-                _ if style == StyleId::TextBoxTrim => !parent.bindings.iter().any(selected),
-                _ => !exact_core_plan::button_box(plan, &parent),
-            }
-        })
+    mounts.ancestors(node).into_iter().all(|id| {
+        let parent = plan.node(id);
+        match NodeType::from_wire(parent.node_type) {
+            Some(NodeType::Text | NodeType::Control | NodeType::TextInput) => false,
+            _ if style == StyleId::TextBoxTrim => !parent.bindings.iter().any(selected),
+            _ => !exact_core_plan::button_box(plan, &parent),
+        }
+    })
 }
 
 /// The vector record draws the contents of an SVG. Its root view still
@@ -1070,12 +1069,13 @@ pub fn uikit_style_nodes(
 
 /// Both UIKit preflights reuse a node’s rotation check for its angle and axis.
 pub fn uikit_node_style<'p, 'plan>(
-    plan: &'p Plan,
     site: NodesId,
     opt_outs: &'p StyleOptOuts<'plan, { u32::MAX }>,
     leaf: &'p dyn Fn(NodesId) -> bool,
 ) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + use<'p, 'plan> {
     use exact_core_plan::presentation;
+    let mounts = opt_outs.mounts();
+    let plan = mounts.plan();
     let node = plan.node(site);
     let opt_out = opt_outs.for_node(node);
     let mut rotation = None;
@@ -1093,13 +1093,13 @@ pub fn uikit_node_style<'p, 'plan>(
             || (eligible && presentation::carries(plan, binding))
             || presentation::scale_origin(plan, &node, binding)
             || exact_scene::uikit_style(id).is_some_and(|r| r.1)
-            || native_row_default(plan, &node, binding, glyph_conflict)
+            || row_default(mounts, &node, binding, glyph_conflict)
             || (id == StyleId::TextBoxTrim as u32
                 && !glyph_conflict
                 && node.node_type == exact_schema::NodeType::Text as u8
                 && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site)
                 && leaf(site)
-                && owns_paragraph(plan, &node, StyleId::TextBoxTrim))
+                && owns_paragraph(mounts, &node, StyleId::TextBoxTrim))
             || opt_out(binding) == Some(true)
             || exact_core_plan::selectable_group(plan, site, binding)
             || (exact_core_plan::selection_binding(plan, binding)
@@ -1117,7 +1117,7 @@ pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     let leaf = leaf_test(plan);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs, &leaf);
+            let mut style = uikit_node_style(NodesId(i as u32), &opt_outs, &leaf);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))
@@ -1128,13 +1128,9 @@ pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
 }
 
 /// A label can request the same wrapping and hyphenation as a standard row.
-pub fn native_row_default(
-    plan: &Plan,
-    node: &NodesRow,
-    b: &BindingsRow,
-    glyph_conflict: bool,
-) -> bool {
+fn row_default(mounts: &Mounts, node: &NodesRow, b: &BindingsRow, glyph_conflict: bool) -> bool {
     use exact_schema::{metrics, MetricValue, NodeType};
+    let plan = mounts.plan();
     if b.kind != BindingKind::Style {
         return false;
     }
@@ -1149,7 +1145,7 @@ pub fn native_row_default(
     match (StyleId::from_bit(u32::from(b.id)), b.written) {
         (Some(StyleId::OverflowWrap), written) => value == "break-word" && (!written || label()),
         (Some(StyleId::Hyphens), written) if !glyph_conflict => match value {
-            "auto" => !written || (label() && owns_paragraph(plan, node, StyleId::Hyphens)),
+            "auto" => !written || (label() && owns_paragraph(mounts, node, StyleId::Hyphens)),
             "none" => written && label(),
             _ => false,
         },
