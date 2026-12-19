@@ -129,7 +129,7 @@ component Pane
 "#,
     ),
     (
-        "handler-capture-evaluated-at-dispatch",
+        "unread-prop-on-press",
         r#"component App
   state n = -1
   view
@@ -263,6 +263,47 @@ mod checks {
 
     fn program(name: &str) -> &'static str {
         PROGRAMS.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    #[test]
+    fn an_unread_prop_keeps_a_stateful_button_shared() {
+        let mut source = String::from("component App:\n  state n = -1\n  view:\n    column:\n");
+        for i in 0..8 {
+            source += &format!("      Counter(unused=range(n), tag=\"{i}\")\n");
+        }
+        source += r#"component Counter:
+  props:
+    unused: number[]
+    tag: string
+  state count = 0
+  derive caption = `${tag}=${count}`
+  action inc:
+    count = count + 1
+  view:
+    button appearance="none" press=inc:
+      text caption testId=tag
+"#;
+        let file = contract_syntax::parse(&source).unwrap();
+        let checked = contract_types::check(&file, contract_lower::is_module_tag).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        let plan = contract_lower::lower(&checked, &analysis, None).unwrap();
+        assert_eq!(plan.component_defs.len(), 1);
+        assert!(checked.expanded.unexpanded.contains("Counter"));
+        assert_eq!(plan.component_def_frames.len(), 1);
+        assert_eq!(plan.component_uses.len(), 8);
+        assert!(plan.component_uses.iter().all(|call| call.args.len == 1));
+
+        let mut runner = boot(plan.redecode().unwrap()).unwrap();
+        let buttons = pressable_views(&runner);
+        runner.dispatch(buttons[0], Event::Press).unwrap();
+        for (tag, expected) in [("0", "0=1"), ("1", "1=0")] {
+            let view = find_by_test_id(&runner, tag).unwrap();
+            let node = runner.kernel().node(view).unwrap();
+            assert_eq!(node.props.str(PropId::Text), Some(expected));
+        }
+
+        let mistyped = source.replacen("range(n)", "false", 1);
+        assert_eq!(contract::compile(&mistyped).unwrap_err().id, "type-prop");
     }
 
     #[test]
@@ -1140,7 +1181,7 @@ component Badge
 }
 
 #[test]
-fn a_body_using_a_child_outside_its_retained_context_falls_back_to_inline() {
+fn a_body_using_a_child_outside_its_retained_context_falls_back_selectively() {
     let src = r#"component App:
   view:
     column:
@@ -1163,5 +1204,24 @@ component Badge:
 "#;
     let inline = contract::compile_inline(src).unwrap();
     let framed = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
-    assert_eq!(inline.encode(), framed.encode());
+    let defs: Vec<&str> = framed
+        .component_defs
+        .iter()
+        .map(|d| framed.str(d.name))
+        .collect();
+    assert_eq!(
+        defs,
+        vec!["Badge$pop"],
+        "only the unsupported nested parent BoxBadge should fall back while Badge$pop stays compiled"
+    );
+    assert_eq!(framed.component_uses.len(), 2);
+    super::compare(
+        "selective nested-parent fallback",
+        (
+            super::Outcome::Accepted(framed),
+            super::Outcome::Accepted(inline),
+        ),
+        &[],
+    )
+    .unwrap();
 }

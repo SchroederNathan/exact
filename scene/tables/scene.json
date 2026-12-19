@@ -131,10 +131,18 @@
       "aliases": [
         "img"
       ],
-      "uikit": "image",
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "image"
+        ],
+        "implicit": true,
+        "source": "https://developer.apple.com/documentation/uikit/uiaccessibilitytraits/image"
+      },
+      "appkit": "implicit",
       "name_from": "author",
-      "control": false,
-      "feature": "images"
+      "control": false
     },
     {
       "name": "alert",
@@ -916,6 +924,11 @@
       "word": "vertical",
       "uikit": "",
       "source": "A vertical separator moves left and right. A horizontal separator moves up and down."
+    },
+    {
+      "name": "customRadioGroup",
+      "uikit": "",
+      "source": "A radio group with appearance: none keeps its individual buttons even when each button has a platform face."
     }
   ],
   "relations": [
@@ -1284,7 +1297,7 @@
       "from": [
         "Control:File"
       ],
-      "role": "none",
+      "role": "button",
       "drawn_by_role": true,
       "flags": [
         "pressable",
@@ -1442,6 +1455,11 @@
       "presented": [
         "appkit"
       ],
+      "uikit_refusal": {
+        "key": "host.ios.unpresented-iframe",
+        "description": "an `iframe`",
+        "guidance": "Replace the frame with Contract content for iOS."
+      },
       "uikit_catalogue": "native"
     },
     {
@@ -1741,8 +1759,8 @@
         [
           "grouped_edges",
           "u32",
-          [0, 15],
-          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image."
+          [0, 31],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image. Bit 4 marks a generated swipe to delete."
         ]
       ],
       "key": [
@@ -1870,6 +1888,10 @@
       "name": "PaintOrder",
       "rows": "stacking",
       "presented": true,
+      "raises_unless": {
+        "rank": 1,
+        "isolated": 0
+      },
       "key": [
         "node"
       ],
@@ -3175,6 +3197,14 @@
         [
           "item_count",
           "u32"
+        ],
+        [
+          "minimize",
+          "u32",
+          [
+            0,
+            3
+          ]
         ]
       ],
       "raises": {
@@ -3626,6 +3656,14 @@
     {
       "name": "ScrollExtent",
       "rows": "scroll_extents",
+      "native_fields": [
+        [
+          "drag_start",
+          "u32",
+          [0, 1],
+          "Report the start of a user drag on this scroller (LLP 1172.002 E7)."
+        ]
+      ],
       "presented": true,
       "key": [
         "node"
@@ -4205,6 +4243,9 @@
       "rows": "text_selections",
       "feature": "native",
       "presented": true,
+      "raises_unless": {
+        "enabled": 0
+      },
       "key": [
         "node"
       ],
@@ -4588,6 +4629,41 @@
       },
       "rules": {
         "axes": "bit 0 scrollLeft, bit 1 scrollTop. Apply changed axes once after layout."
+      }
+    },
+    {
+      "name": "MarkdownRuns",
+      "rows": "markdown_runs",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "wire",
+          "str",
+          "Base64-encoded little-endian MarkdownRun records over the displayed text, in UTF-16 units (LLP 1186.005 D1)."
+        ]
+      ]
+    },
+    {
+      "name": "AudioPlayback",
+      "rows": "audio_playback",
+      "feature": "audio",
+      "presented": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["volume", "f32", [0.0, 1.0]],
+        ["rate", "f32", [0.25, 4.0]]
+      ],
+      "rules": {
+        "node": "Marks a VideoMedia row as foreground audio without a picture or controls."
       }
     },
     {
@@ -5149,6 +5225,40 @@
       ]
     },
     {
+      "name": "MarkdownRun",
+      "feature": "native",
+      "fields": [
+        [
+          "length",
+          "u32"
+        ],
+        [
+          "size",
+          "f32"
+        ],
+        [
+          "weight",
+          "u32"
+        ],
+        [
+          "family",
+          "u32"
+        ],
+        [
+          "slant",
+          "u32"
+        ],
+        [
+          "numeric",
+          "u32"
+        ],
+        [
+          "decoration",
+          "u32"
+        ]
+      ]
+    },
+    {
       "name": "MeasureRun",
       "fields": [
         [
@@ -5296,8 +5406,8 @@
       ]
     }
   ],
-  "core_version": 220,
-  "typography_version": 222,
+  "core_version": 241,
+  "typography_version": 242,
   "uikit_decoration": {
     "none": [],
     "underline": [
@@ -5311,8 +5421,9 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 229,
-  "admission_version": 230,
+  "audio_version_bit": 65536,
+  "native_version": 245,
+  "admission_version": 246,
   "field_traits": {
     "content": [
       [
@@ -5767,6 +5878,10 @@
     [
       "intrinsic-size",
       39
+    ],
+    [
+      "scroll-drag-start",
+      40
     ]
   ],
   "native_field_events": [],
@@ -5940,8 +6055,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 231,
-  "admission_vector_version": 232,
+  "native_vector_version": 247,
+  "admission_vector_version": 248,
   "vector_kinds": [
     {
       "name": "Svg",

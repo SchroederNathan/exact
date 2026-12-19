@@ -132,7 +132,22 @@ fn only_an_inspector_plan_links_the_native_split() {
     let config = MacosAppConfig::defaults_for("Window");
     let source = include_str!("mail/inspector.contract");
     let plain = source.replace(" navigationInspector=true", "");
-    for (source, inspector) in [(source, true), (plain.as_str(), false)] {
+    let static_panel = source
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("list ") {
+                "            column:".to_owned()
+            } else {
+                line.replace(r#" navigationScroll="info-list""#, "")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (source, inspector, scroll) in [
+        (source, true, true),
+        (plain.as_str(), false, true),
+        (static_panel.as_str(), true, false),
+    ] {
         let plan = contract::compile(source).unwrap();
         let mut selected = select_for_plan(&plan, &config, false);
         for worker in [false, true] {
@@ -140,6 +155,12 @@ fn only_an_inspector_plan_links_the_native_split() {
             let (_, links) = emit_links(&selected);
             assert!(links.contains("final class MacRouteSheet"));
             assert_eq!(links.contains("NSSplitViewController"), inspector);
+            assert_eq!(selected.scroll, scroll);
+            assert_eq!(links.contains("func saveMacInspectorReader("), inspector);
+            assert_eq!(
+                links.contains("scroll.inspectorReader.beforeResize("),
+                inspector && scroll
+            );
             assert_eq!(
                 links.contains("exact_worker_attach_inspector"),
                 inspector && worker
@@ -189,6 +210,35 @@ fn sheet_drag_registration_requires_a_destination_and_a_sheet() {
         assert_eq!(
             links.contains("host.registeredDraggedTypes"),
             sheet && destination
+        );
+    }
+}
+
+#[test]
+fn transform_and_hover_reads_follow_the_selected_scene() {
+    let config = MacosAppConfig::defaults_for("hello");
+    let common = [
+        include_str!("../swift/Applier.swift"),
+        include_str!("../swift/Input.swift"),
+    ];
+    for (attrs, transform, hover) in [
+        ("", false, false),
+        ("scale=0.5", true, false),
+        ("hover=point", false, true),
+        ("scale=0.5 hover=point", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state over = false\n  action point(inside: bool):\n    over = inside\n  view:\n    view width=40 height=40 {attrs}\n"
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.native_hints, transform || hover, "{attrs}");
+        let (_, links) = emit_links(&selected);
+        let reads = |name: &str| links.contains(name) || common.iter().any(|s| s.contains(name));
+        assert_eq!(
+            (reads(".transforms"), reads("SceneNativeEvent")),
+            (transform, hover),
+            "{attrs}"
         );
     }
 }
@@ -448,17 +498,38 @@ fn selectable_paragraph_only_links_the_native_reader_when_needed() {
 }
 
 #[test]
-fn mac_inline_runs_link_only_for_text_containers() {
+fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
     let config = MacosAppConfig::defaults_for("Inline");
     for (view, expected) in [
         ("column:\n      text \"A\"\n      text \"B\"", false),
         ("text:\n      text \"A\"\n      text \"B\"", true),
+        (r#"text "A" href="https://example.test/""#, false),
+        (
+            "text:\n      text \"A\" href=\"https://example.test/\"\n      text \"B\"",
+            true,
+        ),
+        (r#"text "**Updated**" markup="markdown""#, true),
+        (r#"text "Today" markup="none""#, false),
     ] {
         let plan = contract::compile(&format!("component App:\n  view:\n    {view}\n")).unwrap();
         for release in [false, true] {
             let features = select_for_plan(&plan, &config, release);
             assert_eq!(features.inline_paragraphs, expected);
+            let reader = view.contains("markdown");
+            assert_eq!(features.archive_plan.mac_markdown, reader);
+            if reader {
+                assert!(features.native_hints && features.font_families && !features.no_std);
+            }
             let (_, links) = emit_links(&features);
+            assert_eq!(
+                links.contains(include_str!("../swift/MarkdownRuns.swift")),
+                reader
+            );
+            assert_eq!(
+                links.contains(include_str!("../swift/InlineLinks.swift")),
+                expected && view.contains("href="),
+                "{view}"
+            );
             assert_eq!(
                 links.contains(include_str!("../swift/InlineRuns.swift")),
                 expected
@@ -503,6 +574,103 @@ fn image_results_link_only_the_events_the_image_reads() {
             if !handlers.is_empty() {
                 assert!(selected.native_hints && selected.captured.unwrap().shown);
             }
+        }
+    }
+}
+
+#[test]
+fn seeded_appkit_sheet_check_and_build_agree_on_every_branch() {
+    let app = tempfile::tempdir().unwrap();
+    let config = MacosAppConfig::defaults_for("Sheets");
+    let plan = contract::compile(include_str!("mail/fullscreen.contract")).unwrap();
+    let check = |plan: &exact_plan::Plan, expected: bool| {
+        let report = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
+            .admit_appkit(plan)
+            .unwrap();
+        assert_eq!(report.missing.is_empty(), expected, "{:?}", report.missing);
+        let result = admit_plan(plan, app.path(), false);
+        assert_eq!(result.is_ok(), expected, "{result:?}");
+        for release in [false, true] {
+            let selected = select_for_plan(plan, &config, release);
+            assert!(selected.dialogs && selected.native_hints);
+            let emit = if release {
+                exact_core_link::emit_appkit
+            } else {
+                exact_core_link::emit_appkit_development
+            };
+            let result = emit(
+                plan,
+                selected.archive_plan.images,
+                selected.archive_plan.tier2,
+                selected.native_hints,
+                selected.scene_admission,
+            );
+            assert_eq!(result.is_ok(), expected, "{:?}", result.err());
+        }
+    };
+    check(&plan, true);
+    for (valid, invalid) in [("75% large", "101%"), ("visible", "shown")] {
+        let mut bad = plan.clone();
+        let index = bad.strings.iter().position(|s| s == valid).unwrap();
+        bad.strings.set(index, invalid);
+        check(&bad, false);
+    }
+    let hello = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let selected = select_for_plan(&hello, &config, true);
+    assert!(!selected.dialogs);
+    let (_, swift) = emit_links(&selected);
+    assert!(!swift.contains("dialogAttributes("));
+    assert!(!swift.contains("MacSheetHeight"));
+}
+
+#[test]
+fn wall_clock_follows_the_resource_even_without_a_timer() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
+    let config = MacosAppConfig::load(&app).unwrap();
+    for source in [
+        "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n",
+        "component App:\n  view:\n    text \"Hello\"\n",
+    ] {
+        let plan = contract::compile(source).unwrap();
+        admit_plan(&plan, &app, false).unwrap();
+        for release in [true, false] {
+            let mut selected = select_for_plan(&plan, &config, release);
+            let enabled = !plan.resources.is_empty();
+            let (header, links) = emit_links(&selected);
+            assert_eq!(selected.archive_plan.wall_clock, enabled);
+            assert_eq!(header.contains("exact_session_refresh_wall_clock"), enabled);
+            for event in [
+                "didWakeNotification",
+                "NSSystemTimeZoneDidChange",
+                "NSSystemClockDidChange",
+            ] {
+                assert_eq!(links.contains(event), enabled);
+            }
+            assert_eq!(links.contains("observeWallClock(host)"), enabled);
+            for path in [None, Some("links.rs")] {
+                let recipe = exact_apple_tool::build::core_archive_recipe(
+                    "target",
+                    &selected.archive_plan,
+                    path,
+                )
+                .unwrap();
+                assert_eq!(
+                    recipe.iter().any(|a| a.contains("exact_wall_clock")),
+                    enabled
+                );
+            }
+            selected.worker_engine = true;
+            let (header, _) = emit_links(&selected);
+            assert_eq!(header.contains("exact_worker_refresh_wall_clock"), enabled);
+            assert!(!header.contains("exact_session_refresh_wall_clock"));
+            selected.worker_engine = false;
+            selected.origin = true;
+            let (header, _) = emit_links(&selected);
+            assert_eq!(
+                header.contains("exact_origin_view_refresh_wall_clock"),
+                enabled
+            );
+            assert!(!header.contains("exact_session_refresh_wall_clock"));
         }
     }
 }

@@ -440,6 +440,69 @@ pub(crate) enum Write {
     Property(SlotId, crate::scene_delta::PropertyWrite),
     Remove(SlotId),
 }
+impl crate::CoreSession {
+    /// Adjacent properties share one preimage. A checkpoint or a write to
+    /// another generation ends the run before it can touch the next node.
+    pub(crate) fn prepare_writes(
+        &mut self,
+        range: core::ops::Range<usize>,
+        epoch: u64,
+    ) -> Result<(), CoreFault> {
+        for run in self.scratch.writes[range]
+            .chunk_by(|a, b| matches!((a,b), (Write::Property(x,_),Write::Property(y,_)) if x == y))
+        {
+            let write = &run[0];
+            let id = match write {
+                Write::Create(id, _)
+                | Write::Set(id, _)
+                | Write::Property(id, _)
+                | Write::Remove(id) => *id,
+            };
+            #[cfg(debug_assertions)]
+            {
+                self.counters.arena_row_visits += 1;
+            }
+            if !self.arena.contains(id) {
+                return Err(CoreFault::StaleSlot);
+            }
+            if self.scratch.journal.before_node(id.slot, &mut self.nodes)? {
+                self.scratch.touched.try_reserve(1)?;
+                self.scratch.touched.push(id);
+            }
+            match write {
+                Write::Create(_, text) => {
+                    self.nodes.insert(id, (text.clone(), Default::default()))?
+                }
+                Write::Set(_, text) => {
+                    let (_, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
+                    self.nodes.insert(id, (text.clone(), fields.clone()))?;
+                }
+                Write::Property(..) => {
+                    let (text, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
+                    let changes = run.iter().map(|w| {
+                        let Write::Property(_, field) = w else {
+                            unreachable!()
+                        };
+                        field
+                    });
+                    let next = self.properties.update_run(fields, changes)?;
+                    self.nodes.insert(id, (text.clone(), next))?;
+                }
+                Write::Remove(_) => {
+                    self.nodes.remove(id).ok_or(CoreFault::StaleSlot)?;
+                    if self.scene.visible(id) {
+                        self.arena
+                            .quarantine_slot(id, epoch, &mut self.scratch.journal)?;
+                    } else {
+                        self.arena.recycle(id, &mut self.scratch.journal)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TurnScratch {
     pub document: Option<SlotId>,
@@ -508,11 +571,12 @@ impl TurnScratch {
         pop_vec(&mut self.timers, w.timers, &mut budget);
         while self.splices.len() > w.splices && budget > 0 {
             if let Some(last) = self.splices.last_mut() {
+                let edits = last.edits.len();
+                let cut = edits.min(budget);
+                last.edits.truncate(edits - cut);
+                budget -= cut;
                 if !last.edits.is_empty() {
-                    pop_vec(&mut last.edits, 0, &mut budget);
-                    if !last.edits.is_empty() {
-                        break;
-                    }
+                    break;
                 }
             }
             self.splices.pop();
@@ -542,22 +606,37 @@ impl TurnScratch {
         self.journal.layout_preimages.truncate(w.layout_preimages);
         // An emptied scratch list keeps what an ordinary turn uses, so a recurring turn
         // reuses it. Return the excess from a bulk turn and reserve fallibly on the next.
+        self.trim(RETAINED);
+    }
+    /// Return bulk-turn mark pages and excess scratch capacity once a turn is idle.
+    pub(crate) fn release_idle(&mut self) {
         let j = &mut self.journal;
-        trim(&mut j.records);
-        trim(&mut j.cells);
-        trim(&mut j.layout_rows);
-        trim(&mut self.touched);
-        trim(&mut self.writes);
-        trim(&mut self.text_memos);
-        trim(&mut self.effects);
-        trim(&mut self.splices);
+        if j.records.is_empty() {
+            j.layout_marks.release_if_bulk();
+            j.meta_marks.release_if_bulk();
+            j.node_marks.release_if_bulk();
+        }
+        self.trim(IDLE_RETAINED);
+    }
+    fn trim(&mut self, limit: usize) {
+        let j = &mut self.journal;
+        trim_to(&mut j.records, limit);
+        trim_to(&mut j.cells, limit);
+        trim_to(&mut j.layout_rows, limit);
+        trim_to(&mut self.touched, limit);
+        trim_to(&mut self.writes, limit);
+        trim_to(&mut self.text_memos, limit);
+        trim_to(&mut self.effects, limit);
+        trim_to(&mut self.splices, limit);
     }
 }
 
 /// The bytes of capacity an emptied scratch list keeps: 80 layout preimages.
 const RETAINED: usize = 64 * 1024;
-fn trim<T>(v: &mut Vec<T>) {
-    let keep = RETAINED / core::mem::size_of::<T>().max(1);
+/// The bytes of capacity kept per scratch list after a published bulk revision settles.
+const IDLE_RETAINED: usize = 8 * 1024;
+fn trim_to<T>(v: &mut Vec<T>, limit: usize) {
+    let keep = limit / core::mem::size_of::<T>().max(1);
     if v.is_empty() && v.capacity() > keep {
         v.shrink_to(keep);
     }
@@ -700,7 +779,7 @@ mod tests {
             let before = rows.capacity();
             rows.extend((0..65).map(|_| [0; 816]));
             rows.clear();
-            trim(&mut rows);
+            trim_to(&mut rows, RETAINED);
             assert!(rows.capacity() >= 65, "kept {}", rows.capacity());
             if before > 0 {
                 assert_eq!(rows.capacity(), before, "the second turn grows nothing");
@@ -708,7 +787,7 @@ mod tests {
         }
         rows.extend((0..10_000).map(|_| [0; 816]));
         rows.clear();
-        trim(&mut rows);
+        trim_to(&mut rows, RETAINED);
         assert!(
             rows.capacity() * 816 <= RETAINED,
             "kept {}",

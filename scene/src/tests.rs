@@ -79,9 +79,9 @@ fn snapshots_refuse_wrong_order_session_and_generation() {
         Snapshot { header, ..Snapshot::default() }.apply(r).is_ok()
     };
     let change = Revision { header, ..Revision::default() };
-    for schema in [223, 224, 227, 228] {
+    for schema in [220, 222, 223, 224, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238] {
         let old = Revision { header: Header { schema, ..header }, ..Revision::default() };
-        assert!(!follows(&old, (4, 2, 7)), "accepted the pre-ScrollPosition schema {schema}");
+        assert!(!follows(&old, (4, 2, 7)), "accepted obsolete native schema {schema}");
     }
     assert!(follows(&change, (4, 2, 7)), "a change need not be its base plus one");
     assert!(!follows(&change, (5, 2, 7)));
@@ -109,6 +109,17 @@ fn text(text: &str) -> Tables {
 
 fn ack(revision: u64) -> Acknowledgement {
     Acknowledgement { session: 1, generation: 1, revision }
+}
+
+#[test]
+fn an_unchanged_walk_needs_no_revision_number() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.revision = u64::MAX - 1;
+    producer.walked(text("held")).unwrap().unwrap();
+    producer.acknowledge(&ack(u64::MAX)).unwrap();
+    assert!(producer.walked(text("held")).unwrap().is_none());
+    assert!(producer.walked(text("changed")).unwrap_err().contains("sequence exhausted"));
+    assert!(producer.based());
 }
 
 /// Hold 1, take 2 and apply it, change twice, acknowledge 2: one change follows, against 2.
@@ -739,7 +750,9 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert_eq!(pos("ViewMargins"), 66);
     assert_eq!(pos("ControllerMargins"), 67);
     assert_eq!(pos("ScrollPosition"), 68);
-    assert_eq!(pos("ColourRoles"), 69);
+    assert_eq!(pos("MarkdownRuns"), 69);
+    assert_eq!(pos("AudioPlayback"), 70);
+    assert_eq!(pos("ColourRoles"), 71);
     assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
 
     // The runtime catalogue includes the selected tables. The vectors header always
@@ -750,7 +763,7 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
         [(admission, cfg!(exact_vectors), cfg!(exact_tier2_text)), (vectors, true, false)]
     {
         let mut number = 42;
-        for row in &tables[42..=pos("ControllerMargins")] {
+        for row in &tables[42..=pos("MarkdownRuns")] {
             let name = row["name"].as_str().unwrap().to_ascii_lowercase();
             let prefix = format!("case `{name}` = ");
             if (name == "vectorpaint" && !paint) || (name == "glyphlines" && !glyphs) {
@@ -761,6 +774,22 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
             number += 1;
         }
     }
+}
+
+#[test]
+fn image_role_is_shared_but_the_trait_needs_artwork_or_the_accessibility_presenter() {
+    assert_eq!(Role::authored("unknown IMG heading"), Ok(Some(Role::Image)));
+    assert!(Role::Image.presented(Host::Uikit));
+    assert_eq!(Role::Image.presented(Host::Appkit), cfg!(any(exact_vectors, exact_canvas_images)));
+    assert!(exact_scene_images::Role::Image.presented(exact_scene_images::Host::Appkit));
+    assert!(!Role::Image.control() && !Role::Image.from_content());
+    assert_eq!(Role::SPELLINGS, exact_scene_images::Role::SPELLINGS);
+    let implicit = "case .`image`: return [.image]";
+    assert_eq!(SWIFT.contains(implicit), cfg!(exact_vectors));
+    assert!(exact_scene_images::SWIFT.contains(implicit));
+    assert!(exact_scene_images::VECTORS_SWIFT.contains(implicit));
+    assert!(ACCESSIBILITY_SWIFT
+        .contains("case .`image`: return SceneAccess(element: true, traits: [.image]"));
 }
 
 #[test]

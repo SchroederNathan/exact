@@ -294,7 +294,10 @@ final class NavigationChecks {
       finish()
       return
     }
-    if h.snapshot == nil || h.acknowledgement != nil || h.barsMoving() {
+    let pushedList = argument("--pushed-list") != nil
+    if h.snapshot == nil || h.acknowledgement != nil || h.barsMoving()
+      || (pushedList && stage == 1 && url() != "/detail")
+    {
       ticks += 1
       if ticks > 140 {
         check(false, "did not settle: \(h.failure?.text ?? "no failure")")
@@ -305,6 +308,36 @@ final class NavigationChecks {
       return
     }
     ticks = 0
+    if pushedList {
+      if stage == 0 {
+        stage = 1
+        press("Show peaks")
+        DispatchQueue.main.async { self.next() }
+        return
+      }
+      defer { finish() }
+      guard let window = h.window, let nav = h.navigation.values.first,
+        let page = nav.topViewController?.view,
+        let list = h.views.values.compactMap({ $0 as? UIScrollView }).first(where: {
+          $0.isDescendant(of: page)
+        }),
+        let heading = h.views.values.compactMap({ $0 as? UILabel }).first(where: {
+          $0.text == "Peaks" && $0.isDescendant(of: list)
+        })
+      else {
+        check(false, "missing pushed list or first heading")
+        return
+      }
+      let bar = nav.navigationBar
+      geometry.append([
+        "window": window.bounds.height, "port": list.bounds.height,
+        "height": list.contentSize.height,
+        "offset": list.contentOffset.y + list.adjustedContentInset.top,
+        "heading": heading.convert(heading.bounds, to: window).minY,
+        "bar": bar.convert(bar.bounds, to: window).maxY,
+      ])
+      return
+    }
     if argument("--automatic-route-insets") != nil {
       automaticRouteInsets(h)
       return
@@ -507,7 +540,7 @@ final class NavigationChecks {
     check(
       last + sides.left == 80 && strip.contentOffset.x == last,
       "strip extent \(strip.contentSize), insets \(sides), offset \(strip.contentOffset)")
-    check(label == "across:80:0:80", "inset-only travel reported \(label ?? "nothing")")
+    check(label == "across:80:0:80:0", "programmatic travel reported \(label ?? "nothing")")
     let status = snapshot.all.map { snapshot.text($0) }.first { $0.hasPrefix("read:") }
     check(adjusted.top + adjusted.bottom > 0, "needs adjusted travel")
     check(abs(scroll.contentOffset.y - end) < 0.5, "did not reach the end")
@@ -533,10 +566,17 @@ final class NavigationChecks {
       check(host.reports.lastOffset[id]?.raw.y == 60, "invalid range changed movement history")
       host.reports.retire(id)
       host.views[id] = scroll
+      strip.delegate?.scrollViewWillBeginDragging?(strip)
+      DispatchQueue.main.async {
+        let live = host.snapshot
+        let grabbed = live?.all.contains { live?.text($0) == "across:80:0:80:1" }
+        self.check(grabbed == true, "expected one drag start on the strip")
+        self.finish()
+      }
     #else
       check(false, "scroll range requires a reporting scroll view")
+      finish()
     #endif
-    finish()
   }
   private func windowPadding(_ host: SessionView) {
     guard let window = host.window, let root = window.rootViewController,

@@ -229,19 +229,15 @@ where
 
     pub(super) fn clock_floor(&self) -> f64 {
         let now = self.session.as_ref().map_or(0., Session::now);
-        let committed = self
-            .timing
-            .arm
-            .last_arrival
-            .map_or(now, |last| last.max(now));
         self.queue
             .iter()
             .filter_map(|item| item.arrival.map(Arrival::ms))
-            .fold(committed, f64::max)
+            .chain(self.timing.arm.last_arrival)
+            .fold(now, f64::max)
     }
 
     /// Read the live clock, clamped only against the committed session clock.
-    pub(super) fn read_live_now(&mut self) -> Option<f64> {
+    pub fn read_live_now(&mut self) -> Option<f64> {
         let floor = self.session.as_ref().map_or(0., Session::now);
         let sample = self.timing.clock.as_mut()?();
         Some(clamp_clock(sample, floor))
@@ -316,10 +312,11 @@ where
         let before = self.recorded();
         let (verdict, halted) = self.clock_due_armed(&arm, end, arrival);
         self.timing.arm.retire();
-        if self.timing.clock.is_none() {
-            if !halted && self.recorded() == before {
-                let session = self.session.as_mut().expect("open session");
-                let remaining = (end - session.now()).max(0.);
+        if !halted && self.timing.clock.is_none() {
+            let empty = self.recorded() == before;
+            let session = self.session.as_mut().expect("open session");
+            let remaining = (end - session.now()).max(0.);
+            if empty || remaining > 0. {
                 let _ = session.advance(remaining);
                 let now_ms = session.now();
                 let firing = ClockFiring {
@@ -338,29 +335,6 @@ where
                     Vec::new(),
                     arrival,
                 );
-            } else if !halted {
-                let session = self.session.as_mut().expect("open session");
-                let remaining = (end - session.now()).max(0.);
-                if remaining > 0. {
-                    let _ = session.advance(remaining);
-                    let now_ms = session.now();
-                    let firing = ClockFiring {
-                        arm,
-                        now_ms,
-                        step: Some(ClockStep {
-                            scheduled_ms: None,
-                            by_ms: remaining,
-                        }),
-                        live: None,
-                        arrival,
-                    };
-                    self.record_with_arrival(
-                        Cause::ClockFired(Box::new(firing)),
-                        Verdict::Accepted,
-                        Vec::new(),
-                        arrival,
-                    );
-                }
             }
         }
         verdict
@@ -447,14 +421,7 @@ where
         {
             return Verdict::AppRefused;
         }
-        let verdict = self.replay_single_clock_step(firing, step);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.apply_authored_offsets();
-        verdict
+        self.replay_single_clock_step(firing, step)
     }
 
     pub(super) fn post_worker_input(

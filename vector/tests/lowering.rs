@@ -93,6 +93,23 @@ fn the_implicit_empty_drawing_counts_toward_the_arm_limit() {
 }
 
 #[test]
+fn a_bound_svg_name_stays_out_of_the_android_and_uikit_drawing() {
+    let source = r##"component App:
+  state label = "Food"
+  view:
+    svg width=30 height=30 viewBox="0 0 30 30" aria-label=label:
+      circle cx=15 cy=15 r=10 fill="#ff0000"
+"##;
+    let named = contract::compile(source).unwrap();
+    let plain = contract::compile(&source.replace(" aria-label=label", "")).unwrap();
+    let drawing = exact_vector::bake_uikit(&named).unwrap();
+    assert_eq!(drawing, exact_vector::bake_uikit(&plain).unwrap());
+    assert_eq!(drawing, exact_vector::bake_android(&named).unwrap());
+    let refusal = exact_vector::bake(&named).unwrap_err();
+    assert!(refusal.contains("accessible name") && refusal.contains("literal"), "{refusal}");
+}
+
+#[test]
 fn a_fill_bound_to_state_is_a_row() {
     let plan = contract::compile(
         "component App\n  state on = false\n  view\n    svg width=24 height=24 viewBox=\"0 0 24 24\" color=(on ? \"red\" : \"blue\")\n      rect width=4 height=4 fill=(on ? \"red\" : \"blue\") stroke=\"currentColor\"\n",
@@ -108,6 +125,69 @@ fn a_fill_bound_to_state_is_a_row() {
         (Paint::Row(1), Paint::Row(0)),
         "currentColor under a bound color reads its row"
     );
+}
+
+#[test]
+fn compiled_svg_tint_component_bakes_geometry_with_dynamic_color_row() {
+    let source = r##"component App:
+  view:
+    column:
+      ShellIcon(size=16, color="#ef4444")
+      ShellIcon(size=16, color="light-dark(#111111, #eeeeee)")
+      ShellIcon(size=16, color="currentColor")
+
+component ShellIcon(size: number, color: string):
+  view:
+    svg width=size height=size viewBox="0 0 24 24" color=color:
+      path d="M2 2h20v20H2z" color="currentColor" fill="currentColor"
+"##;
+    let plan = contract::compile(source).unwrap();
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 3);
+    let (records, refusals) = lower_plan(&plan, None);
+    assert_eq!(refusals, vec![]);
+    assert_eq!(records.len(), 1);
+    let r = &records[0].record;
+    assert_eq!(r.rows.iter().map(|row| row.what).collect::<Vec<_>>(), vec![Dynamic::Color]);
+    assert_eq!(r.nodes[0].shape.as_ref().unwrap().fill, Paint::Row(0));
+
+    let inline = contract::compile_at_tier(source, contract::ComponentTier::Inline).unwrap();
+    let (records, refusals) = lower_plan(&inline, None);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let fills: Vec<_> = records.iter().map(|r| r.record.nodes[0].shape.as_ref().unwrap().fill).collect();
+    assert_eq!(
+        fills,
+        [
+            Paint::Color { light: 0xef4444ff, dark: 0xef4444ff },
+            Paint::Color { light: 0x111111ff, dark: 0xeeeeeeff },
+            Paint::Current,
+        ]
+    );
+}
+
+#[test]
+fn tinted_rect_keeps_each_callers_literal_geometry() {
+    let source = r##"component App:
+  view:
+    column:
+      Tile(x=2, tint="#123456")
+      Tile(x=8, tint="#abcdef")
+
+component Tile(x: number, tint: string):
+  view:
+    svg width=24 height=24 viewBox="0 0 24 24" color=tint:
+      rect x=x y=2 width=8 height=10 fill="currentColor"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let (records, refusals) = lower_plan(&plan, None);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!(records.len(), 2);
+    for (record, expected) in records.iter().zip([2., 8.]) {
+        let Geometry::Rect { x, .. } = record.record.nodes[0].shape.as_ref().unwrap().geometry else {
+            panic!("expected a rectangle");
+        };
+        assert_eq!(x, expected);
+    }
 }
 
 /// Each arc becomes cubics of at most 90°, whose radial error is at most
@@ -187,6 +267,7 @@ fn baking_keeps_the_fixture_and_names_the_bound_path_target() {
     let bytes = exact_vector::bake(&p).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 5);
     assert_eq!(bytes, exact_vector::bake_uikit(&p).unwrap());
+    assert_eq!(bytes, exact_vector::bake_android(&p).unwrap());
     let fixture = include_str!("../../apps/apple-vectors/app.contract");
     let exported = fixture.replace("path d=", "path clip-rule=\"evenodd\" d=");
     assert_ne!(fixture, exported);
@@ -231,6 +312,7 @@ fn paint_only_catalogues_refuse_each_bound_shape_property() {
         .unwrap();
         exact_vector::bake_uikit(&p).expect(shape);
         let refusal = exact_vector::bake(&p).expect_err(shape);
+        assert_eq!(refusal, exact_vector::bake_android(&p).expect_err(shape));
         assert!(
             refusal.contains(&format!("a dynamic {property};")) && refusal.contains("literal"),
             "{shape}: {refusal}"
@@ -423,4 +505,75 @@ fn clip_rule_on_a_drawn_path_preserves_its_fill_rule() {
     assert!(refused.iter().any(|r| r.what.contains("clip-rule")), "{refused:?}");
     let invalid = "component App:\n  view:\n    svg width=24 height=24 clip-rule=\"invalid\"\n";
     assert_eq!(contract::compile(invalid).unwrap_err().id, "lower-attr-value");
+}
+
+#[test]
+fn paged_code_lowering_and_bound_path_check_do_not_materialize_pool() {
+    let source = r#"component App:
+  state d = "M0 0L10 10"
+  state show = true
+  action toggle:
+    show = false
+  view:
+    column:
+      button "Toggle" press=toggle
+      svg width=24 height=24 viewBox="0 0 24 24":
+        path d="M0 0L8 8"
+        path d=d
+      svg width=24 height=24 viewBox="0 0 24 24":
+        if show:
+          Dot()
+
+component Dot:
+  state ink = "red"
+  view:
+    path d="M0 0L4 4" fill=ink
+"#;
+    let mut plan = contract::compile(source).unwrap();
+    let template = plan.actions[0].clone();
+    let mut code = plan.code.to_vec();
+    let mut body = Vec::with_capacity(2048);
+    body.push(exact_plan::Opcode::Number as u8);
+    body.extend_from_slice(&0.0f64.to_le_bytes());
+    while body.len() + 16 < 2000 {
+        body.push(exact_plan::Opcode::Number as u8);
+        body.extend_from_slice(&0.0f64.to_le_bytes());
+        body.push(exact_plan::Opcode::Add as u8);
+    }
+    body.push(exact_plan::Opcode::Return as u8);
+    for _ in 0..48 {
+        let offset = code.len() as u32;
+        code.extend_from_slice(&body);
+        let mut row = template.clone();
+        row.body = exact_plan::Code { offset, len: body.len() as u32 };
+        plan.actions.push(row);
+    }
+    plan.code = code.into();
+    plan.validate().unwrap();
+    let raw = plan.encode();
+
+    let paged = exact_plan::Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&raw).unwrap();
+    assert!(paged.is_code_paged());
+    assert!(!paged.is_code_materialized());
+
+    let expected = lower_plan(&plan, None);
+    let actual = lower_plan(&paged, None);
+    assert_eq!(actual.0.len(), expected.0.len());
+    assert_eq!(actual.1, expected.1);
+    assert!(
+        actual.1.iter().any(|r| r.what.contains("not a constant")),
+        "expected refused conditional SVG to exercise operand(): {:?}",
+        actual.1
+    );
+    let mut saw_bound = false;
+    for site in 0..paged.nodes.len() as u32 {
+        let bound = exact_vector::lower::has_bound_path(&paged, site);
+        assert_eq!(bound, exact_vector::lower::has_bound_path(&plan, site));
+        saw_bound |= bound;
+    }
+    assert!(saw_bound, "expected at least one bound path site");
+    assert!(
+        !paged.is_code_materialized(),
+        "vector lowering and bound-path inspection must not materialize a paged bytecode pool"
+    );
 }

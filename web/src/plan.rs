@@ -140,6 +140,8 @@ pub(crate) struct Facts {
     pub(crate) filtered_rows: Cell<bool>,
     pub(crate) range_selection: Cell<bool>,
     pub(crate) fixed_text_range: Cell<bool>,
+    // Whether a fixed button range reads state, absent without such ranges.
+    pub(crate) fixed_buttons: Cell<Option<bool>>,
     pub(crate) range_prior: Cell<bool>,
     pub(crate) filtered_text: Cell<bool>,
     pub(crate) covered_regions: Cell<bool>,
@@ -180,6 +182,7 @@ pub(crate) struct Facts {
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
     pub(crate) changing_slots: OnceCell<BTreeSet<u32>>,
     pub(crate) length_stops: OnceCell<crate::bindings::stops::Stops>,
+    pub(crate) color_literals: RefCell<BTreeMap<u32, crate::option_color::Literals>>,
     pub(crate) fixed_values: RefCell<BTreeMap<(u32, u32), Option<exact_plan::Value>>>,
     pub(crate) bodies: Cell<crate::active::Bodies>,
     pub(crate) slot_reads: RefCell<BTreeMap<(u32, u32), BTreeSet<u32>>>,
@@ -192,6 +195,7 @@ pub(crate) struct Facts {
     pub(crate) commands: OnceCell<crate::commands::Selection>,
     pub(crate) controlled: OnceCell<bool>,
     pub(crate) direct_form: OnceCell<bool>,
+    mouse_record: OnceCell<bool>,
     pub(crate) derive_transaction: OnceCell<bool>,
     pub(crate) dynamic_setter: Cell<bool>,
     pub(crate) changing_mode: OnceCell<bool>,
@@ -215,6 +219,7 @@ pub(crate) struct Facts {
     pub(crate) keyed_resources: OnceCell<bool>,
     pub(crate) bound_split: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,
+    pub(crate) has_tabpanel: OnceCell<bool>,
     pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: Rc<OnceCell<bool>>,
     pub(crate) url_input: Rc<[OnceCell<Option<crate::url_inputs::Input>>; 2]>,
@@ -386,6 +391,13 @@ impl<'p> Plan<'p> {
         let mut plan = self.selection();
         plan.timers.selected = Some(ids);
         plan
+    }
+
+    pub(crate) fn takes_mouse_record(&self) -> bool {
+        *self
+            .facts
+            .mouse_record
+            .get_or_init(|| self.plan.takes_mouse_record())
     }
 
     pub(crate) fn handler(&self, id: HandlersId) -> std::borrow::Cow<'_, HandlersRow> {

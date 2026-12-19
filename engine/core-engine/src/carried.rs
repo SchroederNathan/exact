@@ -134,73 +134,71 @@ pub(super) fn separator_role(
     .then_some(exact_scene::Role::Separator as u32)
 }
 
-/// Carried video media state for `<video>` nodes (`LLP 1042`).
+/// Audio shares the source and transport flags of its VideoMedia row.
 #[cfg(exact_native)]
-pub(super) struct VideoRow {
-    pub(super) flags: u32,
-    pub(super) src: String,
-}
-
-/// Read `<video>` playback attributes from carried columns (skipping `<audio>` nodes).
-#[cfg(exact_native)]
-pub(super) fn video_props(properties: &exact_core::scene_delta::Properties) -> Option<VideoRow> {
+pub(super) fn publish_media(
+    sides: &mut exact_scene::Sides,
+    node: u32,
+    properties: &exact_core::scene_delta::Properties,
+    fit: u32,
+) -> Result<(), exact_core::CoreFault> {
     use exact_core::scene_delta::{columns::Value, StringProperty};
     use exact_core_plan::vocab::PropId;
+    let Some(set) = properties.carried() else {
+        return Ok(());
+    };
     if properties
-        .owned(StringProperty::SemanticTag)
-        .ok()
-        .flatten()
-        .as_deref()
-        == Some("audio")
+        .string(StringProperty::SemanticTag)
+        .is_some_and(|tag| tag == "audio")
     {
-        return None;
+        #[cfg(not(exact_audio))]
+        return Ok(());
+        #[cfg(exact_audio)]
+        {
+            let number = |id: PropId| match set.get(id as u16) {
+                Some(Value::Float(bits)) if f64::from_bits(*bits).is_finite() => {
+                    f64::from_bits(*bits) as f32
+                }
+                Some(Value::Int(n)) => *n as f32,
+                _ => 1.,
+            };
+            let volume = number(PropId::Volume).clamp(0., 1.);
+            let rate = number(PropId::PlaybackRate).clamp(0.25, 4.);
+            crate::publication::side(sides, exact_scene::AudioPlayback::new(node, volume, rate));
+        }
     }
-    let set = properties.carried()?;
     let src = match set.get(PropId::Src as u16) {
-        Some(Value::Str(s)) => s.try_string().ok()?,
+        Some(Value::Str(s)) => s.try_string()?,
         _ => String::new(),
     };
-    let is_url = src.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    });
-    let has_other_scheme = !is_url
-        && src.split_once(':').is_some_and(|(scheme, _)| {
-            !scheme.is_empty()
-                && !scheme.contains('/')
-                && scheme
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        });
-    let bundled = !src.is_empty() && !is_url && !has_other_scheme;
-    let flags = video_flags(set.as_ref(), bundled);
-    Some(VideoRow { flags, src })
+    let flags = video_flags(set.as_ref(), &src);
+    crate::publication::insert(sides, exact_scene::VideoMedia::new(node, flags, fit), src);
+    Ok(())
 }
 
 #[cfg(any(test, exact_native))]
-fn video_flags(set: &dyn exact_core::scene_delta::columns::Set, bundled: bool) -> u32 {
+fn video_flags(set: &dyn exact_core::scene_delta::columns::Set, src: &str) -> u32 {
     use exact_core::scene_delta::columns::Value;
     use exact_core_plan::vocab::PropId;
-    let flag = |id: PropId, bit: u32| -> u32 {
-        if matches!(set.get(id as u16), Some(Value::Bool(true))) {
-            bit
-        } else {
-            0
-        }
-    };
+    let has_scheme = src.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    });
+    let bundled = !src.is_empty() && !has_scheme;
+    let enabled = |id: PropId| matches!(set.get(id as u16), Some(Value::Bool(true)));
     let paused = match set.get(PropId::Paused as u16) {
         Some(Value::Bool(v)) => *v,
-        _ => match set.get(PropId::Autoplay as u16) {
-            Some(Value::Bool(v)) => !*v,
-            // Match HTML <video> default: paused unless playback is requested via `paused=false` or `autoplay=true`.
-            _ => true,
-        },
+        // Media starts paused unless the app requests playback.
+        _ => !enabled(PropId::Autoplay),
     };
     u32::from(paused)
-        | flag(PropId::Loop, 1 << 1)
-        | flag(PropId::Muted, 1 << 2)
-        | flag(PropId::Playsinline, 1 << 3)
+        | (u32::from(enabled(PropId::Loop)) << 1)
+        | (u32::from(enabled(PropId::Muted)) << 2)
+        | (u32::from(enabled(PropId::Playsinline)) << 3)
         | (u32::from(bundled) << 4)
-        | flag(PropId::Controls, 1 << 5)
+        | (u32::from(enabled(PropId::Controls)) << 5)
 }
 
 #[cfg(test)]
@@ -744,10 +742,18 @@ pub(super) fn transform_row(
     if let Some(paint) = paint {
         // Keep the same policy and keys. The next change starts at the model
         // value reached during direct manipulation, including a reversal.
+        if let Some(list) = paint.transition {
+            list.apply(&mut policy);
+        }
         if paint.skip_transition[0] {
-            policy.timing = Default::default();
-            policy.background = Default::default();
-            policy.rotate = Default::default();
+            // Distinguish none from a zero-duration linear transition.
+            let disabled = exact_scene::TransitionTiming {
+                curve: u32::MAX,
+                ..Default::default()
+            };
+            policy.timing = [disabled; 4];
+            policy.background = disabled;
+            policy.rotate = disabled;
         }
         if let Some(duration) = paint.layout_duration {
             policy.layout.duration = duration;
@@ -890,14 +896,7 @@ pub(super) fn keyframe_anim_row(
     let Some(paint) = paint else {
         return Ok(None);
     };
-    let enter = paint
-        .owned_enter_anims
-        .as_ref()
-        .map_or(paint.enter_anims, |l| l.entries());
-    let exit = paint
-        .owned_exit_anims
-        .as_ref()
-        .map_or(paint.exit_anims, |l| l.entries());
+    let [enter, exit] = &paint.animations;
     if enter.is_empty() && exit.is_empty() {
         return Ok(None);
     }
@@ -945,15 +944,8 @@ pub(super) fn keyframe_anim_row(
     };
     let enter_wire = map_entries(enter);
     let exit_wire = map_entries(exit);
-    let flags = (if !enter_wire.is_empty() {
-        anim_flag::HAS_ENTER
-    } else {
-        0
-    }) | (if !exit_wire.is_empty() {
-        anim_flag::HAS_EXIT
-    } else {
-        0
-    });
+    let flags = u32::from(!enter_wire.is_empty()) * anim_flag::HAS_ENTER
+        | u32::from(!exit_wire.is_empty()) * anim_flag::HAS_EXIT;
     let wire = encode_base64_wire(&enter_wire, &exit_wire)
         .map_err(|e| format!("node {node} keyframe animation wire encoding failed: {e}"))?;
     Ok(Some((exact_scene::KeyframeAnim::new(node, flags), wire)))
@@ -993,12 +985,14 @@ pub(super) fn merge_sides(dst: &mut exact_scene::Sides, src: exact_scene::Sides)
 }
 
 /// Diff a single rebuilt node's side rows (`now`) against `held`, recording upserts in `rows`
-/// and removals in `removals`. Returns the number of side tables compared.
+/// and removals in `removals`. Drain the scratch rows used by an in-place edit. Structural
+/// changes keep their rebuilt rows to install after validation. Count the tables compared.
 pub(super) fn diff_node_sides(
     key: u64,
     keep_order: bool,
     held: &exact_scene::Sides,
-    now: &exact_scene::Sides,
+    now: &mut exact_scene::Sides,
+    drain: bool,
     rows: &mut exact_scene::Sides,
     removals: &mut Vec<exact_scene::Removal>,
 ) -> u64 {
@@ -1006,25 +1000,37 @@ pub(super) fn diff_node_sides(
         key: u64,
         keep_order: bool,
         held: &'a exact_scene::Sides,
-        now: &'a exact_scene::Sides,
+        now: &'a mut exact_scene::Sides,
+        drain: bool,
         rows: &'a mut exact_scene::Sides,
         removals: &'a mut Vec<exact_scene::Removal>,
         compared: u64,
     }
     impl exact_scene::Visit for Changed<'_> {
         fn side<R: exact_scene::Side>(&mut self) {
-            if !R::BY_NODE || self.keep_order && R::TABLE == exact_scene::Table::PaintOrder {
+            if !R::BY_NODE {
                 return;
             }
-            let (held_map, now_map) = (R::of(self.held), R::of(self.now));
+            let (held_map, now_map) = (R::of(self.held), R::of_mut(self.now));
             if held_map.is_empty() && now_map.is_empty() {
                 return;
             }
+            if self.keep_order && R::TABLE == exact_scene::Table::PaintOrder {
+                if self.drain {
+                    now_map.remove(&self.key);
+                }
+                return;
+            }
             self.compared += 1;
-            let (held, now) = (held_map.get(&self.key), now_map.get(&self.key));
+            let held = held_map.get(&self.key);
+            let now = if self.drain {
+                now_map.remove(&self.key).map(alloc::borrow::Cow::Owned)
+            } else {
+                now_map.get(&self.key).map(alloc::borrow::Cow::Borrowed)
+            };
             match (held, now) {
-                (_, Some(row)) if held != Some(row) => {
-                    R::of_mut(self.rows).insert(self.key, row.clone());
+                (_, Some(row)) if held != Some(row.as_ref()) => {
+                    R::of_mut(self.rows).insert(self.key, row.into_owned());
                 }
                 (Some(_), None) => self
                     .removals
@@ -1038,6 +1044,7 @@ pub(super) fn diff_node_sides(
         keep_order,
         held,
         now,
+        drain,
         rows,
         removals,
         compared: 0,
@@ -1117,7 +1124,7 @@ pub(super) fn pointer_target(
             if b.kind != BindingKind::Style || b.id != exact_schema::StyleId::Cursor as u16 {
                 return None;
             }
-            exact_core_plan::direct(plan.code(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
+            exact_core_plan::direct(&plan.code_at(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
         })
         .unwrap_or("");
     if down | motion | up != 0 || !cursor.is_empty() {
@@ -1129,6 +1136,9 @@ pub(super) fn pointer_target(
     }
 }
 
+#[cfg(exact_mac_markdown)]
+pub(crate) mod markdown;
+
 #[cfg(not(exact_core_no_std))]
 pub(super) fn markdown_text(text: &str) -> String {
     exact_markdown::pieces(text)
@@ -1137,8 +1147,13 @@ pub(super) fn markdown_text(text: &str) -> String {
         .collect()
 }
 
-pub(super) fn markdown(properties: &exact_core::scene_delta::Properties) -> bool {
+pub(super) fn markdown<const SELECT: u32>(
+    properties: &exact_core::scene_delta::Properties,
+) -> bool {
     use exact_core::scene_delta::columns::Value;
+    if SELECT & exact_core_plan::CARRIED == 0 {
+        return false;
+    }
     properties
         .carried()
         .and_then(|set| match set.get(exact_schema::PropId::Markup as u16)? {
@@ -1165,25 +1180,20 @@ pub(super) fn target_prop(properties: &exact_core::scene_delta::Properties) -> O
     }
 }
 
-pub(super) fn control_type_of<const DATA: bool, const SELECT: u32>(
-    plan: &exact_plan::Plan,
-    sites: &crate::publication::Sites<SELECT>,
-    session: &exact_core_plan::Session<DATA, SELECT>,
-    id: exact_core::SlotId,
-) -> Option<String> {
-    let row = session.reader().get(id)?;
-    if let Some(set) = row.properties.carried() {
-        if let Some(exact_core::scene_delta::columns::Value::Str(s)) =
-            set.get(exact_core_plan::vocab::PropId::Type as u16)
-        {
-            if let Ok(t) = s.try_string() {
-                return Some(t);
-            }
-        }
+pub(super) fn control_is(
+    properties: Option<&exact_core::scene_delta::Properties>,
+    fallback: Option<&str>,
+    kind: &str,
+) -> bool {
+    use exact_core::scene_delta::columns::Value;
+    let set = properties.and_then(|p| p.carried());
+    match set
+        .as_ref()
+        .and_then(|s| s.get(exact_core_plan::vocab::PropId::Type as u16))
+    {
+        Some(Value::Str(s)) => s.with_str(|value| value.eq_ignore_ascii_case(kind)),
+        _ => fallback.is_some_and(|value| value.eq_ignore_ascii_case(kind)),
     }
-    sites
-        .site(session.core(), id)
-        .and_then(|(_, site)| site.control(plan).map(str::to_owned))
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -1256,12 +1266,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .or_else(|| session.reader().resolve(node))?;
         let core = session.core();
         let (_, site) = self.view.sites.site(core, id)?;
-        let key = core
-            .repeated_row(id)
-            .and_then(|row| match row.fields().first() {
-                Some(exact_core::keyed::Scalar::Utf8(key)) => Some(key.clone()),
-                _ => None,
-            });
+        let key = core.repeated_row(id).and_then(|row| match row.key(0) {
+            Some(exact_core::keyed::Scalar::Utf8(key)) => Some(key.clone()),
+            _ => None,
+        });
         Some((site.declaration, key))
     }
 
@@ -1284,7 +1292,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 let parent = reader.get(id)?.layout?.parent?;
                 let list = self.view.numbers.held(parent)?;
-                let key = match core.repeated_row(id)?.fields().first()? {
+                let key = match core.repeated_row(id)?.key(0)? {
                     exact_core::keyed::Scalar::Utf8(key) => key,
                     _ => return None,
                 };

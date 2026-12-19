@@ -61,7 +61,7 @@ final class SceneScroll: SceneScrollBase {
     return super.focusItems(in: rect)
   }
 }
-final class SceneControl: UIControl {
+final class SceneControl: SceneControlBase {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
     refreshGradient(self as UIView)
@@ -220,14 +220,84 @@ extension SessionView {
     return true
   }
   func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
-    // Boxes and controls get their style before their new bounds. Use the size
-    // from the same publication as the clip and paint, even on first mount.
+    // Style can precede placement. Take the size from the same publication as the clip and paint.
     var bounds = view.bounds
-    if view is SceneBox || view is SceneControl, let node = snapshot?.node(id) {
+    if view is SceneBox || view is SceneControl || isVectorViewHook(self, view)
+      || isNativeViewHook(self, view),
+      let node = snapshot?.node(id)
+    {
       bounds.size = node.frame.size
     }
     return bounds
   }
+
+  #if NAV_CHROME && VIEWPORT && SCROLL
+    // Compare scene coordinates before pixel snapping. Style can run before
+    // placement, and a change in title height can leave native bounds unchanged.
+    private func fullListClip(_ id: UInt32, _ clip: ExactSceneClipRect) -> Bool {
+      guard clip.x == 0, clip.y == 0, let size = snapshot?.node(id)?.frame.size else {
+        return false
+      }
+      return CGFloat(clip.width) == size.width && CGFloat(clip.height) == size.height
+    }
+
+    // UIKit drives both title sizes from the list under the bar. Extend only
+    // at aligned safe edges so the adjusted inset keeps the rows in place.
+    func titleBacking(_ id: UInt32, _ parent: UIView, _ rect: CGRect) -> CGRect {
+      guard rect.minY > 0, parent is SceneContent, let route = UInt32(exactly: parent.tag),
+        let row = chrome(route), row.large == 1, row.scroll == id, row.bar != 2, row.mode != 2,
+        !viewportCover, rect.minY == parent.safeAreaInsets.top,
+        let clip: ExactSceneClipRect = snapshot?.row(id, .cliprect),
+        fullListClip(id, clip)
+      else { return rect }
+      if (parent.next as? UIViewController)?.inPresentedSheet == true { return rect }
+      if (snapshot?.row(id, .scrollpolicy) as ExactSceneScrollPolicy?) != nil { return rect }
+      if let paint: ExactScenePaint = snapshot?.row(id, .paint), hasCornerRadii(paint) {
+        return rect
+      }
+      let bottom = parent.bounds.height
+      // At 3x, adding the snapped origin and height can round differently
+      // from subtracting the safe inset, even at the same physical pixel.
+      let safeBottom = bottom - parent.safeAreaInsets.bottom
+      let edge = abs(rect.maxY - safeBottom) <= bottom.ulp ? bottom : rect.maxY
+      return CGRect(x: rect.minX, y: 0, width: rect.width, height: edge)
+    }
+
+    // The choice of a navigation list and its clip can change with no layout delta.
+    func addTitleFrames(_ revision: Revision, _ frames: inout [UInt32]) {
+      func candidate(_ id: UInt32) {
+        guard let list = views[id] as? SceneScroll, let parent = list.superview as? SceneContent,
+          let route = UInt32(exactly: parent.tag), let row = chrome(route),
+          row.large == 1, row.scroll == id
+        else { return }
+        frames.append(id)
+      }
+      for row in revision.chrome {
+        let old = chrome(row.node)
+        if old?.large == row.large && old?.bar == row.bar && old?.mode == row.mode
+          && old?.scroll == row.scroll
+        {
+          continue
+        }
+        if let old, old.large == 1, old.scroll != 0 { frames.append(old.scroll) }
+        if row.large == 1 && row.scroll != 0 { frames.append(row.scroll) }
+      }
+      for row in revision.clips { candidate(row.node) }
+      for row in revision.paints { candidate(row.node) }
+      for row in revision.scroll_policies { candidate(row.node) }
+      for row in revision.removals {
+        let id = UInt32(truncatingIfNeeded: row.key)
+        if row.table == SceneTable.chrome.rawValue {
+          if let old = chrome(id), old.large == 1, old.scroll != 0 { frames.append(old.scroll) }
+        } else if row.table == SceneTable.cliprect.rawValue
+          || row.table == SceneTable.paint.rawValue
+          || row.table == SceneTable.scrollpolicy.rawValue
+        {
+          candidate(id)
+        }
+      }
+    }
+  #endif
 
   func clip(_ id: UInt32, _ view: UIView) {
     let (r, scroll): (ExactSceneClipRect?, SceneScroll?) = (
@@ -245,6 +315,11 @@ extension SessionView {
     }
     let painted: ExactScenePaint? = snapshot?.row(id, .paint)
     let rounded = painted.map { hasCornerRadii($0) } ?? false
+    #if NAV_CHROME && VIEWPORT && SCROLL
+      if !rounded, scroll?.superview is SceneContent, fullListClip(id, r) {
+        return clearClip()
+      }
+    #endif
     #if BOX_PAINT
       if let scroll,
         scroll.clipsToBounds && r.x == 0 && r.y == 0
@@ -518,11 +593,9 @@ extension SessionView {
     }
     return result
   }
-  func refreshAppearance() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
+  func refreshStyles() {
     for id in Set(views.keys).union(layers.keys) { style(id) }
+    refreshRadioGroups(self)
     refreshHeaderGrounds(self)
     refreshMaterialAppearanceHook(self)
     refreshBoxShadowAppearanceHook(self)
@@ -730,30 +803,22 @@ func roundedBoxPath(
   b.close()
   return b.cgPath
 }
-@inline(__always)
 private func clipVideoCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
-@inline(__always)
 private func clipNativeViewCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
-@inline(__always)
 private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-@inline(__always)
+private func isVectorViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 @inline(__always) private func paintInspectorSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func paintFitSheet<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func refreshRadioGroups<T: UIView>(_: T) {}
 @inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
-@inline(__always)
 private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}
-@inline(__always)
 private func presentsTransforms<T: UIView>(_: T) -> Bool { false }
-@inline(__always)
 private func boxShadowFaceHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always)
 private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
-@inline(__always)
 private func refreshBoxShadowAppearanceHook<T: UIView>(_: T) {}
-@inline(__always)
 private func refreshMotionAppearanceHook<T: UIView>(_: T) {}
-@inline(__always)
 private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func isInlineLabel<T: UIView>(_: T) -> Bool { false }
@@ -770,17 +835,13 @@ private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
 typealias LayerPaint = (paint: ExactScenePaint, patterns: UInt32, size: CGSize, scheme: Int)
 typealias BorderStroke = (Int, CAShapeLayer, CAShapeLayer) -> Void
 
-@inline(__always)
 private func borderPatternsHook<T: UIView>(_: T, _: ExactScenePaint) -> UInt32 { 0 }
 
-@inline(__always)
 private func borderStrokeHook<T: UIView>(
   _: T, _: ExactScenePaint, _: UInt32, _: CGSize, _: [CGFloat], _: Radii
 ) -> BorderStroke? { nil }
-@inline(__always)
 private func adjustInspectorPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
 
-@inline(__always)
 private func adjustSidebarPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
 
 @inline(__always) private func paintGroupedLines<T: UIView>(_: T, _: UInt32) {}

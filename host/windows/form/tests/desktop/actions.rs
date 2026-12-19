@@ -209,3 +209,141 @@ unsafe fn inspect(button: HWND, pid: u32) -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone on Windows with the form window hidden"]
+fn seeded_search_finds_the_first_and_last_windows_text_ranges() -> Result<()> {
+    reflow::run(include_str!("../../letter.contract"), Trial::Search)
+}
+
+pub(super) unsafe fn check_search(window: &Window) -> Result<()> {
+    assert!(!IsWindowVisible(window.hwnd).as_bool());
+    window.activate(1);
+    let note = &window.children().fields[1];
+    let store = note.store();
+    let text: ITextProvider2 = note
+        .automation()
+        .GetPatternProvider(UIA_TextPattern2Id)?
+        .cast()?;
+    // The first block ends inside the first fox going forward and
+    // starts inside the last fox going backward.
+    let left = "a".repeat(4099);
+    let right = "b".repeat(4096);
+    let middle = "é🦊".repeat(4096);
+    let draft = format!("{left}🦊Oak{middle}🦊OAK{right}");
+    store.navigate(exact_windows_editor::tsf::Motion::SelectAll, false)?;
+    store.insert(&draft)?;
+    let full = text.DocumentRange()?;
+    let needle = "🦊oak".into();
+    assert!(full.FindText(&needle, false, false).is_err());
+    let first = full.FindText(&needle, false, true)?;
+    let last = full.FindText(&needle, true, true)?;
+    assert_eq!(first.GetText(-1)?.to_string(), "🦊Oak");
+    assert_eq!(last.GetText(-1)?.to_string(), "🦊OAK");
+    let inside = full.Clone()?;
+    inside.MoveEndpointByRange(
+        TextPatternRangeEndpoint_Start,
+        &first,
+        TextPatternRangeEndpoint_End,
+    )?;
+    inside.MoveEndpointByRange(
+        TextPatternRangeEndpoint_End,
+        &last,
+        TextPatternRangeEndpoint_Start,
+    )?;
+    assert!(inside.FindText(&needle, true, true).is_err());
+    let long = inside.FindText(&middle.as_str().into(), false, false)?;
+    assert_eq!(long.GetText(-1)?.to_string(), middle);
+    first.Select()?;
+    store.insert("elm")?;
+    assert_eq!(last.GetText(-1)?.to_string(), "🦊OAK");
+    assert!(full
+        .FindText(&needle, false, true)?
+        .Compare(&last)?
+        .as_bool());
+    assert!(store.undo()?);
+    assert!(full
+        .FindText(&needle, false, true)?
+        .Compare(&first)?
+        .as_bool());
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_drag_ends_where_the_button_lifts() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("Weekend plans", "red green blue")
+        .replace("A walk by the river?", "red green blue");
+    reflow::run(&source, Trial::Drag)
+}
+
+pub(super) unsafe fn check_release(window: &Window, events: &Receiver<Event>) -> Result<()> {
+    for (index, field) in window.children().fields.iter().enumerate() {
+        window.activate(index);
+        let hwnd = field.hwnd;
+        let store = field.store();
+        let position = |offset| -> Result<LPARAM> {
+            store.select_span(offset..offset)?;
+            field.handle(window, WM_PAINT, WPARAM(0), LPARAM(0))?;
+            let r = caret(hwnd)?;
+            Ok(LPARAM(
+                ((r.top + r.bottom) as isize / 2) << 16 | r.left as isize,
+            ))
+        };
+        let (red, green, blue) = (position(1)?, position(6)?, position(12)?);
+        let pointer = |msg, at| -> Result<_> {
+            field.handle(window, msg, WPARAM(usize::from(msg != WM_LBUTTONUP)), at)?;
+            Ok(store.selection())
+        };
+        assert_eq!(pointer(WM_LBUTTONDOWN, red)?, 1..1);
+        assert_eq!(pointer(WM_MOUSEMOVE, green)?, 1..6);
+        assert_eq!(pointer(WM_LBUTTONUP, blue)?, 1..12);
+        assert_ne!(GetCapture(), hwnd);
+        assert_eq!(pointer(WM_LBUTTONDBLCLK, green)?, 4..10);
+        assert_eq!(pointer(WM_LBUTTONUP, red)?, 0..10);
+        assert_ne!(GetCapture(), hwnd);
+        field.handle(window, WM_CHAR, WPARAM('X' as usize), LPARAM(1))?;
+        assert_eq!(store.value()?, "Xblue");
+        assert_eq!(field.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        assert_eq!(store.value()?, "red green blue");
+        assert_eq!(store.selection(), 0..10);
+        assert_eq!(pointer(WM_LBUTTONDOWN, blue)?, 12..12);
+        store.select_span(0..3)?;
+        assert_eq!(pointer(WM_LBUTTONUP, green)?, 0..3);
+        assert_ne!(GetCapture(), hwnd);
+        assert_eq!(pointer(WM_LBUTTONDOWN, green)?, 6..6);
+        field.handle(window, WM_CHAR, WPARAM('Y' as usize), LPARAM(1))?;
+        assert_eq!(pointer(WM_MOUSEMOVE, red)?, 7..7);
+        assert_ne!(GetCapture(), hwnd);
+        assert_eq!(pointer(WM_LBUTTONUP, blue)?, 7..7);
+        let edits: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Edit(edit) => Some(edit.replaced),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edits, [0..10, 0..1, 6..6]);
+
+        // Release and timer messages can arrive without a final mouse move.
+        field.set_limit(None);
+        store.select_span(0..15)?;
+        let text = if index == 0 {
+            "W".repeat(512)
+        } else {
+            "abc\n".repeat(100)
+        };
+        field.transfer_with(window, WM_PASTE, |_| Ok(Some(text)))?;
+        settle(hwnd)?;
+        check_drag(window, index)?;
+        assert_eq!(
+            events
+                .try_iter()
+                .filter(|e| matches!(e, Event::Edit(_)))
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}

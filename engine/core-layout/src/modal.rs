@@ -4,46 +4,6 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 
-/// `driver_flex_without_inline` for a plan no flex container of which is a column: it
-/// links nothing that lays a column out again from the layout it kept.
-pub fn driver_rows_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.flex = exact_layout_flex::measured_row_factory;
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// `driver_flex_buttons_without_inline` for a plan no flex container of which is a column.
-pub fn driver_rows_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    rows_with_buttons(false)
-}
-
-/// `driver_grid_flex_without_inline` for a plan no flex container of which is a column.
-pub fn driver_grid_rows_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.flex = exact_layout_flex::measured_row_factory;
-    table::register_grid_and_table(&mut reg);
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// `driver_all_without_inline` for a plan no flex container of which is a column.
-pub fn driver_grid_rows_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    rows_with_buttons(true)
-}
-
-#[inline(always)]
-fn rows_with_buttons(grid: bool) -> Box<dyn LayoutDriver> {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        Some(exact_layout_flex::measured_row_factory),
-        grid,
-        buttons.clone(),
-    );
-    Box::new(CoreLayoutDriver::new(reg, Some(buttons)))
-}
-
 /// The box a root is laid out in: its viewport, positioned so that it is the containing
 /// block of a box with no positioned box above it.
 pub(crate) fn viewport_style(space: Constraints) -> BoxStyle {
@@ -235,7 +195,7 @@ impl CoreLayoutDriver {
         Ok(())
     }
 
-    pub(super) fn dom_offset(&self, meta: &NodeMeta) -> LayoutPoint {
+    pub(super) fn dom_offset(&self, slot: SlotId, meta: &NodeMeta) -> LayoutPoint {
         let Some(parent) = meta.parent else {
             return meta.placed_offset;
         };
@@ -246,7 +206,7 @@ impl CoreLayoutDriver {
                 let Some(pm) = self.nodes.find(&slot_key(p)) else {
                     break;
                 };
-                let step = self.dom_offset(pm);
+                let step = self.dom_offset(p, pm);
                 origin = LayoutPoint {
                     x: origin.x + step.x,
                     y: origin.y + step.y,
@@ -262,7 +222,14 @@ impl CoreLayoutDriver {
             };
         }
         let dom_parent_key = self.key_of(parent);
-        if meta.placed_parent == dom_parent_key {
+        // A mounted controller already places the pane. Subtracting intervening
+        // static boxes again moves its content outside the controller.
+        if meta.placed_parent == dom_parent_key
+            || self
+                .observations
+                .as_ref()
+                .is_some_and(|s| s.owners.contains_key(&slot))
+        {
             return meta.placed_offset;
         }
         if let Some(anon) = self.table_anon_offset(meta.placed_parent, parent) {
@@ -282,7 +249,7 @@ impl CoreLayoutDriver {
                 break;
             }
             let at = if p_meta.parent.is_none() || p_meta.viewport().is_some() {
-                self.dom_offset(p_meta)
+                self.dom_offset(p_slot, p_meta)
             } else {
                 p_meta.placed_offset
             };
@@ -338,8 +305,11 @@ impl CoreLayoutDriver {
                 meta.participates = true;
                 meta.size = geometry.size;
                 meta.baseline = geometry.baselines.first.unwrap_or(geometry.size.height);
-                meta.interior = box_interior(geometry, meta.kind).map(Box::new);
-                meta.first_baseline = meta.first_line.as_ref().map_or(0, |c| c.get());
+                meta.interior = box_interior(geometry, meta.kind).map(Rc::new);
+                meta.first_baseline = meta
+                    .key
+                    .and_then(|key| self.job.tree().measured_leaf(key))
+                    .map_or(0, |leaf| leaf.first_line());
             }
             if let Some((parent, offset)) = placement {
                 let placed = parent.map(|(key, _)| key);

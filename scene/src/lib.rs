@@ -17,6 +17,7 @@ pub(crate) mod no_std_prelude {
         vec::Vec,
     };
 }
+#[cfg(any(exact_scene_admission, test))]
 use alloc::collections::BTreeMap;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -70,6 +71,8 @@ mod entry_index;
 mod producer;
 mod read;
 pub mod reorder_payload;
+#[cfg(any(test, exact_chunked_rows))]
+mod rows;
 pub use reorder_payload::{
     parse_reorder_drop_payload, ReorderDropPayload, REORDER_DROP_MAX_PAYLOAD_BYTES,
 };
@@ -112,32 +115,16 @@ scene_headers!(NATIVE_C_HEADER, NATIVE_SWIFT, "-native");
 scene_headers!(NATIVE_IMAGES_C_HEADER, NATIVE_IMAGES_SWIFT, "-images-native");
 
 #[cfg(feature = "native_headers")]
+pub fn audio_headers(selection: (bool, bool, bool, bool)) -> (&'static str, &'static str) {
+    include!(concat!(env!("OUT_DIR"), "/audio_headers.rs"))
+}
+
+#[cfg(feature = "native_headers")]
 pub const ADMISSION_HEADERS: [(&str, &str); 2] =
     [scene_header_pair!("-admission"), scene_header_pair!("-images-admission")];
 
 #[cfg(feature = "native_headers")]
-pub const VECTORS_HEADERS: [(&str, &str); 4] = [
-    scene_header_pair!("-vectors"),
-    scene_header_pair!("-vectors-typography"),
-    scene_header_pair!("-vectors-native"),
-    scene_header_pair!("-vectors-admission"),
-];
-
-#[cfg(feature = "native_headers")]
-pub const TIER2_VECTORS_HEADERS: [(&str, &str); 4] = [
-    scene_header_pair!("-vectors-tier2"),
-    scene_header_pair!("-vectors-typography-tier2"),
-    scene_header_pair!("-vectors-native-tier2"),
-    scene_header_pair!("-vectors-admission-tier2"),
-];
-
-#[cfg(feature = "native_headers")]
-pub const TIER2_HEADERS: [(&str, &str); 4] = [
-    scene_header_pair!("-tier2"),
-    scene_header_pair!("-typography-tier2"),
-    scene_header_pair!("-native-tier2"),
-    scene_header_pair!("-admission-tier2"),
-];
+scene_catalogues!("");
 
 #[cfg(exact_native)]
 mod presented_stack;

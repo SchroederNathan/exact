@@ -7,6 +7,8 @@ use exact_image_api::ImageSize;
 pub(super) struct Surface<'a> {
     pub view: View<'a>,
     pub media: Option<&'a crate::host::Media>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub collection_modal: Option<u64>,
     pub nav: &'a Navigation,
     pub engine: &'a CoreEngine,
     pub presented: Option<&'a Painted>,
@@ -44,6 +46,10 @@ pub(super) trait Backend {
         Err("Guarded windows require a desktop session".into())
     }
     #[cfg(feature = "account")]
+    fn recovery(&mut self) -> Option<origin::startup::Prompt> {
+        None
+    }
+    #[cfg(feature = "account")]
     fn screen(&self) -> account::Screen {
         account::Screen::Fixed
     }
@@ -76,8 +82,10 @@ pub(super) trait Backend {
     }
     fn settle(&mut self) -> Result<(), String>;
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, _: u32, _: &str) -> Result<bool, String> {
-        Ok(false)
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String>;
+    #[cfg(feature = "origin")]
+    fn take_change(&mut self, _: Target, _: u64) -> Option<String> {
+        None
     }
     fn input(&mut self, action: Action) -> Result<(), String>;
     #[cfg(feature = "transfers")]
@@ -91,7 +99,7 @@ pub(super) trait Backend {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         Vec::new()
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         Vec::new()
     }
     fn deadline(&mut self) -> Option<f64> {
@@ -151,6 +159,8 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: self.view(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            collection_modal: None,
             media: self.media.as_deref(),
             nav: &self.navigation,
             engine: self.engine(),
@@ -192,8 +202,8 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         self.advance_height(ms)
     }
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, node: u32, wire: &str) -> Result<bool, String> {
-        let delivered = self.engine.pick_files(node, wire)?;
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let delivered = self.engine.pick_files(target.node, wire)?;
         if delivered {
             self.settle()?;
         }
@@ -276,7 +286,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.engine.choose(t.node, &choice)?;
                 self.settle()
             }
-            Action::Submit(t) => self.submit(t.node),
+            Action::Submit(t, _) => self.submit(t.node),
             Action::Editor(t, serial, entered) => self.editor_focus(
                 crate::host::Editor {
                     node: t.node,
@@ -296,7 +306,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         std::mem::take(&mut self.view_commands)
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         self.take_native_aim()
     }
     fn deadline(&mut self) -> Option<f64> {
@@ -305,7 +315,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         let due = activity::next_deadline(self.activities.as_deref_mut(), due);
         #[cfg(feature = "wall-clock")]
         if let Some(clock) = &self.wall {
-            return Some(due.map_or(clock.next, |at| at.min(clock.next)));
+            return clock.poll.deadline(due);
         }
         due
     }

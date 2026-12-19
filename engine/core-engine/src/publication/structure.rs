@@ -53,17 +53,6 @@ struct Fresh {
     item: Item,
 }
 
-#[test]
-fn created_rows_do_not_reserve_a_set_of_side_tables_per_node() {
-    use core::mem::size_of;
-    let payload = size_of::<(SlotId, Item)>();
-    let reserved = size_of::<Fresh>();
-    assert!(
-        reserved <= payload,
-        "a fresh node reserves {reserved} bytes for {payload} bytes of identity and item"
-    );
-}
-
 /// A structural revision's rows, held beside the last projection until it is published.
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Built {
@@ -91,6 +80,8 @@ pub(crate) struct Built {
     #[cfg(exact_native)]
     nav_updates: Vec<(u32, crate::native::NavUpdate)>,
     #[cfg(exact_native)]
+    nav_unchanged: bool,
+    #[cfg(exact_native)]
     dialog_updates: Vec<(u32, crate::native::DialogEntry)>,
     #[cfg(exact_native)]
     has_dialogs: bool,
@@ -105,116 +96,6 @@ pub(crate) struct Built {
 
 use exact_core::scene_delta::TextNode;
 use exact_scene::Node;
-
-#[cfg(all(test, exact_native))]
-#[test]
-fn structural_rows_keep_their_storage_through_native_publication() {
-    let mut built = Built::default();
-    let fresh = built.fresh_rows.get_or_insert_with(Box::default);
-    fresh.texts.insert(2, (Default::default(), "Inbox".into()));
-    let address = fresh.texts[&2].1.as_ptr();
-    built
-        .rows
-        .labels
-        .insert(1, (Default::default(), "Unread".into()));
-    let (_, rows, _) = built.native_change();
-    assert_eq!(rows.labels[&1].1, "Unread");
-    assert_eq!(rows.texts[&2].1.as_ptr(), address, "copied the new text");
-    let copy = rows.clone();
-    assert_ne!(copy.texts[&2].1.as_ptr(), address);
-    built.retain_native_rows(rows);
-    assert_eq!(built.fresh_rows.unwrap().texts[&2].1.as_ptr(), address);
-}
-
-#[test]
-fn structural_rows_move_whole_tables_into_empty_destinations() {
-    let mut rows = Sides::default();
-    for n in 1..=64 {
-        rows.texts.insert(n, (Default::default(), "Subject".into()));
-    }
-    rows.labels.insert(1, (Default::default(), "Unread".into()));
-    let mut held = Sides::default();
-    held.labels.insert(1, (Default::default(), "Read".into()));
-    held.labels.insert(2, (Default::default(), "Draft".into()));
-    let addresses = |s: &Sides| {
-        s.texts
-            .values()
-            .map(core::ptr::from_ref)
-            .collect::<Vec<_>>()
-    };
-    let original = addresses(&rows);
-    assert_ne!(addresses(&rows.clone()), original);
-    crate::carried::merge_sides(&mut held, rows);
-    assert_eq!(held.labels[&1].1, "Unread");
-    assert_eq!(held.labels[&2].1, "Draft");
-    assert_eq!(addresses(&held), original, "rebuilt the text table");
-}
-
-#[test]
-fn splice_keeps_adjacent_created_subtrees_together() {
-    for width in [8, 360, 8_000] {
-        let splice = Splice::new(
-            3,
-            9,
-            1,
-            vec![
-                Slot::Fresh(0..width),
-                Slot::Fresh(width..width + 1),
-                Slot::Held(6..8),
-                Slot::Fresh(width + 1..width + 4),
-            ],
-        );
-        assert_eq!(splice.len(), width + 6);
-        assert_eq!(splice.held, [(6, 8, width + 1)]);
-        assert_eq!(splice.parts.len(), 3, "expanded {width} created nodes");
-    }
-}
-
-#[test]
-fn splice_merges_edits_with_created_runs_in_preorder() {
-    let item = |node| Item {
-        node: Node {
-            node,
-            ..Node::default()
-        },
-        ..Item::default()
-    };
-    let mut built = Built::default();
-    built.fresh = (20..28)
-        .map(|n| Fresh {
-            id: SlotId::initial(n),
-            item: item(n),
-        })
-        .collect();
-    built.items = [12, 3, 10, 1, 6, 7].map(|i| (i, item(i as u32))).into();
-    // An insertion at the end of a deeper parent shares the next run's start.
-    built.splices = vec![
-        Splice::new(3, 3, 2, vec![Slot::Fresh(0..2)]),
-        Splice::new(
-            3,
-            9,
-            1,
-            vec![
-                Slot::Fresh(2..4),
-                Slot::Held(6..8),
-                Slot::Fresh(4..7),
-                Slot::Held(3..4),
-            ],
-        ),
-        Splice::new(11, 11, 1, vec![Slot::Fresh(7..8)]),
-    ];
-    built.index_held();
-    let order = |b: &Built| {
-        b.ordered_items()
-            .iter()
-            .map(|i| i.node.node)
-            .collect::<Vec<_>>()
-    };
-    let expected = [1, 20, 21, 22, 23, 6, 7, 24, 25, 26, 3, 10, 27, 12];
-    assert_eq!(order(&built), expected);
-    built.held.clear();
-    assert_ne!(order(&built), expected, "ignored the moved subtrees");
-}
 
 impl Splice {
     fn new(at: usize, end: usize, depth: usize, slots: Vec<Slot>) -> Self {
@@ -263,6 +144,61 @@ impl Splice {
             })
             .sum()
     }
+}
+
+/// A region ends when the changes in length cancel. Only the final region
+/// can resize the projection, and then it includes the shifted tail.
+fn install_splices(
+    items: &mut Vec<Item>,
+    fresh: &mut [Fresh],
+    mut splices: &[Splice],
+) -> (Vec<SlotId>, impl Iterator<Item = usize>) {
+    let mut placed = Vec::with_capacity(fresh.len());
+    let mut regions = Vec::with_capacity(splices.len());
+    while let Some(first) = splices.first() {
+        let start = first.at;
+        let (mut end, mut len, mut count) = (start, 0, 0);
+        for s in splices {
+            len += s.at - end + s.len();
+            end = s.end;
+            count += 1;
+            if len == end - start {
+                break;
+            }
+        }
+        if len != end - start {
+            len += items.len() - end;
+            end = items.len();
+        }
+        let mut run = Vec::with_capacity(len);
+        let mut cursor = start;
+        for s in &splices[..count] {
+            run.extend(items[cursor..s.at].iter_mut().map(core::mem::take));
+            for part in &s.parts {
+                match part {
+                    Part::Held(r) => run.extend(items[r.clone()].iter_mut().map(core::mem::take)),
+                    Part::Fresh(r) => {
+                        for f in &mut fresh[r.clone()] {
+                            placed.push(f.id);
+                            run.push(core::mem::take(&mut f.item));
+                        }
+                    }
+                }
+            }
+            cursor = s.end;
+        }
+        run.extend(items[cursor..end].iter_mut().map(core::mem::take));
+        regions.push((start..end, run));
+        splices = &splices[count..];
+    }
+    // A moved child can come from another region. Take all sources before
+    // writing any destination, then reuse each range to index its new rows.
+    for (range, run) in &mut regions {
+        let end = range.start + run.len();
+        items.splice(range.clone(), core::mem::take(run));
+        range.end = end;
+    }
+    (placed, regions.into_iter().flat_map(|(range, _)| range))
 }
 
 impl Built {
@@ -343,8 +279,39 @@ impl Built {
             items,
             rows,
             removals,
-            replaces: Vec::new(),
         }
+    }
+
+    #[cfg(exact_native)]
+    pub(crate) fn stage_nav(
+        &mut self,
+        last: &Projection,
+        pushed: &BTreeSet<u64>,
+        plan: &exact_plan::Plan,
+        scene: &exact_scene::Snapshot,
+    ) -> bool {
+        let Some(nav) = &last.nav else {
+            return false;
+        };
+        if !self.rows.entries.is_empty()
+            || !self.backs.is_empty()
+            || self.removals.iter().any(|r| r.table == Table::Entry as u32)
+        {
+            return false;
+        }
+        let has_tab_routes = plan.routes.iter().filter(|r| r.tab).nth(1).is_some();
+        let rebuilt: Vec<u32> = self.rebuilt.iter().map(|&(_, n, ..)| n).collect();
+        let ok = nav.unchanged(
+            &self.removed,
+            &rebuilt,
+            &self.nav_updates,
+            pushed,
+            has_tab_routes,
+            &last.tables.sides,
+            scene,
+        );
+        self.nav_unchanged = ok;
+        ok
     }
 
     /// Every changed parent is rebuilt, so checking the held paths covers
@@ -428,7 +395,7 @@ impl Built {
     /// numbers, the rebuilt and removed rows, each splice, and the place of
     /// every row a splice moved.
     pub(crate) fn install(
-        self,
+        mut self,
         core: &exact_core::CoreSession,
         numbers: &mut NodeNumbers,
         last: &mut Projection,
@@ -474,77 +441,10 @@ impl Built {
         if let Some(rows) = self.fresh_rows {
             crate::carried::merge_sides(&mut tables.sides, *rows);
         }
-        let mut fresh = self.fresh;
-        let mut placed = Vec::with_capacity(fresh.len());
-        // A child moved within its parent can leave one splice for another: every splice
-        // takes its items before any splice moves them.
-        let mut taken = Vec::with_capacity(self.splices.len());
-        for s in &self.splices {
-            let mut run = Vec::with_capacity(s.len());
-            for p in &s.parts {
-                match p {
-                    Part::Held(r) => {
-                        run.extend(r.clone().map(|j| core::mem::take(&mut tables.items[j])))
-                    }
-                    Part::Fresh(r) => {
-                        for f in &mut fresh[r.clone()] {
-                            placed.push(f.id);
-                            run.push(core::mem::take(&mut f.item));
-                        }
-                    }
-                }
-            }
-            taken.push(run);
-        }
-        // Each splice's held range and the length of its new run, in order. The runs from
-        // one that changes the length to the next place where the length is as it was are
-        // one region, installed by one splice, so an item moves once however many runs one
-        // parent's children split into.
-        let mut runs = Vec::with_capacity(self.splices.len());
-        let mut regions = Vec::new();
-        let (mut region, mut start, mut cursor, mut shift) = (Vec::new(), 0, 0, 0isize);
-        for (s, run) in self.splices.iter().zip(taken) {
-            runs.push((s.at, s.end, run.len()));
-            if shift == 0 {
-                (start, cursor) = (s.at, s.at);
-            }
-            region.extend(tables.items[cursor..s.at].iter_mut().map(core::mem::take));
-            shift += run.len() as isize - (s.end - s.at) as isize;
-            cursor = s.end;
-            region.extend(run);
-            if shift == 0 {
-                regions.push((start, cursor, core::mem::take(&mut region)));
-            }
-        }
-        if shift != 0 {
-            let end = tables.items.len();
-            region.extend(tables.items[cursor..].iter_mut().map(core::mem::take));
-            regions.push((start, end, region));
-        }
-        let mut moved = 0;
-        for (a, b, region) in regions.into_iter().rev() {
-            moved += region.len() as u64;
-            tables.items.splice(a..b, region);
-        }
-        // The places to visit: each run, and the held rows after a run while the runs
-        // before them change the length; rows between runs that keep it are not read.
-        let mut visits = Vec::with_capacity(2 * runs.len());
-        let mut shift = 0isize;
-        for (k, &(at, end, len)) in runs.iter().enumerate() {
-            let start = at.wrapping_add_signed(shift);
-            visits.push(start..start + len);
-            shift += len as isize - (end - at) as isize;
-            let next = runs
-                .get(k + 1)
-                .map_or(tables.items.len(), |r| r.0.wrapping_add_signed(shift));
-            if shift != 0 {
-                visits.push(end.wrapping_add_signed(shift)..next);
-            }
-        }
-        // The visits follow the same splice order as the runs we just assembled.
+        let (placed, visits) = install_splices(&mut tables.items, &mut self.fresh, &self.splices);
         let mut placed = placed.into_iter().peekable();
         let (mut shifted, mut visited) = (0, 0);
-        for i in visits.into_iter().flatten() {
+        for i in visits {
             visited += 1;
             let n = tables.items[i].node.node;
             let id = numbers.id(n).ok_or("a published number names no node")?;
@@ -563,8 +463,7 @@ impl Built {
         }
         core.table_work().count(|c| {
             c.positions_shifted += shifted;
-            // The places read, or the items moved where a splice moves more.
-            c.positions_visited += visited.max(moved);
+            c.positions_visited += visited;
         });
         #[cfg(exact_native)]
         {
@@ -575,7 +474,9 @@ impl Built {
                 for (node, update) in self.nav_updates {
                     nav.apply(node, update);
                 }
-                nav.publish(&core.reader(), numbers, &mut last.tables.sides, pushed)?;
+                if !self.nav_unchanged {
+                    nav.publish(&core.reader(), numbers, &mut last.tables.sides, pushed)?;
+                }
             }
             if self.has_dialogs {
                 for &(_, node, _) in &self.removed {
@@ -710,6 +611,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             held: Vec::new(),
             #[cfg(exact_native)]
             nav_updates: Vec::new(),
+            #[cfg(exact_native)]
+            nav_unchanged: false,
             #[cfg(exact_native)]
             dialog_updates: Vec::new(),
             #[cfg(exact_native)]
@@ -1053,7 +956,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             if self.navigation {
                 let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
                 let update = crate::native::Navigation::extract(
-                    &host,
+                    node,
+                    &host.row,
                     site,
                     &self.plan,
                     Some(host.children.clone()),
@@ -1098,8 +1002,13 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_native)]
         if self.navigation {
             let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-            let update =
-                crate::native::Navigation::extract(&host, site, &self.plan, children.clone())?;
+            let update = crate::native::Navigation::extract(
+                node,
+                &host.row,
+                site,
+                &self.plan,
+                children.clone(),
+            )?;
             built.nav_updates.push((node, update));
         }
         #[cfg(exact_native)]
@@ -1135,7 +1044,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             u64::from(node),
             self.stacking,
             &last.tables.sides,
-            &fresh,
+            &mut fresh,
+            false,
             &mut built.rows,
             &mut built.removals,
         );
@@ -1393,3 +1303,7 @@ fn heaviest_increasing(
     }
     on
 }
+
+#[cfg(test)]
+#[path = "structure_tests.rs"]
+mod tests;
