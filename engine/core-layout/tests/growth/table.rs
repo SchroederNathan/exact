@@ -204,11 +204,11 @@ core driver: unmount | depth | layout/api/src/incremental.rs:982
 core driver: unmount | roots | engine/core-layout/src/unmount.rs:52
 core driver: unmount | * | layout/api/src/style/order.rs:90
 core driver: place_before | * | layout/api/src/style/order.rs:90
-core driver: drop of a flush | held | engine/core-layout/src/flush.rs:167
 core driver: set_text | held | engine/core-layout/src/lib.rs:635
 core driver: set_text | chars lines | engine/core-layout/src/lib.rs:1071
 core driver: set_kind | * | engine/core-layout/src/lib.rs:1106
 core driver: mount | chars lines | engine/core-layout/src/lib.rs:826
+core driver: drop of a flush | held | engine/core-layout/src/flush.rs:168
 core driver: poll of a flush | chars lines shaping | engine/core/src/layout_seam.rs:234
 core driver: mount | depth | layout/api/src/incremental/children.rs:592
 core driver: mount | * | engine/core-layout/src/lib.rs:893

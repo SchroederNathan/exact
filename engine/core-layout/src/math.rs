@@ -838,16 +838,7 @@ impl CoreLayoutDriver {
             })
             .collect();
         for slot in slots {
-            let Some(meta) = self.nodes.find(&slot_key(slot)) else {
-                continue;
-            };
-            let (Some(key), kind, style) = (meta.key, meta.kind, meta.style.clone()) else {
-                continue;
-            };
-            let (_, box_style) = self.styled_for(slot, kind, &style)?;
-            if self.job.tree().style(key) != &*box_style {
-                self.job.txn_set_shared_style(key, box_style);
-            }
+            self.restyle_box(slot)?;
         }
         Ok(())
     }

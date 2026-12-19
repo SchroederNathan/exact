@@ -125,7 +125,8 @@ impl CoreLayoutDriver {
         unmounted!(self, "flush");
         self.poll_releases();
         self.refresh_queries(slices).await?;
-        self.refresh_tables()?;
+        let mut captions = Vec::new();
+        self.refresh_tables(&mut captions)?;
         *self.measurer.borrow_mut() = text.clone();
         self.flush_dirty_buttons();
         self.summarize_measured_text(slices).await?;
@@ -226,7 +227,8 @@ impl CoreLayoutDriver {
                     if i % 32 == 0 {
                         slices.charge().await;
                     }
-                    let (slot, moved) = self.apply_geometry_op(op, receipt_root, is_layout_root);
+                    let (slot, moved) =
+                        self.apply_geometry_op(op, receipt_root, is_layout_root, &mut captions);
                     any_moved |= moved;
                     if let Some(slot) = slot {
                         if dirty_seen.0.insert(slot_key(slot)) {
@@ -260,10 +262,15 @@ impl CoreLayoutDriver {
             {
                 stats.measured_leaf_questions += u64::from(res.measured_leaf_questions);
             }
-            if !self
+            let mut dirty = false;
+            for caption in captions.drain(..) {
+                slices.charge().await;
+                dirty |= self.restyle_box(caption)?;
+            }
+            dirty |= self
                 .refresh_observations(slices, &mut dirty_emit, &mut released)
-                .await?
-            {
+                .await?;
+            if !dirty {
                 break;
             }
             // A self-moving inset can oscillate. Refuse the entire turn before emitting any frames.

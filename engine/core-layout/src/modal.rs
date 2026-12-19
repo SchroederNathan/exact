@@ -98,15 +98,7 @@ impl CoreLayoutDriver {
         } else {
             self.covered.remove(&id);
         }
-        let Some(meta) = self.nodes.find(&slot_key(id)) else {
-            return Ok(());
-        };
-        let (Some(key), kind, style) = (meta.key, meta.kind, meta.style.clone()) else {
-            return Ok(());
-        };
-        let (_, box_style) = self.styled_for(id, kind, &style)?;
-        self.job.txn_set_shared_style(key, box_style);
-        Ok(())
+        self.restyle_box(id).map(drop)
     }
 
     pub(crate) fn set_viewport_space(&mut self, space: Constraints) {
@@ -278,6 +270,7 @@ impl CoreLayoutDriver {
         op: &ReceiptOp,
         root: NodeKey,
         layout_root: bool,
+        captions: &mut Vec<SlotId>,
     ) -> (Option<SlotId>, bool) {
         // A boundary receipt changes its contents. Its placement belongs to the parent.
         let place = |key: SceneKey| layout_root || key.0 != root;
@@ -297,11 +290,16 @@ impl CoreLayoutDriver {
         };
         let Some(slot) = self.scene_slot(key) else {
             let moved = self.table_record_anon_placement(key.0, placement.map(|(_, o)| o));
+            if moved && geometry.is_some() {
+                self.collect_table_captions(key.0, captions);
+            }
             return (None, moved && placement.is_some());
         };
         self.save_meta(slot);
+        let mut table = false;
         if let Some(meta) = self.nodes.find_mut(&slot_key(slot)) {
             if let Some(geometry) = geometry {
+                table = meta.kind == LayoutKind::Table;
                 meta.participates = true;
                 meta.size = geometry.size;
                 meta.baseline = geometry.baselines.first.unwrap_or(geometry.size.height);
@@ -318,6 +316,9 @@ impl CoreLayoutDriver {
                 let dom = meta.parent;
                 self.set_abs(slot, dom.is_some_and(|p| self.key_of(p) != placed));
             }
+        }
+        if table && self.job.tree().style(key.0).display == Display::Table {
+            self.collect_table_captions(key.0, captions);
         }
         if let Some(geometry) = geometry {
             self.record_inline_lines(slot, geometry.lines);

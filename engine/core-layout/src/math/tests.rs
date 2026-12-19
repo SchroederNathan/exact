@@ -1,4 +1,8 @@
 use super::*;
+use exact_core::{
+    style_ir::{StyleOperand, StylePropId as Prop, StyleSite},
+    CoreSession,
+};
 use MathOp::*;
 
 fn used(ops: &[MathOp], input_px: f64, signed: bool, inset: f32) -> i32 {
@@ -160,6 +164,53 @@ fn calculation_entries(driver: &CoreLayoutDriver) -> usize {
 }
 
 #[test]
+fn a_caption_releases_previous_width_and_margin_adjustments() {
+    let mut driver = inspectable_driver();
+    let table = SlotId::initial(1);
+    let mut style = ComputedStyle::default();
+    style.width = StyleValue::Length(320 * 64);
+    style.height = StyleValue::Length(120 * 64);
+    let space = Constraints::new(390 * 64, 844 * 64);
+    let mut caption = ComputedStyle::default();
+    caption.margin[3] = StyleValue::Percent(1000);
+    driver.begin();
+    while !driver
+        .mount(table, None, LayoutKind::Table, &style, "", Some(space))
+        .unwrap()
+    {}
+    while !driver
+        .mount(
+            SlotId::initial(2),
+            Some(table),
+            LayoutKind::TableCaption,
+            &caption,
+            "",
+            None,
+        )
+        .unwrap()
+    {}
+    driver
+        .flush_sync(&TextSource::default(), &mut |_| Ok(()))
+        .unwrap();
+    while !driver.commit() {}
+    let mut warm = 0;
+    for turn in 1..=32 {
+        driver.begin();
+        style.padding[3] = StyleValue::Length(turn * 64);
+        driver.set_style(table, &style).unwrap();
+        driver
+            .flush_sync(&TextSource::default(), &mut |_| Ok(()))
+            .unwrap();
+        while !driver.commit() {}
+        if turn == 2 {
+            warm = calculation_entries(&driver);
+        }
+    }
+    assert!(warm > 0);
+    assert_eq!(calculation_entries(&driver), warm);
+}
+
+#[test]
 fn changing_one_live_percentage_keeps_shared_lengths_and_reuses_storage() {
     use exact_core::style_ir::CalcExpr;
 
@@ -242,5 +293,433 @@ fn changing_one_live_percentage_keeps_shared_lengths_and_reuses_storage() {
             39 * 64 + length
         );
         assert_eq!(driver.settled_padding(second).unwrap().0[0], 39 * 64);
+    }
+}
+
+fn table_driver() -> CoreLayoutDriver {
+    const LENGTHS: MathTable = MathTable {
+        ops: &[
+            InputPx,
+            LocalInset(3),
+            Container(ViewportAxis::Width, 10.),
+            PercentF64(10.),
+            InputPx,
+            Sum(3, 2),
+            Px(9.),
+            Max(5, 2),
+        ],
+        roots: &[0, 1, 2, 5, 7],
+    };
+    let mut driver = inspectable_driver();
+    driver.math = Some(Box::new(BoxMath {
+        resolve: |id, env, signed, intern| eval_table(&LENGTHS, id, env, signed, intern),
+        root: BodyFont::default(),
+        before: None,
+    }));
+    driver
+}
+
+fn table_frames(driver: &mut CoreLayoutDriver, frames: &mut [Rect]) -> DriverStats {
+    driver
+        .flush_sync(&TextSource::default(), &mut |delta| {
+            assert!(delta.participates);
+            frames[delta.id.slot as usize] = delta.rect;
+            Ok(())
+        })
+        .unwrap()
+}
+
+fn live(id: u16, px: i32) -> StyleValue {
+    StyleValue::MathPx(id, f64::from(px).to_le_bytes())
+}
+
+#[test]
+fn a_height_change_keeps_table_tracks_and_placed_cells() {
+    let mut reference = None;
+    let mut work = None;
+    for padding in [
+        StyleValue::Length(16 * 64),
+        live(1, 16),
+        StyleValue::Math(2),
+        StyleValue::Math(3),
+    ] {
+        let mut driver = table_driver();
+        let [table, row, first, second] = [1, 2, 3, 4].map(SlotId::initial);
+        let mut style = ComputedStyle::default();
+        style.width = StyleValue::Length(320 * 64);
+        style.height = StyleValue::Length(120 * 64);
+        style.padding[3] = padding;
+        let mut cell = ComputedStyle::default();
+        cell.height = if padding == StyleValue::Length(16 * 64) {
+            StyleValue::Length(20 * 64)
+        } else {
+            live(1, 20)
+        };
+        let mut frames = [Rect::default(); 5];
+        driver.begin();
+        driver
+            .set_env(&LayoutEnv {
+                safe_area: [0., 0., 0., 16.],
+                ..Default::default()
+            })
+            .unwrap();
+        let space = Constraints::new(390 * 64, 844 * 64);
+        for (id, parent, kind, s) in [
+            (table, None, LayoutKind::Table, &style),
+            (
+                row,
+                Some(table),
+                LayoutKind::TableRow,
+                &ComputedStyle::default(),
+            ),
+            (first, Some(row), LayoutKind::TableCell, &cell),
+            (second, Some(row), LayoutKind::TableCell, &cell),
+        ] {
+            while !driver
+                .mount(id, parent, kind, s, "", parent.is_none().then_some(space))
+                .unwrap()
+            {}
+        }
+        driver.set_owner(table, None, Some((160 * 64, None)));
+        table_frames(&mut driver, &mut frames);
+        while !driver.commit() {}
+        assert_eq!(frames[2].x, 18 * 64, "{padding:?}");
+        assert!(frames[4].x > frames[3].x);
+        let expected = reference.get_or_insert(frames);
+        assert_eq!(&frames, expected);
+        driver.begin();
+        driver
+            .constrain_root(table, Constraints::new(390 * 64, 800 * 64))
+            .unwrap();
+        let stats = table_frames(&mut driver, &mut frames);
+        while !driver.commit() {}
+        let (job, key) = driver.solver_box(table).unwrap();
+        assert_eq!(job.tree().style(key).display, Display::Table, "{padding:?}");
+        assert_eq!(job.tree().style(key).grid.columns.len(), 2);
+        assert_eq!(&frames, expected);
+        assert_eq!(driver.settled_padding(table).unwrap().0[3], 16 * 64);
+        assert_eq!(stats.solver_work, *work.get_or_insert(stats.solver_work));
+
+        let before = driver.state_text();
+        driver.begin();
+        driver.set_covered(table, true).unwrap();
+        assert_eq!(driver.job.tree().style(key).display, Display::None);
+        driver.set_covered(table, false).unwrap();
+        assert_eq!(driver.job.tree().style(key).display, Display::Table);
+        if padding == StyleValue::Math(3) {
+            driver.set_owner(table, None, Some((240 * 64, None)));
+            table_frames(&mut driver, &mut frames);
+            assert_eq!(frames[2].x, 26 * 64);
+        }
+        while driver.rollback().is_none() {}
+        assert_eq!(driver.state_text(), before);
+    }
+}
+
+#[test]
+fn captions_extend_over_the_used_table_padding() {
+    use exact_core::style_ir::CalcExpr;
+    let table = SlotId::initial(1);
+    let caption = SlotId::initial(2);
+    let cases: [(fn(i32) -> StyleValue, i32); 7] = [
+        (|px| StyleValue::Length(px * 64), 0),
+        (|px| StyleValue::Points((px as f32).to_bits()), 0),
+        (|px| live(1, px), 0),
+        (
+            |px| {
+                StyleValue::Calc(CalcExpr {
+                    length: px * 64,
+                    basis_points: 0,
+                })
+            },
+            0,
+        ),
+        (
+            |px| {
+                StyleValue::Calc(CalcExpr {
+                    length: px * 64,
+                    basis_points: 1000,
+                })
+            },
+            10,
+        ),
+        (|px| live(4, px), 10),
+        (|px| live(5, px), 10),
+    ];
+    for (padding, percent) in cases {
+        let mut driver = table_driver();
+        let mut style = ComputedStyle::default();
+        style.width = StyleValue::Length(320 * 64);
+        style.height = StyleValue::Length(120 * 64);
+        let mut child = ComputedStyle::default();
+        child.height = StyleValue::Length(20 * 64);
+        let mut frames = [Rect::default(); 3];
+        for (gap, width, height, roll_back) in [
+            (16, 390, 844, false),
+            (16, 390, 800, false),
+            (3, 390, 800, false),
+            (3, 420, 800, false),
+            (12, 470, 760, true),
+            (3, 420, 800, false),
+        ] {
+            let pad = padding(gap);
+            let space = Constraints::new(width * 64, height * 64);
+            let before = roll_back.then(|| driver.state_text());
+            let previous = style.padding;
+            style.padding = [pad, pad, StyleValue::Length(0), pad];
+            driver.begin();
+            if driver.solver_box(table).is_none() {
+                while !driver
+                    .mount(table, None, LayoutKind::Table, &style, "", Some(space))
+                    .unwrap()
+                {}
+                while !driver
+                    .mount(
+                        caption,
+                        Some(table),
+                        LayoutKind::TableCaption,
+                        &child,
+                        "",
+                        None,
+                    )
+                    .unwrap()
+                {}
+            } else {
+                if style.padding != previous {
+                    driver.set_style(table, &style).unwrap();
+                }
+                driver.constrain_root(table, space).unwrap();
+            }
+            table_frames(&mut driver, &mut frames);
+            let padding = gap + width * percent / 100;
+            assert_eq!(
+                driver.settled_padding(table).unwrap().0[3],
+                padding * 64,
+                "{pad:?}"
+            );
+            let (job, key) = driver.solver_box(caption).unwrap();
+            assert_eq!(
+                job.tree().style(key).margin[3],
+                LengthValue::Px(-(padding as f32)),
+                "{pad:?}"
+            );
+            assert_eq!(
+                frames[2],
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 320 * 64,
+                    height: 20 * 64
+                },
+                "{pad:?}"
+            );
+            if let Some(before) = before {
+                while driver.rollback().is_none() {}
+                assert_eq!(driver.state_text(), before);
+                style.padding = previous;
+            } else {
+                while !driver.commit() {}
+            }
+        }
+    }
+}
+
+fn set(v: StyleValue) -> Option<StyleOperand> {
+    Some(StyleOperand::Value(v))
+}
+
+fn px(n: i32) -> StyleValue {
+    StyleValue::Length(n * 64)
+}
+
+fn mounted_caption(margin: StyleValue) -> (CoreSession, [SlotId; 3]) {
+    let mut session = CoreSession::new(1);
+    session.set_layout_driver(Some(Box::new(table_driver())));
+    let (root, table, caption) = session
+        .turn(|turn| {
+            let root = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(390 * 64, 844 * 64),
+                StyleSite::default(),
+            )?;
+            let mut child = |parent, kind| {
+                turn.layout_node(
+                    "",
+                    Some(parent),
+                    kind,
+                    Constraints::default(),
+                    StyleSite::default(),
+                )
+            };
+            let table = child(root, LayoutKind::Table)?;
+            let caption = child(table, LayoutKind::TableCaption)?;
+            turn.set_style_value(root, Prop::WIDTH, set(px(350)))?;
+            turn.set_style_value(table, Prop::WIDTH, set(px(320)))?;
+            turn.set_style_value(table, Prop::PAD_RIGHT, set(px(5)))?;
+            turn.set_style_value(table, Prop::PAD_LEFT, set(live(4, 16)))?;
+            turn.set_style_value(caption, Prop::HEIGHT, set(px(20)))?;
+            turn.set_style_value(caption, Prop::MARGIN_LEFT, set(margin))?;
+            Ok((root, table, caption))
+        })
+        .unwrap();
+
+    (session, [root, table, caption])
+}
+
+#[test]
+fn a_cyclic_caption_margin_does_not_grow_an_auto_table() {
+    for basis_points in [5000, -5000, 10000] {
+        let (mut session, [_, table, caption]) = mounted_caption(StyleValue::Percent(basis_points));
+        for (gap, auto) in [(16, true), (3, true), (16, false), (3, false)] {
+            session
+                .turn(|turn| {
+                    let size = if auto { StyleValue::Auto } else { px(80) };
+                    turn.set_style_value(table, Prop::WIDTH, set(size))?;
+                    turn.set_style_value(table, Prop::PAD_LEFT, set(live(1, gap)))?;
+                    turn.set_style_value(caption, Prop::WIDTH, set(px(125)))
+                })
+                .unwrap();
+            let rect = |slot| session.reader().get(slot).unwrap().layout.unwrap().rect;
+            // The column minimum can exceed the specified width.
+            // A caption alone has no columns and therefore no outer cell spacing.
+            let width = (125 + gap) * 64;
+            assert_eq!(rect(table).width, width);
+            assert_eq!(rect(caption).width, 125 * 64);
+            assert_eq!(rect(caption).x, width * basis_points / 10000);
+        }
+    }
+}
+
+#[test]
+fn authored_caption_margins_use_the_wrapper_width() {
+    for margin in [StyleValue::Percent(1000), StyleValue::Math(5)] {
+        let (mut session, [root, table, caption]) = mounted_caption(margin);
+        let mut warm = 0;
+        for i in 0..=32 {
+            let gap = 3 + i;
+            let parent_width = if i % 2 == 0 { 350 } else { 390 };
+            let width = match i {
+                2 => 80,
+                _ if i % 3 == 1 => 300,
+                _ => 320,
+            };
+            session
+                .turn(|turn| {
+                    turn.set_style_value(root, Prop::WIDTH, set(px(parent_width)))?;
+                    turn.set_style_value(table, Prop::WIDTH, set(px(width)))?;
+                    turn.set_style_value(table, Prop::PAD_LEFT, set(live(4, gap)))
+                })
+                .unwrap();
+            let rect = session.reader().get(caption).unwrap().layout.unwrap().rect;
+            let start = if margin == StyleValue::Math(5) {
+                (width / 10).max(9)
+            } else {
+                width / 10
+            };
+            assert_eq!(
+                (rect.x, rect.width),
+                (start * 64, (width - start) * 64),
+                "{margin:?}, {gap}"
+            );
+            let any = session.layout_driver().unwrap() as &dyn core::any::Any;
+            let driver = any.downcast_ref::<CoreLayoutDriver>().unwrap();
+            if i == 2 {
+                warm = calculation_entries(driver);
+                assert!(warm > 0);
+            } else if i > 2 {
+                assert_eq!(calculation_entries(driver), warm);
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_only_a_caption_margin_finds_its_grid_width() {
+    let (mut session, [_, _, caption]) = mounted_caption(px(0));
+    session
+        .turn(|turn| turn.set_style_value(caption, Prop::WIDTH, set(px(20))))
+        .unwrap();
+    for value in [StyleValue::Percent(5000), px(0), StyleValue::Math(5)] {
+        session
+            .turn(|turn| turn.set_style_value(caption, Prop::MARGIN_LEFT, set(value)))
+            .unwrap();
+        let rect = session.reader().get(caption).unwrap().layout.unwrap().rect;
+        let x = match value {
+            StyleValue::Percent(_) => 160,
+            StyleValue::Math(_) => 32,
+            _ => 0,
+        };
+        assert_eq!((rect.x, rect.width), (x * 64, 20 * 64));
+    }
+}
+
+fn fixed_caption(margin: StyleValue, cell_width: i32) -> (CoreSession, SlotId, SlotId) {
+    let mut session = CoreSession::new(1);
+    session.set_layout_driver(Some(Box::new(table_driver())));
+    let (caption, cell) = session
+        .turn(|turn| {
+            let table = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Table,
+                Constraints::new(390 * 64, 844 * 64),
+                StyleSite::default(),
+            )?;
+            let mut child = |parent, kind| {
+                turn.layout_node(
+                    "",
+                    Some(parent),
+                    kind,
+                    Constraints::default(),
+                    StyleSite::default(),
+                )
+            };
+            let caption = child(table, LayoutKind::TableCaption)?;
+            let row = child(table, LayoutKind::TableRow)?;
+            let cell = child(row, LayoutKind::TableCell)?;
+            turn.set_style_value(table, Prop::WIDTH, set(px(80)))?;
+            turn.set_style_value(cell, Prop::WIDTH, set(px(cell_width)))?;
+            turn.set_style_value(caption, Prop::HEIGHT, set(px(20)))?;
+            turn.set_style_value(caption, Prop::WIDTH, set(px(20)))?;
+            turn.set_style_value(caption, Prop::MARGIN_LEFT, set(margin))?;
+            Ok((caption, cell))
+        })
+        .unwrap();
+    (session, caption, cell)
+}
+
+#[test]
+fn a_cell_resize_inside_spacing_updates_the_caption_percentage() {
+    let at = |s: &CoreSession, id| s.reader().get(id).unwrap().layout.unwrap().rect;
+    let margin = StyleValue::Percent(5000);
+    let (mut session, caption, cell) = fixed_caption(margin, 76);
+    for width in [78, 76] {
+        let (fresh, target, _) = fixed_caption(margin, width);
+        session
+            .turn(|turn| turn.set_style_value(cell, Prop::WIDTH, set(px(width))))
+            .unwrap();
+        assert_eq!(
+            at(&session, caption),
+            at(&fresh, target),
+            "cell width {width}"
+        );
+    }
+}
+
+#[test]
+fn fixed_caption_acquiring_a_percentage_uses_the_overflowing_tracks() {
+    let rect = |s: &CoreSession, id| s.reader().get(id).unwrap().layout.unwrap().rect;
+    let (mut session, id, _) = fixed_caption(px(0), 150);
+    for margin in [StyleValue::Percent(5000), px(0), StyleValue::Math(5)] {
+        let (fresh, target, _) = fixed_caption(margin, 150);
+        if margin == StyleValue::Percent(5000) {
+            assert_eq!(rect(&fresh, target).x, 77 * 64);
+        }
+        session
+            .turn(|turn| turn.set_style_value(id, Prop::MARGIN_LEFT, set(margin)))
+            .unwrap();
+        assert_eq!(rect(&session, id), rect(&fresh, target));
     }
 }

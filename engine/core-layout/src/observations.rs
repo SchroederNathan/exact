@@ -117,15 +117,7 @@ impl CoreLayoutDriver {
             Rc::make_mut(self.observations.as_mut().unwrap())
                 .queries
                 .insert(id, query);
-            let Some(meta) = self.nodes.find(&slot_key(id)) else {
-                continue;
-            };
-            let Some(key) = meta.key else { continue };
-            let (kind, style) = (meta.kind, meta.style.clone());
-            let (_, next) = self.styled_for(id, kind, &style)?;
-            if self.job.tree().style(key) != &*next {
-                self.job.txn_set_shared_style(key, next);
-            }
+            self.restyle_box(id)?;
         }
         Ok(())
     }
@@ -393,18 +385,7 @@ impl CoreLayoutDriver {
             if let Some(new) = depth {
                 state.readers.insert(id, new);
             }
-            let Some(meta) = self.nodes.find(&slot_key(id)) else {
-                continue;
-            };
-            let Some(key) = meta.key else {
-                continue;
-            };
-            let (kind, style) = (meta.kind, meta.style.clone());
-            let (_, next) = self.styled_for(id, kind, &style)?;
-            if self.job.tree().style(key) != &*next {
-                self.job.txn_set_shared_style(key, next);
-                dirty = true;
-            }
+            dirty |= self.restyle_box(id)?;
         }
         Ok(dirty)
     }
