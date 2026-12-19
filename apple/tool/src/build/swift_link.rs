@@ -9,21 +9,24 @@ impl swift_hooks::SwiftHooks {
         } else {
             "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self }\n"
         });
-        if self.scroll && self.native_hints {
-            out.push_str(include_str!("../../../swift/ScrollPosition.swift"));
+        if self.owner.scroll_drag_start {
             out.push_str(
-                "extension ScrollPositionWrites {
-  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {
-    self.init(revision.scroll_positions, replacing: ids) { snapshot.row($0, .scrollposition) }
-  }
+                r#"@MainActor func scrollDragStartHook(_ view: SessionView, _ id: UInt32) {
+  guard let snapshot = view.snapshot, let row: ExactSceneScrollExtent = snapshot.row(id, .scrollextent),
+    row.drag_start != 0, let target = snapshot.nativeTarget(id) else { return }
+  view.nativeInput(target, .scrolldragstart)
 }
-",
+"#,
             );
+        }
+        if self.scroll && self.native_hints {
+            out.push_str(include_str!("../../../swift/ScrollPositionAxes.swift"));
+            out.push_str(include_str!("../../../swift/ScrollPosition.swift"));
         } else {
             out.push_str(
                 "struct ScrollPositionWrites {
   @inline(__always) init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}
-  @inline(__always) func apply(to views: [UInt32: UIView]) {}
+  @inline(__always) func apply(to host: SessionView) {}
 }
 ",
             );
@@ -146,6 +149,7 @@ pub(super) fn switch_hooks(colour_scopes: bool) -> String {
 
 #[derive(Default)]
 pub(super) struct OptInHosts {
+    pub radio_segments: bool,
     pub video: bool,
     pub native_views: bool,
     pub select_control: bool,
@@ -208,7 +212,9 @@ pub(super) fn select_opt_in_hosts(
     let switch_control = crate::selection::switch_control(plan, canvas, resident || dynamic_core);
     let file_picker = crate::selection::file_picker(plan, canvas, resident || dynamic_core);
     let date_picker = crate::selection::DatePickers::select(plan, canvas, resident || dynamic_core);
+    let radio_segments = resident || dynamic_core || crate::selection::radio_segments(plan);
     for (selected, source) in [
+        (radio_segments, "apple/controls/RadioSegments.swift"),
         (native_views, "apple/native-views/NativeViewHost.swift"),
         (select_control, "apple/swift/Select.swift"),
         (slider, "apple/swift/Slider.swift"),
@@ -282,6 +288,7 @@ pub(super) fn select_opt_in_hosts(
         sources.push(root().join("apple/fonts/FontsHost.swift"));
     }
     Ok(OptInHosts {
+        radio_segments,
         video,
         native_views,
         select_control,
@@ -645,7 +652,10 @@ pub(super) fn compile_and_link(
             (ctx.hrefs, "HREFS"),
             (ctx.viewport, "VIEWPORT"),
             // This flag links didMoveToWindow even without navigation or a canvas.
-            (ctx.document_head || ctx.own.wakelock, "DOCUMENT_HEAD"),
+            (
+                ctx.document_head || ctx.own.wakelock || ctx.own.orientationlock,
+                "DOCUMENT_HEAD",
+            ),
             (ctx.landmarks, "LANDMARKS"),
             (ctx.status_announcements, "STATUS_ANNOUNCEMENTS"),
             (ctx.authored_inert, "AUTHORED_INERT"),
@@ -853,6 +863,7 @@ fn link_and_finalize(
                 &catalogue,
                 piece,
                 (ctx.probe.is_some(), origin, ctx.clock),
+                ctx.delivery_json.is_some(),
             )?;
             origin_product::link(&mut args, (ctx.bundle, ctx.identifier, simulator), origin)?;
             archive
