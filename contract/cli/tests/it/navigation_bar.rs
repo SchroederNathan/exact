@@ -213,6 +213,30 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
             assert_eq!(crate::warnings::warned(&source), [], "{source}");
         }
     }
+    let gap = "  text \"Space\" class=(n == 0 ? Gap : Small) visibility=\"hidden\"\n";
+    for (header, warning, line) in [
+        (with_button(gap), "lower-header-no-bar", 16),
+        (
+            format!("  text \"Build\" role=\"heading\"\n{gap}  text \"Running\""),
+            "lower-header-unplaced",
+            19,
+        ),
+    ] {
+        let source = |small: &str| {
+            format!(
+                "style Gap\n  height=24\nstyle Small\n  {small}\n{}",
+                route(&header)
+            )
+        };
+        for small in ["height=16", "visibility=\"visible\""] {
+            assert_eq!(crate::warnings::warned(&source(small)), [], "{header}");
+        }
+        assert_eq!(
+            crate::warnings::warned(&source(":disabled\n    opacity=0.5")),
+            [(warning.to_owned(), line)],
+            "{header}"
+        );
+    }
     for state in ["disabled", "active"] {
         let label = "  text \"Space\" visibility=\"hidden\"";
         let direct = with_button(&format!("{label}\n    :{state}\n      opacity=0.5\n"));

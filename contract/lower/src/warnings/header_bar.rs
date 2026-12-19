@@ -33,14 +33,13 @@ enum Part {
 }
 
 fn hidden_label(attrs: &[Attr], styles: &[StyleDecl]) -> bool {
-    use super::width::{last, rows};
     if !has(attrs, "visibility") && !has(attrs, "class") {
         return false;
     }
-    let Some(attrs) = rows(attrs, styles) else {
+    let Some(attrs) = super::styled_attrs("text", attrs, styles) else {
         return false;
     };
-    matches!(last(&attrs, "visibility").map(|a| &a.value), Some(Expr::Str(v, _)) if v == "hidden")
+    literal(&attrs, "visibility") == Some("hidden")
         && attrs.iter().all(|a| {
             // A disabled part lowers to a DisabledStyled property on the label.
             matches!(a.name.as_str(), "testId" | "aria-label")
@@ -147,14 +146,14 @@ fn holds_heading(node: &Node, styles: &[StyleDecl]) -> bool {
 
 /// A background on the box or its named style marks an avatar before the heading.
 fn filled(node: &Node, styles: &[StyleDecl]) -> bool {
-    let Node::Element { attrs, .. } = node else {
+    let Node::Element { tag, attrs, .. } = node else {
         return false;
     };
     let background = |a: &Attr| matches!(a.name.as_str(), "background-color" | "background");
     attrs.iter().any(background)
         || has(attrs, "class")
-            && super::width::rows(attrs, styles)
-                .is_some_and(|rows| rows.into_iter().any(background))
+            && super::styled_attrs(tag, attrs, styles)
+                .is_some_and(|rows| rows.iter().any(background))
 }
 
 /// A passive box of texts and symbol images, one of each at least: a

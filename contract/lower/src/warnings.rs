@@ -234,6 +234,33 @@ fn has(attrs: &[Attr], name: &str) -> bool {
     attrs.iter().any(|a| a.name == name)
 }
 
+fn styled_attrs(tag: &str, attrs: &[Attr], styles: &[StyleDecl]) -> Option<Vec<Attr>> {
+    let unwritten: Vec<_> = crate::tags::tag(tag)?
+        .fixed_styles
+        .iter()
+        .map(|(id, value)| (*id, Expr::Str((*value).into(), Span::default())))
+        .collect();
+    let class = crate::class::rows(
+        attrs,
+        &|name| {
+            styles
+                .iter()
+                .find(|s| s.name == name)
+                .map(|s| s.attrs.as_slice())
+        },
+        &unwritten,
+    )
+    .ok()?
+    .map(|(_, rows)| rows)
+    .unwrap_or_default();
+    Some(
+        class
+            .into_iter()
+            .chain(attrs.iter().filter(|a| a.name != "class").cloned())
+            .collect(),
+    )
+}
+
 /// An attribute's value when it is a string literal (the last one written).
 fn literal<'a>(attrs: &'a [Attr], name: &str) -> Option<&'a str> {
     match attrs
