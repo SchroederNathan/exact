@@ -276,12 +276,34 @@ where
             .filter(|id| *id == slot)
     }
 
-    /// A host-side interruption can only replace a valid lift on the original contact.
+    /// Before resolving deferred dialog commands, reject malformed or stale pan input.
+    /// Only the original captured lift can become a cancellation when the stack changes.
     #[cfg(all(exact_native, exact_canvas_pans, exact_dialogs))]
-    pub fn captured_pan_release(&self, target: Target, value: &str) -> bool {
-        use exact_scene::NativeEvent::PanRelease;
-        self.finishing_pan(target, PanRelease).is_some()
-            && gesture_commit::parse_core_gesture_commit(PanRelease, value).is_some()
+    pub fn pan_before_dialog(
+        &self,
+        target: Target,
+        kind: exact_scene::NativeEvent,
+        value: &str,
+    ) -> Option<bool> {
+        use exact_scene::NativeEvent::{Pan, PanRelease};
+        let (event, _) = gesture_commit::parse_core_gesture_commit(kind, value)?;
+        if kind == PanRelease && self.finishing_pan(target, kind).is_some() {
+            return Some(true);
+        }
+        let session = self.session.as_ref()?;
+        let id = self.live_native_slot(target, true)?;
+        if !matches!(kind, Pan | PanRelease)
+            || self.navigable(target, kind) != Some(id)
+            || session
+                .reader()
+                .extended(id)
+                .and_then(|ext| ext.interactive)
+                == Some(false)
+            || (kind == PanRelease && session.handler(id, EventKind::Pan).is_some())
+        {
+            return None;
+        }
+        session.handler(id, event).map(|_| false)
     }
 
     /// A navigation's target: as a shown input's, but a link need not take input.

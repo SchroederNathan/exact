@@ -759,15 +759,23 @@ impl Session {
             ))]
             let (kind, value) = {
                 use exact_scene::NativeEvent::{Pan, PanCancel, PanRelease};
-                // The host owns declarative invokers and closed, still-mounted sheet roots.
+                // A deferred request can run callbacks. Validate the sample before consuming it.
                 if matches!(kind, Pan | PanRelease)
-                    && (self.invoker_changes_stack(now_ms)
+                    && (!self.dialogs.deferred_invokers.is_empty()
                         || self.dialogs.blocks_background_node(&self.snapshot, node))
                 {
-                    if kind == Pan || !self.engine.captured_pan_release(target, &value) {
+                    let Some(captured) = self.engine.pan_before_dialog(target, kind, &value) else {
+                        return false;
+                    };
+                    if !self.invoker_changes_stack(now_ms)
+                        && !self.dialogs.blocks_background_node(&self.snapshot, node)
+                    {
+                        (kind, value)
+                    } else if captured {
+                        (PanCancel, String::new())
+                    } else {
                         return false;
                     }
-                    (PanCancel, String::new())
                 } else {
                     (kind, value)
                 }

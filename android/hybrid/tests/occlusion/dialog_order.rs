@@ -2,6 +2,46 @@
 use super::{nested_pan, pan_after_invoker, sheet_after_press, App, ROUTED_OCCLUSION_APP};
 
 #[test]
+fn rejected_pan_samples_cannot_run_a_deferred_close() {
+    for sample in [
+        None,
+        Some((16, "bad", 0)),
+        Some((29, "bad", 0)),
+        Some((16, "50,0", 1)),
+        Some((29, "50,0", 1)),
+    ] {
+        let mut app = nested_pan("", "pancancel=abort");
+        assert!(app.session.set_dark(true));
+        let delta = app.session.take_delta().unwrap().to_vec();
+        let (button, mount) = app.target(app.node("request"));
+        assert!(app.session.press(app.scene.revision, button, mount, 5));
+        if let Some((kind, value, stale)) = sample {
+            let (id, mount) = app.target(app.node("inside"));
+            assert!(!app.session.native_event(
+                app.scene.revision,
+                id,
+                mount + stale,
+                kind,
+                value.into(),
+                6,
+            ));
+        }
+        assert!(
+            app.session.close_dialog_and_notify(app.node("top"), 7),
+            "{sample:?}"
+        );
+        app.scene.apply(&delta);
+        assert!(app.session.acknowledge_in_flight());
+        app.publish();
+        assert_eq!(
+            app.scene.dialogs.as_ref().unwrap().open_stack,
+            [app.node("lower")]
+        );
+        assert_eq!(app.text("notices"), "Notices 1");
+    }
+}
+
+#[test]
 fn sheet_pan_keeps_a_show_before_a_later_close_request() {
     for first in ["open-dynamic", "repeat"] {
         for sample in [None, Some(29), Some(16)] {
