@@ -1119,22 +1119,22 @@ object AndroidHybridRegressionTest {
     private fun testQuietScrollWakeSuppression() {
         val negInf = Float.NEGATIVE_INFINITY
         val posInf = Float.POSITIVE_INFINITY
-        requireHybridEquals(true, ExactCanvasView.isUnboundedQuiet(negInf, posInf), "unbounded quiet interval recognized")
-        requireHybridEquals(false, ExactCanvasView.isUnboundedQuiet(negInf, 400f), "finite upper bound is bounded")
-        requireHybridEquals(false, ExactCanvasView.isUnboundedQuiet(posInf, negInf), "empty interval is not quiet")
+        requireHybridEquals(true, isUnboundedQuiet(negInf, posInf), "unbounded quiet interval recognized")
+        requireHybridEquals(false, isUnboundedQuiet(negInf, 400f), "finite upper bound is bounded")
+        requireHybridEquals(false, isUnboundedQuiet(posInf, negInf), "empty interval is not quiet")
 
         // Unbounded quiet scroller must never wake during drag or on settle.
-        requireHybridEquals(false, ExactCanvasView.shouldWakeForScroll(120f, negInf, posInf, force = false), "unbounded quiet skips drag wake")
-        requireHybridEquals(false, ExactCanvasView.shouldWakeForScroll(120f, negInf, posInf, force = true), "unbounded quiet skips settle wake")
+        requireHybridEquals(false, shouldWakeForScroll(120f, negInf, posInf, force = false), "unbounded quiet skips drag wake")
+        requireHybridEquals(false, shouldWakeForScroll(120f, negInf, posInf, force = true), "unbounded quiet skips settle wake")
 
         // Finite virtualized quiet window suppresses mid-drag wakes inside [lo, hi], wakes outside or on settle.
-        requireHybridEquals(false, ExactCanvasView.shouldWakeForScroll(180f, 50f, 350f, force = false), "inside finite quiet skips drag wake")
-        requireHybridEquals(true, ExactCanvasView.shouldWakeForScroll(380f, 50f, 350f, force = false), "crossing upper bound wakes immediately")
-        requireHybridEquals(true, ExactCanvasView.shouldWakeForScroll(20f, 50f, 350f, force = false), "crossing lower bound wakes immediately")
-        requireHybridEquals(true, ExactCanvasView.shouldWakeForScroll(180f, 50f, 350f, force = true), "settle on finite virtualized window reports once")
+        requireHybridEquals(false, shouldWakeForScroll(180f, 50f, 350f, force = false), "inside finite quiet skips drag wake")
+        requireHybridEquals(true, shouldWakeForScroll(380f, 50f, 350f, force = false), "crossing upper bound wakes immediately")
+        requireHybridEquals(true, shouldWakeForScroll(20f, 50f, 350f, force = false), "crossing lower bound wakes immediately")
+        requireHybridEquals(true, shouldWakeForScroll(180f, 50f, 350f, force = true), "settle on finite virtualized window reports once")
 
         // Unknown/empty interval (+Inf, -Inf) wakes normally.
-        requireHybridEquals(true, ExactCanvasView.shouldWakeForScroll(10f, posInf, negInf, force = false), "unknown interval wakes")
+        requireHybridEquals(true, shouldWakeForScroll(10f, posInf, negInf, force = false), "unknown interval wakes")
     }
 
     private fun testFocusScopeAndCoverDetection() {

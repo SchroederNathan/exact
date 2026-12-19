@@ -47,6 +47,44 @@ internal fun isCanvasTargetLive(
     return false
 }
 
+// On the first accepted move, only travel beyond touch slop belongs to the
+// scroller. Measuring from DOWN keeps it independent of intermediate samples.
+// A diagonal crossing may still be inside the threshold on the chosen axis.
+internal fun canvasScrollDelta(current: Float, previous: Float, down: Float, slopPx: Int, starting: Boolean): Float {
+    if (!starting) return current - previous
+    val distance = current - down
+    val slop = slopPx.toFloat()
+    return distance - distance.coerceIn(-slop, slop)
+}
+
+// OverScroller tracks integer travel from release. Apply each delta to the
+// live offset so a fractional origin and either edge survive layout changes.
+internal class CanvasFlingTravel {
+    var horizontal = false
+        private set
+    private var appliedPx = 0
+
+    fun start(horizontal: Boolean, speed: Float, originPx: Int = 0): Int {
+        this.horizontal = horizontal
+        appliedPx = originPx
+        return speed.toInt()
+    }
+
+    // Stop only when the current scrollport could not take the full step.
+    fun advance(node: SceneNode, xPx: Int, yPx: Int, density: Float): Boolean {
+        val at = if (horizontal) xPx else yPx
+        if (at == appliedPx) return false
+        val delta = at - appliedPx
+        appliedPx = at
+        val offset = if (horizontal) node.scrollX else node.scrollY
+        val end = if (horizontal) node.maxScrollX else node.maxScrollY
+        val next = offset + delta / density
+        val clamped = next.coerceIn(0f, end)
+        if (horizontal) node.scrollX = clamped else node.scrollY = clamped
+        return clamped != next
+    }
+}
+
 // Android can split fingers between the canvas (origin 0) and native children.
 // Only the stream whose DOWN was accepted may move or finish the contact.
 internal inline fun routeCanvasTouch(
@@ -380,18 +418,20 @@ internal fun SceneNode.moveScroll(x: Float, y: Float): Boolean {
 
 internal fun OverScroller.releaseScroll(
     scene: SceneState, node: SceneNode, across: Boolean, velocity: Float, minVelocity: Int, density: Float,
+    travel: CanvasFlingTravel? = null,
 ): Boolean {
     val maximum = if (across) node.maxScrollX else node.maxScrollY
     val coast = abs(velocity) >= minVelocity
     if (maximum <= 0f || (!coast && !SCROLL_SNAP)) return false
     val x = (node.scrollX * density).roundToInt()
     val y = (node.scrollY * density).roundToInt()
+    val speed = travel?.start(across, velocity, if (across) x else y) ?: velocity.toInt()
     if (coast) {
         val limit = (maximum * density).roundToInt()
         if (across) {
-            fling(x, y, velocity.roundToInt(), 0, 0, limit, y, y)
+            fling(x, y, speed, 0, 0, limit, y, y)
         } else {
-            fling(x, y, 0, velocity.roundToInt(), x, x, 0, limit)
+            fling(x, y, 0, speed, x, x, 0, limit)
         }
     }
     if (!SCROLL_SNAP) return coast
@@ -411,4 +451,87 @@ internal fun OverScroller.releaseScroll(
     }
     startScroll(x, y, if (across) delta else 0, if (across) 0 else delta)
     return true
+}
+
+internal fun isUnboundedQuiet(quietLo: Float, quietHi: Float): Boolean =
+    quietLo == Float.NEGATIVE_INFINITY && quietHi == Float.POSITIVE_INFINITY
+
+internal fun shouldWakeForScroll(y: Float, quietLo: Float, quietHi: Float, force: Boolean): Boolean =
+    !isUnboundedQuiet(quietLo, quietHi) && (force || y < quietLo || y > quietHi)
+
+// A canvas allows one offset in flight. Keep the last delivered and deferred
+// identities separate so scene writes can supersede only the affected axis.
+internal class CanvasScrollReports(
+    private val scene: SceneState,
+    private val onScrollReport: (Int, Float) -> Unit,
+) {
+    private var deferredScrollNodeId: Int = 0
+    private var deferredGeneration = 0
+    private var deferredScrollToken: Any? = null
+    private var deferredAcross = false
+    private var lastReportedScrollNodeId: Int = 0
+    private var lastReportedOffset = -1f
+    private var lastReportedGeneration = 0
+    private var lastReportedScrollToken: Any? = null
+    private var lastReportedAcross = false
+    private var scrollReportInFlight: Boolean = false
+
+    fun discardAuthored() {
+        if (scene.wroteScroll(deferredScrollNodeId, deferredAcross)) deferredScrollNodeId = 0
+    }
+
+    fun resetAuthored() {
+        if (scene.wroteScroll(lastReportedScrollNodeId, lastReportedAcross)) lastReportedScrollNodeId = 0
+    }
+
+    fun complete(nodeId: Int, hasDelta: Boolean, quietLo: Float, quietHi: Float) {
+        scrollReportInFlight = false
+        if (!hasDelta && nodeId == lastReportedScrollNodeId) {
+            val node = scene.nodes[nodeId]
+            if (node != null && node.inputToken === lastReportedScrollToken &&
+                node.generation == lastReportedGeneration &&
+                node.reportsScrollX == lastReportedAcross && quietLo <= quietHi
+            ) {
+                node.quietLo = quietLo
+                node.quietHi = quietHi
+            }
+        }
+    }
+
+    fun offer(node: SceneNode, force: Boolean) {
+        val offset = node.reportOffset
+        if (isUnboundedQuiet(node.quietLo, node.quietHi)) {
+            if (deferredScrollNodeId == node.id) deferredScrollNodeId = 0
+            return
+        }
+        if (scrollReportInFlight || !shouldWakeForScroll(offset, node.quietLo, node.quietHi, force)) {
+            deferredScrollNodeId = node.id
+            deferredGeneration = node.generation
+            deferredScrollToken = node.inputIdentity()
+            deferredAcross = node.reportsScrollX
+            return
+        }
+        if (deferredScrollNodeId == node.id) deferredScrollNodeId = 0
+        if (!force && lastReportedScrollNodeId == node.id && lastReportedGeneration == node.generation &&
+            node.inputToken === lastReportedScrollToken &&
+            lastReportedAcross == node.reportsScrollX && offset == lastReportedOffset
+        ) return
+        lastReportedScrollNodeId = node.id
+        lastReportedGeneration = node.generation
+        lastReportedScrollToken = node.inputIdentity()
+        lastReportedAcross = node.reportsScrollX
+        lastReportedOffset = offset
+        scrollReportInFlight = true
+        onScrollReport(node.id, offset)
+    }
+
+    fun flush(settled: Boolean = true) {
+        if (deferredScrollNodeId == 0 || scrollReportInFlight) return
+        val node = scene.nodes[deferredScrollNodeId]
+        deferredScrollNodeId = 0
+        if (node == null || node.inputToken !== deferredScrollToken ||
+            node.generation != deferredGeneration || node.reportsScrollX != deferredAcross
+        ) return
+        offer(node, force = settled)
+    }
 }
