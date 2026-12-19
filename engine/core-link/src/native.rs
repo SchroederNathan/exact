@@ -326,6 +326,30 @@ pub(super) fn emit_for(
         development,
         &mut Vec::new(),
     )?;
+    if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas) && super::plan_uses_vectors(p)
+    {
+        #[cfg(not(exact_vectors))]
+        return Err(
+            "Android inline SVG requires the vector presenter. Rebuild with --cfg exact_vectors."
+                .into(),
+        );
+        #[cfg(exact_vectors)]
+        {
+            let (_, paths) = exact_vector::bake_android(p)?;
+            let selection = if paths {
+                "all(exact_vectors, exact_bound_path)"
+            } else {
+                "exact_vectors"
+            };
+            links = format!(
+                r#"{{
+    #[cfg(not({selection}))]
+    compile_error!("Android SVG requires {selection}. Rebuild the selected canvas presenter.");
+    {links}
+}}"#
+            );
+        }
+    }
     if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas)
         && super::plan_uses_route_sheets(p)
     {

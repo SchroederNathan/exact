@@ -1944,6 +1944,7 @@ dependencies = [
  "exact-plan",
  "exact-plan-analysis",
  "exact-scene",
+ "exact-vector",
  "serde_json",
 ]
 

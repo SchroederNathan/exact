@@ -21,10 +21,13 @@ exact-scene = { path = "../../scene" }
 
 serde_json = "1"
 
+[target.'cfg(exact_vectors)'.dependencies]
+exact-vector = { path = "../../vector" }
+
 [dev-dependencies]
 contract = { path = "../../contract/cli" }
 # A seeded product names one function of the solvers' interface no plan's links reach.
 exact-layout = { path = "../../layout/api" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_no_scene_colours)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_no_scene_colours)', 'cfg(exact_vectors)'] }
