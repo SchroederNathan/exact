@@ -78,6 +78,6 @@ impl Build<'_, '_, '_> {
                 }
             }
         }
-        replaced && crate::compare::only_local_client_sizes(self.doc, body)
+        replaced && crate::compare::only_replaced_sizes(self.doc, body)
     }
 }

@@ -129,10 +129,16 @@ fn compute(
         let element = &doc.elements[index];
         let name = element.name.as_str();
         let parent = element.parent.map(|id| &styles[id]);
-        if parent
-            .is_some_and(|p| p.svg_child || doc.elements[element.parent.unwrap()].name == "svg")
+        if element
+            .parent
+            .is_some_and(|p| styles[p].svg_child || doc.elements[p].name == "svg")
         {
-            // Inner paint-only SVG children do not participate in CSS box layout.
+            if name == "svg"
+                || !doc.actions.is_empty()
+                || !cascade?.physical(Writing::default()).is_empty()
+            {
+                return Err("SVG content".into());
+            }
             styles.push(Resolved {
                 css: String::new(),
                 reading: String::new(),
@@ -1122,22 +1128,6 @@ impl Build<'_, '_, '_> {
         }
     }
 
-    fn record_hidden_subtree(&mut self, index: usize, parent: NodeKey) {
-        let key = self.tree.insert(
-            Some(parent),
-            BoxStyle {
-                display: Display::None,
-                ..Default::default()
-            },
-        );
-        self.nodes[index] = key;
-        for child in &self.doc.elements[index].children {
-            if let Child::Element(id) = child {
-                self.record_hidden_subtree(*id, key);
-            }
-        }
-    }
-
     fn node(
         &mut self,
         index: usize,
@@ -1162,10 +1152,14 @@ impl Build<'_, '_, '_> {
             self.tree
                 .set_measured_leaf(key, epoch, Some(source))
                 .expect("fresh replaced leaf");
-            // Replaced leaves cannot have layout children; record DOM children as Display::None for selector indexing.
+            // SVG shapes retain DOM indices for checker visits but the
+            // measured leaf must have no layout children.
             for child in &node.children {
                 if let Child::Element(id) = child {
-                    self.record_hidden_subtree(*id, key);
+                    if !self.styles[*id].svg_child {
+                        return Err("replaced content".into());
+                    }
+                    self.node(*id, None, false)?;
                 }
             }
             return Ok(());

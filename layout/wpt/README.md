@@ -104,6 +104,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Two positive absolute SVG dimensions supply the ratio ahead of `viewBox`.
   A `viewBox` alone supplies a ratio with no natural dimensions. The layout
   solver resolves the used size from the available space and CSS constraints.
+  Static SVG shapes with geometry and paint attributes remain in the
+  browser reading. The outer SVG is one measured leaf. Refuse nested SVGs,
+  style declarations, scripted edits and expectations on the shapes.
   [SVG 2 §8.12](https://www.w3.org/TR/SVG2/coords.html#IntrinsicSizing)
 - **Attributes.** `id class style title data-*`, `dir=ltr|rtl`, and empty or English
   `lang` are admitted globally. `dir` supplies direction and bidi isolation.
@@ -466,9 +469,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   descent. Keeping the break inline preserves both line baselines.
   Leading, trailing and consecutive breaks in these runs are refused.
 - **Replaced content in flow.** Direct body text may form anonymous blocks
-  between normal-flow containers of replaced elements. With an unstyled root and body, these lines can shift
-  the containers vertically while leaving their client widths and the replaced
-  elements' local client sizes unchanged. Only those measurements qualify.
+  between normal-flow containers of replaced elements. With an unstyled root
+  and body, the lines can shift the containers vertically. Check only the
+  containers' client widths and their replaced children's client sizes
+  or bounding rectangle sizes, which stay the same under this shift.
   The converter refuses floats, positioning, generated boxes, style mutations
   and containers with automatic scrollbars in this case. Both browser documents
   retain the text and must pass the viewport checks.

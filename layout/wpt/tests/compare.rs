@@ -169,12 +169,14 @@ pub fn only_table_widths(doc: &Document<'_>) -> bool {
 
 /// A vertical translation of a body child can change its snapped client
 /// height. Descendants snap both axes relative to their own parent.
-pub fn only_local_client_sizes(doc: &Document<'_>, body: usize) -> bool {
+pub fn only_replaced_sizes(doc: &Document<'_>, body: usize) -> bool {
     doc.elements.iter().enumerate().all(|(i, node)| {
         ATTRIBUTES.iter().all(|&(name, metric)| {
             !node.attrs.contains_key(name)
                 || (i > body && matches!(metric, Metric::Client(0)))
-                || (i > body && node.parent != Some(body) && matches!(metric, Metric::Client(1)))
+                || (i > body
+                    && node.parent != Some(body)
+                    && matches!(metric, Metric::Client(1) | Metric::Bounds(_)))
         })
     })
 }

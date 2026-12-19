@@ -367,6 +367,29 @@ fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), Strin
             return Ok(());
         }
         if crate::replaced::allowed_svg_child(name) {
+            if element.value().attrs().any(|(key, _)| {
+                !matches!(
+                    key,
+                    "x" | "y"
+                        | "width"
+                        | "height"
+                        | "rx"
+                        | "ry"
+                        | "cx"
+                        | "cy"
+                        | "r"
+                        | "x1"
+                        | "x2"
+                        | "y1"
+                        | "y2"
+                        | "points"
+                        | "d"
+                        | "fill"
+                        | "stroke"
+                )
+            }) {
+                return Err("SVG content".into());
+            }
             return Ok(());
         }
         return Err(format!("element {name}"));
