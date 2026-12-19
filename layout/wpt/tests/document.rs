@@ -1076,16 +1076,18 @@ impl<'a> Document<'a> {
         // Scraper memoizes the list of classes on the element.
         let mut updated = scraper::node::Element::new(element.name.clone(), vec![]);
         updated.attrs = std::mem::take(&mut element.attrs);
+        // Both edits select a classed element, even when the body has no
+        // attributes yet. Reuse the parser's qualified name for its class.
+        let target = original.clone().nth(*targets.first()?)?;
+        let (class, _) = target
+            .value()
+            .attrs
+            .iter()
+            .find(|(key, _)| key.local.as_str() == "class")?;
         if updated.attrs.is_empty() {
-            let mut key = element.name.clone();
-            key.ns = "".into();
-            key.local = "class".into();
-            updated.attrs.extend([(key, classes.into())]);
+            updated.attrs.extend([(class.clone(), classes.into())]);
         } else {
-            let (_, names) = updated
-                .attrs
-                .iter_mut()
-                .find(|(key, _)| key.local.as_str() == "class")?;
+            let (_, names) = updated.attrs.iter_mut().find(|(key, _)| key == class)?;
             *names = classes.into();
         }
         *element = updated;
