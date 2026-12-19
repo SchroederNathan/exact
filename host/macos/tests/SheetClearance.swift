@@ -929,7 +929,7 @@ MainActor.assumeIsolated {
   pane.addSubview(scroll)
   scroll.updateExtent(CGSize(width: 900, height: 700))
   let host = SessionView()
-  host.window = window
+  host.testWindow = window
   host.views[7] = scroll
   host.snapshot?.frames[7] = rect
   let clip = scroll.contentView
@@ -1032,7 +1032,7 @@ MainActor.assumeIsolated {
   pane.layoutSubtreeIfNeeded()
   precondition(NSEdgeInsetsEqual(nested.documentCredit, zero))
   let host = SessionView()
-  host.window = sheet
+  host.testWindow = sheet
   host.views[1] = list
   host.views[2] = nested
   let target = NSMakeRect(370, 310, 45, 36)
@@ -1300,13 +1300,13 @@ MainActor.assumeIsolated {
   }
 }
 
-// Queue the drag and release together. AppKit can move the clip for the first
-// time during mouse-up, while the scroller still reports its knob.
+// Enter tracking mode before queuing the first drag and release together.
+// AppKit can move the clip on mouse-up while the scroller still reports its knob.
 MainActor.assumeIsolated {
   let frame = NSMakeRect(0, 0, 400, 300)
   let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-  let pane = NSView(frame: frame)
-  window.contentView = pane
+  let pane = window.contentView!
+  _ = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .eventTracking, dequeue: false)
   pane.additionalSafeAreaInsets = NSEdgeInsets(top: 40, left: 42, bottom: 48, right: 56)
   let size = CGSize(width: 396, height: 290)
   @MainActor func track(_ page: NSScrollView, horizontal: Bool, distance: CGFloat) -> CGPoint {
