@@ -731,7 +731,9 @@ A native button that inherits a direction can have one direct text leaf with an 
 
 A literal `visibility="hidden"` on a noninteractive text leaf preserves text measurement. The scene publishes its frame and identity as an inert box with no paint, label or glyphs. Text queries skip that box. A label must have its own frame at the root or under a view or scroll view.
 
-Admission follows enclosing regions to the nearest parent node at every component call and slot outlet that can mount the label. Definitions that share a body can have different outlets. A shared label needs at least one parent, and every parent must be a view or scroll view. One inline use would let a paragraph draw the hidden text.
+Admission follows enclosing regions to the nearest parent node at every component call and slot outlet that can mount the label. A shared label needs at least one parent, and every parent must be a view or scroll view. One inline use would let a paragraph draw the hidden text.
+
+Definitions that share a body can have different outlets. The walk tracks the definition that owns each outlet so it can return to the calls that supplied the fill. A forwarding arm can also serve as a separate component body. Its calls can still mount the label when the forwarding outlet is absent.
 
 Conditional and keyed rows use the same projection each time they mount. A scroll view counts the hidden frames in its content extent, including the last frame. Removing two hidden labels of 24 points each moves the footer up by 48 points. Remounting them restores both the footer position and the scroll range through its bottom edge. UIKit reads the extent from the scene. Hiding a label alone selects no appearance code.
 

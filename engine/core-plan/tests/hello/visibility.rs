@@ -71,6 +71,88 @@ component Panel:
     check_parents(&wire, nested);
 }
 
+#[test]
+fn a_forwarded_outlet_can_also_mount_in_a_component_body() {
+    let mut plan = compile(
+        r#"component App:
+  view:
+    column:
+      Panel():
+        text "Reserved" visibility="hidden"
+      Panel()
+component Panel:
+  slot
+  view:
+    column:
+      Relay():
+        children
+      view:
+        Relay():
+          text "Footer"
+component Relay:
+  slot
+  view:
+    column:
+      children
+"#,
+    );
+    let mut outlet = plan
+        .component_slots
+        .iter()
+        .find(|s| s.parent.is_none())
+        .unwrap()
+        .clone();
+    let arm = outlet.arm.unwrap();
+    let owner = outlet.def;
+    let panel = plan.component_def(owner).arm;
+    let caller = plan
+        .component_uses
+        .iter()
+        .rposition(|u| u.arm == Some(panel))
+        .unwrap();
+    let parent = plan.component_uses[caller].parent.unwrap();
+    let mut body = plan.component_def(plan.component_uses[caller].def).clone();
+    body.arm = arm;
+    outlet.def = ComponentDefsId(plan.component_defs.len() as u32);
+    plan.component_uses[caller].def = outlet.def;
+    plan.component_defs.push(body);
+    plan.component_slots.push(outlet);
+    check_forwarded_mounts(&plan, parent);
+
+    // Moving the first outlet to Panel leaves the forwarding arm live only as a body.
+    let first = plan
+        .component_uses
+        .iter()
+        .find(|u| u.arm == Some(panel))
+        .unwrap();
+    let slot = plan
+        .component_slots
+        .iter_mut()
+        .find(|s| s.parent.is_some())
+        .unwrap();
+    slot.def = owner;
+    slot.arm = first.arm;
+    slot.parent = first.parent;
+    check_forwarded_mounts(&plan, parent);
+}
+
+fn check_forwarded_mounts(plan: &Plan, parent: NodesId) {
+    let wire = Plan::decode(&plan.encode()).unwrap();
+    let session = super::boot(
+        &wire,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
+    let scene = session.reader();
+    let mounts = (0..scene.len())
+        .filter(|&i| scene.node_at(i).unwrap().text == "Reserved")
+        .count();
+    assert_eq!(mounts, 2);
+    check_parents(&wire, parent);
+}
+
 fn check_parents(plan: &Plan, parent: NodesId) {
     assert_eq!(admit(plan).unwrap().missing, Default::default());
     for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
