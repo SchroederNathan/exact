@@ -235,6 +235,14 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
             [("lower-header-unplaced".to_string(), 13)],
             "{group}"
         );
+        let named = route(&header.replace(r#"background-color="-exact-system-blue""#, "class=Gap"));
+        let source = |style: &str| format!("style Gap\n  {style}\n{named}");
+        assert_eq!(crate::warnings::warned(&source("height=24")), []);
+        assert_eq!(
+            crate::warnings::warned(&source(r#"background-color="-exact-system-blue""#)),
+            [("lower-header-unplaced".to_string(), 15)],
+            "{named}"
+        );
     }
     let nested = "  column\n    view\n      text \"Space\" visibility=\"hidden\"\n";
     assert_eq!(crate::warnings::warned(&route(&with_button(nested))), []);

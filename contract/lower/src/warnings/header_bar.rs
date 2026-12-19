@@ -123,7 +123,7 @@ fn holds_placed(node: &Node, needs_subtitle: bool, styles: &[StyleDecl]) -> bool
 }
 
 fn spacer(node: &Node, styles: &[StyleDecl]) -> bool {
-    !filled(node)
+    !filled(node, styles)
         && kids(node).iter().all(|child| match part(child, styles) {
             Part::Hidden => true,
             Part::Box => spacer(child, styles),
@@ -139,12 +139,16 @@ fn holds_heading(node: &Node, styles: &[StyleDecl]) -> bool {
     })
 }
 
-/// A box with a literal fill: before the heading, the title's avatar.
-fn filled(node: &Node) -> bool {
+/// A background on the box or its named style marks an avatar before the heading.
+fn filled(node: &Node, styles: &[StyleDecl]) -> bool {
     let Node::Element { attrs, .. } = node else {
         return false;
     };
-    has(attrs, "background-color") || has(attrs, "background")
+    let background = |a: &Attr| matches!(a.name.as_str(), "background-color" | "background");
+    attrs.iter().any(background)
+        || has(attrs, "class")
+            && super::width::rows(attrs, styles)
+                .is_some_and(|rows| rows.into_iter().any(background))
 }
 
 /// A passive box of texts and symbol images, one of each at least: a
@@ -159,7 +163,7 @@ fn glyph_line(node: &Node, styles: &[StyleDecl]) -> bool {
             _ => return false,
         }
     }
-    symbols && text && !filled(node)
+    symbols && text && !filled(node, styles)
 }
 
 /// An image whose source is a symbol; a computed source may be one: the benefit.
@@ -209,7 +213,7 @@ fn title_row(row: &Node, styles: &[StyleDecl]) -> bool {
             | Part::Status
             | Part::Search
             | Part::Tablist => {}
-            Part::Other if symbol(k) && !filled(k) => {}
+            Part::Other if symbol(k) && !filled(k, styles) => {}
             _ => return false,
         }
     }
@@ -360,7 +364,10 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
                 bar.subtitle = true
             }
             Part::Box
-                if !bar.passed && !bar.avatar && filled(node) && !holds_heading(node, styles) =>
+                if !bar.passed
+                    && !bar.avatar
+                    && filled(node, styles)
+                    && !holds_heading(node, styles) =>
             {
                 bar.avatar = true;
             }
@@ -370,7 +377,7 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
             Part::Box if kids(node).is_empty() || spacer(node, styles) => {}
             Part::Box => bar.unplaced.push((span, "this box".into())),
             // Drawn in the title, before or after its text.
-            Part::Other if glyphs && symbol(node) && !filled(node) => {}
+            Part::Other if glyphs && symbol(node) && !filled(node, styles) => {}
             Part::Other => {
                 let what = match node {
                     Node::Element { tag, .. } if tag == "button" => {
