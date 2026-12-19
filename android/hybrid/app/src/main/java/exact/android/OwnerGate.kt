@@ -104,6 +104,52 @@ internal class OwnerSettleWaiter(
     val action: () -> Unit,
 )
 
+internal fun ArrayList<OwnerSettleWaiter>.takeReadyOnDelta(
+    settledFlightSeq: Long,
+    newFlightSeq: Long,
+): ArrayList<() -> Unit>? {
+    if (isEmpty() || settledFlightSeq <= 0L) return null
+    val ready = ArrayList<() -> Unit>(size)
+    var i = 0
+    while (i < size) {
+        val w = this[i]
+        if (w.targetAckSeq <= settledFlightSeq) {
+            if (w.followUpAllowed) {
+                // A cancel handler can close a dialog after acknowledgement. Wait for
+                // that publication once so unrelated updates cannot stall the callback.
+                w.targetAckSeq = newFlightSeq
+                w.followUpAllowed = false
+                i++
+            } else {
+                ready.add(w.action)
+                removeAt(i)
+            }
+        } else {
+            i++
+        }
+    }
+    return ready
+}
+
+internal fun ArrayList<OwnerSettleWaiter>.takeReadyOnNoDelta(
+    settledFlightSeq: Long,
+    idleNow: Boolean,
+): ArrayList<() -> Unit>? {
+    if (isEmpty()) return null
+    val ready = ArrayList<() -> Unit>(size)
+    var i = 0
+    while (i < size) {
+        val w = this[i]
+        if (idleNow || (settledFlightSeq > 0L && w.targetAckSeq <= settledFlightSeq)) {
+            ready.add(w.action)
+            removeAt(i)
+        } else {
+            i++
+        }
+    }
+    return ready
+}
+
 /** The handler always delivers. A pending frame may take the same results first. */
 internal class OwnerResults(private val wake: (Runnable) -> Unit) {
     @Volatile private var ready: Batch? = null

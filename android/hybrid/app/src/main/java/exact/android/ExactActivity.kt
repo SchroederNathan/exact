@@ -943,49 +943,6 @@ class ExactActivity : WakeActivity() {
         }
     }
 
-    private fun releaseOwnerSettleWaitersOnDelta(settledFlightSeq: Long, newFlightSeq: Long) {
-        val waiters = ownerSettleWaiters ?: return
-        if (waiters.isEmpty() || settledFlightSeq <= 0L) return
-        val ready = ArrayList<() -> Unit>(waiters.size)
-        var i = 0
-        while (i < waiters.size) {
-            val w = waiters[i]
-            if (w.targetAckSeq <= settledFlightSeq) {
-                if (w.followUpAllowed) {
-                    // Allow at most one follow-up flight so post-ack imperative dialog commands
-                    // (e.g., `close()` inside a `cancel` handler) settle before notifying UI,
-                    // while continuous unrelated publications never stall a waiter indefinitely.
-                    w.targetAckSeq = newFlightSeq
-                    w.followUpAllowed = false
-                    i++
-                } else {
-                    ready.add(w.action)
-                    waiters.removeAt(i)
-                }
-            } else {
-                i++
-            }
-        }
-        dispatchSettledWaiters(ready)
-    }
-
-    private fun releaseOwnerSettleWaitersOnNoDelta(settledFlightSeq: Long, idleNow: Boolean) {
-        val waiters = ownerSettleWaiters ?: return
-        if (waiters.isEmpty()) return
-        val ready = ArrayList<() -> Unit>(waiters.size)
-        var i = 0
-        while (i < waiters.size) {
-            val w = waiters[i]
-            if (idleNow || (settledFlightSeq > 0L && w.targetAckSeq <= settledFlightSeq)) {
-                ready.add(w.action)
-                waiters.removeAt(i)
-            } else {
-                i++
-            }
-        }
-        dispatchSettledWaiters(ready)
-    }
-
     private fun drainOwnerAndNotifyUi(onUiSettled: () -> Unit) {
         val h = sessionHandle
         val outcome = if (h != 0L) drainOwner() else DrainOutcome.IDLE
@@ -1197,7 +1154,7 @@ class ExactActivity : WakeActivity() {
                     }
                 }
             }
-            releaseOwnerSettleWaitersOnDelta(settledFlightSeq, flightSeq)
+            ownerSettleWaiters?.takeReadyOnDelta(settledFlightSeq, flightSeq)?.let(::dispatchSettledWaiters)
             return DrainOutcome.DELTA
         }
         val withheld = Native.hasPendingRevision(h)
@@ -1211,7 +1168,7 @@ class ExactActivity : WakeActivity() {
         }
         if (ownerSettleWaiters?.isNotEmpty() == true) {
             val idleNow = !withheld && Native.inFlightSeq(h) == 0L
-            releaseOwnerSettleWaitersOnNoDelta(settledFlightSeq, idleNow)
+            ownerSettleWaiters?.takeReadyOnNoDelta(settledFlightSeq, idleNow)?.let(::dispatchSettledWaiters)
         }
         if (!withheld && settled && !reportedFullyDrawn) {
             // Kept commit-0 hydrated scene may match the live refresh identically (no scene delta
