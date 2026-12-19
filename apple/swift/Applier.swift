@@ -195,6 +195,9 @@ final class SessionView: UIView {
   #if AUTHORED_INERT && RESIDENT && !CANVAS
     var authoredInert: Bool?
   #endif
+  #if FIELD || CAPTURED_SHOWN
+    var postedRuns = 0
+  #endif
   #if FIELD
     var applyingFieldRevision = false
     var fieldValues: [UInt32: String] = [:], dirtyFields: [UInt32: String?] = [:]
@@ -204,7 +207,7 @@ final class SessionView: UIView {
     #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
       var changeDrafts: [UInt32: FieldChangeDraft] = [:]
     #endif
-    var composingFields: [UInt32: FieldComposition] = [:], postedRuns = 0
+    var composingFields: [UInt32: FieldComposition] = [:]
   #endif
   #if FIELD_KEYS
     var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
@@ -670,10 +673,8 @@ final class SessionView: UIView {
     guard let session else { return }
     #if CLOCK && !RESIDENT
       if !wake.live {
-        guard exact_session_live_clock(session, { hostNow() }) else {
-          return refuse(sessionError())
-        }
-        wake.live = true
+        wake.live = exact_session_live_clock(session, { hostNow() })
+        guard wake.live else { return refuse(sessionError()) }
       }
     #endif
     let opened = openAppSession(self, session, location, launching: launching)
@@ -780,6 +781,8 @@ final class SessionView: UIView {
       fieldValues.removeAll()
       dirtyFields.removeAll()
       composingFields.removeAll()
+    #endif
+    #if FIELD || CAPTURED_SHOWN
       postedRuns = 0
     #endif
     detachAllGestureBridges()
@@ -993,7 +996,7 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func attachTabBarControllerHook<T: UIView>(_: T, _: UIViewController) {}
 @inline(__always) private func prepareCustomFontsHook<T: UIView>(_: T) {}
 @inline(__always) private func closeCustomFontsHook<T: UIView>(_: T) {}
-@inline(__always) private func pumpIbexCarrier<T: UIView>(_: T) -> Bool { false }
+@inline(__always) func pumpIbexCarrier<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func closeIbexCarrierHost<T: UIView>(_: T) {}
 @inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func closeImageLoadHost<T: UIView>(_: T) {}

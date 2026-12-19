@@ -1547,8 +1547,8 @@
         "field-repeats-submit"
       ],
       "infrastructure": false,
-      "find": "    guard let session else { return }\n    var target = shown.target\n    var queued = false\n    if !postFieldSubmit(session, &target, shown.authority.raw, &queued) {\n      refuse(sessionError())\n    }\n    if queued { runPosted(shown: true) }\n  }\n",
-      "replace": "    guard let session else { return }\n    if !seeded(\"field-drops-submit\") {\n      for _ in 0..<(seeded(\"field-repeats-submit\") ? 2 : 1) {\n        var target = shown.target\n        var queued = false\n        if !postFieldSubmit(session, &target, shown.authority.raw, &queued) {\n          refuse(sessionError())\n        }\n        if queued { runPosted(shown: true) }\n      }\n    }\n  }\n"
+      "find": "    guard let session else { return }\n    var target = shown.target\n    var queued = false\n    if !postFieldSubmit(session, &target, shown.authority.raw, &queued) {\n      refuse(sessionError())\n    }\n    if queued { runPosted(shown: true, activation: true) }\n  }\n",
+      "replace": "    guard let session else { return }\n    if !seeded(\"field-drops-submit\") {\n      for _ in 0..<(seeded(\"field-repeats-submit\") ? 2 : 1) {\n        var target = shown.target\n        var queued = false\n        if !postFieldSubmit(session, &target, shown.authority.raw, &queued) {\n          refuse(sessionError())\n        }\n        if queued { runPosted(shown: true, activation: true) }\n      }\n    }\n  }\n"
     },
     {
       "file": "Head.swift",

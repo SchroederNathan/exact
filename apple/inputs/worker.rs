@@ -87,22 +87,15 @@ impl SharedClock {
     }
 
     fn sample(&mut self) -> f64 {
-        let raw = if let Some(f) = self.now_fn {
-            let host = unsafe { f() };
-            match self.host_origin {
-                Some(origin) => host - origin,
-                None => host,
-            }
+        let raw = if let Some(now) = self.now_fn {
+            self.to_engine_ms(unsafe { now() })
         } else {
             self.boot.elapsed().as_secs_f64() * 1000.0
         };
-        let value = if raw.is_finite() {
-            raw.max(self.last_ms)
-        } else {
-            self.last_ms
-        };
-        self.last_ms = value;
-        value
+        if raw.is_finite() {
+            self.last_ms = raw.max(self.last_ms);
+        }
+        self.last_ms
     }
 
     fn project_deadline(&self, deadline: exact_engine_api::Deadline, host_now: f64) -> (f64, f64) {
@@ -243,7 +236,7 @@ impl WorkerCore {
         }
     }
 
-    fn post_event(&mut self, event: Event) -> Verdict {
+    fn post_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict {
         self.new_input();
         self.apply_pending_fixtures();
         self.advance_loader_clock();
@@ -254,11 +247,12 @@ impl WorkerCore {
                     #[cfg(all(exact_host_appkit, exact_native))]
                     Some(WorkerSignal::Shortcut(target, shown, request)) => {
                         self.requests.shortcut = Some(request);
-                        self.loaded.engine.post_shown(
+                        self.loaded.engine.post_worker_shown(
                             shown,
                             target.revision,
                             target.generation,
                             Event::Press { node: target.node },
+                            arrival,
                         )
                     }
                     #[cfg(exact_button_metrics)]
@@ -294,12 +288,15 @@ impl WorkerCore {
                 if !self.reader_event_current(&input) {
                     return Verdict::Dropped;
                 }
-                return self
-                    .loaded
+                self.loaded
                     .engine
-                    .post_shown(identity, revision, generation, *input);
+                    .post_worker_shown(identity, revision, generation, *input, arrival)
             }
-            other => self.loaded.post(other),
+            other => self
+                .loaded
+                .engine
+                .post_worker(other, arrival)
+                .unwrap_or(Verdict::QueueFull),
         }
     }
 
@@ -333,9 +330,16 @@ impl Engine for WorkerCore {
     }
 
     fn post(&mut self, event: Event) -> Verdict {
+        self.post_worker(event, None).unwrap_or(Verdict::QueueFull)
+    }
+
+    fn post_worker(&mut self, event: Event, arrival: Option<Arrival>) -> Result<Verdict, Event> {
         #[cfg(exact_mac_modules)]
         let gesture = modules::gesture(&event);
-        let v = self.post_event(event);
+        #[cfg(all(exact_host_appkit, exact_native))]
+        let v = self.post_window_input(event, arrival);
+        #[cfg(not(all(exact_host_appkit, exact_native)))]
+        let v = self.post_event(event, arrival);
         #[cfg(exact_mac_modules)]
         self.modules.posted(gesture, v);
         // The worker immediately runs a queued input. Only that run can
@@ -343,24 +347,18 @@ impl Engine for WorkerCore {
         if v != Verdict::Queued {
             self.refresh_meta();
         }
-        v
-    }
-
-    fn post_worker(&mut self, event: Event, _arrival: Option<Arrival>) -> Result<Verdict, Event> {
-        #[cfg(all(exact_host_appkit, exact_native))]
-        return Ok(self.post_window_input(event));
-        #[cfg(not(all(exact_host_appkit, exact_native)))]
-        Ok(self.post(event))
+        Ok(v)
     }
 
     fn run(&mut self) -> Verdict {
         self.apply_pending_fixtures();
         self.advance_loader_clock();
-        let v = self.loaded.run();
+        let mut delivered = false;
+        let v = self.loaded.engine.run_with_delivery(&mut delivered);
         #[cfg(exact_mac_modules)]
         self.modules.committed(v);
         #[cfg(all(exact_host_appkit, exact_native))]
-        self.finish_window_input(v);
+        self.finish_window_input(delivered);
         let now = self.loaded.now();
         self.loaded.settle(now);
         self.loaded.forget_turns(self.loaded.next_turn_index());
@@ -593,8 +591,10 @@ impl WorkerSession {
         let pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
         let meta_construct = meta.clone();
         let fixtures_construct = fixtures_rx.clone();
-        let clock_construct = clock.clone();
         let clock_core = clock.clone();
+        let shared = clock.clone();
+        let sample = move || shared.lock().unwrap().sample();
+        let live = sample.clone();
         let signals_construct = pending_signals.clone();
         let shown_construct = pending_shown.clone();
         let kept_construct = pending_kept_seed.clone();
@@ -617,8 +617,7 @@ impl WorkerSession {
                 let engine = engine.and_then(|e| mac::install_inputs(e, &meta_construct));
                 let engine = match engine {
                     Ok(mut e) => {
-                        let _ = e
-                            .live_clock(Box::new(move || clock_construct.lock().unwrap().sample()));
+                        let _ = e.live_clock(Box::new(live));
                         e
                     }
                     Err(err) => {
@@ -698,7 +697,7 @@ impl WorkerSession {
 
         match started {
             Ok(worker) => Self {
-                worker: Some(worker),
+                worker: Some(worker.with_post_clock(sample)),
                 meta,
                 fixtures_rx,
                 clock,
@@ -1223,6 +1222,24 @@ pub unsafe extern "C" fn exact_worker_run_shown(_raw: *mut c_void, ran: *mut boo
         *ran = false;
     }
     true
+}
+
+// Worker posts run asynchronously. UIKit never drains their queue.
+#[no_mangle]
+pub extern "C" fn exact_worker_has_posted_run(_raw: *mut c_void, _runs: usize) -> bool {
+    true
+}
+
+/// # Safety
+/// Pass a live worker session and two disjoint, writable outputs.
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_run_shown_with_delivery(
+    raw: *mut c_void,
+    ran: *mut bool,
+    delivered: *mut bool,
+) -> bool {
+    *delivered = false;
+    exact_worker_run_shown(raw, ran)
 }
 
 #[no_mangle]

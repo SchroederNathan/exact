@@ -254,17 +254,11 @@ extension SessionView {
       #else
         let accepted = exact_session_acknowledge(session, &ack)
       #endif
+      let refusal = accepted ? nil : self.sessionError()
       #if RESIDENT
-        if accepted {
-          opening?.finish(.presented)
-        } else {
-          let error = self.sessionError()
-          opening?.finish(.refused(error))
-          self.refuse(error)
-        }
-      #else
-        if !accepted { self.refuse(self.sessionError()) }
+        opening?.finish(refusal.map(OpenPresentation.End.refused) ?? .presented)
       #endif
+      if let refusal { self.refuse(refusal) }
       // Placement precedes the turn's reveals, which supersede it (LLP 1172.002.001).
       if accepted { applyListPlacementsHook(self) }
       #if !CANVAS
@@ -332,13 +326,12 @@ extension SessionView {
             guard let view = front.viewIfLoaded, control.isDescendant(of: view) else { return }
           }
           let captured = shown.target
-          let node = self.snapshot.flatMap { snapshot -> UInt32? in
-            guard let node = snapshot.node(captured.node), node.generation == captured.generation,
-              !snapshot.inert(node.node), node.flags & SceneFlag.disabled == 0
-            else { return nil }
-            return node.node
-          }
-          self.dispatchPress(node, captured: captured, shown: shown)
+          let node = self.snapshot?.node(captured.node)
+          let live =
+            node?.generation == captured.generation
+            && self.snapshot?.inert(captured.node) == false
+            && node.map { $0.flags & SceneFlag.disabled == 0 } == true
+          self.dispatchPress(live ? captured.node : nil, captured: captured, shown: shown)
         }
         return
       }
@@ -364,12 +357,8 @@ extension SessionView {
         if dialogues.activate(node) { return }
       #endif
     }
-    guard
-      let target = captured
-        ?? (node.flatMap { n in snapshot.map { pressTarget(n, generation, in: $0) } })
-    else {
-      return
-    }
+    let current = node.flatMap { id in snapshot.map { pressTarget(id, generation, in: $0) } }
+    guard let target = captured ?? current else { return }
     #if DEVELOPMENT
       pressSink?(target)
       #if RESIDENT
@@ -381,11 +370,8 @@ extension SessionView {
     #elseif !CAPTURED_SESSION
       guard let session = session else { return }
       var press = target
-      if exact_session_press(session, &press) {
-        runPosted(activation: true)
-      } else {
-        refuse(sessionError())
-      }
+      guard exact_session_press(session, &press) else { return refuse(sessionError()) }
+      runPosted(activation: true)
     #endif
   }
 
@@ -396,23 +382,22 @@ extension SessionView {
       guard let session else { return }
       var target = shown.target
       var queued = false
-      if !exact_session_press(session, &target, shown.authority.raw, &queued) {
-        refuse(sessionError())
-      }
+      let accepted = exact_session_press(session, &target, shown.authority.raw, &queued)
+      if !accepted { refuse(sessionError()) }
       if queued { runPosted(shown: true, activation: true) }
     }
   #else
     typealias CapturedPress = Never
   #endif
 
-  func runPosted(shown: Bool = false, activation: Bool = false, completion: ((Bool) -> Void)? = nil)
-  {
-    #if FIELD
+  func runPosted(
+    shown: Bool = false, activation: Bool = false, menu: UInt64 = 0,
+    completion: ((Bool) -> Void)? = nil
+  ) {
+    #if FIELD || CAPTURED_SHOWN
       postedRuns += 1
     #endif
-    #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-      let observeClose = listPostsClose()
-    #endif
+    let observeClose = listPostsClose()
     let refreshTurn = beginRefreshPostedTurnHook(self)
     DispatchQueue.main.async { [weak self] in
       guard let self = self, let session = self.session else {
@@ -420,20 +405,34 @@ extension SessionView {
         return
       }
       let ready = self.acknowledgement == nil
-      // A recorded input turn requests a take even when it only changed focus.
+      // A run with no dispatched input can still publish work from a due timer.
       var publish = true
-      #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+      #if CANVAS_FIELD_EVENTS
         let accepted =
           shown ? exact_session_run_shown(session, &publish) : exact_session_run(session)
+        let delivered = accepted && publish
+      #elseif CAPTURED_SHOWN
+        var delivered = false
+        // Resize, wake and scroll drain a prefix. Its callbacks must leave the suffix in place.
+        let accepted: Bool
+        if !exact_session_has_posted_run(session, self.postedRuns) {
+          delivered = menu != 0 && exact_session_take_menu_delivery(session, menu)
+          publish = false
+          accepted = true
+        } else if shown {
+          accepted = exact_session_run_shown_with_delivery(session, &publish, &delivered)
+        } else {
+          accepted = exact_session_run(session)
+          delivered = accepted
+        }
       #else
         let accepted = exact_session_run(session)
+        let delivered = accepted
       #endif
       if !accepted { self.refuse(self.sessionError()) }
-      if accepted && publish && activation { activateNativeModules(self) }
+      if delivered && activation { activateNativeModules(self) }
       let ibexDelivered = pumpIbexCarrier(self)
-      #if FIELD && DEVELOPMENT
-        self.worked("input-turn", 0)
-      #endif
+      self.worked("input-turn", 0)
       #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
         self.fieldCompletionDidRun(session, reported: accepted && publish)
         var needsTake = publish || ibexDelivered
@@ -450,12 +449,20 @@ extension SessionView {
         }
         if accepted && publish && observeClose { self.recordListCloseWake() }
       #else
-        self.take()
+        let needsTake = publish || ibexDelivered
       #endif
+      if needsTake {
+        self.take()
+      } else {
+        drainHapticCommands(self)
+        drainClipboardWrites(self)
+        if ready && accepted { self.drainWorldCommands() }
+      }
+      if delivered && observeClose { self.recordListCloseWake() }
       self.drainWindowIntents()
       reconcileRefreshHost(self, refreshTurn)
-      completion?(ready && accepted && publish && self.session == session)
-      #if FIELD
+      completion?(ready && delivered && self.session == session)
+      #if FIELD || CAPTURED_SHOWN
         self.postedRuns -= 1
         #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
           self.fieldCompletionInputsDrained(self.postedRuns)
@@ -471,8 +478,6 @@ extension SessionView {
 // Without `delivery.json` there is no first-pixel hook; `Links.swift`'s outranks this one.
 @inline(__always)
 private func markDeliveryFirstPixel<T: UIView>(_: T) {}
-@inline(__always)
-private func pumpIbexCarrier<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func drainHapticCommands<T: UIView>(_: T) {}
 @MainActor @inline(__always)
 private func resumeImageLoadHost<T: UIView>(_: T) {}

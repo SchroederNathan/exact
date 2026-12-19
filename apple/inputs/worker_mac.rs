@@ -328,7 +328,7 @@ pub(super) struct WindowRequests {
 
 #[cfg(all(exact_native, exact_host_appkit))]
 impl WorkerCore {
-    pub(super) fn post_window_input(&mut self, event: Event) -> Verdict {
+    pub(super) fn post_window_input(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict {
         let request = match &event {
             Event::Shown { input, .. } => match **input {
                 Event::Native {
@@ -349,7 +349,7 @@ impl WorkerCore {
             },
             _ => None,
         };
-        let verdict = self.post(event);
+        let verdict = self.post_event(event, arrival);
         if verdict == Verdict::Queued {
             self.requests.aiming = request;
         }
@@ -422,9 +422,9 @@ impl WorkerCore {
         }
     }
 
-    pub(super) fn finish_window_input(&mut self, verdict: Verdict) {
+    pub(super) fn finish_window_input(&mut self, delivered: bool) {
         if let Some(request) = self.requests.aiming.take() {
-            self.requests.menu = (verdict == Verdict::Accepted).then_some(request);
+            self.requests.menu = delivered.then_some(request);
         }
         let decision = self.loaded.engine.native_decision();
         if decision.request > self.requests.last_close {

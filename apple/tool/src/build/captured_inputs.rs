@@ -58,6 +58,14 @@ impl CapturedInputs {
         (clock || shown || scroll || companion).then_some(Self { clock, shown })
     }
 
+    pub(super) fn session_prefix(self, companion: bool) -> &'static str {
+        if companion {
+            self.image_prefix()
+        } else {
+            self.prefix()
+        }
+    }
+
     pub fn emit_worlds(self, header: &mut String, swift: &mut String) {
         let prefix = self.prefix();
         *header += &format!(
@@ -100,269 +108,255 @@ impl CapturedInputs {
             worker,
         }: LinkSelection,
     ) {
-        let mut emit = |selected, name: &str, result: &str, args: &str| {
-            if selected {
-                let override_ = matches!(
-                    name,
-                    "take"
-                        | "free"
-                        | "acknowledge"
-                        | "refuse"
-                        | "press"
-                        | "text"
-                        | "native"
-                        | "run"
-                        | "run_shown"
-                        | "shown_identity"
-                        | "wake"
-                );
-                let mut symbol = format!(
-                    "{}{name}",
-                    if worker {
-                        "exact_worker_"
-                    } else if companion && override_ {
-                        self.image_prefix()
-                    } else {
-                        self.prefix()
-                    }
-                );
-                if companion && !worker && name == "take" {
-                    if accessible {
-                        symbol += "_accessible";
-                    }
-                    if reports {
-                        symbol += "_paired";
-                    }
-                }
-                *header += &format!("{result} {symbol}({args});\n");
-                *swift += &format!("let exact_session_{name} = {symbol}\n");
-            }
+        let session = if worker {
+            "exact_worker_"
+        } else {
+            self.prefix()
         };
-        emit(true, "open", "bool", "void *, const uint8_t *, size_t");
-        emit(true, "resize", "bool", "void *, float, float, float");
-        emit(true, "back", "bool", "void *");
-        emit(true, "dismiss_modal", "bool", "void *, uint64_t, uint32_t");
-        emit(
-            navigation,
-            "set_webpage_origin",
-            "void",
-            "void *, const uint8_t *, size_t",
-        );
-        emit(navigation, "set_dual_screen", "void", "void *, bool");
-        emit(
-            navigation,
-            "set_fold_geometry",
-            "void",
-            "void *, bool, uint32_t, uint32_t",
-        );
-        for (name, args) in [
-            ("attach_inspector", "void *, uint64_t, ExactContentOwnerId, bool"),
-            ("update_owner", "void *, ExactContentOwnerId, const ExactOwnerSample *"),
-            ("update_owner_with_keyboard", "void *, ExactContentOwnerId, const ExactOwnerSample *, float"),
-            ("update_controller", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *"),
-            ("set_modal_bounds", "void *, uint32_t, float, float"),
-        ] {
-            emit(navigation, name, "int32_t", args);
-        }
-        for (name, args) in [
-            ("update_controller_chain", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t"),
-            ("update_controller_regions", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *"),
-        ] {
-            emit(navigation && native, name, "int32_t", args);
-        }
-        emit(
-            navigation,
-            "target_id",
-            "const uint8_t *",
-            "void *, size_t *",
-        );
-        emit(navigation, "sync_auth_fence", "bool", "void *");
-        emit(
-            navigation,
-            "take_window_intent",
-            "uint32_t",
-            "void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *",
-        );
-        emit(
-            navigation,
-            "export_nav",
-            "const uint8_t *",
-            "void *, size_t *",
-        );
-        emit(
-            navigation,
-            "restore_nav",
-            "bool",
-            "void *, const uint8_t *, size_t",
-        );
-        emit(
-            core_in_app && !styled,
-            "create_in_app",
-            "void *",
-            "void *, uint64_t, bool, bool, float, float, float, ExactMeasure, void *, const uint8_t *, size_t, void *, void (*)(void *), void (*)(void *)",
-        );
-        emit(
-            core_in_app && styled,
-            "create_styled_in_app",
-            "void *",
-            "void *, uint64_t, bool, bool, float, float, float, ExactStyledMeasure, void *, const uint8_t *, size_t, void *, void (*)(void *), void (*)(void *)",
-        );
-        emit(true, "run", "bool", "void *");
-        emit(true, "take", "void *", "void *");
-        emit(true, "free", "void", "void *");
-        emit(true, "error", "const uint8_t *", "void *, size_t *");
-        emit(true, "url", "const uint8_t *", "void *, size_t *");
-        emit(
-            true,
-            "acknowledge",
-            "bool",
-            "void *, const ExactSceneAcknowledgement *",
-        );
-        emit(
-            true,
-            "refuse",
-            "bool",
-            "void *, const ExactSceneAcknowledgement *",
-        );
-        emit(
-            inspect || development,
-            "drive",
-            "const uint8_t *",
-            "void *, const uint8_t *, size_t, size_t *",
-        );
-        emit(inspect || development, "keep_turns", "void", "void *");
-        emit(true, "fixtures", "bool", "void *, const uint8_t *, size_t");
-        emit(
-            development,
-            "development_sites",
-            "bool",
-            "void *, const uint8_t *, size_t",
-        );
-        emit(
-            reports,
-            "scrolled",
-            "bool",
-            "void *, uint64_t, uint32_t, const ExactSceneTarget *, double, double, bool",
-        );
-        emit(
-            reports,
-            "scroll_quiet",
-            "bool",
-            "void *, uint32_t, double *, double *",
-        );
-        emit(reports, "scroll_interactive", "void", "void *, bool");
-        emit(
-            reports,
-            "take_renewed",
-            "void",
-            "void *, void *, void (*)(void *, uint32_t)",
-        );
-        emit(
-            native && self.shown,
-            "native",
-            "bool",
-            "void *, const ExactSceneTarget *, const ExactShownIdentity *, uint32_t, uint64_t, const uint8_t *, size_t, bool *",
-        );
+        let publisher = if companion && !worker {
+            self.image_prefix()
+        } else {
+            session
+        };
         // Worker sessions only accept posted input. Direct viewport and
         // decision queries require a synchronous session.
-        let native = native && !worker;
+        let direct = native && !worker;
+        let mut emit = |prefix: &str, name: &str, result: &str, args: &str| {
+            let mut symbol = format!("{prefix}{name}");
+            if companion && !worker && name == "take" {
+                if accessible {
+                    symbol += "_accessible";
+                }
+                if reports {
+                    symbol += "_paired";
+                }
+            }
+            *header += &format!("{result} {symbol}({args});\n");
+            *swift += &format!("let exact_session_{name} = {symbol}\n");
+        };
+        emit(session, "open", "bool", "void *, const uint8_t *, size_t");
+        emit(session, "resize", "bool", "void *, float, float, float");
+        emit(session, "back", "bool", "void *");
         emit(
-            native,
-            "native_decision",
+            session,
+            "dismiss_modal",
             "bool",
-            "void *, ExactSceneNativeDecision *",
+            "void *, uint64_t, uint32_t",
         );
-        for (name, args) in [
-            (
-                "resize_with_insets",
-                "void *, float, float, float, ExactSafeAreaInsets",
-            ),
-            ("resize_with_sample", "void *, const ExactViewportSample *"),
-            ("keyboard_settled", "void *, float"),
-            (
-                "update_view_geometry",
-                "void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *",
-            ),
-            (
-                "update_scroll_geometry",
-                "void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *",
-            ),
-            (
-                "resize_placed",
-                "void *, const ExactViewportSample *, float",
-            ),
-            (
-                "resize_placed_chain",
-                "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t",
-            ),
-        ] {
-            emit(native, name, "int32_t", args);
+        if navigation {
+            for (name, result, args) in [
+                ("set_webpage_origin", "void", "void *, const uint8_t *, size_t"),
+                ("set_dual_screen", "void", "void *, bool"),
+                ("set_fold_geometry", "void", "void *, bool, uint32_t, uint32_t"),
+                ("attach_inspector", "int32_t", "void *, uint64_t, ExactContentOwnerId, bool"),
+                ("update_owner", "int32_t", "void *, ExactContentOwnerId, const ExactOwnerSample *"),
+                (
+                    "update_owner_with_keyboard",
+                    "int32_t",
+                    "void *, ExactContentOwnerId, const ExactOwnerSample *, float",
+                ),
+                (
+                    "update_controller",
+                    "int32_t",
+                    "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *",
+                ),
+                ("set_modal_bounds", "int32_t", "void *, uint32_t, float, float"),
+            ] {
+                emit(session, name, result, args);
+            }
+            if native {
+                emit(
+                    session,
+                    "update_controller_chain",
+                    "int32_t",
+                    "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t",
+                );
+                emit(
+                    session,
+                    "update_controller_regions",
+                    "int32_t",
+                    "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *",
+                );
+            }
+            for (name, result, args) in [
+                ("target_id", "const uint8_t *", "void *, size_t *"),
+                ("sync_auth_fence", "bool", "void *"),
+                (
+                    "take_window_intent",
+                    "uint32_t",
+                    "void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *",
+                ),
+                ("export_nav", "const uint8_t *", "void *, size_t *"),
+                ("restore_nav", "bool", "void *, const uint8_t *, size_t"),
+            ] {
+                emit(session, name, result, args);
+            }
         }
-        emit(
-            native,
-            "column_rects",
-            "size_t",
-            "void *, ExactColumnRect *, size_t",
-        );
-        emit(
-            native,
-            "next_view_geometry",
-            "uint8_t",
-            "void *, size_t *, ExactContentOwnerId *",
-        );
-        emit(
-            native,
-            "next_scroll_geometry",
-            "bool",
-            "void *, size_t *, ExactContentOwnerId *",
-        );
-        for (name, output) in [
-            ("scroll_terms", "ExactScrollTerms"),
-            ("scroll_padding", "ExactSafeAreaInsets"),
-            ("scroll_clearance", "ExactScrollClearance"),
-            ("navigation_clearance", "ExactNavigationClearance"),
-        ] {
-            let args = format!("void *, uint64_t, uint32_t, {output} *");
-            emit(native, name, "bool", &args);
-        }
-        emit(native, "viewport_cover", "bool", "void *");
-        emit(native, "viewport_layout_pass", "uint64_t", "void *");
-        emit(self.clock, "live_clock", "bool", "void *, ExactNow");
-        if self.clock {
+        if core_in_app && !styled {
             emit(
-                true,
+                session,
+                "create_in_app",
+                "void *",
+                "void *, uint64_t, bool, bool, float, float, float, ExactMeasure, void *, const uint8_t *, size_t, void *, void (*)(void *), void (*)(void *)",
+            );
+        }
+        if core_in_app && styled {
+            emit(
+                session,
+                "create_styled_in_app",
+                "void *",
+                "void *, uint64_t, bool, bool, float, float, float, ExactStyledMeasure, void *, const uint8_t *, size_t, void *, void (*)(void *), void (*)(void *)",
+            );
+        }
+        emit(publisher, "run", "bool", "void *");
+        emit(publisher, "take", "void *", "void *");
+        emit(publisher, "free", "void", "void *");
+        emit(session, "error", "const uint8_t *", "void *, size_t *");
+        emit(session, "url", "const uint8_t *", "void *, size_t *");
+        for name in ["acknowledge", "refuse"] {
+            emit(
+                publisher,
+                name,
+                "bool",
+                "void *, const ExactSceneAcknowledgement *",
+            );
+        }
+        if inspect || development {
+            emit(
+                session,
+                "drive",
+                "const uint8_t *",
+                "void *, const uint8_t *, size_t, size_t *",
+            );
+            emit(session, "keep_turns", "void", "void *");
+        }
+        emit(
+            session,
+            "fixtures",
+            "bool",
+            "void *, const uint8_t *, size_t",
+        );
+        if development {
+            emit(
+                session,
+                "development_sites",
+                "bool",
+                "void *, const uint8_t *, size_t",
+            );
+        }
+        if reports {
+            for (name, result, args) in [
+                (
+                    "scrolled",
+                    "bool",
+                    "void *, uint64_t, uint32_t, const ExactSceneTarget *, double, double, bool",
+                ),
+                (
+                    "scroll_quiet",
+                    "bool",
+                    "void *, uint32_t, double *, double *",
+                ),
+                ("scroll_interactive", "void", "void *, bool"),
+                (
+                    "take_renewed",
+                    "void",
+                    "void *, void *, void (*)(void *, uint32_t)",
+                ),
+            ] {
+                emit(session, name, result, args);
+            }
+        }
+        if native && self.shown {
+            emit(
+                publisher,
+                "native",
+                "bool",
+                "void *, const ExactSceneTarget *, const ExactShownIdentity *, uint32_t, uint64_t, const uint8_t *, size_t, bool *",
+            );
+        }
+        if direct {
+            for (name, result, args) in [
+                ("native_decision", "bool", "void *, ExactSceneNativeDecision *"),
+                ("resize_with_insets", "int32_t", "void *, float, float, float, ExactSafeAreaInsets"),
+                ("resize_with_sample", "int32_t", "void *, const ExactViewportSample *"),
+                ("keyboard_settled", "int32_t", "void *, float"),
+                (
+                    "update_view_geometry",
+                    "int32_t",
+                    "void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *",
+                ),
+                (
+                    "update_scroll_geometry",
+                    "int32_t",
+                    "void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *",
+                ),
+                ("resize_placed", "int32_t", "void *, const ExactViewportSample *, float"),
+                (
+                    "resize_placed_chain",
+                    "int32_t",
+                    "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t",
+                ),
+                ("column_rects", "size_t", "void *, ExactColumnRect *, size_t"),
+                ("next_view_geometry", "uint8_t", "void *, size_t *, ExactContentOwnerId *"),
+                ("next_scroll_geometry", "bool", "void *, size_t *, ExactContentOwnerId *"),
+            ] {
+                emit(session, name, result, args);
+            }
+            for (name, output) in [
+                ("scroll_terms", "ExactScrollTerms"),
+                ("scroll_padding", "ExactSafeAreaInsets"),
+                ("scroll_clearance", "ExactScrollClearance"),
+                ("navigation_clearance", "ExactNavigationClearance"),
+            ] {
+                let args = format!("void *, uint64_t, uint32_t, {output} *");
+                emit(session, name, "bool", &args);
+            }
+            emit(session, "viewport_cover", "bool", "void *");
+            emit(session, "viewport_layout_pass", "uint64_t", "void *");
+        }
+        if self.clock {
+            emit(session, "live_clock", "bool", "void *, ExactNow");
+            emit(
+                session,
                 "deadline",
                 "bool",
                 "void *, double, double *, double *, ExactArmedDeadline **",
             );
             emit(
-                true,
+                publisher,
                 "wake",
                 "bool",
                 "void *, const ExactArmedDeadline *, double, bool *",
             );
         }
         if self.shown {
-            emit(
-                native,
-                "alert_target",
-                "bool",
-                "void *, const ExactSceneTarget *",
-            );
-            emit(true, "run_shown", "bool", "void *, bool *");
-            emit(true, "shown_identity", "ExactShownIdentity *", "void *");
-            emit(
-                true,
-                "press",
-                "bool",
-                "void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *",
-            );
-            emit(
-                true,
-                "text",
-                "bool",
-                "void *, const ExactSceneTarget *, const ExactShownIdentity *, const uint8_t *, size_t, bool *",
-            );
+            if direct {
+                emit(
+                    session,
+                    "alert_target",
+                    "bool",
+                    "void *, const ExactSceneTarget *",
+                );
+            }
+            for (name, result, args) in [
+                ("has_posted_run", "bool", "void *, size_t"),
+                ("run_shown", "bool", "void *, bool *"),
+                ("run_shown_with_delivery", "bool", "void *, bool *, bool *"),
+                ("shown_identity", "ExactShownIdentity *", "void *"),
+                ("press", "bool", "void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *"),
+                (
+                    "text",
+                    "bool",
+                    "void *, const ExactSceneTarget *, const ExactShownIdentity *, const uint8_t *, size_t, bool *",
+                ),
+            ] {
+                emit(publisher, name, result, args);
+            }
+        }
+        if self.shown && direct {
+            emit(session, "take_menu_delivery", "bool", "void *, uint64_t");
+        } else if self.shown {
+            *swift += "@inline(__always) func exact_session_take_menu_delivery(_: UnsafeMutableRawPointer, _: UInt64) -> Bool { false }\n";
         }
         if companion {
             let prefix = self.image_prefix();
@@ -446,6 +440,15 @@ fn date_picker_in_a_scroll_without_handlers_needs_shown_input() {
     assert!(scroll && plan.handlers.is_empty());
     let captured = CapturedInputs::for_plan(&plan, false, scroll, false, false).unwrap();
     assert!(captured.shown);
+}
+
+#[cfg(test)]
+impl LinkSelection {
+    fn shown_links(self, clock: bool) -> (String, String) {
+        let (mut header, mut swift) = (String::new(), String::new());
+        CapturedInputs { clock, shown: true }.emit(&mut header, &mut swift, self);
+        (header, swift)
+    }
 }
 
 #[test]
@@ -631,11 +634,7 @@ pub(super) fn emit_field_entries(
         if commands {
             super::sharing::emit_drain(Some(inputs), sources, header, swift);
         }
-        if companion {
-            inputs.image_prefix()
-        } else {
-            inputs.prefix()
-        }
+        inputs.session_prefix(companion)
     };
     *header += &format!("bool {prefix}field_edit_queued(void *, uint32_t, uint32_t);\n");
     if image_queue_probe {
@@ -919,19 +918,18 @@ fn compile_clock_check_refuses_divergent_flags_and_archives() {
         shown: true,
     });
     assert!(check_clock(true, inputs, "inputs", &flags).is_ok());
-    let wrong_swift = check_clock(true, inputs, "inputs", &flags[..2]).unwrap_err();
-    assert!(wrong_swift
-        .to_string()
-        .contains("disagree with the plan clock selection"));
-    let wrong_archive = check_clock(true, inputs, "shown", &flags).unwrap_err();
-    assert!(wrong_archive
-        .to_string()
-        .contains("disagree with the plan clock selection"));
     assert!(check_clock(false, None, "images_shown", &[]).is_ok());
-    assert!(check_clock(false, None, "vectors", &[])
-        .unwrap_err()
-        .to_string()
-        .contains("disagree with the plan clock selection"));
+    for mismatch in [
+        check_clock(true, inputs, "inputs", &flags[..2]),
+        check_clock(true, inputs, "shown", &flags),
+        check_clock(false, None, "vectors", &[]),
+        check_clock(false, inputs, "images_shown", &[]),
+    ] {
+        assert!(mismatch
+            .unwrap_err()
+            .to_string()
+            .contains("disagree with the plan clock selection"));
+    }
 }
 
 #[cfg(test)]

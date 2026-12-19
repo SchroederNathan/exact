@@ -2,7 +2,7 @@
 use exact_apple_session::captured_session::{read, Session};
 #[cfg(not(exact_core_product))]
 use exact_apple_session::links::Registry;
-use exact_apple_session::SessionLoader;
+use exact_apple_session::{CoreEngine, SessionLoader};
 #[cfg(not(exact_apple_canvas))]
 use exact_apple_session::{Measure, PlatformMeasure, PlatformStyledMeasure, StyledMeasure};
 use exact_engine_api::*;
@@ -10,7 +10,7 @@ use exact_loader::Exchange;
 use exact_scene::Target;
 use std::{ffi::c_void, ptr, slice};
 
-pub type Selected<const CLOCK: bool, const SHOWN: bool> = exact_apple_session::CoreEngine;
+pub type Selected<const CLOCK: bool, const SHOWN: bool> = CoreEngine;
 pub type Now = unsafe extern "C" fn() -> f64;
 
 #[cfg(not(exact_core_product))]
@@ -267,9 +267,9 @@ pub fn run_recorded<E: Engine>(
 }
 
 /// Handle one queued clock or shown input at a time, leaving settlement to the session.
-pub fn drain<E: Engine>(session: &mut Session<E>, ran: &mut bool) -> Result<(), String> {
+pub fn drain(session: &mut Session<CoreEngine>, ran: &mut bool) -> Result<(), String> {
     loop {
-        let (verdict, recorded) = run_captured(session, Engine::run)?;
+        let (verdict, recorded) = run_captured(session, |loaded| loaded.engine.run_drained())?;
         *ran |= recorded;
         match verdict {
             Verdict::Idle => return Ok(()),
@@ -401,18 +401,33 @@ macro_rules! shown_entries {
             (&mut *raw.cast::<Session<$e>>()).engine().is_ok_and(|e| live_alert_target(&e.engine, *target))
         }
 
+        #[export_name = concat!($prefix, "has_posted_run")]
+        pub(crate) unsafe extern "C" fn has_posted_run(raw: *mut c_void, runs: usize) -> bool {
+            let session = &mut *raw.cast::<Session<$e>>();
+            session.engine().is_ok_and(|loaded| loaded.engine.posted_len() >= runs)
+        }
+
         #[export_name = concat!($prefix, "run_shown")]
         pub(crate) unsafe extern "C" fn run_shown(raw: *mut c_void, ran: *mut bool) -> bool {
+            run_shown_with_delivery(raw, ran, &mut false)
+        }
+
+        #[export_name = concat!($prefix, "run_shown_with_delivery")]
+        pub(crate) unsafe extern "C" fn run_shown_with_delivery(
+            raw: *mut c_void, ran: *mut bool, delivered: *mut bool,
+        ) -> bool {
             let session = &mut *raw.cast::<Session<$e>>();
             *ran = false;
-            match run_captured(session, Engine::run) {
-                Ok((Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration, _)) => true,
+            *delivered = false;
+            match run_captured(session, |loaded| loaded.engine.run_with_delivery(&mut *delivered)) {
                 Ok((verdict, recorded)) => {
+                    // A timer can require publication even when it retired the input target.
                     *ran = recorded;
-                    session.record(match verdict {
-                        Verdict::Accepted | Verdict::Idle => Ok(()),
-                        v => Err(format!("turn {v:?}; inspect the engine record")),
-                    })
+                    match verdict {
+                        Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration => true,
+                        Verdict::Accepted | Verdict::Idle => session.record(Ok(())),
+                        v => session.record(Err(format!("turn {v:?}; inspect the engine record"))),
+                    }
                 }
                 Err(error) => session.record(Err(error)),
             }

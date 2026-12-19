@@ -1305,8 +1305,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     let ok =
       dismissModal.map { exact_session_dismiss_modal(session, $0.0, $0.1) }
       ?? exact_session_back(session)
-    if !ok { refuse(sessionError()) }
-    runPosted()
+    if ok {
+      runPosted()
+    } else {
+      refuse(sessionError())
+    }
   }
 }
 @MainActor @inline(__always)
