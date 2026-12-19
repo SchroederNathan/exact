@@ -934,6 +934,8 @@ fn sheet_after_press(
       column inert=blocked:
         dialog id="dynamic" closedby="any" testId="dynamic":
           text "Dynamic"
+      button appearance="none" pan=move testId="behind":
+        text "Behind"
       dialog id="lower" closedby="any" testId="lower":
         button commandfor="top" command="show-modal" testId="next":
           text "Open next"

@@ -767,8 +767,8 @@ impl Session {
                     let Some(captured) = self.engine.pan_before_dialog(target, kind, &value) else {
                         return false;
                     };
-                    if !self.invoker_changes_stack(now_ms)
-                        && !self.dialogs.blocks_background_node(&self.snapshot, node)
+                    if !self.dialogs.blocks_background_node(&self.snapshot, node)
+                        && !self.invoker_changes_stack(now_ms)
                     {
                         (kind, value)
                     } else if captured {
@@ -787,7 +787,19 @@ impl Session {
                 value,
             };
             let action = ShownAction::Native(kind);
-            self.run_displayed(revision, generation, ev, now_ms, action)
+            let accepted = self.run_displayed(revision, generation, ev, now_ms, action);
+            #[cfg(all(
+                exact_dialogs,
+                exact_android_canvas,
+                any(exact_canvas_pans, not(exact_core_product))
+            ))]
+            if matches!(
+                kind,
+                exact_scene::NativeEvent::Pan | exact_scene::NativeEvent::PanRelease
+            ) {
+                self.engine.set_pan_shows(&[]);
+            }
+            accepted
         }
         #[cfg(not(exact_native))]
         {

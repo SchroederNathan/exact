@@ -831,13 +831,6 @@ where
                     reader.extended(id).and_then(|ext| ext.interactive) != Some(false)
                         && self.navigable(target, kind) == Some(id)
                 });
-                #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
-                if matches!(
-                    kind,
-                    NativeEvent::Pan | NativeEvent::PanCancel | NativeEvent::PanRelease
-                ) {
-                    self.view.dialogs.invoker_shows.clear();
-                }
                 #[cfg(exact_canvas_pans)]
                 if let Some(id) = self.finishing_pan(target, kind) {
                     use exact_plan::EventKind::{Pancancel, Panrelease};
@@ -1009,8 +1002,7 @@ where
             }
             RequestClose => {
                 #[cfg(all(exact_canvas_pans, exact_dialogs, not(exact_core_no_std)))]
-                if self.view.dialogs.live_request == Some(request)
-                    && self.dialog_transition_pending(false)
+                if self.view.dialogs.live_request == Some(request) && !self.begin_pan_request(false)
                 {
                     return Verdict::Dropped;
                 }

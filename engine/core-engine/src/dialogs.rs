@@ -100,17 +100,27 @@ where
     }
 
     /// Prediction and publication must resolve IDs in the same order.
-    fn named_dialogs<'a>(
+    fn dialog_targets(
         &self,
-        names: &'a [(DialogAction, String)],
         numbers: &exact_core::scene_names::NodeNumbers,
-    ) -> impl Iterator<Item = DialogCommand> + 'a {
+    ) -> std::collections::BTreeMap<String, Node> {
         let mut targets = std::collections::BTreeMap::new();
-        if let Some(session) = self.session.as_ref().filter(|_| !names.is_empty()) {
+        if let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|_| !self.view.dialogs.pending_ids.is_empty())
+        {
             for (id, node, _) in self.command_targets(&session.reader(), numbers) {
                 targets.insert(id, node);
             }
         }
+        targets
+    }
+
+    fn named_dialogs<'a>(
+        names: &'a [(DialogAction, String)],
+        targets: std::collections::BTreeMap<String, Node>,
+    ) -> impl Iterator<Item = DialogCommand> + 'a {
         names.iter().filter_map(move |&(action, ref name)| {
             let target = *targets.get(name)?;
             Some(DialogCommand { target, action })
@@ -125,8 +135,9 @@ where
         if !self.view.dialogs.selected || self.view.dialogs.pending_ids.is_empty() {
             return;
         }
+        let targets = self.dialog_targets(staged.unwrap_or(&self.view.numbers));
         let names = core::mem::take(&mut self.view.dialogs.pending_ids);
-        let commands = self.named_dialogs(&names, staged.unwrap_or(&self.view.numbers));
+        let commands = Self::named_dialogs(&names, targets);
         let dialogs = &mut self.view.dialogs;
         dialogs.pending.extend(commands);
         // The host reports its stack after acknowledgement. A close in this
@@ -225,10 +236,39 @@ where
             || self.dialog_transition_pending(false)
     }
 
+    /// A redundant show before a deferred close must not replay after the close.
+    /// Commit only the prefix whose ordering was checked, before cancel or close
+    /// handlers can append a new show. Keep unresolved names for their own revision.
+    #[cfg(all(exact_canvas_pans, exact_dialogs))]
+    pub fn begin_pan_request(&mut self, projected_only: bool) -> bool {
+        if self.dialog_transition_pending(projected_only) {
+            return false;
+        }
+        let d = &mut self.view.dialogs;
+        let keep = |c: &DialogCommand| {
+            c.action != DialogAction::ShowModal || !d.presented.contains(&c.target)
+        };
+        if let Some((_, commands)) = &mut d.in_flight {
+            commands.retain(keep);
+        }
+        if !projected_only {
+            d.pending.retain(keep);
+            let targets = self.dialog_targets(&self.view.numbers);
+            let d = &mut self.view.dialogs;
+            d.pending_ids.retain(|(action, name)| {
+                *action != DialogAction::ShowModal
+                    || !targets
+                        .get(name)
+                        .is_some_and(|node| d.presented.contains(node))
+            });
+        }
+        true
+    }
+
     /// The first effective transition interrupts even if later commands restore the stack.
     /// A projected request follows only the commands in the same frozen revision.
     #[cfg(all(exact_canvas_pans, exact_dialogs))]
-    pub fn dialog_transition_pending(&self, projected_only: bool) -> bool {
+    fn dialog_transition_pending(&self, projected_only: bool) -> bool {
         let d = &self.view.dialogs;
         let changes = |c: DialogCommand, projected| {
             let open = d.presented.contains(&c.target);
@@ -243,7 +283,7 @@ where
         if projected_only {
             return false;
         }
-        let named = self.named_dialogs(&d.pending_ids, &self.view.numbers);
+        let named = Self::named_dialogs(&d.pending_ids, self.dialog_targets(&self.view.numbers));
         d.pending
             .iter()
             .copied()

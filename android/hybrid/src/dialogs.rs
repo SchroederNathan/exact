@@ -538,11 +538,14 @@ impl crate::Session {
             match (p.command, d.is_open(id)) {
                 (2 | 5 | 6, true) => return true,
                 (3, true) => {
-                    if projected && self.engine.dialog_transition_pending(true) {
+                    if projected && !self.engine.begin_pan_request(true) {
                         return true;
                     }
                     self.engine.set_pan_shows(&shows);
                     let closed = self.request_close(id, None, false, projected, now_ms);
+                    // A waiting or accepted request can consume the sample without
+                    // dispatching a pan. Its show candidates belong to this request.
+                    self.engine.set_pan_shows(&[]);
                     if !projected && self.engine.take_waiting_request() {
                         return true;
                     }

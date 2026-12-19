@@ -5,18 +5,19 @@ use super::{nested_pan, pan_after_invoker, sheet_after_press, App, ROUTED_OCCLUS
 fn rejected_pan_samples_cannot_run_a_deferred_close() {
     for sample in [
         None,
-        Some((16, "bad", 0)),
-        Some((29, "bad", 0)),
-        Some((16, "50,0", 1)),
-        Some((29, "50,0", 1)),
+        Some((16, "bad", 0, "inside")),
+        Some((29, "bad", 0, "inside")),
+        Some((16, "50,0", 1, "inside")),
+        Some((29, "50,0", 1, "inside")),
+        Some((29, "50,0", 0, "behind")),
     ] {
         let mut app = nested_pan("", "pancancel=abort");
         assert!(app.session.set_dark(true));
         let delta = app.session.take_delta().unwrap().to_vec();
         let (button, mount) = app.target(app.node("request"));
         assert!(app.session.press(app.scene.revision, button, mount, 5));
-        if let Some((kind, value, stale)) = sample {
-            let (id, mount) = app.target(app.node("inside"));
+        if let Some((kind, value, stale, name)) = sample {
+            let (id, mount) = app.target(app.node(name));
             assert!(!app.session.native_event(
                 app.scene.revision,
                 id,
@@ -38,6 +39,62 @@ fn rejected_pan_samples_cannot_run_a_deferred_close() {
             [app.node("lower")]
         );
         assert_eq!(app.text("notices"), "Notices 1");
+    }
+}
+
+#[test]
+fn sheet_pan_keeps_an_imperative_show_before_its_close_request() {
+    for projected in [false, true] {
+        for lift in [false, true] {
+            let mut app = sheet_after_press(
+                "",
+                "pancancel=abort",
+                r#"closedby="any""#,
+                "",
+                "\n    showModal(\"top\")",
+            );
+            let (button, mount) = app.target(app.node("request"));
+            assert!(app.session.press(app.scene.revision, button, mount, 5));
+            let pending = projected.then(|| app.session.take_delta().unwrap().to_vec());
+            if lift {
+                let (id, mount) = app.target(app.node("inside"));
+                assert!(app.session.native_event(
+                    app.scene.revision,
+                    id,
+                    mount,
+                    16,
+                    "50,0".into(),
+                    6
+                ));
+            }
+            if let Some(delta) = pending {
+                app.scene.apply(&delta);
+                assert!(app.session.acknowledge_in_flight());
+            }
+            app.publish();
+            assert_eq!(
+                app.scene.dialogs.as_ref().unwrap().open_stack,
+                [app.node("lower")],
+                "projected={projected}, lift={lift}"
+            );
+            if lift {
+                assert_eq!(app.text("offset"), "Offset -1");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_close_handler_can_reopen_after_an_earlier_redundant_show() {
+    for phase in ["pending", "projected", "theme"] {
+        let app = sheet_after_press(
+            "",
+            "pancancel=abort",
+            r#"closedby="any" close=notify"#,
+            "",
+            "\n    showModal(\"top\")",
+        );
+        pan_after_invoker(app, "request", phase, -1, 2);
     }
 }
 
@@ -77,6 +134,49 @@ fn sheet_pan_keeps_a_show_before_a_later_close_request() {
                 }
             );
         }
+    }
+}
+
+#[test]
+fn a_rejected_movement_cannot_block_the_next_dialog_contact() {
+    for sample in [false, true] {
+        let mut app = nested_pan("", "pancancel=abort");
+        let (id, mount) = app.target(app.node("inside"));
+        assert!(app
+            .session
+            .native_event(app.scene.revision, id, mount, 16, "1,0".into(), 4));
+        app.publish();
+        assert!(app.session.set_dark(true));
+        let delta = app.session.take_delta().unwrap().to_vec();
+        for name in ["open-dynamic", "request"] {
+            let (button, gen) = app.target(app.node(name));
+            assert!(app.session.press(app.scene.revision, button, gen, 5));
+        }
+        if sample {
+            assert!(!app
+                .session
+                .native_event(app.scene.revision, id, mount, 29, "50,0".into(), 6));
+        }
+        app.scene.apply(&delta);
+        assert!(app.session.acknowledge_in_flight());
+        app.publish();
+        assert_eq!(
+            app.scene.dialogs.as_ref().unwrap().open_stack,
+            [app.node("lower")]
+        );
+        assert!(app.press(app.target(app.node("next")), 8));
+        assert_eq!(
+            app.scene.dialogs.as_ref().unwrap().open_stack,
+            [app.node("lower"), app.node("top")]
+        );
+        let (id, mount) = app.target(app.node("inside"));
+        assert!(
+            app.session
+                .native_event(app.scene.revision, id, mount, 29, "8,0".into(), 9),
+            "earlier movement={sample}"
+        );
+        app.publish();
+        assert_eq!(app.text("counts"), "Moves 2, ends 1");
     }
 }
 
