@@ -31,6 +31,11 @@ impl PixelGrid {
             None => [0., 0.],
         };
         let node = &s.item(id)?.node;
+        // The viewport is placed on its parent's grid. Its content starts a
+        // fresh pixel grid because the scroll offset is independently snapped.
+        if node.flags & crate::flag::SCROLLS != 0 {
+            return Some([0., 0.]);
+        }
         // Discard only translations exact on both the 1/64-point layout grid
         // and the display grid. At 2x, even a half point carries the whole subtree.
         Some([x + f64::from(node.x), y + f64::from(node.y)].map(|p| {
@@ -45,7 +50,8 @@ impl PixelGrid {
     }
 
     /// Run after a successful apply. Supply the nodes whose local frame or
-    /// parent changed. Return the placements invalidated by inherited changes.
+    /// parent changed, including nodes that became or stopped being scroll
+    /// containers. Return placements invalidated by inherited changes.
     pub fn update(
         &mut self,
         s: &Snapshot,

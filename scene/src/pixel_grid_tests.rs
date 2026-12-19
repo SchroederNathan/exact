@@ -67,6 +67,38 @@ fn only_moves_that_change_a_parent_fraction_revisit_its_descendants() {
 }
 
 #[test]
+fn scroll_content_starts_its_own_grid_and_keeps_local_fractions() {
+    let mut s = tree();
+    let mut g = PixelGrid::default();
+    // The third button lands exactly halfway between two physical pixels
+    // in the scroller, despite the fractional position of the viewport.
+    let n = &mut s.items.get_mut(&2).unwrap().node;
+    n.x = 20. + 21. / 64.;
+    n.y = 13. / 64.;
+    let slot = [218.5, 0.5, 89.25, 168.];
+    g.update(&s, true, 3., &[], []);
+    assert_eq!(g.frame(Some(2), slot), [655. / 3., 1. / 3., 268. / 3., 168.]);
+
+    s.items.get_mut(&2).unwrap().node.flags |= crate::flag::SCROLLS;
+    let changed = g.update(&s, false, 3., &[2], []);
+    assert!(changed.contains(&3));
+    assert_eq!(g.frame(Some(1), [20.328125, 0.203125, 80., 52.])[0], 61. / 3.);
+    assert_eq!(g.frame(Some(2), slot), [656. / 3., 2. / 3., 89., 168.]);
+
+    // A fractional child within the scroller still influences its own children.
+    s.items.get_mut(&3).unwrap().node.y = 0.125;
+    g.update(&s, false, 3., &[3], []);
+    assert_eq!(project(&g, 3, 0.125, 4.), (1. / 3., 4.));
+    s.items.get_mut(&2).unwrap().node.y = 0.375;
+    assert!(g.update(&s, false, 3., &[2], []).is_empty());
+    assert_eq!(g.frame(Some(2), slot)[1], 2. / 3.);
+
+    s.items.get_mut(&2).unwrap().node.flags &= !crate::flag::SCROLLS;
+    g.update(&s, false, 3., &[2], []);
+    assert_eq!(g.frame(Some(2), slot)[0], 655. / 3.);
+}
+
+#[test]
 fn one_pixel_of_title_motion_keeps_the_rows_on_their_grid() {
     let mut s = tree();
     let mut g = PixelGrid::default();
