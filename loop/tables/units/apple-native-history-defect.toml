@@ -11,4 +11,4 @@ package = "exact-apple-tool"
 paths = ["apple", "scene", "engine", "route", "apps/hello/app.json"]
 requires = ["xcrun --find simctl", "xcrun --find swiftc"]
 
-reason = "Read the URL and UIKit stack depth at launch, after one push and after Back. Reject a detour that reaches the right URL with one extra visit."
+reason = "Read the URL and UIKit stack depth at launch, after one push and after Back. Check that the detail label paints and reject a detour that reaches the right URL with one extra visit."

@@ -69,6 +69,15 @@ fn back_starts_with_an_opaque_entering_controller() -> Result<()> {
 }
 
 fn visits(record: &Value) -> Vec<(&str, usize)> {
+    let detail = &record["walk"][1];
+    assert!(
+        detail["labels"].as_array().unwrap().iter().any(|label| {
+            label["text"] == "Detail screen"
+                && label["shown"] == true
+                && label["ink"].as_u64().unwrap() > 0
+        }),
+        "Detail screen did not paint after Show detail: {detail}"
+    );
     record["walk"]
         .as_array()
         .expect("history checkpoints")
@@ -112,9 +121,7 @@ fn one_push_and_back_visit_exactly_two_screens() -> Result<()> {
     );
     prepare_native()?;
     // Pushing the top URL again coalesces. A detour adds a visit without changing the destination.
-    let template = include_str!("painted_back_transition.contract");
-    assert_eq!(template.matches("component App:").count(), 1);
-    let contract = template.replace("component App:", "    detour \"/detour\"\ncomponent App:");
+    let contract = include_str!("native_history.contract");
     let push = r#"nav = push(nav, "/detail")"#;
     assert_eq!(contract.matches(push).count(), 1);
     let extra = contract.replace(push, r#"nav = push(push(nav, "/detour"), "/detail")"#);
@@ -129,11 +136,11 @@ fn one_push_and_back_visit_exactly_two_screens() -> Result<()> {
             &fixture(name, source),
         )
     };
-    let release = build("native-history", false, &contract)?;
-    let development = build("native-history", true, &contract)?;
+    let release = build("native-history", false, contract)?;
+    let development = build("native-history", true, contract)?;
     let detour = build("native-history-detour", true, &extra)?;
     let steps = [json!({"press":"Show detail"}), json!({"back":"true"})];
-    let records = walk_publications("history", &steps, &release, &development, (&detour, ""))?;
+    let records = walk_publications("history", &steps, &release, &development, &detour)?;
     for (mode, record) in ["release", "development"].into_iter().zip(&records) {
         let states = visits(record);
         eprintln!("history {mode} {states:?}");
