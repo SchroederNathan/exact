@@ -317,10 +317,14 @@ private fun testListRevealScrollWrites() {
     requireHybridEquals(480f, takeWrite(), "the deferred owner still owes the clamped offset")
     check(scene.replaceDeferredScroll(1, 0, false))
     check(takeWrite() == null) { "a retired generation queued a report" }
-    val horizontal = publish(7, 6, left = 12.5f, generation = 2)
+    val horizontal = publish(7, 6, left = 12.5f)
     check(horizontal.scrollY == 480f && horizontal.reportOffset == 12.5f)
     requireHybridEquals(12.5f, takeWrite(), "horizontal write")
     horizontal.moveScroll(100f, 50f)
+    val remounted = publish(8, 6, left = 12.5f, generation = 2)
+    check(remounted.scrollY == 0f && remounted.reportOffset == 12.5f)
+    requireHybridEquals(12.5f, takeWrite(), "a new generation reapplies the initial left and drops the old top")
+    remounted.moveScroll(100f, 50f)
     check(publish(8, 6, left = 12.5f, generation = 2).scrollX == 100f)
     check(!scene.wroteScroll(1, true))
     check(takeWrite() == null) { "a repeated write reported a swipe" }
