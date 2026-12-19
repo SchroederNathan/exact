@@ -270,6 +270,24 @@ fn table_source_with_shaders(
     ))
 }
 
+fn shader_baker(manifest: &str, package: &str) -> Command {
+    let mut command = Command::new("cargo");
+    command
+        .args([
+            "run",
+            "--locked",
+            "--manifest-path",
+            manifest,
+            "-p",
+            package,
+            "--example",
+            "bake_shaders",
+            "--",
+        ])
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    command
+}
+
 /// Phase 1 (LLP 1225.002 D1/D2, LLP 1226.001 D3): bakes and verifies optional
 /// multi-family asset bundles (`assets = true`) and Metal shader bundles for
 /// every declared world whose policy is `WorldRendererPolicy::Baked`.
@@ -312,21 +330,8 @@ fn bake_and_verify_world_shaders(
         let asset_dest = if world_audit::world_requires_assets(dir, package)? {
             let asset_file = world_audit::asset_bundle_filename(index);
             let adest = crate_dir.join(&asset_file);
-            let status = Command::new("cargo")
-                .args([
-                    "run",
-                    "--locked",
-                    "--manifest-path",
-                    &manifest_str,
-                    "-p",
-                    package,
-                    "--example",
-                    "bake_shaders",
-                    "--",
-                    "--bake-assets",
-                    &adest.display().to_string(),
-                ])
-                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            let status = shader_baker(&manifest_str, package)
+                .args(["--bake-assets", &adest.display().to_string()])
                 .status()
                 .map_err(|e| {
                     format!("failed to spawn bake_shaders --bake-assets for {package}: {e}")
@@ -344,25 +349,14 @@ fn bake_and_verify_world_shaders(
             None
         };
 
-        let mut bake_cmd = Command::new("cargo");
-        bake_cmd
-            .args([
-                "run",
-                "--locked",
-                "--manifest-path",
-                &manifest_str,
-                "-p",
-                package,
-                "--example",
-                "bake_shaders",
-                "--",
-                "--contract",
-                bake_target,
-                &dest.display().to_string(),
-                "--meta",
-                &meta.display().to_string(),
-            ])
-            .env_remove("CARGO_ENCODED_RUSTFLAGS");
+        let mut bake_cmd = shader_baker(&manifest_str, package);
+        bake_cmd.args([
+            "--contract",
+            bake_target,
+            &dest.display().to_string(),
+            "--meta",
+            &meta.display().to_string(),
+        ]);
         if let Some(adest) = &asset_dest {
             bake_cmd.args(["--assets", &adest.display().to_string()]);
         }
@@ -375,23 +369,8 @@ fn bake_and_verify_world_shaders(
             );
         }
 
-        let mut verify_cmd = Command::new("cargo");
-        verify_cmd
-            .args([
-                "run",
-                "--locked",
-                "--manifest-path",
-                &manifest_str,
-                "-p",
-                package,
-                "--example",
-                "bake_shaders",
-                "--",
-                "--verify",
-                bake_target,
-                &dest.display().to_string(),
-            ])
-            .env_remove("CARGO_ENCODED_RUSTFLAGS");
+        let mut verify_cmd = shader_baker(&manifest_str, package);
+        verify_cmd.args(["--verify", bake_target, &dest.display().to_string()]);
         if let Some(adest) = &asset_dest {
             verify_cmd.args(["--assets", &adest.display().to_string()]);
         }
@@ -805,20 +784,9 @@ pub(super) fn build_archive_with_options(
     }
     // Cargo names the archive it wrote, so no path inside the target directory is assumed.
     let name = TABLE_PACKAGE.replace('-', "_");
-    let archive = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == name)
-        .filter_map(|row| {
-            row["filenames"]
-                .as_array()?
-                .iter()
-                .filter_map(|path| path.as_str())
-                .map(PathBuf::from)
-                .find(|path| path.extension().is_some_and(|ext| ext == "a"))
-        })
-        .next()
-        .ok_or_else(|| "Cargo did not report the world archive")?;
+    let archive =
+        core_product::first_artifact_archive(&String::from_utf8_lossy(&output.stdout), &name)
+            .ok_or_else(|| "Cargo did not report the world archive")?;
     let dirs: Vec<_> = world_dirs.into_values().collect();
     isolate_symbols(
         &archive,

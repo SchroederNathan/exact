@@ -309,3 +309,24 @@ fn seeded_pre_embed_verifier_failure_refuses_build_before_include_bytes() {
     );
     assert!(err.contains("world-0.shaders"), "{err}");
 }
+
+#[test]
+fn asset_policy_handles_absent_boolean_and_invalid_world_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Cargo.toml");
+    let policy = |contents: &str| {
+        fs::write(&path, contents).unwrap();
+        world_requires_assets(dir.path(), "fixture")
+    };
+    assert!(!policy("").unwrap());
+    assert!(policy("[package.metadata.exact.world]\nassets=true").unwrap());
+    assert!(!policy("[package.metadata.exact.world]\nassets=false").unwrap());
+    assert!(policy("[package.metadata.exact.world]\nassets=1")
+        .unwrap_err()
+        .to_string()
+        .contains("expected boolean"));
+    assert!(policy("[")
+        .unwrap_err()
+        .to_string()
+        .contains("cannot parse world manifest"));
+}

@@ -1037,3 +1037,27 @@ fn linux_world_archive_checks_the_rewritten_macho() {
         assert!(refusal.contains(reason), "{refusal}");
     }
 }
+
+#[test]
+fn shader_baker_keeps_the_manifest_package_and_target_flags_separate() {
+    let mut command = shader_baker("App Dir/Cargo.toml", "embedded-world");
+    command.args(["--verify", "ios-sim", "world-0.shaders"]);
+    assert_eq!(command.get_program(), "cargo");
+    assert!(command.get_args().eq([
+        "run",
+        "--locked",
+        "--manifest-path",
+        "App Dir/Cargo.toml",
+        "-p",
+        "embedded-world",
+        "--example",
+        "bake_shaders",
+        "--",
+        "--verify",
+        "ios-sim",
+        "world-0.shaders",
+    ]));
+    assert!(command
+        .get_envs()
+        .any(|(key, value)| { key == "CARGO_ENCODED_RUSTFLAGS" && value.is_none() }));
+}

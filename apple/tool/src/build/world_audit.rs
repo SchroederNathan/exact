@@ -98,10 +98,7 @@ pub(super) fn asset_bundle_filename(index: usize) -> String {
     format!("world-{index}.assets")
 }
 
-/// Resolves whether a world package opts into build-owned multi-family asset
-/// packaging (`[package.metadata.exact.world] assets = true`, LLP 1226.001 D3).
-/// Worlds without it add zero asset bytes.
-pub(super) fn world_requires_assets(crate_dir: &Path, package: &str) -> Result<bool> {
+fn world_manifest(crate_dir: &Path, package: &str) -> Result<toml::Value> {
     let manifest_path = crate_dir.join("Cargo.toml");
     let text = fs::read_to_string(&manifest_path).map_err(|e| {
         format!(
@@ -115,12 +112,22 @@ pub(super) fn world_requires_assets(crate_dir: &Path, package: &str) -> Result<b
             manifest_path.display()
         )
     })?;
-    let flag = doc
-        .get("package")
+    Ok(doc)
+}
+
+fn world_metadata(doc: &toml::Value) -> Option<&toml::Value> {
+    doc.get("package")
         .and_then(|p| p.get("metadata"))
         .and_then(|m| m.get("exact"))
         .and_then(|e| e.get("world"))
-        .and_then(|w| w.get("assets"));
+}
+
+/// Resolves whether a world package opts into build-owned multi-family asset
+/// packaging (`[package.metadata.exact.world] assets = true`, LLP 1226.001 D3).
+/// Worlds without it add zero asset bytes.
+pub(super) fn world_requires_assets(crate_dir: &Path, package: &str) -> Result<bool> {
+    let doc = world_manifest(crate_dir, package)?;
+    let flag = world_metadata(&doc).and_then(|w| w.get("assets"));
     match flag {
         None => Ok(false),
         Some(toml::Value::Boolean(b)) => Ok(*b),
@@ -168,19 +175,7 @@ pub(super) fn resolve_renderer_policy(
     crate_dir: &Path,
     package: &str,
 ) -> Result<WorldRendererPolicy> {
-    let manifest_path = crate_dir.join("Cargo.toml");
-    let text = fs::read_to_string(&manifest_path).map_err(|e| {
-        format!(
-            "cannot read world manifest {} for {package}: {e}",
-            manifest_path.display()
-        )
-    })?;
-    let doc: toml::Value = toml::from_str(&text).map_err(|e| {
-        format!(
-            "cannot parse world manifest {} for {package}: {e}",
-            manifest_path.display()
-        )
-    })?;
+    let doc = world_manifest(crate_dir, package)?;
 
     let has_bake_example = crate_dir.join("examples/bake_shaders.rs").is_file()
         || doc
@@ -197,11 +192,7 @@ pub(super) fn resolve_renderer_policy(
             deps.contains_key("exact-game-render-core") || deps.contains_key("exact-game-hosted")
         });
 
-    let explicit = doc
-        .get("package")
-        .and_then(|p| p.get("metadata"))
-        .and_then(|m| m.get("exact"))
-        .and_then(|e| e.get("world"))
+    let explicit = world_metadata(&doc)
         .and_then(|w| w.get("renderer"))
         .and_then(|r| r.as_str());
 
