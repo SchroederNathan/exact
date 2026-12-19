@@ -105,8 +105,8 @@ final class MacDragDropHost {
     let (source, offset) = area?.sourceForInsertion(at: index) ?? (editor.string, index)
     let merged = MacDrop.inserting(text, into: source, at: offset)
     return MacDrop.commit(live, text: merged) { target, value in
-      guard let snapshot = view.snapshot, let session = view.session,
-        postAppText(session, target, value, snapshot)
+      guard let snapshot = view.snapshot,
+        postAppText(view, target, value, snapshot)
       else { return false }
       // Record one undoable native insertion only after the session accepts the complete value.
       // Suppress the normal edit callback because that would post the same change twice.

@@ -942,12 +942,17 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
 
 extension MacTextDraft {
   func commitDraft(to host: SessionView, id: UInt32) -> Bool {
+    commitDraft { host.deliverFieldText(nodeId: id, value: $0) }
+  }
+
+  func commitDraft(_ deliver: (String) -> Bool) -> Bool {
     let value = draftText
     let previous = lastAuthoredValue
     guard !sameMacFieldValue(value, previous) else { return true }
     lastAuthoredValue = value
-    if host.deliverFieldText(nodeId: id, value: value) { return true }
-    lastAuthoredValue = previous
+    if deliver(value) { return true }
+    // A due timer can publish a new controlled value even when the edit is refused.
+    if sameMacFieldValue(lastAuthoredValue, value) { lastAuthoredValue = previous }
     return false
   }
 }
@@ -983,12 +988,12 @@ extension SessionView {
   @discardableResult
   func deliverFieldText(nodeId: UInt32, value: String) -> Bool {
     flushPendingFocusOut()
-    guard let session, let snapshot, let node = snapshot.node(nodeId),
+    guard let snapshot, let node = snapshot.node(nodeId),
       acceptsMacEditor(node, snapshot)
     else { return false }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: nodeId, generation: node.generation)
-    guard postAppText(session, target, value, snapshot) else { return false }
+    guard postAppText(self, target, value, snapshot) else { return false }
     take()
     return true
   }

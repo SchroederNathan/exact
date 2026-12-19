@@ -863,10 +863,10 @@ final class SessionView: NSView {
           case "press": timed { _ = performAccessiblePress(id) }
           case "submit": timed { deliverAppFieldSubmit(self, id) }
           case "type":
-            guard let session, let snapshot, let node = snapshot.node(id) else { return false }
+            guard let snapshot, let node = snapshot.node(id) else { return false }
             let target = ExactSceneTarget(
               revision: snapshot.header.revision, node: id, generation: node.generation)
-            timed { if postAppText(session, target, value ?? "", snapshot) { take() } }
+            timed { if postAppText(self, target, value ?? "", snapshot) { take() } }
           case "focus": focusMacNodeById(id, notifyEngine: true)
           case "blur":
             _ = window?.makeFirstResponder(self)

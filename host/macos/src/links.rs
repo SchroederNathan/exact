@@ -146,7 +146,8 @@ func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget
   var t = target
   return exact_session_press(session, &t) && exact_session_run(session)
 }
-func postAppText(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool {
+@MainActor func postAppText(_ host: SessionView, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool {
+  guard let session = host.session else { return false }
   var t = target
   return Array(value.utf8).withUnsafeBufferPointer {
     exact_session_text(session, &t, $0.baseAddress, $0.count)
@@ -187,6 +188,8 @@ func publishAppDialogStack(_ session: UnsafeMutableRawPointer, _ open: [UInt32])
 }
 
 fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    let alias =
+        |source: &str, name: &str| format!("let exact_session_{name} = exact_{source}_{name}\n");
     let native = selected.native_hints;
     let shown = native && selected.captured.is_some_and(|c| c.shown);
     swift.push_str(if shown || (selected.origin && native) {
@@ -212,13 +215,11 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
             "press",
             "text",
         ] {
-            swift.push_str(&format!(
-                "let exact_session_{name} = exact_origin_view_{name}\n"
-            ));
+            swift.push_str(&alias("origin_view", name));
         }
         if selected.test_identifiers {
             header.push_str("ExactIdentifierCursor *exact_origin_view_identifiers(void *, ExactIdentifierCursor *, void *, ExactIdentifierReceive);\n");
-            swift.push_str("let exact_session_identifiers = exact_origin_view_identifiers\n");
+            swift.push_str(&alias("origin_view", "identifiers"));
         }
         if selected.clock {
             header.push_str(
@@ -227,23 +228,17 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
                  bool exact_origin_view_wake(void *, double);\n",
             );
             for name in ["live_clock", "deadline", "wake"] {
-                swift.push_str(&format!(
-                    "let exact_session_{name} = exact_origin_view_{name}\n"
-                ));
+                swift.push_str(&alias("origin_view", name));
             }
         }
-        if selected.native_hints {
+        swift.push_str(DIRECT_INPUTS);
+        if native {
             header.push_str(
                 "bool exact_origin_view_native(void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t);\n\
                  bool exact_origin_view_native_decision(void *, ExactSceneNativeDecision *);\n",
             );
             emit_dialog_ack(header, swift, "exact_origin_view_");
-            swift.push_str(
-                "let exact_session_native_decision = exact_origin_view_native_decision\n",
-            );
-        }
-        swift.push_str(DIRECT_INPUTS);
-        if selected.native_hints {
+            swift.push_str(&alias("origin_view", "native_decision"));
             swift.push_str(
                 r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {
   var t = target
@@ -272,49 +267,37 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
     }
     if let Some(captured) = selected.captured {
         let prefix = captured.prefix();
-        let create_suffix = if selected.dialog_commands && selected.archive_plan.piece == "inputs" {
-            "_dialogs"
-        } else {
-            ""
-        };
+        let dialogs = selected.dialog_commands && selected.archive_plan.piece == "inputs";
         if selected.worker_engine {
             header.push_str(exact_apple_tool::build::WORKER_ENGINE_C_HEADER);
             if selected.route_sheets {
                 header.push_str("int32_t exact_worker_update_owner(void *, ExactContentOwnerId, const ExactOwnerSample *);\n");
-                swift.push_str("let exact_session_update_owner = exact_worker_update_owner\n");
+                swift.push_str(&alias("worker", "update_owner"));
             }
             if selected.viewport {
                 header.push_str("int32_t exact_worker_resize_with_insets(void *, float, float, float, ExactSafeAreaInsets);\n");
                 header.push_str("bool exact_worker_viewport_cover(void *);\n");
-                swift.push_str(
-                    "let exact_session_resize_with_insets = exact_worker_resize_with_insets\n",
-                );
-                swift.push_str("let exact_session_viewport_cover = exact_worker_viewport_cover\n");
+                swift.push_str(&alias("worker", "resize_with_insets"));
+                swift.push_str(&alias("worker", "viewport_cover"));
             }
             if selected.navigation_scroll {
                 header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
-                swift.push_str(
-                    "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
-                );
+                swift.push_str(&alias("worker", "navigation_clearance"));
             }
-        } else if selected.styled_measure {
-            header.push_str(&format!(
-                "void *{prefix}create_styled{create_suffix}(const uint8_t *, size_t, uint64_t, float, float, float, ExactStyledMeasure, void *);\n"
-            ));
-            swift.push_str(&format!(
-                "let exact_session_create_styled = {prefix}create_styled{create_suffix}\n"
-            ));
         } else {
-            header.push_str(&format!(
-                "void *{prefix}create{create_suffix}(const uint8_t *, size_t, uint64_t, float, float, float, ExactMeasure, void *);\n"
-            ));
-            swift.push_str(&format!(
-                "let exact_session_create = {prefix}create{create_suffix}\n"
-            ));
+            let (create, measure) = if selected.styled_measure {
+                ("create_styled", "ExactStyledMeasure")
+            } else {
+                ("create", "ExactMeasure")
+            };
+            let suffix = if dialogs { "_dialogs" } else { "" };
+            let symbol = format!("{prefix}{create}{suffix}");
+            header.push_str(&format!("void *{symbol}(const uint8_t *, size_t, uint64_t, float, float, float, {measure}, void *);\n"));
+            swift.push_str(&format!("let exact_session_{create} = {symbol}\n"));
         }
         if selected.worker_engine && selected.dialogs {
             crate::links_optional::emit_worker_dialogs(header, swift);
-        } else if selected.dialog_commands && selected.archive_plan.piece == "inputs" {
+        } else if dialogs {
             emit_dialog_ack(header, swift, prefix);
         } else {
             swift.push_str(PLAIN_ACK);
@@ -343,26 +326,38 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
                 r#"
 private func postShownInput(
   _ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot,
-  requireRun: Bool = false, send: (inout ExactSceneTarget, OpaquePointer, inout Bool) -> Bool
+  send: (inout ExactSceneTarget, OpaquePointer, inout Bool) -> Bool
 ) -> Bool {
   guard let authority = snapshot.authority else { return false }
   var t = target
   var queued = false
   guard send(&t, authority.raw, &queued) else { return false }
-  guard queued else { return !requireRun }
-  var ran = false
-  let ok = exact_session_run_shown(session, &ran)
-  return !requireRun || (ok && (macCoreOffMain || ran))
+  if queued {
+    var ran = false
+    _ = exact_session_run_shown(session, &ran)
+  }
+  return true
 }
 func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {
   postShownInput(session, target, snapshot) { exact_session_press(session, &$0, $1, &$2) }
 }
-func postAppText(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool {
-  postShownInput(session, target, snapshot, requireRun: true) { t, authority, queued in
-    Array(value.utf8).withUnsafeBufferPointer {
-      exact_session_text(session, &t, authority, $0.baseAddress, $0.count, &queued)
-    }
+@MainActor func postAppText(_ host: SessionView, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool {
+  guard let session = host.session, let authority = snapshot.authority else { return false }
+  var t = target
+  var queued = false
+  let ok = Array(value.utf8).withUnsafeBufferPointer {
+    exact_session_text(session, &t, authority.raw, $0.baseAddress, $0.count, &queued)
   }
+  guard ok && queued else { return false }
+  if macCoreOffMain { return true }
+  var publish = false
+  var delivered = false
+  if !exact_session_run_shown_with_delivery(session, &publish, &delivered) {
+    host.presentRefusal(host.sessionError())
+  }
+  // A successful edit is taken by its caller after native draft bookkeeping.
+  if publish && !delivered { host.take() }
+  return delivered
 }
 func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {
   if let raw = exact_session_shown_identity(session) {
@@ -387,7 +382,7 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
             swift.push_str(
                 r#"
 @inline(__always) func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppText(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool { false }
+@inline(__always) @MainActor func postAppText(_ host: SessionView, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
 "#,
             );

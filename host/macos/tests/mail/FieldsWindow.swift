@@ -968,12 +968,27 @@ extension ExactMacAppDelegate {
     guard let label = fresh.subviews.compactMap({ $0 as? NSTextField }).first,
       !label.isHidden, label.stringValue == "New message"
     else { fatalError("missing placeholder after reopening the editor") }
+    host.checkDraftRefusal()
     host.checkInterruptedEditor()
     print("Checked field transitions and Tab order, worker=\(macCoreOffMain)")
   }
 }
 
 extension SessionView {
+  @MainActor func checkDraftRefusal() {
+    let field = SceneTextField(nodeId: 0, frame: .zero)
+    for update: String? in [nil, "timer", "e\u{301}"] {
+      field.applyControlledValue("original")
+      field.stringValue = "é"
+      let delivered = field.commitDraft { text in
+        precondition(sameMacFieldValue(text, field.lastAuthoredValue))
+        if let update { field.applyControlledValue(update) }
+        return false
+      }
+      precondition(!delivered && sameMacFieldValue(field.lastAuthoredValue, update ?? "original"))
+    }
+  }
+
   @MainActor func checkInterruptedEditor() {
     guard let window else { fatalError("field has no window") }
     let field = SceneTextField(nodeId: 0, frame: NSRect(x: 0, y: 0, width: 220, height: 24))

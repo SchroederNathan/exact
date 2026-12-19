@@ -203,13 +203,13 @@ final class MacControlServer {
       guard let testId = cmd["testId"] as? String,
         let value = cmd["text"] as? String,
         let id = host.testIds.first(where: { $0.value == testId })?.key,
-        let session = host.session, let snapshot = host.snapshot, let node = snapshot.node(id)
+        let snapshot = host.snapshot, let node = snapshot.node(id)
       else {
         return ["ok": false, "error": "unknown field testId"]
       }
       let target = ExactSceneTarget(
         revision: snapshot.header.revision, node: id, generation: node.generation)
-      let ok = postAppText(session, target, value, snapshot)
+      let ok = postAppText(host, target, value, snapshot)
       if ok { host.take() }
       return showPayload(host, ok: ok)
     case "scroll":
