@@ -4,32 +4,27 @@ import UIKit
 @MainActor func gradientIsDark(_ view: UIView) -> Bool {
   // Before iOS 17 ordinary view overrides did not cross controller boundaries.
   guard #available(iOS 17, *) else { return view.traitCollection.userInterfaceStyle == .dark }
+  let scheme = UITraitUserInterfaceStyle.self
   var root = view
   for ancestor in sequence(first: view, next: \.superview) {
     root = ancestor
-    if ancestor.traitOverrides.contains(UITraitUserInterfaceStyle.self) {
+    if ancestor.traitOverrides.contains(scheme) {
       return ancestor.traitOverrides.userInterfaceStyle == .dark
     }
     let local = ancestor.overrideUserInterfaceStyle
     if local != .unspecified { return local == .dark }
     guard let controller = ancestor.next as? UIViewController else { continue }
-    if controller.traitOverrides.contains(UITraitUserInterfaceStyle.self) {
+    if controller.traitOverrides.contains(scheme) {
       return controller.traitOverrides.userInterfaceStyle == .dark
     }
-    if let inherited = controller.parent?.overrideTraitCollection(forChild: controller),
-      inherited.userInterfaceStyle != .unspecified
-    {
-      return inherited.userInterfaceStyle == .dark
-    }
+    let inherited = controller.parent?.overrideTraitCollection(forChild: controller)
+    if let style = inherited?.userInterfaceStyle, style != .unspecified { return style == .dark }
     let style = controller.overrideUserInterfaceStyle
     if style != .unspecified { return style == .dark }
     if controller.presentingViewController != nil && controller.parent == nil {
       // UIKit resolves presentation overrides differently when a sheet has its own window.
-      if controller.presentationController?.traitOverrides.contains(UITraitUserInterfaceStyle.self)
-        != true
-      {
-        root = ancestor.window ?? ancestor
-      }
+      let overridden = controller.presentationController?.traitOverrides.contains(scheme)
+      if overridden != true { root = ancestor.window ?? ancestor }
       break
     }
   }

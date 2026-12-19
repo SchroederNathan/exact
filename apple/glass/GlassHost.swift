@@ -552,8 +552,7 @@ extension SessionView {
   fileprivate func remountMaterialChildren(of id: UInt32) {
     guard let snapshot else { return }
     var stack = Array(paintChildren(id, in: snapshot).reversed())
-    var lastView = [ObjectIdentifier: UIView]()
-    var lastLayer = [ObjectIdentifier: CALayer]()
+    var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
     while let child = stack.popLast() {
       mount(
         child, ordering: true, tail: false, framing: true,
