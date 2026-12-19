@@ -641,6 +641,9 @@ extension SessionView {
         bindChromeBackItem(destination, routeNode: entry.node, chrome: row)
       }
       applyChromeBarItems(destination, routeNode: entry.node, chrome: row, in: snapshot)
+      if row?.bar != 2 {
+        prepareNativeNavigationItems(self, entry.node, destination)
+      }
       reveal = navigation[entry.outlet] === nav && nav.isNavigationBarHidden && row?.bar != 2
     }
     nav.pushViewController(destination, animated: true)
@@ -829,6 +832,7 @@ extension SessionView {
     remountReleasedReadoutsHook(self, s)
   }
 }
+private func prepareNativeNavigationItems<T: UIView>(_: T, _: UInt32, _: UIViewController) {}
 private func projectNativeNavigationItem<T: UIView>(_: T, _: UIViewController) {}
 private func restoreBarEdge(_: some UIViewController) {}
 private func tabBarContentRectHook(_: some UIView) -> CGRect? { nil }

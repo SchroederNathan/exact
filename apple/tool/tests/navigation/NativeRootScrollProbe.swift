@@ -11,7 +11,7 @@ enum SceneTable: UInt32 {
   case nativeviewdata = 5
   case cliprect = 6
 }
-enum SceneKind: UInt32 { case button, field, box, image, text }
+enum SceneKind: UInt32 { case button, field, box, image, text, nativeview }
 enum SceneRole: UInt32 {
   case none = 0
   case group = 37
@@ -55,6 +55,7 @@ struct ExactSceneNode {
   var kind = SceneKind.box.rawValue
   var node: UInt32
   var generation: UInt32 = 1
+  var frame: CGRect = .zero
 }
 
 @MainActor func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? {
@@ -63,12 +64,18 @@ struct ExactSceneNode {
 @MainActor func refreshChromeBadges(_: SessionView, _: Set<UInt32>?, _: Set<UInt32>?) {}
 @MainActor func projectChromeBadge(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) {}
 @MainActor func allowZeroScrollSeed() -> Bool { false }
-func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String { "" }
+func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
+  var count = 0
+  guard let bytes = read(&count) else { return "" }
+  return String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+}
 func exact_snapshot_side_text(
   _ raw: UnsafeMutableRawPointer?, _ table: UInt32, _ key: UInt64, _ len: UnsafeMutablePointer<Int>
 ) -> UnsafePointer<UInt8>? {
-  len.pointee = 0
-  return nil
+  guard table == SceneTable.nativeviewdata.rawValue else { return nil }
+  let sample: StaticString = key == 62 ? "listtest.plain\0{}" : "listtest.menu\0{}"
+  len.pointee = sample.utf8CodeUnitCount
+  return sample.utf8Start
 }
 
 final class Snapshot {
@@ -77,7 +84,8 @@ final class Snapshot {
   var chromes: [UInt32: ExactSceneChrome] = [:]
   var nodes: [UInt32: ExactSceneNode] = [:]
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
-  func children(_ id: UInt32) -> [UInt32] { [] }
+  var childrenByNode: [UInt32: [UInt32]] = [:]
+  func children(_ id: UInt32) -> [UInt32] { childrenByNode[id] ?? [] }
   func name(_ id: UInt32) -> String { "" }
   func text(_ id: UInt32) -> String { "" }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { true }
@@ -106,6 +114,10 @@ final class SessionView: UIView {
   func modalEntryGroups() -> [(group: UInt32, entries: [ExactSceneEntry])] { modalGroups }
   func splitColumnNav(_ outlet: UInt32, _ column: UInt32) -> UINavigationController? { nil }
   func worked(_ kind: String, _ id: UInt32) {}
+  func update(_ id: UInt32) {
+    if views[id] == nil { views[id] = SceneNativeViewContainer() }
+    try! syncNativeViewFace(id)
+  }
   func dispatchPress(_ node: UInt32, generation: UInt32, snapshot: Snapshot) {}
   func symbolImage(_ key: String, points: CGFloat = 17) -> UIImage? { nil }
   func projectBackTestIdentifier(_ id: UInt32, native: Bool) {}
@@ -132,9 +144,29 @@ private final class PlainBoxInstance: ExactNativeInstance {
   override var view: ExactNativeView { box }
 }
 
+private final class MenuInstance: ExactNativeInstance, ExactNavigationItemObserver {
+  let anchor = UIView()
+  let item = UIBarButtonItem(title: "Actions", menu: UIMenu(children: []))
+  override var view: ExactNativeView { anchor }
+  func updateNavigationItem(for controller: UIViewController) {
+    controller.navigationItem.rightBarButtonItem = item
+  }
+}
+
+private final class PushProbe: UINavigationController {
+  var itemAtPush: UIBarButtonItem?
+  override func pushViewController(_ controller: UIViewController, animated: Bool) {
+    itemAtPush = controller.navigationItem.rightBarButtonItem
+    super.pushViewController(controller, animated: animated)
+  }
+}
+
 private final class ListTestModule: ExactModule {
   override class var views: [String: ExactNativeFactory] {
     [
+      "menu": ExactNativeFactory(for: ListTestModule.self, firstFrame: true) { _, _, events in
+        MenuInstance(events: events)
+      },
       "list": ExactNativeFactory(for: ListTestModule.self) { _, _, events in
         ScrollListInstance(events: events)
       },
@@ -362,6 +394,31 @@ struct NativeRootScrollProbeMain {
       "direct native scroll route root must be nominated")
 
     host.disposeAllNativeViews()
+    // Exercise the real native factory and the destination item at UIKit's capture point.
+    do {
+      let page = UIViewController()
+      let stack = PushProbe(rootViewController: UIViewController())
+      let entry = ExactSceneEntry(visit: 6, node: 60, outlet: 6)
+      snap.chromes[60] = ExactSceneChrome(node: 60)
+      snap.childrenByNode[60] = [61, 62, 63, 64]
+      snap.childrenByNode[64] = [65]
+      for id: UInt32 in [61, 62, 63, 65] {
+        snap.nodes[id] = ExactSceneNode(kind: SceneKind.nativeview.rawValue, node: id)
+      }
+      snap.nodes[63]?.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+      snap.nodes[64] = ExactSceneNode(node: 64)
+      host.controllers[6] = page
+      host.navigation[6] = stack
+      host.pushWithChrome(page, entry, on: stack)
+      let box = host.views[61] as? SceneNativeViewContainer
+      let menu = box?.instance as? MenuInstance
+      check(menu != nil && stack.itemAtPush === menu?.item, "native menu missed the push")
+      check(box?.superview == nil && host.views[62] == nil && host.views[63] == nil
+        && host.views[65] == nil, "unrelated native views mounted during push")
+      host.update(61)
+      check(menu != nil && box?.instance === menu, "ordinary update replaced the menu")
+    }
+
     if failures.isEmpty {
       print("NATIVE_ROOT_SCROLL_PASSED")
       exit(0)

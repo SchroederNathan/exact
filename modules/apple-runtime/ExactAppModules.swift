@@ -16,6 +16,10 @@ import QuartzCore
   /// An animated push can begin before the first callback. Earlier projections are not replayed
   /// when a module loads, including through a deferred view mount.
   /// Filter controllers and apply changes idempotently. Do not retain a controller or replace its actions.
+  ///
+  /// A native instance can also conform. On UIKit a new, zero-size direct child of a pushed
+  /// route whose factory opts into `firstFrame` can install its own bar item before the push.
+  /// Its view is still detached. Keep ordinary attachment and removal handling for every mount.
   @MainActor
   public protocol ExactNavigationItemObserver: AnyObject {
     func updateNavigationItem(for controller: UIViewController)

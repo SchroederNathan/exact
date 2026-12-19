@@ -292,6 +292,35 @@ extension SessionView {
 }
 
 #if canImport(UIKit)
+  #if NAVIGATION && NAV_CHROME
+    // UIKit snapshots the destination item before ordinary view placement. Only
+    // new, opted-in, zero-size route children need to join that first projection.
+    // They stay off-window until normal placement and retain NativeMount's event gate.
+    @MainActor
+    func prepareNativeNavigationItems(
+      _ host: SessionView, _ route: UInt32, _ controller: UIViewController
+    ) {
+      guard let scene = host.snapshot else { return }
+      for id in scene.children(route) where host.views[id] == nil {
+        guard let node = scene.node(id), node.kind == SceneKind.nativeview.rawValue,
+          node.frame.size == .zero
+        else { continue }
+        let payload = stringBytes {
+          exact_snapshot_side_text(scene.raw, SceneTable.nativeviewdata.rawValue, UInt64(id), $0)
+        }
+        let tag = payload.prefix { $0 != "\0" }
+        guard !tag.isEmpty, let (type, declared) = exactAppModule(String(tag)),
+          type.views[declared]?.firstFrame == true
+        else { continue }
+        UIView.performWithoutAnimation {
+          host.update(id)
+          let box = host.views[id] as? SceneNativeViewContainer
+          (box?.instance as? ExactNavigationItemObserver)?.updateNavigationItem(for: controller)
+        }
+      }
+    }
+  #endif
+
   // Adding, reparenting, or removing either a native view container or an ordinary
   // scroll view can change whether a route has a lone native root scroll candidate.
   @MainActor func affectsNativeRootScroll(_ session: SessionView, _ view: UIView) -> Bool {

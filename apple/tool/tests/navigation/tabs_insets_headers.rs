@@ -46,8 +46,9 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
     ];
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bin = tmp.path().join("native_root_scroll");
+    let defines = ["NAVIGATION", "NAV_CHROME"];
     let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    compile_sim_swift(&sdk, &refs, &[], &bin)?;
+    compile_sim_swift(&sdk, &refs, &defines, &bin)?;
 
     let seed_files_vec: Vec<(&str, PathBuf, &str)> = {
         let mut out = Vec::new();
@@ -62,7 +63,7 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
         seed_files[4] = seed_path;
         let seed_refs: Vec<&Path> = seed_files.iter().map(PathBuf::as_path).collect();
         let mutant = tmp.path().join("native_root_scroll_seed");
-        compile_sim_swift(&sdk, &seed_refs, &[], &mutant)?;
+        compile_sim_swift(&sdk, &seed_refs, &defines, &mutant)?;
         out.push((
             "drop-native-root-scroll",
             mutant,
@@ -70,6 +71,12 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
         ));
 
         for (name, anchor, replacement, expected) in [
+            (
+                "late-menu",
+                "prepareNativeNavigationItems(self, entry.node, destination)",
+                "",
+                "native menu missed the push",
+            ),
             (
                 "lose-top",
                 "if adjusted != top",
@@ -109,7 +116,7 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
             fs::write(&seed_files[4], chrome_src.replace(anchor, replacement))
                 .map_err(|e| e.to_string())?;
             let mutant = tmp.path().join(name);
-            compile_sim_swift(&sdk, &seed_refs, &[], &mutant)?;
+            compile_sim_swift(&sdk, &seed_refs, &defines, &mutant)?;
             out.push((name, mutant, expected));
         }
 
@@ -131,7 +138,7 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
         host_seed_files[3] = host_seed_path;
         let host_seed_refs: Vec<&Path> = host_seed_files.iter().map(PathBuf::as_path).collect();
         let host_mutant = tmp.path().join("native_root_scroll_ordinary_seed");
-        compile_sim_swift(&sdk, &host_seed_refs, &[], &host_mutant)?;
+        compile_sim_swift(&sdk, &host_seed_refs, &defines, &host_mutant)?;
         out.push((
             "ignore-ordinary-scroll-delta",
             host_mutant,
