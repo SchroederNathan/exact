@@ -453,16 +453,16 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         // The header shape above must hold for every mount. A conditional
         // or repeated heading can change which controls have a native slot.
         enum Visit {
-            Check(NodesId, bool),
+            Check(NodesId, Option<NodesId>),
             Finish(NodesId),
         }
-        let mut header_nodes = vec![Visit::Check(header, false)];
+        let mut header_nodes = vec![Visit::Check(header, None)];
         let mut visiting = BTreeSet::new();
         let mut checked = BTreeSet::new();
         let mut fixed = true;
         while let Some(visit) = header_nodes.pop() {
-            let (id, inside_spacer) = match visit {
-                Visit::Check(id, spacer) => (id, spacer),
+            let (id, spacer_parent) = match visit {
+                Visit::Check(id, parent) => (id, parent),
                 Visit::Finish(id) => {
                     visiting.remove(&id);
                     checked.insert(id);
@@ -477,10 +477,11 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             if facts & (fact::METADATA | fact::HIDDEN) != 0 {
                 continue;
             }
-            // The outlet lists fills from every call. A page-only fill can
-            // share the spacer's parent without ever mounting in this header.
+            // A page can nest the same component in its own slot. Check the
+            // attachment to this parent before treating it as a header cycle.
             let node = plan.node(id);
-            if inside_spacer && node.parent.is_none() && !mounts.ancestors(&node).contains(&header)
+            if node.parent.is_none()
+                && spacer_parent.is_some_and(|parent| !mounts.mounts_under(&node, parent, header))
             {
                 continue;
             }
@@ -510,9 +511,13 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 }
                 header_nodes.push(Visit::Finish(id));
             }
-            let spacer =
-                inside_spacer || common || (variable && !optional_search && !guarded_button);
-            if (spacer && (facts != fact::BOX || !standalone(id) || children(id).next().is_none()))
+            let spacer = spacer_parent.is_some()
+                || common
+                || (variable && !optional_search && !guarded_button);
+            if (spacer
+                && (facts != fact::BOX
+                    || !standalone(id)
+                    || !exact_core_plan::passive_node(plan, &node)))
                 || !visible(id, true)
                 || [Type, SemanticTag, AccessibilityRole, Commandfor]
                     .into_iter()
@@ -521,7 +526,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 fixed = false;
                 break;
             }
-            header_nodes.extend(children(id).map(|child| Visit::Check(child, spacer)));
+            header_nodes
+                .extend(children(id).map(|child| Visit::Check(child, spacer.then_some(id))));
         }
         if !fixed
             || contexts.iter().any(|&(id, owner)| {

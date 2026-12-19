@@ -120,6 +120,16 @@ impl<'p> Mounts<'p, { u32::MAX }> {
         self.ancestors_until(node.parent, node.arm, None, |_, _| false)
     }
 
+    /// A declaration can reach the same ancestor through a different parent.
+    /// Keep the caller that supplies this particular attachment.
+    pub fn mounts_under(&self, node: &NodesRow, parent: NodesId, ancestor: NodesId) -> bool {
+        let through = |id| id == parent;
+        self.ancestors_until(node.parent, node.arm, Some(&through), |id, _| {
+            id == ancestor
+        })
+        .contains(&ancestor)
+    }
+
     /// Visit each possible (child, parent, order) in child declaration order.
     /// The order belongs to the site that attaches the child to that parent.
     /// Several calls can attach one declaration to the same parent.
@@ -182,13 +192,13 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         })
     }
 
-    /// Only follow paths whose first mounted node has the requested kind.
+    /// Only follow paths whose first mounted node passes the filter.
     /// Include the first boundary on each such path.
     pub(super) fn ancestors_until(
         &self,
         start: Option<NodesId>,
         start_arm: Option<ArmsId>,
-        first: Option<NodeType>,
+        first: Option<&dyn Fn(NodesId) -> bool>,
         mut boundary: impl FnMut(NodesId, u32) -> bool,
     ) -> Vec<NodesId> {
         let p = self.plan;
@@ -212,7 +222,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         while let Some((node, arm, path, pending, order)) = initial.take().or_else(|| stack.pop()) {
             if let Some(id) = node {
                 let n = p.node(id);
-                if pending && NodeType::from_wire(n.node_type) != first {
+                if pending && first.is_some_and(|accept| !accept(id)) {
                     continue;
                 }
                 if seen.insert(id) {

@@ -930,14 +930,14 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
     );
     let header = |spacer: &str| untitled.replace(r#"h2 "Page""#, spacer);
     let menu = header("view");
-    let check_mounts = |fixture: &str, legal| {
+    let check_mounts = |fixture: &str, count, legal| {
         let (dir, mut plan) = compile_ios_plan(fixture);
-        assert_eq!(plan.component_uses.len(), 2);
+        assert_eq!(plan.component_uses.len(), count);
         for reversed in [false, true] {
             if reversed {
-                plan.component_uses.swap(0, 1);
+                plan.component_uses.reverse();
                 for frame in &mut plan.component_use_frames {
-                    frame.use_id.0 = 1 - frame.use_id.0;
+                    frame.use_id.0 = count as u32 - 1 - frame.use_id.0;
                 }
             }
             let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
@@ -963,14 +963,14 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
             "if true:\n            Space()\n            Space()",
         ] {
             let fixture = menu.replace(place, &format!("{calls}\n          {place}")) + space;
-            check_mounts(&fixture, legal);
+            check_mounts(&fixture, 2, legal);
         }
     }
     let both = menu
         .replace("header:", "Space()\n          header:")
         .replace("column id=", "Space()\n          column id=")
         + space;
-    check_mounts(&both, false);
+    check_mounts(&both, 2, false);
     let hidden = header(r#"text "Space" visibility="hidden""#);
     for child in [
         "text \"Visible\"",
@@ -1018,7 +1018,17 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         ),
     ] {
         let fixture = format!("{two_parents}\ncomponent Note:\n  view:\n    {note}\n");
-        check_mounts(&fixture, legal);
+        check_mounts(&fixture, 2, legal);
+    }
+    for page in ["Panel()", "Panel():\n              text \"Page\""] {
+        let calls = two_parents
+            .replacen("Note()", "Panel()", 1)
+            .replace("Note()", page);
+        check_mounts(
+            &format!("{calls}\ncomponent Panel:\n  slot\n  view:\n    column:\n      children\n"),
+            2,
+            true,
+        );
     }
     let hidden_note = r#"text "Note" visibility="hidden""#;
     let visible_note = r#"text "Note""#;
@@ -1026,16 +1036,19 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
         (hidden_note, visible_note, true),
         (visible_note, hidden_note, false),
     ] {
-        let calls = two_parents
-            .replacen("Note()", &format!("Panel():\n                {bar}"), 1)
-            .replace("Note()", &format!("Panel():\n              {page}"));
-        for outlet in ["children", "view:\n        children"] {
-            check_mounts(
-                &format!(
+        for (page, count) in [
+            (page.to_owned(), 2),
+            (format!("Panel():\n                {page}"), 3),
+        ] {
+            let calls = two_parents
+                .replacen("Note()", &format!("Panel():\n                {bar}"), 1)
+                .replace("Note()", &format!("Panel():\n              {page}"));
+            for outlet in ["children", "view:\n        children"] {
+                let fixture = format!(
                     "{calls}\ncomponent Panel:\n  slot\n  view:\n    column:\n      {outlet}\n"
-                ),
-                legal,
-            );
+                );
+                check_mounts(&fixture, count, legal);
+            }
         }
     }
     let nested = hidden.replace(
@@ -1073,17 +1086,22 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
     let shared = spaces(label);
     let boxed = spaces(&format!("column:\n      {label}"));
     let nested_boxes = spaces(&format!("column:\n      view:\n        {label}"));
+    let sibling = spaces(&format!("column:\n      view height=4\n      {label}"));
     for extra in [
         "text \"Note\"",
         "button \"Action\" popovertarget=\"choices\"",
+        "view tabindex=0",
+        "view autofocus=true",
     ] {
-        let (dir, plan) = compile_ios_plan(&format!("{boxed}      {extra}\n"));
-        assert!(admit_ios_plan(&plan, dir.path(), false)
-            .unwrap_err()
-            .iter()
-            .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+        check_mounts(&format!("{boxed}      {extra}\n"), 2, false);
     }
-    for (fixture, calls) in [(hidden, 0), (shared, 2), (boxed, 2), (nested_boxes, 2)] {
+    for (fixture, calls) in [
+        (hidden, 0),
+        (shared, 2),
+        (boxed, 2),
+        (sibling, 2),
+        (nested_boxes, 2),
+    ] {
         let (dir, plan) = compile_ios_plan(&fixture);
         assert_eq!(plan.component_uses.len(), calls);
         let refused = crate::selection::style_refusals(&plan);

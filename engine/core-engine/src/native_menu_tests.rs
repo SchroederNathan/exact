@@ -27,21 +27,42 @@ component App:
             text "Next"
 "#;
     let menu = source.replace(r#"h2 "Page""#, "view");
-    let check = |fixture: String, legal| {
-        let plan = contract::compile(&fixture).unwrap();
-        assert_eq!(plan.component_uses.len(), 2);
-        let mut host = Host::new(&plan);
-        let opened = host.apply(&Op::Open("/"));
-        let taken = host.apply(&Op::Present);
-        if legal {
-            assert!(taken.starts_with("taken"), "{opened}, {taken}");
-            let button = host.node("open");
-            assert!(host.scene.row::<exact_scene::ChromeItem>(button).is_some());
-        } else {
-            assert!(
-                format!("{opened}, {taken}").contains(super::POPOVER_ERR),
-                "{opened}, {taken}"
-            );
+    let check = |fixture: String, count, legal| {
+        let mut plan = contract::compile(&fixture).unwrap();
+        assert_eq!(plan.component_uses.len(), count);
+        for reversed in [false, true] {
+            if reversed {
+                plan.component_uses.reverse();
+                for frame in &mut plan.component_use_frames {
+                    frame.use_id.0 = count as u32 - 1 - frame.use_id.0;
+                }
+            }
+            let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
+            let mut host = Host::new(&wire);
+            let opened = host.apply(&Op::Open("/"));
+            let taken = host.apply(&Op::Present);
+            if legal {
+                assert!(
+                    taken.starts_with("taken"),
+                    "{fixture}, reversed {reversed}: {opened}, {taken}"
+                );
+                let button = host.node("open");
+                let menu = host.node("menu");
+                assert!(host.scene.row::<exact_scene::ChromeItem>(button).is_some());
+                assert_eq!(
+                    host.scene
+                        .row::<exact_scene::Invocation>(button)
+                        .unwrap()
+                        .0
+                        .target,
+                    menu
+                );
+            } else {
+                assert!(
+                    format!("{opened}, {taken}").contains(super::POPOVER_ERR),
+                    "{fixture}, reversed {reversed}: {opened}, {taken}"
+                );
+            }
         }
     };
     let space = "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
@@ -50,13 +71,13 @@ component App:
             place,
             &format!("Space()\n          Space()\n          {place}"),
         ) + space;
-        check(fixture, legal);
+        check(fixture, 2, legal);
     }
     let both = menu
         .replace("header:", "Space()\n          header:")
         .replace("column id=", "Space()\n          column id=")
         + space;
-    check(both, false);
+    check(both, 2, false);
     let shared = menu
         .replace(
             "button popovertarget=",
@@ -67,18 +88,41 @@ component App:
             "column:\n            Space()\n          column id=",
         );
     for (visibility, legal) in [("", false), (r#" visibility="hidden""#, true)] {
-        check(format!("{shared}\ncomponent Space:\n  view:\n    column:\n      text \"Space\"{visibility}\n"), legal);
+        check(format!("{shared}\ncomponent Space:\n  view:\n    column:\n      text \"Space\"{visibility}\n"), 2, legal);
     }
     let hidden = r#"text "Note" visibility="hidden""#;
-    let visible = r#"text "Note""#;
-    for (bar, page, legal) in [(hidden, visible, true), (visible, hidden, false)] {
+    check(
+        format!("{shared}\ncomponent Space:\n  view:\n    column:\n      view height=4\n      {hidden}\n"),
+        2,
+        true,
+    );
+    for page in ["Panel()", "Panel():\n              text \"Page\""] {
         let calls = shared
-            .replacen("Space()", &format!("Panel():\n                {bar}"), 1)
-            .replace("Space()", &format!("Panel():\n              {page}"));
+            .replacen("Space()", "Panel()", 1)
+            .replace("Space()", page);
         check(
             format!("{calls}\ncomponent Panel:\n  slot\n  view:\n    column:\n      children\n"),
-            legal,
+            2,
+            true,
         );
+    }
+    let visible = r#"text "Note""#;
+    for (bar, page, legal) in [(hidden, visible, true), (visible, hidden, false)] {
+        for (page, count) in [
+            (page.to_owned(), 2),
+            (format!("Panel():\n                {page}"), 3),
+        ] {
+            let calls = shared
+                .replacen("Space()", &format!("Panel():\n                {bar}"), 1)
+                .replace("Space()", &format!("Panel():\n              {page}"));
+            check(
+                format!(
+                    "{calls}\ncomponent Panel:\n  slot\n  view:\n    column:\n      children\n"
+                ),
+                count,
+                legal,
+            );
+        }
     }
     let plan = contract::compile(source).unwrap();
     let mut h = Host::new(&plan);

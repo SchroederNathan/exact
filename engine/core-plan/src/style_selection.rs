@@ -218,13 +218,15 @@ fn grouped_inline_run<const SELECT: u32>(mounts: &Mounts<'_, SELECT>, node: &Nod
                 _ => false,
             }
     };
+    let text = |id| p.node(id).node_type == NodeType::Text as u8;
     mounts
-        .ancestors_until(node.parent, node.arm, Some(NodeType::Text), boundary)
+        .ancestors_until(node.parent, node.arm, Some(&text), boundary)
         .into_iter()
         .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
 }
 
-fn passive(p: &Plan, node: &NodesRow) -> bool {
+/// The declaration has no handlers, link destination or focus bindings.
+pub fn passive(p: &Plan, node: &NodesRow) -> bool {
     node.handlers.len == 0
         && !bindings(p, node).any(|prop| {
             prop.kind == BindingKind::Prop
