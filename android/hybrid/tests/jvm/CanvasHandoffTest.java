@@ -773,8 +773,7 @@ final class CanvasHandoffTest {
         CanvasRevealKt.applyReveals(scene, canvas);
     }
 
-    private void revealFieldDuringAnimation(boolean renewed) {
-        addRevealTarget();
+    private FieldFocus addField() {
         var field = new SceneNode(5);
         field.setKind(KIND_FIELD);
         field.setParentId(3);
@@ -783,6 +782,29 @@ final class CanvasHandoffTest {
         field.setY(960);
         list.setChildren(new int[]{4, 5});
         scene.getNodes().put(5, field);
+        return new FieldFocus(5, field.getGeneration());
+    }
+
+    private void revealFieldDuringRowGlide(boolean across) {
+        addRevealTarget();
+        list.setContentWidth(700);
+        list.setReportsScrollX(across);
+        scene.getNodes().get(4).setX(240);
+        var focus = addField();
+        startGlide();
+        halfway();
+        var late = canvas.frameForTest;
+        expect(list.getReportOffset() == 120 && reports.isEmpty(), "expected an unreported glide sample");
+        expect(canvas.revealField$main(focus), "field was not revealed");
+        late.run();
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(list.getScrollX() == 120 && list.getScrollY() == 300 && canvas.frameForTest == null
+                && reports.equals(List.of(across ? 120f : 300f)), "wrong field reveal report " + reports);
+    }
+
+    private void revealFieldDuringAnimation(boolean renewed) {
+        addRevealTarget();
+        var focus = addField();
         var sent = new ArrayList<ListReport>();
         mountList(sent);
         reveal(16);
@@ -791,7 +813,7 @@ final class CanvasHandoffTest {
             list.setGeneration(list.getGeneration() + 1);
             mountList(sent);
         }
-        expect(canvas.revealField$main(new FieldFocus(5, field.getGeneration())), "field was not revealed");
+        expect(canvas.revealField$main(focus), "field was not revealed");
         var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
         expect(ends.equals(renewed ? List.of(300f) : List.of(120f, 300f)),
                 "field borrowed a reveal's placement " + sent);
@@ -1045,6 +1067,8 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().catchReplacementGlide(true);
         new CanvasHandoffTest().realignedGlide(true);
         new CanvasHandoffTest().realignedGlide(false);
+        new CanvasHandoffTest().revealFieldDuringRowGlide(true);
+        new CanvasHandoffTest().revealFieldDuringRowGlide(false);
         new CanvasHandoffTest().elementGlide(false);
         new CanvasHandoffTest().elementGlide(true);
         new CanvasHandoffTest().catchGlideBeforeFirstFrame();

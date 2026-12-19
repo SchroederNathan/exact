@@ -536,7 +536,7 @@ class ExactCanvasView(
 
     internal fun applyScroll(node: SceneNode, step: ScrollStepResult, force: Boolean, syncOverlays: Boolean = true) {
         if (fling.running && (!LIST_PLACEMENT || fling.owns(node.id))) {
-            fling.stop(report = !fling.owns(node.id))
+            fling.stop(report = !fling.owns(node.id) || !node.changesReportOffset(step.nextX, step.nextY))
         }
         val report = node.moveScroll(step.nextX, step.nextY)
         scrolledLocally(node, syncOverlays)

@@ -432,11 +432,13 @@ internal fun drawBoxBorders(
 }
 
 // Core chooses the observed axis. A clipped child can overflow in both directions.
+internal fun SceneNode.changesReportOffset(x: Float, y: Float) = if (reportsScrollX) x != scrollX else y != scrollY
+
 internal fun SceneNode.moveScroll(x: Float, y: Float): Boolean {
-    val before = reportOffset
+    val changed = changesReportOffset(x, y)
     scrollX = x
     scrollY = y
-    return reportOffset != before
+    return changed
 }
 
 internal interface VideoTouch {

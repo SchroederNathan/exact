@@ -83,7 +83,7 @@ internal class CanvasFling(
         if (!LIST_REVEALS) return
         scene.revealRows(buf, fingerDown, drag, { reports.offer(it, true) }, owner, { stop() }, root) { node, x, y, end ->
             // Only a move on the observed axis replaces the interrupted glide's last sample.
-            val replaces = node.reportOffset != if (node.reportsScrollX) x else y
+            val replaces = node.changesReportOffset(x, y)
             // A finger can stop the replacement before its first animation frame.
             val carry = replaces && owner == node.id && landing != null && glideMoved
             if (replaces) reports.discard(node.id)
@@ -132,7 +132,7 @@ internal class CanvasFling(
         val answered = LIST_PLACEMENT && end != null && node.placed() &&
             scene.placements.acknowledgeLanding(scene, node, gesture, end)
         if (oldX != node.scrollX || oldY != node.scrollY) {
-            val report = if (node.reportsScrollX) oldX != node.scrollX else oldY != node.scrollY
+            val report = node.changesReportOffset(oldX, oldY)
             if (target != null && report) glideMoved = true
             view.scrolledLocally(node)
             view.reportVelocity(scroller.currVelocity)
