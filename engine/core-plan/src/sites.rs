@@ -69,6 +69,7 @@ pub(super) fn ancestors_until(
     }
     let mut nodes = BTreeMap::<u32, [bool; 3]>::new();
     let mut arms = BTreeSet::new();
+    let mut outlets = BTreeSet::new();
     let mut waiting = BTreeMap::new();
     let mut out = Vec::new();
     let mut stack = Vec::new();
@@ -125,7 +126,8 @@ pub(super) fn ancestors_until(
                 Path::Outlet
             };
             let uses = waiting.entry((definition, outlet)).or_insert_with(Vec::new);
-            if uses.is_empty() {
+            // Definitions can share a body arm but own different slot outlets.
+            if outlets.insert((u.def, outlet)) {
                 let slots = p.component_slots.iter().filter(|s| s.def == u.def);
                 stack.extend(slots.map(|s| (s.parent, s.arm, outlet, pending)));
             }

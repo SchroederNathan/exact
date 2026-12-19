@@ -729,7 +729,9 @@ A `display` guard can read the first item with `first(items)` or a position with
 
 A native button that inherits a direction can have one direct text leaf with an authored, literal `text-align="center"`. This declaration fixes the caption’s alignment in either direction. A product selects the check only when its plan relies on it. The scene reports centre alignment and the inherited direction before and after a press changes the caption. The button’s frame matches one with the same alignment written on the button as well (`centered_caption_matches_a_centered_button_in_both_directions`).
 
-A literal `visibility="hidden"` on a noninteractive text leaf preserves text measurement. The scene publishes its frame and identity as an inert box with no paint, label or glyphs. Text queries skip that box. A label must have its own frame at the root or under a view or scroll view. Admission follows enclosing regions to find that parent. Inline spans and component or slot roots with a caller-supplied parent cannot prove that their glyphs are drawn independently.
+A literal `visibility="hidden"` on a noninteractive text leaf preserves text measurement. The scene publishes its frame and identity as an inert box with no paint, label or glyphs. Text queries skip that box. A label must have its own frame at the root or under a view or scroll view.
+
+Admission follows enclosing regions to the nearest parent node at every component call and slot outlet that can mount the label. Definitions that share a body can have different outlets. A shared label needs at least one parent, and every parent must be a view or scroll view. One inline use would let a paragraph draw the hidden text.
 
 Conditional and keyed rows use the same projection each time they mount. A scroll view counts the hidden frames in its content extent, including the last frame. Removing two hidden labels of 24 points each moves the footer up by 48 points. Remounting them restores both the footer position and the scroll range through its bottom edge. UIKit reads the extent from the scene. Hiding a label alone selects no appearance code.
 

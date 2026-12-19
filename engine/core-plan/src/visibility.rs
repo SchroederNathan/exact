@@ -26,26 +26,11 @@ pub fn carried(p: &Plan, n: &NodesRow, b: &BindingsRow) -> bool {
 /// A paragraph can draw its descendants' glyphs. Only an independent label
 /// can suppress all of its drawing and accessibility rows at its own site.
 pub fn hidden_label(p: &Plan, n: &NodesRow) -> bool {
+    admits_label::<{ u32::MAX }>(p, n)
+}
+
+pub(super) fn admits_label<const SELECT: u32>(p: &Plan, n: &NodesRow) -> bool {
     if n.node_type != NodeType::Text as u8 || n.handlers.len != 0 {
-        return false;
-    }
-    let mut parent = n.parent;
-    let mut arm = n.arm;
-    while parent.is_none() {
-        let Some(a) = arm else { break };
-        let id = p.arm(a).region;
-        // A component root or slot fill can be mounted under different kinds of parent.
-        if p.is_component_region(id) {
-            return false;
-        }
-        let region = p.region(id);
-        parent = region.parent;
-        arm = region.arm;
-    }
-    if parent.is_some_and(|id| {
-        let kind = p.node(id).node_type;
-        kind != NodeType::View as u8 && kind != NodeType::ScrollView as u8
-    }) {
         return false;
     }
     let (mut hidden, mut text) = (false, false);
@@ -67,5 +52,19 @@ pub fn hidden_label(p: &Plan, n: &NodesRow) -> bool {
             }
         }
     }
-    hidden && text
+    let independent = |id| {
+        let kind = p.node(id).node_type;
+        kind == NodeType::View as u8 || kind == NodeType::ScrollView as u8
+    };
+    hidden
+        && text
+        && match crate::sites::enclosing_row(p, n) {
+            Some(parent) => independent(parent),
+            None if n.arm.is_none() => true,
+            None if SELECT & crate::COMPONENTS != 0 => {
+                let parents = crate::sites::ancestors_until(p, None, n.arm, None, |_| true);
+                !parents.is_empty() && parents.into_iter().all(independent)
+            }
+            None => false,
+        }
 }

@@ -252,14 +252,9 @@ fn a_host_presents_hello_and_can_refuse_its_frozen_revision() {
 
 #[test]
 fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
-    check_mounted_labels("column");
-    check_mounted_labels(SHORT_SCROLL);
-}
-
-fn check_mounted_labels(parent: &str) {
-    use exact_engine_api::{Answered, Event, Question};
-    let source = format!(
-        r#"component App:
+    for parent in ["column", SHORT_SCROLL] {
+        let source = format!(
+            r#"component App:
   state shown = true
   action toggle:
     shown = !shown
@@ -271,10 +266,36 @@ fn check_mounted_labels(parent: &str) {
           text `Reserved ${{i}}` visibility="hidden" height=24 aria-label="Private"
       text "Footer"
 "#
-    );
-    let mut engine =
-        exact_core_engine::CoreEngine::new(&contract::compile(&source).unwrap(), 1, host(VIEWPORT))
-            .unwrap();
+        );
+        check_mounted_labels(&contract::compile(&source).unwrap(), parent == SHORT_SCROLL);
+    }
+}
+
+#[test]
+fn mounted_hidden_component_labels_reserve_space_after_remount() {
+    let source = r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle
+      if shown:
+        Reserved()
+        Reserved()
+      text "Footer"
+component Reserved:
+  view:
+    text "Reserved" visibility="hidden" height=24 aria-label="Private"
+"#;
+    let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    assert_eq!(plan.component_uses.len(), 2);
+    check_mounted_labels(&plan, false);
+}
+
+fn check_mounted_labels(plan: &Plan, scroll: bool) {
+    use exact_engine_api::{Answered, Event, Question};
+    let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     let mut footer_at = Vec::new();
@@ -299,7 +320,7 @@ fn check_mounted_labels(parent: &str) {
         assert!(words.iter().any(|s| s == "Footer"));
         assert!(!words.iter().any(|s| s.starts_with("Reserved")));
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        if parent == SHORT_SCROLL {
+        if scroll {
             let footer = scene.item(footer).unwrap().node;
             let port = scene.item(root).unwrap().node;
             assert_eq!(port.kind, exact_scene::Kind::Scroll as u32);

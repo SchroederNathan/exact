@@ -1,4 +1,98 @@
-use super::{admit, compile};
+use super::{admit, compile, Plan};
+use exact_core_plan::vocab::NodeType;
+use exact_plan::{ComponentDefsId, ComponentUsesId, NodesId};
+
+#[test]
+fn hidden_text_requires_an_independent_label_at_every_component_mount() {
+    let body = compile(
+        r#"component App:
+  view:
+    column:
+      Reserved()
+      view:
+        Reserved()
+component Reserved:
+  view:
+    text "Reserved" visibility="hidden"
+"#,
+    );
+    assert_eq!(body.component_defs.len(), 1);
+    assert_eq!(body.component_uses.len(), 2);
+    check_parents(&body, body.component_uses[1].parent.unwrap());
+}
+
+#[test]
+fn hidden_text_requires_an_independent_label_at_the_slot_outlet() {
+    let mut fill = compile(
+        r#"component App:
+  view:
+    column:
+      Panel():
+        text "Reserved" visibility="hidden"
+      Panel()
+component Panel:
+  slot
+  view:
+    column:
+      children
+      view
+"#,
+    );
+    assert_eq!(fill.component_uses.len(), 2);
+    let outlet = fill.component_slots[0].parent.unwrap();
+    check_parents(&fill, outlet);
+
+    // The wire can share both arms while keeping the two outlets distinct.
+    let nested = fill
+        .nodes
+        .iter()
+        .position(|n| n.parent == Some(outlet))
+        .unwrap();
+    let second = ComponentDefsId(1);
+    fill.component_defs.push(fill.component_defs[0].clone());
+    fill.component_uses[1].def = second;
+    let mut slot = fill.component_slots[0].clone();
+    slot.def = second;
+    let nested = NodesId(nested as u32);
+    slot.parent = Some(nested);
+    fill.component_slots.push(slot);
+
+    let mut unused = fill.clone();
+    unused.nodes.to_mut()[nested.0 as usize].node_type = NodeType::Text as u8;
+    assert!(admit(&Plan::decode(&unused.encode()).unwrap())
+        .unwrap()
+        .missing
+        .is_empty());
+
+    let mut frame = fill.component_use_frames[0].clone();
+    frame.use_id = ComponentUsesId(1);
+    fill.component_use_frames.push(frame);
+    let wire = Plan::decode(&fill.encode()).unwrap();
+    check_parents(&wire, nested);
+}
+
+fn check_parents(plan: &Plan, parent: NodesId) {
+    assert_eq!(admit(plan).unwrap().missing, Default::default());
+    for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+        emit(plan, false, false, true, false).unwrap();
+    }
+    for kind in [NodeType::Text, NodeType::Pressable, NodeType::List] {
+        let mut nested = plan.clone();
+        nested.nodes.to_mut()[parent.0 as usize].node_type = kind as u8;
+        let nested = Plan::decode(&nested.encode()).unwrap();
+        let missing = admit(&nested).unwrap().missing;
+        assert_eq!(
+            missing.get("value.style.visibility"),
+            Some(&1),
+            "{parent:?} as {kind:?}: {missing:?}"
+        );
+        for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+            assert!(emit(&nested, false, false, true, false)
+                .unwrap_err()
+                .contains("visibility"));
+        }
+    }
+}
 
 #[test]
 fn hidden_text_in_a_region_needs_no_controls_or_images() {
