@@ -61,7 +61,10 @@ internal class CanvasFling(
 
     fun onDown() {
         if (!running) return
-        val cur = if (gliding) null else live()
+        val cur = if (gliding) null else live()?.takeUnless {
+            // stop() already settles a vertical placement. Offering it again begins a new epoch.
+            LIST_PLACEMENT && !it.reportsScrollX && scene.placements.owns(it)
+        }
         stop()
         if (cur != null && (cur.reportOffset < cur.quietLo || cur.reportOffset > cur.quietHi)) {
             reports.offer(cur, force = false)

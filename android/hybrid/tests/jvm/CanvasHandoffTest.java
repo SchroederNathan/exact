@@ -447,6 +447,22 @@ final class CanvasHandoffTest {
         freshTap();
     }
 
+    private void catchPlacementFling() {
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        list.setQuietHi(10f);
+        VelocityTracker.yForTest.put(7, -400f);
+        drag();
+        owner(ACTION_UP, 260);
+        expect(canvas.frameForTest != null, "expected a placement fling");
+        owner(ACTION_DOWN, 220);
+        expect(canvas.frameForTest == null, "a tap did not catch the fling");
+        var epochs = sent.stream().filter(r -> r.getSequence() != null).map(ListReport::getEpoch).toList();
+        expect(epochs.equals(List.of(1, 1)), "stopping a fling reopened placement " + sent);
+        expect(sent.stream().filter(ListReport::getCompleted).count() == 1, "settled twice " + sent);
+        owner(ACTION_CANCEL, 220);
+    }
+
     private void addRevealTarget() {
         var target = new SceneNode(4);
         target.setParentId(3);
@@ -507,6 +523,7 @@ final class CanvasHandoffTest {
     }
 
     static void run() {
+        new CanvasHandoffTest().catchPlacementFling();
         new CanvasHandoffTest().swappedIndices();
         new CanvasHandoffTest().secondaryChanges();
         new CanvasHandoffTest().ownerLift();
