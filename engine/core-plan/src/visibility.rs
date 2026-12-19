@@ -18,7 +18,9 @@ pub fn at(p: &Plan, id: exact_plan::NodesId) -> bool {
         .any(|b| declaration(&p.binding(b)))
 }
 
-pub(super) fn passive_hidden_text(p: &Plan, n: &NodesRow) -> bool {
+/// The bar preflight reads declarations before admission proves that the label
+/// has no children and owns its frame at every mount.
+pub fn passive_hidden_text(p: &Plan, n: &NodesRow) -> bool {
     if n.node_type != NodeType::Text as u8 || n.handlers.len != 0 {
         return false;
     }

@@ -829,6 +829,36 @@ component App:
 "#;
     let (dir, plan) = compile_ios_plan(source);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
+    let untitled = source.replace(
+        r#"role="menu" testId"#,
+        r#"role="menu" position-area="right span-bottom" testId"#,
+    );
+    let header = |spacer| untitled.replace(r#"h2 "Page""#, spacer);
+    let hidden = header(r#"text "Space" visibility="hidden""#);
+    let shared = header("").replace(
+        r#"row role="group":"#,
+        "row role=\"group\":\n              Space()\n              Space()",
+    ) + "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
+    for (fixture, calls) in [(hidden, 0), (shared, 2)] {
+        let (dir, plan) = compile_ios_plan(&fixture);
+        assert_eq!(plan.component_uses.len(), calls);
+        let refused = crate::selection::style_refusals(&plan);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert!(exact_apple_stamp::popovers::inspect(&plan, |_, _| false)
+            .refused
+            .is_empty());
+        admit_ios_plan(&plan, dir.path(), false).unwrap();
+    }
+    for shown in [r#"text "Space""#, r#"text "Space" visibility="visible""#] {
+        let (dir, plan) = compile_ios_plan(&header(shown));
+        assert!(exact_apple_stamp::popovers::inspect(&plan, |_, _| false)
+            .menus
+            .is_empty());
+        assert!(admit_ios_plan(&plan, dir.path(), false)
+            .unwrap_err()
+            .iter()
+            .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+    }
     let history = source.replace("header:", "head title=\"History\"\n          header:");
     let conditional = source.replace(
         "h2 \"Page\"",

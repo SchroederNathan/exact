@@ -345,9 +345,12 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             (self.read)(n)
         }
     }
+    use exact_schema::bars::fact::{self, BarAttrs};
     let read = |n| {
-        use exact_schema::bars::fact::{self, BarAttrs};
         let node = plan.node(n);
+        if exact_core_plan::visibility::passive_hidden_text(plan, &node) {
+            return fact::HIDDEN;
+        }
         fact::from_attrs(BarAttrs {
             node_type: NodeType::from_wire(node.node_type),
             role: word(n, AccessibilityRole).as_deref(),
@@ -413,7 +416,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         let mut header_nodes = vec![shape.header];
         let mut fixed = true;
         while let Some(id) = header_nodes.pop() {
-            if NodeType::from_wire(plan.node(id).node_type).is_some_and(NodeType::is_metadata) {
+            if read(id) & (fact::METADATA | fact::HIDDEN) != 0 {
                 continue;
             }
             // A single optional search field has its own native slot. Showing it
