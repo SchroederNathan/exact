@@ -419,7 +419,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     awaitInteractiveCoordinator(
       coordinator, on: nav,
       isActive: { [weak self] in self?.interactiveChromeCoords[navId] == coordId },
-      completion: { [weak self, weak nav] cancelled, from, to in
+      completion: { [weak self, weak nav] cancelled, from, _ in
         guard let self, interactiveChromeCoords[navId] == coordId else { return }
         interactiveChromeCoords[navId] = nil
         let pending = pendingBar(modal)
@@ -439,12 +439,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           modal
           ? modalEntryGroups().first { $0.group == key }?.entries
           : primaryPopEntries(key)
-        guard let entries = current, let top = entries.last else { return }
-        if cancelled {
-          guard controllers[top.visit] === nav.topViewController else { return }
-        } else if transitionAwaitsBack(nav, from: from, to: to) {
-          return
-        }
+        // A completed Back can still be waiting on the route revision.
+        guard let entries = current, let top = entries.last, let owner = controllers[top.visit],
+          owner === nav.topViewController
+        else { return }
         UIView.performWithoutAnimation {
           #if NAV_CHROME
             self.applyBar(nav, entries, scene, column: !modal) {

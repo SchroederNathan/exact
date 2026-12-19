@@ -564,8 +564,8 @@ struct PrePushAndInsetProbeMain {
       if replaceModal { nav.setViewControllers([UIViewController()], animated: false) }
       change.isCancelled = true
       change.changes.forEach { $0(change) }
-      nav.transition = nil
       change.completions.forEach { $0(change) }
+      nav.transition = nil
       await nextMainTurn()
       check(
         nav.isNavigationBarHidden == (replaceModal ? !hidden : hidden),
@@ -573,7 +573,7 @@ struct PrePushAndInsetProbeMain {
           ? "a cancelled presentation changed a replaced modal stack"
           : "a cancelled presentation lost the pending bar")
     }
-    func checkSharedCoordinator(hidden: Bool, replacePrimary: Bool) async {
+    func checkSharedCoordinator(hidden: Bool, replacePrimary: Bool, cancel: Bool) async {
       let root = UIViewController()
       let page = UIViewController()
       let nav = PopNav(rootViewController: root)
@@ -599,7 +599,7 @@ struct PrePushAndInsetProbeMain {
       let replaced = replacePrimary ? nav : modal
       let unchanged = replacePrimary ? modal : nav
       replaced.setViewControllers([UIViewController()], animated: false)
-      change.isCancelled = true
+      change.isCancelled = cancel
       change.changes.forEach { $0(change) }
       change.completions.forEach { $0(change) }
       nav.transition = nil
@@ -608,14 +608,20 @@ struct PrePushAndInsetProbeMain {
       check(
         unchanged.isNavigationBarHidden == hidden,
         "a shared coordinator lost the owner's pending update")
-      check(replaced.isNavigationBarHidden != hidden, "a sibling replayed onto a replaced bar")
+      check(
+        replaced.isNavigationBarHidden != hidden,
+        cancel
+          ? "a sibling replayed onto a replaced bar"
+          : "a completed presentation changed a replaced bar")
     }
     for hidden in [false, true] {
       await checkNativeBack(
         interactive: true, switchTab: false, rootHidden: hidden, cancel: true, publish: false,
         removeChrome: true)
-      await checkSharedCoordinator(hidden: hidden, replacePrimary: false)
-      await checkSharedCoordinator(hidden: hidden, replacePrimary: true)
+      for cancel in [true, false] {
+        await checkSharedCoordinator(hidden: hidden, replacePrimary: false, cancel: cancel)
+        await checkSharedCoordinator(hidden: hidden, replacePrimary: true, cancel: cancel)
+      }
       await checkInheritedCancellation(hidden: hidden)
       await checkInheritedCancellation(hidden: hidden, replaceModal: true)
       await checkNativeBack(

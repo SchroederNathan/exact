@@ -251,6 +251,18 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "native Back did not follow the UIKit transition",
         ),
         (
+            "ignore-completed-owner",
+            "owner === nav.topViewController",
+            "!cancelled || owner === nav.topViewController",
+            "a completed presentation changed a replaced bar",
+        ),
+        (
+            "ignore-pending-modal",
+            "modalEntryGroups().first { $0.group == key }?.entries",
+            "nil",
+            "a shared coordinator lost the owner's pending update",
+        ),
+        (
             "replay-replaced-sibling",
             "if modal { scheduleModalBoundsSyncHook(self) }",
             "if !modal { self.applyNavigationChrome(changed: true, coverage: []) }",
@@ -276,8 +288,8 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         ),
         (
             "write-replaced-modal",
-            "controllers[top.visit] === nav.topViewController",
-            "modal || controllers[top.visit] === nav.topViewController",
+            "owner === nav.topViewController",
+            "modal || owner === nav.topViewController",
             "a cancelled presentation changed a replaced modal stack",
         ),
         (
@@ -288,13 +300,13 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         ),
         (
             "inherit-modal-owner",
-            "controllers[top.visit] === nav.topViewController",
+            "owner === nav.topViewController",
             "from === nav.topViewController",
             "a cancelled presentation lost the pending bar",
         ),
         (
             "replace-cancel-owner",
-            "controllers[top.visit] === nav.topViewController",
+            "owner === nav.topViewController",
             "true",
             "the bar was wrong at Back completion",
         ),
