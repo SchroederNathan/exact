@@ -31,6 +31,7 @@ fn a_column_limits_stretched_text_to_its_percentage_maximum() {
         page.replace("max-width:60%", "max-width:60%;overflow:auto"),
         page.replace("Second", "<span>Second</span>"),
         page.replace("144\">", "144\" data-expected-height=\"18\">"),
+        format!("<style>html {{ overflow:auto }}</style>{page}"),
         format!("<style>#t:last-child {{ width:100px }}</style>{page}"),
         format!("<div id='log'>{page}</div>"),
     ] {
@@ -64,6 +65,15 @@ fn a_column_resize_rechecks_the_width_of_nested_text() {
     );
     refuse(page, &interim, "font");
     refuse(&page.replace("75%", "min-content"), edit, "font");
+}
+
+#[test]
+fn a_script_cannot_add_a_height_check_to_an_unmeasured_label() {
+    refuse(
+        r#"<div id="t" style="width:120px" data-expected-width="120">Label</div>"#,
+        r#"<script>t.setAttribute('data-expected-height','0'); checkLayout('#t');</script>"#,
+        "font",
+    );
 }
 
 #[test]

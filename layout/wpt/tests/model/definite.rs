@@ -1,23 +1,13 @@
 use super::{css_whitespace, parity, Child, Document, Family, Resolved};
 use crate::compare::{checked_size_axis, integer_px};
+use crate::mutations::ScriptAction;
 use exact_layout::*;
 use std::collections::BTreeSet;
-
-// A single flex line fills the column's definite cross size. An item with
-// automatic width can still use its text width instead of stretching.
-fn fills_column(item: &BoxStyle, column: &BoxStyle) -> bool {
-    matches!(item.align_self, AlignSelf::Normal | AlignSelf::Stretch)
-        || item.align_self == AlignSelf::Auto
-            && matches!(column.align_items, AlignItems::Normal | AlignItems::Stretch)
-}
 
 // Even a height check can read the row's intrinsic width. Percentage
 // block margins use that width and reduce the space available to stretch.
 fn intrinsic_width(item: &BoxStyle) -> bool {
-    item.flex_item_keywords.preferred(0).is_some()
-        || [item.size[0], item.min_size[0], item.max_size[0]]
-            .into_iter()
-            .any(LengthValue::is_intrinsic_keyword)
+    item.flex_item_keywords.preferred(0).is_some() || item.uses_intrinsic_keyword(0)
 }
 
 fn independent_width(item: &BoxStyle, parent: &BoxStyle) -> bool {
@@ -27,14 +17,12 @@ fn independent_width(item: &BoxStyle, parent: &BoxStyle) -> bool {
     match parent.display {
         Display::Block => !exact_layout_block::requests_alignment(item, parent),
         Display::Flex => {
+            let (_, stretches) = item.cross_alignment(parent, 0);
             matches!(
                 parent.flex_direction,
                 FlexDirection::Column | FlexDirection::ColumnReverse
             ) && parent.flex_wrap == FlexWrap::Nowrap
-                && (item.size[0] != LengthValue::Auto
-                    || (fills_column(item, parent)
-                        && item.margin[1] != LengthValue::Auto
-                        && item.margin[3] != LengthValue::Auto))
+                && (item.size[0] != LengthValue::Auto || stretches)
         }
         _ => false,
     }
@@ -82,7 +70,8 @@ pub(super) fn text(
     computed: &[parity::Computed],
     body: usize,
 ) -> Option<BTreeSet<usize>> {
-    if !styles[body].unstyled
+    if !styles[0].unstyled
+        || !styles[body].unstyled
         || doc
             .rules
             .iter()
@@ -96,7 +85,13 @@ pub(super) fn text(
                 && computed[p].style.position == Position::Relative
         })
     })?;
-    if axis == 1 && !doc.actions.is_empty() {
+    // An expectation written after conversion could read the unmeasured axis.
+    if !doc.actions.iter().all(|action| match action {
+        ScriptAction::SetStyle { prop, .. } => matches!(prop.as_str(), "width" | "height"),
+        ScriptAction::Check { .. } | ScriptAction::ForceLayout => true,
+        _ => false,
+    }) || (axis == 1 && !doc.actions.is_empty())
+    {
         return None;
     }
     let mut text = BTreeSet::new();
