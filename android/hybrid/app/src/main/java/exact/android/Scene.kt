@@ -66,7 +66,7 @@ const val OPAQUE_OPACITY_THRESHOLD = 0.99f
 // matching the Contract parser's 256-level nesting ceiling.
 const val MAX_SCENE_DEPTH = 256
 
-class SceneNode(var id: Int) : PressNode() {
+class SceneNode(var id: Int) : RefreshNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
     var role: Int = 0
@@ -233,6 +233,7 @@ class SceneNode(var id: Int) : PressNode() {
         if (CANVAS_KEYFRAMES) resetKeyframe()
         if (CANVAS_SELECTION) retireSelection()
         if (CANVAS_PRESS) retirePress()
+        if (CANVAS_REFRESH) retireRefresh()
         layoutSample = null
         inputToken = null
         id = newId
@@ -475,6 +476,7 @@ class SceneState : CanvasPanState() {
         if (stateChanged != null && stateChanged.isNotEmpty()) stateChanged.clear()
         axTopologyChanged = !trackAx || whole || removedCount != 0 || !oldRoots.contentEquals(roots)
 
+        val savedRefresh = if (CANVAS_REFRESH && whole && previousGeneration == generation) keepRefresh(removedIds) else null
         val savedMounts = if (whole && generation == previousGeneration) {
             survivingMounts(removedIds)
         } else null
@@ -556,6 +558,7 @@ class SceneState : CanvasPanState() {
                 if (motionIds.remove(id)) gesturesChanged = true
                 if (CANVAS_SELECTION) node.retireSelection()
                 if (CANVAS_PRESS) node.retirePress()
+                if (CANVAS_REFRESH) node.retireRefresh()
                 if (node.isScrollable) {
                     if (node.scrollX != 0f || node.scrollY != 0f) {
                         if (trackAx) axTopologyChanged = true
@@ -667,6 +670,9 @@ class SceneState : CanvasPanState() {
                 node.kind = buf.get().toInt() and 0xFF
                 node.role = buf.get().toInt() and 0xFF
                 node.flags = buf.int
+                if (CANVAS_REFRESH && (oldGen != nextGeneration || node.kind != KIND_SCROLL || !node.isScrollable)) {
+                    node.retireRefresh()
+                }
                 check((node.flags and (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) != (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) {
                     "contradictory FLAG_AX_EXPANDED and FLAG_AX_COLLAPSED for node $id"
                 }
@@ -1261,6 +1267,7 @@ class SceneState : CanvasPanState() {
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
         if (CANVAS_KEYFRAMES && keyframes.commit(this, buf, whole)) rebuildGestureAncestors()
         if (CANVAS_PRESS) readPressFeedback(buf, stamp)
+        if (CANVAS_REFRESH) readRefresh(buf, savedRefresh, stateChanged)
         if (CANVAS_REVEALS) readReveals(buf)
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()

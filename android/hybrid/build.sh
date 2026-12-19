@@ -465,6 +465,9 @@ fi
 if [ "$has_press" = "1" ]; then
     rustflags="--cfg exact_android_press $rustflags"
 fi
+if [ "$has_refresh" = "1" ]; then
+    rustflags="--cfg exact_android_refresh $rustflags"
+fi
 if [ "$has_selection" = "1" ]; then
     rustflags="--cfg exact_android_selection $rustflags"
 fi
@@ -791,6 +794,10 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
         set -- "$@" "$root"/android/hybrid/app/src/main/java/exact/android/press/*.kt
         continue
     fi
+    if [ "$has_refresh" = "1" ] && [ "$base" = "CanvasRefreshStub.kt" ]; then
+        set -- "$@" "$root"/android/hybrid/app/src/main/java/exact/android/refresh/*.kt
+        continue
+    fi
     if [ "$has_selection" = "1" ] && [ "$base" = "CanvasSelectionStub.kt" ]; then
         set -- "$@" "$root"/android/hybrid/app/src/main/java/exact/android/selection/*.kt
         continue
@@ -1105,6 +1112,9 @@ compile_host() {
         rm -f "$stage/classes/exact/android/images/ImageStoreStubKt.class" \
             "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \
             "$stage/classes/exact/android/images/ImageErrors.class"
+    fi
+    if [ "$has_refresh" = "0" ]; then
+        rm -f "$stage/classes/exact/android/CanvasRefreshStubKt.class"
     fi
     if [ "$has_selection" = "0" ]; then
         rm -f "$stage/classes/exact/android/CanvasSelectionStubKt.class"

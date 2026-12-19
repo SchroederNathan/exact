@@ -165,6 +165,8 @@ pub struct Session {
     pub(crate) prev_gesture_styles: HashMap<u32, (u8, [u32; 6])>,
     pub(crate) test_id_cursor: Option<(u64, u64)>,
     pub(crate) test_ids: HashMap<u32, String>,
+    #[cfg(all(exact_native, exact_android_refresh))]
+    changed_refresh: BTreeSet<u32>,
     pub(crate) delta_buf: Vec<u8>,
     dark: bool,
     pub(crate) pending_theme_refresh: bool,
@@ -416,6 +418,8 @@ impl Session {
             prev_gesture_styles: HashMap::new(),
             test_id_cursor: None,
             test_ids: HashMap::with_capacity(256),
+            #[cfg(all(exact_native, exact_android_refresh))]
+            changed_refresh: BTreeSet::new(),
             delta_buf: Vec::with_capacity(16 * 1024),
             dark: false,
             pending_theme_refresh: false,
@@ -774,6 +778,34 @@ impl Session {
                     (kind, value)
                 }
             };
+            #[cfg(exact_android_refresh)]
+            if kind == exact_scene::NativeEvent::Refresh {
+                use exact_scene::{Effect, Refresh};
+                // An unrelated publication may still be on its way to the UI.
+                // Its base owns the same pull only if this row was not republished.
+                let scene = &self.snapshot;
+                let patch = match self.flight {
+                    FlightState::InFlight {
+                        whole, theme_only, ..
+                    } => !whole && !theme_only,
+                    FlightState::Idle => false,
+                };
+                let preceding =
+                    patch && revision == scene.header.base && !self.changed_refresh.contains(&node);
+                let idle = scene
+                    .row::<Refresh>(node)
+                    .is_some_and(|(r, _)| r.flags == 2);
+                let blocked = scene
+                    .row::<Effect>(node)
+                    .is_some_and(|(r, _)| r.interactive == 0);
+                if (revision != scene.header.revision && !preceding)
+                    || self.need_whole_delta
+                    || !idle
+                    || blocked
+                {
+                    return false;
+                }
+            }
             let ev = Event::Native {
                 target,
                 kind,

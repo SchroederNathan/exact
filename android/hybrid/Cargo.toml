@@ -69,6 +69,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_native)',
   'cfg(exact_material_type)',
   'cfg(exact_typography)',
+  'cfg(exact_android_refresh)',
   'cfg(exact_android_selection)',
   'cfg(exact_android_press)',
   'cfg(exact_scene_admission)',

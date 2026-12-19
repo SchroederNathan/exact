@@ -155,6 +155,10 @@ internal fun pickCanvasScrollAxisLock(
             val n = scene.nodes[id] ?: continue
             if (n.canScrollY) return ExactCanvasView.ScrollAxisLock(id, ExactCanvasView.SCROLL_AXIS_Y)
         }
+        if (CANVAS_REFRESH) for (id in scrollChain) {
+            val n = scene.nodes[id] ?: continue
+            if (n.canPull) return ExactCanvasView.ScrollAxisLock(id, ExactCanvasView.SCROLL_AXIS_Y)
+        }
         for (id in scrollChain) {
             val n = scene.nodes[id] ?: continue
             if (n.canScrollX) return ExactCanvasView.ScrollAxisLock(id, ExactCanvasView.SCROLL_AXIS_X)

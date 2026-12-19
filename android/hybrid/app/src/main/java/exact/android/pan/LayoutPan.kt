@@ -68,7 +68,8 @@ internal fun CanvasHitResult.choosePan(scene: SceneState, root: Int, dx: Float, 
             when {
                 touch != 0 && node.id == target.id -> false
                 horizontal -> node.canScrollX
-                else -> node.canScrollY && (touch != 0 || dy < 0f || node.scrollY > 0.5f)
+                else -> node.canScrollY && (touch != 0 || dy < 0f || node.scrollY > 0.5f) ||
+                    (CANVAS_REFRESH && dy > 0f && node.canPull)
             }
         }
     }

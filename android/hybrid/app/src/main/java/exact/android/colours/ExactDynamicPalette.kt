@@ -32,6 +32,7 @@ internal object ExactDynamicPalette {
 
     internal const val IDX_SURFACE = 3
     internal const val IDX_ON_SURFACE = 4
+    internal const val IDX_SURFACE_CONTAINER_LOW = 6
 
     fun read(context: Context): IntArray {
         if (Build.VERSION.SDK_INT < 31) return baseline()
@@ -152,9 +153,15 @@ internal object ExactDynamicPalette {
  * `ExactActivity`, `ExactCanvasView`, and `ExactDialogHost`. Replaced by the zero-field stub in
  * `ExactDynamicPaletteStub.kt` when `--has-colour-roles == 0` (`P9`).
  */
-class ExactThemeState {
+class ExactThemeState : RefreshTheme() {
     @Volatile
     private var palette: IntArray = ExactDynamicPalette.baseline()
+
+    init {
+        if (CANVAS_REFRESH) supplyRefreshColors { dark, role ->
+            palette[(if (dark) ExactDynamicPalette.ROLES_PER_SCHEME else 0) + role]
+        }
+    }
 
     fun initFrom(context: Context) {
         palette = ExactDynamicPalette.read(context)

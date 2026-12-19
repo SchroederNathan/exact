@@ -540,11 +540,12 @@ internal class CanvasAccessibility(
         }
     }
 
-    private fun emitStateChangeEvents() {
-        if (scene.axStateChanged.isEmpty() || lastStateEventSeq == scene.axDeltaSeq || !canAnnounceSurface()) return
-        lastStateEventSeq = scene.axDeltaSeq
+    internal fun emitStateChangeEvents(local: Map<Int, Int>? = null) {
+        val changes = local ?: scene.axStateChanged
+        if (changes.isEmpty() || (local == null && lastStateEventSeq == scene.axDeltaSeq) || !canAnnounceSurface()) return
+        if (local == null) lastStateEventSeq = scene.axDeltaSeq
         refresh()
-        for ((id, changeBits) in scene.axStateChanged) {
+        for ((id, changeBits) in changes) {
             if (!absRects.containsKey(id)) continue
             var types = 0
             if ((changeBits and AX_CHANGE_EXPANDED) != 0) {
@@ -1032,6 +1033,7 @@ internal class CanvasAccessibility(
                 if (scroll.available(node)) info.addAction(scroll.action)
             }
         }
+        if (CANVAS_REFRESH && node.isScrollable) view.describeRefresh(node, info)
         if (node.isReorderHandle && !node.reorderHandleDisabled) addReorderActions(info, node)
         for (cid in childIds[virtualViewId].orEmpty()) info.addChild(view, cid)
         return info
@@ -1139,6 +1141,7 @@ internal class CanvasAccessibility(
             }
         }
         if (actionable(virtualViewId) == null) return false
+        if (CANVAS_REFRESH && action == REFRESH_ACTION) return view.requestRefresh(node)
         val expAction = expandCollapseActionOf(node)
         if (action == AccessibilityNodeInfo.ACTION_CLICK || (expAction != 0 && action == expAction)) {
             if (DATE_PICKERS && node.kind == KIND_BUTTON && node.isFieldReadonly) return false

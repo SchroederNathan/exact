@@ -64,7 +64,7 @@ internal data class CanvasHitResult(
     private fun includeScroll(node: SceneNode) {
         if (!node.isScrollable || axes == 0) return
         if (axes == ExactCanvasView.SCROLL_AXIS_X && !node.canScrollX) return
-        if (axes == ExactCanvasView.SCROLL_AXIS_Y && !node.canScrollY) return
+        if (axes == ExactCanvasView.SCROLL_AXIS_Y && !node.canScrollY && !(CANVAS_REFRESH && node.hasPullHandler)) return
         candidates.add(Candidate(node, axes))
         scrollables.add(node.id)
         if (scrollId == 0) scrollId = node.id

@@ -156,6 +156,10 @@ fn from_plan(
             links.property_mask & !exact_core_plan::TABS | exact_core_plan::tabs(plan);
         CoreEngine::selected(plan.clone(), session_id, host, links)?
     };
+    #[cfg(all(exact_native, not(exact_android_refresh)))]
+    if engine.uses_refresh() {
+        return Err("Android pull-to-refresh requires the refresh presenter".into());
+    }
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
     engine.set_drawn_bars(true);

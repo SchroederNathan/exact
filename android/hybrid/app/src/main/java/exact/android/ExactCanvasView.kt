@@ -36,7 +36,7 @@ class ExactCanvasView(
     private val onGestureCommit: (Long, Int, Int, Int, String) -> Unit,
     // A scroll the view applies itself, before the session hears of it: native fields move.
     private val onLocalScroll: () -> Unit,
-) : KeyframeSurface(context) {
+) : RefreshSurface(context) {
     private val density = resources.displayMetrics.density
     private val symbols = ExactSymbolRenderer()
     internal fun heightSettlement(id: Int) = gestures.heightSettlement(id)
@@ -160,6 +160,7 @@ class ExactCanvasView(
                 true
             }
         }
+        if (CANVAS_REFRESH) bindRefresh(scene, onGestureCommit)
         gestures.onTransformUpdated = {
             nativeTransformListener?.invoke()
             videoTransformListener?.invoke()
@@ -193,6 +194,7 @@ class ExactCanvasView(
 
     fun onSceneUpdated() {
         if (CANVAS_SELECTION) validateSelection()
+        if (CANVAS_REFRESH) validateRefresh()
         syncGesturesFromScene()
         reports.resetAuthored()
         if (flinging && (!flingLive() || scene.wroteScroll(activeScrollId, travel.horizontal))) {
@@ -256,6 +258,7 @@ class ExactCanvasView(
     }
 
     private fun finishTouch() {
+        if (CANVAS_REFRESH) cancelRefresh()
         dragging = false
         activeScrollAxis = SCROLL_AXIS_NONE
         downHit = null
@@ -960,7 +963,7 @@ class ExactCanvasView(
             val more = drawScrollViewport(
                 canvas, node, owner, wPx, hPx, Build.VERSION.SDK_INT >= 31, edges,
                 underlay = { hasNativeViewDescendant || hasVideoDescendant && (EXACT_NATIVE_VIEWS_ENABLED || hasMountedVideo(node)) },
-                overlay = {},
+                overlay = { if (CANVAS_REFRESH) drawRefresh(canvas, node, wPx, hPx, themeState, isDarkMode) },
             ) { target ->
                 val scSave = target.save()
                 target.clipRect(0f, 0f, wPx, hPx)
@@ -1104,6 +1107,7 @@ class ExactCanvasView(
     private fun processTouch(event: MotionEvent, handoffHit: CanvasHitResult?): Boolean {
         val action = event.actionMasked
         if (LAYOUT_PANS && action != MotionEvent.ACTION_MOVE) downHit?.discardPans()
+        if (CANVAS_REFRESH && (action == MotionEvent.ACTION_DOWN || event.pointerCount != 1)) cancelRefresh()
         if (action == MotionEvent.ACTION_DOWN) {
             if (LAYOUT_PANS) gestures.cancelLayoutPan()
             gestures.rememberTouchOrigin(event)
@@ -1164,6 +1168,7 @@ class ExactCanvasView(
         val claimed = decision == TouchDecision.CLAIMED ||
             (LAYOUT_PANS && pan && gestures.continueLayoutPan(event, tracker))
         if (claimed && (action != MotionEvent.ACTION_CANCEL || owner >= 0)) {
+            if (CANVAS_REFRESH) cancelRefresh()
             if (LAYOUT_PANS) downHit?.discardPans()
             if (owner >= 0 && dragging) cancelScroll() // Sheet took over at the top of the list.
             dragging = false
@@ -1211,6 +1216,7 @@ class ExactCanvasView(
                 activeScrollId = hits.scrollId
                 downHit = hits
                 if (LAYOUT_PANS && hits.hasPan) hits.rememberPanDown(event)
+                if (CANVAS_REFRESH) captureRefresh(hits)
                 if (CANVAS_SELECTION && hits.hasSelection) queueSelection(scene, hits, event)
                 if (passThroughUnclaimedTouches && downTargetId == 0 && activeScrollId == 0 &&
                     !(LAYOUT_PANS && hits.hasPan) && hits.gestures.isEmpty() &&
@@ -1238,7 +1244,9 @@ class ExactCanvasView(
                 val totalDy = abs(y - downY)
                 if (starting && exceededTouchSlop(totalDx, totalDy, touchSlop.toFloat())) {
                     val lock = downHit?.choose(scene, totalDx, totalDy) ?: ScrollAxisLock(0, SCROLL_AXIS_NONE)
+                    if (CANVAS_REFRESH && (lock.axis != SCROLL_AXIS_Y || totalDx >= totalDy)) cancelRefresh()
                     if (gestures.claimDrag(downHit, event, downX, downY, lock.nodeId != 0)) {
+                        if (CANVAS_REFRESH) cancelRefresh()
                         if (LAYOUT_PANS && gestures.hasActivePan) {
                             gestures.startPanVelocity(tracker, event, downHit)
                             downHit = null
@@ -1260,7 +1268,7 @@ class ExactCanvasView(
                         val horizontal = activeScrollAxis == SCROLL_AXIS_X
                         val distance = if (horizontal) canvasScrollDelta(x, lastX, downX, touchSlop, starting)
                             else canvasScrollDelta(y, lastY, downY, touchSlop, starting)
-                        val delta = distance
+                        val delta = if (CANVAS_REFRESH && !horizontal) consumeRefresh(node, distance) else distance
                         val prev = if (horizontal) node.scrollX else node.scrollY
                         val limit = if (horizontal) node.maxScrollX else node.maxScrollY
                         val next = (prev - delta / density).coerceIn(0f, limit)
@@ -1324,6 +1332,7 @@ class ExactCanvasView(
 
     private fun releaseScroll(owner: Int, index: Int) {
         releaseEdges()
+        if (CANVAS_REFRESH && releaseRefresh()) velocityTracker?.clear()
         val node = scene.nodes[activeScrollId]
         val across = activeScrollAxis == SCROLL_AXIS_X
         val velocity = if (index < 0) 0f else velocityTracker?.let {
@@ -1378,6 +1387,7 @@ class ExactCanvasView(
 
     fun onSurfaceActivityChanged(active: Boolean) {
         surfaceActive = active
+        if (CANVAS_REFRESH) refreshActivity(active)
         if (!active) cancelInteraction()
         ax.onSurfaceActivityChanged(active)
     }

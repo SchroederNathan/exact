@@ -1297,6 +1297,41 @@ impl Session {
                 push_u32(&mut buf, word);
             }
         }
+        #[cfg(all(exact_native, exact_android_refresh))]
+        {
+            use exact_scene::Refresh;
+
+            // Renewal can keep the same id, generation and side row. Replay it after
+            // Kotlin retires the old owner. A removed node needs no explicit clear.
+            let snapshot = &self.snapshot;
+            let ids = &mut self.changed_refresh;
+            ids.clear();
+            if whole {
+                ids.extend(snapshot.rows::<Refresh>().values().map(|(row, _)| row.node));
+            } else if let Some(rev) = _rev {
+                ids.extend(rev.refreshes.iter().map(|r| r.node));
+                ids.extend(node_entries.iter().filter_map(|&(id, mask)| {
+                    (mask == MASK_ALL && snapshot.row::<Refresh>(id).is_some()).then_some(id)
+                }));
+                for r in &rev.removals {
+                    let id = r.key as u32;
+                    if r.table == Table::Refresh as u32 && self.prev_quiet.contains_key(&id) {
+                        ids.insert(id);
+                    }
+                }
+            }
+            if !ids.is_empty() {
+                buf.extend_from_slice(b"EXRF");
+                push_u32(&mut buf, ids.len() as u32);
+                for &id in ids.iter() {
+                    let node = &snapshot.item(id).expect("live refresh owner").node;
+                    let flags = snapshot.row::<Refresh>(id).map_or(0, |(r, _)| r.flags);
+                    for word in [id, node.generation, flags] {
+                        push_u32(&mut buf, word);
+                    }
+                }
+            }
+        }
         self.delta_buf = buf;
     }
 }

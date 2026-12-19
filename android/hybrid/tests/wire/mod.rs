@@ -22,6 +22,8 @@ const TRANSFORM_TAIL_MAGIC: u32 = 0x4558_5446;
 const DIALOG_TAIL_MAGIC: u32 = 0x4558_4447;
 const NATIVE_VIEW_TAIL_MAGIC: u32 = 0x4558_4E56;
 
+const KIND_SCROLL: u8 = 5;
+
 pub const PRESSABLE: u32 = 1 << 0;
 pub const EDITABLE: u32 = 1 << 1;
 pub const SCROLLS: u32 = 1 << 3;
@@ -41,6 +43,8 @@ pub struct Node {
     pub inert: bool,
     pub autofocus: bool,
     pub reports_scroll_x: bool,
+    /// Bit 0 marks the spinner and bit 1 marks the refresh handler.
+    pub refresh_flags: Option<u32>,
     pub requested_scroll: [Option<f32>; 2],
     pub snap_port: Option<(u8, u8, [f32; 4])>,
     pub snap_area: Option<(u32, u8, u8, [f32; 4])>,
@@ -191,7 +195,11 @@ impl Mirror {
             self.nodes.remove(id);
             self.glyph_lines.remove(id);
         }
-        let _renewed = r.ids();
+        for id in r.ids() {
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.refresh_flags = None;
+            }
+        }
         let count = r.u32() as usize;
         let mut seen_nodes: HashSet<u32> = HashSet::with_capacity(count);
         let mut expected_valued: HashSet<u32> = HashSet::new();
@@ -212,10 +220,17 @@ impl Mirror {
             }
             let node = self.nodes.entry(id).or_default();
             if mask & MASK_GEOM != 0 {
+                let previous_generation = node.generation;
                 node.generation = r.u32();
                 node.kind = r.u8();
                 node.role = r.u8();
                 node.flags = r.u32();
+                if node.generation != previous_generation
+                    || node.kind != KIND_SCROLL
+                    || node.flags & SCROLLS == 0
+                {
+                    node.refresh_flags = None;
+                }
                 assert_ne!(
                     node.flags
                         & (exact_android::FLAG_AX_EXPANDED | exact_android::FLAG_AX_COLLAPSED),
@@ -555,6 +570,34 @@ impl Mirror {
                 assert_eq!(node.generation, r.u32());
                 assert!(node.press.is_none());
                 node.press = Some((r.u32(), r.f32(), r.f32(), r.u32()));
+            }
+        }
+        #[cfg(all(exact_native, exact_android_refresh))]
+        if bytes[r.at..].starts_with(b"EXRF") {
+            r.take(4);
+            let count = r.u32() as usize;
+            let scrollable = self
+                .nodes
+                .values()
+                .filter(|node| node.flags & SCROLLS != 0)
+                .count();
+            assert!(
+                (1..=scrollable.min((bytes.len() - r.at) / 12)).contains(&count),
+                "invalid EXRF count"
+            );
+            let mut seen = HashSet::new();
+            for _ in 0..count {
+                let (id, generation, flags) = (r.u32(), r.u32(), r.u32());
+                let node = self.nodes.get_mut(&id).expect("missing EXRF owner");
+                assert!(
+                    node.kind == KIND_SCROLL
+                        && node.flags & SCROLLS != 0
+                        && node.generation == generation
+                        && flags <= 3
+                        && seen.insert(id),
+                    "invalid EXRF row for owner {id}"
+                );
+                node.refresh_flags = Some(flags);
             }
         }
         let mut reveals = Vec::new();
