@@ -178,16 +178,19 @@ class ExactCanvasView(
     }
 
     internal fun syncGesturesFromScene() {
+        // A sheet can detach and settle a drag before onSceneUpdated runs. Authored writes win.
+        if (scene.wroteScroll(deferredScrollNodeId, deferredAcross)) deferredScrollNodeId = 0
         if (LAYOUT_PANS) gestures.refreshLayoutPans(downHit)
         if (lastGesturesVersion != scene.gesturesVersion) {
             lastGesturesVersion = scene.gesturesVersion
+            val hadHandoff = gestures.handoffPointerId >= 0
             gestures.syncFromScene()
+            if (hadHandoff && gestures.handoffPointerId < 0) finishHandoff { cancelScroll() }
         }
     }
 
     fun onSceneUpdated() {
         syncGesturesFromScene()
-        if (scene.wroteScroll(deferredScrollNodeId, deferredAcross)) deferredScrollNodeId = 0
         if (scene.wroteScroll(lastReportedScrollNodeId, lastReportedAcross)) lastReportedScrollNodeId = 0
         if (flinging && (scene.nodes[activeScrollId]?.generation != flingGeneration ||
                 scene.wroteScroll(activeScrollId, activeScrollAxis == SCROLL_AXIS_X))
@@ -1147,6 +1150,10 @@ class ExactCanvasView(
             cancelActivePress()
             return true
         }
+        if (decision == TouchDecision.CANCEL_HANDOFF) {
+            finishHandoff { cancelScroll() }
+            return true
+        }
         val index = if (owner < 0) 0 else event.findPointerIndex(owner)
         val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
         val x = if (index < 0) 0f else gestures.touchX(event, index)
@@ -1155,10 +1162,7 @@ class ExactCanvasView(
         if (index == 0) gestures.addTouchSample(tracker, event, x, y)
         if (index > 0) gestures.addTouchSample(tracker, event, gestures.touchX(event), gestures.touchY(event))
         if (decision == TouchDecision.RELEASE_HANDOFF) {
-            if (LAYOUT_PANS) downHit?.discardPans()
-            cancelActivePress()
-            if (draggingScroll) releaseScroll(owner, index)
-            finishTouch()
+            finishHandoff { releaseScroll(owner, index) }
             return true
         }
         val claimed = decision == TouchDecision.CLAIMED ||
@@ -1320,6 +1324,13 @@ class ExactCanvasView(
     }
 
     private val draggingScroll get() = dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE
+
+    private inline fun finishHandoff(endScroll: () -> Unit) {
+        if (LAYOUT_PANS) downHit?.discardPans()
+        cancelActivePress()
+        if (draggingScroll) endScroll()
+        finishTouch()
+    }
 
     private fun releaseScroll(owner: Int, index: Int) {
         releaseEdges()

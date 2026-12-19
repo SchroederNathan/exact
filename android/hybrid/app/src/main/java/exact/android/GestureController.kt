@@ -72,6 +72,7 @@ class GestureController(
         HANDOFF_SCROLL,
         IGNORE_POINTER,
         RELEASE_HANDOFF,
+        CANCEL_HANDOFF,
     }
 
     private enum class HandoffMode { NONE, UNDECIDED, SHEET, SCROLL, DRAINING }
@@ -335,7 +336,12 @@ class GestureController(
                 if (id.toLong() in activeHitChain) lostTouchTarget = true
             }
         }
-        if (lostTouchTarget) cancelPointers(0f, 0f, now)
+        if (lostTouchTarget) {
+            val handoff = handoffPointerId >= 0
+            // A list drag has already left the sheet recognizer. Do not cancel it twice.
+            if (handoffMode == HandoffMode.SCROLL) resetTouchState() else cancelPointers(0f, 0f, now)
+            if (handoff) handoffMode = HandoffMode.DRAINING
+        }
         if (detachedNonIdentity) {
             onTransformsChanged()
         }
@@ -741,8 +747,10 @@ class GestureController(
         hitGestureChain: IntArray,
         hitScrollId: Int,
     ): TouchDecision {
-        if (handoffMode != HandoffMode.NONE && event.actionMasked != MotionEvent.ACTION_DOWN) {
-            return continueHandoff(event)
+        if (handoffMode != HandoffMode.NONE) {
+            if (event.actionMasked != MotionEvent.ACTION_DOWN) return continueHandoff(event)
+            // DOWN may start a new stream after the last sheet was removed, even without an UP.
+            resetTouchState()
         }
         val h = handle
         if (h == 0L || (!hasReorderLists() && !reorderActive && registrations.isEmpty())) {
@@ -992,8 +1000,11 @@ class GestureController(
         if (terminal || action == MotionEvent.ACTION_POINTER_UP || index < 0) {
             val scrolling = handoffMode == HandoffMode.SCROLL
             val claimed = gestureRecognized
+            val cancelled = action == MotionEvent.ACTION_POINTER_UP &&
+                (event.flags and MotionEvent.FLAG_CANCELED) != 0
             if (!scrolling) {
-                val lift = index >= 0 && action != MotionEvent.ACTION_CANCEL && handoffMode == HandoffMode.SHEET
+                val lift = handoffMode == HandoffMode.SHEET && index >= 0 &&
+                    action != MotionEvent.ACTION_CANCEL && !cancelled
                 stepPointer(pid, if (lift) PHASE_UP else PHASE_CANCEL, x, y, nowS, EMPTY_LONGS)
                 sampleAllNow(nowS)
                 ensureAnimating()
@@ -1001,6 +1012,7 @@ class GestureController(
             resetTouchState()
             // A remaining finger never inherits the original sheet or scroll contact.
             if (!terminal) handoffMode = HandoffMode.DRAINING
+            if (cancelled) return TouchDecision.CANCEL_HANDOFF
             if (!terminal || (index < 0 && action == MotionEvent.ACTION_UP)) return TouchDecision.RELEASE_HANDOFF
             if (claimed) return TouchDecision.CLAIMED
             return if (scrolling) TouchDecision.HANDOFF_SCROLL else TouchDecision.PASS_THROUGH

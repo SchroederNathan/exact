@@ -12,9 +12,12 @@ public final class MotionEvent {
     public static final int ACTION_HOVER_ENTER = 9;
     public static final int ACTION_HOVER_EXIT = 10;
 
+    public static final int FLAG_CANCELED = 0x20;
+
     private long downTime;
     private long eventTime;
     private int action;
+    private int flags;
     private int pointerId;
     private int secondId = -1;
     private float secondRawX;
@@ -47,6 +50,7 @@ public final class MotionEvent {
         MotionEvent copy = new MotionEvent(o.downTime, o.eventTime, o.action, o.x, o.y, o.rawX, o.rawY, o.source);
         if (o.recycled) throw new IllegalStateException("Copy after recycle");
         copy.pointerId = o.pointerId;
+        copy.flags = o.flags;
         copy.setSecondForTest(o.secondId, o.secondRawX, o.secondRawY);
         copy.original = o.original == null ? o : o.original;
         copy.original.liveCopies++;
@@ -61,6 +65,8 @@ public final class MotionEvent {
     public void setAction(int action) { this.action = action; }
     public int getMetaState() { return 0; }
     public int getAction() { return action; }
+    public int getFlags() { return flags; }
+    public void setFlagsForTest(int flags) { this.flags = flags; }
     public int getActionIndex() { return (action >> 8) & 0xff; }
     public int getPointerId(int index) { return index == 0 ? pointerId : secondId; }
     public int findPointerIndex(int id) {

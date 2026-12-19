@@ -56,12 +56,17 @@ final class CanvasHandoffTest {
     }
 
     private void send(int action, int id, int y, int other, int otherY) {
-        sendAt(action, id, 80, y, other, 80, otherY);
+        sendAt(action, id, 80, y, other, 80, otherY, 0);
     }
 
-    private void sendAt(int action, int id, int x, int y, int other, int otherX, int otherY) {
+    private void cancelPointer(int index, int id, int y, int other, int otherY) {
+        sendAt(ACTION_POINTER_UP | (index << 8), id, 80, y, other, 80, otherY, FLAG_CANCELED);
+    }
+
+    private void sendAt(int action, int id, int x, int y, int other, int otherX, int otherY, int flags) {
         time += 20;
         var event = MotionEvent.obtain(1L, time, action, x, y, 0);
+        event.setFlagsForTest(flags);
         event.setPointerIdForTest(id);
         event.setSecondForTest(other, otherX, otherY);
         if (!canvas.onTouchEvent(event)) throw new AssertionError("unhandled contact " + action);
@@ -208,18 +213,116 @@ final class CanvasHandoffTest {
         enableSnap();
         owner(ACTION_DOWN, 300);
         send(ACTION_POINTER_DOWN | (1 << 8), 7, 300, 11, 200);
-        sendAt(ACTION_MOVE, 11, 90, 100, 7, 40, 300);
+        sendAt(ACTION_MOVE, 11, 90, 100, 7, 40, 300, 0);
         expect(list.getScrollX() == 40 && list.getScrollY() == 0, "owner axis");
-        sendAt(ACTION_POINTER_UP | (1 << 8), 11, 90, 100, 7, 40, 300);
+        sendAt(ACTION_POINTER_UP | (1 << 8), 11, 90, 100, 7, 40, 300, 0);
+        send(ACTION_CANCEL, 11, 100, -1, 0);
+        finishFrame(100);
+    }
+
+    private void registerSheet(boolean present) {
+        if (present) scene.getGestureNodeIds().add(1);
+        else scene.getGestureNodeIds().clear();
+        scene.setGesturesVersion(scene.getGesturesVersion() + 1);
+        canvas.syncGesturesFromScene$main();
+    }
+
+    private void sheetRemovedBeforeLift() {
+        drag();
+        send(ACTION_POINTER_DOWN, 11, 100, 7, 260);
+        registerSheet(false);
+        send(ACTION_MOVE, 11, 100, 7, 260);
+        expect(moves.equals(List.of(40f)), "stationary owner after removal");
+        send(ACTION_POINTER_UP | (1 << 8), 11, 100, 7, 260);
+        settled(40);
+        send(ACTION_MOVE, 11, 20, -1, 0);
+        send(ACTION_UP, 11, 20, -1, 0);
+        settled(40);
+        freshTap();
+    }
+
+    private void sheetReplacedDuringDrag() {
+        enableSnap();
+        drag();
+        send(ACTION_POINTER_DOWN, 11, 100, 7, 260);
+        registerSheet(false);
+        registerSheet(true);
+        send(ACTION_POINTER_UP | (1 << 8), 11, 100, 7, 260);
+        settled(40);
+        send(ACTION_MOVE, 11, 60, -1, 0);
+        send(ACTION_CANCEL, 11, 60, -1, 0);
+        settled(40);
+        // Sheet coordinates are relative to its center at y=350.
+        expect(Native.received.equals(List.of("7:0:-50", "7:3:-90")),
+                "duplicate sheet input " + Native.received);
+        freshTap();
+    }
+
+    private void interruptedAfterRemoval() {
+        drag();
+        registerSheet(false);
+        settled(40);
+        // A new DOWN can replace the old stream without a final UP.
+        freshTap();
+        settled(40);
+    }
+
+    private void sheetRemovedWithScrollWrite() {
+        drag();
+        scene.setRevision(scene.getRevision() + 1);
+        SceneMetadataKt.readScrollRequest(scene, list, 8, ByteBuffer.allocate(4).putFloat(120).flip());
+        list.setScrollY(120);
+        registerSheet(false);
+        canvas.onSceneUpdated();
+        owner(ACTION_UP, 260);
+        expect(reports.isEmpty() && list.getScrollY() == 120 && context.edgeReleases == 4,
+                "authored offset reported as a user drag");
+        freshTap();
+    }
+
+    private void sheetRemovedWithOtherAxisWrite() {
+        list.setContentWidth(700);
+        drag();
+        scene.setRevision(scene.getRevision() + 1);
+        SceneMetadataKt.readScrollRequest(scene, list, 4, ByteBuffer.allocate(4).putFloat(120).flip());
+        list.setScrollX(120);
+        registerSheet(false);
+        canvas.onSceneUpdated();
+        owner(ACTION_CANCEL, 260);
+        settled(40);
+        freshTap();
+    }
+
+    private void sheetRemovedDuringPress() {
+        owner(ACTION_DOWN, 300);
+        registerSheet(false);
+        owner(ACTION_UP, 300);
+        freshTap();
+    }
+
+    private void unrelatedSyncDuringDrag() {
+        drag();
+        send(ACTION_POINTER_DOWN, 11, 100, 7, 260);
+        registerSheet(true);
+        send(ACTION_MOVE, 11, 50, 7, 240);
+        expect(moves.equals(List.of(40f, 60f)) && reports.isEmpty(), "unchanged sheet");
+        send(ACTION_POINTER_UP | (1 << 8), 11, 50, 7, 240);
+        send(ACTION_UP, 11, 50, -1, 0);
+        settled(60);
+        freshTap();
+    }
+
+    private void sheetRemovedDuringSnap() {
+        enableSnap();
+        retire();
+        registerSheet(false);
         send(ACTION_CANCEL, 11, 100, -1, 0);
         finishFrame(100);
     }
 
     private void sheetRemovedAfterLift() {
         retire();
-        scene.getGestureNodeIds().clear();
-        scene.setGesturesVersion(scene.getGesturesVersion() + 1);
-        canvas.syncGesturesFromScene$main();
+        registerSheet(false);
         send(ACTION_MOVE, 11, 80, -1, 0);
         send(ACTION_CANCEL, 11, 100, -1, 0);
         settled(40);
@@ -244,6 +347,54 @@ final class CanvasHandoffTest {
         freshTap();
     }
 
+    private void cancelledOwnerSnap() {
+        enableSnap();
+        drag();
+        send(ACTION_POINTER_DOWN, 11, 100, 7, 260);
+        cancelPointer(1, 11, 100, 7, 260);
+        expect(canvas.frameForTest == null, "cancelled owner started a snap");
+        settled(40);
+        send(ACTION_MOVE, 11, 70, -1, 0);
+        send(ACTION_UP, 11, 70, -1, 0);
+        settled(40);
+        freshTap();
+    }
+
+    private void cancelledOwnerFling() {
+        VelocityTracker.yForTest.put(7, -400f);
+        drag();
+        send(ACTION_POINTER_DOWN | (1 << 8), 7, 260, 11, 100);
+        cancelPointer(0, 7, 260, 11, 100);
+        expect(canvas.frameForTest == null, "cancelled owner started a fling");
+        settled(40);
+        send(ACTION_CANCEL, 11, 100, -1, 0);
+        settled(40);
+        freshTap();
+    }
+
+    private void cancelledSecondary() {
+        VelocityTracker.yForTest.put(7, -400f);
+        drag();
+        send(ACTION_POINTER_DOWN, 11, 100, 7, 260);
+        cancelPointer(0, 11, 100, 7, 260);
+        owner(ACTION_MOVE, 250);
+        expect(moves.equals(List.of(40f, 50f)) && reports.isEmpty(), "owner drag after secondary cancel");
+        owner(ACTION_UP, 250);
+        finishFrame(150);
+    }
+
+    private void cancelledSheetOwner() {
+        owner(ACTION_DOWN, 300);
+        owner(ACTION_MOVE, 340);
+        send(ACTION_POINTER_DOWN, 11, 100, 7, 340);
+        cancelPointer(1, 11, 100, 7, 345);
+        send(ACTION_MOVE, 11, 70, -1, 0);
+        send(ACTION_UP, 11, 70, -1, 0);
+        expect(Native.received.equals(List.of("7:0:-50", "7:1:-10", "7:3:-5")),
+                "expected sheet cancellation, got " + Native.received);
+        freshTap();
+    }
+
     private void cancelledDrag() {
         enableSnap();
         drag();
@@ -262,9 +413,21 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().edgeRelease();
         new CanvasHandoffTest().snapAfterCancel();
         new CanvasHandoffTest().horizontalSnap();
+        new CanvasHandoffTest().sheetRemovedBeforeLift();
+        new CanvasHandoffTest().sheetReplacedDuringDrag();
+        new CanvasHandoffTest().interruptedAfterRemoval();
+        new CanvasHandoffTest().sheetRemovedWithScrollWrite();
+        new CanvasHandoffTest().sheetRemovedWithOtherAxisWrite();
+        new CanvasHandoffTest().sheetRemovedDuringPress();
+        new CanvasHandoffTest().unrelatedSyncDuringDrag();
+        new CanvasHandoffTest().sheetRemovedDuringSnap();
         new CanvasHandoffTest().sheetRemovedAfterLift();
         new CanvasHandoffTest().flingAfterLift();
         new CanvasHandoffTest().sheetTakeover();
+        new CanvasHandoffTest().cancelledOwnerSnap();
+        new CanvasHandoffTest().cancelledOwnerFling();
+        new CanvasHandoffTest().cancelledSecondary();
+        new CanvasHandoffTest().cancelledSheetOwner();
         new CanvasHandoffTest().cancelledDrag();
         VelocityTracker.yForTest.clear();
         System.out.println("CanvasHandoffTest passed");
