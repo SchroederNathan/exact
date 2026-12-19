@@ -366,17 +366,47 @@ pub fn check_ios_plan(
         .as_object()
         .map(|entries| entries.keys().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
+    let mut has_hatches = false;
+    let legacy = local::legacy_requests(plan, exact_module_schema::Target::Ios);
+    let check_packages = if is_origin {
+        !legacy.hatches.is_empty()
+    } else {
+        !legacy.uses.is_empty()
+            || !legacy.hatches.is_empty()
+            || exact_core_link::plan_uses_native_views(plan)
+            || local::has_calls(plan)
+            || local::has_views(plan)
+    };
+    if check_packages {
+        let requests = if is_origin {
+            local::LegacyRequests {
+                uses: Vec::new(),
+                hatches: legacy.hatches,
+            }
+        } else {
+            legacy
+        };
+        match local::check_with_requests(plan, app_dir, exact_module_schema::Target::Ios, requests)
+        {
+            Ok(packages) => {
+                omitted.retain(|key| !packages.purposes.contains_key(key));
+                has_hatches = packages.has_hatches();
+                if has_hatches && !standalone {
+                    refusals.push(app_error(
+                        Some("host.ios.hatches.standalone".into()),
+                        "UIKit element hatches require a standalone UIKit app".into(),
+                        Some(
+                            "remove `modules/apple/*.swift` hatches or build a standalone UIKit app"
+                                .into(),
+                        ),
+                    ));
+                }
+            }
+            Err(errors) => refusals.extend(errors.into_iter().map(IosAdmissionRefusal::from)),
+        }
+    }
     if is_origin {
         return refusals.is_empty().then_some(omitted).ok_or(refusals);
-    }
-    if exact_core_link::plan_uses_native_views(plan)
-        || local::has_calls(plan)
-        || local::has_views(plan)
-    {
-        match ios_packages(plan, app_dir) {
-            Ok(packages) => omitted.retain(|key| !packages.purposes.contains_key(key)),
-            Err(errors) => refusals.extend(errors),
-        }
     }
 
     if !check_links {
@@ -410,6 +440,7 @@ pub fn check_ios_plan(
         || exact_core_plan::native_tables::uses_audio(plan)
         || exact_core_link::plan_uses_video(plan)
         || exact_core_link::plan_uses_native_views(plan)
+        || has_hatches
         || exact_core_link::plan_uses_refresh(plan)
         || crate::selection::viewport(plan);
 

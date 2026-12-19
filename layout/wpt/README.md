@@ -75,8 +75,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   tree and document mode. The converter uses the original tree and the
   browser receives the original source.
   ASCII is admitted without an
-  encoding declaration. Non-ASCII bytes require UTF-8 with a BOM or a UTF-8
-  `meta charset` in the head within the first 1,024 bytes. Other declarations and
+  encoding declaration. Non-ASCII bytes require UTF-8 with a BOM or a
+  `meta charset` of `utf-8` or `utf8` in the head within the first 1,024 bytes. Other declarations and
   response headers are refused. The DOM is depth-checked before conversion.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
@@ -179,6 +179,46 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Only the named logical box properties map to physical properties. The root
   must have zero margin and retain normal placement in the initial containing
   block. [CSS Values 4 §10](https://www.w3.org/TR/css-values-4/#calc-notation)
+- **Size containment.** A horizontal inline block directly under an
+  unstyled body can use `contain: size`. An empty `div`, `span` or
+  `button` may have a generated block. Keep the button's native font
+  and default border box. Its generated block can use root-relative
+  lengths. Lengths in `em` depend on the unmeasured native font and
+  can change overflow even when the button's size stays fixed.
+  Each axis of `contain-intrinsic-size` takes
+  `none` or a nonnegative pixel length. One value sets both axes.
+  Physical and logical longhands take part in the same cascade.
+  With a 37 px inner width, 5 px of padding and a 2 px border on each
+  side, the box measures 51 px even if its generated child is 83 px wide.
+  [CSS Containment 2 §3.1](https://drafts.csswg.org/css-contain-2/#containment-size)
+  · [CSS Sizing 4 §5.2](https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override)
+
+  An inline flex container in the same position can have one text-only
+  item with `contain: strict`. Its label cannot contribute to the item's
+  size or align a sibling. Keep all labels in both browser documents.
+  Check only local border-box and client sizes. Unstyled sibling paragraphs
+  and spaces between boxes can move a line. Exclude scripted changes and
+  selectors that depend on later siblings. An existing harness log must
+  be an empty, unstyled `div` directly under the body.
+
+  A size-contained inline block with `auto`, `scroll` or `hidden`
+  overflow on both axes can also report its scrolling area. Require
+  pixel padding and a single generated block with positive pixel sizes,
+  no size limits, margins or padding, and normal content alignment.
+  A 37 by 65 px scrollport containing an 83 by 42 px block has an
+  83 by 65 px scrolling area. Adding 5 px of inline padding on each
+  side increases the client width to 47 px and the scroll width to 93 px.
+  [CSSOM View §6](https://drafts.csswg.org/cssom-view/#extension-to-the-element-interface)
+
+  An empty size-contained inline block can have columns. Require a
+  positive count, a column width of at least 1 px and a pixel or
+  `normal` gap. With a 16.5 px font, the pinned browser uses 17 px
+  for a normal gap and keeps an explicit 16.5 px gap.
+  The column solver measures three 32 px columns with
+  two 5 px gaps at 106 px for `max-content` and 0 px for `min-content`.
+  With `contain-intrinsic-width: 42px`, the entire column set contributes
+  42 px at both limits. An explicit zero sets both limits to zero.
+  [CSS Multi-column Layout 1 §3](https://drafts.csswg.org/css-multicol-1/#the-number-and-width-of-columns)
 - **Empty controls.** A default text `input`, `textarea` or `button` can be
   measured alone in a fixed-size, top-aligned inline block directly inside
   an unstyled body. Both sizes and their limits must use pixels or `stretch`,
@@ -820,8 +860,8 @@ a nonnumeric attribute fails against a finite CSSOM observation.
 | 4 | `data-offset-y` | `assert_tolerance(node.offsetTop, expectedOffset, ...)` | Vertical offset |
 | 5 | `data-expected-client-width` | `assert_tolerance(node.clientWidth, expectedWidth, ...)` | Viewport width for the root, padding-box width for other boxes |
 | 6 | `data-expected-client-height` | `assert_tolerance(node.clientHeight, expectedHeight, ...)` | Viewport height for the root, padding-box height for other boxes |
-| 7 | `data-expected-scroll-width` | `assert_tolerance(node.scrollWidth, expectedWidth, ...)` | Zero when there is no box. Visible scrolling areas are refused |
-| 8 | `data-expected-scroll-height` | `assert_tolerance(node.scrollHeight, expectedHeight, ...)` | Zero when there is no box. Visible scrolling areas are refused |
+| 7 | `data-expected-scroll-width` | `assert_tolerance(node.scrollWidth, expectedWidth, ...)` | Rounded reachable scroll width under size containment, zero without a box |
+| 8 | `data-expected-scroll-height` | `assert_tolerance(node.scrollHeight, expectedHeight, ...)` | Rounded reachable scroll height under size containment, zero without a box |
 | 9 | `data-expected-bounding-client-rect-width` | `assert_tolerance(node.getBoundingClientRect().width, expectedWidth, ...)` | Fractional border-box width |
 | 10 | `data-expected-bounding-client-rect-height` | `assert_tolerance(node.getBoundingClientRect().height, expectedHeight, ...)` | Fractional border-box height |
 | 11 | `data-total-x` | `var totalLeft = node.clientLeft + node.offsetLeft;` | Horizontal offset plus client-left border |
@@ -920,8 +960,9 @@ right-to-left, the check also covers the left edge.
 An inner scroll container clips its contents at the scrollport. Its border
 box and end margins still count toward viewport overflow. A live replay
 checks that downward overflow in an `overflow: auto` box leaves both client
-dimensions unchanged in the pinned browser. The converter refuses automatic
-horizontal scrollbars and negative automatic scroll origins.
+dimensions unchanged in the pinned browser. Only the size-contained
+scrollports above also admit horizontal automatic overflow. Negative
+automatic scroll origins remain unsupported.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 
@@ -931,8 +972,9 @@ The live replay checks forced scrollbars on the root and the body. Even with
 `scrollbar-gutter: stable both-edges` on the root, `100vw` by `100vh` remains
 800 by 600 px. Thin overlay scrollbars also leave both client dimensions
 unchanged. Inner scroll containers receive the computed overflow pair and
-zero gutter insets. The browser reading retains the gutter policy. Stable
-inner gutters with visible scrollbars remain unsupported.
+zero gutter insets. The browser reading retains the gutter policy. For
+inner boxes, allow `scrollbar-gutter: stable` with `scrollbar-width: none`
+or on the size-contained scrollports above with automatic overflow.
 
 Visible inline geometry requiring fragment unions and other
 unavailable CSSOM values are refused. The ledger preserves the first difference

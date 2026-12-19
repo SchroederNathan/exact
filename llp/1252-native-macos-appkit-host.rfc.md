@@ -715,6 +715,13 @@ percentages and local inset reads inside the sheet. Each nested sheet
 reports its own allocation and the actual presenter when a hierarchy
 reader is present.
 
+Use the same `contentLayoutRect` observation as a route sheet. A toolbar
+can change the usable document height without a new scene. A bottom
+inset can grow a fitted presenter while its article stays the same size.
+Queue the child pane’s usual measurement when its immediate presenter’s
+height changes, even without a hierarchy reader. Stop observing when
+the pane detaches.
+
 For `fit-content`, add the sheet content view’s top and bottom safe
 insets to the measured content height before applying the presenter’s
 limit. Without a declared detent, use the opening height plus those
@@ -729,6 +736,13 @@ point article ends with a button. Adding 24 points below it makes a
 204 point sheet. Grow the article to 268 points, move 17 points of the
 clearance to the top, shrink the article and remove the insets. The
 button’s lower edge must stay on the safe edge throughout.
+
+Keep a medium child open while the same article stays at 180 points.
+With 0, 24 and 12 points below the article, the child must measure
+90, 102 and 96 points in the same window. For a medium sheet directly
+on the document, resize the document, then show and hide the toolbar
+with content extending under the title bar. Use half the unobscured
+height each time.
 
 Share measurement and worker retries with route sheets. Coalesce layout
 notifications until scene application finishes and skip equal samples.

@@ -129,6 +129,7 @@ selection_flags! {
         clipboard_writer: false,
         bar_menus: false,
         arrangement: false,
+        hatches: false,
         key_routes: false,
         file_picker: false,
         bound_path: true,
@@ -289,11 +290,9 @@ pub fn macos_target_triple() -> &'static str {
 
 /// Swift target triple for `xcrun --sdk macosx swiftc`.
 pub fn swift_target_triple(minimum_os: &str) -> String {
-    let arch = if cfg!(target_arch = "x86_64") {
-        "x86_64"
-    } else {
-        "arm64"
-    };
+    let arch = cfg!(target_arch = "x86_64")
+        .then_some("x86_64")
+        .unwrap_or("arm64");
     format!("{arch}-apple-macos{minimum_os}")
 }
 

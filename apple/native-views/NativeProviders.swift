@@ -83,9 +83,11 @@ final class AppModuleHost {
   }
 
   static func detach(from owner: AnyObject) {
-    guard let host = attached(to: owner) else { return }
+    guard let host = attached(to: owner), !host.closed else { return }
     host.close()
-    objc_setAssociatedObject(owner, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    if attached(to: owner) === host {
+      objc_setAssociatedObject(owner, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
   }
 
   func module(_ type: ExactModule.Type) -> ExactModule? {
@@ -98,6 +100,11 @@ final class AppModuleHost {
       context.displayView = owner as? NSView
     #endif
     let instance = type.init(context: context)
+    if closed || modules[id] != nil {
+      instance.context.close()
+      instance.destroy()
+      return closed ? nil : modules[id]
+    }
     modules[id] = instance
     if let contextLive, !contextLive() { return nil }
     return instance

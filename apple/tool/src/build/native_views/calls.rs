@@ -265,7 +265,7 @@ import Foundation
 
 pub const VIEW_ONLY_ACK:&str = "@MainActor func completeModuleCommands(_ view: SessionView, _ accepted: Bool) { AppModuleHost.attached(to: view)?.applied(accepted) }\n";
 
-pub(crate) fn pump(modules: bool, js: bool, views: bool, out: &mut String) {
+pub(crate) fn pump(modules: bool, js: bool, views: bool, hatches: bool, out: &mut String) {
     if modules || views {
         out.push_str(super::NAVIGATION_ITEM_HOOK);
     }
@@ -274,8 +274,11 @@ pub(crate) fn pump(modules: bool, js: bool, views: bool, out: &mut String) {
         if !modules {
             out.push_str(VIEW_ONLY_ACK);
         }
-    } else if modules {
+    } else if modules || hatches {
         out.push_str("@MainActor func disposeNativeViews(_ view: SessionView) { AppModuleHost.detach(from: view) }\n");
+    }
+    if hatches {
+        out.push_str(super::HATCH_HOOKS);
     }
 
     match (modules,js) {
