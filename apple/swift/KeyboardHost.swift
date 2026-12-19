@@ -32,7 +32,9 @@ final class KeyboardHost: NSObject {
     #endif
 
     init?(_ note: NSNotification?, in window: UIWindow, controller: ScreenController) {
-      guard let note, window.isKeyWindow, !window.isHidden, !UIAccessibility.isReduceMotionEnabled,
+      // Docked content follows the duration UIKit actually sends, including
+      // under Reduce Motion. A stationary or interactive keyboard sends zero.
+      guard let note, window.isKeyWindow, !window.isHidden,
         controller.transitionCoordinator?.isInteractive != true,
         let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double,
         duration.isFinite, duration > 0
@@ -49,7 +51,7 @@ final class KeyboardHost: NSObject {
 
     func animate(_ layout: () -> Void) {
       let remaining = deadline - CACurrentMediaTime()
-      guard remaining > 0, !UIAccessibility.isReduceMotionEnabled else { return layout() }
+      guard remaining > 0 else { return layout() }
       let previous = UIView.areAnimationsEnabled
       UIView.setAnimationsEnabled(true)
       defer { UIView.setAnimationsEnabled(previous) }
