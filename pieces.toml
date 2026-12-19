@@ -1431,6 +1431,9 @@ grow = [
   [537, "Wire local/* async modules into iOS background tasks via wake-scoped LocalBridge FFI, BackgroundModules.swift, and P9 background_calls selection (LLP 1266.003)."],
   [880, "Add opt-in UIKit element hatches (HatchHost.swift, ExactHatchProvider.swift, Hatch table selection, retained editor/prompt restoration, and TestIdentifiers cursor lifetime fix; LLP 1075.003.000)."],
   [19, "Read the local list margin with the UIKit cell inset (LLP 1263.004 D6)."],
+  [6, "Distinguish active bar motion from previous geometry during display changes (LLP 1245.000 S3)."],
+  [11, "Order a pending page measurement after its window resize while preserving the mount (LLP 1245.000 S3)."],
+  [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
 ]
 
 [[piece]]
@@ -4114,6 +4117,7 @@ grow = [
   [76, "Share native pane measurements and worker retries with ordinary AppKit dialog sheets (LLP 1252 D3)."],
   [1, "Keep the UIKit sheet entry points out of the AppKit link selection (LLP 1245.000 S3)."],
   [37, "Share zoomed window and local clearance between AppKit columns and lists and follow the acknowledged split frame (LLP 1252 D3)."],
+  [-6, "Resolve zoomed AppKit clearance in each parent’s coordinates without searching for an ancestor with extra insets (LLP 1252 D3)."],
   [23, "Convert primary scroll clearance to page coordinates before AppKit adjusts the clip (LLP 1252 D3)."],
   [63, "Restore a horizontal strip after AppKit clamps its reading position during a pane or safe area resize (LLP 1252 D3)."],
   [2, "Include the focused AppKit segmented control in window Tab traversal (LLP 1252 D3)."],

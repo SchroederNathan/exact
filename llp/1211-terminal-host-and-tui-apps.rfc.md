@@ -82,6 +82,8 @@ Instead, `host/terminal` follows `scene/focus`'s separate-crate companion patter
 
 When building a companion, resolve each host number and read its metadata from the same borrowed row (LLP 1190 C1). A retired number yields no row. Finish the row borrow before resolving a height handle through a second reader. Keep only the owned metadata in the companion. Skip the extra property lookups for rows with no carried properties or only a list key, position and set size. Other properties follow the full path. Missing properties keep their defaults. A painted placeholder colour still applies when the field carries no input preferences. Check busy flags, live regions, tab order and placeholder colours with `cargo test -p exact-core-engine --lib terminal_companion::tests::carried`.
 
+Both the complete and sparse companions resolve each repeated declaration and its fallback test name with one keyed row read. The virtualized list test counts reads per collection, compares identity with separate lookups and checks all five labels. A fixed site keeps its direct lookup.
+
 After resolving a live companion handler, refresh the frames its action can read from the current scene. Use the same geometry read as native action dispatch. Skip frame collection for plans without geometry reads. A drag that spans a viewport change must compare the release point to the newly displayed frame (LLP 1263.003 D1).
 
 ### D4. Rich text without an inline-layout engine rewrite
