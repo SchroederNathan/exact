@@ -987,6 +987,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 {
                     Some("handlers.pan-target")
                 }
+                E::Selectionchange if uikit && !native_tables::is_textarea(p, &n) => {
+                    Some("handlers.selectionchange-target")
+                }
                 E::Submit
                     if has_submit
                         && name != Some("NativeView")
