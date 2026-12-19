@@ -10,7 +10,8 @@ import QuartzCore
 
   /// Loaded modules can decorate any projected route in the session. A full projection,
   /// subtitle refresh or Dynamic Type refresh of a styled title can repeat the callback.
-  /// Incremental changes to buttons or header search alone do not trigger it.
+  /// Dismissing search can repeat the callback when it restores a styled page.
+  /// Changes to buttons or search text alone do not trigger it.
   /// Inactive tabs wait for projection. Observer order is unspecified.
   /// An animated push can begin before the first callback. Earlier projections are not replayed
   /// when a module loads, including through a deferred view mount.
