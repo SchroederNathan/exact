@@ -222,7 +222,18 @@ test('release: a one-event local shadow changes on plain HTTP', async () => {
 
 // One turn evaluates the shadow once and writes one style. It visits at
 // most N retained siblings and patches at most N+3 rows.
-const primitiveProbe = `globalThis.shadowWork={turns:0,bindings:0,patchRows:0,rowVisits:0,writes:0};for(const [proto,name]of [[Element.prototype,'setAttribute'],[Node.prototype,'insertBefore'],[Element.prototype,'remove']]){const original=proto[name];proto[name]=function(...args){if(this.isConnected&&document.body?.contains(this))shadowWork.writes++;return original.apply(this,args)}}`;
+const primitiveProbe = `
+globalThis.shadowWork = {turns:0, bindings:0, patchRows:0, rowVisits:0, writes:0, scriptRemovals:0};
+for (const [proto,name] of [[Element.prototype,'setAttribute'],[Node.prototype,'insertBefore'],[Element.prototype,'remove']]) {
+  const original = proto[name];
+  proto[name] = function(...args) {
+    if (this.isConnected && document.body?.contains(this)) {
+      if (name === 'remove' && this === globalThis.shadowScript) shadowWork.scriptRemovals++;
+      else shadowWork.writes++;
+    }
+    return original.apply(this,args);
+  };
+}`;
 const turn = 'function turn(body){';
 const patchRow = 'for(const row of rows){let node';
 const shadow = '(s0?"box-shadow:';
@@ -231,7 +242,7 @@ const rowKey = 'key(v,site)';
 // Large release ranges inline the shadow and use an indexed loop. Both
 // paths evaluate the same style expression and compute one key per row.
 function bareInstrument(source) {
-  source = once(source, turn, turn + 'shadowWork.turns++;');
+  source = once(source, turn, 'globalThis.shadowScript=document.currentScript;' + turn + 'shadowWork.turns++;');
   source = once(source, patchRow, 'for(const row of rows){shadowWork.patchRows++;let node');
   return once(source, shadow, '((shadowWork.bindings++,s0)?"box-shadow:');
 }
@@ -255,15 +266,22 @@ function workFindings(r,size) {
     rowVisits: r.rowVisits>=0 && r.rowVisits<=size,
   }).filter(([,within])=>!within).map(([field])=>field);
 }
+async function measureChange(e) {
+  // Cold adoption can leave the activation script for the first patch to remove.
+  const pending = await e('Object.keys(shadowWork).forEach(k=>shadowWork[k]=0);shadowScript.isConnected');
+  const start = performance.now();
+  await click(e);
+  const counts = {...await e('({...shadowWork})'), ms:performance.now()-start};
+  expect(counts.scriptRemovals).toBe(pending ? 1 : 0);
+  return counts;
+}
 async function cost(mode,size,{excess=false,missingBinding=false,routed=false}={}) {
   const name = (routed ? 'build-routes-other-rows-' : 'rows-')+size;
   return page(name,mode,'dark',async e=>{
     expect(await e(`document.querySelectorAll('[data-testid=retained]').length`)).toBe(size);
     const results=[];
     for(let change=0;change<2;change++) {
-      await e(`Object.keys(shadowWork).forEach(k=>shadowWork[k]=0)`);
-      const start=performance.now(); await click(e);
-      const result={...await e('({...shadowWork})'),ms:performance.now()-start};
+      const result = await measureChange(e);
       compare(await value(e),expected(change===0?1:0,'dark'));
       results.push(result);
     }
@@ -273,9 +291,7 @@ async function cost(mode,size,{excess=false,missingBinding=false,routed=false}={
 for (const mode of ['release','development']) {
   test(`${mode}: shadow update without binding or scope helpers`,async()=>{
     for (const [name,path] of [['live','/'], ['build-routes-other','/other']]) await page(name,mode,'dark',async e=>{
-      await e(`Object.keys(shadowWork).forEach(k=>shadowWork[k]=0)`);
-      const start=performance.now();await click(e);
-      const counts={...await e('({...shadowWork})'),ms:performance.now()-start};
+      const counts = await measureChange(e);
       compare(await value(e),expected(1,'dark'));expect(workFindings(counts,0),JSON.stringify(counts)).toEqual([]);
       console.info(`SHADOW_WORK ${mode} ${name} ${JSON.stringify(counts)}`);
     },{probe:true,path,seed:bareInstrument});
