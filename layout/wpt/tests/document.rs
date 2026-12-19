@@ -1050,12 +1050,14 @@ impl<'a> Document<'a> {
 
     /// Recompute the cascade on both class lists. A class can also change
     /// which descendants, siblings and generated boxes a rule selects.
-    pub fn grid_width_after_class_change(
+    pub fn class_cascades(
         &self,
         index: usize,
         classes: &str,
         checks: &[Selectors],
-    ) -> Option<String> {
+        targets: &[usize],
+        property: &str,
+    ) -> Option<Vec<(Cascade, Cascade)>> {
         let original = self
             .html
             .root_element()
@@ -1080,35 +1082,46 @@ impl<'a> Document<'a> {
             .root_element()
             .descendants()
             .filter_map(ElementRef::wrap);
-        let mut width = None;
+        let mut pairs = Vec::new();
         for (i, (old, new)) in original.zip(changed).enumerate() {
+            let target = targets.get(pairs.len()) == Some(&i);
             if !self
                 .rules
                 .iter()
-                .all(|r| r.unchanged_except_width(old, new, i == index))
+                .all(|r| r.unchanged_except(old, new, target.then_some(property)))
                 || checks.iter().any(|s| s.matches(old) != s.matches(new))
             {
                 return None;
             }
-            if i == index {
-                let intrinsic = |element| {
+            if target {
+                let physical = |element| {
                     let cascade = Cascade::for_element(element, &self.rules).ok()?;
-                    let value = cascade.get("width")?;
-                    (cascade.get("display") == Some("grid")
-                        && cascade.get("inline-size").is_none()
-                        && cascade.get("block-size").is_none()
-                        && matches!(value, "min-content" | "max-content" | "fit-content"))
-                    .then(|| value.to_owned())
+                    (cascade.get("inline-size").is_none() && cascade.get("block-size").is_none())
+                        .then_some(cascade)
                 };
-                let from = intrinsic(old)?;
-                let to = intrinsic(new)?;
-                if from == to {
-                    return None;
-                }
-                width = Some(to);
+                pairs.push((physical(old)?, physical(new)?));
             }
         }
-        width
+        (pairs.len() == targets.len()).then_some(pairs)
+    }
+
+    pub fn grid_width_after_class_change(
+        &self,
+        index: usize,
+        classes: &str,
+        checks: &[Selectors],
+    ) -> Option<String> {
+        let (from, to) = self
+            .class_cascades(index, classes, checks, &[index], "width")?
+            .pop()?;
+        let intrinsic = |cascade: Cascade| {
+            let width = cascade.get("width")?;
+            (cascade.get("display") == Some("grid")
+                && matches!(width, "min-content" | "max-content" | "fit-content"))
+            .then(|| width.to_owned())
+        };
+        let width = intrinsic(to)?;
+        (intrinsic(from)? != width).then_some(width)
     }
 
     pub fn cascades(&self) -> impl Iterator<Item = Result<Cascade, String>> + '_ {

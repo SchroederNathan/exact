@@ -296,11 +296,11 @@ impl Rule {
             .any(|(subject, _, _)| matches!(subject, Subject::FirstLine | Subject::FirstLetter))
     }
 
-    pub fn unchanged_except_width(
+    pub fn unchanged_except(
         &self,
         old: ElementRef<'_>,
         new: ElementRef<'_>,
-        target: bool,
+        property: Option<&str>,
     ) -> bool {
         if self.0.specificity(old, Subject::Before) != self.0.specificity(new, Subject::Before) {
             return false;
@@ -308,12 +308,13 @@ impl Rule {
         if self.0.specificity(old, Subject::Element) == self.0.specificity(new, Subject::Element) {
             return true;
         }
-        target
-            && self.1.as_ref().is_ok_and(|declarations| {
+        property.is_some_and(|property| {
+            self.1.as_ref().is_ok_and(|declarations| {
                 declarations
                     .iter()
-                    .all(|d| !d.important && d.expanded.iter().all(|(name, _)| name == "width"))
+                    .all(|d| !d.important && d.expanded.iter().all(|(name, _)| name == property))
             })
+        })
     }
 
     pub fn reads_id(&self) -> bool {
