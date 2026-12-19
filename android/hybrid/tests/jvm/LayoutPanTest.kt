@@ -1,7 +1,44 @@
 package exact.android
 
+import android.view.MotionEvent
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+
+private fun touchStream(canvas: ExactCanvasView): (Int, Int) -> Unit {
+    var time = 0L
+    return { action, y ->
+        time += 20
+        val event = MotionEvent.obtain(1L, time, action, 80f, y.toFloat(), 0)
+        try {
+            check(canvas.onTouchEvent(event))
+        } finally {
+            event.recycle()
+        }
+    }
+}
+
+internal fun testScrollReportRetirement(
+    canvas: ExactCanvasView, list: SceneNode, reports: List<Float>, lifted: Boolean,
+) {
+    val touch = touchStream(canvas)
+    list.quietHi = 30f
+    touch(MotionEvent.ACTION_DOWN, 316)
+    touch(MotionEvent.ACTION_MOVE, 260)
+    touch(MotionEvent.ACTION_MOVE, 240)
+    check(list.scrollY == 60f && reports == listOf(40f)) { "need one outstanding and one deferred offset" }
+    if (lifted) touch(MotionEvent.ACTION_UP, 240)
+    list.flags = FLAG_PRESSABLE
+    canvas.onSceneUpdated()
+    list.flags = FLAG_PRESSABLE or FLAG_SCROLLS
+    canvas.onSceneUpdated()
+    if (!lifted) touch(MotionEvent.ACTION_UP, 240)
+    canvas.onScrollReportComplete(list.id, false, 0f, 300f)
+    check(reports == listOf(40f)) { "retired offset replayed after lift=$lifted $reports" }
+    touch(MotionEvent.ACTION_DOWN, 316)
+    touch(MotionEvent.ACTION_MOVE, 260)
+    check(reports == listOf(40f, 100f)) { "old quiet interval silenced a new drag $reports" }
+    touch(MotionEvent.ACTION_UP, 260)
+}
 
 internal fun testCanvasMotion() {
     val scene = SceneState()
