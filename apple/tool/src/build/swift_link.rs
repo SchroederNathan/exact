@@ -926,6 +926,7 @@ fn link_and_finalize(
         simulator,
         &ctx.own.packages,
         ctx.origin.is_some_and(|origin| origin.account.is_some()),
+        simulator_app_group(&action, ctx.manifest)?,
     )?;
     world::link_if_selected(
         &root(),
@@ -1124,23 +1125,14 @@ fn link_and_finalize(
     )?))
 }
 
-const KEYCHAIN_ENTITLEMENT_FILES: [&str; 2] =
-    ["Keychain.entitlements", "Keychain.entitlements.der"];
-
-/// Temporary Simulator Keychain entitlement files written beside a bundle during linking.
+/// Own the files passed to the linker until it has read both sections.
 #[must_use]
-pub(super) struct SimulatorEntitlements {
-    dir: Option<PathBuf>,
-}
+pub(super) struct SimulatorEntitlements(Vec<PathBuf>);
 
 impl SimulatorEntitlements {
-    /// Remove the temporary entitlement files after linking succeeds.
     pub(super) fn remove(mut self) -> Result<()> {
-        if let Some(dir) = self.dir.take() {
-            for file in KEYCHAIN_ENTITLEMENT_FILES {
-                let path = dir.join(file);
-                fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            }
+        while let Some(path) = self.0.pop() {
+            fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Ok(())
     }
@@ -1148,10 +1140,8 @@ impl SimulatorEntitlements {
 
 impl Drop for SimulatorEntitlements {
     fn drop(&mut self) {
-        if let Some(dir) = self.dir.take() {
-            for file in KEYCHAIN_ENTITLEMENT_FILES {
-                let _ = fs::remove_file(dir.join(file));
-            }
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
         }
     }
 }
@@ -1165,9 +1155,19 @@ pub(super) fn needs_simulator_keychain_entitlements(
     simulator && (packages.views || packages.calls) && !has_account_origin
 }
 
-/// Embed Simulator Keychain entitlements when linking app-owned Swift calls or views
-/// (`LLP 1024`, `LLP 1172.008.003`) without an `origin.account` product so `SecItem*`
-/// calls succeed on Simulator.
+/// Only a standalone Simulator build with a validated app.id can opt in.
+/// Skeletons and resident templates use unrelated bundle identifiers.
+fn simulator_app_group(action: &BuildAction<'_>, manifest: &contract::Manifest) -> Result<bool> {
+    match (action, manifest.json.pointer("/host/ios/simulatorAppGroup")) {
+        (BuildAction::LinkSimulatorApp, Some(value)) => value
+            .as_bool()
+            .ok_or_else(|| "host.ios.simulatorAppGroup must be true or false".into()),
+        _ => Ok(false),
+    }
+}
+
+/// Account products embed their own sections in origin_product::link.
+/// A Swift call or view can use the Keychain independently of an App Group.
 pub(super) fn entitle_simulator_app_modules(
     args: &mut Vec<String>,
     bundle: &Path,
@@ -1175,16 +1175,17 @@ pub(super) fn entitle_simulator_app_modules(
     simulator: bool,
     packages: &native_views::local::Packages,
     has_account_origin: bool,
+    app_group: bool,
 ) -> Result<SimulatorEntitlements> {
-    if needs_simulator_keychain_entitlements(simulator, packages, has_account_origin) {
-        account_origin::entitle(args, bundle, identifier)?;
-        let dir = bundle
-            .parent()
-            .ok_or("the bundle has no product directory")?
-            .to_path_buf();
-        return Ok(SimulatorEntitlements { dir: Some(dir) });
-    }
-    Ok(SimulatorEntitlements { dir: None })
+    let keychain = needs_simulator_keychain_entitlements(simulator, packages, has_account_origin);
+    let access = if simulator && !has_account_origin && app_group {
+        account_origin::SimulatorAccess::AppGroup { keychain }
+    } else if keychain {
+        account_origin::SimulatorAccess::Keychain
+    } else {
+        return Ok(SimulatorEntitlements(Vec::new()));
+    };
+    account_origin::embed(args, bundle, identifier, access).map(SimulatorEntitlements)
 }
 
 #[cfg(test)]

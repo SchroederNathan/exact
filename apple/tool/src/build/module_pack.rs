@@ -191,6 +191,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
         simulator,
         &packages,
         false,
+        false,
     )?;
     args.extend([
         "-o".into(),

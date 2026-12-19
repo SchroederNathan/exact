@@ -1746,6 +1746,11 @@
               ],
               "x-ios-impact": "stamp-payload"
             },
+            "simulatorAppGroup": {
+              "type": "boolean",
+              "description": "With --manifest-id, link the Simulator app with access to group.<app.id>. Device provisioning is separate.",
+              "x-ios-impact": "native-binary"
+            },
             "associatedDomains": {
               "description": "Associated domains entitlement (`com.apple.developer.associated-domains`), or false.",
               "oneOf": [

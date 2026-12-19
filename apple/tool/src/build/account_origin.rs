@@ -217,13 +217,25 @@ pub(super) fn link(
     Ok(())
 }
 
-/// Gives an account product's Simulator executable the entitlements its Keychain store needs:
-/// the Simulator's Keychain refuses a client with neither `application-identifier` nor
-/// `keychain-access-groups` (`errSecMissingEntitlement`), so without them every account reads
-/// `unavailable`. An ad-hoc signature cannot carry them, since the host refuses to run such an
-/// executable, so the link puts them in the sections the Simulator reads, as XML and as DER;
-/// the access group is the app's own identifier, which must be letters, digits, `.` and `-`.
+/// The Simulator Keychain rejects account calls with errSecMissingEntitlement
+/// unless the executable carries the application's own access group.
 pub(super) fn entitle(args: &mut Vec<String>, bundle: &Path, identifier: &str) -> Result<()> {
+    embed(args, bundle, identifier, SimulatorAccess::Keychain).map(drop)
+}
+
+pub(super) enum SimulatorAccess {
+    Keychain,
+    AppGroup { keychain: bool },
+}
+
+/// Simulator reads both sections from the executable. Derive the DER from the exact XML
+/// passed to the linker so a shared container never changes the Keychain access group.
+pub(super) fn embed(
+    args: &mut Vec<String>,
+    bundle: &Path,
+    identifier: &str,
+    access: SimulatorAccess,
+) -> Result<Vec<PathBuf>> {
     if identifier.is_empty()
         || !identifier
             .chars()
@@ -239,21 +251,37 @@ pub(super) fn entitle(args: &mut Vec<String>, bundle: &Path, identifier: &str) -
         .ok_or("the bundle has no product directory")?;
     let xml = out.join("Keychain.entitlements");
     let der = out.join("Keychain.entitlements.der");
-    let plist = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>application-identifier</key>\n\t<string>{identifier}</string>\n\t<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>{identifier}</string>\n\t</array>\n</dict>\n</plist>\n"
+    let mut plist = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n",
     );
+    if !matches!(access, SimulatorAccess::AppGroup { keychain: false }) {
+        plist.push_str(&format!(
+            "\t<key>application-identifier</key>\n\t<string>{identifier}</string>\n\t<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>{identifier}</string>\n\t</array>\n"
+        ));
+    }
+    if matches!(access, SimulatorAccess::AppGroup { .. }) {
+        plist.push_str(&format!(
+            "\t<key>com.apple.security.application-groups</key>\n\t<array>\n\t\t<string>group.{identifier}</string>\n\t</array>\n"
+        ));
+    }
+    plist.push_str("</dict>\n</plist>\n");
     fs::write(&xml, plist).map_err(|e| format!("{}: {e}", xml.display()))?;
-    let (xml, der) = (xml.display().to_string(), der.display().to_string());
-    crate::run_in(
+    let (input, output) = (xml.display().to_string(), der.display().to_string());
+    if let Err(error) = crate::run_in(
         out,
         "/usr/bin/derq",
-        &strings(&["query", "-f", "xml", "-i", &xml, "-o", &der, "--raw"]),
-    )?;
-    for (section, file) in [("__entitlements", &xml), ("__ents_der", &der)] {
+        &strings(&["query", "-f", "xml", "-i", &input, "-o", &output, "--raw"]),
+    ) {
+        // The caller acquires its cleanup guard only after both files are ready.
+        let _ = fs::remove_file(&xml);
+        let _ = fs::remove_file(&der);
+        return Err(error);
+    }
+    for (section, file) in [("__entitlements", &input), ("__ents_der", &output)] {
         args.extend(strings(&["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT"]));
         args.extend(strings(&["-Xlinker", section, "-Xlinker", file]));
     }
-    Ok(())
+    Ok(vec![xml, der])
 }
 
 /// Whether an app links the request carrier. An account product does not: its door takes the

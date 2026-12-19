@@ -29,6 +29,127 @@ fn the_module_worker_wake_forwards_imports_before_requesting_a_take() {
 }
 
 #[test]
+fn seeded_simulator_app_group_needs_a_manifest_id_and_an_explicit_boolean() {
+    use super::{simulator_app_group, BuildAction};
+    use exact_apple_stamp::manifest_impact::{host_ios_key, ManifestImpact};
+    assert_eq!(
+        host_ios_key("simulatorAppGroup"),
+        Some(ManifestImpact::NativeBinary)
+    );
+    let mut manifest = contract::Manifest {
+        id: "org.example.notes".into(),
+        json: serde_json::json!({"app":{"id":"org.example.notes"},"host":{"ios":{}}}),
+        ..Default::default()
+    };
+    let action = BuildAction::LinkSimulatorApp;
+    assert!(!simulator_app_group(&action, &manifest).unwrap());
+    for value in [false, true] {
+        manifest.json["host"]["ios"]["simulatorAppGroup"] = value.into();
+        assert_eq!(simulator_app_group(&action, &manifest).unwrap(), value);
+        assert!(!simulator_app_group(&BuildAction::Link, &manifest).unwrap());
+    }
+    for value in serde_json::json!([null, 1, "group.other", ["group.other"]])
+        .as_array()
+        .unwrap()
+    {
+        manifest.json["host"]["ios"]["simulatorAppGroup"] = value.clone();
+        assert!(simulator_app_group(&action, &manifest).is_err());
+    }
+}
+
+#[test]
+fn seeded_simulator_group_and_keychain_share_one_pair_of_sections() {
+    let out = tempfile::tempdir().unwrap();
+    let bundle = out.path().join("Notes.app");
+    let xml = out.path().join("Keychain.entitlements");
+    let der = out.path().join("Keychain.entitlements.der");
+    let group = "com.apple.security.application-groups";
+    let key = "keychain-access-groups";
+    let app = "org.example.notes";
+    let own = "group.org.example.notes";
+    for (simulator, account, calls, opt_in) in [
+        (false, false, true, true),
+        (true, true, true, true),
+        (true, false, false, false),
+        (true, false, true, false),
+        (true, false, false, true),
+        (true, false, true, true),
+    ] {
+        let embeds = simulator && !account && (calls || opt_in);
+        if embeds && !Path::new("/usr/bin/derq").is_file() {
+            continue;
+        }
+        let mut args = Vec::new();
+        let guard = entitle_simulator_app_modules(
+            &mut args,
+            &bundle,
+            app,
+            simulator,
+            &packages_with(false, calls),
+            account,
+            opt_in,
+        )
+        .unwrap();
+        if embeds {
+            assert_eq!(args.len(), 16);
+            assert_eq!(args[5], "__entitlements");
+            assert_eq!(args[13], "__ents_der");
+            assert_eq!(Path::new(&args[7]), xml);
+            assert_eq!(Path::new(&args[15]), der);
+            let plist = fs::read_to_string(&xml).unwrap();
+            let bytes = fs::read(&der).unwrap();
+            for (name, expected) in [
+                (group, opt_in),
+                (own, opt_in),
+                (key, calls),
+                ("application-identifier", calls),
+            ] {
+                assert_eq!(plist.matches(name).count(), usize::from(expected));
+                assert_eq!(
+                    bytes.windows(name.len()).any(|w| w == name.as_bytes()),
+                    expected
+                );
+            }
+            assert_eq!(
+                plist.matches(&format!("<string>{app}</string>")).count(),
+                if calls { 2 } else { 0 }
+            );
+            assert_eq!(
+                plist.matches("<string>").count(),
+                2 * usize::from(calls) + usize::from(opt_in)
+            );
+        } else {
+            assert!(args.is_empty());
+            assert!(!xml.exists() && !der.exists());
+        }
+        guard.remove().unwrap();
+        assert!(!xml.exists() && !der.exists());
+    }
+}
+
+#[test]
+fn simulator_discards_entitlements_when_der_encoding_fails() {
+    let out = tempfile::tempdir().unwrap();
+    let der = out.path().join("Keychain.entitlements.der");
+    // A directory at the output path forces an encoder error after the XML write.
+    fs::create_dir(&der).unwrap();
+    let mut args = Vec::new();
+    let result = entitle_simulator_app_modules(
+        &mut args,
+        &out.path().join("Notes.app"),
+        "org.example.notes",
+        true,
+        &packages_with(false, true),
+        false,
+        true,
+    );
+    assert!(result.is_err());
+    assert!(args.is_empty());
+    assert!(!out.path().join("Keychain.entitlements").exists());
+    assert!(der.is_dir());
+}
+
+#[test]
 fn simulator_app_modules_embed_and_clean_keychain_entitlements_for_views_and_calls() {
     for (views, calls) in [(true, false), (false, true), (true, true)] {
         let packages = packages_with(views, calls);
@@ -49,6 +170,7 @@ fn simulator_app_modules_embed_and_clean_keychain_entitlements_for_views_and_cal
             "org.exact.native",
             true,
             &packages,
+            false,
             false,
         )
         .unwrap();
@@ -135,6 +257,7 @@ component App:
             true,
             packages,
             false,
+            false,
         )
         .unwrap();
         assert!(args.iter().any(|a| a == "__entitlements"), "{args:?}");
@@ -159,6 +282,7 @@ component App:
             "dev.exact.vault",
             true,
             &packed,
+            false,
             false,
         )
         .unwrap();
@@ -206,6 +330,7 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
             true,
             packages,
             false,
+            false,
         )
         .unwrap();
         assert!(
@@ -238,6 +363,7 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
             simulator,
             &packages,
             has_account_origin,
+            false,
         )
         .unwrap();
         assert!(
