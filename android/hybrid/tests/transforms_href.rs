@@ -620,3 +620,192 @@ fn role_fallbacks_select_the_first_recognized_word() {
         assert_eq!(exact_core_link::plan_uses_link_role(&plan), link, "{role}");
     }
 }
+
+#[cfg(all(exact_native, exact_android_canvas))]
+mod photo_motion {
+    use exact_android::{FixedMeasure, Session};
+    use exact_engine_api::{SafeAreaInsets, Viewport};
+    use exact_scene::{Gesture, Transform};
+
+    const PHOTO: &str = r#"component App:
+  state still = false
+  state zoom = 2
+  action toggle:
+    still = !still
+  action commit(x: number, y: number, scale: number, vx: number, vy: number, vs: number):
+    zoom = scale
+  view:
+    column:
+      button "Toggle" press=toggle
+      column gesture="photo-transform()" transformrelease=commit translate="12px 4px" scale=zoom transition=(still ? "none" : "translate -exact-spring(654, 41, 1), scale -exact-spring(654, 41, 1)"):
+        text "Photo"
+"#;
+
+    #[test]
+    fn photo_owns_both_equal_timings_without_a_layout_presenter() {
+        let plan = contract::compile(PHOTO).unwrap();
+        let gaps = |p: &exact_plan::Plan| {
+            exact_core_link::android_style_refusals(p)
+                .map(|r| r.key)
+                .collect::<Vec<_>>()
+        };
+        assert!(gaps(&plan).is_empty(), "{:?}", gaps(&plan));
+        assert!(!exact_core_plan::presentation::uses_layout_motion(&plan));
+        assert!(!exact_core_link::plan_uses_standalone_translate(&plan));
+        for spec in [
+            "photo-transform (min-scale=1, max-scale=3)",
+            "photo-transform",
+        ] {
+            let other = contract::compile(&PHOTO.replace("photo-transform()", spec)).unwrap();
+            assert!(gaps(&other).is_empty(), "{spec}");
+        }
+        for (old, new) in [
+            ("photo-transform()", "photo-transform(); tap()"),
+            ("photo-transform()", "photo-transform(), pan(y)"),
+            (", scale -exact-spring(654, 41, 1)", ""),
+            ("scale -exact-spring(654", "scale -exact-spring(655"),
+            (" scale=zoom", ""),
+            (" translate=\"12px 4px\"", ""),
+            (
+                r#"gesture="photo-transform()" transformrelease=commit"#,
+                r#"gesture="pan()""#,
+            ),
+        ] {
+            let source = PHOTO.replace(old, new);
+            assert_ne!(PHOTO, source);
+            let other = contract::compile(&source).unwrap();
+            assert_eq!(gaps(&other), ["host.android.transition.translate"], "{old}");
+        }
+    }
+
+    #[test]
+    fn photo_motion_keeps_one_pose_and_reports_the_reduced_motion_switch() {
+        let plan = contract::compile(PHOTO).unwrap();
+        let mut app = Session::boot(
+            &plan.encode(),
+            1,
+            Viewport {
+                width: 390.,
+                height: 844.,
+                font: 16.,
+            },
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let initial = app.take_and_acknowledge_delta().unwrap().to_vec();
+        let id = app
+            .snapshot()
+            .all_reading_order()
+            .into_iter()
+            .find(|&n| app.snapshot().row::<Gesture>(n).is_some())
+            .unwrap();
+        let button = app
+            .snapshot()
+            .all_reading_order()
+            .into_iter()
+            .find(|&n| {
+                app.snapshot()
+                    .item(n)
+                    .unwrap()
+                    .children
+                    .iter()
+                    .any(|&child| {
+                        app.snapshot()
+                            .row::<exact_scene::Text>(child)
+                            .is_some_and(|(_, text)| text == "Toggle")
+                    })
+            })
+            .unwrap();
+        for (i, expected) in [5, u32::MAX, 5].into_iter().enumerate() {
+            if i > 0 {
+                let generation = app.snapshot().item(button).unwrap().node.generation;
+                assert!(app.press(
+                    app.snapshot().header.revision,
+                    button,
+                    generation,
+                    i as u64 * 16
+                ));
+            }
+            if i > 0 {
+                let bytes = app.take_and_acknowledge_delta().unwrap();
+                assert!(bytes.windows(4).any(|w| w == b"MOTN"));
+            } else {
+                assert!(initial.windows(4).any(|w| w == b"MOTN"));
+            }
+            let (t, _) = app.snapshot().row::<Transform>(id).expect("photo timing");
+            assert_eq!((t.tx, t.ty, t.scale), (0., 0., 1.));
+            assert_eq!(t.transitions, 1);
+            assert_eq!(t.scale_timing.curve, expected);
+            if expected == 5 {
+                assert_eq!(t.scale_timing.stiffness, 654.);
+            }
+        }
+    }
+    use exact_android::gestures::HybridGestureSession;
+
+    fn photo() -> HybridGestureSession {
+        let mut session = HybridGestureSession::new(8.);
+        assert_ne!(session.register_dsl(8, "photo-transform()"), 0);
+        session
+    }
+
+    fn set_clock(session: &mut HybridGestureSession, curve: i32, at: f64) {
+        assert!(session.set_transform(8, None, curve, 0., 0., [654., 41., 1., 0.], at));
+    }
+
+    #[test]
+    fn pan_and_zoom_follow_the_photo_spring_then_settle_at_unchanged_targets() {
+        let mut s = photo();
+        set_clock(&mut s, 5, 0.);
+        assert!(s.observe_style(8, 0, 80., -20., 0.));
+        assert!(s.observe_style(8, 1, 2., 0., 0.));
+        let spring = exact_motion::SpringConfig {
+            stiffness: 654.,
+            damping: 41.,
+            mass: 1.,
+        };
+        for t in [0.05, 0.10, 0.20] {
+            let expected = 1. - spring.sample(1., 0., t).displacement;
+            let ([x, y, z, ..], active) = s.sample_transform(8, t);
+            assert!(active);
+            for progress in [x / 80., y / (-20.), z - 1.] {
+                assert!(
+                    (expected - progress).abs() < 0.00001,
+                    "at {t}: {progress} vs {expected}"
+                );
+            }
+        }
+        set_clock(&mut s, 0, 0.20);
+        let ([x, y, z, ..], active) = s.sample_transform(8, 0.20);
+        assert_eq!((x, y, z, active), (80., -20., 2., false));
+        set_clock(&mut s, 5, 0.21);
+        assert!(s.observe_style(8, 0, 0., 0., 0.21));
+        assert!(s.observe_style(8, 1, 1., 0., 0.21));
+        let ([x, _, z, ..], active) = s.sample_transform(8, 0.25);
+        assert!(active && x > 0. && x < 80.);
+        assert!((x / 80. - (z - 1.)).abs() < 0.00001);
+    }
+
+    #[test]
+    fn opting_out_during_a_hold_preserves_the_finger_and_disables_release_velocity() {
+        let mut s = photo();
+        set_clock(&mut s, 5, 0.);
+        for (phase, x, now) in [(0, 20., 0.), (1, 40., 0.02), (1, 70., 0.04)] {
+            s.step_pointer(7, phase, x, 55., now, 100., 100., &[8]);
+        }
+        let held = s.sample_transform(8, 0.04).0[0];
+        assert!(held > 0.);
+        set_clock(&mut s, 0, 0.04);
+        assert_eq!(s.sample_transform(8, 0.04).0[0], held);
+        s.step_pointer(7, 2, 70., 55., 0.05, 100., 100., &[8]);
+        assert_eq!(s.take_commits().len(), 1);
+        let (pose, active) = s.sample_transform(8, 0.06);
+        assert!(
+            !active && pose[0] == held,
+            "released at {pose:?}, active={active}"
+        );
+        assert!(s.observe_style(8, 0, 0., 0., 0.07));
+        assert_eq!(s.sample_transform(8, 0.07).0[0], 0.);
+    }
+}

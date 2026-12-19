@@ -111,21 +111,19 @@ impl HybridGestureSession {
         for (property, value) in TRANSFORMS {
             if self.engine.value(node, property).is_none() {
                 let _ = self.engine.advance(now);
-                let _ = self.engine.observe(Change {
-                    node,
-                    property,
-                    value,
-                    velocity: None,
-                });
-                let _ = self.engine.frame();
+                self.observe_and_frame(node, property, value);
             }
         }
-        let spring = Transition::new(
-            TransitionProperty::All,
-            0.0,
-            TimingFunction::Spring(PlatformFeel::android().spring),
-        );
+        let spring = Self::platform_spring(TransitionProperty::All);
         let _ = self.engine.set_transitions(node, Transitions(vec![spring]));
+    }
+
+    fn platform_spring(property: TransitionProperty) -> Transition {
+        Transition::new(
+            property,
+            0.,
+            TimingFunction::Spring(PlatformFeel::android().spring),
+        )
     }
 
     /// Registers a Contract `gesture="..."` DSL on `node` and returns the primary `GestureId` (`0` on error).
@@ -134,7 +132,11 @@ impl HybridGestureSession {
         self.runtime
             .register_dsl(node, dsl)
             .ok()
-            .and_then(|pids| self.runtime.primary_gesture_id(*pids.first()?))
+            .and_then(|pids| {
+                let first = *pids.first()?;
+                self.runtime.use_photo_transitions(first);
+                self.runtime.primary_gesture_id(first)
+            })
             .map_or(0, |id| id.0)
     }
 
@@ -165,12 +167,13 @@ impl HybridGestureSession {
         gesture
     }
 
-    /// An ordinary scale occupies a motion slot without a gesture registration.
+    /// A scale slot receives its value here. A photo supplies both values
+    /// separately in its gesture row, with a single clock for the pair.
     #[allow(clippy::too_many_arguments)]
-    pub fn set_scale(
+    pub fn set_transform(
         &mut self,
         node: u64,
-        scale: f64,
+        scale: Option<f64>,
         curve: i32,
         duration: f64,
         delay: f64,
@@ -186,12 +189,39 @@ impl HybridGestureSession {
         ) else {
             return false;
         };
-        self.engine.advance(now.max(self.engine.now())).is_ok()
-            && self
-                .engine
-                .set_transitions(node, Transitions(vec![transition]))
-                .is_ok()
+        if self.engine.advance(now.max(self.engine.now())).is_err() {
+            return false;
+        }
+        let Some(scale) = scale else {
+            return self.photo_clock(node, transition);
+        };
+        self.engine
+            .set_transitions(node, Transitions(vec![transition]))
+            .is_ok()
             && self.observe_and_frame(node, Property::Scale, Value::scalar(scale))
+    }
+
+    fn photo_clock(&mut self, node: u64, scale: Transition) -> bool {
+        let pan = Transition {
+            property: TransitionProperty::Property(Property::Translate),
+            ..scale.clone()
+        };
+        // The last matching declaration wins. Keep platform rotation and opacity.
+        let fallback = Self::platform_spring(TransitionProperty::All);
+        let timed = scale.starts();
+        let rows = Transitions(vec![fallback, pan, scale]);
+        if self.engine.set_transitions(node, rows).is_err() {
+            return false;
+        }
+        // An unchanged model can still be moving. Snap skips held properties.
+        timed
+            || [Property::Translate, Property::Scale].into_iter().all(|p| {
+                !self.engine.is_active(node, p)
+                    || self
+                        .engine
+                        .target(node, p)
+                        .is_some_and(|v| self.engine.snap(node, p, v).is_ok())
+            })
     }
 
     /// Queries the scroll arbitration bitmask for `(gesture_id, scroller_axes)`.
@@ -741,7 +771,7 @@ mod tests {
     fn ordinary_scale_interrupts_without_a_recognizer() {
         let mut s = HybridGestureSession::new(8.0);
         let set = |s: &mut HybridGestureSession, value, curve, now| {
-            assert!(s.set_scale(4, value, curve, 0.15, 0., [0.; 4], now))
+            assert!(s.set_transform(4, Some(value), curve, 0.15, 0., [0.; 4], now))
         };
         set(&mut s, 1., 1, 0.);
         set(&mut s, 1.25, 1, 0.01);
@@ -751,7 +781,7 @@ mod tests {
         assert!((s.sample_transform(4, 0.08).0[2] - mid[2]).abs() < 1e-5);
         let (end, active) = s.sample_transform(4, 1.);
         assert!(!active && end[2] == 1.);
-        assert!(s.set_scale(4, 2., 6, 1., 0., [0.25, 0., 0.75, 0.], 1.));
+        assert!(s.set_transform(4, Some(2.), 6, 1., 0., [0.25, 0., 0.75, 0.], 1.));
         let (cubic, active) = s.sample_transform(4, 1.5);
         assert!(active && (cubic[2] - 1.125).abs() < 1e-5);
         set(&mut s, 1.25, -1, 1.5);

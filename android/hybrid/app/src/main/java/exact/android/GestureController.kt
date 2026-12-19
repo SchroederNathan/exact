@@ -79,8 +79,7 @@ class GestureController(
 
     private var handle: Long = 0L
     internal val canvasRoot get() = (hostView as? ExactCanvasView)?.renderRootOverride ?: 0
-    private data class ScaleSlot(val generation: Int, val style: CanvasMotion, val sample: TransformState)
-    private val scales = HashMap<Int, ScaleSlot>()
+    private val scales = HashMap<Int, CanvasScale>()
     private val photos = HashMap<Int, Int>()
     private val sheets = HashMap<Int, Int>()
     private val delivered = HashMap<Int, PhotoSize>()
@@ -177,6 +176,7 @@ class GestureController(
             val nowS = nowSeconds()
             val dt = if (lastFrameS > 0.0) (nowS - lastFrameS).coerceIn(0.0, 0.05) else 0.0
             lastFrameS = nowS
+            settleDisabledScales(nowS)
             Native.gestureAdvance(handle, nowS)
             drainHaptics()
             drainCommits()
@@ -349,8 +349,10 @@ class GestureController(
         val slots = scales.iterator()
         while (slots.hasNext()) {
             val (id, slot) = slots.next()
-            if (id !in scaleIds || scene.nodes[id]?.generation != slot.generation) {
-                if (scene.nodes[id]?.generation == slot.generation) priorScales[id] = slot.sample.scale
+            val sameMount = id !in scene.renewed && slot.sceneGeneration == scene.generation &&
+                scene.nodes[id]?.generation == slot.generation
+            if (id !in scaleIds || !sameMount) {
+                if (sameMount) priorScales[id] = slot.sample.scale
                 Native.gestureDetachNode(h, scaleKey(id))
                 slots.remove()
                 composedTransforms.remove(id)
@@ -361,7 +363,8 @@ class GestureController(
         sheets.clear()
         for ((id, binding) in next) {
             val node = scene.nodes[id] ?: continue
-            if (id !in registrations) {
+            val fresh = id !in registrations
+            if (fresh) {
                 val gid = Native.gestureRegisterDsl(h, id.toLong(), binding.spec, binding.kind == HEIGHT_HANDLE)
                 if (gid <= 0) continue
                 registrations[id] = binding
@@ -382,7 +385,7 @@ class GestureController(
                 val live = registrations.getValue(id)
                 if (binding.kind == PHOTO_HANDLE) {
                     queueGeometry(id, live)
-                    priorScales[binding.target]?.let { setScale(id.toLong(), it, null, now) }
+                    priorScales[binding.target]?.let { setTransform(id.toLong(), it, null, now) }
                 }
                 syncTarget(id, live, now)
                 continue
@@ -390,6 +393,10 @@ class GestureController(
             val smask = node.gestureStyleMask
             if (smask != 0 && registrations.containsKey(id)) {
                 val nowS = nowSeconds()
+                val pair = node.motion?.timing
+                val clock = pair?.takeIf { animationsEnabled() }
+                // The first pose mounts immediately. Later writes use the shared photo clock.
+                if (pair != null) setTransform(id.toLong(), null, clock.takeUnless { fresh }, nowS)
                 var wake = false
                 if ((smask and (1 shl 0)) != 0) {
                     if (Native.gestureObserveStyle(h, id.toLong(), 0, node.gestureAuthoredTx.toDouble(), node.gestureAuthoredTy.toDouble(), nowS)) wake = true
@@ -406,6 +413,7 @@ class GestureController(
                 if ((smask and (1 shl 4)) != 0) {
                     if (Native.gestureObserveStyle(h, id.toLong(), 4, node.gestureAuthoredHeight.toDouble(), 0.0, nowS)) wake = true
                 }
+                if (fresh && clock != null) setTransform(id.toLong(), null, clock, nowS)
                 if (wake) ensureAnimating()
             }
         }
@@ -415,25 +423,33 @@ class GestureController(
             val m = node.motion ?: continue
             val old = scales[id]
             if (old?.style == m) continue
-            val start = priorScales[id] ?: if (old == null && node.mountedAt != scene.revision && m.timing != null) 1f else null
-            start?.let { setScale(scaleKey(id), it, null, now) }
-            setScale(scaleKey(id), m.scale, m, now)
-            scales[id] = ScaleSlot(node.generation, m, old?.sample ?: TransformState())
+            val slot = CanvasScale(scene.generation, node.generation, m, old)
+            slot.timed = slot.timed && animationsEnabled()
+            val key = scaleKey(id)
+            if (slot.timed) {
+                val start = priorScales[id] ?: if (old == null && node.mountedAt != scene.revision) 1f else null
+                start?.let { setTransform(key, it, null, now) }
+            } else if (old?.timed == true) {
+                // An observation with an unchanged target preserves the running clock.
+                Native.gestureDetachNode(h, key)
+            }
+            setTransform(key, m.scale, m.timing.takeIf { slot.timed }, now)
+            scales[id] = slot
         }
+        settleDisabledScales(now)
         syncReorderToNative(h)
         if (sampleVisuals(now)) ensureAnimating()
-        if (registrations.isEmpty() && scales.isEmpty() && !reorderActive && !liftedActive && reorderSiblingOffsets.isEmpty()) {
+        else if (registrations.isEmpty() && !reorderActive && !liftedActive && reorderSiblingOffsets.isEmpty()) {
             stopAnimation()
         }
     }
 
     // Style-only samples never enter the hit chain or occupy a real scene node id.
     private fun scaleKey(id: Int) = (1L shl 32) + id.toLong()
+    private fun animationsEnabled() = Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled()
 
-    private fun setScale(key: Long, scale: Float, m: CanvasMotion?, now: Double) {
-        val animate = Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled()
-        val timing = m?.timing?.takeIf { animate }
-        check(Native.gestureSetScale(handle, key, scale.toDouble(), timing?.curve ?: -1,
+    private fun setTransform(key: Long, scale: Float?, timing: CanvasTiming?, now: Double) {
+        check(Native.gestureSetTransform(handle, key, scale == null, scale?.toDouble() ?: 1.0, timing?.curve ?: -1,
             timing?.duration?.toDouble() ?: 0.0, timing?.delay?.toDouble() ?: 0.0, timing?.p1?.toDouble() ?: 0.0,
             timing?.p2?.toDouble() ?: 0.0, timing?.p3?.toDouble() ?: 0.0, timing?.p4?.toDouble() ?: 0.0, now))
     }
@@ -464,6 +480,16 @@ class GestureController(
         }
     }
 
+    private fun settleDisabledScales(now: Double) {
+        if (scales.isNotEmpty() && !animationsEnabled()) {
+            for ((id, slot) in scales) if (slot.timed) {
+                slot.timed = false
+                Native.gestureDetachNode(handle, scaleKey(id))
+                setTransform(scaleKey(id), slot.style.scale, null, now)
+            }
+        }
+    }
+
     private fun sampleVisuals(now: Double): Boolean {
         var active = false
         for ((id, sample) in transforms) {
@@ -472,12 +498,7 @@ class GestureController(
         }
         for ((id, slot) in scales) {
             if (Native.gestureSampleTransform(handle, scaleKey(id), now, tmp6)) active = true
-            slot.sample.readSample(tmp6)
-            // The scene applies authored translation before the scale sample.
-            if (!scene.transforms.hasTransform(id)) {
-                slot.sample.tx = slot.style.tx
-                slot.sample.ty = slot.style.ty
-            }
+            slot.read(tmp6, scene.transforms.hasTransform(id))
         }
         return active
     }

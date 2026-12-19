@@ -470,11 +470,12 @@ pub unsafe extern "C" fn Java_exact_android_Native_gestureReorderStepAction(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_gestureSetScale(
+pub unsafe extern "C" fn Java_exact_android_Native_gestureSetTransform(
     _env: JNIEnv,
     _class: JClass,
     handle: JLong,
     node: JLong,
+    photo: JBoolean,
     scale: JDouble,
     curve: JInt,
     duration: JDouble,
@@ -489,9 +490,9 @@ pub unsafe extern "C" fn Java_exact_android_Native_gestureSetScale(
         return 0;
     }
     let session = &mut *(handle as *mut HybridGestureSession);
-    session.set_scale(
+    session.set_transform(
         node as u64,
-        scale,
+        (photo == 0).then_some(scale),
         curve,
         duration,
         delay,

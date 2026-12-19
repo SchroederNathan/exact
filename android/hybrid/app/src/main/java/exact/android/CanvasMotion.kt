@@ -9,7 +9,7 @@ internal const val PHOTO_HANDLE = 24
 internal data class CanvasMotion(
     val kind: Int, val depth: Int, val policy: Int,
     val tx: Float, val ty: Float, val scale: Float,
-    val timing: CanvasTiming?,
+    val timing: CanvasTiming?, val scalePivot: Boolean = false,
 ) {
     // Only the low two bits restrict scrolling. Layout pan listeners occupy bits 2–4.
     val touch get() = policy and 3
@@ -18,10 +18,38 @@ internal data class CanvasMotion(
     val empty get() = kind == 0 && policy == 0 && !hasTransform
 }
 
+internal class CanvasScale(
+    val sceneGeneration: Int, val generation: Int, val style: CanvasMotion, previous: CanvasScale?,
+) {
+    val sample: GestureController.TransformState = previous?.sample ?: GestureController.TransformState()
+    // MOTN carries the destination displacement, zero on return to identity.
+    // Keep the last resolved basis only for this mounted pivot.
+    private val basis: CanvasMotion? = when {
+        !style.scalePivot -> null
+        style.scale != 1f -> style
+        else -> previous?.basis
+    }
+    var timed = style.timing?.let { it.duration + it.delay > 0f } == true
+
+    fun read(values: DoubleArray, translated: Boolean) {
+        sample.readSample(values)
+        val pivot = basis
+        if (pivot != null) {
+            val fraction = (1f - sample.scale) / (1f - pivot.scale)
+            sample.tx = pivot.tx * fraction
+            sample.ty = pivot.ty * fraction
+        } else if (!translated) {
+            sample.tx = style.tx
+            sample.ty = style.ty
+        }
+    }
+}
+
 internal data class CanvasTiming(val curve: Int, val duration: Float, val delay: Float,
     val p1: Float, val p2: Float, val p3: Float, val p4: Float)
 
 internal fun ByteBuffer.readTiming(): CanvasTiming {
+    check(remaining() >= 24) { "Truncated motion timing" }
     val curve = int
     check(curve in 0..6 && remaining() >= if (curve == 6) 24 else 20) { "Invalid motion timing" }
     val timing = CanvasTiming(curve, float, float, float, float, float, if (curve == 6) float else 0f)
