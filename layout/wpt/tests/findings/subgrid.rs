@@ -425,3 +425,61 @@ fn standalone_fixed_columns_preserve_the_shared_rows_size() {
     let run = fixture(&changed, READY, crate::seeds::HARNESS);
     assert!(matches!(run.outcome, Outcome::Differs(_)));
 }
+
+fn fixed_words(peer: &str, height: i32, top: i32) -> String {
+    format!(
+        r#"{AHEM}<style>
+          body {{margin:0;font:15px/1 Ahem}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:repeat(3,auto);
+               grid-template-rows:min-content}}
+          .share {{display:grid;grid-template-columns:subgrid;grid-column:1 / -1;
+                   align-items:baseline;border:2px solid;grid-template-rows:min-content min-content}}
+          .box {{display:grid;grid-template-rows:subgrid;grid-row:1 / -1;width:40px}}
+        </style>
+        <div id="t" data-expected-width="128" data-expected-height="{height}">
+          <div class="share">{peer}
+            <div class="share" style="grid-template-rows:minmax(2rem,auto) auto">
+              <div class="box" data-offset-x="4" data-offset-y="{top}" data-expected-width="40">ABCD</div>
+              <div class="box" data-offset-x="44" data-offset-y="{top}" data-expected-height="32">2</div>
+              <div class="box" data-offset-x="84" data-offset-y="{top}">3</div>
+            </div>
+          </div>
+        </div>"#
+    )
+}
+
+#[test]
+fn a_word_wider_than_its_standalone_column_overflows_inside_the_row_subgrid() {
+    let page = fixed_words("", 40, 4);
+    admit(&page, READY);
+    let wider = page.replace("width:40px", "width:45px");
+    assert!(matches!(
+        fixture(&wider, READY, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(_)
+    ));
+    for extra in ["padding-left:5px", "grid-template-columns:20px 20px"] {
+        refuse(
+            &page.replace("width:40px", &format!("width:40px;{extra}")),
+            READY,
+            "subgrid width",
+        );
+    }
+}
+
+#[test]
+fn a_full_width_word_uses_the_same_span_at_either_baseline() {
+    let page = fixed_words(
+        r#"<div style="grid-column:1 / -1" data-offset-x="2" data-offset-y="2" data-expected-width="124">A</div>"#,
+        55,
+        19,
+    );
+    admit(&page, READY);
+    admit(&page.replace("baseline", "last baseline"), READY);
+    let moved = page.replace("15px/1", "20px/1");
+    assert!(matches!(
+        fixture(&moved, READY, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(_)
+    ));
+    let partial = page.replace("style=\"grid-column:1 / -1\"", "style=\"grid-column:2\"");
+    refuse(&partial, READY, "subgrid contribution");
+}

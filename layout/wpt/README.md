@@ -228,9 +228,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
   and [§8.3.1](https://www.w3.org/TR/css-grid-2/#grid-placement-errors)
 - **Subgrids.** In a horizontal inline grid with automatic sizes and zero
-  gaps, a single item can share all the automatic columns with its parent.
-  Only the item’s descendants use the interior lines. Give the subgrid
-  the inherited column count and keep its own row alignment. A subgrid
+  gaps, one subgrid and any peer words can span all the automatic columns.
+  Only the subgrid’s descendants use the interior lines. Keep the
+  inherited column count and the subgrid’s own row alignment. A subgrid
   with one column can contain a single word. Three letters in 15 px Ahem
   and one in 30 px Ahem occupy 75 px together. Baseline alignment puts
   the smaller word 12 px below the larger one.
@@ -239,8 +239,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   word moves a 20 px word in another subgrid down by 8 px. Keep the
   stretched subgrid box and count its outer edges in the row. An
   automatic column can hold several automatic columns. Fixed inner
-  columns must fill the outer column exactly. Refuse edges on a span
-  with an empty last row and non-stretching automatic widths.
+  columns must fill the outer column exactly. A row subgrid with a
+  definite width can hold one word in an implicit column without box
+  edges. A 60 px word overflows a 40 px box and the next column starts
+  40 px across. Refuse vertical edges on a span with an empty last row
+  and non-stretching automatic widths.
 
   Use unbreakable words with one em per line. Equal font sizes share
   the same rounding of the ascent. With different sizes, require
