@@ -2,6 +2,42 @@ use super::*;
 use crate::seeds::HARNESS;
 
 #[test]
+fn cyclic_canvas_percentages_contribute_zero_to_the_inline_block_minimum() {
+    let page = r#"<style>.item {display:inline-block; margin:7px; border:2px solid}</style>
+        <div style="width:10px">
+            <div class="item" data-expected-client-width="0"><canvas style="width:60%;max-width:45px"></canvas></div>
+            <div class="item" data-expected-client-width="0"><canvas style="width:42px;max-width:30%"></canvas></div>
+        </div>"#;
+    let check = "<script>checkLayout('.item')</script>";
+    let run = fixture(page, check, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.expectations, 2);
+    assert!(run.html.unwrap().contains("</div>\n            <div"));
+    for (changed, width) in [
+        (page.replace("30%", "30px"), "30"),
+        (page.replace("60%", "60%;min-width:7px"), "7"),
+    ] {
+        assert!(matches!(
+            fixture(&changed, check, HARNESS).outcome,
+            Outcome::Differs(d) if d.got == width
+        ));
+    }
+    for changed in [
+        page.replace("width:10px", "width:100px"),
+        page.replace("width:10px", "width:10px;min-width:100px"),
+        page.replace("margin:7px", "margin:7px -7px"),
+        page.replace("margin:7px", "margin:7.5px"),
+        format!(r#"<div style="float:left;width:6px;height:45px"></div>{page}"#),
+        page.replace("width:10px", "width:10px;white-space:nowrap"),
+        page.replace("data-expected-client-width", "data-expected-client-height"),
+        page.replace("data-expected-client-width", "data-offset-x"),
+        page.replace("</canvas>", "</canvas><canvas></canvas>"),
+    ] {
+        refuse(&changed, check, "font");
+    }
+}
+
+#[test]
 fn border_box_ratio_transfers_the_height_after_clamping_to_the_borders() {
     let page = r#"<style>.s { box-sizing:border-box; border:12px solid; aspect-ratio:2 }</style>
         <img class="s" width="18" height="42" style="width:36px;height:auto" data-expected-width="36" data-expected-height="24">

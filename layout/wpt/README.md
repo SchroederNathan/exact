@@ -447,7 +447,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   containers with fixed widths and heights. In that case every check must
   measure the border-box size of a container or its direct child. This
   excludes the block's own height, which depends on wrapping.
+
+  In a block with a fixed pixel width, an inline-block can shrink to the
+  minimum contribution of a single replaced child. A cyclic percentage
+  width or maximum width on the child resolves against zero for that
+  minimum. If each inline-block's nonnegative whole-pixel side margins
+  alone exceed the line width, intervening spaces collapse at line edges.
+  In this case allow only border-box and client widths of the inline-blocks.
+  Require normal wrapping in horizontal flow and no floats, generated
+  boxes or script edits.
   Both browser documents retain the spaces and must fit the viewport.
+  [CSS Sizing 3 §5.2.1](https://www.w3.org/TR/css-sizing-3/#replaced-percentage-min-contribution) ·
   [CSS 2 §9.4.2](https://www.w3.org/TR/CSS22/visuren.html#inline-formatting) ·
   [CSS 2 §10.3.9–10](https://www.w3.org/TR/CSS22/visudet.html#inlineblock-width)
 - **Offsets inside floated grids.** An unstyled paragraph of plain text can
