@@ -17,6 +17,10 @@ fn flex_button_gaps_separate_items_and_exclude_the_edges() {
         data-expected-width="73" data-expected-height="22">
         <span style="width:16px;height:9px"></span><div style="width:34px;height:12px"></div></button>"#;
     admit(row, CHECK);
+    admit(
+        &row.replace("display:flex", "display:flex;width:fit-content"),
+        CHECK,
+    );
     let wider = row.replace("width:34px", "width:40px");
     assert!(matches!(fixture(&wider, CHECK, HARNESS).outcome,
         Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "79"));
@@ -76,6 +80,10 @@ fn grid_button_labels_keep_the_native_font_in_fixed_columns() {
         <span data-expected-width="83">other</span></button>"#;
     let run = fixture(grid, CHECK, HARNESS);
     assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    admit(
+        &grid.replace("display:grid", "display:grid;inline-size:fit-content"),
+        CHECK,
+    );
     assert_eq!(run.reading.expectations, 3);
     let reading = run.html.unwrap();
     let button = reading
@@ -105,6 +113,7 @@ fn native_button_text_cannot_determine_a_checked_size() {
         label.replace("data-expected-width", "data-expected-height"),
         label.replace("id=\"t\"", "id=\"t\" data-expected-height=\"6\""),
         label.replace("<div ", "<div style='padding:1em' "),
+        label.replace("<div ", "<div style='width:fit-content' "),
         label.replace("Next row", "<span>Nested label</span>"),
         label.replace("Next row", "Next row</span>text<span>"),
     ] {

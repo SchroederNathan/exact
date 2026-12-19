@@ -165,16 +165,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   and the converter's reading. The solver uses the button's default border
   box and the text controls' content boxes.
 - **Flex and grid buttons.** A `button` directly under the unstyled body
-  can establish a flex or grid formatting context. An automatic width
-  fits the contents. The pinned browser supplies 1 px of block padding,
-  6 px of inline padding and a 2 px outset border on each unset edge.
+  can establish a flex or grid formatting context. An automatic button
+  width and an explicit `fit-content` width use the same intrinsic range.
+  The pinned browser supplies 1 px of block padding, 6 px of inline
+  padding and a 2 px outset border on each unset edge.
   A gap separates adjacent items, so an empty flex button with these
   defaults measures 16 by 6 px regardless of the gap.
-  Admit horizontal left-to-right buttons with empty `div` or `span` items,
-  automatic or pixel sizes, pixel margins, padding, gaps and fixed grid
-  columns. Keep the native font on the button and its items. Require
-  stable logging and border-box size checks as above. Exclude generated
-  content and scripted changes.
+  Admit horizontal left-to-right buttons with empty `div` or `span` items.
+  Use automatic or pixel sizes, with `fit-content` also allowed for
+  the button's width.
+  Use pixels for margins, padding, gaps and explicit grid columns.
+  Keep the native font on the button and its items. Apply the same
+  restrictions on the harness log and border-box size checks as for
+  empty controls. Exclude generated content and scripted changes.
 
   A grid button with explicit pixel columns can also have text-only
   items. Each item takes one cell in row order. A new row can change

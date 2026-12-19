@@ -51,6 +51,7 @@ pub(super) fn declarations(
                 display == Some("grid") && value.split_ascii_whitespace().all(pixel)
             }
             "row-gap" | "column-gap" => button && pixel(value),
+            "width" if button && value == "fit-content" => true,
             "width" | "height" => value == "auto" || pixel(value),
             "border-spacing" => false,
             _ => box_declaration(key, value),
