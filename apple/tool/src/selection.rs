@@ -771,23 +771,20 @@ pub fn reports(plan: &exact_plan::Plan) -> bool {
 pub fn clock(plan: &exact_plan::Plan) -> bool {
     !exact_core_plan::never_wakes(plan)
 }
-fn ancestor_nodes(
-    plan: &exact_plan::Plan,
-    start: Option<exact_plan::NodesId>,
-    start_arm: Option<exact_plan::ArmsId>,
-) -> impl Iterator<Item = exact_plan::NodesId> {
-    exact_apple_stamp::classify::ancestor_nodes(plan, start, start_arm).into_iter()
-}
 
 /// An image below a pressable control must pass the hit to that control.
-pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
+pub(crate) fn image_control_hit(plan: &Plan) -> bool {
+    let mut index = ComponentCache::default();
+    let mounts = Mounts::<{ u32::MAX }>::new(plan, &mut index);
     plan.nodes
         .iter()
-        .filter(|node| node.node_type == NodeType::Image as u8)
+        .filter(|n| n.node_type == NodeType::Image as u8)
         .any(|image| {
-            ancestor_nodes(plan, image.parent, image.arm).any(|parent| {
-                let node_type = plan.node(parent).node_type;
-                node_type == NodeType::Control as u8 || node_type == NodeType::Pressable as u8
+            mounts.ancestors(&image).into_iter().any(|parent| {
+                matches!(
+                    NodeType::from_wire(plan.node(parent).node_type),
+                    Some(NodeType::Control | NodeType::Pressable)
+                )
             })
         })
 }
@@ -936,23 +933,20 @@ pub fn alerts(plan: &exact_plan::Plan) -> bool {
     })
 }
 
-pub(crate) fn prompt_fields(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::{BindingKind, NodesId};
-
-    let alert_role = ["alertdialog".into()];
-    plan.nodes.iter().enumerate().any(|(index, field)| {
+pub(crate) fn prompt_fields(plan: &Plan) -> bool {
+    let roles = ["alertdialog".into()];
+    let alert = |node: &exact_plan::NodesRow| {
+        node_props(plan, node, PropId::AccessibilityRole).any(|b| names_role(plan, b.expr, &roles))
+    };
+    let mut index = ComponentCache::default();
+    let mounts = Mounts::<{ u32::MAX }>::new(plan, &mut index);
+    plan.nodes.iter().any(|field| {
         field.node_type == NodeType::TextInput as u8
-            && ancestor_nodes(plan, Some(NodesId(index as u32)), None).any(|id| {
-                plan.node(id)
-                    .bindings
-                    .iter()
-                    .map(|id| plan.binding(id))
-                    .any(|row| {
-                        row.kind == BindingKind::Prop
-                            && row.id == PropId::AccessibilityRole as u16
-                            && names_role(plan, row.expr, &alert_role)
-                    })
-            })
+            && (alert(&field)
+                || mounts
+                    .ancestors(&field)
+                    .into_iter()
+                    .any(|id| alert(&plan.node(id))))
     })
 }
 
@@ -1004,34 +998,25 @@ pub fn autofocus(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::Autofocus])
 }
 
-pub fn pinned_headers(plan: &exact_plan::Plan) -> bool {
+pub fn pinned_headers(plan: &Plan) -> bool {
     plan.nodes.iter().enumerate().any(|(index, node)| {
-        node.bindings.iter().any(|id| {
-            let b = plan.binding(id);
-            b.kind == exact_plan::BindingKind::Style
-                && b.id == exact_schema::StyleId::PositionType as u16
-                && literal_string(plan, b.expr).is_none_or(|v| v == "sticky")
-        }) && exact_core_plan::Site::section_header(plan, exact_plan::NodesId(index as u32))
+        style_rows(plan, &node, StyleId::PositionType)
+            .any(|b| literal_string(plan, b.expr).is_none_or(|v| v == "sticky"))
+            && exact_core_plan::Site::section_header(plan, NodesId(index as u32))
     })
 }
 
-pub fn header_search(plan: &exact_plan::Plan) -> bool {
+pub fn header_search(plan: &Plan) -> bool {
+    let mut index = ComponentCache::default();
+    let mounts = Mounts::<{ u32::MAX }>::new(plan, &mut index);
     plan.router.is_some()
         && plan.nodes.iter().any(|node| {
             node.node_type == NodeType::TextInput as u8
-                && node.bindings.iter().any(|id| {
-                    let b = plan.binding(id);
-                    b.kind == exact_plan::BindingKind::Prop
-                        && b.id == PropId::Type as u16
-                        && literal_string(plan, b.expr).is_none_or(|value| value == "search")
-                })
-                && ancestor_nodes(plan, node.parent, node.arm).any(|parent| {
-                    plan.node(parent).bindings.iter().any(|id| {
-                        let b = plan.binding(id);
-                        b.kind == exact_plan::BindingKind::Prop
-                            && b.id == PropId::SemanticTag as u16
-                            && literal_string(plan, b.expr) == Some("header")
-                    })
+                && node_props(plan, &node, PropId::Type)
+                    .any(|b| literal_string(plan, b.expr).is_none_or(|value| value == "search"))
+                && mounts.ancestors(&node).into_iter().any(|parent| {
+                    node_props(plan, &plan.node(parent), PropId::SemanticTag)
+                        .any(|b| literal_string(plan, b.expr) == Some("header"))
                 })
         })
 }

@@ -138,7 +138,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     let mut index = exact_core_plan::ComponentCache::default();
     let mounts = exact_core_plan::Mounts::new(plan, &mut index);
     let (by_parent, shared) = menu_children(&mounts);
-    let children = |id: NodesId| by_parent[id.0 as usize].iter().copied();
+    let child_ids = |id: NodesId| by_parent[id.0 as usize].as_slice();
+    let children = |id| child_ids(id).iter().copied();
     let standalone = |id| {
         ![Commandfor, Command, ContextPopover, Popover, Href]
             .into_iter()
@@ -248,9 +249,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             && plan.code_at(left.subject) == plan.code_at(right.subject)
     };
     let names = |id, root| same_guard(id, root) && expr(id, Popovertarget) == expr(root, Id);
-    let choice = |id, root| {
-        let mut labels = children(id);
-        let Some(label) = labels.next() else {
+    let choice = |id: NodesId, root| {
+        let &[label] = child_ids(id) else {
             return false;
         };
         button(id)
@@ -264,7 +264,6 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             && word(id, Popovertargetaction).is_some_and(|s| is_popover_hide_action(&s))
             && handles(&plan.node(id), EventKind::Press)
             && text_label(id, label)
-            && labels.next().is_none()
     };
     let group_opener = |id| {
         let n = plan.node(id);
@@ -273,7 +272,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         (button(id) || (n.node_type == NodeType::Pressable as u8 && standalone(id)))
             && visible(id, false)
             && word(id, AccessibilityRole).as_deref() == Some("menuitem")
-            && n.handlers.iter().next().is_none()
+            && n.handlers.len == 0
             && !has(id, Popovertargetaction)
             && labels.next().is_some_and(|label| text_label(id, label))
             && labels.all(|label| {
@@ -319,7 +318,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                     return None;
                 }
                 let n = plan.node(id);
-                if n.handlers.iter().next().is_none() {
+                if n.handlers.len == 0 {
                     if opened
                         || parent != root
                         || n.parent != Some(root)
@@ -389,7 +388,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             ..Default::default()
         })
     };
-    for (at, node) in plan.nodes.iter().enumerate() {
+    'menus: for (at, node) in plan.nodes.iter().enumerate() {
         let root = NodesId(at as u32);
         if !menu(root) || inactive_site(plan, root) {
             continue;
@@ -420,7 +419,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             }
             continue;
         }
-        if !children(route).any(|id| id == root)
+        if !child_ids(route).contains(&root)
             || last_prop(plan, &node, Id).is_some_and(|b| all_closed_words(plan, &b, str::is_empty))
             || last_prop(plan, &plan.node(route), NavigationBar)
                 .is_some_and(|b| !all_closed_words(plan, &b, |s| s != "none"))
@@ -452,7 +451,6 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         let mut header_nodes = vec![Visit::Check(header, None)];
         let mut visiting = BTreeSet::new();
         let mut checked = BTreeSet::new();
-        let mut fixed = true;
         while let Some(visit) = header_nodes.pop() {
             let (id, spacer_parent) = match visit {
                 Visit::Check(id, parent) => (id, parent),
@@ -475,8 +473,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 continue;
             }
             if id == route {
-                fixed = false;
-                break;
+                continue 'menus;
             }
             // A single optional search field has its own native slot. Showing it
             // does not move the menu button or change the heading.
@@ -499,8 +496,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                     continue;
                 }
                 if !visiting.insert(id) {
-                    fixed = false;
-                    break;
+                    continue 'menus;
                 }
                 header_nodes.push(Visit::Finish(id));
             }
@@ -516,19 +512,16 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                     .into_iter()
                     .any(|prop| has(id, prop) && word(id, prop).is_none())
             {
-                fixed = false;
-                break;
+                continue 'menus;
             }
             header_nodes
                 .extend(children(id).map(|child| Visit::Check(child, spacer.then_some(id))));
         }
-        if !fixed
-            || contexts.iter().any(|&(id, owner)| {
-                (owner == Some(route) || owner.is_none() || !contextual(id))
-                    && word(id, ContextPopover)
-                        .is_none_or(|target| word(root, Id).is_none_or(|s| s == target))
-            })
-        {
+        if contexts.iter().any(|&(id, owner)| {
+            (owner == Some(route) || owner.is_none() || !contextual(id))
+                && word(id, ContextPopover)
+                    .is_none_or(|target| word(root, Id).is_none_or(|s| s == target))
+        }) {
             continue;
         }
         let mut actions = Vec::new();
@@ -548,7 +541,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             if group == root
                 || targets.next().is_some()
                 || !groups.insert(group)
-                || children(group).next().is_none()
+                || child_ids(group).is_empty()
             {
                 return false;
             }
@@ -579,7 +572,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                                     word(id, Id).is_some_and(|s| s != name)
                                 })
                         }))
-                    && plan.node(id).handlers.iter().next().is_none()
+                    && plan.node(id).handlers.len == 0
             })
             .collect::<Vec<_>>();
         if !openers.is_empty() {
