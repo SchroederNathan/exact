@@ -689,6 +689,15 @@ async function launchOwnedBrowser(engine) {
   return playwright[engine].launch(options);
 }
 
+const chromeFlags = '/data/local/tmp/chrome-command-line';
+
+async function chromeAvailable(device) {
+  const ready = await device.shell(
+    `test ! -e ${chromeFlags} && ! pidof com.android.chrome && pm path com.android.chrome`,
+  );
+  return ready.toString().startsWith('package:');
+}
+
 async function idleEmulator() {
   const {_android} = await import('playwright-core');
   const devices = await _android.devices({omitDriverInstall: true});
@@ -696,14 +705,8 @@ async function idleEmulator() {
   const matches = devices.filter(d => /^emulator-\d+$/.test(d.serial()) && (!serial || d.serial() === serial));
   const device = matches.length === 1 ? matches[0] : null;
   for (const other of devices) if (other !== device) await other.close();
-  // Playwright starts a fresh Chrome. Leave an existing browser or launch configuration alone.
-  if (device) {
-    const ready = await device.shell(
-      'test ! -e /data/local/tmp/chrome-command-line && ! pidof com.android.chrome && pm path com.android.chrome',
-    );
-    if (ready.toString().startsWith('package:')) return device;
-    await device.close();
-  }
+  if (device && await chromeAvailable(device)) return device;
+  await device?.close();
   console.error('Android Chrome unavailable. Select one idle emulator with EXACT_ANDROID_SERIAL.');
   process.exit(77);
 }
@@ -714,10 +717,14 @@ function reversePort(device, ...args) {
 }
 
 async function compareAndroid(device) {
-  const context = await device.launchBrowser();
-  const pid = (await device.shell('pidof com.android.chrome')).toString().trim();
-  let releaseDiagnostic;
+  // Playwright stops Chrome before launch. Check again after the publications build.
+  if (!await chromeAvailable(device)) throw new Error('Android Chrome became busy during setup.');
+  const marker = `--exact-browser-test=${crypto.randomUUID()}`;
+  const chromePid = async () => (await device.shell('pidof com.android.chrome')).toString().trim();
+  let context, pid, releaseDiagnostic;
   try {
+    context = await device.launchBrowser({args: [marker]});
+    pid = await chromePid();
     expect(pid).toMatch(/^\d+$/);
     for (const mode of MODES) {
       const server = servers.get(mode);
@@ -755,9 +762,16 @@ async function compareAndroid(device) {
     }
   } finally {
     try {
-      await context.close();
+      await context?.close();
     } finally {
-      if (/^\d+$/.test(pid) && (await device.shell('pidof com.android.chrome')).toString().trim() === pid) {
+      // Playwright only removes the flags after connecting to Chrome.
+      if (!context) {
+        const owned = await device.shell(
+          `if grep -qF -- '${marker}' ${chromeFlags} 2>/dev/null; then rm ${chromeFlags} && pidof com.android.chrome; fi`,
+        );
+        pid = owned.toString().trim();
+      }
+      if (/^\d+$/.test(pid) && await chromePid() === pid) {
         await device.shell('am force-stop com.android.chrome');
       }
     }
