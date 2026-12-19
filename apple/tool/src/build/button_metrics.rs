@@ -15,7 +15,7 @@ pub(crate) use exact_core_plan::needs_button_metrics as sized;
 fn configurations_for(plan: &Plan, node: &exact_plan::NodesRow) -> Vec<(u32, u32)> {
     let mut sizes = BTreeSet::new();
     let mut styles = Vec::new();
-    for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+    for binding in exact_core_plan::node_bindings(plan, node) {
         if exact_core_plan::button_size_binding(&binding)
             && !exact_core_plan::button_sizes(plan, &binding, |size| {
                 sizes.insert(size);
@@ -65,10 +65,12 @@ pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
             content.titles.entry(face).or_default();
         }
     }
+    let mut cache = Default::default();
+    let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
     for (index, node) in plan.nodes.iter().enumerate() {
         let image = node.node_type == exact_schema::NodeType::Image as u8;
         let text = node.node_type == exact_schema::NodeType::Text as u8;
-        let custom_face = node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+        let custom_face = exact_core_plan::node_bindings(plan, &node).any(|b| {
             b.written
                 && b.kind == BindingKind::Style
                 && match StyleId::from_bit(b.id.into()) {
@@ -92,22 +94,19 @@ pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
         if !text && !image && !custom_face {
             continue;
         }
-        let owners = exact_core_plan::ancestor_nodes(plan, Some(NodesId(index as u32)), None);
-        let Some(&owner) = owners.iter().find(|id| !by_node[id.0 as usize].is_empty()) else {
+        let mut owners = std::iter::once(NodesId(index as u32))
+            .chain(mounts.ancestors(&node))
+            .filter(|id| !by_node[id.0 as usize].is_empty())
+            .peekable();
+        let Some(&owner) = owners.peek() else {
             continue;
         };
-        let faces: Vec<_> = owners
-            .into_iter()
-            .flat_map(|id| &by_node[id.0 as usize])
-            .collect();
+        let faces: Vec<_> = owners.flat_map(|id| &by_node[id.0 as usize]).collect();
         if custom_face {
             return Err((owner, "A sized button uses the platform title font, word wrapping and a leading symbol. Omit the face override or omit -exact-control-size."));
         }
-        for binding in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(|b| b.kind == BindingKind::Prop)
+        for binding in
+            exact_core_plan::node_bindings(plan, &node).filter(|b| b.kind == BindingKind::Prop)
         {
             if text && binding.id == PropId::Text as u16 {
                 // Core Text metrics alone do not identify UIKit's caption insets.

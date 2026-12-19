@@ -447,6 +447,37 @@ fn only_a_product_with_a_switch_reaches_scene_switch() {
 }
 
 #[test]
+fn the_slot_parent_decides_whether_a_link_needs_inline_controls() {
+    use super::super::button_metrics;
+    let calls = "      Panel():\n        text \"Other\" href=\"/\"\n".repeat(64);
+    let source = format!(
+        r#"component App:
+  view:
+    column:
+      button "Save" -exact-control-size="small"
+{calls}component Panel:
+  slot
+  view:
+    column:
+      children
+"#
+    );
+    let mut plan = contract::compile(&source).unwrap();
+    assert_eq!(plan.component_uses.len(), 64);
+    assert_eq!(plan.component_use_frames.len(), 64);
+    let titles = button_metrics::content(&plan).unwrap().titles;
+    assert_eq!(titles.len(), 1);
+    assert_eq!(titles[&(1, 1)], ["Save".to_owned()].into());
+    let inline =
+        |plan: &exact_plan::Plan| super::text_sources(&mut Vec::new(), false, false, plan, false);
+    assert!(!inline(&plan));
+    // Contract only permits explicit runs in a paragraph. A decoded plan can use a slot.
+    let parent = plan.component_slots[0].parent.unwrap();
+    plan.nodes.to_mut()[parent.0 as usize].node_type = exact_schema::NodeType::Text as u8;
+    assert!(inline(&exact_plan::Plan::decode(&plan.encode()).unwrap()));
+}
+
+#[test]
 fn grouped_switch_leaves_button_metrics_to_authored_buttons() {
     use super::super::button_metrics;
     let source = r#"component App:
