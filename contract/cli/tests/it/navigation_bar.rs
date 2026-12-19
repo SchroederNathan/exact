@@ -198,6 +198,24 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
             "{spacer}"
         );
     }
+    for (style, own) in [
+        ("height=24", " visibility=\"hidden\""),
+        ("visibility=\"hidden\"", ""),
+    ] {
+        let gap = format!("  text \"Space\" class=Gap{own}\n");
+        for header in [
+            with_button(&gap),
+            format!("  text \"Build\" role=\"heading\"\n{gap}  text \"Running\""),
+        ] {
+            let source = format!("style Gap\n  {style}\n{}", route(&header));
+            assert_eq!(crate::warnings::warned(&source), [], "{source}");
+        }
+    }
+    let named = route(&with_button("  text \"Visible\" class=Gap\n"));
+    assert_eq!(
+        crate::warnings::warned(&format!("style Gap\n  height=24\n{named}")),
+        [("lower-header-no-bar".to_string(), 13)]
+    );
     let grouped = "  text \"Build\" role=\"heading\"\n  column\n    text \"Space\" visibility=\"hidden\"\n    text \"Running\"";
     assert_eq!(crate::warnings::warned(&route(grouped)), []);
     let extra = format!("{grouped}\n  text \"Extra\"");

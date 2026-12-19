@@ -122,9 +122,9 @@ pub(crate) fn with_text_styles(
                 // A route that says it has no bar (LLP 1115.000 D5.2) draws its header as written.
                 let no_bar = literal(attrs, "navigationBar") == Some("none");
                 if route && !no_bar {
-                    header_bar::route_header(children, &[], &mut out);
-                    nested_header::nested_header(children, &mut out);
                     let styles = &checked.file.styles;
+                    header_bar::route_header(children, &[], styles, &mut out);
+                    nested_header::nested_header(children, &mut out);
                     fixed_beside::fixed_beside((tag, attrs), children, styles, &mut out);
                 }
                 if let (true, Some(name)) = (route, back) {

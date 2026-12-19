@@ -4,7 +4,7 @@
 
 use super::{computed, has, kids, literal, nested_header, title, BOXES};
 use crate::LowerError;
-use contract_syntax::{Attr, Expr, Node, Span};
+use contract_syntax::{Attr, Expr, Node, Span, StyleDecl};
 
 /// What the iOS bar makes of one node in a route's header.
 enum Part {
@@ -32,7 +32,21 @@ enum Part {
     Other,
 }
 
-fn part(node: &Node) -> Part {
+fn hidden_label(attrs: &[Attr], styles: &[StyleDecl]) -> bool {
+    use super::width::{last, rows};
+    if !has(attrs, "visibility") && !has(attrs, "class") {
+        return false;
+    }
+    let Some(attrs) = rows(attrs, styles) else {
+        return false;
+    };
+    matches!(last(&attrs, "visibility").map(|a| &a.value), Some(Expr::Str(v, _)) if v == "hidden")
+        && attrs.iter().all(|a| {
+            matches!(a.name.as_str(), "testId" | "aria-label") || crate::tags::style(&a.name)
+        })
+}
+
+fn part(node: &Node, styles: &[StyleDecl]) -> Part {
     if super::metadata(node) {
         return Part::Hidden;
     }
@@ -81,15 +95,7 @@ fn part(node: &Node) -> Part {
         return Part::Status;
     }
     match tag.as_str() {
-        "text"
-            if literal(attrs, "visibility") == Some("hidden")
-                && !positional.is_empty()
-                && children.is_empty()
-                && attrs.iter().all(|a| {
-                    matches!(a.name.as_str(), "testId" | "aria-label")
-                        || crate::tags::style(&a.name)
-                }) =>
-        {
+        "text" if !positional.is_empty() && children.is_empty() && hidden_label(attrs, styles) => {
             Part::Hidden
         }
         "text" => Part::Text,
@@ -102,32 +108,32 @@ fn part(node: &Node) -> Part {
 
 /// Whether the subtree holds something the bar places or the compiler
 /// cannot see through: then a box around it is walked, not dropped whole.
-fn holds_placed(node: &Node, needs_subtitle: bool) -> bool {
-    kids(node).iter().any(|k| match part(k) {
+fn holds_placed(node: &Node, needs_subtitle: bool, styles: &[StyleDecl]) -> bool {
+    kids(node).iter().any(|k| match part(k, styles) {
         Part::Doubt
         | Part::Heading
         | Part::Search
         | Part::Tablist
         | Part::Pressable
         | Part::Status => true,
-        Part::Box => holds_placed(k, needs_subtitle),
+        Part::Box => holds_placed(k, needs_subtitle, styles),
         Part::Text => needs_subtitle,
         Part::Hidden | Part::Other => false,
     })
 }
 
-fn spacer(node: &Node) -> bool {
-    kids(node).iter().all(|child| match part(child) {
+fn spacer(node: &Node, styles: &[StyleDecl]) -> bool {
+    kids(node).iter().all(|child| match part(child, styles) {
         Part::Hidden => true,
-        Part::Box if !filled(child) => spacer(child),
+        Part::Box if !filled(child) => spacer(child, styles),
         _ => false,
     })
 }
 
-fn holds_heading(node: &Node) -> bool {
-    kids(node).iter().any(|k| match part(k) {
+fn holds_heading(node: &Node, styles: &[StyleDecl]) -> bool {
+    kids(node).iter().any(|k| match part(k, styles) {
         Part::Heading => true,
-        Part::Box | Part::Pressable | Part::Status => holds_heading(k),
+        Part::Box | Part::Pressable | Part::Status => holds_heading(k, styles),
         _ => false,
     })
 }
@@ -142,10 +148,10 @@ fn filled(node: &Node) -> bool {
 
 /// A passive box of texts and symbol images, one of each at least: a
 /// subtitle's line of glyphs ("🔕 Muted ⏱ 1w").
-fn glyph_line(node: &Node) -> bool {
+fn glyph_line(node: &Node, styles: &[StyleDecl]) -> bool {
     let (mut symbols, mut text) = (false, false);
     for k in kids(node) {
-        match part(k) {
+        match part(k, styles) {
             Part::Text => text = true,
             Part::Other if symbol(k) => symbols = true,
             Part::Hidden => {}
@@ -175,7 +181,7 @@ fn symbol(node: &Node) -> bool {
 /// iOS title draws beside its text (`HeaderTitle`,
 /// NavigationTitleIOS.swift): a flex row holding the heading, each other
 /// child shown there a bar item or such an image.
-fn title_row(row: &Node) -> bool {
+fn title_row(row: &Node, styles: &[StyleDecl]) -> bool {
     let Node::Element {
         tag,
         attrs,
@@ -194,7 +200,7 @@ fn title_row(row: &Node) -> bool {
     }
     let mut heading = false;
     for k in children {
-        match part(k) {
+        match part(k, styles) {
             Part::Heading => heading = true,
             Part::Hidden
             | Part::Doubt
@@ -254,13 +260,14 @@ pub(super) const OR_NO_BAR: &str = "; or, for a site's header, say `appearance=\
 pub(super) fn route_header<'a>(
     children: &'a [Node],
     after: &[&'a Node],
+    styles: &[StyleDecl],
     out: &mut Vec<LowerError>,
 ) {
     let children = super::after_metadata(children);
     if let Some(choice @ (Node::When { .. } | Node::Match { .. })) = children.first() {
         let rest: Vec<&Node> = children[1..].iter().chain(after.iter().copied()).collect();
         for branch in choice.child_lists() {
-            route_header(branch, &rest, out);
+            route_header(branch, &rest, styles, out);
         }
         return;
     }
@@ -271,7 +278,7 @@ pub(super) fn route_header<'a>(
         return;
     }
     let mut bar = Bar::default();
-    walk(header, &mut bar);
+    walk(header, &mut bar, styles);
     // No heading, and nothing the bar has no place for: the bar with no title.
     let untitled = bar.headings == 0 && bar.placed && !bar.avatar && bar.unplaced.is_empty();
     if bar.headings != 1 && !untitled {
@@ -310,11 +317,11 @@ pub(super) fn route_header<'a>(
 }
 
 /// The children of `parent`, a header or a box in it, into `bar`.
-fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>) {
-    let glyphs = title_row(parent);
+fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
+    let glyphs = title_row(parent, styles);
     for node in kids(parent) {
         let span = node.span();
-        match part(node) {
+        match part(node, styles) {
             Part::Doubt => bar.doubt = true,
             Part::Hidden => {}
             Part::Heading => {
@@ -331,13 +338,13 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>) {
                 .unplaced
                 .push((span, "a second `role=\"tablist\"`".into())),
             // A pressable box around the heading is the title, tapped.
-            Part::Pressable if !bar.tap && has_press(node) && holds_heading(node) => {
+            Part::Pressable if !bar.tap && has_press(node) && holds_heading(node, styles) => {
                 bar.tap = true;
-                walk(node, bar);
+                walk(node, bar, styles);
             }
             Part::Pressable => bar.placed = true,
             // A status around the heading is no readout: walked for it.
-            Part::Status if holds_heading(node) => walk(node, bar),
+            Part::Status if holds_heading(node, styles) => walk(node, bar, styles),
             Part::Status => bar.placed = true,
             Part::Text if bar.passed && !bar.subtitle => bar.subtitle = true,
             Part::Text => bar.unplaced.push((
@@ -348,12 +355,18 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>) {
                     "this text, before the heading,".into()
                 },
             )),
-            Part::Box if bar.passed && !bar.subtitle && glyph_line(node) => bar.subtitle = true,
-            Part::Box if !bar.passed && !bar.avatar && filled(node) && !holds_heading(node) => {
+            Part::Box if bar.passed && !bar.subtitle && glyph_line(node, styles) => {
+                bar.subtitle = true
+            }
+            Part::Box
+                if !bar.passed && !bar.avatar && filled(node) && !holds_heading(node, styles) =>
+            {
                 bar.avatar = true;
             }
-            Part::Box if holds_placed(node, bar.passed && !bar.subtitle) => walk(node, bar),
-            Part::Box if spacer(node) => {}
+            Part::Box if holds_placed(node, bar.passed && !bar.subtitle, styles) => {
+                walk(node, bar, styles)
+            }
+            Part::Box if spacer(node, styles) => {}
             Part::Box => bar.unplaced.push((span, "this box".into())),
             // Drawn in the title, before or after its text.
             Part::Other if glyphs && symbol(node) && !filled(node) => {}
