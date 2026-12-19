@@ -136,6 +136,24 @@ final class SessionView: UIView {
       }
       if host.backgroundColor != ground { host.backgroundColor = ground }
     }
+    var objectIDs: Set<UInt32> { Set(views.keys).union(layers.keys) }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      sceneHit(self, point, event)
+    }
+    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
+      var stack = snapshot.children(scrollId)
+      while let id = stack.popLast() {
+        if let v = views[id],
+          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
+        {
+          return true
+        }
+        stack.append(contentsOf: snapshot.children(id))
+      }
+      return false
+    }
+  #else
+    var objectIDs: Set<UInt32> { Set(views.keys) }
   #endif
   #if COLOUR_SCOPES
     var installedColourScopes = Set<UInt32>()
@@ -168,6 +186,7 @@ final class SessionView: UIView {
     var pendingPops: [UInt32: UIViewController] = [:],
       pendingModalPops: Set<UInt32> = [], pendingBarHidden: [UInt32: Bool] = [:],
       pendingModalBarHidden: [UInt32: Bool] = [:],
+      postedPops: [ObjectIdentifier: ObjectIdentifier] = [:],
       interactiveReconcileOutlets: [UInt32: ObjectIdentifier] = [:],
       interactiveReconcileModals: [UInt32: ObjectIdentifier] = [:],
       interactiveDivergedNavs: [ObjectIdentifier: ObjectIdentifier] = [:],
@@ -370,18 +389,6 @@ final class SessionView: UIView {
         hatchFace(self, id, replacing: previous)
       }
     #endif
-  #endif
-  var objectIDs: Set<UInt32> {
-    #if APPEARANCE
-      return Set(views.keys).union(layers.keys)
-    #else
-      return Set(views.keys)
-    #endif
-  }
-  #if APPEARANCE
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-      sceneHit(self, point, event)
-    }
   #endif
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
@@ -837,6 +844,7 @@ final class SessionView: UIView {
       }
       (navigation, controllers, pendingPops, pendingModalPops) = ([:], [:], [:], [])
       (pendingBarHidden, pendingModalBarHidden) = ([:], [:])
+      postedPops.removeAll()
       (interactiveReconcileOutlets, interactiveReconcileModals) = ([:], [:])
       (interactiveDivergedNavs, interactiveChromeCoords) = ([:], [:])
     #endif
@@ -848,20 +856,6 @@ final class SessionView: UIView {
       return baseAccessibility(root, forAutomation: forAutomation)
     #endif
   }
-  #if APPEARANCE
-    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
-      var stack = snapshot.children(scrollId)
-      while let id = stack.popLast() {
-        if let v = views[id],
-          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
-        {
-          return true
-        }
-        stack.append(contentsOf: snapshot.children(id))
-      }
-      return false
-    }
-  #endif
   func platformFont(_ id: UInt32) -> UIFont {
     if let heading = headingFont(id) {
       return resolveFontFamilyHook(self, id, styledFont(id, heading))
@@ -899,6 +893,18 @@ final class SessionView: UIView {
         resize(scroll, id, size)
       }
     }
+    // Fit a short document to the pixel-aligned port; authored margins still extend travel.
+    func fitScrollWidth(
+      _ s: UIScrollView, _ id: UInt32, _ width: CGFloat?, _ snap: Snapshot, shrink: Bool = false
+    ) -> CGFloat? {
+      let i = s.adjustedContentInset
+      let fit = s.bounds.width - i.left - i.right + appliedScrollMarginWidth(self, id)
+      guard !shrink || s.contentSize.width > fit, s.maximumZoomScale == 1, s.bounds.width > 0,
+        let owner = snap.node(id)
+      else { return nil }
+      let raw = width ?? snap.scrollExtent(id).width
+      return raw <= owner.frame.width ? min(raw, max(0, fit)) : nil
+    }
     func syncScrollExtents<S: Sequence>(
       _ scrolls: inout Set<UInt32>, removals: S, snapshot: Snapshot,
       resize: (UIScrollView, UInt32, CGSize) -> Void
@@ -921,15 +927,7 @@ final class SessionView: UIView {
           if scroll.alwaysBounceVertical != bounce { scroll.alwaysBounceVertical = bounce }
         }
         var size = snapshot.scrollExtent(id)
-        // Fit a short document to the pixel-aligned port. Authored margins
-        // extend travel even when the document fits before applying them.
-        if scroll.maximumZoomScale == 1, (scrollRow?.width ?? 0) == 0,
-          let owner = snapshot.node(id), size.width <= owner.frame.width
-        {
-          let inset = scroll.adjustedContentInset
-          let clearance = inset.left + inset.right - appliedScrollMarginWidth(self, id)
-          size.width = min(size.width, max(0, scroll.bounds.width - clearance))
-        }
+        if let width = fitScrollWidth(scroll, id, size.width, snapshot) { size.width = width }
         // With no declared vertical travel, full-height cards and their
         // strip share one edge. Use its mounted height after pixel alignment.
         if scroll.maximumZoomScale == 1, let scrollRow, scrollRow.height == 0,
@@ -946,6 +944,17 @@ final class SessionView: UIView {
     }
   #endif
 }
+#if SCROLL && VIEWPORT
+  @MainActor func refitScrollWidth(
+    _ view: SessionView, _ scroll: UIScrollView, _ id: UInt32, shrinkOnly: Bool
+  ) {
+    guard let snap = view.snapshot,
+      let w = view.fitScrollWidth(scroll, id, nil, snap, shrink: shrinkOnly),
+      shrinkOnly ? scroll.contentSize.width > w : scroll.contentSize.width != w
+    else { return }
+    scroll.contentSize.width = w
+  }
+#endif
 private func appliedScrollMarginWidth(_: some UIView, _: UInt32) -> CGFloat { 0 }
 private func hasRefreshControl(_: some UIView, _: UIScrollView) -> Bool { false }
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
