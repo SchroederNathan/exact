@@ -713,7 +713,7 @@ extension SessionView {
   private func scrollEnd(_ reader: UIScrollView) -> CGFloat {
     reader.contentSize.height + reader.adjustedContentInset.bottom - reader.bounds.height
   }
-  private func applyBar(
+  func applyBar(
     _ nav: UINavigationController, _ entries: [ExactSceneEntry], _ s: Snapshot,
     column: Bool = false, deferHidden: (Bool) -> Bool = { _ in false }
   ) {

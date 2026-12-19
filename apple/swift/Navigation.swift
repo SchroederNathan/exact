@@ -432,24 +432,25 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           return
         }
         guard let hidden = self[keyPath: pending].removeValue(forKey: key),
-          snapshot != nil, !installing
+          let scene = snapshot, !installing
         else { return }
-        // A presentation can lend us its coordinator. Its source need not be a page in this stack.
+        // A presentation can lend multiple stacks its coordinator. Resume only its registered bar.
+        let current =
+          modal
+          ? modalEntryGroups().first { $0.group == key }?.entries
+          : primaryPopEntries(key)
+        guard let entries = current, let top = entries.last else { return }
         if cancelled {
-          let top =
-            modal
-            ? modalEntryGroups().first { $0.group == key }?.entries.last
-            : primaryPopEntries(key).last
-          guard let top, controllers[top.visit] === nav.topViewController else { return }
+          guard controllers[top.visit] === nav.topViewController else { return }
+        } else if transitionAwaitsBack(nav, from: from, to: to) {
+          return
         }
-        if !cancelled, transitionAwaitsBack(nav, from: from, to: to) { return }
         UIView.performWithoutAnimation {
           #if NAV_CHROME
-            if modal {
-              self.applyModalChrome()
-            } else {
-              self.applyNavigationChrome(changed: true, coverage: [])
+            self.applyBar(nav, entries, scene, column: !modal) {
+              self.deferBarHidden($0, key: key, modal: modal)
             }
+            if modal { scheduleModalBoundsSyncHook(self) }
           #else
             if cancelled || from == nil || nav.topViewController === from,
               nav.isNavigationBarHidden != hidden

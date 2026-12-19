@@ -251,6 +251,18 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "native Back did not follow the UIKit transition",
         ),
         (
+            "replay-replaced-sibling",
+            "if modal { scheduleModalBoundsSyncHook(self) }",
+            "if !modal { self.applyNavigationChrome(changed: true, coverage: []) }",
+            "a sibling replayed onto a replaced bar",
+        ),
+        (
+            "cancel-missing-row",
+            "self.barHidden(page, depth: nav.viewControllers.count)",
+            "self.barHidden(page, depth: 1)",
+            "cancelled Back ignored the current depth without chrome",
+        ),
+        (
             "drop-second-swipe",
             "let hidden = barHidden(previous, depth: entries.count - 1)",
             "let hidden = barHidden(previous, depth: entries.count - 1)\n    guard nav.isNavigationBarHidden != hidden else { return }",

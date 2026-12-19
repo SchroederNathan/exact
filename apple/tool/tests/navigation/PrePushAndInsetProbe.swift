@@ -441,7 +441,7 @@ struct PrePushAndInsetProbeMain {
     }
     func checkNativeBack(
       interactive: Bool, switchTab: Bool, rootHidden: Bool, cancel: Bool = false,
-      publish: Bool = true, retry: Bool = false, present: Bool = false,
+      publish: Bool = true, retry: Bool = false, present: Bool = false, removeChrome: Bool = false,
       replace: Bool = false, revise: Bool = false, diverge: Bool = false, leaveAfter: Bool = false
     ) async {
       let page = UIViewController()
@@ -494,6 +494,7 @@ struct PrePushAndInsetProbeMain {
         // UIKit can write the destination visibility as completion unwinds.
         nav.setNavigationBarHidden(rootHidden, animated: false)
         if leaveAfter { scene.entries = [home] }
+        if removeChrome { scene.chromes[20] = nil }
         if retry || present {
           let next = BackTransition(
             from: retry ? leaving : UIViewController(), to: retry ? page : nav, interactive: true)
@@ -513,6 +514,10 @@ struct PrePushAndInsetProbeMain {
           nav.setNavigationBarHidden(rootHidden, animated: false)
         }
         await nextMainTurn()
+      }
+      if removeChrome {
+        check(!nav.isNavigationBarHidden, "cancelled Back ignored the current depth without chrome")
+        return
       }
       if revise || diverge || leaveAfter {
         check(nav.isNavigationBarHidden == rootHidden, "cancelled Back revived an obsolete bar")
@@ -568,7 +573,49 @@ struct PrePushAndInsetProbeMain {
           ? "a cancelled presentation changed a replaced modal stack"
           : "a cancelled presentation lost the pending bar")
     }
+    func checkSharedCoordinator(hidden: Bool, replacePrimary: Bool) async {
+      let root = UIViewController()
+      let page = UIViewController()
+      let nav = PopNav(rootViewController: root)
+      let modal = PopNav(rootViewController: page)
+      let session = SessionView()
+      let scene = Snapshot()
+      var sheet = detail
+      sheet.modal_group = 5
+      scene.entries = [home, sheet]
+      scene.chromes[10] = ExactSceneChrome(node: 10, bar: hidden ? 2 : 1)
+      scene.chromes[20] = ExactSceneChrome(node: 20, bar: hidden ? 2 : 1)
+      session.controllers = [1: root, 2: page]
+      session.navigation[100] = nav
+      session.modals.navigation[5] = modal
+      session.modals.outlets[5] = 100
+      session.snapshot = scene
+      let change = BackTransition(from: modal, to: nav, interactive: true)
+      for candidate in [nav, modal] {
+        candidate.setNavigationBarHidden(!hidden, animated: false)
+        candidate.transition = change
+      }
+      session.applyNavigationChrome(changed: true, coverage: [])
+      let replaced = replacePrimary ? nav : modal
+      let unchanged = replacePrimary ? modal : nav
+      replaced.setViewControllers([UIViewController()], animated: false)
+      change.isCancelled = true
+      change.changes.forEach { $0(change) }
+      change.completions.forEach { $0(change) }
+      nav.transition = nil
+      modal.transition = nil
+      await nextMainTurn()
+      check(
+        unchanged.isNavigationBarHidden == hidden,
+        "a shared coordinator lost the owner's pending update")
+      check(replaced.isNavigationBarHidden != hidden, "a sibling replayed onto a replaced bar")
+    }
     for hidden in [false, true] {
+      await checkNativeBack(
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, publish: false,
+        removeChrome: true)
+      await checkSharedCoordinator(hidden: hidden, replacePrimary: false)
+      await checkSharedCoordinator(hidden: hidden, replacePrimary: true)
       await checkInheritedCancellation(hidden: hidden)
       await checkInheritedCancellation(hidden: hidden, replaceModal: true)
       await checkNativeBack(
