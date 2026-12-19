@@ -340,19 +340,22 @@ enum Registry {
     },
 }
 
+fn border_width(b: &exact_plan::BindingsRow) -> bool {
+    use StyleId::*;
+    b.kind == exact_plan::BindingKind::Style
+        && matches!(
+            StyleId::from_bit(b.id.into()),
+            Some(BorderWidthTop | BorderWidthRight | BorderWidthBottom | BorderWidthLeft)
+        )
+}
+
 fn registry(
     plan: &exact_plan::Plan,
     required: &RequiredLinks,
     registry: Registry,
 ) -> Result<((String, String), bool)> {
-    use StyleId::{BorderWidthBottom, BorderWidthLeft, BorderWidthRight, BorderWidthTop};
-    let borders = matches!(registry, Registry::Ordinary)
-        && selects_style(plan, |id| {
-            matches!(
-                id,
-                BorderWidthTop | BorderWidthRight | BorderWidthBottom | BorderWidthLeft
-            )
-        });
+    let borders =
+        matches!(registry, Registry::Ordinary) && plan.bindings.iter().any(|b| border_width(&b));
     let selected = required_rows(required);
     Ok((
         emit_registry(&selected, accessibility(plan), registry, borders)?,
@@ -474,6 +477,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         .nth(1)
         .is_some()
         || field_insets(plan)
+        || textarea_selection(plan)
         || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
@@ -586,11 +590,15 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 
 mod fields;
 pub use exact_origin_state::time::reads_wall_clock;
-pub use fields::{date_picker, growing_textarea, search_field, textarea};
+pub use fields::{date_picker, growing_textarea, markdown_editor, search_field, textarea};
 pub(crate) use fields::{
-    field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
-    DatePickers,
+    field_completion, field_handles, field_insets, field_policy, field_submit, markdown_menu,
+    secure_field_text, DatePickers,
 };
+
+pub(crate) fn textarea_selection(plan: &exact_plan::Plan) -> bool {
+    field_handles(plan, exact_plan::EventKind::Selectionchange)
+}
 
 pub(crate) fn uses_box_transforms(plan: &exact_plan::Plan) -> bool {
     if exact_core_link::plan_uses_translate(plan) || exact_core_plan::presentation::hears_pan(plan)
@@ -797,12 +805,11 @@ pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
     Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
-/// An accessibility role or state selects the accessibility presenter and the reader of state
-/// (LLP 1172.023.000 R11): a binding of a state prop, or a role binding whose code
-/// names a role the table presents with that source. A role computed from data, which the
-/// build cannot read, selects it too.
+/// Select the presenter for mapped roles, computed roles and states
+/// (LLP 1172.023.000 R11). The scene can also infer the link role from
+/// href without a role binding.
 pub fn accessibility(plan: &exact_plan::Plan) -> bool {
-    accessibility_rows(plan, None)
+    hrefs(plan) || accessibility_rows(plan, None)
 }
 
 pub fn landmarks(plan: &exact_plan::Plan) -> bool {
@@ -1019,10 +1026,9 @@ pub fn header_search(plan: &Plan) -> bool {
     let mut index = ComponentCache::default();
     let mounts = Mounts::<{ u32::MAX }>::new(plan, &mut index);
     plan.router.is_some()
-        && plan.nodes.iter().any(|node| {
-            node.node_type == NodeType::TextInput as u8
-                && node_props(plan, &node, PropId::Type)
-                    .any(|b| literal_string(plan, b.expr).is_none_or(|value| value == "search"))
+        && fields::inputs(plan).any(|node| {
+            node_props(plan, &node, PropId::Type)
+                .any(|b| literal_string(plan, b.expr).is_none_or(|value| value == "search"))
                 && mounts.ancestors(&node).into_iter().any(|parent| {
                     node_props(plan, &plan.node(parent), PropId::SemanticTag)
                         .any(|b| literal_string(plan, b.expr) == Some("header"))

@@ -187,6 +187,8 @@ pub struct Site {
     pub press: bool,
     #[cfg(exact_native)]
     pub content_sizing: bool,
+    #[cfg(exact_native)]
+    pub selection_change: bool,
 }
 impl Site {
     /// The complete handler must be just `nav = back(nav)`. Arguments, forwarded
@@ -249,6 +251,9 @@ impl Site {
             clips: axes(clips, p, &node) == [true, true],
             #[cfg(exact_native)]
             content_sizing: Self::growing_textarea(p, &node),
+            #[cfg(exact_native)]
+            selection_change: node.node_type == NodeType::TextInput as u8
+                && handles(p, &node, EventKind::Selectionchange),
             placeholder_colour: style_rows(p, &node, StyleId::PlaceholderColor)
                 .last()
                 .and_then(|b| {
@@ -285,9 +290,11 @@ impl Site {
 }
 
 pub(super) fn press_handler(p: &Plan, node: &NodesRow) -> bool {
-    node.handlers
-        .iter()
-        .any(|id| p.handler(id).event == EventKind::Press)
+    handles(p, node, EventKind::Press)
+}
+
+fn handles(p: &Plan, node: &NodesRow, event: EventKind) -> bool {
+    node.handlers.iter().any(|id| p.handler(id).event == event)
 }
 
 pub(super) const BUTTON_METRICS: bool = cfg!(any(not(exact_core_product), exact_button_metrics));
@@ -362,10 +369,7 @@ pub(super) fn control_sizing<const SELECT: u32>(p: &Plan, n: &NodesRow, b: &Bind
 }
 
 pub(super) fn editor_sizing(plan: &Plan, node: &NodesRow, binding: &BindingsRow) -> bool {
-    if node.node_type != NodeType::TextInput as u8
-        || literal_prop(plan, node, PropId::SemanticTag)
-            .is_none_or(|tag| plan.str(tag) != "textarea")
-    {
+    if !crate::native_tables::is_textarea(plan, node) {
         return false;
     }
     let value = literal_string(plan, binding.expr);
@@ -376,10 +380,7 @@ pub(super) fn editor_sizing(plan: &Plan, node: &NodesRow, binding: &BindingsRow)
         Some("fixed") => true,
         Some("content") => {
             props(plan, node, PropId::Value).next().is_some()
-                && node
-                    .handlers
-                    .iter()
-                    .any(|h| plan.handler(h).event == EventKind::Input)
+                && handles(plan, node, EventKind::Input)
         }
         _ => false,
     }

@@ -289,6 +289,13 @@ When a key needs the positions of wrapped lines, the field queues
 the key and following text while Windows measures the paragraph.
 The caret hides until the field paints. A drag can pause for layout.
 
+Paste a long paragraph of English words into Notes. Immediately
+press Home, then Ctrl+Shift+Left, and type X. Home goes to the start
+of the last wrapped line. The shortcut selects the preceding word.
+If the keys arrive while the paragraph is wrapping, the field should
+show the replacement without flashing the selection first. Press
+Ctrl+Z to restore the word and its selection.
+
 In a single-line input an arrow can move between simple letters in
 the same direction while layout runs. It can also cross numbers,
 spaces and punctuation within left-to-right text. Try pasting a long
@@ -307,6 +314,11 @@ Typing X should give “Xcole”. Undo should restore the letter with
 its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
 and Shift+Right. Check that replacing or restoring the letter also
 replaces or restores its vowel mark.
+
+Try a paragraph ending in “2048”. Press Ctrl+Left, Right and
+Shift+Left, then type X. Check for “X048”. Undo should restore
+“2048” with the 2 selected. Repeat with “٢٠٤٨” using the same
+arrows, even after Arabic text.
 
 Repeat with a separate first paragraph containing a direction
 override. The edit can still go through while the word wraps.
@@ -616,8 +628,11 @@ cargo run -p exact-windows-form --features apps,markdown,exact-windows/directwri
 In **Message**, type `*future*` on the third line. Enter three backticks
 on the first line. The word changes from italics to code. Press Ctrl+Z
 to restore italics. All the punctuation stays visible and editable.
-Links are text and never open a browser. Markdown uses software drawing
-even with `gpu-fields`.
+Links are text and never open a browser. To try hardware drawing, add
+`gpu-fields` to the feature list in the second command. Strike out a word
+by typing `~~old~~`. Select the word and switch on a Windows contrast
+theme. The line through the word should match the text before and
+after you clear the selection.
 
 Paste a long paragraph ending in `**Monday**`. Type two letters
 immediately. Windows can accept the letters while DirectWrite wraps
@@ -668,19 +683,33 @@ paragraph, at the end of a note and above a line that crosses the
 edited columns. The tests also check each row of the highlight as
 the selection grows over color emoji and right-to-left text, shrinks,
 crosses the anchor and switches ends of the paragraph.
-The third compares software and hardware pixels, selection and
-accessibility geometry. The fourth times local editing through the
-window copy in a single line and a five-line note. The fifth sends
-display and session messages to the form and checks that a selection
-and Undo survive a switch to software and back. All except the first
-require hardware rendering.
+Compare software and hardware pixels, selection and accessibility
+geometry in plain and Markdown fields. Time local editing through the
+window copy in a single line, a five-line note and an italic phrase.
+The last two tests send display and session messages to the form and
+check that selection and Undo survive a switch to software and back.
+All except the first require hardware rendering.
 
 ```powershell
 cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_tail_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::seeded_hardware_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test -p exact-windows-form --features gpu-fields --test mixed device::seeded_device_field -- --ignored --nocapture
-cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --test mixed device::seeded_markdown_field_keeps_ink_on_the_device -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin exact-windows-form seeded_display_change_recovers -- --ignored
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --bin exact-windows-form seeded_markdown_restores_the_field_device -- --ignored
+```
+
+For [wrapped color text](form/tests/desktop/device.rs), scroll down two
+rows and back. Repeat after one edit, then two. Undo should recover
+the earlier text, caret, visible ranges and pixels. The software test
+below and the hardware repaint test above check both a Korean paragraph
+with emoji and a longer one with Latin, Hebrew and Arabic. Both fresh
+paint tests also extend a selection from one emoji into a long line of
+mixed text at 100%, 125%, 150% and 200% scale.
+
+```powershell
+cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_reverse_scroll_reuses_wrapped_color_text -- --ignored
 ```
 
 ## Check the editor

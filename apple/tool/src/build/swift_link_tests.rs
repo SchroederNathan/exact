@@ -99,8 +99,9 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
-    let hosts =
-        select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &mut own).unwrap();
+    own.select_plan_providers(&plan, &serde_json::Value::Null, root, (false, false, false))
+        .unwrap();
+    let hosts = select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &own).unwrap();
     assert!(!hosts.native_views);
     assert!(!own.packages.views);
     assert!(own.packages.calls);
@@ -175,6 +176,13 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
     let hello_plan = contract::compile_path(&hello_dir.join("app.contract")).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+    own.select_plan_providers(
+        &hello_plan,
+        &serde_json::Value::Null,
+        &hello_dir,
+        (false, false, false),
+    )
+    .unwrap();
     let hosts = select_opt_in_hosts(
         &hello_plan,
         &hello_dir,
@@ -182,7 +190,7 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
         false,
         false,
         &mut sources,
-        &mut own,
+        &own,
     )
     .unwrap();
     assert!(!hosts.native_views);
@@ -606,7 +614,7 @@ fn video_controls_link_only_when_reachable() {
             "component App\n  state shown = false\n  view\n    video \"demo.mp4\" {props} width=160 height=90\n"
         )).unwrap();
         let mut sources = vec![];
-        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
         let selection = super::select_opt_in_hosts(
             &plan,
             dir.path(),
@@ -614,7 +622,7 @@ fn video_controls_link_only_when_reachable() {
             resident,
             false,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         assert!(selection.video);
@@ -1025,7 +1033,7 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
     let selects = |source: &str, reloadable| {
         let plan = contract::compile(source).unwrap();
         let mut sources = Vec::new();
-        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
         let hosts = select_opt_in_hosts(
             &plan,
             &super::root().join("apps/hello"),
@@ -1033,7 +1041,7 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
             false,
             reloadable,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         let selected = sources.iter().any(|s| s.ends_with("RadioSegments.swift"));
@@ -1070,6 +1078,39 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
         include_str!("../../../../apps/hello/app.contract"),
         false
     ));
+}
+
+#[test]
+fn only_observed_textareas_link_selection_beside_a_search_field() {
+    for (handler, observed) in [("", false), ("selectionchange=moved", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state report = ""
+  action moved(e: InputEvent):
+    report = e.value
+  view:
+    column:
+      input type="search" aria-label="Search"
+      textarea aria-label="Draft" {handler}
+"#
+        ))
+        .unwrap();
+        let mut hooks = SwiftHooks {
+            field: true,
+            textarea: crate::selection::textarea(&plan),
+            textarea_selection: crate::selection::textarea_selection(&plan),
+            ..Default::default()
+        };
+        hooks.configure_window_hosts(&plan, false, false, false, false, false);
+        let mut sources = Vec::new();
+        hooks.select_editors(false, true, &mut sources);
+        let linked = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert!(linked("SearchField.swift") && linked("TextArea.swift"));
+        assert_eq!(linked("TextAreaSelection.swift"), observed);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(links.contains("struct TextAreaSelections"), !observed);
+    }
 }
 
 #[test]

@@ -2395,6 +2395,12 @@
           "LLP 1253.000 D5. Style the source of a Markdown text area."
         ],
         [
+          "selection_change",
+          "u32",
+          [0, 1],
+          "Report the multiline editor's UTF-16 selection with its source text."
+        ],
+        [
           "content_sizing",
           "u32",
           [0, 1],
@@ -4695,6 +4701,34 @@
       }
     },
     {
+      "name": "Hatch",
+      "rows": "hatches",
+      "feature": "hatches",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "payload",
+          "str"
+        ]
+      ],
+      "rules": {
+        "payload": "hatch name NUL dataset_json (LLP 1075.003.000)"
+      },
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -5450,8 +5484,9 @@
     ]
   },
   "audio_version_bit": 65536,
-  "native_version": 267,
-  "admission_version": 268,
+  "hatches_version_bit": 131072,
+  "native_version": 271,
+  "admission_version": 272,
   "field_traits": {
     "content": [
       [
@@ -6100,8 +6135,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 269,
-  "admission_vector_version": 270,
+  "native_vector_version": 273,
+  "admission_vector_version": 274,
   "vector_kinds": [
     {
       "name": "Svg",

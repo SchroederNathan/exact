@@ -19,6 +19,7 @@ const { parseAst } = await import('rolldown/parseAst');
 const { minifySync, Visitor } = await import('rolldown/utils');
 export const { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks, embedSource } = await import('./pages.mjs');
 export const NIGHTLY = 'nightly-2026-08-21';
+const stablePage = { flags: ['-Zallow-features=checksum-freshness,proc_macro_span', '-Zchecksum-freshness', '--config', 'build.fingerprint="content"'], env: { RUSTC_BOOTSTRAP: '1' } };
 export const NIGHTLY_CARGO = ['-Zchecksum-freshness', '-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
 export const NIGHTLY_RUSTC = ['-Zunstable-options', '-Cpanic=immediate-abort', '-Zlocation-detail=none'];
 export const sourcePathFlags = sysroot => [[homedir(), '/home'], [resolve('.'), '/src'], [sysroot, '/rust/sysroot']].map(([a, b]) => `--remap-path-prefix=${a}=${b}`);
@@ -253,10 +254,8 @@ export function withoutCompute(source, checkRing = true) {
 }
 /** Declares gates before authored seams, retaining each deletion-equivalent variant. */
 export function gateSeams(sources, game, sound, assets, bridge = false, warmup = false) {
-  if (!warmup) {
-    for (const id of ['./worker.mjs', './ring/ring.mjs']) {
-      if (sources[id]) sources[id] = withoutWarmup(sources[id]);
-    }
+  for (const id of ['./worker.mjs', './ring/ring.mjs']) {
+    if (!warmup && sources[id]) sources[id] = withoutWarmup(sources[id]);
   }
   const bare = { sound: {}, assets: {}, embed: {}, gamepad: {}, osText: {}, timestamps: {} }, names = ['./host.mjs', './worker.mjs'], osText = !!game.osText;
   for (const name of names) {
@@ -330,13 +329,11 @@ export function assertMinifiedJs(file, code, emitted = [file]) {
     const target = normId('./' + file, spec)?.slice(2);
     assert(target && emitted.includes(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
   };
-  const loader = node => {
-    if (node.type === 'ChainExpression') return loader(node.expression);
-    if (node.type === 'SequenceExpression') return loader(node.expressions.at(-1));
-    if (['window', 'self', 'globalThis'].includes(node.object?.name)) return node.computed ? literal(node.property) : node.property.name;
-    return node.object ? loader(node.object) : node.name;
-  };
-  const browserCall = node => loader(node.callee) === 'require' && assert.fail(`${file} calls require in ${code.slice(node.start, node.end)}; fix: bundle the dependency as a browser module`);
+  const operand = node => node?.type === 'ChainExpression' ? operand(node.expression)
+    : node?.type === 'SequenceExpression' ? operand(node.expressions.at(-1)) : node;
+  const loader = (node, receiver = operand(node.object), key = node.computed ? literal(operand(node.property)) : node.property?.name) =>
+    ['globalThis', 'window', 'self'].includes(receiver?.name) ? key : ['apply', 'call', 'bind'].includes(key) ? loader(receiver) : node.name;
+  const browserCall = node => loader(operand(node.callee)) === 'require' && assert.fail(`${file} calls require in ${code.slice(node.start, node.end)}; fix: bundle the dependency as a browser module`);
   const declarations = { ImportDeclaration: checkImport, ExportNamedDeclaration: checkImport, ExportAllDeclaration: checkImport };
   new Visitor({ ...declarations, ImportExpression: checkImport, CallExpression: browserCall }).visit(parseAst(code));
   const shrunk = minifySync(file, code, { module: true }).code;
@@ -403,13 +400,11 @@ export function bridgePublication(shape) {
   const { convert: _, ...description } = publication(shape);
   return description;
 }
-export function bridgeSchema({ publications = {}, messagesIn = {}, messagesOut = {} }) {
-  return {
-    publications: Object.fromEntries(Object.entries(publications).map(([name, shape]) => [name, bridgePublication(shape)])),
-    messagesIn,
-    messagesOut,
-  };
-}
+export const bridgeSchema = ({ publications = {}, messagesIn = {}, messagesOut = {} }) => ({
+  publications: Object.fromEntries(Object.entries(publications).map(([name, shape]) => [name, bridgePublication(shape)])),
+  messagesIn,
+  messagesOut,
+});
 export function assertContentExports(game, exports, development) {
   assert(game.assets || !exports.includes('pictures_facts'),
     `${game.name} exports pictures but its page has no assets directory; fix: set assets in page.mjs to the directory holding the asset manifest`);
@@ -436,14 +431,23 @@ export async function runtimeAssets(dist, at = 'assets') {
   const entries = await readdir(join(dist, at), { withFileTypes: true });
   return (await Promise.all(entries.map(e => { const path = at ? `${at}/${e.name}` : e.name; return e.isDirectory() ? runtimeAssets(dist, path) : path; }))).flat().sort();
 }
-export function sourceAttribution(entries, sources) {
-  return Object.fromEntries(entries.map(({ file, modules }) => {
-    const rows = modules.map(id => ({ file: id.replace(/^\.\//, ''), ...sizes(Buffer.from(sources[id])) })), rawTotal = rows.reduce((n, r) => n + r.raw, 0);
-    return [file, rows.map(r => ({ ...r, share: Number((r.raw / rawTotal).toFixed(4)) }))];
-  }));
+export const sourceAttribution = (entries, sources) => Object.fromEntries(entries.map(({ file, modules }) => {
+  const rows = modules.map(id => ({ file: id.replace(/^\.\//, ''), ...sizes(Buffer.from(sources[id])) })), rawTotal = rows.reduce((n, r) => n + r.raw, 0);
+  return [file, rows.map(r => ({ ...r, share: Number((r.raw / rawTotal).toFixed(4)) }))];
+}));
+export function pageReader(root, measure = sizes) {
+  const seen = new Map();
+  return async file => {
+    const body = await readFile(resolve(root, file)), prior = seen.get(file);
+    if (!prior) assert(!body.includes(Buffer.from(homedir())), `home path in ${file}; fix: remap compiler paths`);
+    if (prior) assert(body.equals(prior.body), `${file} changed during byte accounting; fix: rebuild in a dedicated output directory`);
+    else seen.set(file, { body, sizes: measure(body) });
+    return { file, ...seen.get(file).sizes };
+  };
 }
-export async function verifyByteTable(root, table) {
-  const files = await Promise.all(table.files.map(async ({ file }) => ({ file, ...sizes(await readFile(resolve(root, file))) })));
+export async function verifyByteTable(root, table, read = pageReader(root)) {
+  const files = await Promise.all(table.files.map(({ file }) => read(file)));
+  if (table.onRefusal) assert.deepEqual(await read('refusals.json'), table.onRefusal, 'refusal byte row differs from disk');
   assert.deepEqual(files, table.files, 'byte table files differ from disk');
   assert.deepEqual(summed(files), table.total, 'byte table total differs from the files on disk');
   if (table.assets) {
@@ -463,17 +467,15 @@ export function assertStoreLinks(game, exports, names) {
   assert.equal(exports.includes('resume_live'), !!game.store, `resume_live export ${game.store ? 'missing from a store page' : 'linked by a page with no store'}`);
   if (!game.store) assert(!names.some(name => /^<?exact_game_web_store::/.test(name)), 'a page with no store links its module; fix: invoke its export only for a store page');
 }
-export function assertNoPublicationCode(names) {
+export const assertNoPublicationCode = names =>
   assert(!names.some(name => /exact_game_core::publish::|exact_game_web::bridge::/.test(name)), 'unused publication code in wasm; fix: link publications only from their exports');
-}
 export const deviceFeatures = names => ({
   pointerLock: names.includes('devices_lock'),
   wheel: names.includes('devices_wheel'),
   touch: names.includes('devices_virtual_motion'),
 });
-export function assertBridgeExports(exports) {
+export const assertBridgeExports = exports =>
   assert(!exports.includes('bridge_new') || exports.includes('bridge_history'), 'the page exports bridge_new without bridge_history; fix: add bridge_history(s, reader) -> u64 = reader.history(s) to the custom calls! list, or use exact_game_web::export_bridge!()');
-}
 export function bridgeImports(shapes) {
   const fields = ['publications', 'messagesIn', 'messagesOut', 'bridgeWire', 'actions'];
   const names = new Bun.Transpiler({ loader: 'js' }).scan(shapes).exports;
@@ -604,9 +606,7 @@ async function buildPage(argv, game, place) {
   const cwd = game.own ? game.dir : undefined, run = commandsFrom(cwd);
   const stable = await run(['rustc', '--version'], native);
   assert(!stable.includes('nightly'), `native commands run on ${stable}; fix: pin a stable compiler in rust-toolchain.toml`);
-  const probe = Bun.spawnSync(['rustc', '--version'], { cwd, env: base, stderr: 'pipe' });
-  assert(probe.exitCode === 0, `toolchain ${toolchain.name} is not installed; fix: rustup toolchain install ${toolchain.name} --profile minimal --component rust-src --component llvm-tools`);
-  toolchain.version = probe.stdout.toString().trim();
+  toolchain.version = toolchain.nightly ? await run(['rustc', '--version'], base).catch(() => assert.fail(`toolchain ${toolchain.name} is not installed; fix: rustup toolchain install ${toolchain.name} --profile minimal --component rust-src --component llvm-tools`)) : stable;
   await mkdir(dist, { recursive: true });
   dist = await realpath(dist);
   const git = await lstat(join(dist, '.git')).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -627,7 +627,7 @@ async function buildPage(argv, game, place) {
     assert(await Bun.file(`${sysroot}/${path}`).exists(), `${toolchain.name} lacks ${component}; fix: rustup component add ${component} --toolchain ${toolchain.name}`);
   }
   const flags = [...sourcePathFlags(sysroot), ...place.remap, ...(toolchain.nightly ? NIGHTLY_RUSTC : [])];
-  const env = { ...base, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f'), CARGO_TARGET_DIR: target, CARGO_PROFILE_RELEASE_STRIP: 'debuginfo', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z' };
+  const env = { ...base, ...(!toolchain.nightly && stablePage.env), CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f'), CARGO_TARGET_DIR: target, CARGO_PROFILE_RELEASE_STRIP: 'debuginfo', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z' };
   if (cfg) env.CARGO_ENCODED_RUSTFLAGS += `\x1f--cfg=${cfg}`;
   const speed = (process.env.EXACT_GAME_WEB_SPEED ?? '').split(',').filter(Boolean).map(p => p.split(':'));
   assert(speed.every(([p, level = '3']) => ['render-core', 'store', 'core'].includes(p) && ['1', '2', '3', 's', 'z'].includes(level)), 'unknown speed package or level');
@@ -643,13 +643,14 @@ async function buildPage(argv, game, place) {
       assetFiles.push({ file, raw: (await stat(join(dist, file))).size });
     }
   }
-  const schema = seedHeld(await run(['cargo', 'run', '--locked', '--manifest-path', place.manifest, '-p', game.package, '--example', 'schema', '--quiet'], schemaEnv), game);
+  const pageExample = name => run(['cargo', 'run', ...stablePage.flags, '--config', 'profile.page.inherits="dev"', '--profile', 'page', '--locked', '--manifest-path', place.manifest, '-p', game.package, '--example', name, '--quiet'], { ...schemaEnv, ...stablePage.env });
+  const schema = seedHeld(await pageExample('schema'), game);
   const commandLine = schema.match(/^export const developmentCommands = (.+);$/m);
   assert(commandLine, 'the schema must print `export const developmentCommands = [...];` (use exact_game_web::schema::print)');
   const commandMarkers = JSON.parse(commandLine[1]);
   const [shapes, namesLine] = schema.replace(commandLine[0] + '\n', '').split('\nexport const names = ');
   const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
-  const wasmBuild = (example, { manifest, pkg } = { manifest: place.manifest, pkg: game.package }) => pageWasm(['build', '--manifest-path', manifest, '-p', pkg, ...(example ? ['--example', example] : ['--lib']), ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], pkg, example, { ...env, EXACT_GAME_WEB_POST: development || hasPost(sidecar) ? '1' : '0' }, !development, cwd);
+  const wasmBuild = (example, { manifest, pkg } = { manifest: place.manifest, pkg: game.package }) => pageWasm(['build', '--manifest-path', manifest, '-p', pkg, ...(example ? ['--example', example] : ['--lib']), ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : stablePage.flags)], pkg, example, { ...env, EXACT_GAME_WEB_POST: development || hasPost(sidecar) ? '1' : '0' }, !development, cwd);
   const sourcePath = await ownCopy(await wasmBuild(game.entry));
   const profile = development ? 'debug' : 'release';
   const compiler = await readFile(sourcePath), compilerModule = await WebAssembly.compile(compiler);
@@ -688,7 +689,7 @@ async function buildPage(argv, game, place) {
   const tables = await Promise.all(refusalSources(game).map(async ([path, n]) => refusalTable(await readFile(path, 'utf8'), n)));
   const refusals = Object.assign({}, ...tables);
   assert.equal(Object.keys(refusals).length, tables.reduce((n, t) => n + Object.keys(t).length, 0), 'refusal codes are unique across crates');
-  if (heard) refusals.names = JSON.parse(await run(['cargo', 'run', '--locked', '--manifest-path', place.manifest, '-p', game.package, '--example', 'sounds', '--quiet'], schemaEnv));
+  if (heard) refusals.names = JSON.parse(await pageExample('sounds'));
   await writeFile(`${dist}/refusals.json`, JSON.stringify(refusals));
   const baseSources = { './schema.mjs': shapes + (game.embed && !bridge ? '\nexport const publications = {};\n' : '\n'),
     './protocol.mjs': protocol(messages) };
@@ -797,9 +798,8 @@ async function buildPage(argv, game, place) {
     const manifest = { files: [...files, 'names.json', 'refusals.json', 'bridge.json', ...(game.assets ? await runtimeAssets(dist) : [])], recordBytes: 262144, packetBytes: 65536, ...bridgeSchema(schemaValues), command: game.embed.command };
     await writeFile(`${dist}/bridge.json`, JSON.stringify(manifest) + '\n'); files.push('bridge.json');
   }
-  for (const name of [...files, 'refusals.json']) assert(!(await readFile(`${dist}/${name}`)).includes(Buffer.from(homedir())), `home path in ${name}; fix: remap compiler paths`);
-  const onRefusal = { file: 'refusals.json', ...sizes(await readFile(`${dist}/refusals.json`)) };
-  const bytes = await Promise.all(files.map(async file => ({ file, ...sizes(await readFile(`${dist}/${file}`)) }))), total = summed(bytes);
+  const read = pageReader(dist);
+  const [onRefusal, ...bytes] = await Promise.all(['refusals.json', ...files].map(read)), total = summed(bytes);
   const accounting = inspectWasm(named), { names, kinds } = functionsOf(accounting);
   const wasmLedger = ledger(named, accounting, names);
   if (!development) assertKindCeilings(kinds, game.allowances?.[toolchain.kind], wasm, wasmLedger.functions);
@@ -815,7 +815,7 @@ async function buildPage(argv, game, place) {
   await writeFile(`${dist}/ledger.json`, JSON.stringify({ ...wasmLedger, delta: ledgerDelta }, null, 2) + '\n');
   const byteTable = { directory: Bun.hash(dist).toString(16), game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, optimizer: development ? null : OPTIMIZER_VERSION, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ...(mixer ? { mixer } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, ledger: { file: 'ledger.json', total: wasmLedger.total, rows: wasmLedger.rows, delta: ledgerDelta }, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor };
   if (assetFiles.length) byteTable.assets = { files: assetFiles, raw: assetFiles.reduce((sum, row) => sum + row.raw, 0) };
-  await verifyByteTable(dist, byteTable);
+  await verifyByteTable(dist, byteTable, read);
   await writeDisk(claim + '.next', JSON.stringify(byteTable, null, 2) + '\n');
   await rename(claim + '.next', claim);
   const limit = tierLimit(game.ceiling, { tierAllowance });
