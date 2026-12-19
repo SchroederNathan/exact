@@ -35,6 +35,26 @@ fn strict_flex_items_take_no_size_from_their_labels() {
 }
 
 #[test]
+fn a_contained_flex_basis_can_shrink_below_its_intrinsic_size() {
+    for (direction, axis) in [("row", "width"), ("column", "height")] {
+        let page = format!(
+            r#"<div style="display:inline-flex;flex-direction:{direction};width:8px;height:8px">
+                <div id="t" style="contain:strict;contain-intrinsic-size:35px"
+                data-expected-{axis}="8">Long text</div></div>"#
+        );
+        admit(&page, CHECK);
+        let minimum = page.replace("strict", &format!("strict;min-{axis}:min-content"));
+        assert!(matches!(fixture(&minimum, CHECK, HARNESS).outcome,
+            Outcome::Differs(d) if d.got == "35"));
+        let zero = page
+            .replace(";width:8px;height:8px", "")
+            .replace("strict", "strict;flex:0 0 0px")
+            .replace("=\"8\"", "=\"0\"");
+        admit(&zero, CHECK);
+    }
+}
+
+#[test]
 fn contained_buttons_fit_their_inner_size_inside_the_authored_edges() {
     let button = BOX
         .replace("div", "button")

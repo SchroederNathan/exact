@@ -156,7 +156,9 @@ impl Item {
                 )
             })
         });
-        let automatic = s.automatic_content_minimum(axis);
+        // The contained inner size can supply the flex basis while the
+        // automatic main minimum stays zero (LLP 1186.000 S5.2).
+        let automatic = s.size_containment.is_none() && s.automatic_content_minimum(axis);
         let no_ratio = s.aspect_ratio.is_none() && !s.leaf_sizing.is_replaced();
         let mut deferred = automatic
             && base.is_some_and(|b| {

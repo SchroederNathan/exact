@@ -277,6 +277,46 @@ fn editing_size_containment_resizes_an_empty_item_and_its_parent() {
 }
 
 #[test]
+fn a_contained_item_keeps_its_automatic_track_minimum_only_in_grid() {
+    for (display, flex_direction, solver, expected) in [
+        (Display::Flex, FlexDirection::Row, Solver::Flex, 8),
+        (Display::Flex, FlexDirection::Column, Solver::Flex, 8),
+        (Display::Grid, FlexDirection::Row, Solver::Grid, 35),
+    ] {
+        let mut tree = SimpleTree::default();
+        let parent = tree.insert(
+            None,
+            BoxStyle {
+                display,
+                flex_direction,
+                ..common::sized(8., 8.)
+            },
+        );
+        let item = tree.insert(
+            Some(parent),
+            BoxStyle {
+                size_containment: Some(Box::new(SizeContainment {
+                    inline: Some(u(35)),
+                    block: Some(u(35)),
+                })),
+                ..block()
+            },
+        );
+        tree.insert(Some(item), common::sized(60., 60.));
+        let mut job = common::session(tree);
+        job.start(parent, space(8), solver).unwrap();
+        let root = finish(&mut job, 1).root;
+        let parent = job.arena().get(root);
+        let child = job.arena().get(parent.children.get(0).unwrap().fragment);
+        assert_eq!(
+            [child.size.width, child.size.height],
+            [u(expected); 2],
+            "{display:?} {flex_direction:?}"
+        );
+    }
+}
+
+#[test]
 fn an_edited_table_cell_changes_the_intrinsic_width_of_its_parent() {
     let leaf = |width| Rc::new(LeafMetrics::fixed([u(width), u(10)]));
     for (display, solver) in [
