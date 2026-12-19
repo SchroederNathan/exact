@@ -383,6 +383,10 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 @MainActor func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
 @MainActor func detachGestureBridge(_ id: UInt32) {}
 
+struct ScrollPositionWrites {
+  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}
+  func apply(to host: SessionView) {}
+}
 @MainActor func settleFoldDisplay(_: SessionView) {}
 
 @MainActor func projectNativeNavigationItem(_ host: SessionView, _ page: UIViewController) {
@@ -907,6 +911,7 @@ struct ReadoutApplierProbeMain {
     let vc2 = UIViewController()
     let vc3 = UIViewController()
     host.controllers[2] = vc2
+    nav.setViewControllers([vc2], animated: false)
     let r8b1 = SceneRevision()
     r8b1.header = ExactSceneHeader(revision: 12, whole: 0, roots: 1)
     r8b1.children = [20]
@@ -925,6 +930,7 @@ struct ReadoutApplierProbeMain {
     let previous = vc2.navigationItem.rightBarButtonItems?.first { $0.customView === progressView }
     host.controllers.removeValue(forKey: 2)
     host.controllers[3] = vc3
+    nav.setViewControllers([vc3], animated: false)
     let r8b2 = SceneRevision()
     r8b2.header = ExactSceneHeader(revision: 13, whole: 0, roots: 1)
     r8b2.children = [20]

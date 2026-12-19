@@ -223,19 +223,22 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         navigation[outlet] = nav
       }
       if pendingPops[outlet] != nil || deferred.contains(outlet) { continue }
-      if let group = groups[outlet],
-        syncSplitColumns(
-          outlet, group, animatePush: animateTransitions && mainUncovered,
-          { self.modalEntryController($0) },
-          { self.makeNavigationController(outlet: $0) })
+      let group = groups[outlet] ?? []
+      if syncSplitColumns(
+        outlet, group, animatePush: animateTransitions && mainUncovered,
+        { self.modalEntryController($0) }, makeNavigationController)
       {
         continue
       }
       if nav.viewControllers != stack {
         recordStackChange(outlet)
         if pushes.contains(outlet), let destination = stack.last {
-          pushAnimated(destination, groups[outlet]?.last, on: nav)
+          pushAnimated(destination, group.last, on: nav)
           continue
+        }
+        // Placement reads the first controller's safe area before bar items are installed.
+        if nav.topViewController == nil, hidesNavigationBar(self, group) {
+          nav.isNavigationBarHidden = true
         }
         nav.setViewControllers(stack, animated: false)
       }
@@ -252,8 +255,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       controllers.removeValue(forKey: visit)
     }
   }
-  func hostViewController(from start: UIResponder? = nil) -> UIViewController? {
-    var responder: UIResponder? = start ?? self
+  func hostViewController(for view: UIView? = nil) -> UIViewController? {
+    var responder: UIResponder? = view ?? self
     while responder != nil && !(responder is UIViewController) { responder = responder?.next }
     return responder as? UIViewController
   }
@@ -1046,10 +1049,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           continue
         }
         var target = placed?.0 ?? self
-        if installing || navigationAncestors[outlet] == nil {
+        if navigationAncestors[outlet] == nil {
           var backing: UIView?
           let destination = pendingPops[outlet] ?? nav.topViewController
-          if !installing, let snapshot = snapshot {
+          if let snapshot {
             var ancestors = Set<UInt32>()
             var at = Int64(destination?.view.tag ?? 0)
             while at >= 0 {
@@ -1149,8 +1152,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     func attachStack(
       _ nav: UINavigationController, to target: UIView, owner: UIViewController? = nil
     ) {
-      let controller = owner ?? hostViewController(from: target)
-      guard let controller = controller, nav.parent !== controller else {
+      guard let controller = owner ?? hostViewController(for: target), nav.parent !== controller
+      else {
         target.addSubview(nav.view)
         return
       }
@@ -1321,6 +1324,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
 }
 @MainActor private func prepareTabStack(_: some UIView, _: UInt32, _: [ExactSceneEntry]) {}
+private func hidesNavigationBar(_: some UIView, _: [ExactSceneEntry]) -> Bool { false }
 private func needsFullscreenBackdrop(_: some UIView, _: UInt32) -> Bool { false }
 private func tabBarOwnsOutletHook(_: some UIView, _: UInt32) -> Bool { false }
 private func layoutTabBarHostHook(_: some UIView) {}
@@ -1364,11 +1368,11 @@ private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? 
   nil
 }
 @MainActor private func refreshSystemBars<T: UIView>(_: T) {}
-@inline(__always) private func routeInitialDetent<T: UIView>(_: T, _: UInt32)
-  -> UISheetPresentationController.Detent.Identifier?
+private func routeInitialDetent(_: some UIView, _: UInt32) -> UISheetPresentationController.Detent
+  .Identifier?
 { nil }
-@inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+private func isRefreshControlHook(_: some UIView, _: UIView) -> Bool { false }
 
-@inline(__always) private func searchDetailStack<T: UINavigationController>(
+private func searchDetailStack<T: UINavigationController>(
   _ nav: T, _ pages: [UIViewController]
 ) -> [UIViewController]? { nil }

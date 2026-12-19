@@ -328,6 +328,10 @@ private func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
   return (readField(), readField(), readField())
 }
 
+@MainActor func hidesNavigationBar(_ host: SessionView, _ entries: [ExactSceneEntry]) -> Bool {
+  host.barHidden(entries.last, depth: entries.count)
+}
+
 extension SessionView {
   func chrome(_ id: UInt32) -> ExactSceneChrome? { snapshot?.row(id, .chrome) }
   private func chromeItemRoute(_ id: UInt32) -> UInt32? {
@@ -383,7 +387,7 @@ extension SessionView {
   func chromeOwnsBackTestIdentifier(_ id: UInt32) -> Bool {
     ChromeBarCache.attached(to: self)?.backByNode[id]?.controller != nil
   }
-  private func barHidden(_ entry: ExactSceneEntry?, depth: Int) -> Bool {
+  fileprivate func barHidden(_ entry: ExactSceneEntry?, depth: Int) -> Bool {
     entry.flatMap { chrome($0.node) }.map { $0.bar == 2 } ?? (depth <= 1)
   }
 
