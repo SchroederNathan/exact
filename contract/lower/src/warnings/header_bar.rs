@@ -15,7 +15,7 @@ enum Part {
     /// `text role="heading"`: the bar's title. An `aria-level` with no role
     /// is not one (LLP 1115.000 D12.5), there or to the bar.
     Heading,
-    /// Another `text`: the subtitle when it is the first after the heading.
+    /// The first plain text after the heading supplies the subtitle.
     Text,
     /// `input type="search"`: the bar's search field.
     Search,
@@ -93,7 +93,11 @@ fn part(node: &Node, styles: &[StyleDecl]) -> Part {
         || (has(attrs, "popovertarget") && literal(attrs, "popovertargetaction") != Some("hide"))
         || (has(attrs, "commandfor")
             && (computed(attrs, "command") || literal(attrs, "command").is_some_and(opens)));
-    if has(attrs, "press") || (tag == "button" && item) || tag == "link" {
+    if has(attrs, "press")
+        || (tag == "button" && item)
+        || tag == "link"
+        || (tag == "text" && (role == Some("link") || has(attrs, "href")))
+    {
         return Part::Pressable;
     }
     if role == Some("status") && tag != "header" {
@@ -103,7 +107,7 @@ fn part(node: &Node, styles: &[StyleDecl]) -> Part {
         "text" if !positional.is_empty() && children.is_empty() && hidden_label(attrs, styles) => {
             Part::Hidden
         }
-        "text" => Part::Text,
+        "text" if role.is_none() => Part::Text,
         "input" if computed(attrs, "type") => Part::Doubt,
         "input" if literal(attrs, "type") == Some("search") => Part::Search,
         t if BOXES.contains(&t) => Part::Box,
@@ -267,7 +271,7 @@ pub(super) const OR_NO_BAR: &str = "; or, for a site's header, say `appearance=\
 /// `lower-header-unplaced`: a node in a route's first `header` that the
 /// iOS navigation bar does not place (LLP 1075.003 §9.10, LLP 1116 D6). The
 /// bar takes one heading as its title (with the symbol images beside it in
-/// its row, `title_row`), the first text after it as the
+/// its row, `title_row`), the first plain text after it as the
 /// subtitle (a filled box before it as the avatar), one search field, one
 /// tablist, the buttons that press, open a popover or a dialog or are disabled, and the
 /// readouts (`role="status"`, LLP 1075.003 §9.15); the rest of the header is hidden
@@ -315,7 +319,7 @@ pub(super) fn route_header<'a>(
                 } else if bar.headings == 0 {
                     format!("this route's `header` holds no heading, so on iOS it is not the navigation bar: {NOT_THE_BAR} Give it one `text role=\"heading\"` (`aria-level=1` for a large title) — its buttons become the bar's items{OR_NO_BAR} (docs/recipes/navigation-stack.md)")
                 } else {
-                    format!("this route's `header` holds {} headings, so on iOS it is not the navigation bar: {NOT_THE_BAR} Keep one `text role=\"heading\"` and make the others plain `text` (the first text after the heading is the bar's subtitle), or move them below the `header`{OR_NO_BAR} (docs/recipes/navigation-stack.md)", bar.headings)
+                    format!("this route's `header` holds {} headings, so on iOS it is not the navigation bar: {NOT_THE_BAR} Keep one `text role=\"heading\"` and make the others plain `text` (the first plain text after the heading is the bar's subtitle), or move them below the `header`{OR_NO_BAR} (docs/recipes/navigation-stack.md)", bar.headings)
                 },
                 span: header.span(),
             });
@@ -330,7 +334,7 @@ pub(super) fn route_header<'a>(
         out.push(LowerError {
             id: "lower-header-unplaced",
             message: format!(
-                "{what} in this route's `header` is not shown on iOS: the navigation bar there takes one heading as its title (with the symbol images beside it in its own row), the first text after it as the subtitle, one `input type=\"search\"`, one `role=\"tablist\"`, the buttons that press or are disabled and the readouts (`role=\"status\"`), and hides the rest of the header. Move it below the `header`, into the route's content (the scroller's first row), make it a button that presses, or, if it is a status that nothing presses (a \"● Live\" beside the title), give it `role=\"status\"`; or, for a header the bar cannot hold (a chat's avatar beside the name), say `navigationBar=\"none\"` on the route's element and draw the row yourself (docs/recipes/chat-header.md; docs/contract-for-agents.md, \"Tabs and stacks\")"
+                "{what} in this route's `header` is not shown on iOS: the navigation bar there takes one heading as its title (with the symbol images beside it in its own row), the first plain text after it as the subtitle, one `input type=\"search\"`, one `role=\"tablist\"`, the buttons that press or are disabled and the readouts (`role=\"status\"`), and hides the rest of the header. Move it below the `header`, into the route's content (the scroller's first row), make it a button that presses, or, if it is a status that nothing presses (a \"● Live\" beside the title), give it `role=\"status\"`; or, for a header the bar cannot hold (a chat's avatar beside the name), say `navigationBar=\"none\"` on the route's element and draw the row yourself (docs/recipes/chat-header.md; docs/contract-for-agents.md, \"Tabs and stacks\")"
             ),
             span,
         });

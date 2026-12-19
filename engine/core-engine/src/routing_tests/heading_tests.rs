@@ -76,6 +76,7 @@ component App:
           if phase < 2:
             column:
               Reserved()
+              text "Notice" role="alert"
               Reserved()
               text (phase == 0 ? "Running" : "Ready")
               text "Extra"

@@ -172,6 +172,28 @@ fn route(header: &str) -> String {
 }
 
 #[test]
+fn a_role_on_grouped_text_leaves_the_plain_subtitle_for_the_bar() {
+    for (attr, line) in [
+        (r#"role="alert""#, Some(13)),
+        (r#"role="link""#, None),
+        (r#"href="/""#, None),
+        (r#"role="status""#, None),
+        ("", Some(16)),
+    ] {
+        let header = format!("  text \"Build\" role=\"heading\"\n  column\n    text \"Space\" visibility=\"hidden\"\n    text \"Notice\" {attr}\n  text \"Running\"");
+        let expected: Vec<_> = line
+            .into_iter()
+            .map(|line| ("lower-header-unplaced".to_string(), line))
+            .collect();
+        assert_eq!(
+            crate::warnings::warned(&route(&header)),
+            expected,
+            "{header}"
+        );
+    }
+}
+
+#[test]
 fn a_painted_group_of_hidden_labels_warns_at_its_outer_box() {
     let divider = "  text \"Build\" role=\"heading\"\n  view background-color=\"-exact-system-blue\" height=1";
     assert_eq!(crate::warnings::warned(&route(divider)), []);
