@@ -389,6 +389,15 @@ impl Session {
             for row in &rev.roles {
                 add_mask(row.node, MASK_GEOM);
             }
+            #[cfg(all(exact_native, exact_android_press))]
+            for id in rev
+                .press_feedback
+                .iter()
+                .map(|row| row.node)
+                .chain(renewed.iter().copied())
+            {
+                add_mask(id, MASK_PAINT);
+            }
             for row in &rev.paints {
                 add_mask(row.node, MASK_PAINT);
             }
@@ -554,6 +563,8 @@ impl Session {
                     #[cfg(exact_native)]
                     Table::SnapPort | Table::SnapArea if crate::core_engine::SNAP => MASK_GEOM,
                     Table::Paint => MASK_PAINT,
+                    #[cfg(all(exact_native, exact_android_press))]
+                    Table::PressFeedback => MASK_PAINT,
                     Table::TextColour | Table::Font | Table::Heading | Table::TextStyle => {
                         MASK_TEXT_STYLE
                     }
@@ -677,6 +688,8 @@ impl Session {
         }
         push_u32(&mut buf, node_entries.len() as u32);
         let mut valued_entries: Vec<(u32, u32)> = Vec::new();
+        #[cfg(all(exact_native, exact_android_press))]
+        let mut presses = Vec::new();
         for &(id, mask) in node_entries {
             let Some(item) = self.snapshot.item(id) else {
                 continue;
@@ -829,6 +842,19 @@ impl Session {
             }
 
             if mask & MASK_PAINT != 0 {
+                // Paint replaces the complete press style, including its absence.
+                #[cfg(all(exact_native, exact_android_press))]
+                if let Some((p, _)) = self.snapshot.row::<exact_scene::PressFeedback>(id) {
+                    let bg = rgba_to_argb(if dark { p.bg_dark } else { p.bg_light });
+                    presses.push([
+                        id,
+                        n.generation,
+                        p.flags,
+                        p.opacity.to_bits(),
+                        p.scale.to_bits(),
+                        bg,
+                    ]);
+                }
                 let empty = Paint::default();
                 let p = self.snapshot.row::<Paint>(id).map_or(&empty, |(p, _)| p);
                 let (bg, borders) = if dark {
@@ -1261,6 +1287,14 @@ impl Session {
                     push_u32(&mut buf, id);
                     push_str(&mut buf, list);
                 }
+            }
+        }
+        #[cfg(all(exact_native, exact_android_press))]
+        if !presses.is_empty() {
+            buf.extend_from_slice(b"EXPF");
+            push_u32(&mut buf, presses.len() as u32);
+            for word in presses.into_iter().flatten() {
+                push_u32(&mut buf, word);
             }
         }
         self.delta_buf = buf;

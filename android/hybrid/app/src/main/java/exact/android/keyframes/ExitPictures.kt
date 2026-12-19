@@ -67,8 +67,8 @@ private class ExitPicture(
     private val underlying = slot.model.snapshot()
     private val root = path.first()
     // Store only scalar samples. The original node can immediately return to the pool.
-    private val alphaAtZero = 0f
-    private val alphaRange = 1f - alphaAtZero
+    private val alphaAtZero = if (CANVAS_PRESS) node.pressedOpacity(0f) else 0f
+    private val alphaRange = (if (CANVAS_PRESS) node.pressedOpacity(1f) else 1f) - alphaAtZero
     private val capturedScale = slot.timeline.shown.scale.takeUnless { it.isNaN() } ?: underlying.scale
     private val scaleFactor = if (capturedScale > 0f) root.model.scale / capturedScale else 1f
     val id get() = root.id

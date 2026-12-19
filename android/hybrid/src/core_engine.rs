@@ -115,6 +115,8 @@ fn from_plan(
                 "Android layout, translate or opacity transitions require the canvas motion presenter";
             all(exact_native, exact_transforms) => exact_core_link::plan_uses_android_transforms,
                 "Android transforms require --cfg exact_native --cfg exact_transforms";
+            all(exact_native, exact_android_press) => exact_core_link::plan_uses_press_feedback,
+                "Android press styles require the press feedback presenter";
             all(exact_native, exact_android_selection) => exact_core_plan::uses_selection_group,
                 "Android selectable text requires the selection presenter";
             all(exact_native, exact_hrefs) => exact_core_link::plan_uses_hrefs,

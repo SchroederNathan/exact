@@ -3,80 +3,69 @@ package exact.android
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.os.SystemClock
-import android.view.View
 import android.view.ViewConfiguration
-import android.view.animation.PathInterpolator
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/**
- * A press as Material 3 draws it: a bounded ripple in the pressed node's content colour at the
- * pressed state layer's 10% (developer.android.com/develop/ui/compose/touch-input/user-interactions/migrate-indication-ripple,
- * m3.material.io/foundations/interaction/states/state-layers).
- *
- * The wave starts at the touch at 30% of the node's longer side, spreads in 225 ms (fast out,
- * slow in) to cover the node and 10 dp past its corners while its centre moves to the node's
- * middle, and fades in over the first 75 ms. Once the finger lifts and the spread is done it
- * fades out in 150 ms. It is clipped to the node's rounded corners. Inside a scroller it waits
- * the platform's tap timeout, so a touch that becomes a scroll shows none; a tap released
- * sooner shows it at once.
- */
-internal class PressRipple(private val view: View, private val density: Float) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val ease = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+/** Inside a scroller the indication waits for the tap timeout or the lift. */
+internal class PressRipple(
+    private val view: ExactCanvasView,
+    private val scene: SceneState,
+    private val density: Float,
+) : PressMotion() {
+    private var nodeId = 0
+    private var generation = 0
+    private var session = 0
+    private var mount = 0L
+    private var root = 0
     private val path = Path()
     private val rect = RectF()
     private val radii = FloatArray(8)
     private var hasRadius = false
     private var touchX = 0f
     private var touchY = 0f
-    private var rotation = 0f
-    private var scale = 1f
+    private val branch = HashSet<Int>()
+    private var painted = false
     private var colour = 0
-    private var startMs = UNSET_MS
-    private var releaseMs = UNSET_MS
+    private var wave: MaterialRipple? = null
     private val begin = Runnable { start() }
     private var waiting = false
 
     val isActive: Boolean
-        get() = waiting || startMs != UNSET_MS
+        get() = waiting || wave != null
 
-    /**
-     * Press a node at ([x], [y]) whose box is ([left], [top], [width], [height]) with corner radii
-     * [corners] (top left, top right, bottom right, bottom left), all in px, in [content].
-     * [inScroller] defers the wave by the tap timeout.
-     */
-    fun press(
-        x: Float,
-        y: Float,
-        left: Float,
-        top: Float,
-        width: Float,
-        height: Float,
-        corners: FloatArray,
-        content: Int,
-        transform: GestureController.TransformState?,
-        inScroller: Boolean,
-    ) {
-        cancel()
-        rotation = transform?.rotateDeg ?: 0f
-        scale = transform?.scale ?: 1f
-        touchX = x
-        touchY = y
-        rect.set(left, top, left + width, top + height)
-        var anyRadius = false
-        for (i in 0 until 4) {
-            val r = corners[i].coerceAtLeast(0f)
-            if (r > 0f) anyRadius = true
-            radii[i * 2] = r
-            radii[i * 2 + 1] = r
-        }
-        hasRadius = anyRadius
+    fun live(): Boolean {
+        val node = scene.nodes[nodeId] ?: return false
+        if (CANVAS_PRESS && !ownsMount(node)) return false
+        return view.isAnnouncementSurfaceActive() && session == scene.generation && root == view.renderRootOverride && mount == node.mountedAt &&
+            node.isPressable && !node.isDisabled && !node.isPointerNone &&
+            isCanvasTargetLive(scene, nodeId, generation, root)
+    }
+
+    fun reconcile() {
+        if (!isActive) return
+        if (!live()) return view.cancelActivePress()
+        trackBranch()
+        if (CANVAS_PRESS) syncFeedback(view, scene, scene.nodes.getValue(nodeId), wave?.released == false)
+    }
+
+    fun press(node: SceneNode, hit: CanvasHitResult, content: Int) {
+        if (CANVAS_PRESS) capturePress(node)
+        nodeId = node.id
+        generation = node.generation
+        session = scene.generation
+        mount = node.mountedAt
+        root = view.renderRootOverride
+        touchX = (hit.pressableTouchX - hit.pressableX) * density
+        touchY = (hit.pressableTouchY - hit.pressableY) * density
+        trackBranch()
         colour = content
-        if (inScroller) {
+        if (hit.scrollId != 0) {
             waiting = true
             view.postDelayed(begin, ViewConfiguration.getTapTimeout().toLong())
         } else {
@@ -84,62 +73,93 @@ internal class PressRipple(private val view: View, private val density: Float) {
         }
     }
 
+    // Never cache a transient ripple in this row or one of its parents.
+    private fun trackBranch() {
+        branch.clear()
+        var id = nodeId
+        while (id != 0 && branch.size < MAX_SCENE_DEPTH && branch.add(id)) {
+            if (id == root) break
+            id = scene.nodes[id]?.parentId ?: break
+        }
+    }
+
+    fun bypassCache(id: Int) = isActive && id in branch
+
+    fun beginFrame() {
+        painted = false
+        if (isActive && !live()) view.cancelActivePress()
+    }
+
+    // A culled or fully transparent branch must still finish its release.
+    fun endFrame() {
+        if (!painted && isActive) draw(null)
+    }
+
+    fun drawLocal(canvas: Canvas, node: SceneNode, width: Float, height: Float) {
+        if (node.id != nodeId || wave == null) return
+        painted = true
+        rect.set(0f, 0f, width, height)
+        hasRadius = false
+        fun radius(index: Int, value: Float) {
+            val px = (value * density).coerceAtLeast(0f)
+            if (px > 0f) hasRadius = true
+            radii[index] = px
+            radii[index + 1] = px
+        }
+        radius(0, node.radiusTL)
+        radius(2, node.radiusTR)
+        radius(4, node.radiusBR)
+        radius(6, node.radiusBL)
+        draw(canvas)
+    }
+
     /** The finger lifted on the node: the wave finishes spreading, then fades. */
     fun release() {
         val startedNow = waiting
         if (waiting) start()
-        if (startMs == UNSET_MS || releaseMs != UNSET_MS) return
-        releaseMs = SystemClock.uptimeMillis()
+        val active = wave ?: return
+        if (active.released) return
+        active.release(SystemClock.uptimeMillis())
+        if (CANVAS_PRESS) releaseFeedback()
         if (!startedNow) view.postInvalidateOnAnimation()
     }
 
     /** The press became a scroll or a gesture, or the node went away: no wave. */
     fun cancel() {
+        if (CANVAS_PRESS) {
+            capturePress(null)
+            cancelFeedback()
+        }
+        nodeId = 0
         if (waiting) view.removeCallbacks(begin)
         waiting = false
-        if (startMs != UNSET_MS) view.invalidate()
-        startMs = UNSET_MS
-        releaseMs = UNSET_MS
+        if (wave != null) view.invalidate()
+        wave = null
     }
 
     private fun start() {
         view.removeCallbacks(begin)
         waiting = false
-        startMs = SystemClock.uptimeMillis()
-        releaseMs = UNSET_MS
+        if (!live()) return view.cancelActivePress()
+        if (CANVAS_PRESS) startFeedback(view, scene, scene.nodes.getValue(nodeId))
+        wave = MaterialRipple(SystemClock.uptimeMillis(), touchX, touchY, colour, density, CANVAS_PRESS && feedbackActive)
         view.postInvalidateOnAnimation()
     }
 
-    /** Draw the active ripple frame. Returns `true` while the ripple remains active. */
-    fun draw(canvas: Canvas): Boolean {
-        if (startMs == UNSET_MS || rect.isEmpty) return waiting
-        val now = SystemClock.uptimeMillis()
-        val elapsed = (now - startMs).coerceAtLeast(0L).toFloat()
-        val spread = (elapsed / SPREAD_MS).coerceIn(0f, 1f)
-        var opacity = (elapsed / FADE_IN_MS).coerceIn(0f, 1f)
-        if (releaseMs != UNSET_MS) {
-            val fadeFrom = max(releaseMs, startMs + SPREAD_MS.toLong())
-            val fade = ((now - fadeFrom) / FADE_OUT_MS).coerceAtLeast(0f)
-            if (fade >= 1f) {
-                startMs = UNSET_MS
-                releaseMs = UNSET_MS
-                return false
-            }
-            opacity *= 1f - fade
+    private fun draw(canvas: Canvas?) {
+        val active = wave ?: return
+        val recording = false
+        if (recording && (!active.released || !live())) return
+        val still = !android.animation.ValueAnimator.areAnimatorsEnabled()
+        val progress = active.frame(SystemClock.uptimeMillis(), still, CANVAS_PRESS && feedbackActive) ?: return
+        if (progress >= 1f) {
+            if (CANVAS_PRESS) capturePress(null)
+            wave = null
+            return
         }
-        val w = rect.width()
-        val h = rect.height()
-        val from = max(w, h) * 0.3f
-        val to = hypot(w, h) / 2f + BOUNDED_EXTRA_DP * density
-        val radius = from + (to - from) * ease.getInterpolation(spread)
-        val cx = touchX + (rect.centerX() - touchX) * spread
-        val cy = touchY + (rect.centerY() - touchY) * spread
-        // The state layer's opacity replaces the content colour's own alpha.
-        val alpha = (255 * PRESSED_OPACITY * opacity).roundToInt().coerceIn(0, 255)
-        paint.color = (alpha shl 24) or (colour and 0x00FFFFFF)
+        if (!recording && (progress < 0.5f || active.released)) view.postInvalidateOnAnimation()
+        if (canvas == null || rect.isEmpty) return
         val save = canvas.save()
-        if (rotation != 0f) canvas.rotate(rotation, rect.centerX(), rect.centerY())
-        if (scale != 1f) canvas.scale(scale, scale, rect.centerX(), rect.centerY())
         if (hasRadius) {
             path.rewind()
             path.addRoundRect(rect, radii, Path.Direction.CW)
@@ -147,18 +167,93 @@ internal class PressRipple(private val view: View, private val density: Float) {
         } else {
             canvas.clipRect(rect)
         }
-        canvas.drawCircle(cx, cy, radius, paint)
+        active.draw(canvas, rect.width(), rect.height(), progress)
         canvas.restoreToCount(save)
-        if (spread < 1f || opacity < 1f || releaseMs != UNSET_MS) view.postInvalidateOnAnimation()
-        return true
+    }
+}
+
+/**
+ * Android's RippleAnimationSession advances to half progress while held.
+ * RippleShader softens the outer half of the wave and continues expanding
+ * during the exit. The touch and start time stay local to this press.
+ */
+internal class MaterialRipple(
+    val startMs: Long,
+    val touchX: Float,
+    val touchY: Float,
+    val ink: Int,
+    val density: Float,
+    private var authored: Boolean = false,
+) {
+    var releaseMs = Long.MAX_VALUE
+        private set
+    val released get() = releaseMs != Long.MAX_VALUE
+
+    fun release(now: Long) {
+        if (!released) releaseMs = now
     }
 
-    private companion object {
-        const val UNSET_MS = Long.MIN_VALUE
-        const val FADE_IN_MS = 75f
-        const val SPREAD_MS = 225f
-        const val FADE_OUT_MS = 150f
-        const val BOUNDED_EXTRA_DP = 10f
-        const val PRESSED_OPACITY = 0.1f
+    // An authored press owns its feedback until the spring settles. A late
+    // frame must never reveal a default wave underneath the released style.
+    fun frame(now: Long, still: Boolean, feedbackActive: Boolean): Float? {
+        if (feedbackActive) authored = true
+        if (authored) return if (released && !feedbackActive) 1f else null
+        return progress(now, still)
+    }
+
+    fun progress(now: Long, still: Boolean = false): Float {
+        if (still) return if (released) 1f else 0.5f
+        val entered = startMs + 450L
+        if (now <= startMs) return 0f
+        if (now < entered) {
+            // Solve the monotone x of FAST_OUT_SLOW_IN, cubic-bezier(.4, 0, .2, 1).
+            val x = (now - startMs) / 450f
+            var lo = 0f
+            var hi = 1f
+            repeat(18) {
+                val s = (lo + hi) * 0.5f
+                val u = 1f - s
+                if (1.2f * u * u * s + 0.6f * u * s * s + s * s * s < x) lo = s else hi = s
+            }
+            val t = (lo + hi) * 0.5f
+            return 0.5f * t * t * (3f - 2f * t)
+        }
+        val exit = max(entered, releaseMs)
+        if (now <= exit) return 0.5f
+        return 0.5f + 0.5f * ((now - exit) / 375f).coerceAtMost(1f)
+    }
+
+    fun alpha(p: Float) = minOf(p / 0.13f, 1f, (1f - p) / 0.6f)
+    fun centre(at: Float, size: Float, p: Float) = at + (size * 0.5f - at) * minOf(2f * p, 1f)
+    fun reach(width: Float, height: Float, p: Float) =
+        1.5f * 2.3f * (hypot(width, height) * 0.5f + 10f * density) * p
+
+    // 1 - smoothstep(.5r, 1.5r, distance), sampled at six equal intervals.
+    fun colours() = IntArray(7) { i ->
+        val t = i / 6f
+        val opacity = (ink ushr 24) * 0.1f * (1f - t * t * (3f - 2f * t))
+        (opacity.roundToInt() shl 24) or (ink and 0x00ffffff)
+    }
+
+    fun stops() = FloatArray(7) { (it + 3) / 9f }
+
+    private var brush: Paint? = null
+
+    fun draw(canvas: Canvas, width: Float, height: Float, p: Float) {
+        val radius = reach(width, height, p)
+        if (radius <= 0f || p >= 1f) return
+        val save = canvas.save()
+        canvas.translate(centre(touchX, width, p), centre(touchY, height, p))
+        canvas.scale(radius, radius)
+        drawUnit(canvas, alpha(p))
+        canvas.restoreToCount(save)
+    }
+
+    fun drawUnit(canvas: Canvas, opacity: Float) {
+        val paint = brush ?: Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(0f, 0f, 1f, colours(), stops(), Shader.TileMode.CLAMP)
+        }.also { brush = it }
+        paint.alpha = (255f * opacity).roundToInt()
+        canvas.drawCircle(0f, 0f, 1f, paint)
     }
 }

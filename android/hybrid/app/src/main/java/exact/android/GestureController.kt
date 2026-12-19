@@ -201,6 +201,7 @@ class GestureController(
 
     fun hasActiveTransforms(): Boolean {
         if (CANVAS_KEYFRAMES && scene.keyframes.hasVisuals()) return true
+        if (CANVAS_PRESS && hostView is ExactCanvasView && hostView.ripple.feedbackActive) return true
         if (animating || reorderSiblingOffsets.isNotEmpty()) return true
         for (t in transforms.values) {
             if (t.hasNonIdentity() || !t.heightOverride.isNaN()) return true
@@ -248,7 +249,8 @@ class GestureController(
             if (direct && sample != null) sample else scene.transforms.visual(nodeId, sample)
         }
         val animated = if (CANVAS_KEYFRAMES) scene.keyframes.visual(nodeId, base) else base
-        return animated
+        val pressed = if (CANVAS_PRESS && hostView is ExactCanvasView) hostView.ripple.pressPose(nodeId, animated) else animated
+        return pressed
     }
 
     private fun dynamicTransform(nodeId: Int, direct: Boolean): TransformState? {
@@ -1184,6 +1186,7 @@ class GestureController(
         val st = Native.gestureAdvance(h, advanceS)
         if (st == STATE_BEGAN || st == STATE_CHANGED) {
             gestureRecognized = true
+            (hostView as? ExactCanvasView)?.cancelActivePress()
             ensureAnimating()
         }
         drainHaptics()

@@ -66,7 +66,7 @@ const val OPAQUE_OPACITY_THRESHOLD = 0.99f
 // matching the Contract parser's 256-level nesting ceiling.
 const val MAX_SCENE_DEPTH = 256
 
-class SceneNode(var id: Int) : KeyframeNode() {
+class SceneNode(var id: Int) : PressNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
     var role: Int = 0
@@ -79,6 +79,7 @@ class SceneNode(var id: Int) : KeyframeNode() {
     var height: Float = 0f
 
     var bgColor: Int = 0
+        get() = if (CANVAS_PRESS) pressedBackground(field) else field
     var borderTop: Float = 0f
     var borderRight: Float = 0f
     var borderBottom: Float = 0f
@@ -115,7 +116,7 @@ class SceneNode(var id: Int) : KeyframeNode() {
     internal val unpressedOpacity: Float
         get() = if (CANVAS_KEYFRAMES) displayOpacity(shownOpacity) else shownOpacity
     var opacity: Float
-        get() = unpressedOpacity
+        get() = if (CANVAS_PRESS) pressedOpacity(unpressedOpacity) else unpressedOpacity
         set(value) { modelOpacity = value }
     var objectFit: Int = FIT_FILL
 
@@ -231,6 +232,7 @@ class SceneNode(var id: Int) : KeyframeNode() {
     fun reset(newId: Int) {
         if (CANVAS_KEYFRAMES) resetKeyframe()
         if (CANVAS_SELECTION) retireSelection()
+        if (CANVAS_PRESS) retirePress()
         layoutSample = null
         inputToken = null
         id = newId
@@ -553,6 +555,7 @@ class SceneState : CanvasPanState() {
                 node.motion = null
                 if (motionIds.remove(id)) gesturesChanged = true
                 if (CANVAS_SELECTION) node.retireSelection()
+                if (CANVAS_PRESS) node.retirePress()
                 if (node.isScrollable) {
                     if (node.scrollX != 0f || node.scrollY != 0f) {
                         if (trackAx) axTopologyChanged = true
@@ -578,7 +581,10 @@ class SceneState : CanvasPanState() {
         var stamp = 0
         if (nodeCount > 0) {
             if (applyStamp == Int.MAX_VALUE) {
-                for (existingNode in nodes.values) existingNode.lastApplyStamp = 0
+                for (existingNode in nodes.values) {
+                    existingNode.lastApplyStamp = 0
+                    if (CANVAS_PRESS) existingNode.clearPressStamp()
+                }
                 applyStamp = 0
             }
             stamp = ++applyStamp
@@ -649,6 +655,7 @@ class SceneState : CanvasPanState() {
             if ((mask and MASK_GEOM) != 0) {
                 val nextGeneration = buf.int
                 if (isNew || node.generation != nextGeneration) {
+                    if (CANVAS_PRESS) node.retirePress()
                     val previous = savedMounts?.get(id)?.takeIf { it.generation == nextGeneration }
                     node.mountedAt = previous?.mountedAt ?: revision
                     node.inputToken = previous?.token
@@ -727,6 +734,7 @@ class SceneState : CanvasPanState() {
             }
 
             if ((mask and MASK_PAINT) != 0) {
+                if (CANVAS_PRESS) node.replacePressPaint(stamp)
                 node.bgColor = buf.int
                 node.borderTop = buf.float
                 node.borderRight = buf.float
@@ -1252,6 +1260,7 @@ class SceneState : CanvasPanState() {
         }
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
         if (CANVAS_KEYFRAMES && keyframes.commit(this, buf, whole)) rebuildGestureAncestors()
+        if (CANVAS_PRESS) readPressFeedback(buf, stamp)
         if (CANVAS_REVEALS) readReveals(buf)
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()

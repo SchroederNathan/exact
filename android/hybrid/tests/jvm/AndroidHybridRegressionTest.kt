@@ -74,6 +74,7 @@ object AndroidHybridRegressionTest {
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
         testReparentedGesture()
         testCanvasMotion()
+        testMaterialRipple()
         val (pan, release, cancel, imageError) = args.take(4).map(String::toInt)
         requireHybridEquals(imageError, IMAGE_ERROR, "image error wire ordinal")
         testLayoutPan(pan, release, cancel)
@@ -665,6 +666,42 @@ object AndroidHybridRegressionTest {
         check(hit(23f, 17f) == 2)
         translate(0f, 0f)
         check(hit(23f, 17f) == 0 && hit(7f) == 2)
+    }
+
+    private fun testMaterialRipple() {
+        // At 75 ms the wave on a wide card has yet to reach 90 px from the touch.
+        val tap = MaterialRipple(1000L, 120f, 45f, 0xff204060.toInt(), 2f)
+        tap.release(1010L)
+        val first = tap.progress(1000L)
+        val early = checkNotNull(tap.frame(1075L, still = false, feedbackActive = false))
+        check(first == 0f && tap.reach(600f, 90f, first) == 0f)
+        check(early in 0.041f..0.044f)
+        val x = tap.centre(tap.touchX, 600f, early)
+        check(x in 134f..136f && x + tap.reach(600f, 90f, early) < 210f)
+        check(tap.alpha(early) in 0.31f..0.34f)
+        val stops = tap.stops()
+        check(stops.first() == 1f / 3f && stops.last() == 1f)
+        check(tap.colours().map { it ushr 24 } == listOf(26, 24, 19, 13, 7, 2, 0))
+        val held = tap.progress(1450L)
+        check(held == 0.5f && tap.centre(tap.touchX, 600f, held) == 300f)
+        check(tap.reach(60f, 80f, held) in 120.74f..120.76f)
+        check(tap.alpha(held) in 0.833f..0.834f)
+        check(tap.progress(1600L) in 0.699f..0.701f)
+        check(tap.progress(1825L) == 1f && tap.alpha(1f) == 0f)
+
+        val hold = MaterialRipple(50L, 0f, 0f, 0x80204060.toInt(), 1f)
+        check(hold.colours().first() ushr 24 == 13)
+        check(hold.progress(50L, still = true) == 0.5f)
+        check(hold.progress(1200L) == 0.5f)
+        hold.release(1200L)
+        check(hold.progress(1200L, still = true) == 1f)
+        check(hold.progress(1574L) < 1f && hold.progress(1575L) == 1f)
+
+        val custom = MaterialRipple(0L, 0f, 0f, 0xff000000.toInt(), 1f, authored = true)
+        check(custom.frame(60L, still = false, feedbackActive = true) == null)
+        custom.release(70L)
+        check(custom.frame(80L, still = false, feedbackActive = true) == null)
+        check(custom.frame(335L, still = false, feedbackActive = false) == 1f)
     }
 
     private fun testReparentedGesture() {

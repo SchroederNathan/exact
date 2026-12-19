@@ -462,6 +462,9 @@ if [ "$has_tier2" = "1" ]; then
     rustflags="--cfg exact_tier2_text --cfg exact_typography $rustflags"
     cargo_feature_flags="$cargo_feature_flags --features tier2-text"
 fi
+if [ "$has_press" = "1" ]; then
+    rustflags="--cfg exact_android_press $rustflags"
+fi
 if [ "$has_selection" = "1" ]; then
     rustflags="--cfg exact_android_selection $rustflags"
 fi
@@ -782,6 +785,10 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
         continue
     fi
     if [ "$has_images" = "1" ] && [ "$base" = "ImageStoreStub.kt" ]; then
+        continue
+    fi
+    if [ "$has_press" = "1" ] && [ "$base" = "PressFeedbackStub.kt" ]; then
+        set -- "$@" "$root"/android/hybrid/app/src/main/java/exact/android/press/*.kt
         continue
     fi
     if [ "$has_selection" = "1" ] && [ "$base" = "CanvasSelectionStub.kt" ]; then
@@ -1106,6 +1113,7 @@ compile_host() {
         rm -f "$stage/classes/exact/android/CanvasKeyframesStubKt.class"
     fi
     rm -f "$stage/classes/exact/android/BoundPathStubKt.class"
+    rm -f "$stage/classes/exact/android/PressFeedbackStubKt.class"
     rm -f "$stage/classes/exact/android/LayoutPanStubKt.class"
     # Inline stubs and activity type aliases leave no class references in the host.
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class" \

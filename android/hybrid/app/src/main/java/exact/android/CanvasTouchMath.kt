@@ -38,7 +38,7 @@ internal fun isCanvasTargetLive(
     while (steps <= maxSteps) {
         val allowDialogRoot = rootOverride != 0 && node.id == rootOverride
         if (node.isDialogRoot && !allowDialogRoot) return false
-        if (!captured && (node.isCovered || node.opacity <= 0f)) return false
+        if (!captured && (node.isCovered || node.unpressedOpacity <= 0f)) return false
         if (allowDialogRoot) return true
         val pid = node.parentId
         if (pid == 0) return rootOverride == 0 && node.id in scene.roots
@@ -361,7 +361,7 @@ internal inline fun isNodeOccludedByOpaqueChild(
         val child = scene.nodes[cid] ?: continue
         if (child.isCovered || child.isDialogRoot || child.opacity < 0.999f || scene.transforms.hasTransform(child.id)) continue
         if (nativeViewsEnabled && child.kind == KIND_NATIVE_VIEW) continue
-        if (EXACT_NATIVE_VIEWS_ENABLED) {
+        if (EXACT_NATIVE_VIEWS_ENABLED || CANVAS_PRESS) {
             val cgt = transformFor(child.id)
             if (cgt != null && (cgt.opacity < 0.999f || cgt.hasNonIdentity() || !cgt.heightOverride.isNaN())) continue
         }

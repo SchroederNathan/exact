@@ -208,30 +208,22 @@ class ExactCanvasView(
             activeScrollId = 0
             activeScrollAxis = SCROLL_AXIS_NONE
         }
-        if (rippleNodeId != 0 && !isRippleTargetLive(scene, rippleNodeId, rippleNodeGen, renderRootOverride)) {
-            clearPressRipple()
-        }
+        ripple.reconcile()
         invalidate()
         ax.onSceneUpdated()
     }
 
     private fun scrolledLocally(node: SceneNode, syncOverlays: Boolean = true) {
         if (nativeViewsEnabled) scene.nativeViewLayoutSeq++
-        if (rippleNodeId != 0) clearPressRipple()
+        cancelActivePress()
         if (syncOverlays) onLocalScroll()
         ax.scrolled(node)
     }
 
-    private fun clearPressRipple() {
-        ripple.cancel()
-        rippleNodeId = 0
-        rippleNodeGen = 0
-    }
-
-    private fun cancelActivePress() {
+    internal fun cancelActivePress() {
         downTargetId = 0
         downTargetGen = 0
-        if (rippleNodeId != 0) clearPressRipple()
+        ripple.cancel()
     }
 
     internal fun cancelActiveInteractionForPredictiveBack() = cancelInteraction()
@@ -605,10 +597,7 @@ class ExactCanvasView(
         }
     }
 
-    private val ripple = PressRipple(this, density)
-    private val rippleCorners = FloatArray(4)
-    private var rippleNodeId = 0
-    private var rippleNodeGen = 0
+    internal val ripple = PressRipple(this, scene, density)
 
     private var predictiveBack: PredictiveBackController? = null
     private var pbRender: ExactPredictiveBackRenderer? = null
@@ -629,6 +618,7 @@ class ExactCanvasView(
 
     override fun onDraw(canvas: Canvas) {
         if (CANVAS_KEYFRAMES) scene.keyframes.present(this, System.nanoTime())
+        ripple.beginFrame()
         if (gestures.isAnimating()) ax.markGeometryStale()
         val onlyRoot = renderRootOverride
         drawPbFrame = if (ExactPredictiveBack.ENABLED && onlyRoot == 0) {
@@ -682,21 +672,9 @@ class ExactCanvasView(
                     childCacheDepth = 1,
                 )
             }
-            drawPressRipple(canvas)
+            ripple.endFrame()
         } finally {
             drawPbFrame = null
-        }
-    }
-
-    private fun drawPressRipple(canvas: Canvas) {
-        if (rippleNodeId == 0) return
-        if (!isRippleTargetLive(scene, rippleNodeId, rippleNodeGen, renderRootOverride)) {
-            clearPressRipple()
-            return
-        }
-        if (!ripple.draw(canvas)) {
-            rippleNodeId = 0
-            rippleNodeGen = 0
         }
     }
 
@@ -751,7 +729,7 @@ class ExactCanvasView(
         if ((!allowCovered && node.isCovered) || (node.isDialogRoot && !allowDialogRoot) ||
             node.opacity <= 0f || node.id == gestures.hiddenReorderRowId ||
             (primitives.isInvisibleLeaf(node) && !(CANVAS_KEYFRAMES && scene.keyframes.hasExits(node.id)))) return
-        if (CANVAS_KEYFRAMES) scene.keyframes.painted(node, this)
+        if (CANVAS_KEYFRAMES && true) scene.keyframes.painted(node, this)
         val gt = gestures.transformFor(node.id)
         val colEntry = scene.columnOf(node.id)
         val colOffsetXPx = (colEntry?.colX ?: 0f) * density
@@ -782,7 +760,8 @@ class ExactCanvasView(
             wPx >= 1f &&
             hPx >= 1f &&
             wPx <= MAX_RENDER_NODE_PX &&
-            hPx <= MAX_RENDER_NODE_PX
+            hPx <= MAX_RENDER_NODE_PX &&
+            !ripple.bypassCache(node.id)
 
         if (shouldCache) {
             val rn = node.recordLayer(parentXPx + xPx, parentYPx + yPx, wPx, hPx) { rec, px, py ->
@@ -1067,7 +1046,14 @@ class ExactCanvasView(
             primitives.drawBorders(canvas, node, wPx, hPx, hasRadius)
         }
 
-        if (alphaSave >= 0) canvas.restoreToCount(alphaSave)
+        // An unstyled control's Material state layer sits over its base paint.
+        // An authored feedback layer shares the pressed opacity group.
+        val grouped = CANVAS_PRESS && ripple.feedbackActive
+        if (!grouped && alphaSave >= 0) canvas.restoreToCount(alphaSave)
+        if (ripple.isActive && !suppressVideoPunch) {
+            ripple.drawLocal(canvas, node, wPx, hPx)
+        }
+        if (grouped && alphaSave >= 0) canvas.restoreToCount(alphaSave)
     }
 
     private fun invokePreLayerPunch(
@@ -1143,6 +1129,10 @@ class ExactCanvasView(
                     return true
                 }
             }
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
+            cancelActivePress()
+            if (!surfaceActive || !isAnnouncementSurfaceActive()) return false
         }
         if (CANVAS_SELECTION && action != MotionEvent.ACTION_DOWN && selectionTouch(event)) return true
         // The controller retires its owner on lift. Keep the id for the canvas release.
@@ -1234,28 +1224,14 @@ class ExactCanvasView(
                 }
                 val pressed = scene.nodes[downTargetId]
                 if (downTargetId != 0 && pressed != null && hits.pressableW > 0f && hits.pressableH > 0f) {
-                    rippleNodeId = downTargetId
-                    rippleNodeGen = downTargetGen
-                    rippleCorners[0] = pressed.radiusTL * density
-                    rippleCorners[1] = pressed.radiusTR * density
-                    rippleCorners[2] = pressed.radiusBR * density
-                    rippleCorners[3] = pressed.radiusBL * density
-                    ripple.press(
-                        hits.pressableTouchX * density,
-                        hits.pressableTouchY * density,
-                        hits.pressableX * density,
-                        hits.pressableY * density,
-                        hits.pressableW * density,
-                        hits.pressableH * density,
-                        rippleCorners,
-                        primitives.contentColour(scene, pressed, ink()),
-                        transform = gestures.transformFor(downTargetId),
-                        inScroller = activeScrollId != 0,
-                    )
+                    ripple.press(pressed, hits, primitives.contentColour(scene, pressed, ink()))
                 }
                 return true
             }
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> return true
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                cancelActivePress()
+                return true
+            }
             MotionEvent.ACTION_MOVE -> {
                 val starting = !dragging
                 val totalDx = abs(x - downX)
@@ -1307,7 +1283,7 @@ class ExactCanvasView(
             MotionEvent.ACTION_UP -> {
                 if (draggingScroll) {
                     releaseScroll(owner, index)
-                } else if (shouldFirePressOnUp(
+                } else if (ripple.live() && shouldFirePressOnUp(
                         dragging = dragging,
                         downTargetId = downTargetId,
                         downTargetGen = downTargetGen,
@@ -1321,8 +1297,8 @@ class ExactCanvasView(
                 ) {
                     ripple.release()
                     onPress(downTargetRev, downTargetId, downTargetGen)
-                } else if (downTargetId != 0 && rippleNodeId == downTargetId) {
-                    clearPressRipple()
+                } else {
+                    cancelActivePress()
                 }
                 finishTouch()
                 return true
@@ -1395,6 +1371,11 @@ class ExactCanvasView(
         ax.syncTrackingBeforeDelta()
     }
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) cancelActivePress()
+    }
+
     fun onSurfaceActivityChanged(active: Boolean) {
         surfaceActive = active
         if (!active) cancelInteraction()
@@ -1437,7 +1418,6 @@ class ExactCanvasView(
         if (CANVAS_KEYFRAMES) scene.keyframes.detach(this)
         cancelInteraction()
         if (ExactPredictiveBack.ENABLED) cancelPredictiveBackImmediate(clearGestureFence = true)
-        clearPressRipple()
         ax.detach()
         super.onDetachedFromWindow()
         symbols.clear()

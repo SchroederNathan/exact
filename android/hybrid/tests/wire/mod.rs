@@ -58,6 +58,7 @@ pub struct Node {
     pub max_lines: u32,
     pub pointer_none: bool,
     pub opacity: Option<f32>,
+    pub press: Option<(u32, f32, f32, u32)>,
     #[cfg(all(exact_native, exact_android_keyframes))]
     pub keyframes: Option<String>,
     pub children: Vec<u32>,
@@ -240,6 +241,7 @@ impl Mirror {
                 }
             }
             if mask & MASK_PAINT != 0 {
+                node.press = None;
                 node.background = r.u32();
                 r.take(16);
                 node.border_colors = [r.u32(), r.u32(), r.u32(), r.u32()];
@@ -540,6 +542,19 @@ impl Mirror {
                     exact_scene::motion::decode_base64_wire(&list).unwrap();
                     self.nodes.get_mut(&id).unwrap().keyframes = Some(list);
                 }
+            }
+        }
+        if bytes[r.at..].starts_with(b"EXPF") {
+            r.u32();
+            let count = r.u32();
+            assert_ne!(count, 0);
+            for _ in 0..count {
+                let id = r.u32();
+                assert_ne!(masks[&id] & MASK_PAINT, 0);
+                let node = self.nodes.get_mut(&id).unwrap();
+                assert_eq!(node.generation, r.u32());
+                assert!(node.press.is_none());
+                node.press = Some((r.u32(), r.f32(), r.f32(), r.u32()));
             }
         }
         let mut reveals = Vec::new();
