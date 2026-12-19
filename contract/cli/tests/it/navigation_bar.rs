@@ -223,6 +223,19 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
         crate::warnings::warned(&route(&extra)),
         [("lower-header-unplaced".to_string(), 16)]
     );
+    let divider = "  text \"Build\" role=\"heading\"\n  view background-color=\"-exact-system-blue\" height=1";
+    assert_eq!(crate::warnings::warned(&route(divider)), []);
+    for group in [
+        "  column background-color=\"-exact-system-blue\"\n    text \"Space\" visibility=\"hidden\"",
+        "  column\n    view background-color=\"-exact-system-blue\"\n      text \"Space\" visibility=\"hidden\"",
+    ] {
+        let header = format!("  text \"Build\" role=\"heading\"\n{group}");
+        assert_eq!(
+            crate::warnings::warned(&route(&header)),
+            [("lower-header-unplaced".to_string(), 13)],
+            "{group}"
+        );
+    }
     let nested = "  column\n    view\n      text \"Space\" visibility=\"hidden\"\n";
     assert_eq!(crate::warnings::warned(&route(&with_button(nested))), []);
     let src = route(&with_button("  text \"Inbox\"\n"));

@@ -123,11 +123,12 @@ fn holds_placed(node: &Node, needs_subtitle: bool, styles: &[StyleDecl]) -> bool
 }
 
 fn spacer(node: &Node, styles: &[StyleDecl]) -> bool {
-    kids(node).iter().all(|child| match part(child, styles) {
-        Part::Hidden => true,
-        Part::Box if !filled(child) => spacer(child, styles),
-        _ => false,
-    })
+    !filled(node)
+        && kids(node).iter().all(|child| match part(child, styles) {
+            Part::Hidden => true,
+            Part::Box => spacer(child, styles),
+            _ => false,
+        })
 }
 
 fn holds_heading(node: &Node, styles: &[StyleDecl]) -> bool {
@@ -366,7 +367,7 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
             Part::Box if holds_placed(node, bar.passed && !bar.subtitle, styles) => {
                 walk(node, bar, styles)
             }
-            Part::Box if spacer(node, styles) => {}
+            Part::Box if kids(node).is_empty() || spacer(node, styles) => {}
             Part::Box => bar.unplaced.push((span, "this box".into())),
             // Drawn in the title, before or after its text.
             Part::Other if glyphs && symbol(node) && !filled(node) => {}
