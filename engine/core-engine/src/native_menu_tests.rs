@@ -1,7 +1,7 @@
 #[test]
 fn bar_menu_projects_checked_rows_and_routes_the_selected_press() {
     use crate::failure_tests::{Host, Op};
-    let plan=contract::compile(r#"routes nav:
+    let source = r#"routes nav:
   home "/"
   detail "/detail"
 component App:
@@ -25,7 +25,30 @@ component App:
                 text i
           button press=next testId="next":
             text "Next"
-"#).unwrap();
+"#;
+    let menu = source.replace(r#"h2 "Page""#, "view");
+    for (place, legal) in [("header:", false), ("column id=", true)] {
+        let fixture = menu.replace(
+            place,
+            &format!("Space()\n          Space()\n          {place}"),
+        ) + "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
+        let plan = contract::compile(&fixture).unwrap();
+        assert_eq!(plan.component_uses.len(), 2);
+        let mut host = Host::new(&plan);
+        let opened = host.apply(&Op::Open("/"));
+        let taken = host.apply(&Op::Present);
+        if legal {
+            assert!(taken.starts_with("taken"), "{opened}, {taken}");
+            let button = host.node("open");
+            assert!(host.scene.row::<exact_scene::ChromeItem>(button).is_some());
+        } else {
+            assert!(
+                format!("{opened}, {taken}").contains(super::POPOVER_ERR),
+                "{opened}, {taken}"
+            );
+        }
+    }
+    let plan = contract::compile(source).unwrap();
     let mut h = Host::new(&plan);
     let opened = h.apply(&Op::Open("/"));
     let taken = h.apply(&Op::Present);

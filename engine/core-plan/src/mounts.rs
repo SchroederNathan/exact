@@ -11,7 +11,7 @@ use exact_plan::{
 /// Nodes above a mounted site, including the starting node. A definition can
 /// mount at every use. A fill mounts only at the outlets of its own caller.
 pub fn ancestor_nodes(p: &Plan, start: Option<NodesId>, start_arm: Option<ArmsId>) -> Vec<NodesId> {
-    Mounts::<{ u32::MAX }>::new(p).ancestors_until(start, start_arm, None, |_| false)
+    Mounts::<{ u32::MAX }>::new(p).ancestors_until(start, start_arm, None, |_, _| false)
 }
 
 /// A region, call or outlet can add children even when its first mount is empty.
@@ -23,28 +23,23 @@ pub fn mount_parents(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
         .chain(p.component_slots.iter().filter_map(|s| s.parent))
 }
 
-/// Every possible direct child, and the declarations with more than one parent.
-/// Nested calls may give a shared declaration a path back to itself.
-pub fn mounted_children(p: &Plan) -> (Vec<Vec<NodesId>>, BTreeSet<NodesId>) {
+/// Visit each possible (child, parent, order) in child declaration order.
+/// The order belongs to the site that attaches the child to that parent.
+/// Several calls can attach one declaration to the same parent.
+pub fn visit_child_sites(p: &Plan, mut visit: impl FnMut(NodesId, NodesId, u32)) {
     let mounts = Mounts::<{ u32::MAX }>::new(p);
-    let mut children = vec![Vec::new(); p.nodes.len()];
-    let mut shared = BTreeSet::new();
     for (i, n) in p.nodes.iter().enumerate() {
         let child = NodesId(i as u32);
-        if let Some(parent) = enclosing_row(p, &n) {
-            children[parent.0 as usize].push(child);
-        } else if n.arm.is_some() && !p.component_defs.is_empty() {
+        if let Some(parent) = n.parent {
+            visit(child, parent, n.order);
+        } else if n.arm.is_some() {
             mounts.calls.get_or_init(|| Calls::new(p));
-            let parents = mounts.ancestors_until(None, n.arm, None, |_| true);
-            if parents.len() > 1 {
-                shared.insert(child);
-            }
-            for parent in parents {
-                children[parent.0 as usize].push(child);
-            }
+            mounts.ancestors_until(None, n.arm, None, |parent, order| {
+                visit(child, parent, order);
+                true
+            });
         }
     }
-    (children, shared)
 }
 
 /// A component body can be entered by several definitions. A fill can also
@@ -169,7 +164,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
             return !carriers[p.arm(root).region.0 as usize];
         };
         *entries.independent.get_or_init(|| {
-            let parents = self.ancestors_until(None, Some(root), None, |_| true);
+            let parents = self.ancestors_until(None, Some(root), None, |_, _| true);
             !parents.is_empty() && parents.into_iter().all(independent)
         })
     }
@@ -181,7 +176,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         start: Option<NodesId>,
         start_arm: Option<ArmsId>,
         first: Option<NodeType>,
-        boundary: impl Fn(&NodesRow) -> bool,
+        mut boundary: impl FnMut(NodesId, u32) -> bool,
     ) -> Vec<NodesId> {
         let p = self.plan;
         // A fill must return to its own definition with the same first-node requirement.
@@ -192,8 +187,8 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         let mut waiting = BTreeMap::new();
         let mut out = Vec::new();
         let mut stack = Vec::new();
-        let mut initial = Some((start, start_arm, None::<Outlet>, first.is_some()));
-        while let Some((node, arm, path, pending)) = initial.take().or_else(|| stack.pop()) {
+        let mut initial = Some((start, start_arm, None::<Outlet>, first.is_some(), 0));
+        while let Some((node, arm, path, pending, order)) = initial.take().or_else(|| stack.pop()) {
             if let Some(id) = node {
                 let n = p.node(id);
                 if pending && NodeType::from_wire(n.node_type) != first {
@@ -202,8 +197,8 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 if seen.insert(id) {
                     out.push(id);
                 }
-                if !boundary(&n) && nodes.insert((id, path)) {
-                    stack.push((n.parent, n.arm, path, false));
+                if !boundary(id, order) && nodes.insert((id, path)) {
+                    stack.push((n.parent, n.arm, path, false, n.order));
                 }
                 continue;
             }
@@ -213,7 +208,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
             }
             let r = p.region(p.arm(arm).region);
             if r.parent.is_some() || r.arm.is_some() {
-                stack.push((r.parent, r.arm, path, pending));
+                stack.push((r.parent, r.arm, path, pending, r.order));
                 continue;
             }
             if const { SELECT & crate::COMPONENTS == 0 } {
@@ -226,21 +221,22 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
             {
                 for u in &p.component_uses {
                     if p.component_def(u.def).arm == arm {
-                        stack.push((u.parent, u.arm, None, pending));
+                        stack.push((u.parent, u.arm, None, pending, u.order));
                     }
                 }
                 continue;
             }
             if let Some(owner) = path.filter(|&(def, _)| p.component_def(def).arm == arm) {
-                for &(parent, arm, outer) in &waiting[&owner] {
-                    stack.push((parent, arm, outer, pending));
+                for &(parent, arm, outer, order) in &waiting[&owner] {
+                    stack.push((parent, arm, outer, pending, order));
                 }
             }
             let calls = self.calls.get_or_init(|| Calls::new(p));
             let Some(entries) = calls.entries.get(&arm) else {
                 continue;
             };
-            let mut follow = |u: &ComponentUsesRow| stack.push((u.parent, u.arm, path, pending));
+            let mut follow =
+                |u: &ComponentUsesRow| stack.push((u.parent, u.arm, path, pending, u.order));
             if let Some((owner, _)) = path {
                 // Each fill returns to its own caller above. Only other linked
                 // definitions can also forward this outlet through their body.
@@ -274,14 +270,14 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 if uses.is_empty() {
                     for s in &calls.outlets[&u.def] {
                         if calls.carries(p, s.arm, u.def) {
-                            stack.push((s.parent, s.arm, Some(outlet), pending));
+                            stack.push((s.parent, s.arm, Some(outlet), pending, s.order));
                         }
                     }
                 }
-                uses.push((u.parent, u.arm, path));
+                uses.push((u.parent, u.arm, path, u.order));
                 for remaining in [false, true] {
                     if arms.contains(&(definition, Some(outlet), remaining)) {
-                        stack.push((u.parent, u.arm, path, remaining));
+                        stack.push((u.parent, u.arm, path, remaining, u.order));
                     }
                 }
             }

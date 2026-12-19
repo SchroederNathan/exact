@@ -54,7 +54,7 @@ pub(super) fn native_paragraph<const SELECT: u32>(
             .map(|r| r.node)
             .collect()
     });
-    for at in mounts.ancestors_until(Some(id), None, None, |_| false) {
+    for at in mounts.ancestors_until(Some(id), None, None, |_, _| false) {
         let node = p.node(at);
         if promoted.contains(&at.0)
             || (at != id

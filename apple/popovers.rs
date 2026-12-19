@@ -95,6 +95,35 @@ fn collect_alertdialog_popover_targets(plan: &Plan) -> Vec<(String, TargetScope)
     candidates
 }
 
+// A declaration can mount more than once. The earliest possible attachment
+// decides whether it can precede the header. At equal orders the renderer
+// visits regions, calls and outlets before direct nodes.
+fn menu_children(plan: &Plan) -> (Vec<Vec<NodesId>>, BTreeSet<NodesId>) {
+    let mut children = vec![Vec::<(u32, bool, NodesId)>::new(); plan.nodes.len()];
+    let mut shared = BTreeSet::new();
+    let mut previous = None;
+    exact_core_plan::visit_child_sites(plan, |child, parent, order| {
+        if previous.is_some_and(|(id, site)| id == child && site != parent) {
+            shared.insert(child);
+        }
+        previous = Some((child, parent));
+        let siblings = &mut children[parent.0 as usize];
+        if let Some(last) = siblings.last_mut().filter(|last| last.2 == child) {
+            last.0 = last.0.min(order);
+        } else {
+            siblings.push((order, plan.node(child).parent.is_some(), child));
+        }
+    });
+    let children = children
+        .into_iter()
+        .map(|mut siblings| {
+            siblings.sort_unstable();
+            siblings.into_iter().map(|(_, _, child)| child).collect()
+        })
+        .collect();
+    (children, shared)
+}
+
 /// A native bar presents flat actions. A link can open a submenu. A repeated route
 /// can have several live instances, each with the same local menu id.
 pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTreeSet<NodesId> {
@@ -113,7 +142,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     let word =
         |n, prop| last_prop(plan, &plan.node(n), prop).and_then(|b| single_constant_word(plan, &b));
     let has = |n, prop| last_prop(plan, &plan.node(n), prop).is_some();
-    let (by_parent, shared) = exact_core_plan::mounted_children(plan);
+    let (by_parent, shared) = menu_children(plan);
     let children = |id: NodesId| by_parent[id.0 as usize].iter().copied();
     let standalone = |id| {
         ![Commandfor, Command, ContextPopover, Popover, Href]

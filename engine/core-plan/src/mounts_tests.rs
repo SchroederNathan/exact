@@ -50,7 +50,7 @@ fn a_single_parent_query_allocates_nothing_for_unrelated_calls_without_fills() {
 }
 
 #[test]
-fn a_menu_reads_all_mounted_children_with_one_component_index() {
+fn a_menu_reads_all_child_sites_with_one_component_index() {
     let measure = |count| {
         let calls = "          Panel():\n            text \"Reserved\" visibility=\"hidden\"\n"
             .repeat(count);
@@ -82,9 +82,13 @@ component App:
         assert_eq!(plan.component_uses.len(), count);
         let outlet = plan.component_slots[0].parent.unwrap();
         let (_, bytes) = state::work_tests::allocation_work(|| {
-            let (children, shared) = mounted_children(&plan);
-            assert!(shared.is_empty());
-            assert_eq!(children[outlet.0 as usize].len(), count);
+            let mut seen = BTreeSet::new();
+            visit_child_sites(&plan, |child, parent, _| {
+                if parent == outlet {
+                    assert!(seen.insert(child));
+                }
+            });
+            assert_eq!(seen.len(), count);
         });
         println!("menu with {count} fills allocated {bytes} bytes");
         bytes

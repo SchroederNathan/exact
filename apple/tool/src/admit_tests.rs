@@ -865,6 +865,31 @@ component App:
         r#"role="menu" position-area="right span-bottom" testId"#,
     );
     let header = |spacer: &str| untitled.replace(r#"h2 "Page""#, spacer);
+    let menu = header("view");
+    for (place, legal) in [("header:", false), ("column id=", true)] {
+        for calls in [
+            "Space()\n          Space()",
+            "if true:\n            Space()\n            Space()",
+        ] {
+            let fixture = menu.replace(place, &format!("{calls}\n          {place}"))
+                + "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
+            let (dir, plan) = compile_ios_plan(&fixture);
+            assert_eq!(plan.component_uses.len(), 2);
+            let stamped = exact_apple_stamp::popovers::inspect(&plan, |_, _| false);
+            let admitted = admit_ios_plan(&plan, dir.path(), false);
+            assert_eq!(
+                (stamped.refused.is_empty(), admitted.is_ok()),
+                (legal, legal),
+                "before {place}, {calls:?}: {admitted:?}"
+            );
+            if !legal {
+                assert!(admitted
+                    .unwrap_err()
+                    .iter()
+                    .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+            }
+        }
+    }
     let hidden = header(r#"text "Space" visibility="hidden""#);
     for child in [
         "text \"Visible\"",
@@ -932,9 +957,14 @@ component App:
     ) + "\ncomponent Panel:\n  slot\n  view:\n    column:\n      children\n";
     let (dir, plan) = compile_ios_plan(&nested);
     assert_eq!(plan.component_uses.len(), 2);
-    let (children, shared) = exact_core_plan::mounted_children(&plan);
     let panel = plan.component_slots[0].parent.unwrap();
-    assert!(shared.contains(&panel) && children[panel.0 as usize].contains(&panel));
+    let mut parents = std::collections::BTreeSet::new();
+    exact_core_plan::visit_child_sites(&plan, |child, parent, _| {
+        if child == panel {
+            parents.insert(parent);
+        }
+    });
+    assert!(parents.len() > 1 && parents.contains(&panel));
     assert!(exact_apple_stamp::popovers::inspect(&plan, |_, _| false)
         .menus
         .is_empty());

@@ -204,7 +204,8 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
 fn grouped_inline_run<const SELECT: u32>(mounts: &Mounts<'_, SELECT>, node: &NodesRow) -> bool {
     let p = mounts.plan;
     use NodeType::{Control, List, Pressable, ScrollView, TextInput, View};
-    let boundary = |n: &NodesRow| {
+    let boundary = |id, _| {
+        let n = &p.node(id);
         selection_boundary(p, n).is_some()
             || match NodeType::from_wire(n.node_type) {
                 Some(View) => crate::sites::press_handler(p, n),
