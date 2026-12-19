@@ -18,18 +18,7 @@ pub fn at(p: &Plan, id: exact_plan::NodesId) -> bool {
         .any(|b| declaration(&p.binding(b)))
 }
 
-/// The build-time style check runs before plan admission verifies the child lists.
-pub fn carried(p: &Plan, n: &NodesRow, b: &BindingsRow) -> bool {
-    declaration(b) && hidden_label(p, n)
-}
-
-/// A paragraph can draw its descendants' glyphs. Only an independent label
-/// can suppress all of its drawing and accessibility rows at its own site.
-pub fn hidden_label(p: &Plan, n: &NodesRow) -> bool {
-    admits_label::<{ u32::MAX }>(p, n)
-}
-
-pub(super) fn admits_label<const SELECT: u32>(p: &Plan, n: &NodesRow) -> bool {
+pub(super) fn passive_hidden_text(p: &Plan, n: &NodesRow) -> bool {
     if n.node_type != NodeType::Text as u8 || n.handlers.len != 0 {
         return false;
     }
@@ -52,19 +41,5 @@ pub(super) fn admits_label<const SELECT: u32>(p: &Plan, n: &NodesRow) -> bool {
             }
         }
     }
-    let independent = |id| {
-        let kind = p.node(id).node_type;
-        kind == NodeType::View as u8 || kind == NodeType::ScrollView as u8
-    };
-    hidden
-        && text
-        && match crate::sites::enclosing_row(p, n) {
-            Some(parent) => independent(parent),
-            None if n.arm.is_none() => true,
-            None if SELECT & crate::COMPONENTS != 0 => {
-                let parents = crate::sites::ancestors_until(p, None, n.arm, None, |_| true);
-                !parents.is_empty() && parents.into_iter().all(independent)
-            }
-            None => false,
-        }
+    hidden && text
 }

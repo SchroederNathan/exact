@@ -762,7 +762,9 @@ A literal `visibility="hidden"` on a noninteractive text leaf preserves text mea
 
 Admission follows enclosing regions to the nearest parent node at every component call and slot outlet that can mount the label. A shared label needs at least one parent, and every parent must be a view or scroll view. One inline use would let a paragraph draw the hidden text.
 
-Definitions that share a body can have different outlets. The walk tracks the definition that owns each outlet so it can return to the calls that supplied the fill. A forwarding arm can also serve as a separate component body. Its calls can still mount the label when the forwarding outlet is absent.
+An outlet reads the fill of the nearest call of its own definition. A nested component retains that caller only when it has lazy arguments or a reachable fill. A fill runs in the scope of the call that supplied it. These rules also apply when two definitions share a body or a forwarding arm doubles as a body.
+
+Admission and each UIKit preflight index calls and outlets once, on the first shared label that needs them. Labels in the same arm share the parent check. Each declaration still needs its own value and leaf checks. `hidden_labels_share_the_component_index_across_fills` compares the additional allocation for 64 and 4,096 fills against the same plans with visible labels.
 
 Conditional and keyed rows use the same projection each time they mount. A scroll view counts the hidden frames in its content extent, including the last frame. Removing two hidden labels of 24 points each moves the footer up by 48 points. Remounting them restores both the footer position and the scroll range through its bottom edge. UIKit reads the extent from the scene. Hiding a label alone selects no appearance code.
 

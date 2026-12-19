@@ -3,6 +3,75 @@ use exact_core_plan::vocab::NodeType;
 use exact_plan::{ComponentDefsId, ComponentUsesId, NodesId};
 
 #[test]
+fn a_region_without_a_container_reports_only_its_missing_container() {
+    for region in ["if true", "for i in range(2) key=i"] {
+        let mut plan = compile(&format!(
+            "component App:\n  view:\n    column:\n      {region}:\n        text \"Reserved\" visibility=\"hidden\"\n"
+        ));
+        plan.regions[0].parent = None;
+        let wire = Plan::decode(&plan.encode()).unwrap();
+        assert_eq!(
+            admit(&wire).unwrap().missing,
+            [("regions.container".to_owned(), 1)].into(),
+            "{region}"
+        );
+    }
+}
+
+#[test]
+fn a_linked_call_sharing_the_outlet_owners_body_can_mount_the_same_fill() {
+    let mut plan = contract::compile_at_tier(
+        r#"component App:
+  view:
+    column:
+      Panel(more=true):
+        text "Reserved" visibility="hidden"
+      Panel(more=false)
+      Stub(more=false)
+      Stub(more=true)
+component Panel(more: bool):
+  slot
+  view:
+    column:
+      children
+      if more:
+        view:
+          Stub(more=false)
+component Stub(more: bool):
+  view:
+    text (more ? "More" : "Less")
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    let slot = &mut plan.component_slots[0];
+    let panel = slot.def;
+    let body = plan.component_defs[panel.0 as usize].clone();
+    let owner = ComponentDefsId(plan.component_defs.len() as u32);
+    plan.component_defs.push(body);
+    // Both definitions read the same body. Only the outer one owns this outlet.
+    slot.def = owner;
+    slot.parent = None;
+    slot.order = 1;
+    let outer = plan
+        .component_use_frames
+        .iter()
+        .find(|f| f.slot_arm.is_some())
+        .unwrap()
+        .use_id;
+    plan.component_uses[outer.0 as usize].def = owner;
+    let inner = plan
+        .component_uses
+        .iter_mut()
+        .find(|u| u.arm.is_some())
+        .unwrap();
+    let parent = inner.parent.unwrap();
+    inner.def = panel;
+    plan.component_def_frames.retain(|f| f.def != panel);
+    check_forwarded_mounts(&plan, parent, 2);
+}
+
+#[test]
 fn hidden_text_requires_an_independent_label_at_every_component_mount() {
     let body = compile(
         r#"component App:
@@ -19,6 +88,17 @@ component Reserved:
     assert_eq!(body.component_defs.len(), 1);
     assert_eq!(body.component_uses.len(), 2);
     check_parents(&body, body.component_uses[1].parent.unwrap());
+
+    let mut unused = body;
+    unused.component_uses.clear();
+    let unused = Plan::decode(&unused.encode()).unwrap();
+    assert_eq!(
+        admit(&unused)
+            .unwrap()
+            .missing
+            .get("value.style.visibility"),
+        Some(&1)
+    );
 }
 
 #[test]
@@ -41,6 +121,17 @@ component Panel:
     assert_eq!(fill.component_uses.len(), 2);
     let outlet = fill.component_slots[0].parent.unwrap();
     check_parents(&fill, outlet);
+
+    let mut unused = fill.clone();
+    unused.component_slots.clear();
+    let unused = Plan::decode(&unused.encode()).unwrap();
+    assert_eq!(
+        admit(&unused)
+            .unwrap()
+            .missing
+            .get("value.style.visibility"),
+        Some(&1)
+    );
 
     // The wire can share both arms while keeping the two outlets distinct.
     let nested = fill
@@ -72,6 +163,27 @@ component Panel:
 }
 
 #[test]
+fn a_shared_hidden_binding_still_checks_the_owner_of_each_use() {
+    let mut plan = compile(
+        r#"component App:
+  view:
+    column:
+      text "Reserved" visibility="hidden"
+      text "Paragraph":
+        text "Inline"
+"#,
+    );
+    assert_eq!(plan.nodes.len(), 4);
+    let leaf = plan.node(NodesId(1)).bindings;
+    plan.nodes.to_mut()[3].bindings = leaf;
+    let wire = Plan::decode(&plan.encode()).unwrap();
+    assert_eq!(
+        admit(&wire).unwrap().missing.get("value.style.visibility"),
+        Some(&1)
+    );
+}
+
+#[test]
 fn a_forwarded_outlet_can_also_mount_in_a_component_body() {
     let mut plan = compile(
         r#"component App:
@@ -80,6 +192,7 @@ fn a_forwarded_outlet_can_also_mount_in_a_component_body() {
       Panel():
         text "Reserved" visibility="hidden"
       Panel()
+      view
 component Panel:
   slot
   view:
@@ -116,8 +229,22 @@ component Relay:
     outlet.def = ComponentDefsId(plan.component_defs.len() as u32);
     plan.component_uses[caller].def = outlet.def;
     plan.component_defs.push(body);
+    // Without its own outlet the second call drops its fill and the link to Panel.
+    check_forwarded_mounts(&plan, parent, 1);
     plan.component_slots.push(outlet);
-    check_forwarded_mounts(&plan, parent);
+    check_forwarded_mounts(&plan, parent, 2);
+
+    // The same linked call outside Panel cannot see Panel's outlet.
+    let mut outside = plan.clone();
+    let other = outside
+        .nodes
+        .iter()
+        .position(|n| n.arm.is_none() && n.parent.is_some())
+        .unwrap();
+    let other = NodesId(other as u32);
+    outside.component_uses[caller].arm = None;
+    outside.component_uses[caller].parent = Some(other);
+    check_forwarded_mounts(&outside, other, 1);
 
     // Moving the first outlet to Panel leaves the forwarding arm live only as a body.
     let first = plan
@@ -133,10 +260,10 @@ component Relay:
     slot.def = owner;
     slot.arm = first.arm;
     slot.parent = first.parent;
-    check_forwarded_mounts(&plan, parent);
+    check_forwarded_mounts(&plan, parent, 2);
 }
 
-fn check_forwarded_mounts(plan: &Plan, parent: NodesId) {
+fn check_forwarded_mounts(plan: &Plan, parent: NodesId, expected: usize) {
     let wire = Plan::decode(&plan.encode()).unwrap();
     let session = super::boot(
         &wire,
@@ -149,8 +276,16 @@ fn check_forwarded_mounts(plan: &Plan, parent: NodesId) {
     let mounts = (0..scene.len())
         .filter(|&i| scene.node_at(i).unwrap().text == "Reserved")
         .count();
-    assert_eq!(mounts, 2);
-    check_parents(&wire, parent);
+    assert_eq!(mounts, expected);
+    if mounts == 2 {
+        check_parents(&wire, parent);
+    } else {
+        let mut sibling = wire.clone();
+        sibling.nodes.to_mut()[parent.0 as usize].node_type = NodeType::Text as u8;
+        let sibling = Plan::decode(&sibling.encode()).unwrap();
+        assert_eq!(admit(&sibling).unwrap().missing, Default::default());
+        exact_core_link::emit_uikit(&sibling, false, false, true, false).unwrap();
+    }
 }
 
 fn check_parents(plan: &Plan, parent: NodesId) {
@@ -158,7 +293,12 @@ fn check_parents(plan: &Plan, parent: NodesId) {
     for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
         emit(plan, false, false, true, false).unwrap();
     }
-    for kind in [NodeType::Text, NodeType::Pressable, NodeType::List] {
+    for kind in [
+        NodeType::Text,
+        NodeType::Pressable,
+        NodeType::Control,
+        NodeType::List,
+    ] {
         let mut nested = plan.clone();
         nested.nodes.to_mut()[parent.0 as usize].node_type = kind as u8;
         let nested = Plan::decode(&nested.encode()).unwrap();

@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn hidden_labels_share_the_component_index_across_fills() {
+    let measure = |count: usize, style: &str| {
+        let calls = format!("      Panel():\n        text \"Reserved\"{style}\n").repeat(count);
+        let source = format!(
+            "component App:\n  view:\n    column:\n{calls}component Panel:\n  slot\n  view:\n    column:\n      children\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let plan = Plan::decode(&plan.encode()).unwrap();
+        assert_eq!(plan.component_uses.len(), count);
+        assert_eq!(plan.component_use_frames.len(), count);
+        let links = Links {
+            property_mask: DYNAMIC.property_mask | HIDDEN_TEXT | COMPONENTS,
+            ..DYNAMIC
+        };
+        let (_, bytes) = state::work_tests::allocation_work(|| {
+            let report = links.admit(&plan).unwrap();
+            assert!(report.missing.is_empty(), "{:?}", report.missing);
+        });
+        bytes
+    };
+    let extra = |count| {
+        let visible = measure(count, "");
+        let hidden = measure(count, r#" visibility="hidden""#);
+        println!("{count} fills allocated {visible} bytes visible and {hidden} hidden");
+        hidden.saturating_sub(visible)
+    };
+    let small = extra(64);
+    let large = extra(4096);
+    assert!(large <= 2 * 64 * small, "{small} -> {large} bytes");
+}
+
+#[test]
 fn inspection_keeps_solver_caption_and_binding_refusals_in_wire_order() {
     let plan = contract::compile(
         r#"component App:

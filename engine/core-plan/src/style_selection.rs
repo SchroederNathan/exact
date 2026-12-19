@@ -144,10 +144,9 @@ pub(super) fn opt_out_row(style: u16) -> bool {
     support::unread_style::<{ support::PLAIN_TEXT_NONE }>(style)
 }
 
-/// Check selection and outline opt-outs for one host. Repeated declarations
-/// share a theme lookup per plan and a focus check per node.
+/// Share theme and component lookups across the style checks for one host.
 pub struct StyleOptOuts<'p, const SELECT: u32> {
-    plan: &'p Plan,
+    mounts: crate::sites::Mounts<'p>,
     host: AdmissionHost,
     unthemed: core::cell::OnceCell<bool>,
 }
@@ -155,19 +154,29 @@ pub struct StyleOptOuts<'p, const SELECT: u32> {
 impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
     pub fn new(plan: &'p Plan, host: AdmissionHost) -> Self {
         Self {
-            plan,
+            mounts: crate::sites::Mounts::new(plan),
             host,
             unthemed: core::cell::OnceCell::new(),
         }
     }
 
+    /// A paragraph can draw its descendants' glyphs. Only an independent label
+    /// can suppress its drawing and accessibility rows at its own site.
+    pub fn hidden_label(&self, node: &NodesRow) -> bool {
+        crate::visibility::passive_hidden_text(self.mounts.plan, node)
+            && self.mounts.independent::<SELECT>(node)
+    }
+
     /// `Some(true)` means the host already honours the opt-out. For `Some(false)`,
     /// admission must find a presenter or refuse the value. Unselected and
     /// unrelated rows return `None`.
-    pub fn for_node(&self, node: NodesRow) -> impl Fn(&BindingsRow) -> Option<bool> + '_ {
+    pub fn for_node(
+        &self,
+        node: NodesRow,
+    ) -> impl Fn(&BindingsRow) -> Option<bool> + use<'_, 'p, SELECT> {
         use AdmissionHost::{AppKit, UIKit};
         use NodeType::{Image, List, Pressable, ScrollView, Text, View};
-        let p = self.plan;
+        let p = self.mounts.plan;
         let passive = core::cell::LazyCell::new(move || passive(p, &node));
         move |b| {
             let selected = support::unread_style::<SELECT>(b.id);
@@ -187,7 +196,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
             }
             let excluded = match (self.host, kind) {
                 (AppKit, Some(View | Text | Image | ScrollView | List | Pressable)) => true,
-                (_, Some(Text)) => *passive && !grouped_inline_run(p, &node),
+                (_, Some(Text)) => *passive && !grouped_inline_run(&self.mounts, &node),
                 (_, Some(View)) => *passive,
                 _ => false,
             };
@@ -198,7 +207,8 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
 
 // UIKit collects a whole paragraph as one label. An exclusion on a run
 // cannot remove its substring from that label's selection document.
-fn grouped_inline_run(p: &Plan, node: &NodesRow) -> bool {
+fn grouped_inline_run(mounts: &crate::sites::Mounts<'_>, node: &NodesRow) -> bool {
+    let p = mounts.plan;
     use NodeType::{Control, List, Pressable, ScrollView, TextInput, View};
     let boundary = |n: &NodesRow| {
         selection_boundary(p, n).is_some()
@@ -208,7 +218,8 @@ fn grouped_inline_run(p: &Plan, node: &NodesRow) -> bool {
                 _ => false,
             }
     };
-    crate::sites::ancestors_until(p, node.parent, node.arm, Some(NodeType::Text), boundary)
+    mounts
+        .ancestors_until(node.parent, node.arm, Some(NodeType::Text), boundary)
         .into_iter()
         .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
 }

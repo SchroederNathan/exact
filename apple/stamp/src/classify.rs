@@ -1072,11 +1072,11 @@ pub fn uikit_style_nodes(
 }
 
 /// Both UIKit preflights reuse a node’s rotation check for its angle and axis.
-pub fn uikit_node_style<'p>(
+pub fn uikit_node_style<'p, 'plan>(
     plan: &'p Plan,
     site: NodesId,
-    opt_outs: &'p StyleOptOuts<'_, { u32::MAX }>,
-) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + 'p {
+    opt_outs: &'p StyleOptOuts<'plan, { u32::MAX }>,
+) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + use<'p, 'plan> {
     use exact_core_plan::presentation;
     let node = plan.node(site);
     let opt_out = opt_outs.for_node(node);
@@ -1106,7 +1106,7 @@ pub fn uikit_node_style<'p>(
             || exact_core_plan::selectable_group(plan, site, binding)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site))
-            || exact_core_plan::visibility::carried(plan, &node, binding)
+            || (exact_core_plan::visibility::declaration(binding) && opt_outs.hidden_label(&node))
             || (heading_only && has_heading(plan, &node));
         (name, carried)
     }
