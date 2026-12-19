@@ -2,14 +2,13 @@
 set -eu
 
 # Build a release ARM64 Android APK for any Exact Contract app using the hybrid HWUI host.
-# Usage: ./android/hybrid/build.sh <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--allow-cleartext] [--origin <from>=<to>]
 # `--origin` sends requests whose URL starts with <from> to <to> instead (a local replay server
 # reached through `adb reverse`). It is local-dev only: it needs `--allow-cleartext`, and the
 # verifier refuses the rewrite in a release APK. Without it the APK carries no rewrite.
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 if [ $# -lt 1 ]; then
-    echo "usage: $0 <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--allow-cleartext] [--origin <from>=<to>]" >&2
+    echo "usage: $0 <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--icon-resource <reference>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--allow-cleartext] [--origin <from>=<to>]" >&2
     exit 2
 fi
 
@@ -19,6 +18,7 @@ out_apk=""
 play_input=""
 pkg=""
 app_name=""
+icon_resource=""
 profile="web"
 use_core="0"
 force_tier2="0"
@@ -33,6 +33,7 @@ while [ $# -gt 0 ]; do
         --out) out_apk="$2"; shift 2 ;;
         --pkg) pkg="$2"; shift 2 ;;
         --name) app_name="$2"; shift 2 ;;
+        --icon-resource) icon_resource="$2"; shift 2 ;;
         --profile) profile="$2"; shift 2 ;;
         --core) use_core="1"; shift ;;
         --back-to-first-tab) back_to_first_tab="1"; shift ;;
@@ -1326,20 +1327,20 @@ else
 fi
 
 echo "[4/6] Packaging APK..."
-manifest="$root/android/hybrid/app/src/main/AndroidManifest.xml"
-if [ -f "$nv_stage/src/AndroidManifest.xml" ]; then
-    manifest="$nv_stage/src/AndroidManifest.xml"
-fi
+manifest="$nv_stage/src/AndroidManifest.xml"
+[ -f "$manifest" ] || manifest="$root/android/hybrid/app/src/main/AndroidManifest.xml"
 
-python3 - "$manifest" "$stage/AndroidManifest.xml" "$pkg" "$app_name" "$world_game" "$allow_cleartext" <<'PYEOF'
+python3 - "$manifest" "$stage/AndroidManifest.xml" "$pkg" "$app_name" "$world_game" "$allow_cleartext" "$icon_resource" <<'PYEOF'
 from pathlib import Path
 import sys
 from xml.sax.saxutils import quoteattr
-source, output, package, label, game, cleartext = sys.argv[1:]
+source, output, package, label, game, cleartext, icon = sys.argv[1:]
 xml = Path(source).read_text().replace('"EXACT_PACKAGE"', quoteattr(package))
 if game:
     xml = xml.replace('android:minSdkVersion="29"', 'android:minSdkVersion="33"')
     xml = xml.replace('<application', '<uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />\n    <application', 1)
+if icon:
+    xml = xml.replace('<application', '<application android:icon=' + quoteattr(icon), 1)
 if cleartext == '1':
     xml = xml.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
 Path(output).write_text(xml.replace('"EXACT_APP_NAME"', quoteattr(label)))
