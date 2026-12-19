@@ -705,7 +705,7 @@ async function idleEmulator() {
   const matches = devices.filter(d => /^emulator-\d+$/.test(d.serial()) && (!serial || d.serial() === serial));
   const device = matches.length === 1 ? matches[0] : null;
   for (const other of devices) if (other !== device) await other.close();
-  if (device && await chromeAvailable(device)) return device;
+  if (device && await chromeAvailable(device)) return {device};
   await device?.close();
   console.error('Android Chrome unavailable. Select one idle emulator with EXACT_ANDROID_SERIAL.');
   process.exit(77);
@@ -716,20 +716,62 @@ function reversePort(device, ...args) {
   if (result.exitCode !== 0) throw new Error(`adb reverse failed: ${result.stderr.toString()}`);
 }
 
-async function compareAndroid(device) {
+async function chromePid(device) {
+  return (await device.shell('pidof com.android.chrome')).toString().trim();
+}
+
+function removeReverse(run) {
+  if (!run.port) return;
+  reversePort(run.device, '--remove', run.port);
+  run.port = null;
+}
+
+// Bun can time out a pending launch or page without running its finally block.
+// Keep the resources we own reachable from afterAll until each is released.
+async function closeAndroid(run, failures) {
+  const {device, marker} = run;
+  let {pid} = run;
+  try {
+    removeReverse(run);
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    // Playwright only removes the flags after connecting to Chrome.
+    if (marker && !pid) {
+      const owned = await device.shell(
+        `if grep -qF -- '${marker}' ${chromeFlags} 2>/dev/null; then rm ${chromeFlags} && pidof com.android.chrome; fi`,
+      );
+      pid = owned.toString().trim();
+    }
+    if (/^\d+$/.test(pid) && await chromePid(device) === pid) {
+      await device.shell('am force-stop com.android.chrome');
+    }
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await device.close();
+  } catch (error) {
+    failures.push(error);
+  }
+}
+
+async function compareAndroid(run) {
+  const {device} = run;
   // Playwright stops Chrome before launch. Check again after the publications build.
   if (!await chromeAvailable(device)) throw new Error('Android Chrome became busy during setup.');
-  const marker = `--exact-browser-test=${crypto.randomUUID()}`;
-  const chromePid = async () => (await device.shell('pidof com.android.chrome')).toString().trim();
-  let context, pid, releaseDiagnostic;
+  run.marker = `--exact-browser-test=${crypto.randomUUID()}`;
+  const context = await device.launchBrowser({args: [run.marker]});
+  let releaseDiagnostic;
   try {
-    context = await device.launchBrowser({args: [marker]});
-    pid = await chromePid();
-    expect(pid).toMatch(/^\d+$/);
+    run.pid = await chromePid(device);
+    expect(run.pid).toMatch(/^\d+$/);
     for (const mode of MODES) {
       const server = servers.get(mode);
       const port = 'tcp:' + new URL(server.origin).port;
       reversePort(device, '--no-rebind', port, port);
+      run.port = port;
       try {
         for (const seed of [null, 'android-platform-divergence']) {
           server.setSeed(seed);
@@ -757,27 +799,14 @@ async function compareAndroid(device) {
         }
       } finally {
         server.setSeed(null);
-        reversePort(device, '--remove', port);
+        removeReverse(run);
       }
     }
   } finally {
-    try {
-      await context?.close();
-    } finally {
-      // Playwright only removes the flags after connecting to Chrome.
-      if (!context) {
-        const owned = await device.shell(
-          `if grep -qF -- '${marker}' ${chromeFlags} 2>/dev/null; then rm ${chromeFlags} && pidof com.android.chrome; fi`,
-        );
-        pid = owned.toString().trim();
-      }
-      if (/^\d+$/.test(pid) && await chromePid() === pid) {
-        await device.shell('am force-stop com.android.chrome');
-      }
-    }
+    await context.close();
   }
   expect(releaseDiagnostic).toBeTruthy();
-  console.error(`seed refused: android-platform-divergence :: Android Chrome ${releaseDiagnostic}`);
+  run.diagnostic = releaseDiagnostic;
 }
 
 let tempDir, chromiumBrowser, peerBrowser, scriptExtractor, emulator;
@@ -816,6 +845,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const failures = [];
+  if (emulator) await closeAndroid(emulator, failures);
   for (const server of servers.values()) {
     try {
       await server.stop();
@@ -859,15 +889,11 @@ afterAll(async () => {
   };
   const [chromeFailures, peerFailures] = await Promise.all([closeChromiumChain(), closePeer()]);
   failures.push(...chromeFailures, ...peerFailures);
-  if (emulator) {
-    try {
-      await emulator.close();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, `multiple browser cleanup failures (${failures.length})`);
+  if (emulator?.diagnostic) {
+    console.error(`seed refused: android-platform-divergence :: Android Chrome ${emulator.diagnostic}`);
+  }
 }, 60000);
 
 test('comparator refuses same-engine UA, runtime errors, position/size/gap/NaN drift, keyboard reachability drift, and broken transcripts', async () => {
