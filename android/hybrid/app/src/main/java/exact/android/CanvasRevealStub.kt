@@ -8,6 +8,7 @@ import java.nio.ByteBuffer
 internal const val CANVAS_REVEALS = false
 typealias CanvasRevealState = PlacementOwner
 
+internal fun SceneState.revealMotion(id: Int): Any? = null
 internal fun SceneState.readReveals(buf: ByteBuffer) {}
 internal fun SceneState.applyReveals(view: ExactCanvasView?) {}
 internal fun SceneState.cancelReveals(view: ExactCanvasView) {}

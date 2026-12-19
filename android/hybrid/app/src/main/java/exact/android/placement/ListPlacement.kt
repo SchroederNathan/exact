@@ -69,6 +69,11 @@ internal class ListPlacement {
     private lateinit var send: (ListReport) -> Unit
     private lateinit var moved: (SceneNode) -> Unit
 
+    // Decoding an authored offset or a whole scene can cancel an animation before EXLP arrives.
+    fun deferRest() {
+        incoming = emptyMap()
+    }
+
     /** Decode a complete set, including mounts whose previous request was withdrawn.
      * Commit only after the rest of the publication has passed validation. */
     fun read(scene: SceneState, buf: ByteBuffer, renewed: Set<Int> = emptySet()) {
@@ -183,12 +188,13 @@ internal class ListPlacement {
 
     fun move(scene: SceneState, node: SceneNode, force: Boolean): Boolean {
         val state = mounts[node.id]?.takeIf { it.generation == node.generation } ?: return false
-        // Accessibility and reorder steps are discrete user scrolls.
-        val discrete = state.gesture == null
-        if (discrete) begin(scene, node.id, node)
+        // A reveal shares one gesture across its frames and leaves an active drag in charge.
+        val idle = state.gesture == null
+        val motion = if (CANVAS_REVEALS && idle) scene.revealMotion(node.id) else null
+        if (idle) begin(scene, node.id, motion ?: node)
         if (state.offset != node.scrollY) state.scrolled = true
         state.offset = node.scrollY
-        if (discrete) {
+        if (idle && motion == null) {
             rest(scene, node.id, node)
         } else if (state.liveReport == null &&
             shouldWakeForScroll(node.scrollY, node.quietLo, node.quietHi, force)

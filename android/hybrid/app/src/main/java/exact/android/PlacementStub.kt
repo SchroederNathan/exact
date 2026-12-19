@@ -8,6 +8,7 @@ typealias PlacementOwner = ScrollSnapHost
 internal val SceneState.placements get() = PlacementStub
 internal object PlacementStub {
     fun read(scene: SceneState, buf: ByteBuffer, renewed: Set<Int>) {}
+    fun deferRest() {}
     fun resetOnDecodeFailure() {}
     fun owns(node: SceneNode) = false
     fun commit(scene: SceneState) {}

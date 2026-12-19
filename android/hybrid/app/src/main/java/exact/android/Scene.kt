@@ -430,6 +430,7 @@ class SceneState : CanvasPanState() {
     }
 
     fun applyDelta(bytes: ByteArray): ByteBuffer? {
+        if (LIST_PLACEMENT && CANVAS_REVEALS) placements.deferRest()
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val previousGeneration = generation
         revision = buf.long

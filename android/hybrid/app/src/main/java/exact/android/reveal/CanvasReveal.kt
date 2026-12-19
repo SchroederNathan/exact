@@ -21,6 +21,8 @@ open class CanvasRevealState : PlacementOwner() {
     private var surface: ExactCanvasView? = null
     private val running = mutableMapOf<Int, Running>()
 
+    internal fun revealMotion(id: Int): Any? = running[id]?.takeIf { it.moveY }
+
     internal fun readReveals(buf: ByteBuffer) {
         pending = emptyList()
         if (!buf.hasRemaining()) return
@@ -102,6 +104,7 @@ open class CanvasRevealState : PlacementOwner() {
             override fun onAnimationEnd(animation: Animator) {
                 running.remove(id)
                 if (running.isEmpty()) surface = null
+                if (LIST_PLACEMENT) scene.placements.rest(scene, id, motion)
             }
         })
         animation.addUpdateListener {

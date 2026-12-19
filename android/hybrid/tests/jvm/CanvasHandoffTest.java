@@ -1,5 +1,6 @@
 package exact.android;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.view.MotionEvent;
@@ -478,6 +479,33 @@ final class CanvasHandoffTest {
         sent.clear();
     }
 
+    private void smoothPlacement(boolean cancel, boolean drag) {
+        addRevealTarget();
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        var finger = new Object();
+        if (drag) scene.getPlacements$main().begin(scene, 3, finger);
+        var request = ByteBuffer.allocate(28).putInt(0x314c5652).putInt(1)
+                .putInt(4).putInt(scene.getNodes().get(4).getGeneration()).putInt(16).putLong(0);
+        scene.readReveals$main(request.flip());
+        CanvasRevealKt.applyReveals(scene, canvas);
+        ValueAnimator.tick(.25f);
+        ValueAnimator.tick(.5f);
+        expect(list.getScrollY() == 120f && sent.stream().noneMatch(ListReport::getCompleted),
+                "scrollend before the animation ended " + sent);
+        if (cancel) scene.cancelReveals$main(canvas);
+        else ValueAnimator.tick(1f);
+        if (drag) {
+            expect(sent.stream().noneMatch(ListReport::getCompleted), "the reveal took over a drag");
+            scene.getPlacements$main().rest(scene, 3, finger);
+        }
+        var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
+        var epochs = sent.stream().filter(r -> Integer.valueOf(0).equals(r.getSequence()))
+                .map(ListReport::getEpoch).toList();
+        expect(ends.equals(List.of(cancel ? 120f : 240f)) && epochs.equals(List.of(1, 1)) && reports.isEmpty(),
+                "unexpected reveal settlement " + sent);
+    }
+
     static void run() {
         new CanvasHandoffTest().swappedIndices();
         new CanvasHandoffTest().secondaryChanges();
@@ -509,6 +537,9 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().cancelledDrag();
         new CanvasHandoffTest().elementGlide(false);
         new CanvasHandoffTest().elementGlide(true);
+        new CanvasHandoffTest().smoothPlacement(false, false);
+        new CanvasHandoffTest().smoothPlacement(true, false);
+        new CanvasHandoffTest().smoothPlacement(false, true);
         VelocityTracker.yForTest.clear();
         System.out.println("CanvasHandoffTest passed");
     }
