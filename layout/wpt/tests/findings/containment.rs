@@ -163,3 +163,59 @@ fn contained_scroll_sizes_require_reachable_fixed_content() {
         "scrollbar geometry",
     );
 }
+
+pub(crate) const COLUMNS: &str = r#"<div id="t" style="display:inline-block;columns:32px 3;column-gap:5px;
+        contain:size;contain-intrinsic-size:none 24px;border:2px solid"
+        data-expected-client-width="106" data-expected-client-height="24"></div>"#;
+
+#[test]
+fn the_explicit_inner_width_overrides_the_whole_column_set() {
+    admit(COLUMNS, CHECK);
+    for (declaration, width) in [
+        ("3 32px", "106"),
+        ("32px 3;column-count:2", "69"),
+        ("32px 3;column-width:36px", "118"),
+    ] {
+        admit(
+            &COLUMNS.replace("32px 3", declaration).replace("106", width),
+            CHECK,
+        );
+    }
+    for gap in ["column-gap:normal", ""] {
+        admit(
+            &COLUMNS.replace("column-gap:5px", gap).replace("106", "128"),
+            CHECK,
+        );
+    }
+    for width in ["0", "42"] {
+        let narrower = COLUMNS.replace("none", &format!("{width}px"));
+        assert!(matches!(fixture(&narrower, CHECK, HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-expected-client-width" && d.got == width));
+    }
+}
+
+#[test]
+fn column_intrinsics_need_a_contained_empty_box_and_fixed_tracks() {
+    for outside in [
+        COLUMNS.replace("contain:size;", ""),
+        COLUMNS.replace("column-gap:5px", "column-gap:25%"),
+        COLUMNS.replace("columns:32px 3", "column-width:32px"),
+        COLUMNS.replace("columns:32px 3", "column-count:3"),
+        format!(
+            "<style>#t::before{{content:'';display:block;width:10px;height:30px}}</style>{COLUMNS}"
+        ),
+    ] {
+        refuse(&outside, CHECK, "column sizing");
+    }
+    for invalid in [
+        "32px 0",
+        "32px -2",
+        "32px 65536",
+        "auto 3",
+        "32px 3px",
+        "2 3",
+        "32px 1 2",
+    ] {
+        refuse(&COLUMNS.replace("32px 3", invalid), CHECK, "value columns");
+    }
+}

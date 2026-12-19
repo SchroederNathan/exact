@@ -10,13 +10,25 @@ pub(super) fn resolve(
     display: Display,
     flex_item: bool,
 ) -> Result<Option<SizeContainment>, String> {
-    match rules.get("contain").map(String::as_str) {
+    let get = |name: &str| rules.get(name).map(String::as_str);
+    match (get("column-width"), get("column-count")) {
+        (None, None) => (),
+        (Some(_), Some(_)) if get("contain") == Some("size") => {
+            if let Some(gap) = get("column-gap") {
+                if gap != "normal" && !matches!(values::dimension(gap), Some((_, "px"))) {
+                    return Err("column sizing".into());
+                }
+            }
+        }
+        _ => return Err("column sizing".into()),
+    }
+    match get("contain") {
         None | Some("none") => return Ok(None),
         Some("size") if display == Display::InlineBlock => (),
         Some("strict") if flex_item && display == Display::Block => (),
         _ => return Err("size containment".into()),
     }
-    let length = |name: &str| match rules.get(name).map(String::as_str) {
+    let length = |name: &str| match get(name) {
         None | Some("none") => Ok(None),
         Some(value) => match values::dimension(value) {
             Some((n, "px")) if n >= 0. => Ok(Some(parity::unit(n))),
@@ -91,6 +103,9 @@ pub(super) fn labels(
             continue;
         }
         let s = &computed[i].style;
+        if s.establishes_columns() && before[i].is_some() {
+            return Err("column sizing".into());
+        }
         if s.writing != Writing::default()
             || s.position != Position::Static
             || s.float != FloatSide::None

@@ -663,6 +663,10 @@ fn compute(
                 | "grid-template-columns"
                 | "grid-auto-rows"
                 | "grid-auto-columns" => units.tracks(value)?,
+                "column-gap" if value == "normal" && get("column-count").is_some() => {
+                    reading_extras.push_str("column-gap:normal;");
+                    continue;
+                }
                 "row-gap" | "column-gap" if value == "normal" => "0px".into(),
                 "max-width" | "max-height" if value == "none" => "auto".into(),
                 "justify-content" | "align-content" | "align-items" | "align-self"
@@ -885,8 +889,15 @@ pub fn convert_with_overrides(
         }
         let parent_id = doc.elements[index].parent;
         let parent = parent_id.map(|id| &computed[id]);
-        let mut style = parity::compute(&styles[index].css, parent, &mut tree.calc)
-            .map_err(|reason| format!("style adapter {reason}"))?;
+        let mut style = parity::compute_for_node_with_columns(
+            &styles[index].css,
+            parent,
+            &mut tree.calc,
+            [Overflow::Visible; 2],
+            styles[index].size_containment.is_some(),
+            None,
+        )
+        .map_err(|reason| format!("style adapter {reason}"))?;
         if style.style.position == Position::Sticky
             && (matches!(doc.elements[index].name.as_str(), "html" | "body")
                 || matches!(styles[index].display, Display::Inline | Display::Contents)
@@ -1418,6 +1429,7 @@ impl Case {
     pub fn run(self) -> Result<LaidOut, LayoutRefusal> {
         let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
         registry.register_measured_leaves();
+        exact_layout_columns::register_columns(&mut registry);
         exact_layout_flex::register_flex(&mut registry);
         exact_layout_grid::register_grid(&mut registry);
         registry.table = registry.grid;

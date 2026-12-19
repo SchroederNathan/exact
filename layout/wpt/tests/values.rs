@@ -442,6 +442,14 @@ pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
     expand(name, value)
 }
 
+fn column_width(value: &str) -> bool {
+    matches!(dimension(value), Some((n, "px")) if n >= 1.)
+}
+
+fn column_count(value: &str) -> bool {
+    value.parse::<std::num::NonZeroU16>().is_ok()
+}
+
 pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
     let name = match name.strip_prefix("-webkit-") {
         Some(
@@ -513,6 +521,15 @@ pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
             }
         }
         "font" => out = font_parts(value).ok_or_else(bad)?,
+        "columns" => {
+            let (width, count) = match seq.as_slice() {
+                [a, b] if column_width(a) && column_count(b) => (*a, *b),
+                [a, b] if column_count(a) && column_width(b) => (*b, *a),
+                _ => return Err(bad()),
+            };
+            put("column-width", width);
+            put("column-count", count);
+        }
         "contain-intrinsic-size" => {
             let (width, height) = pair(&seq).ok_or_else(bad)?;
             put("contain-intrinsic-width", width);
@@ -732,6 +749,8 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
             true
         }
         "margin-trim" => margin_trim(value).is_ok(),
+        "column-width" => column_width(value),
+        "column-count" => column_count(value),
         "contain" => matches!(value, "none" | "size" | "strict"),
         "contain-intrinsic-width" | "contain-intrinsic-height" => {
             value == "none" || matches!(dimension(value), Some((n, "px")) if n >= 0.)

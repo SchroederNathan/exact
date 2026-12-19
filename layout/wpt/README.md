@@ -204,6 +204,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   83 by 65 px scrolling area. Adding 5 px of inline padding on each
   side increases the client width to 47 px and the scroll width to 93 px.
   [CSSOM View §6](https://drafts.csswg.org/cssom-view/#extension-to-the-element-interface)
+
+  An empty size-contained inline block can have columns. Require a
+  positive count, a column width of at least 1 px and a pixel or
+  `normal` gap. The column solver measures three 32 px columns with
+  two 5 px gaps at 106 px. With `contain-intrinsic-width: 42px`, the
+  entire column set contributes 42 px. An explicit zero removes the
+  contribution, while `none` keeps the 106 px.
+  [CSS Multi-column Layout 1 §3](https://drafts.csswg.org/css-multicol-1/#the-number-and-width-of-columns)
 - **Empty controls.** A default text `input`, `textarea` or `button` can be
   measured alone in a fixed-size, top-aligned inline block directly inside
   an unstyled body. Both sizes and their limits must use pixels or `stretch`,
