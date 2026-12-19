@@ -38,58 +38,42 @@ pub(crate) fn encode_video_tail(
     node_entries: &[(u32, u8)],
     live_videos: &mut BTreeSet<u32>,
 ) {
-    let mut upserts: BTreeMap<u32, (u32, u8, String)> = BTreeMap::new();
-    let mut removals: BTreeSet<u32> = BTreeSet::new();
-
+    let mut upserts = BTreeMap::new();
+    let mut removals = BTreeSet::new();
     if whole {
         live_videos.clear();
-        for &(id, _) in node_entries {
-            if let Some(item) = snapshot.item(id) {
-                if item.node.kind == Kind::Video as u32 {
-                    if let Some((row, src)) = snapshot.row::<VideoMedia>(id) {
-                        live_videos.insert(id);
-                        // Wire fit matches `SceneVideoMedia.fit`: 0 = default (contain),
-                        // 1 = fill, 2 = contain, 3 = cover, 4 = none, 5 = scale-down.
-                        upserts.insert(id, (row.flags, row.fit as u8, src.clone()));
-                    }
-                }
+    } else if let Some(rev) = rev {
+        for row in &rev.videos {
+            if let Some(video) = snapshot.row::<VideoMedia>(row.node) {
+                live_videos.insert(row.node);
+                upserts.insert(row.node, video);
             }
         }
-        if upserts.is_empty() {
-            return;
-        }
-    } else {
-        if let Some(rev) = rev {
-            for row in &rev.videos {
-                if let Some((v, src)) = snapshot.row::<VideoMedia>(row.node) {
-                    live_videos.insert(row.node);
-                    upserts.insert(row.node, (v.flags, v.fit as u8, src.clone()));
-                }
-            }
-            for r in &rev.removals {
-                if r.table == Table::VideoMedia as u32 || r.table == Table::Node as u32 {
-                    let id = r.key as u32;
-                    if live_videos.contains(&id) && snapshot.row::<VideoMedia>(id).is_none() {
-                        live_videos.remove(&id);
-                        removals.insert(id);
-                    }
-                }
+        for r in &rev.removals {
+            let id = r.key as u32;
+            if (r.table == Table::VideoMedia as u32 || r.table == Table::Node as u32)
+                && live_videos.contains(&id)
+                && snapshot.row::<VideoMedia>(id).is_none()
+            {
+                live_videos.remove(&id);
+                removals.insert(id);
             }
         }
-        for &(id, _) in node_entries {
-            if let Some(item) = snapshot.item(id) {
-                if item.node.kind == Kind::Video as u32 && !upserts.contains_key(&id) {
-                    if let Some((v, src)) = snapshot.row::<VideoMedia>(id) {
-                        if live_videos.insert(id) {
-                            upserts.insert(id, (v.flags, v.fit as u8, src.clone()));
-                        }
-                    }
-                }
-            }
+    }
+    for &(id, _) in node_entries {
+        let Some(item) = snapshot.item(id) else {
+            continue;
+        };
+        if item.node.kind != Kind::Video as u32 || live_videos.contains(&id) {
+            continue;
         }
-        if upserts.is_empty() && removals.is_empty() {
-            return;
+        if let Some(video) = snapshot.row::<VideoMedia>(id) {
+            live_videos.insert(id);
+            upserts.insert(id, video);
         }
+    }
+    if upserts.is_empty() && removals.is_empty() {
+        return;
     }
 
     buf.extend_from_slice(&VIDEO_TAIL_MAGIC.to_le_bytes());
@@ -99,10 +83,12 @@ pub(crate) fn encode_video_tail(
         buf.extend_from_slice(&id.to_le_bytes());
     }
     buf.extend_from_slice(&(upserts.len() as u32).to_le_bytes());
-    for (id, (flags, fit, src)) in upserts {
+    for (id, (row, src)) in upserts {
         buf.extend_from_slice(&id.to_le_bytes());
-        buf.extend_from_slice(&flags.to_le_bytes());
-        buf.push(fit);
+        buf.extend_from_slice(&row.flags.to_le_bytes());
+        // Wire fit matches `SceneVideoMedia.fit`: 0 = default (contain),
+        // 1 = fill, 2 = contain, 3 = cover, 4 = none, 5 = scale-down.
+        buf.push(row.fit as u8);
         let bytes = src.as_bytes();
         buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         buf.extend_from_slice(bytes);

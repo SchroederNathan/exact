@@ -219,11 +219,56 @@ component App
             "file:// URI must never be classified as bundled"
         );
     }
+
+    #[cfg(exact_android_canvas)]
+    #[test]
+    fn android_video_controls_follow_the_binding_in_whole_and_patch_deltas() {
+        let plan = compile_plan(
+            r#"component App
+  state shown = false
+  action toggle
+    shown = !shown
+  view
+    column
+      video "assets/videos/demo.mp4" controls=shown width=320 height=180
+      button press=toggle
+        text "Toggle"
+"#,
+        );
+        let mut session = Session::boot(
+            &plan,
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let delta = session.take_and_acknowledge_delta().unwrap();
+        let initial = extract_exvd(&delta).unwrap();
+        assert!(initial.whole);
+        assert_eq!(initial.upserts.len(), 1);
+        let video = &initial.upserts[0];
+        const CONTROLS: u32 = 1 << 5;
+        assert_eq!(video.flags & CONTROLS, 0);
+        for (time, flags) in [(10, video.flags | CONTROLS), (20, video.flags)] {
+            let (id, generation) = find_button(&session, "Toggle");
+            assert!(session.press(session.snapshot().header.revision, id, generation, time));
+            let delta = session.take_and_acknowledge_delta().unwrap();
+            let patch = extract_exvd(&delta).unwrap();
+            assert!(!patch.whole);
+            assert!(patch.removals.is_empty());
+            assert_eq!(patch.upserts.len(), 1);
+            assert_eq!(patch.upserts[0].node, video.node);
+            assert_eq!(patch.upserts[0].flags, flags);
+        }
+    }
 }
 
 #[test]
-fn audio_and_video_controls_are_refused_by_core_plan_admission() {
-    let audio_plan = contract::compile(
+fn audio_is_refused_and_video_controls_follow_the_admission_host() {
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, Portable};
+    let links = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web);
+    let audio = contract::compile(
         r#"component App
   view
     column width="100%" height="100%"
@@ -231,31 +276,42 @@ fn audio_and_video_controls_are_refused_by_core_plan_admission() {
 "#,
     )
     .unwrap();
-    let audio_admit = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
-        .admit(&audio_plan)
-        .unwrap();
-    assert!(
-        audio_admit.missing.contains_key("node.Audio"),
-        "audio must fail closed at admission: {:?}",
-        audio_admit.missing
-    );
+    assert!(!exact_core_link::plan_uses_video(&audio));
+    assert!(!exact_core_plan::needs_video_controls(&audio));
+    for host in [Portable, AndroidCanvas] {
+        let report = links.admit_on(host, &audio, |_, _| {}).unwrap();
+        assert!(
+            report.missing.contains_key("node.Audio"),
+            "{:?}",
+            report.missing
+        );
+    }
 
-    let controls_plan = contract::compile(
-        r#"component App
+    for (binding, needed) in [("true", true), ("shown", true), ("false", false)] {
+        let video = contract::compile(&format!(
+            r#"component App
+  state shown = false
   view
     column width="100%" height="100%"
-      video "assets/videos/demo.mp4" controls=true width=320 height=180
+      video "assets/videos/demo.mp4" controls={binding} width=320 height=180
 "#,
-    )
-    .unwrap();
-    let controls_admit = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
-        .admit(&controls_plan)
+        ))
         .unwrap();
-    assert!(
-        controls_admit.missing.contains_key("value.prop.controls"),
-        "video controls=true must fail closed at admission: {:?}",
-        controls_admit.missing
-    );
+        assert!(exact_core_link::plan_uses_video(&video));
+        assert_eq!(exact_core_plan::needs_video_controls(&video), needed);
+        let portable = links.admit_on(Portable, &video, |_, _| {}).unwrap();
+        assert_eq!(
+            portable.missing.contains_key("value.prop.controls"),
+            needed,
+            "{binding}"
+        );
+        let android = links.admit_on(AndroidCanvas, &video, |_, _| {}).unwrap();
+        assert!(
+            android.missing.is_empty(),
+            "{binding}: {:?}",
+            android.missing
+        );
+    }
 }
 
 #[test]
@@ -301,7 +357,8 @@ fn non_video_plan_has_plan_uses_video_false_and_source_contracts_hold() {
     assert!(canvas_kt.contains("PorterDuff.Mode.CLEAR"));
     assert!(canvas_kt.contains("videoAncestorCheck"));
     assert!(canvas_kt.contains("videoPreLayerPunch"));
-    assert!(canvas_kt.contains("node.isCovered"));
+    assert!(canvas_kt.contains("node.coveredForPaint"));
+    assert!(real.contains("node.isCovered"));
     assert!(real.contains("punchVideoDescendants"));
     assert!(real.contains("MAX_SCENE_DEPTH"));
     assert!(real.contains("projectVideoGeometry"));
@@ -342,6 +399,7 @@ fn non_video_plan_has_plan_uses_video_false_and_source_contracts_hold() {
         "ExactVideoHost.clear() must preserve savedPositions across whole deltas"
     );
     assert!(build_sh.contains("--has-video"));
+    assert!(build_sh.contains("--has-video-controls"));
     assert!(build_sh.contains("--cfg exact_video"));
     assert!(build_sh.contains("-0 .mp4"));
     assert!(build_sh.contains("-0 .m4v"));
@@ -351,6 +409,7 @@ fn non_video_plan_has_plan_uses_video_false_and_source_contracts_hold() {
     // Line-count guard on edited Kotlin & Rust sources.
     let scene_kt =
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/Scene.kt")).unwrap();
+    assert!(scene_kt.contains("coveredForPaint: Boolean get() = isCovered"));
     let activity_kt =
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactActivity.kt"))
             .unwrap();
