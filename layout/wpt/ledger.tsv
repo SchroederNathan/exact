@@ -4,7 +4,7 @@ css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc059732
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	129	0	106	0	0	2b45304b0ae1cd3600adaf2a3a54057e65f0afb1265b7b9f673dfb0e23a8ab44
-css/css-grid	574	247	0	327	0	0	3ce2a64237556664790fd567359c3ae2d45fa0c3879ae7071be48759405bf929
+css/css-grid	574	250	0	324	0	0	5b8b2ddffc9049a090c3387ce981645a74449b16af81978d53ea7c3e69338ad5
 css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-sizing	100	51	0	49	0	0	2286b8dd3439b8dd58da052183cb6e30c72133a9a66c4c1e99bdb1a79446b215
 css/css-values	10	5	0	5	0	0	d5d5b8d11b4eb3640e3e269bbe75a6ce034d70b965edea27dca035d5bec5bbfe
@@ -425,6 +425,7 @@ css/css-grid/grid-definition/grid-auto-fit-rows-001.html
 css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html
 css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html
 css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html
+css/css-grid/grid-definition/grid-change-intrinsic-size-with-auto-repeat-tracks-001.html
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-002.html
 css/css-grid/grid-items/grid-item-border-box-sizing-001.html
 css/css-grid/grid-items/grid-item-fixed-margin-001.html
@@ -433,6 +434,7 @@ css/css-grid/grid-items/grid-item-fixed-max-width-001.html
 css/css-grid/grid-items/grid-item-min-contribution-behaves-as-auto-001.html
 css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html
 css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html
+css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html
 css/css-grid/grid-model/grid-container-padding-border-size-001.html
 css/css-grid/grid-model/grid-container-rows-or-columns-only-001.html
@@ -457,6 +459,7 @@ css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-s
 css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-003.html
 css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-004.html
 css/css-grid/layout-algorithm/grid-find-fr-size-gutters-002.html
+css/css-grid/layout-algorithm/grid-flex-rows-container-height-change-001.html
 css/css-grid/layout-algorithm/grid-flex-tracks-item-with-border-001.html
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-001.html
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-vertical-lr-001.html
