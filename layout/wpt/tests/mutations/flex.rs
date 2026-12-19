@@ -1,10 +1,12 @@
 //! A final body script forces layout before changing a flex size.
 use super::{
-    css_name, skip_comments, stable_targets, Document, Input, ParsedScript, ScriptAction, Selectors,
+    css_name, global_function_name, skip_comments, stable_targets, Document, Input, ParsedScript,
+    ScriptAction, Selectors, MAX_ACTIONS,
 };
 
 pub(crate) enum Edit {
     Padding { item: usize, value: String },
+    Remove(Vec<usize>),
 }
 
 fn padding(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
@@ -42,9 +44,64 @@ fn padding(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
     })
 }
 
+// The collection is live. Walking backwards visits each original member
+// once, so the transaction can remove them in reverse document order.
+fn removals(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
+    input.exact_word("var")?;
+    let list = input.word()?;
+    if !global_function_name(list)
+        || list.starts_with("on")
+        || matches!(
+            list,
+            "length" | "name" | "status" | "frames" | "closed" | "history" | "screen"
+        )
+    {
+        return None;
+    }
+    input.expect("=")?;
+    input.expect("document.getElementsByClassName(")?;
+    let class = input.literal()?;
+    input.expect(");")?;
+    input.exact_word("for")?;
+    input.expect("(")?;
+    input.exact_word("var")?;
+    let index = input.word()?;
+    if index == list || index.len() != 1 || !index.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    input.expect("=")?;
+    input.exact_word(list)?;
+    input.expect(".length")?;
+    input.expect("-")?;
+    input.expect("1;")?;
+    input.exact_word(index)?;
+    input.expect(">=")?;
+    input.expect("0;")?;
+    input.exact_word(index)?;
+    // A line terminator before a postfix operator is a syntax error.
+    input.0 = input.0.trim_start_matches([' ', '\t']).strip_prefix("--")?;
+    input.expect(")")?;
+    input.expect("{")?;
+    input.exact_word(list)?;
+    input.expect("[")?;
+    input.exact_word(index)?;
+    input.expect("].remove();")?;
+    input.expect("}")?;
+    input.eat(";");
+    if !css_name(class) {
+        return None;
+    }
+    let items = doc.select_indices(&Selectors::stable_check(&format!(".{class}"))?);
+    (!items.is_empty() && items.len() <= MAX_ACTIONS - 2).then_some(Edit::Remove(items))
+}
+
 pub(crate) fn before_load(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
     let mut input = Input(source);
-    let edit = padding(&mut input, doc)?;
+    let edit = if input.eat("document.body.offsetTop;") {
+        removals(&mut input, doc)?
+    } else {
+        padding(&mut input, doc)?
+    };
     let body = doc.elements.iter().find(|e| e.name == "body")?;
     let mut check = Input(body.attrs.get("onload")?);
     check.expect("checkLayout(")?;

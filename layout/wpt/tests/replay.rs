@@ -223,6 +223,7 @@ mod seeds {
         vec![
             same("control", control.clone(), "pass"),
             same("flex-padding-before-load", flex_edit(crate::findings::flex_relayout::PADDING), "pass"),
+            same("remove-flex-items", flex_edit(crate::findings::flex_relayout::REMOVE), "pass"),
             same("subgrid-at-load", subgrid, "pass"),
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
             Seed {

@@ -157,6 +157,33 @@ fn flex_labels(
         return None;
     }
     match edit {
+        Edit::Remove(items) => {
+            if roots.len() != items.len() {
+                return None;
+            }
+            // Removing a final leaf preserves every earlier sibling's index.
+            // The parser excludes selectors that look at later siblings.
+            for (&root, &item) in roots.iter().zip(items) {
+                let leaf = &doc.elements[item];
+                let last = doc.elements[root]
+                    .children
+                    .iter()
+                    .rev()
+                    .find_map(|child| match child {
+                        Child::Element(id) => Some(*id),
+                        Child::Text(_) => None,
+                    });
+                if !direct(root)
+                    || computed[root].style.display != Display::Flex
+                    || last != Some(item)
+                    || leaf.name != "div"
+                    || !leaf.children.is_empty()
+                    || leaf.attrs.keys().any(|key| key.starts_with("data-"))
+                {
+                    return None;
+                }
+            }
+        }
         Edit::Padding { item, .. } => {
             let &[root] = roots else { return None };
             if !direct(root)

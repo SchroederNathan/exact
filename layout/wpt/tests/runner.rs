@@ -67,6 +67,7 @@ pub fn evaluate_scripted(
     let resolve_target =
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut dirty = false;
+    let mut removed: &[usize] = &[];
     let mut total = Reading {
         harness_tests: doc.harness_tests,
         calls: doc.calls,
@@ -74,7 +75,7 @@ pub fn evaluate_scripted(
     };
     let mut total_visits = 0usize;
 
-    fn relayout_now(
+    fn apply_styles(
         doc: &Document<'_>,
         path: &str,
         files: &Files,
@@ -86,7 +87,7 @@ pub fn evaluate_scripted(
         rtl: &mut bool,
         initial_reading: &crate::reading::Styles,
         overrides: &BTreeMap<usize, BTreeMap<String, String>>,
-    ) -> Result<Result<(), LayoutRefusal>, String> {
+    ) -> Result<(), String> {
         let updated = model::convert_with_overrides(doc, path, files, font, overrides)?;
         let resize_only = overrides
             .values()
@@ -173,7 +174,13 @@ pub fn evaluate_scripted(
         *hidden = updated.hidden;
         laid.unverified_rows = updated.unverified_rows;
         *rtl = updated.rtl;
-        let root_node = nodes[0];
+        Ok(())
+    }
+
+    fn publish(
+        laid: &mut LaidOut,
+        root_node: NodeKey,
+    ) -> Result<Result<(), LayoutRefusal>, String> {
         let writing = laid.job.tree().style(root_node).writing;
         let vp = if writing.mode.is_vertical() {
             [crate::VIEWPORT[1], crate::VIEWPORT[0]]
@@ -222,19 +229,28 @@ pub fn evaluate_scripted(
                     | ScriptAction::CheckTargets { .. }
             )
         {
-            match relayout_now(
-                doc,
-                path,
-                files,
-                font,
-                &nodes,
-                &mut laid,
-                &mut prev_styles,
-                &mut hidden,
-                &mut rtl,
-                &initial_reading,
-                &inline_overrides,
-            )? {
+            if removed.is_empty() {
+                apply_styles(
+                    doc,
+                    path,
+                    files,
+                    font,
+                    &nodes,
+                    &mut laid,
+                    &mut prev_styles,
+                    &mut hidden,
+                    &mut rtl,
+                    &initial_reading,
+                    &inline_overrides,
+                )?;
+            } else {
+                laid.job.begin_txn();
+                for &item in removed.iter().rev() {
+                    laid.job.txn_remove_begin(nodes[item]);
+                    while !laid.job.txn_remove_step() {}
+                }
+            }
+            match publish(&mut laid, nodes[0])? {
                 Ok(()) => dirty = false,
                 Err(reason) => {
                     return Ok((
@@ -247,6 +263,11 @@ pub fn evaluate_scripted(
             }
         }
         let indices = match action {
+            ScriptAction::Flex(Edit::Remove(items)) => {
+                removed = items;
+                dirty = true;
+                continue;
+            }
             ScriptAction::Flex(Edit::Padding { item, value }) => {
                 inline_overrides
                     .entry(*item)
@@ -339,7 +360,10 @@ pub fn evaluate_scripted(
                 return Err("checker visits".into());
             }
             total.harness_tests += 1;
-            visit_lists.push(parent.into_iter().chain(idx..idx + subtree[idx]).collect());
+            // DOM indices stay stable. Only the removed leaves have left
+            // the checker's subtree and no longer have live layout keys.
+            let children = (idx..idx + subtree[idx]).filter(|i| removed.binary_search(i).is_err());
+            visit_lists.push(parent.into_iter().chain(children).collect());
         }
         let checks = Checks::from_visits_with_overrides(
             doc,
