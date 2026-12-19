@@ -34,6 +34,7 @@ object PredictiveBackTest {
         testCurvesClampingAndScrim()
         testResolveStackTargetAndExactNativeHierarchy()
         testStackFrameGeometry()
+        verifyRouteSheetProjection()
         testSheetFrameGeometry()
         testStackControllerLifecycleAndStaleSwipeFence()
         testSheetControllerLifecycleAndStaleSwipeFence()
@@ -42,7 +43,7 @@ object PredictiveBackTest {
         if (args.isNotEmpty()) {
             testRealEngineWireParity(File(args[0]))
         }
-        println("PredictiveBackTest: all 9 suites passed")
+        println("PredictiveBackTest: all 10 suites passed")
     }
 
     private fun entry(
@@ -1403,6 +1404,7 @@ object PredictiveBackTest {
                 }
                 seededCaught = true
             }
+            verifyRouteSheetWire(name, scene, expectedVisit, expectedOutNode)
             verified++
         }
         requireTrue(seededCaught) { "W1 seeded parity mutation must execute" }

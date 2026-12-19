@@ -72,7 +72,39 @@ internal object NativeHandoffTest {
 
     fun vertical(context: Context): NativeHandoff = Fixture(context).route
 
+    private fun nativeBehindSheet() {
+        val f = Fixture(Context())
+        val order = ArrayList<Int>()
+        fun project() = ExactNativeViewHost.projectNativeViewGeometry(f.scene, f.child)
+        fun visible(): Boolean {
+            order.clear()
+            ExactNativeViewHost.collectNativeViewPaintOrder(
+                f.scene, setOf(f.child.id), setOf(f.pane.id), order,
+            )
+            return order == listOf(f.child.id)
+        }
+        val normal = checkNotNull(project())
+        check(visible() && !normal.isInert)
+        f.pane.flags = f.pane.flags or FLAG_COVERED
+        check(!visible() && project() == null)
+        f.pane.sheetLayer = -1
+        check(visible()) { "sheet backdrop excluded the native child" }
+        val behind = checkNotNull(project())
+        check(behind.isInert && behind.isAxHidden)
+        check(behind.visLeft == normal.visLeft && behind.visTop == normal.visTop)
+        check(behind.visRight == normal.visRight && behind.visBottom == normal.visBottom)
+        check(!isCanvasTargetLive(f.scene, f.child.id, f.child.generation, 0))
+        f.child.flags = FLAG_COVERED
+        check(!visible() && project() == null)
+        f.child.flags = 0
+        f.pane.flags = FLAG_SCROLLS
+        f.pane.sheetLayer = 0
+        val restored = checkNotNull(project())
+        check(visible() && !restored.isInert && !restored.isAxHidden)
+    }
+
     fun runAll() {
+        nativeBehindSheet()
         val retained = listOf("child:0", "child:2", "child:1")
         val transferred = listOf("child:0", "child:2", "canvas:0", "child:3", "canvas:2", "canvas:1")
         with(Fixture(Context())) {

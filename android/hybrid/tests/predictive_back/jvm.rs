@@ -370,7 +370,7 @@ for f in "$java_dir"/*.kt; do
     esac
     dialog_only_sources+=("$f")
 done
-dialog_only_sources+=("$java_dir/dialogs/ExactDialogHost.kt" "$java_dir/dialogs/SheetPredictiveBackState.kt")
+dialog_only_sources+=("$java_dir/dialogs/ExactDialogHost.kt" "$java_dir/dialogs/SheetPredictiveBackState.kt" "$java_dir/dialogs/RouteSheetStub.kt")
 run_kotlinc "$stage/dialog-only-classes" "${dialog_only_sources[@]}"
 
 # 2b. Compile routed-without-dialogs Kotlin graph (matching apps/notes --core):
@@ -406,13 +406,14 @@ full_sources+=(
     "$java_dir/video/ExactVideoHost.kt"
     "$java_dir/dialogs/ExactDialogHost.kt"
     "$java_dir/dialogs/SheetPredictiveBackState.kt"
+    "$java_dir/dialogs/RouteSheet.kt"
     "$java_dir/fonts/ExactFontRegistry.kt"
     "$java_dir/symbols/ExactSymbolRenderer.kt"
 )
 for f in "$java_dir/predictiveback/"*.kt "$java_dir/images/"*.kt "$java_dir/tier2/"*.kt; do
     full_sources+=("$f")
 done
-full_sources+=("$hybrid_root/tests/jvm/PredictiveBackTest.kt")
+full_sources+=("$hybrid_root/tests/jvm/PredictiveBackTest.kt" "$hybrid_root/tests/jvm/RouteSheetTest.kt")
 run_kotlinc "$stage/full-classes" "${full_sources[@]}"
 
 # 4. Compile JVM graphics stubs and execute PredictiveBackTest with real engine wire parity cases.
@@ -445,7 +446,7 @@ java -cp "$stage/full-classes:$stage/jvm-stubs:$kotlin_stdlib:$android_jar" exac
         "PredictiveBackTest compile/run failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("PredictiveBackTest: all 9 suites passed"),
+        stdout.contains("PredictiveBackTest: all 10 suites passed"),
         "missing pass banner in stdout:\n{stdout}"
     );
 }
