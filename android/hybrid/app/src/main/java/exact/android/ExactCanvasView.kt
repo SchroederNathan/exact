@@ -544,7 +544,9 @@ class ExactCanvasView(
                 } else {
                     reports.discard(node.id)
                     activeScrollId = node.id
-                    downHit = CanvasHitResult().apply { trackScroll(node, landing) }
+                    downHit = CanvasHitResult(rootOverride = renderRootOverride).apply {
+                        trackScroll(node, landing)
+                    }
                     startListScroll(scroller, node, x, y, density)
                     flinging = true
                     flingGeneration = node.generation

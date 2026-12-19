@@ -355,7 +355,29 @@ final class CanvasHandoffTest {
         finishFrame(100);
     }
 
-    private void sheetOverCoveredPage() {
+    private void smoothRevealInSheet() {
+        presentSheetOverCoveredPage();
+        var row = new SceneNode(5);
+        row.setParentId(3);
+        row.setWidth(100);
+        row.setHeight(32);
+        row.setY(240);
+        list.setChildren(new int[]{5});
+        scene.getNodes().put(5, row);
+        var batch = ByteBuffer.allocate(24).putInt(5).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
+        canvas.revealRows$main(batch.flip(), true);
+        var frame = canvas.frameForTest;
+        expect(frame != null && list.getScrollY() == 65, "missing sheet glide");
+        row.setY(254);
+        canvas.onSceneUpdated();
+        expect(canvas.frameForTest == frame && reports.isEmpty(), "sheet glide retired before its frame");
+        canvas.frameForTest = null;
+        frame.run();
+        expect(list.getScrollY() == 254 && reports.equals(List.of(254f)) && canvas.frameForTest == null,
+                "the sheet must settle once at the remeasured row " + reports);
+    }
+
+    private SceneNode presentSheetOverCoveredPage() {
         registerSheet(false);
         var page = new SceneNode(4);
         page.setFlags(FLAG_COVERED);
@@ -366,6 +388,11 @@ final class CanvasHandoffTest {
         sheet.setParentId(4);
         sheet.setFlags(FLAG_DIALOG_ROOT);
         canvas.setRenderRootOverride(1);
+        return sheet;
+    }
+
+    private void sheetOverCoveredPage() {
+        var sheet = presentSheetOverCoveredPage();
         drag();
         sheet.setFlags(FLAG_DIALOG_ROOT | FLAG_COVERED);
         canvas.onSceneUpdated();
@@ -707,6 +734,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().snapAfterCancel();
         new CanvasHandoffTest().horizontalSnap();
         new CanvasHandoffTest().sheetOverCoveredPage();
+        new CanvasHandoffTest().smoothRevealInSheet();
         new CanvasHandoffTest().sheetRemovedBeforeLift();
         new CanvasHandoffTest().sheetReplacedDuringDrag();
         new CanvasHandoffTest().interruptedAfterRemoval();
