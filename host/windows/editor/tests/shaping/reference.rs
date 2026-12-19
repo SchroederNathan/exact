@@ -404,6 +404,12 @@ fn field_format(factory: &IDWriteFactory) -> Result<IDWriteTextFormat> {
 #[path = "suffix.rs"]
 mod suffix;
 
+#[path = "../../src/tsf/line/caret.rs"]
+#[expect(
+    dead_code,
+    reason = "The worker clears the caret. Only the field paints it."
+)]
+mod caret;
 #[path = "worker.rs"]
 mod worker;
 

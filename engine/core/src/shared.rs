@@ -4,6 +4,8 @@ use crate::{slot::Pages, CoreFault};
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 
+const WIDTH: usize = 16;
+
 enum Entry<T> {
     Free(Option<u32>),
     Live { count: Cell<u32>, value: T },
@@ -18,7 +20,8 @@ pub(crate) struct Storage<T> {
     reclaims: u64,
     // A small scene holds only a few directory nodes in each pool. A
     // shared node can hold sixteen links, so its first page dominates.
-    pages: Pages<Entry<T>, 16>,
+    pages: Pages<Entry<T>, WIDTH>,
+    /// Next unissued slot, starting at the first missing page after reclamation.
     next: u32,
     free: Option<u32>,
     /// The entries that hold a value.
@@ -37,8 +40,8 @@ impl<T> Storage<T> {
         self.held(handle.slot).1
     }
 }
-/// The bytes of entries an emptied pool keeps for the next turn.
-const RETAINED: usize = 64 * 1024;
+/// Leave small pools intact for the next turn.
+const RETAINED: usize = 16 * 1024;
 pub(crate) struct Pool<T>(Rc<RefCell<Storage<T>>>);
 impl<T> Clone for Pool<T> {
     fn clone(&self) -> Self {
@@ -71,20 +74,40 @@ impl<T> Pool<T> {
     pub(crate) fn refuse_page(&self) {
         self.0.borrow_mut().pages.refuse_page = true;
     }
-    /// Give back what a bulk turn grew an emptied pool to: once no value is held, the
-    /// pool keeps what an ordinary turn uses, as a turn's scratch lists do. The pending
-    /// delta's records of a list's first revision are released when it is acknowledged,
-    /// and nothing reads their pages again.
+    /// Leave live handles in place. Link free slots in ascending order to keep
+    /// new allocations together on the lowest pages.
     pub fn give_back(&self) -> bool {
-        let mut storage = self.0.borrow_mut();
-        if storage.live == 0 && storage.next as usize * core::mem::size_of::<Entry<T>>() > RETAINED
+        // A reader can still be inside Text::with_str when a revision is released.
+        let Ok(mut pool) = self.0.try_borrow_mut() else {
+            return false;
+        };
+        let storage = &mut *pool;
+        let slots = storage.pages.pages.len() * WIDTH;
+        if slots <= storage.live as usize * 2 + 32
+            || slots * core::mem::size_of::<Entry<T>>() <= RETAINED
         {
-            storage.pages = Pages::default();
-            storage.next = 0;
-            storage.free = None;
-            return true;
+            return false;
         }
-        false
+        if storage.live == 0 {
+            storage.pages.pages = alloc::vec::Vec::new();
+        } else if !storage.pages.drop_empty(|e| matches!(e, Entry::Free(_))) {
+            return false;
+        }
+        storage.next = (storage.pages.pages.len() * WIDTH) as u32;
+        storage.free = None;
+        for (p, page) in storage.pages.pages.iter_mut().enumerate().rev() {
+            let Some(rows) = page else {
+                storage.next = (p * WIDTH) as u32;
+                continue;
+            };
+            for (i, entry) in rows.iter_mut().enumerate().rev() {
+                if matches!(entry, Entry::Free(_)) {
+                    *entry = Entry::Free(storage.free);
+                    storage.free = Some((p * WIDTH + i) as u32);
+                }
+            }
+        }
+        true
     }
     #[inline(always)]
     pub(crate) fn with_storage<R>(&self, f: impl FnOnce(&Storage<T>) -> R) -> R {
@@ -96,6 +119,12 @@ impl<T> Pool<T> {
         if storage.free.is_none() {
             storage.pages.ensure(slot)?;
             storage.next += 1;
+            // At a page boundary skip pages already threaded onto the free list.
+            if storage.next % WIDTH as u32 == 0 {
+                while storage.pages.get(storage.next).is_some() {
+                    storage.next += WIDTH as u32;
+                }
+            }
         }
         let entry = storage.pages.get_mut(slot).expect("reserved pool entry");
         let Entry::Free(next) = *entry else {
@@ -226,39 +255,5 @@ impl<T> Drop for Handle<T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::slot::SLOT_LIMIT;
-
-    #[test]
-    fn shared_pages_start_small_and_keep_the_full_slot_range() {
-        let pool = Pool::default();
-        let first = pool.put(0u32).unwrap();
-        let mut held = alloc::vec::Vec::new();
-        pool.refuse_page();
-        loop {
-            match pool.put(pool.allocated_slots()) {
-                Err(CoreFault::AllocationRefused) => break,
-                result => held.push(result.unwrap()),
-            }
-        }
-        let boundary = pool.allocated_slots();
-        assert!(boundary <= 16, "first shared page has {boundary} entries");
-        assert_eq!(first.read(|&v| v), 0);
-        for n in boundary..SLOT_LIMIT {
-            held.push(pool.put(n).unwrap());
-        }
-        assert_eq!(held.len(), (SLOT_LIMIT - 1) as usize);
-        assert_eq!(pool.put(0).err(), Some(CoreFault::AllocationRefused));
-        assert_eq!(first.read(|&v| v), 0);
-        for (n, handle) in (1..SLOT_LIMIT).zip(&held) {
-            assert_eq!(handle.read(|&v| v), n);
-        }
-        assert_eq!(first.clone().take_sole(), None);
-        assert_eq!(first.take_sole(), Some(0));
-        let reused = pool.put(7).unwrap();
-        assert_eq!(reused.slot, 0);
-        assert_eq!(pool.put(8).err(), Some(CoreFault::AllocationRefused));
-        assert_eq!(reused.take_sole(), Some(7));
-    }
-}
+#[path = "shared_tests.rs"]
+mod tests;

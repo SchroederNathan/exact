@@ -67,7 +67,7 @@ impl LayoutJob {
                     .is_some_and(|table| table.retire_saved())
                 {
                     if self.drain_turn_releases() {
-                        self.finish_end();
+                        self.clear_txn();
                         return true;
                     }
                     break;
@@ -75,13 +75,6 @@ impl LayoutJob {
             }
         }
         false
-    }
-
-    fn finish_end(&mut self) {
-        if let Some(removed) = &mut self.tree.removed {
-            removed.clear();
-        }
-        self.clear_txn();
     }
 
     fn drain_turn_releases(&mut self) -> bool {
@@ -146,7 +139,7 @@ impl LayoutJob {
                     continue;
                 } else {
                     if self.drain_turn_releases() {
-                        self.finish_end();
+                        self.clear_txn();
                         return Some(replayed);
                     }
                     break;

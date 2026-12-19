@@ -39,9 +39,6 @@ import UIKit
   }
 }
 
-@MainActor func refreshPresentedDialog(_ presenter: UIViewController) {
-  guard let child = presenter.presentedViewController as? DialogHost.SheetController,
-    child.presentingViewController === presenter
-  else { return }
-  child.scheduleReport()
+@MainActor func refreshPresentedDialog(_ child: UIViewController) {
+  (child as? DialogHost.SheetController)?.scheduleReport()
 }

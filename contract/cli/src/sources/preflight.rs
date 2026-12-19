@@ -29,6 +29,7 @@ pub(crate) fn load_admitted(
     let EntrySource { key, text } = source;
     let mut loader = Loader::new(cx, source_root, path, path.to_path_buf(), text, key);
     loader.sources.android_target = target == Some("android");
+    loader.manifest_root = app;
     loader.sources.admission_root = crate::module_targets::relative_source_root(app, source_root)
         .ok_or_else(|| {
         vec![source_diagnostic(

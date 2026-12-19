@@ -64,6 +64,13 @@ private final class OwnerReport {
   }
 }
 
+@MainActor func refreshPresentedRoute(_ host: SessionView, _ nav: UINavigationController) {
+  guard let content = nav.topViewController?.viewIfLoaded as? SceneContent,
+    content.window != nil
+  else { return }
+  host.scheduleOwnerReport(content)
+}
+
 extension SessionView {
   // UIKit may call both layout and safe-area callbacks during apply. Resolve the
   // mount again after layout, either inside the resize animation or on the next turn.

@@ -3,9 +3,11 @@ import UIKit
 final class AlertChecks {
   weak var host: SessionView?
   private var sheetStep = 0
-  private var presenterInsets: [(parent: CGFloat, child: CGFloat)] = [
-    (0, 0), (0, 13), (23, 13), (11, 13), (11, 0),
+  private var presenterInsets: [(parent: CGFloat, child: CGFloat, root: CGFloat)] = [
+    (0, 0, 0), (0, 13, 0), (23, 13, 0), (11, 13, 0),
+    (11, 13, 31), (11, 13, 7), (11, 13, 0), (11, 0, 0),
   ]
+  private var baseRootTop: CGFloat?
   private var presenterDeadline: CFTimeInterval = 0
   private var awaitingAction = false
   var stage = 0, comparisons = 0, failures: [String] = [], ticks = 0
@@ -171,6 +173,7 @@ final class AlertChecks {
         $0.presentedViewController != nil
       }),
       let child = parent.presentedViewController, child.presentingViewController === parent,
+      let root = host.window?.rootViewController, parent.presentingViewController === root,
       let scene = host.snapshot, let inset = presenterInsets.first
     else {
       check(false, "missing nested sheet")
@@ -179,7 +182,10 @@ final class AlertChecks {
     }
     let parentTop = parent.view.safeAreaInsets.top
     let childTop = child.view.safeAreaInsets.top
-    let expected = "Presenter \(Int(parentTop.rounded())), child \(Int(childTop.rounded()))"
+    let top = root.view.safeAreaInsets.top
+    let rootTop = Int(top.rounded())
+    let expected =
+      "Presenter \(Int(parentTop.rounded())), child \(Int(childTop.rounded())), root \(rootTop), outer \(rootTop)"
     let value = scene.all.lazy.map { scene.text($0) }.first { $0.hasPrefix("Presenter ") }
     if value != expected && CACurrentMediaTime() < presenterDeadline {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
@@ -188,12 +194,17 @@ final class AlertChecks {
     check(value == expected, "expected \(expected), read \(value ?? "nothing")")
     check(parentTop >= inset.parent, "missing presenter inset")
     check(childTop >= inset.child, "missing child inset")
+    let baseline = baseRootTop ?? top
+    baseRootTop = baseline
+    check(abs(top - baseline - inset.root) < 0.5, "missing root inset")
     presenterInsets.removeFirst()
     if let next = presenterInsets.first {
-      // Keep one controller untouched so its own callbacks cannot mask a stale reading.
-      let target = next.parent != inset.parent ? parent : child
-      target.additionalSafeAreaInsets.top = target === parent ? next.parent : next.child
-      target.view.layoutIfNeeded()
+      // Only lay out the controller whose insets changed.
+      for (target, top) in [(parent, next.parent), (child, next.child), (root, next.root)]
+      where target.additionalSafeAreaInsets.top != top {
+        target.additionalSafeAreaInsets.top = top
+        target.view.layoutIfNeeded()
+      }
       presenterDeadline = CACurrentMediaTime() + 5
     } else {
       press("Back to edit")

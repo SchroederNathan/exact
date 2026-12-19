@@ -128,7 +128,7 @@ fn run(development: bool) -> Result<()> {
         device.stop(pid)?;
         let row = row?;
         assert_eq!(row["failures"], serde_json::json!([]), "{row}");
-        assert_eq!(row["comparisons"], 16, "{row}");
+        assert_eq!(row["comparisons"], 33, "{row}");
         Ok(())
     })();
     let deleted = device.delete();
