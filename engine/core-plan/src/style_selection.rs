@@ -370,8 +370,7 @@ pub fn grid_style_links(p: &Plan) -> (bool, bool) {
     if choices && !mounted {
         let span = exact_core_regions::template::interval(p);
         mounted = p.nodes.iter().any(|node| {
-            node.bindings.iter().any(|id| grid_binding(&p.binding(id)))
-                && crate::regions::in_forest(p, span, node)
+            bindings(p, &node).any(|b| grid_binding(&b)) && crate::regions::in_forest(p, span, node)
         });
     }
     (choices, mounted)
@@ -456,13 +455,8 @@ pub(super) fn solver_gaps(
         parent,
         |node| {
             let grid = styles?.grid?;
-            let binding = plan
-                .node(exact_plan::NodesId(node as u32))
-                .bindings
-                .iter()
-                .map(|id| plan.binding(id))
-                .filter(grid_binding)
-                .last()?;
+            let node = plan.node(exact_plan::NodesId(node as u32));
+            let binding = bindings(plan, &node).filter(grid_binding).last()?;
             (grid.columns)(plan, &binding)
         },
         gap,
