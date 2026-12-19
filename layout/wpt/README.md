@@ -505,7 +505,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
   After a body offset read, a script can remove the final item from
   each checked flex container. Walk one live class collection from
-  last to first. Require an empty item without data attributes so that
+  last to first. Reject global bindings that discard or coerce the
+  collection. Require an empty item without data attributes so that
   no assertion leaves the tree. Apply every removal to the layout job
   before the load handler checks the surviving boxes. Removing a 108 px
   item lets a stretched sibling shrink to its 14 px minimum. The read,

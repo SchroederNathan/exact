@@ -52,18 +52,25 @@ fn padding(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
     })
 }
 
+// A top-level var writes a Window property. Read-only attributes silently
+// discard the collection and some setters coerce it to a different value.
+fn collection_binding(name: &str) -> bool {
+    const WINDOW: &str = "length name status frames closed history screen customElements \
+        frameElement styleMedia isSecureContext crossOriginIsolated trustedTypes crypto \
+        indexedDB localStorage sessionStorage crashReport cookieStore caches \
+        documentPictureInPicture originAgentCluster credentialless fence launchQueue \
+        speechSynthesis TEMPORARY PERSISTENT";
+    global_function_name(name)
+        && !name.starts_with("on")
+        && !WINDOW.split_ascii_whitespace().any(|key| key == name)
+}
+
 // The collection is live. Walking backwards visits each original member
 // once, so the transaction can remove them in reverse document order.
 fn removals(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
     input.exact_word("var")?;
     let list = input.word()?;
-    if !global_function_name(list)
-        || list.starts_with("on")
-        || matches!(
-            list,
-            "length" | "name" | "status" | "frames" | "closed" | "history" | "screen"
-        )
-    {
+    if !collection_binding(list) {
         return None;
     }
     input.expect("=")?;
