@@ -160,6 +160,27 @@ fn the_harness_log_cannot_become_a_target_on_the_second_check() {
 }
 
 #[test]
+fn generated_classes_cannot_change_grid_targets_in_the_reading() {
+    let page = FLOW
+        .replace(
+            "<script>",
+            "<style>#label::before{content:'';display:block}</style><script>",
+        )
+        .replace("<div>Placement after each change", r#"<div id="label">"#);
+    let run = fixture(&page, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert!(run.html.unwrap().contains(r#"class="exact-before-8""#));
+    refuse(
+        &page.replace("'.board'", "'.board, .exact-before-8'"),
+        "",
+        "script",
+    );
+    let alias = page.replace(r#"class="board""#, r#"class="board exact-before-8""#);
+    refuse(&alias, "", "script");
+    refuse(&alias.replace("'board'", "'exact-before-8'"), "", "script");
+}
+
+#[test]
 fn auto_placement_preserves_completion_cascade_and_local_measurements() {
     for (from, to) in [
         ("verify(); done();", "done(); verify();"),

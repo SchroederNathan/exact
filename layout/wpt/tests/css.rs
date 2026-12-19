@@ -31,11 +31,18 @@ impl Selectors {
 
     /// The first check can append a classless div with ID "log". Each
     /// selector must end in a class or a different ID so later checks
-    /// visit the same elements.
+    /// visit the same elements. The reading also adds classes for ::before.
     pub fn grid_check(source: &str) -> Option<Self> {
         static TARGET: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(&format!(r"[.#]{IDENT}$")).unwrap());
         let selectors = Self::parse(source).ok()?;
+        if source
+            .split('.')
+            .skip(1)
+            .any(|class| class.starts_with(crate::reading::BEFORE_CLASS))
+        {
+            return None;
+        }
         let fixed = source
             .split(',')
             .map(|s| s.trim_matches(space))

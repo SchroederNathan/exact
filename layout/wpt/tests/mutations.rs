@@ -408,11 +408,19 @@ pub fn parse_script(
         return parse_mutation_body(source, allow_style_change, doc);
     }
     // The cascade precedes both the helper's writes and the harness log.
+    // An authored class must not pick up another element's ::before rule
+    // or change the first class match in the reading.
     if allow_style_change
         || doc
             .rules
             .iter()
             .any(|rule| rule.reads_attributes() || rule.reads_later_siblings())
+        || doc
+            .elements
+            .iter()
+            .filter_map(|node| node.attrs.get("class"))
+            .flat_map(|names| names.split(crate::css::space))
+            .any(|class| class.starts_with(crate::reading::BEFORE_CLASS))
     {
         return Err("script".into());
     }

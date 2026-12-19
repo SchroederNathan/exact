@@ -263,7 +263,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   that read attributes or depend on later siblings. Helper writes can
   change attributes and the harness can append a log before measuring.
   Each checker selector must end in a class or an ID other than `#log`
-  so a later call cannot select the new log.
+  so a later call cannot select the new log. Reserve the class prefix
+  `exact-before-` in markup and checker selectors. The browser reading
+  uses those classes to apply each element's `::before` style.
   Refuse computed arguments and edits that replace an important declaration
   or change the calculation table. Auto-placement also requires that the
   page has no existing harness log.
