@@ -409,14 +409,6 @@ pub(super) fn check_source(
                     issue.sites,
                 );
             }
-            if exact_core_plan::any_command(&plan, admit::element_reveal) {
-                refuse(
-                    "Android does not support `scrollIntoView(id)` for elements.".into(),
-                    Some("command.scrollIntoView".into()),
-                    None,
-                    Default::default(),
-                );
-            }
             use exact_core_plan::AdmissionSite::{Node, NodeBinding};
             if exact_core_link::plan_uses_vectors(&plan) {
                 for issue in exact_vector::lower::lower_android(&plan).1 {

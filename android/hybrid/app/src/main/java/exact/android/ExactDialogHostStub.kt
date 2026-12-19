@@ -36,6 +36,7 @@ internal class ExactDialogHost(
     fun isDialogOpen(@Suppress("UNUSED_PARAMETER") nodeId: Int): Boolean = false
     fun hasDesiredOpenDialog(): Boolean = false
     fun hasOpenDialog(): Boolean = false
+    internal fun scrollSurface(page: ExactCanvasView) = page
     fun applyTail(@Suppress("UNUSED_PARAMETER") buf: ByteBuffer) {}
     fun sync(@Suppress("UNUSED_PARAMETER") darkMode: Boolean) {}
     fun layoutFrame() {}

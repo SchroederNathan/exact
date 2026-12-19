@@ -348,6 +348,9 @@ internal fun SceneState.readScrollRequest(node: SceneNode, geometry: Int, buf: B
     val previous = requests[node.id]?.takeIf { it.generation == node.generation }
     val request = ScrollRequest(node.generation, left, top, revision, previous)
     requests[node.id] = request
+    if (CANVAS_REVEALS && (request.writeX || request.writeY)) {
+        retireRevealAxes(node.id, request.writeX, request.writeY)
+    }
     return request
 }
 

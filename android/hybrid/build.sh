@@ -413,6 +413,9 @@ if [ "$has_colour_roles" = "1" ]; then
 else
     rustflags="--cfg exact_no_scene_colours $rustflags"
 fi
+if [ "$has_reveals" = "1" ]; then
+    rustflags="--cfg exact_android_reveals $rustflags"
+fi
 if [ "$has_layout_motion" = "1" ]; then
     rustflags="--cfg exact_layout_motion $rustflags"
 fi
@@ -752,6 +755,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ "$base" = SettingsStub.kt ] && [ "$has_root_settings" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/settings/Settings.kt"
+    fi
+    if [ "$base" = CanvasRevealStub.kt ] && [ "$has_reveals" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/reveal/CanvasReveal.kt"
     fi
     if [ "$base" = WakeActivityStub.kt ] && [ "$has_wakelock" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/power/WakeActivity.kt"
@@ -1098,6 +1104,9 @@ compile_host() {
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
     if [ "$has_date_picker" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
+    fi
+    if [ "$has_reveals" = 0 ]; then
+        rm -f "$stage/classes/exact/android/CanvasRevealStubKt.class"
     fi
     if [ "$has_local_calls" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactLocalCallsStubKt.class"

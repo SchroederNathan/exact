@@ -1116,6 +1116,10 @@ class ExactActivity : WakeActivity() {
                         window.setBackgroundDrawable(null)
                     }
                     canvasView.onSceneUpdated()
+                    if (CANVAS_REVEALS) {
+                        val surface = if (::dialogHost.isInitialized) dialogHost.scrollSurface(canvasView) else canvasView
+                        scene.applyReveals(surface)
+                    }
                     if (ExactPredictiveBack.ENABLED) {
                         canvasView.onPredictiveBackSceneUpdated(
                             ::dialogHost.isInitialized && dialogHost.hasOpenDialog(),

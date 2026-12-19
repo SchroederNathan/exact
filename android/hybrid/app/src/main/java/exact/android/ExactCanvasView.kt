@@ -107,12 +107,13 @@ class ExactCanvasView(
         },
         onTransformsChanged = { ax.onVisibilityGeometryChanged() },
     )
-    private val ax: CanvasAccessibility = CanvasAccessibility(
+    internal val ax: CanvasAccessibility = CanvasAccessibility(
         this,
         scene,
         gestures,
         onPress,
         onScrollAction = { node, step ->
+            if (CANVAS_REVEALS) scene.cancelReveals(this)
             applyScroll(node, step, true)
         },
     )
@@ -243,6 +244,7 @@ class ExactCanvasView(
     }
 
     internal fun cancelInteraction() {
+        if (CANVAS_REVEALS) scene.cancelReveals(this)
         if (CANVAS_SELECTION) clearSelection()
         if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
         cancelActivePress()
@@ -1170,6 +1172,7 @@ class ExactCanvasView(
         }
         when (action) {
             MotionEvent.ACTION_DOWN -> {
+                if (CANVAS_REVEALS) scene.cancelReveals(this)
                 if (flinging) {
                     stopFling()
                     val cur = scene.nodes[activeScrollId]

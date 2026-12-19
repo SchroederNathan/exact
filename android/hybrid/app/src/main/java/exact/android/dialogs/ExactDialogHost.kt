@@ -253,6 +253,8 @@ internal class ExactDialogHost(
         }
         return false
     }
+    internal fun scrollSurface(page: ExactCanvasView): ExactCanvasView? =
+        if (hasOpenDialog()) presented[topmostPresentedId()]?.sheetCanvas else page
 
     private fun topmostPresentedId(): Int {
         for (i in openOrder.size - 1 downTo 0) {

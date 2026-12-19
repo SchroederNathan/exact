@@ -413,6 +413,7 @@ class SceneState : CanvasPanState() {
         transforms.clear()
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewClearHook?.invoke(hardReset)
         if (hardReset) layoutMotion.clear()
+        if (CANVAS_REVEALS) clearReveals()
     }
 
     fun applyDelta(bytes: ByteArray) {
@@ -534,6 +535,7 @@ class SceneState : CanvasPanState() {
         dirtyVisual.clear()
         dirtyPos.clear()
 
+        if (CANVAS_REVEALS && renewed.isNotEmpty()) retireReveals(renewed)
         // A renewed id can retain its generation. Its previous presentation
         // cannot seed the new mount, even when the delta is a whole refresh.
         for (id in renewed) {
@@ -1246,6 +1248,7 @@ class SceneState : CanvasPanState() {
             sceneOverflowFinishDelta(this, ovChildTouched, ovParentTouched, oldEntries)
         }
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
+        if (CANVAS_REVEALS) readReveals(buf)
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()
     }

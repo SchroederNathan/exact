@@ -79,6 +79,17 @@ pub struct Entry {
     pub selected: bool,
 }
 
+/// One scroll command, consumed with its publication.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reveal {
+    pub target: u32,
+    pub generation: u32,
+    /// Two bits each for block and inline alignment, then the smooth-scroll bit.
+    pub mode: u32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
 /// What one delta carried, beside its effect on the table.
 #[derive(Clone, Debug, Default)]
 pub struct Applied {
@@ -87,6 +98,7 @@ pub struct Applied {
     pub encoded: usize,
     pub removed: usize,
     pub masks: HashMap<u32, u8>,
+    pub reveals: Vec<Reveal>,
 }
 
 /// The node table built from every delta applied in order.
@@ -508,6 +520,26 @@ impl Mirror {
                 r.at += consumed;
             }
         }
+        let mut reveals = Vec::new();
+        if cfg!(exact_android_reveals) && bytes[r.at..].starts_with(b"RVL1") {
+            r.take(4);
+            let count = r.u32();
+            assert!(
+                count > 0 && u64::from(count) * 20 == (bytes.len() - r.at) as u64,
+                "invalid RVL1 count"
+            );
+            for _ in 0..count {
+                let (target, generation, mode) = (r.u32(), r.u32(), r.u32());
+                assert!(target != 0 && mode <= 31, "invalid RVL1 reveal");
+                reveals.push(Reveal {
+                    target,
+                    generation,
+                    mode,
+                    top: r.u32() as i32 as f32 / 64.,
+                    bottom: r.u32() as i32 as f32 / 64.,
+                });
+            }
+        }
         assert_eq!(r.at, bytes.len(), "the delta is read to its end");
         Applied {
             revision,
@@ -515,6 +547,7 @@ impl Mirror {
             encoded: count,
             removed: removed.len(),
             masks,
+            reveals,
         }
     }
 

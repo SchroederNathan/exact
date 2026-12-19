@@ -215,10 +215,6 @@ pub(super) fn host_finding(
     diag
 }
 
-pub(super) fn element_reveal(name: &str, argc: u64) -> bool {
-    name == "scrollIntoView" && argc == 4
-}
-
 pub(super) fn refusal_ranges(
     ctx: &AdmissionContext<'_>,
     key: Option<&str>,
@@ -307,13 +303,7 @@ fn ranges_for_key(
             .collect();
     }
     if let Some(name) = key.strip_prefix("command.") {
-        let command = |ins: Instruction, id| {
-            ins.op == Opcode::Command
-                && ctx.plan.str(id) == name
-                && (ctx.host != "android"
-                    || name != "scrollIntoView"
-                    || element_reveal(name, ins.args[1]))
-        };
+        let command = |ins: Instruction, id| ins.op == Opcode::Command && ctx.plan.str(id) == name;
         let sites =
             if name == "copyText" && ctx.host != "preview" && ctx.plan.module_named(name).is_none()
             {

@@ -272,6 +272,8 @@ impl Session {
         let ack = Acknowledgement::new(h.session, h.revision, h.generation);
         let theme_only = rev.is_none();
         let force_whole = self.pending_theme_refresh || self.need_whole_delta;
+        #[cfg(exact_android_reveals)]
+        let reveals = self.reveals(rev.as_ref().map(|_| ack));
         let whole = if let Some(rev) = rev {
             let renewed = self.engine_mut().take_renewed_views();
             #[cfg(all(exact_native, exact_dialogs))]
@@ -295,6 +297,8 @@ impl Session {
             true
         } else {
             let pending = false;
+            #[cfg(exact_android_reveals)]
+            let pending = pending || !reveals.is_empty();
             #[cfg(all(exact_native, exact_dialogs))]
             let pending = {
                 if !self.dialogs.deferred_invokers.is_empty() {
@@ -309,6 +313,15 @@ impl Session {
             false
         };
         self.pending_theme_refresh = false;
+        #[cfg(exact_android_reveals)]
+        if !reveals.is_empty() {
+            self.delta_buf.extend_from_slice(b"RVL1");
+            self.delta_buf
+                .extend_from_slice(&(reveals.len() as u32).to_le_bytes());
+            for word in reveals.into_iter().flatten() {
+                self.delta_buf.extend_from_slice(&word.to_le_bytes());
+            }
+        }
         if self.seed_eager_ack && !theme_only {
             let _ = self.engine.acknowledge(ack);
             self.need_whole_delta = false;
@@ -324,6 +337,41 @@ impl Session {
             };
         }
         Some(&self.delta_buf)
+    }
+
+    // Loan commands with the matching scene. A refused publication never replays its tail.
+    #[cfg(exact_android_reveals)]
+    fn reveals(&mut self, frame: Option<Acknowledgement>) -> Vec<[u32; 5]> {
+        use exact_core_engine::{HostCommand::*, RevealPosition::Align};
+        let commands = match frame {
+            Some(ack) => self.engine.take_frame_commands(ack),
+            None => self.engine.take_host_commands(),
+        };
+        let (mut margins, mut out) = (None, Vec::new());
+        for command in commands {
+            match command {
+                RevealInsets(id, [top, 0, bottom, 0]) => margins = Some((id, top, bottom)),
+                Reveal(
+                    id,
+                    Align {
+                        block,
+                        inline,
+                        smooth,
+                    },
+                ) => {
+                    let edges = margins.take().filter(|m| m.0 == id);
+                    let Some(item) = self.snapshot.item(id) else {
+                        continue;
+                    };
+                    let mode = block | (inline << 2) | ((smooth as u8) << 4);
+                    let (_, top, bottom) = edges.unwrap_or_default();
+                    let generation = item.node.generation;
+                    out.push([id, generation, mode.into(), top as u32, bottom as u32]);
+                }
+                _ => margins = None,
+            }
+        }
+        out
     }
 
     /// Take the next pending delta AND immediately acknowledge it (hostless test helper).
