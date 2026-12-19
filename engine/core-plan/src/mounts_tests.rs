@@ -11,7 +11,7 @@ fn a_single_parent_query_allocates_nothing_for_unrelated_calls_without_fills() {
             "      children\n"
         };
         let source = format!(
-            "component App:\n  view:\n    column:\n      Label()\n      Label()\n{calls}component Label:\n  view:\n    text \"Label\"\ncomponent Other:\n{slot}  view:\n    view\n{outlet}"
+            "component App:\n  view:\n    column:\n      Label()\n      Label()\n{calls}component Label:\n  view:\n    text \"Label\" visibility=\"hidden\"\ncomponent Other:\n{slot}  view:\n    view\n{outlet}"
         );
         let plan = contract::compile(&source).unwrap();
         assert_eq!(plan.component_uses.len(), count + 2);
@@ -41,14 +41,18 @@ fn a_single_parent_query_allocates_nothing_for_unrelated_calls_without_fills() {
             assert_eq!(mounts.ancestors(&site), [label.parent.unwrap()]);
             assert_eq!(mounts.calls.get().is_some(), indexed);
         }
-        bytes
+        let labels = Mounts::<COMPONENTS>::new(&plan);
+        let (_, hidden) = state::work_tests::allocation_work(|| assert!(labels.independent(&site)));
+        let repeat = state::work_tests::allocation_work(|| assert!(labels.independent(&site)));
+        assert_eq!(repeat, (0, 0), "the same root repeated its parent check");
+        (bytes, hidden)
     };
     let small = measure(8, "");
     for count in [8, 1024] {
         for slot in ["", "  slot\n"] {
             let bytes = measure(count, slot);
             println!(
-                "one lookup with {count} unrelated calls and {slot:?} allocated {bytes} bytes"
+                "parent and hidden label with {count} unrelated calls and {slot:?} allocated {bytes:?} bytes"
             );
             assert_eq!(bytes, small, "unrelated calls changed the allocation");
         }

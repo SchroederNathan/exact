@@ -29,7 +29,6 @@ pub fn mount_parents(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
 struct Entries<'p> {
     bodies: Vec<(&'p ComponentUsesRow, bool)>,
     fills: Vec<&'p ComponentUsesRow>,
-    independent: OnceCell<bool>,
 }
 
 #[derive(Default)]
@@ -87,13 +86,11 @@ impl<'p> Calls<'p> {
             if let Some(parent) = p.region(p.arm(arm).region).arm {
                 stack.push(parent);
             } else if let Some(entries) = self.entries.get(&arm) {
-                stack.extend(
-                    entries
-                        .bodies
-                        .iter()
-                        .filter(|(_, linked)| *linked)
-                        .filter_map(|(u, _)| u.arm),
-                );
+                for &(caller, linked) in &entries.bodies {
+                    if linked {
+                        stack.extend(caller.arm);
+                    }
+                }
                 stack.extend(entries.fills.iter().filter_map(|u| u.arm));
             }
         }
@@ -106,6 +103,7 @@ pub struct Mounts<'p, const SELECT: u32> {
     pub(super) plan: &'p Plan,
     calls: OnceCell<Box<Calls<'p>>>,
     scanned: Cell<bool>,
+    independent: RefCell<BTreeMap<ArmsId, bool>>,
     #[cfg(test)]
     body_visits: core::cell::Cell<usize>,
 }
@@ -124,10 +122,9 @@ impl<'p> Mounts<'p, { u32::MAX }> {
     /// Keep the caller that supplies this particular attachment.
     pub fn mounts_under(&self, node: &NodesRow, parent: NodesId, ancestor: NodesId) -> bool {
         let through = |id| id == parent;
-        self.ancestors_until(node.parent, node.arm, Some(&through), |id, _| {
-            id == ancestor
-        })
-        .contains(&ancestor)
+        let stop = |id, _| id == ancestor;
+        self.ancestors_until(node.parent, node.arm, Some(&through), stop)
+            .contains(&ancestor)
     }
 
     /// Visit each possible (child, parent, order) in child declaration order.
@@ -155,6 +152,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
             plan,
             calls: OnceCell::new(),
             scanned: Cell::new(false),
+            independent: RefCell::default(),
             #[cfg(test)]
             body_visits: Default::default(),
         }
@@ -180,15 +178,19 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         let root = core::iter::successors(n.arm, |&a| p.region(p.arm(a).region).arm)
             .last()
             .unwrap();
-        let calls = self.calls.get_or_init(|| Calls::new(p));
-        let Some(entries) = calls.entries.get(&root) else {
-            // Leave a missing container in an ordinary region to the region check.
-            let carriers = calls.carriers.get_or_init(|| p.component_regions());
-            return !carriers[p.arm(root).region.0 as usize];
-        };
-        *entries.independent.get_or_init(|| {
+        let mut roots = self.independent.borrow_mut();
+        *roots.entry(root).or_insert_with(|| {
             let parents = self.ancestors_until(None, Some(root), None, |_, _| true);
-            !parents.is_empty() && parents.into_iter().all(independent)
+            if !parents.is_empty() {
+                return parents.into_iter().all(independent);
+            }
+            // Leave a missing container in an ordinary region to the region check.
+            let region = p.arm(root).region;
+            let Some(calls) = self.calls.get() else {
+                return !p.is_component_region(region);
+            };
+            let carriers = calls.carriers.get_or_init(|| p.component_regions());
+            !carriers[region.0 as usize]
         })
     }
 
