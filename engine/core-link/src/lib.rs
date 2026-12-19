@@ -515,16 +515,13 @@ fn emit_for_with_sites(
     };
     let run = selected(session, "Some(exact_core_eval::run)");
     let (used_overflows, list_port) = exact_core_plan::bound_overflows(p);
-    let clips = if !used_overflows.is_empty() {
-        if list_port {
-            "Some(exact_core_plan::bound_clips::<true>())"
-        } else {
-            "Some(exact_core_plan::bound_clips::<false>())"
-        }
-    } else if p.nodes.iter().any(|n| exact_core_plan::needs_clips(p, &n)) {
-        "Some(exact_core_plan::CLIPS)"
+    let clips = if used_overflows.is_empty() {
+        link_if(
+            p.nodes.iter().any(|n| exact_core_plan::needs_clips(p, &n)),
+            "exact_core_plan::CLIPS",
+        )
     } else {
-        "None"
+        format!("Some(exact_core_plan::bound_clips::<{list_port}>())")
     };
     // Kept rows serve a keyed region; a plan whose regions are all conditional links none.
     // A navigation tab's panel beside a carried property is made by the panel link.
@@ -610,7 +607,7 @@ fn emit_for_with_sites(
         terminal_surface,
         style_links,
         paint_gaps,
-    )
+    )?
     .unwrap_or_else(|| "None".into());
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
@@ -767,6 +764,14 @@ fn emit_for_with_sites(
     Ok((out, uses_data))
 }
 
+fn link_if(included: bool, path: &str) -> String {
+    if included {
+        format!("Some({path})")
+    } else {
+        "None".into()
+    }
+}
+
 fn style_choices(p: &Plan) -> u32 {
     exact_core_plan::guard_calls(p)
         | exact_core_plan::display_toggles(p)
@@ -774,14 +779,14 @@ fn style_choices(p: &Plan) -> u32 {
 }
 
 /// The styles reached by the plan's computed bindings, lowered before product link.
-pub fn linked_styles(p: &Plan) -> Option<String> {
+pub fn linked_styles(p: &Plan) -> Result<Option<String>, String> {
     style_entries(
         p,
         &exact_core_plan::bound_overflows(p).0,
         &mut BTreeSet::new(),
         exact_core_plan::unread_rows(p),
         style_choices(p),
-        exact_core_plan::needs_offset_bases(&DYNAMIC.admit(p).ok()?.used),
+        exact_core_plan::needs_offset_bases(&DYNAMIC.admit(p)?.used),
         false,
         DYNAMIC,
         &mut Vec::new(),
@@ -798,12 +803,12 @@ fn style_entries(
     terminal_surface: bool,
     base_links: Links,
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     use exact_kernel_style::StyleId;
     use paint::PaintField as F;
-    let styles = base_links.styles?;
+    let styles = base_links.styles.ok_or("missing style links")?;
     let parse_fn = styles.parse;
-    let metric = styles.metric?;
+    let metric = styles.metric.ok_or("missing metric reader")?;
     let metric_cols: &[StyleColumn] = if terminal_surface {
         &[StyleColumn::Terminal]
     } else {
@@ -813,11 +818,13 @@ fn style_entries(
     let mut theme_inputs = false;
     let mut metric_inputs = false;
     let mut open_values = BTreeSet::new();
+    let subjects = exact_core_plan::frame_subjects(p);
+    let mut returned = exact_plan_analysis::returns::ReturnedValues::new(p, &subjects);
     let mut templates = BTreeSet::new();
     let mut insets = false;
     let mut font_math = false;
     let mut box_math = false;
-    let mut math_sources = Vec::new();
+    let mut math_ids: Vec<style::math::Root> = Vec::new();
     let mut math_roots: Vec<u16> = Vec::new();
     let mut math_ops: Vec<exact_core_layout::math::MathOp> = Vec::new();
     let mut metrics = BTreeSet::new();
@@ -861,14 +868,14 @@ fn style_entries(
         }
         if b.id == StyleId::GridTemplateColumns as u16 {
             for (_, word) in exact_core_plan::grid_templates::<true>(p, &b) {
-                let tracks = grid::tracks(word)?;
+                let tracks = grid::tracks(word).ok_or("cannot link grid-template-columns")?;
                 templates.insert(format!("{word:?} => Some(&{tracks:?}),"));
                 arms.insert((false, format!("{} if b.written == {} && v.as_str() == Some({word:?}) => exact_core_plan::grid_template_id::<{grid_choices}>(p, b, {word:?}).map(|id| Set(GridColumns(id))),", b.id, b.written)));
             }
             styled = true;
             continue;
         }
-        let id = StyleId::from_bit(u32::from(b.id))?;
+        let id = StyleId::from_bit(u32::from(b.id)).ok_or("unknown style")?;
         let literal = exact_core_plan::literal_value(p, &b);
         if id == StyleId::LineHeight {
             body |= matches!(
@@ -876,21 +883,28 @@ fn style_entries(
                 Some(Declaration::Set(StyleValue::Rem(_)))
             );
         }
-        let mut link_math = |source: style::math::Source, insets: &mut bool| {
-            if style_operand(id).is_some_and(|prop| prop.font_math()) {
+        let operand = style_operand(id);
+        let unsupported = || style::link_error(id);
+        let mut link_math = |source: &style::math::Root, insets: &mut bool| {
+            if operand.is_some_and(|prop| prop.font_math()) {
                 font_math = true;
                 *insets = true;
             } else {
                 box_math = true;
             }
-            if let Some(pos) = math_sources.iter().position(|s| *s == source) {
-                return Some((pos + 1) as u32);
-            }
-            let start = math_ops.len();
-            math_roots.push(source.lower(&mut math_ops)?);
-            *insets |= style::math::reads_env(&math_ops[start..]);
-            math_sources.push(source);
-            Some(math_sources.len() as u32)
+            let local_id = if let Some(pos) = math_ids.iter().position(|key| key == source) {
+                (pos + 1) as u32
+            } else {
+                let start = math_ops.len();
+                let root = source.lower(&mut math_ops)?;
+                if style::math::reads_env(&math_ops[start..]) {
+                    *insets = true;
+                }
+                math_ids.push(source.clone());
+                math_roots.push(root);
+                math_ids.len() as u32
+            };
+            Some(local_id)
         };
         let mut render_decl = |d: Declaration| -> Option<String> {
             body |= matches!(d, Declaration::Set(StyleValue::Rem(_)));
@@ -913,7 +927,7 @@ fn style_entries(
                     format!("Set(Inset(exact_core::style_ir::{v:?}))")
                 }
                 Declaration::Set(StyleValue::Math(orig_id)) => {
-                    let local_id = link_math(style::math::Source::Dimension(orig_id, None), &mut insets)?;
+                    let local_id = link_math(&style::math::Root::Fixed(orig_id), &mut insets)?;
                     format!("Set(Math({local_id}))")
                 }
                 Declaration::Set(v) => format!("Set({v:?})"),
@@ -1025,24 +1039,38 @@ fn style_entries(
             *rotation.get_or_insert(false) |= literal.is_none();
         }
         scale_origin |= id == StyleId::TransformOrigin;
-        borders |= style_operand(id).is_some_and(|p| p.border_style_side().is_some());
+        borders |= operand.is_some_and(|p| p.border_style_side().is_some());
         let field = paint::field(id.name());
         let paint = field.is_some() || id == StyleId::PlaceholderColor;
-        let mut emit = |v: &Value, d: Declaration, column: Option<StyleColumn>| -> Option<()> {
-            let expr = render_decl(d)?;
-            let (rows, inputs, pattern) = if let Some(col) = column {
-                let not = if b.written { "" } else { "!" };
-                let pattern = format!("({}, {col:?}) if {not}b.written", b.id);
-                (&mut metrics, &mut metric_inputs, pattern)
-            } else {
-                let pattern = format!("{} if b.written == {}", b.id, b.written);
-                (&mut arms, &mut theme_inputs, pattern)
+        let binding = exact_plan::BindingsId(index as u32);
+        let mut emit =
+            |v: &Value, d: Declaration, column: Option<StyleColumn>| -> Result<(), String> {
+                if let Declaration::Invalid(reason) = &d {
+                    if operand.is_some_and(|p| p.box_length())
+                        && v.as_str()
+                            .is_some_and(exact_kernel_style::style::calc::PixelInput::starts)
+                    {
+                        return Err(format!(
+                            "{} Check the units and syntax of the fixed length ({})",
+                            unsupported(),
+                            reason.trim_end_matches("; unset")
+                        ));
+                    }
+                }
+                let expr = render_decl(d).ok_or_else(unsupported)?;
+                let (rows, inputs, pattern) = if let Some(col) = column {
+                    let not = if b.written { "" } else { "!" };
+                    let pattern = format!("({}, {col:?}) if {not}b.written", b.id);
+                    (&mut metrics, &mut metric_inputs, pattern)
+                } else {
+                    let pattern = format!("{} if b.written == {}", b.id, b.written);
+                    (&mut arms, &mut theme_inputs, pattern)
+                };
+                for (alias, guard) in style::guards(p, &b, v, inputs).ok_or_else(unsupported)? {
+                    rows.insert((alias, format!("{pattern} && {guard} => Some({expr}),")));
+                }
+                Ok(())
             };
-            for (alias, guard) in style::guards(p, &b, v, inputs)? {
-                rows.insert((alias, format!("{pattern} && {guard} => Some({expr}),")));
-            }
-            Some(())
-        };
         let mut forms = core::cell::LazyCell::new(|| {
             exact_core_plan::guarded_forms::<STYLE_CHOICES>(p, &b, parse_fn)
         });
@@ -1070,12 +1098,12 @@ fn style_entries(
                 continue 'bindings;
             }
             if !decided && height {
-                emit(v, parse_fn(p, &b, v)?, None)?;
+                emit(v, parse_fn(p, &b, v).ok_or_else(unsupported)?, None)?;
             }
         }
         if height {
             computed = true;
-            table_choices.insert(exact_plan::BindingsId(index as u32));
+            table_choices.insert(binding);
             if closed {
                 line_height.get_or_insert("Some(exact_core_plan::LineHeights::FIXED)");
             } else {
@@ -1086,7 +1114,7 @@ fn style_entries(
         }
         let mut arm = |v: &Value, d| emit(v, d, None);
         if let Some(declaration) = exact_core_plan::linked_declaration(p, &b, base_links) {
-            let v = literal.as_ref()?;
+            let v = literal.as_ref().ok_or_else(unsupported)?;
             baked |= !matches!(declaration, Declaration::Clear)
                 || !exact_core_plan::baked::scalar_clear(p, v.as_str());
             arm(v, declaration)?;
@@ -1099,7 +1127,7 @@ fn style_entries(
             )
         {
             if let Some(v) = literal.as_ref() {
-                let declaration = parse_fn(p, &b, v)?;
+                let declaration = parse_fn(p, &b, v).ok_or_else(unsupported)?;
                 paints |= paint
                     && !matches!(
                         declaration,
@@ -1112,7 +1140,7 @@ fn style_entries(
                 continue;
             }
         }
-        let edge = style_operand(id)
+        let edge = operand
             .is_some_and(|p| p.border_width_side().is_some() || p.border_style_side().is_some());
         let Some(forms) = forms.take() else {
             if literal.is_none() {
@@ -1127,37 +1155,40 @@ fn style_entries(
                     );
                     open_scalar = true;
                 } else if paint {
-                    paint_gaps.push(exact_plan::BindingsId(index as u32));
-                } else if style_operand(id).is_some_and(exact_core_plan::open_style_supported) {
+                    paint_gaps.push(binding);
+                } else if let Some(prop) =
+                    operand.filter(|p| exact_core_plan::open_style_supported(*p))
+                {
                     computed = true;
                     open_scalar = true;
                     open_srgb |= id == StyleId::TextColor;
                     // Regional rows need the mounted table even without baked constants.
-                    let binding = exact_plan::BindingsId(index as u32);
                     if id.codec() == exact_kernel_style::StyleCodec::Dimension
                         && !id.refuses_percent()
                         && exact_core_plan::may_return_unit(p, &b, "%")
                     {
                         table_choices.insert(binding);
                     }
-                    if let Some(v) = exact_core_plan::fixed_template(p, &b) {
-                        if let Some(
-                            d @ Declaration::Set(StyleValue::Math(_) | StyleValue::Inset(_)),
-                        ) = parse_fn(p, &b, &v)
-                        {
-                            arm(&v, d)?;
-                            continue;
-                        }
-                    }
-                    style::open_padding(p, &b, parse_fn, &mut arm)?;
-                    for term in style::open_lengths(p, &b, parse_fn)? {
-                        let (prefix, suffix, subtract) = (term.prefix, term.suffix, term.subtract);
+                    let (terms, rem) = style::open_lengths(
+                        p,
+                        binding,
+                        &mut returned,
+                        prop,
+                        id,
+                        parse_fn,
+                        |v, d| {
+                            table_choices.insert(binding);
+                            arm(v, d)
+                        },
+                    )?;
+                    if rem {
+                        body = true;
                         table_choices.insert(binding);
-                        let root = u16::try_from(link_math(term.source, &mut insets)?).ok()?;
-                        open_values.insert(format!(
-                            "if b.id == {} && b.written == {} {{ if let Some(px) = exact_core_plan::math_px(v, {prefix:?}, {suffix:?}, {subtract}) {{ return Some(Set(MathPx({root}, px))); }} }}",
-                            b.id, b.written
-                        ));
+                    }
+                    for term in terms {
+                        table_choices.insert(binding);
+                        let guard = term.guard(&b, |root| link_math(root, &mut insets));
+                        open_values.insert(guard.ok_or_else(unsupported)?);
                     }
                     if edge {
                         painted_edges.insert(b.id);
@@ -1181,18 +1212,17 @@ fn style_entries(
         for (v, d) in forms {
             if !baked
                 && !p.regions.is_empty()
-                && style_operand(id)
-                    .is_some_and(|prop| exact_core_plan::baked::needs_table(prop, &v, &d))
+                && operand.is_some_and(|prop| exact_core_plan::baked::needs_table(prop, &v, &d))
             {
-                table_choices.insert(exact_plan::BindingsId(index as u32));
+                table_choices.insert(binding);
             }
             arm(&v, d)?;
         }
     }
     if !styled {
-        return None;
+        return Ok(None);
     }
-    let borders = selected(borders, "Some(exact_core_plan::read_border)");
+    let borders = link_if(borders, "exact_core_plan::read_border");
     let scalar = arms.is_empty() && metrics.is_empty() && !open_scalar && line_height.is_none();
     let named = match (named, lengths, body) {
         (true, true, _) => "named: Some(exact_core::style_ir::named::WITH_LENGTHS), ",
@@ -1209,22 +1239,20 @@ fn style_entries(
     });
     if scalar {
         let typo = typography_fn.map_or_else(String::new, |f| format!("typography: Some({f}), "));
-        return Some(format!(
+        return Ok(Some(format!(
             "Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}{typo}..exact_core_plan::SCALAR_STYLES }})"
-        ));
+        )));
     }
     let components = !p.component_defs.is_empty();
-    let display_scope = if bound_display {
-        format!("Some(exact_core_plan::display_in_scope::<{components}>)")
-    } else {
-        "None".into()
-    };
-    let block = if bound_block {
-        let optional = choices & exact_core_plan::OPTIONAL_DISPLAY != 0;
-        format!("Some(exact_core_plan::unsupported_blocks::<{optional}>)")
-    } else {
-        "None".into()
-    };
+    let display_scope = link_if(
+        bound_display,
+        &format!("exact_core_plan::display_in_scope::<{components}>"),
+    );
+    let optional = choices & exact_core_plan::OPTIONAL_DISPLAY != 0;
+    let block = link_if(
+        bound_block,
+        &format!("exact_core_plan::unsupported_blocks::<{optional}>"),
+    );
     let line_height = line_height.unwrap_or("None");
     let mut out =
         format!("Some(&exact_core_plan::StyleUnit {{ block: {block}, display_scope: {display_scope}, borders: {borders}, line_height: {line_height}, {named}");
@@ -1344,16 +1372,15 @@ fn style_entries(
     } else {
         "None".to_owned()
     };
-    let offsets = selected(offsets, "Some(&exact_core_plan::OFFSET_BASES)");
+    let offsets = link_if(offsets, "&exact_core_plan::OFFSET_BASES");
     write!(out, ", paint: {paint}, offsets: {offsets}, grid: ").unwrap();
     if templates.is_empty() {
         out.push_str("None");
     } else {
-        let guard = if grid_choices {
-            format!("Some(exact_core_plan::grid_guard_in_scope::<{components}>)")
-        } else {
-            "None".into()
-        };
+        let guard = link_if(
+            grid_choices,
+            &format!("exact_core_plan::grid_guard_in_scope::<{components}>"),
+        );
         let install = if terminal_surface {
             "exact_core_layout::terminal::install_grid_templates"
         } else {
@@ -1378,16 +1405,12 @@ fn style_entries(
             .join(", ");
         out.insert_str(0, &format!("{{ const MATH_TABLE: &exact_core_layout::math::MathTable = &{{ #[allow(unused_imports)] use exact_core_layout::math::{{MathOp as Op, ViewportAxis as Axis}}; exact_core_layout::math::MathTable {{ roots: &{math_roots:?}, ops: &[{ops}] }} }}; "));
     }
-    let math = if box_math {
-        "Some(|d| exact_core_layout::with_math(d, |id, env, signed, intern| exact_core_layout::math::eval_table(MATH_TABLE, id, env, signed, intern)))"
-    } else {
-        "None"
-    };
-    let font_math = selected(
+    let math = link_if(box_math, "|d| exact_core_layout::with_math(d, |id, env, signed, intern| exact_core_layout::math::eval_table(MATH_TABLE, id, env, signed, intern))");
+    let font_math = link_if(
         font_math,
-        "Some(|id, px, vp, body, parent| MATH_TABLE.font(id, px, vp, body, parent))",
+        "|id, px, vp, body, parent| MATH_TABLE.font(id, px, vp, body, parent)",
     );
-    let insets = selected(insets, "Some(exact_core::layout_seam::enable_insets)");
+    let insets = link_if(insets, "exact_core::layout_seam::enable_insets");
     let typography = typography_fn.map_or_else(|| "None".into(), |f| format!("Some({f})"));
     write!(
         out,
@@ -1397,5 +1420,5 @@ fn style_entries(
     if !math_roots.is_empty() {
         out.push('}');
     }
-    Some(out)
+    Ok(Some(out))
 }

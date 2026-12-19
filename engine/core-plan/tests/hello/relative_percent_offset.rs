@@ -153,7 +153,7 @@ fn themed_insets_cannot_fix_the_childs_position() {
 fn standalone_style_links_cannot_assume_a_host_spacing_scale() {
     for (inset, selected) in [("25%", true), ("space.xl", false)] {
         let plan = compile(&SOURCE.replace("25%", inset));
-        let styles = exact_core_link::linked_styles(&plan).unwrap();
+        let styles = exact_core_link::linked_styles(&plan).unwrap().unwrap();
         assert_eq!(
             styles.contains("Some(&exact_core_plan::OFFSET_BASES)"),
             selected

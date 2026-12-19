@@ -216,7 +216,7 @@ fn display_length_guard_refuses_length_tokens_before_the_keyword_is_parsed() {
         };
         let number = themed(2, "12");
         assert!(admit(&number).unwrap().missing.is_empty());
-        let links = exact_core_link::linked_styles(&number).unwrap();
+        let links = exact_core_link::linked_styles(&number).unwrap().unwrap();
         assert!(!links.contains(r#""12""#), "{links}");
         exact_core_link::emit(&number).unwrap();
         let length = themed(1, "12px");

@@ -825,11 +825,11 @@ component App:
         "{links}"
     );
     assert!(
-        links.contains("Op::LocalInset(0)") && links.contains("Op::Env(1,"),
+        links.contains("Op::LocalInset(0)") && links.contains("Op::EnvInset(1)"),
         "{links}"
     );
     assert_eq!(links.matches("Op::InputPx").count(), 2);
-    assert!(!links.contains("Op::Env(2,"));
+    assert!(!links.contains("Op::EnvInset(2)"));
 }
 
 #[test]
@@ -841,7 +841,12 @@ component App:
   view:
     view position="absolute" top=`calc(env(safe-area-inset-top) + ${gap}px)${suffix}`
 "#;
-    let links = exact_core_link::emit_tier2(&contract::compile(source).unwrap()).unwrap();
+    let emit = |text| exact_core_link::emit_tier2(&contract::compile(text).unwrap());
+    assert!(emit(source).unwrap_err().contains("top calculation"));
+    let predicate = source
+        .replace("top=`calc", "top=(`calc")
+        .replace("${suffix}`", r#"${suffix}` == "" ? "0px" : "4px")"#);
+    let links = emit(&predicate).unwrap();
     assert!(!links.contains("Op::InputPx"));
     assert!(!links.contains("enable_insets"));
 }

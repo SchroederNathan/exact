@@ -1942,6 +1942,7 @@ dependencies = [
  "exact-num",
  "exact-origin-state",
  "exact-plan",
+ "exact-plan-analysis",
  "exact-scene",
  "serde_json",
 ]
@@ -1962,6 +1963,7 @@ dependencies = [
  "exact-motion",
  "exact-num",
  "exact-plan",
+ "exact-plan-analysis",
  "exact-scene",
  "exact-schema",
  "exact-scroll-placement",

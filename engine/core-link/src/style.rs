@@ -10,7 +10,7 @@
 //! column has it ([`in_column`]), and the setter then reads a value no column decides.
 use super::{Declaration, Direction, StyleValue};
 use exact_core_plan::supports_colour_roles;
-use exact_kernel_style::style::metrics::Column;
+use exact_kernel_style::style::{calc::PixelInput, metrics::Column};
 use exact_plan::{BindingsRow, Plan, Value};
 
 #[path = "box_values.rs"]
@@ -1067,163 +1067,248 @@ pub(super) fn guards(
 /// at boot. Keep the numeric expression in Contract and link its surrounding
 /// CSS once. Match both delimiters again when the actual value arrives.
 pub(super) struct LengthTemplate<'a> {
-    pub prefix: &'a str,
-    pub suffix: &'a str,
-    pub subtract: bool,
-    pub source: math::Source,
+    prefix: &'a str,
+    suffix: &'a str,
+    source: math::Root,
+}
+
+impl LengthTemplate<'_> {
+    pub(super) fn guard(
+        self,
+        b: &BindingsRow,
+        link: impl FnOnce(&math::Root) -> Option<u32>,
+    ) -> Option<String> {
+        use std::fmt::Write;
+        let Self {
+            prefix,
+            suffix,
+            source,
+        } = self;
+        let subtract = matches!(&source, math::Root::Input(input) if input.subtract);
+        // A direct window edge has a compact representation for exact offsets.
+        // All other results keep the finite input and fold the terms in layout.
+        let mut compact = String::new();
+        if let math::Root::Input(input) = &source {
+            if let Some(edge) = input.edge {
+                let mut sum = "f64::from_le_bytes(px)".to_owned();
+                if let Some(n) = input.before {
+                    sum = format!("f64::from_bits({}) + {sum}", n.to_bits());
+                }
+                for n in &input.after {
+                    write!(sum, " + f64::from_bits({})", n.to_bits()).unwrap();
+                }
+                compact = format!("if let Some(v) = exact_core::style_ir::InsetLength::from_sum({}, {sum}) {{ return Some(Set(Inset(v))); }} ", edge as u8);
+            }
+        }
+        let root = u16::try_from(link(&source)?).ok()?;
+        Some(format!(
+            "if b.id == {} && b.written == {} {{ if let Some(px) = exact_core_plan::math_px(v, {prefix:?}, {suffix:?}, {subtract}) {{ {compact}return Some(Set(MathPx({root}, px))); }} }}",
+            b.id, b.written
+        ))
+    }
+}
+
+pub(super) fn link_error(id: exact_kernel_style::StyleId) -> String {
+    let kind = if super::style_operand(id).is_some_and(|p| p.accepts_math_input()) {
+        "calculation"
+    } else {
+        "declaration"
+    };
+    format!("Cannot link the {} {kind}.", id.name().replace('_', "-"))
 }
 
 pub(super) fn open_lengths<'a>(
     plan: &'a Plan,
-    binding: &BindingsRow,
-    parse: fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
-) -> Option<Vec<LengthTemplate<'a>>> {
-    use exact_kernel_style::StyleId;
-    use exact_plan::{Opcode, StrId};
+    row: exact_plan::BindingsId,
+    returned: &mut exact_plan_analysis::returns::ReturnedValues<'a, Length<'a>>,
+    prop: exact_core::style_ir::StylePropId,
+    id: exact_kernel_style::StyleId,
+    parse: exact_core_plan::StyleLink,
+    mut arm: impl FnMut(&Value, Declaration) -> Result<(), String>,
+) -> Result<(Vec<LengthTemplate<'a>>, bool), String> {
+    let name = || id.name().replace('_', "-");
+    let input_error = || {
+        format!(
+            "{} Use one live pixel term in calc(), min() or max() and check the nesting and term limits.",
+            link_error(id)
+        )
+    };
+    let binding = &plan.binding(row);
     let mut out = Vec::new();
-    let id = StyleId::from_bit(u32::from(binding.id))?;
-    if !super::style_operand(id)?.accepts_math_input() {
-        return Some(out);
-    }
-    let font = id == StyleId::FontSize;
-    let code = plan.code_at(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(&code);
-    let mut prefix = None;
-    while !reader.is_empty() {
-        let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
-        if op == Opcode::Str {
-            let text = plan.str(StrId(args[0] as u32));
-            if (font && text.contains('('))
-                || text.starts_with("calc(")
-                || matches!(text, "min(" | "max(")
-            {
-                prefix = Some(text);
-            }
+    let mut body = false;
+    let mut literal = |v: &Value| -> Result<(), String> {
+        match super::parse_scalar_open(plan, binding, v) {
+            Some(Declaration::Set(StyleValue::Rem(_))) => body = true,
+            None => match parse(plan, binding, v) {
+                Some(decl) => arm(v, decl)?,
+                None if v.as_str().is_some_and(PixelInput::starts) => {
+                    return Err(format!(
+                        "{} The fixed length is unsupported.",
+                        link_error(id)
+                    ));
+                }
+                // A host metric or spacing scale still needs ordinary admission.
+                None => {}
+            },
+            _ => {}
         }
-        if op != Opcode::Concat {
-            continue;
-        }
-        let Some(head) = prefix.take() else { continue };
-        let mut tail = exact_plan::bytes::Reader::new(&code[reader.position()..]);
-        let (Opcode::Str, args) = exact_core_eval::instruction(&mut tail).ok()? else {
-            continue;
-        };
-        if exact_core_eval::instruction(&mut tail).ok()?.0 != Opcode::Concat
-            || !returns(&code, reader.position() + tail.position())
-        {
-            continue;
-        }
-        let suffix = plan.str(StrId(args[0] as u32));
-        if font {
-            if let Some(tree) = exact_kernel_style::style::calc::font_size_template(head, suffix) {
-                out.push(LengthTemplate {
-                    prefix: head,
-                    suffix,
-                    subtract: false,
-                    source: math::Source::FontTemplate(tree),
-                });
-            }
-        } else if let Some(term) =
-            length_template(head, suffix, |s| parse(plan, binding, &Value::str(s)))
-        {
-            out.push(term);
-        }
-    }
-    Some(out)
-}
-
-// A helper drops its locals and a branch may jump over its alternative.
-// Never select a host reader from a predicate or a partial concatenation.
-fn returns(code: &[u8], mut at: usize) -> bool {
-    use exact_plan::Opcode;
-    while let Some(rest) = code.get(at..) {
-        let mut reader = exact_plan::bytes::Reader::new(rest);
-        let Ok((op, args)) = exact_core_eval::instruction(&mut reader) else {
-            return false;
-        };
-        match op {
-            Opcode::Return => return true,
-            Opcode::DropLocal => at += reader.position(),
-            Opcode::Jump if args[0] > at as u64 => at = args[0] as usize,
-            _ => return false,
-        }
-    }
-    false
-}
-
-fn length_template<'a>(
-    prefix: &'a str,
-    suffix: &'a str,
-    parse: impl FnOnce(&str) -> Option<Declaration>,
-) -> Option<LengthTemplate<'a>> {
-    use exact_kernel_style::style::{env::Edge, Dimension};
-    use math::Combine;
-    let subtract = prefix.ends_with(" - ");
-    let (combine, fixed) = if prefix.starts_with("calc(") && suffix == "px)" {
-        let base = prefix.strip_suffix(if subtract { " - " } else { " + " })?;
-        (Combine::Sum, format!("{base})"))
-    } else {
-        let combine = match prefix {
-            "min(" => Combine::Min,
-            "max(" => Combine::Max,
-            _ => return None,
-        };
-        let other = suffix.strip_prefix("px,")?.strip_suffix(')')?.trim();
-        (combine, other.to_owned())
+        Ok(())
     };
-    let id = match parse(&fixed)? {
-        Declaration::Set(StyleValue::Math(id)) => id,
-        Declaration::Set(StyleValue::Inset(inset)) => math::intern(Dimension::Env(
-            *Edge::ALL.get(usize::from(inset.edge))?,
-            inset.adjustment as f32 / 64.,
-        )),
-        _ => return None,
-    };
-    Some(LengthTemplate {
-        prefix,
-        suffix,
-        subtract,
-        source: math::Source::Dimension(id, Some(combine)),
-    })
-}
-
-/// A class choice can return a literal inset on one arm and compute a
-/// number on the other. The scalar fallback cannot parse the literal.
-/// Emit only strings returned directly, never operands of a predicate.
-pub(super) fn open_padding(
-    plan: &Plan,
-    binding: &BindingsRow,
-    parse: fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
-    arm: &mut impl FnMut(&Value, Declaration) -> Option<()>,
-) -> Option<()> {
-    use exact_kernel_style::StyleId::{PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
-    use exact_plan::{Opcode, StrId};
-    if ![PaddingTop, PaddingRight, PaddingBottom, PaddingLeft]
-        .iter()
-        .any(|id| *id as u16 == binding.id)
-    {
-        return Some(());
-    }
-    let code = plan.code_at(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(&code);
-    let mut word = None;
-    while !reader.is_empty() {
-        let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
-        if let Some(id) = word.take() {
-            if op == Opcode::Return || (op == Opcode::Jump && args[0] == code.len() as u64 - 1) {
-                let value = Value::str(plan.str(id));
-                if let Some(d @ Declaration::Set(StyleValue::Math(_) | StyleValue::Inset(_))) =
-                    parse(plan, binding, &value)
-                {
-                    arm(&value, d)?;
+    if let Some(v) = exact_core_plan::fixed_template(plan, binding) {
+        if prop.box_length() {
+            literal(&v)?;
+        } else if let Some(d @ Declaration::Set(StyleValue::Math(_) | StyleValue::Inset(_))) =
+            parse(plan, binding, &v)
+        {
+            arm(&v, d)?;
+        }
+    } else if prop == exact_core::style_ir::StylePropId::FONT_SIZE {
+        if let Some(words) = returned.binding(row, true) {
+            for word in words {
+                if let Length::Template(prefix, suffix) = word {
+                    if let Some(tree) =
+                        exact_kernel_style::style::calc::font_size_template(prefix, suffix)
+                    {
+                        out.push(LengthTemplate {
+                            prefix,
+                            suffix,
+                            source: math::Root::FontTemplate(tree),
+                        });
+                    }
                 }
             }
         }
-        if op == Opcode::Str {
-            word = Some(StrId(args[0] as u32));
+    } else if prop.box_length() {
+        let Some(words) = returned.binding(row, true) else {
+            // The open parser handles scalar lengths without rebuilding the string.
+            // An opening parenthesis can belong to a split calculation delimiter.
+            let inputs = returned
+                .binding(row, false)
+                .ok_or_else(|| format!("Cannot analyze the returned {} length.", name()))?;
+            if inputs
+                .iter()
+                .any(|v| matches!(v, Length::Text(s) if s.contains('(')))
+            {
+                return Err(input_error());
+            }
+            return Ok((out, true));
+        };
+        for &word in &words {
+            match word {
+                Length::Other | Length::Numeric | Length::Relative | Length::Fragment(_) => {}
+                Length::Text(text) => literal(&Value::str(text))?,
+                Length::Joined(a, b) => literal(&Value::str(&format!("{a}{b}")))?,
+                Length::Filled(a, b, c) => literal(&Value::str(&format!("{a}{b}{c}")))?,
+                Length::Template(prefix, suffix) => {
+                    out.push(LengthTemplate {
+                        prefix,
+                        suffix,
+                        source: math::Root::Input(
+                            PixelInput::parse(id, prefix, suffix).ok_or_else(input_error)?,
+                        ),
+                    });
+                }
+                Length::Prefix(..) | Length::Unsupported => return Err(input_error()),
+            }
+        }
+        body |= words.contains(&Length::Relative);
+    }
+    Ok((out, body))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Length<'a> {
+    Other,
+    Numeric,
+    Relative,
+    Text(&'a str),
+    Joined(&'a str, &'a str),
+    Fragment(&'a str),
+    Prefix(&'a str, Option<&'a str>),
+    Filled(&'a str, &'a str, &'a str),
+    Template(&'a str, &'a str),
+    Unsupported,
+}
+
+impl Length<'_> {
+    fn calculation(self) -> bool {
+        use Length::*;
+        match self {
+            Text(s) => PixelInput::starts(s),
+            Prefix(..) | Template(..) | Filled(..) | Unsupported => true,
+            _ => false,
         }
     }
-    Some(())
+
+    // Only the last three ASCII bytes can complete a split rem unit.
+    fn suffix(self, right: &str) -> Self {
+        use Length::*;
+        let left = match self {
+            Text(s) | Fragment(s) => s,
+            _ => "",
+        };
+        let mut tail = [0; 3];
+        let bytes = right.trim_end().bytes().rev().chain(left.bytes().rev());
+        for (to, from) in tail.iter_mut().rev().zip(bytes) {
+            *to = from.to_ascii_lowercase();
+        }
+        match &tail {
+            b"rem" => Relative,
+            // A transformed or externally supplied prefix may already end in r or re.
+            [0, 0, b'm'] | [0, b'e', b'm'] if self == Relative => Relative,
+            [0, 0, b'e'] if self == Relative => Fragment("re"),
+            [_, b'r', b'e'] => Fragment("re"),
+            [_, _, b'r'] => Fragment("r"),
+            [0, b'e', b'm'] => Fragment("em"),
+            _ => Other,
+        }
+    }
+}
+
+impl<'a> exact_plan_analysis::returns::Scalar<'a> for Length<'a> {
+    const NUMBER: Self = Self::Numeric;
+    const STRING: Self = Self::Relative;
+    const OTHER: Self = Self::Other;
+
+    fn literal(s: &'a str) -> Self {
+        Self::Text(s)
+    }
+
+    fn concat(self, right: Self) -> Self {
+        use Length::*;
+        match (self, right) {
+            (Text(s), Numeric) if PixelInput::starts(s) => Prefix(s, None),
+            // A finite choice can supply an entire length, including a nested calculation.
+            (Text(s), Text(t)) if PixelInput::starts(s) => {
+                Prefix(s, exact_num::css_f64(t).is_none().then_some(t))
+            }
+            (Prefix(s, None), Text(t)) => Template(s, t),
+            (Prefix(s, Some(value)), Text(t)) => Filled(s, value, t),
+            _ if self.calculation() || right.calculation() => Unsupported,
+            // A split function name has no single literal delimiter to match at runtime.
+            (_, Text(t) | Fragment(t)) if t.contains('(') => Unsupported,
+            (Text(s), _) if PixelInput::starts(&format!("{s}(")) => Unsupported,
+            (Text(s) | Fragment(s), _) if s.contains('(') => Fragment(s),
+            (Relative, Text(t)) if t.trim_end().is_empty() => Relative,
+            (_, Relative) => Relative,
+            (_, Text(t) | Fragment(t)) => match (self.suffix(t), self, right) {
+                (Other, Text(a), Text(b)) => Joined(a, b),
+                (unit, ..) => unit,
+            },
+            _ => Other,
+        }
+    }
+
+    fn transform(f: exact_plan::Stdlib, mut args: impl Iterator<Item = Self>) -> Self {
+        use exact_plan::Stdlib;
+        if args.any(Self::calculation) {
+            return Self::Unsupported;
+        }
+        match f {
+            Stdlib::ToFixed => Self::Numeric,
+            _ => Self::Relative,
+        }
+    }
 }
 
 #[cfg(test)]
