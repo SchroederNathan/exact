@@ -19,6 +19,17 @@ pub(super) fn initial_writes<const DATA: bool, const SELECT: u32>(
         .collect()
 }
 
+pub(super) fn committed<const DATA: bool, const SELECT: u32>(
+    plan: &Plan,
+    session: &Session<DATA, SELECT>,
+    slots: &[SlotsId],
+) -> Vec<Write> {
+    slots
+        .iter()
+        .map(|&slot| write(plan, slot, session.slot(slot).expect("committed slot")))
+        .collect()
+}
+
 pub(super) fn write(plan: &Plan, slot: SlotsId, value: &Value) -> Write {
     let mut text = String::new();
     exact_core_plan::untyped(value, &mut text);

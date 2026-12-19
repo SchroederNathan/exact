@@ -350,6 +350,27 @@ pub(super) fn seat<const DATA: bool, const SELECT: u32>(
     0..0
 }
 
+impl<const SELECT: u32> PublicationState<SELECT> {
+    /// Input, timer and reply turns all use the geometry of the committed window.
+    /// Viewport changes project against the proposed geometry before installing it.
+    pub(super) fn project_route<const DATA: bool, const ROUTES: bool>(
+        &mut self,
+        plan: &Plan,
+        session: &Session<DATA, SELECT>,
+        window: &WindowState,
+        url: &mut String,
+    ) {
+        reproject::<DATA, ROUTES, SELECT>(
+            plan,
+            session,
+            window.split_geometry(),
+            url,
+            &mut self.entries,
+            &self.covered,
+        );
+    }
+}
+
 /// Project a committed router into `url` and `entries`. A router write is admitted only
 /// when the table spells its top, so a committed router has a spelling; one without keeps
 /// the URL and entries last projected, so a host is told only a spelling the table gave.
@@ -722,13 +743,11 @@ where
                 self.view.status.changed(true);
                 return Verdict::Accepted;
             }
-            reproject::<DATA, ROUTES, SELECT>(
+            self.view.project_route::<DATA, ROUTES>(
                 &self.plan,
                 session,
-                self.window.split_geometry(),
+                &self.window,
                 &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
             );
             self.view.status.changed(true);
             self.sync_window_target();
@@ -763,13 +782,11 @@ where
                     slot,
                     session.slot(slot).unwrap(),
                 ));
-                reproject::<DATA, ROUTES, SELECT>(
+                self.view.project_route::<DATA, ROUTES>(
                     &self.plan,
                     session,
-                    self.window.split_geometry(),
+                    &self.window,
                     &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
                 );
                 self.view.status.changed(true);
                 self.sync_window_target();

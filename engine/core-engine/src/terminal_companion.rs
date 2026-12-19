@@ -678,24 +678,13 @@ where
                 None,
             )
             .map_err(|e| format!("key dispatch failed: {e:?}"))?;
-        let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
-        if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
-        }
         let acted = !changed.is_empty()
             || session.root_font_preference() != font_before
             || session.commands().len() > cmds_before
             || session.open_modals().map(<[String]>::to_vec) != modals_before
             || session.queued_terminal_work_count() > work_before;
-        if acted || routed {
-            self.view.status.changed(routed);
+        if acted {
+            self.after_companion_event(&changed);
         }
         Ok(acted)
     }
@@ -986,13 +975,11 @@ where
         };
         let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
         if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
+            self.view.project_route::<DATA, ROUTES>(
                 &self.plan,
                 session,
-                self.window.split_geometry(),
+                &self.window,
                 &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
             );
         }
         self.view.status.changed(routed);
