@@ -18,6 +18,7 @@ fn main() {
                 "--has-image-errors" => {
                     exact_core_link::image_events(&plan).any(|e| e == exact_plan::EventKind::Error)
                 }
+                "--has-press-feedback" => exact_core_link::plan_uses_press_feedback(&plan),
                 "--has-pan" => exact_core_plan::presentation::hears_pan(&plan),
                 "--has-wakelock" => exact_core_plan::wakelock_required(&plan),
                 "--has-root-settings" => plan.root_settings_required(),

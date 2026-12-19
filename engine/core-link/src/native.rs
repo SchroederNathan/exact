@@ -499,9 +499,9 @@ pub(super) fn require_presenters(
                     .into(),
             );
         }
-        if super::plan_uses_press_feedback(p) {
+        if host != Some(AdmissionHost::AndroidCanvas) && super::plan_uses_press_feedback(p) {
             return Err(
-                "press feedback (`-exact-press-opacity` / `:active` press styles) requires a native target with `Table::PressFeedback`; fix: target iOS or remove press-feedback styles"
+                "press feedback (`-exact-press-opacity` / `:active` press styles) requires a native target with `Table::PressFeedback`; fix: target the Android canvas or iOS, or remove press-feedback styles"
                     .into(),
             );
         }

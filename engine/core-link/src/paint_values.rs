@@ -1,6 +1,6 @@
 //! The binding bridge decides validity and the meaning of a paint literal. A paint
 //! requiring an environment or a colour role has no fixed operand.
-use super::super::paint::{press_opacity_active, press_scale_active, PaintField, PaintOp};
+use super::super::paint::{PaintField, PaintOp};
 use exact_kernel_style::svg::filter::{FilterFn, FilterList};
 use exact_kernel_style::{ColorValue, Dimension, RowValue, StyleId, StyleProps};
 use exact_plan::{BindingKind, BindingsId, BindingsRow, Opcode, Plan, Value};
@@ -136,42 +136,10 @@ pub fn plan_uses_press_feedback(p: &Plan) -> bool {
 }
 
 pub fn press_feedback_bindings(p: &Plan) -> impl Iterator<Item = BindingsId> + '_ {
-    use StyleId::{PressBackgroundColor, PressOpacity, PressOpacityTo, PressScale};
-    let styles = [
-        PressOpacity,
-        PressOpacityTo,
-        PressScale,
-        PressBackgroundColor,
-    ];
-    let active = p.bindings.iter().enumerate().filter(move |(_, b)| {
-        if !has_style_value(p, b, &styles) {
-            return false;
-        }
-        let Some(val) = crate::literal_value(p, b) else {
-            return true;
-        };
-        if b.id != PressBackgroundColor as u16 {
-            let numeric = match &val {
-                Value::Number(n) => Some(*n),
-                _ => val.as_str().and_then(|s| s.trim().parse::<f64>().ok()),
-            };
-            if let Some(n) = numeric {
-                let v = n as f32;
-                if !v.is_finite() {
-                    return false;
-                }
-                if b.id == PressOpacity as u16 {
-                    return press_opacity_active(v);
-                }
-                if b.id == PressScale as u16 {
-                    return press_scale_active(v);
-                }
-                return true;
-            }
-        }
-        val.as_str().is_none_or(active_text)
-    });
-    active.map(|(index, _)| BindingsId(index as u32))
+    p.bindings.iter().enumerate().filter_map(move |(index, b)| {
+        exact_core_plan::presentation::active_press_feedback(p, &b)
+            .then_some(BindingsId(index as u32))
+    })
 }
 
 /// Check both entry and exit animations for a potentially active binding.

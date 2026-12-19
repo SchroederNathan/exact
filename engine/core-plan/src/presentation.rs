@@ -48,6 +48,53 @@ pub struct Presentation {
     pub target: bool,
 }
 
+/// The emitter and Android admission must agree on which declarations need a
+/// presenter. A computed value can become active after mount. Absolute opacity
+/// can change a translucent control even when the requested value is one.
+pub fn active_press_feedback(p: &Plan, b: &BindingsRow) -> bool {
+    use exact_plan::Value;
+    use StyleId::{PressBackgroundColor, PressOpacity, PressOpacityTo, PressScale};
+    if b.kind != BindingKind::Style {
+        return false;
+    }
+    let Some(id @ (PressBackgroundColor | PressOpacity | PressOpacityTo | PressScale)) =
+        StyleId::from_bit(b.id.into())
+    else {
+        return false;
+    };
+    let Some(value) = crate::binding_literal_value(p, b) else {
+        return true;
+    };
+    let text = value.as_str().map(str::trim);
+    if matches!(value, Value::Option(None))
+        || text.is_some_and(|s| {
+            ["", "none", "initial", "unset"]
+                .iter()
+                .any(|v| s.eq_ignore_ascii_case(v))
+        })
+    {
+        return false;
+    }
+    let number = value.as_number().or_else(|| text?.parse().ok());
+    match (id, number) {
+        (PressOpacity, Some(v)) => crate::paint::press_opacity_active(v as f32),
+        (PressScale, Some(v)) => crate::paint::press_scale_active(v as f32),
+        (PressOpacityTo, Some(v)) => (v as f32).is_finite(),
+        _ => true,
+    }
+}
+
+/// A native alert or action sheet owns its actions outside the canvas.
+/// Plain dialog sheets and popovers have their own canvas.
+pub(crate) fn android_press_surface(p: &Plan, id: NodesId) -> bool {
+    use crate::native_tables::is_alertdialog_role;
+    crate::ancestor_nodes(p, Some(id), None)
+        .into_iter()
+        .flat_map(|at| props(p, &p.node(at)))
+        .filter(|b| b.id == PropId::AccessibilityRole as u16)
+        .all(|b| crate::code::word_domain::<false>(p, &b, |role| !is_alertdialog_role(role)))
+}
+
 pub fn hears_pan(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Pan)
 }

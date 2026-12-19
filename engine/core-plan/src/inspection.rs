@@ -1143,6 +1143,19 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 mark(location, &format!("value.{bname}"), true);
             }
+            #[cfg(not(exact_core_no_std))]
+            if android
+                && presentation::active_press_feedback(p, &b)
+                && (cfg!(all(
+                    exact_core_product,
+                    not(all(exact_native, exact_android_press))
+                )) || !(name == Some("Pressable")
+                    || button
+                    || name == Some("View") && crate::has_press_action(p, &n))
+                    || !presentation::android_press_surface(p, node_id))
+            {
+                mark(location, &format!("value.{bname}"), true);
+            }
             if checked.check_press_target
                 && (name != Some("Text") || crate::has_press_action(p, &n))
             {
@@ -1455,7 +1468,11 @@ fn needs_node_check<const SELECT: u32>(
             | S::SymbolPalette
             | S::Rotate
             | S::RotateAxis
-            | S::LayoutTransition,
+            | S::LayoutTransition
+            | S::PressBackgroundColor
+            | S::PressOpacity
+            | S::PressOpacityTo
+            | S::PressScale,
         ) => true,
         Some(S::FlexDirection) => sites::reverses_scroll(p, b),
         Some(S::OverflowX | S::GridTemplateColumns | S::Display) => {
