@@ -41,35 +41,31 @@ pub mod transport {
 
 pub use exact_plan::orientation;
 
+fn press_write(plan: &exact_plan::Plan, h: &exact_plan::HandlersRow) -> Option<bool> {
+    if h.event != exact_plan::EventKind::Press {
+        return None;
+    }
+    Some(plan.router.is_some_and(|router| {
+        let writes = plan.action(h.action).writes;
+        writes.iter().any(|w| plan.write(w).slot == router)
+    }))
+}
+
 /// The press handler's router write-set fact for a node site, shared with web projection.
 pub fn press_writes_router_at(plan: &exact_plan::Plan, site: exact_plan::NodesId) -> Option<bool> {
-    let handler = plan
-        .node(site)
-        .handlers
+    let handlers = plan.node(site).handlers;
+    handlers
         .iter()
-        .map(|h| plan.handler(h))
-        .find(|h| h.event == exact_plan::EventKind::Press)?;
-    Some(plan.router.is_some_and(|slot| {
-        plan.action(handler.action)
-            .writes
-            .iter()
-            .any(|w| plan.write(w).slot == slot)
-    }))
+        .find_map(|id| press_write(plan, plan.handler(id)))
 }
 
 /// Whether any `Press` handler in `plan` writes to the plan's router slot.
 pub fn press_writes_router(plan: &exact_plan::Plan) -> bool {
-    let Some(router) = plan.router else {
-        return false;
-    };
-    plan.handlers.iter().any(|handler| {
-        handler.event == exact_plan::EventKind::Press
-            && plan
-                .action(handler.action)
-                .writes
-                .iter()
-                .any(|w| plan.write(w).slot == router)
-    })
+    plan.router.is_some()
+        && plan
+            .handlers
+            .iter()
+            .any(|h| press_write(plan, h) == Some(true))
 }
 
 /// `ty`'s zero (LLP 1054.000.002 D1): `0`, `""`, `false`, `()`, `none`, `[]`,
@@ -117,18 +113,4 @@ pub fn resource_placeholder(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_plan_has_no_press_router_writes() {
-        assert!(!press_writes_router(&exact_plan::Plan::default()));
-        assert_eq!(TIMER_FIRE_LIMIT, 4096);
-    }
-
-    #[test]
-    fn seeded_oversize_surface_record_message_names_limit() {
-        let msg = surface_record::oversize(surface_record::MAX_BYTES + 1);
-        assert!(msg.contains("16 MiB"), "{msg}");
-    }
-}
+mod tests;
