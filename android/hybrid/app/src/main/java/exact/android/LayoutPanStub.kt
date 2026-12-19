@@ -3,11 +3,11 @@ package exact.android
 import android.view.MotionEvent
 import android.view.VelocityTracker
 
-// Each call is guarded by LAYOUT_PANS. The lean canvas keeps no per-hit or per-controller state.
+// LAYOUT_PANS guards each call. Scrolling still needs the canvas origin at touch-down.
 internal const val LAYOUT_PANS = false
 internal fun hasLayoutPan(scene: SceneState, nodeId: Int, root: Int, dx: Float, dy: Float) = false
 internal typealias CanvasHitState = Any
-internal typealias CanvasGestureState = Any
+internal typealias CanvasGestureState = CanvasTouchOrigin
 internal typealias CanvasPanState = ScrollSnapHost
 
 internal fun SceneState.interruptPan() {}
@@ -18,10 +18,7 @@ internal fun includePan(hit: CanvasHitState, node: SceneNode, scrollCount: Int) 
 internal val CanvasHitResult.hasPan get() = false
 internal fun CanvasHitResult.discardPans() {}
 internal val GestureController.hasActivePan get() = false
-internal fun GestureController.rememberPanOrigin(event: MotionEvent) {}
-internal fun GestureController.panX(event: MotionEvent) = event.x
-internal fun GestureController.panY(event: MotionEvent) = event.y
-internal fun GestureController.addPanSample(tracker: VelocityTracker, event: MotionEvent) {}
+internal fun CanvasHitResult.choosePan(scene: SceneState, root: Int, dx: Float, dy: Float): Any? = null
 internal fun GestureController.refreshLayoutPans(hit: CanvasHitResult?) {}
 internal fun GestureController.cancelLayoutPan(hit: CanvasHitResult? = null) {}
 internal fun GestureController.beginLayoutPan(

@@ -110,7 +110,11 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
             }
             val dx = abs(event.rawX - c.rawX)
             val dy = event.rawY - c.rawY
-            if (maxOf(dx, abs(dy)) <= canvas.touchSlop) return super.dispatchTouchEvent(event)
+            if (!ExactCanvasView.exceededTouchSlop(dx, dy, canvas.touchSlop.toFloat())) return super.dispatchTouchEvent(event)
+            // A pan can claim a diagonal before the list crosses vertical slop.
+            if (maxOf(dx, abs(dy)) <= canvas.touchSlop &&
+                (!LAYOUT_PANS || c.hit.choosePan(c.scene, canvas.renderRootOverride, dx, dy) == null)
+            ) return super.dispatchTouchEvent(event)
             if (!c.canHandOff(dx, dy)) {
                 contact = null
                 return super.dispatchTouchEvent(event)

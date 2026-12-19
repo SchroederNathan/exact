@@ -1104,9 +1104,9 @@ class ExactCanvasView(
 
     private fun processTouch(event: MotionEvent, handoffHit: CanvasHitResult?): Boolean {
         val action = event.actionMasked
-        if (LAYOUT_PANS && action == MotionEvent.ACTION_DOWN) {
-            gestures.cancelLayoutPan()
-            gestures.rememberPanOrigin(event)
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (LAYOUT_PANS) gestures.cancelLayoutPan()
+            gestures.rememberTouchOrigin(event)
         }
         if (ExactPredictiveBack.ENABLED) {
             if (swallowingTouchForPredictiveBack) {
@@ -1131,8 +1131,9 @@ class ExactCanvasView(
             }
         }
         val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
-        val pan = LAYOUT_PANS && (gestures.hasActivePan || downHit?.hasPan == true)
-        if (LAYOUT_PANS && pan) gestures.addPanSample(tracker, event) else tracker.addMovement(event)
+        val x = gestures.touchX(event)
+        val y = gestures.touchY(event)
+        gestures.addTouchSample(tracker, event, x, y)
 
         if (action != MotionEvent.ACTION_DOWN && gestures.hasGestures()) {
             val claimed = (LAYOUT_PANS && gestures.continueLayoutPan(event, velocityTracker)) ||
@@ -1141,8 +1142,8 @@ class ExactCanvasView(
                 if (LAYOUT_PANS) downHit?.discardPans()
                 dragging = false
                 cancelActivePress()
-                lastX = event.x
-                lastY = event.y
+                lastX = x
+                lastY = y
                 if (action == MotionEvent.ACTION_UP) {
                     downHit = null
                     velocityTracker?.recycle()
@@ -1161,8 +1162,8 @@ class ExactCanvasView(
                 }
                 downX = event.x
                 downY = event.y
-                lastX = event.x
-                lastY = event.y
+                lastX = x
+                lastY = y
                 dragging = false
                 activeScrollAxis = SCROLL_AXIS_NONE
                 val hitX = event.x / density
@@ -1217,10 +1218,8 @@ class ExactCanvasView(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dxPx = event.x - lastX
-                val dyPx = event.y - lastY
-                val totalDx = abs((if (LAYOUT_PANS && pan) gestures.panX(event) else event.x) - downX)
-                val totalDy = abs((if (LAYOUT_PANS && pan) gestures.panY(event) else event.y) - downY)
+                val totalDx = abs(x - downX)
+                val totalDy = abs(y - downY)
                 if (!dragging && exceededTouchSlop(totalDx, totalDy, touchSlop.toFloat())) {
                     val lock = downHit?.choose(scene, totalDx, totalDy) ?: ScrollAxisLock(0, SCROLL_AXIS_NONE)
                     if (gestures.claimDrag(downHit, event, downX, downY, lock.nodeId != 0)) {
@@ -1238,43 +1237,30 @@ class ExactCanvasView(
                 if (dragging && activeScrollId != 0 && activeScrollAxis != SCROLL_AXIS_NONE) {
                     val node = scene.nodes[activeScrollId]
                     if (node != null) {
-                        if (activeScrollAxis == SCROLL_AXIS_X) {
-                            val prev = node.scrollX
-                            val next = (prev - dxPx / density).coerceIn(0f, node.maxScrollX)
-                            if (next != prev) {
-                                val report = node.moveScroll(next, node.scrollY)
-                                scrolledLocally(node)
-                                if (report) maybeReportScroll(node, force = false)
-                                reportVelocity(abs(dxPx) * 60f)
-                                invalidate()
-                            } else if (dxPx > 0 && prev <= 0f) {
-                                leftEdge.onPull(dxPx / width.coerceAtLeast(1))
-                                invalidate()
-                            } else if (dxPx < 0 && prev >= node.maxScrollX) {
-                                rightEdge.onPull(-dxPx / width.coerceAtLeast(1))
-                                invalidate()
+                        val across = activeScrollAxis == SCROLL_AXIS_X
+                        val delta = if (across) x - lastX else y - lastY
+                        val prev = if (across) node.scrollX else node.scrollY
+                        val limit = if (across) node.maxScrollX else node.maxScrollY
+                        val next = (prev - delta / density).coerceIn(0f, limit)
+                        if (next != prev) {
+                            val report = if (across) node.moveScroll(next, node.scrollY) else node.moveScroll(node.scrollX, next)
+                            scrolledLocally(node)
+                            if (report) maybeReportScroll(node, force = false)
+                            reportVelocity(abs(delta) * 60f)
+                            invalidate()
+                        } else if (delta > 0f && prev <= 0f || delta < 0f && prev >= limit) {
+                            val edge = when {
+                                across -> if (delta > 0f) leftEdge else rightEdge
+                                else -> if (delta > 0f) topEdge else bottomEdge
                             }
-                        } else {
-                            val prev = node.scrollY
-                            val next = (prev - dyPx / density).coerceIn(0f, node.maxScrollY)
-                            if (next != prev) {
-                                val report = node.moveScroll(node.scrollX, next)
-                                scrolledLocally(node)
-                                if (report) maybeReportScroll(node, force = false)
-                                reportVelocity(abs(dyPx) * 60f)
-                                invalidate()
-                            } else if (dyPx > 0 && prev <= 0f) {
-                                topEdge.onPull(dyPx / height.coerceAtLeast(1))
-                                invalidate()
-                            } else if (dyPx < 0 && prev >= node.maxScrollY) {
-                                bottomEdge.onPull(-dyPx / height.coerceAtLeast(1))
-                                invalidate()
-                            }
+                            val extent = if (across) width else height
+                            edge.onPull(abs(delta) / extent.coerceAtLeast(1))
+                            invalidate()
                         }
                     }
                 }
-                lastX = event.x
-                lastY = event.y
+                lastX = x
+                lastY = y
                 return true
             }
             MotionEvent.ACTION_UP -> {

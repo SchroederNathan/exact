@@ -29,7 +29,6 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.IdentityHashMap
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal fun loadAppExactModule(context: ExactModuleContext): ExactModule {
@@ -1367,7 +1366,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         if (action == MotionEvent.ACTION_MOVE && !childDisallowedIntercept) {
             val dx = ev.rawX - downRawX
             val dy = ev.rawY - downRawY
-            if (maxOf(abs(dx), abs(dy)) <= touchSlopPx) return dispatchToMountedChild(ev, "touch")
+            if (!ExactCanvasView.exceededTouchSlop(dx, dy, touchSlopPx)) return dispatchToMountedChild(ev, "touch")
             val axes = handoff?.axes(dx, dy) ?: 0
             val forward = forwardTouchToCanvas
             val pan = LAYOUT_PANS && axes == HANDOFF_PAN

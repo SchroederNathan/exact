@@ -75,6 +75,9 @@ internal object NativeHandoffTest {
         with(Fixture(Context())) {
             check(drag(secondPointer = true) == listOf("child:0", "child:5", "child:2", "child:1"))
             check(drag() == transferred)
+            check(drag(13f, 12f) == transferred) { "A pan crosses radial slop" }
+            check(drag(12f, 13f) == retained) { "A list waits for vertical slop" }
+            check(drag(12f, 10f) == retained)
         }
         val scrolled = listOf("child:0", "canvas:0", "child:3", "canvas:2", "canvas:1")
         check(Fixture(Context()).drag(0f, -45f) == scrolled)
@@ -258,8 +261,11 @@ internal object NativeHandoffTest {
         f.route.begin()
         canvas.setScreenLocForTest(80, 530)
         val received = ArrayList<Pair<Float, Float>>()
+        val controller = GestureController()
         canvas.nativeTouch = { origin, event ->
             check(origin == f.child.id && event.rawX == 110f && event.rawY == 620f)
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) controller.rememberTouchOrigin(event)
+            check(controller.touchX(event) == 10f && controller.touchY(event) == 20f)
             received.add(event.x to event.y)
         }
         fun forward(action: Int) {
@@ -275,7 +281,8 @@ internal object NativeHandoffTest {
     }
 
     private fun fieldInOffsetSheet() {
-        for (dy in listOf(40f, -40f)) with(Fixture(Context())) {
+        val moves = listOf(0f to 40f, 0f to -40f, 12f to 13f, 13f to 12f)
+        for ((dx, dy) in moves) with(Fixture(Context())) {
             pane.motion = CanvasMotion(0, 0, 12, 0f, 0f, 1f, null)
             child.kind = KIND_FIELD
             scene.scrollableIds.add(pane.id)
@@ -298,29 +305,33 @@ internal object NativeHandoffTest {
                     hit = checkNotNull(initial)
                     check(event.x == 15f && event.y == 42f)
                     check(event.rawX == 120f && event.rawY == 650f)
-                    controller.rememberPanOrigin(event)
+                    controller.rememberTouchOrigin(event)
                 } else {
                     check(event.actionMasked == MotionEvent.ACTION_MOVE)
-                    check(event.x == 15f && event.y == 67f + dy)
-                    check(event.rawX == 120f && event.rawY == 650f + dy)
+                    check(event.x == 15f + dx && event.y == 102f + dy)
+                    check(event.rawX == 120f + dx && event.rawY == 650f + dy)
+                    check(controller.touchX(event) - 15f == dx && controller.touchY(event) - 42f == dy)
                     controller.beginLayoutPan(hit, event, 15f, 42f) {}
                 }
                 true
             }
-            fun send(action: Int, y: Float, rawY: Float, elapsed: Long) {
-                val event = MotionEvent.obtain(1L, 1L + elapsed, action, 20f, y, 0)
-                event.setRawForTest(120f, rawY)
+            fun send(x: Float, y: Float, elapsed: Long) {
+                val action = if (elapsed == 0L) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE
+                val startY = if (elapsed == 0L) 50f else 110f
+                val event = MotionEvent.obtain(1L, 1L + elapsed, action, 20f + x, startY + y, 0)
+                event.setRawForTest(120f + x, 650f + y)
                 check(sheet.dispatchTouchEvent(event))
                 event.recycle()
             }
-            send(MotionEvent.ACTION_DOWN, 50f, 650f, 0)
-            // The sheet moved up under a stationary finger. The editor still owns the touch.
-            send(MotionEvent.ACTION_MOVE, 75f, 650f, 10)
+            send(0f, 0f, 0)
+            // The sheet moves up 60 px under a stationary finger.
+            send(0f, 0f, 10)
+            if (dy < 0) send(12f, -13f, 15)
             check(hit == null && sent.isEmpty())
-            send(MotionEvent.ACTION_MOVE, 75f + dy, 650f + dy, 20)
-            check(hit != null)
-            val expected = if (dy > 0) listOf(29 to "0.0,40.0") else emptyList()
-            check(sent == expected) { "Field drag $dy sent $sent" }
+            send(dx, dy, 20)
+            check((hit != null) == (kotlin.math.abs(dy) > dx)) { "Field handoff $dx,$dy" }
+            val expected = if (dy > dx) listOf(29 to "$dx,$dy") else emptyList()
+            check(sent == expected) { "Field drag $dx,$dy sent $sent" }
         }
     }
 
@@ -340,7 +351,7 @@ internal object NativeHandoffTest {
         down.setLocation(10f, 20f)
         move.setLocation(50f, 20f)
         up.setLocation(70f, 35f)
-        controller.rememberPanOrigin(down)
+        controller.rememberTouchOrigin(down)
         check(controller.beginLayoutPan(hit, move, down.x, down.y) {})
         check(controller.continueLayoutPan(up, null))
         check(sent == listOf(29 to "40.0,0.0", 16 to "0.0,0.0")) { sent }

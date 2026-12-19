@@ -3,6 +3,7 @@ package exact.android
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.widget.EdgeEffect
 import android.widget.OverScroller
 import kotlin.math.abs
@@ -62,6 +63,30 @@ internal inline fun routeCanvasTouch(
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> setOwner(-1)
     }
     return handled
+}
+
+abstract class CanvasTouchOrigin internal constructor() {
+    private var left = 0f
+    private var top = 0f
+
+    // Use the canvas origin at touch-down even when a resizing sheet moves its window.
+    internal fun rememberTouchOrigin(event: MotionEvent) {
+        left = event.rawX - event.x
+        top = event.rawY - event.y
+    }
+    internal fun touchX(event: MotionEvent) = event.rawX - left
+    internal fun touchY(event: MotionEvent) = event.rawY - top
+
+    internal fun addTouchSample(tracker: VelocityTracker, event: MotionEvent, x: Float, y: Float) {
+        if (x == event.x && y == event.y) return tracker.addMovement(event)
+        val moved = MotionEvent.obtain(event)
+        try {
+            moved.setLocation(x, y)
+            tracker.addMovement(moved)
+        } finally {
+            moved.recycle()
+        }
+    }
 }
 
 internal fun horizontalDrag(dx: Float, dy: Float) = abs(dx) > abs(dy)
