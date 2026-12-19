@@ -1,0 +1,119 @@
+//! Size-contained boxes whose checks are independent of line placement.
+use super::{
+    css_whitespace, metadata, parity, values, BTreeMap, BTreeSet, Child, Display, Document,
+    FloatSide, Position, Resolved, SizeContainment, WhiteSpace, Writing,
+};
+
+pub(super) fn resolve(
+    rules: &BTreeMap<String, String>,
+    display: Display,
+    flex_item: bool,
+) -> Result<Option<SizeContainment>, String> {
+    match rules.get("contain").map(String::as_str) {
+        None | Some("none") => return Ok(None),
+        Some("size") if display == Display::InlineBlock => (),
+        Some("strict") if flex_item && display == Display::Block => (),
+        _ => return Err("size containment".into()),
+    }
+    let length = |name: &str| match rules.get(name).map(String::as_str) {
+        None | Some("none") => Ok(None),
+        Some(value) => match values::dimension(value) {
+            Some((n, "px")) if n >= 0. => Ok(Some(parity::unit(n))),
+            _ => Err("size containment"),
+        },
+    };
+    Ok(Some(SizeContainment {
+        inline: length("contain-intrinsic-width")?,
+        block: length("contain-intrinsic-height")?,
+    }))
+}
+
+pub(super) fn labels(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    before: &[Option<(parity::Computed, String)>],
+) -> Result<BTreeSet<usize>, String> {
+    let contained = |i: usize| styles[i].size_containment.is_some();
+    if !(0..styles.len()).any(contained) {
+        return Ok(BTreeSet::new());
+    }
+    let body = doc
+        .elements
+        .iter()
+        .position(|e| e.name == "body")
+        .ok_or("size containment")?;
+    let direct = |i: usize| doc.elements[i].parent == Some(body);
+    let flex = |i: usize| direct(i) && styles[i].display == Display::InlineFlex;
+    let measured = |i| contained(i) || flex(i);
+    if !doc.actions.is_empty()
+        || doc.rules.iter().any(crate::css::Rule::reads_later_siblings)
+        || !styles[0].unstyled
+        || !styles[body].unstyled
+        || !crate::compare::only_contained_sizes(doc, measured)
+    {
+        return Err("size containment".into());
+    }
+    // Whitespace between atoms and text in sibling paragraphs can move
+    // a line. Both browser documents still check viewport overflow.
+    let mut labels = BTreeSet::new();
+    for (i, node) in doc.elements.iter().enumerate() {
+        if node.attrs.get("id").is_some_and(|id| id == "log")
+            && !(direct(i)
+                && node.name == "div"
+                && styles[i].unstyled
+                && node.children.is_empty()
+                && doc.unique_id("log") == Some(i))
+        {
+            return Err("size containment".into());
+        }
+        if metadata(&node.name) {
+            continue;
+        }
+        let s = &computed[i].style;
+        if s.writing != Writing::default()
+            || s.position != Position::Static
+            || s.float != FloatSide::None
+            || s.aspect_ratio.is_some()
+            || computed[i].text.white_space != WhiteSpace::Normal
+            || (before[i].is_some() && !contained(i))
+        {
+            return Err("size containment".into());
+        }
+        let text_only = node.children.iter().all(|c| matches!(c, Child::Text(_)));
+        let no_text = node
+            .children
+            .iter()
+            .all(|c| !matches!(c, Child::Text(t) if !css_whitespace(t)));
+        if contained(i) {
+            if !text_only || !matches!(node.name.as_str(), "div" | "span" | "button") {
+                return Err("size containment".into());
+            }
+            if node.parent.is_some_and(flex) && before[i].is_none() && node.name != "button" {
+                // Strict containment clips the label and the sole item has
+                // no sibling whose alignment can depend on its baseline.
+                labels.insert(i);
+            } else if !(direct(i) && s.display == Display::InlineBlock && no_text) {
+                return Err("size containment".into());
+            }
+        } else if flex(i) && no_text {
+            let mut items = node.children.iter().filter_map(|c| match c {
+                Child::Element(id) => Some(*id),
+                Child::Text(_) => None,
+            });
+            if !items.next().is_some_and(contained) || items.next().is_some() {
+                return Err("size containment".into());
+            }
+        } else if (i == body && no_text)
+            || (direct(i)
+                && styles[i].unstyled
+                && text_only
+                && matches!(node.name.as_str(), "div" | "p"))
+        {
+            labels.insert(i);
+        } else if i != 0 {
+            return Err("size containment".into());
+        }
+    }
+    Ok(labels)
+}

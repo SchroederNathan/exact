@@ -20,6 +20,7 @@ use std::{
 };
 
 mod baseline;
+mod containment;
 mod controls;
 mod definite;
 mod fieldset;
@@ -88,6 +89,7 @@ struct Resolved {
     positioned: bool,
     hypothetical_inline: bool,
     margin_trim: Option<exact_layout_block::BlockMarginTrim>,
+    size_containment: Option<SizeContainment>,
     flex_item_keywords: FlexItemKeywords,
     size_keywords: [Option<SizeKeyword>; 2],
     min_size_keywords: [Option<SizeKeyword>; 2],
@@ -160,6 +162,7 @@ fn compute(
                 positioned: false,
                 hypothetical_inline: false,
                 margin_trim: None,
+                size_containment: None,
                 flex_item_keywords: FlexItemKeywords::default(),
                 size_keywords: [None; 2],
                 min_size_keywords: [None; 2],
@@ -483,6 +486,7 @@ fn compute(
             Display::Block | Display::FlowRoot | Display::InlineBlock
         );
         let in_flow_flex_item = flex_parent && !positioned && display != Display::None;
+        let size_containment = containment::resolve(&rules, display, in_flow_flex_item)?;
         let flex_column = matches!(get("flex-direction"), Some("column" | "column-reverse"));
         for (name, value) in &rules {
             match name.as_str() {
@@ -490,6 +494,10 @@ fn compute(
                 | "font-size" | "font-weight" | "line-height" | "float" | "clear"
                 | "text-align" | "background" | "background-color" | "color" | "outline"
                 | "outline-offset" | "unicode-bidi" | "z-index" => continue,
+                "contain" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
+                    reading_extras.push_str(&format!("{name}:{value};"));
+                    continue;
+                }
                 "margin-trim" => {
                     margin_trim = values::margin_trim(value)?;
                     reading_extras.push_str(&format!("margin-trim:{value};"));
@@ -825,6 +833,7 @@ fn compute(
             positioned,
             hypothetical_inline: hypothetical_inline.is_some(),
             margin_trim,
+            size_containment,
             flex_item_keywords,
             size_keywords,
             min_size_keywords,
@@ -900,6 +909,7 @@ pub fn convert_with_overrides(
             return Err("root placement".into());
         }
         style.style.display = styles[index].display;
+        style.style.size_containment = styles[index].size_containment.map(Box::new);
         style.style.hypothetical_inline = styles[index].hypothetical_inline;
         style.style.float = styles[index].float;
         style.style.clear = styles[index].clear;
@@ -996,6 +1006,7 @@ pub fn convert_with_overrides(
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
     let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
+    independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
     independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
@@ -1029,23 +1040,7 @@ pub fn convert_with_overrides(
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.node(0, None, false)?;
     let unverified_rows = add.unverified_rows;
-    // The harness appends an in-flow log during the first check. It can
-    // grow the body and any box that uses the body as its containing block.
-    if doc.actions.iter().any(|action| {
-        matches!(action, crate::mutations::ScriptAction::SetStyle { prop, .. } if prop == "box-sizing")
-    }) {
-        let body = doc
-            .elements
-            .iter()
-            .position(|e| e.name == "body")
-            .ok_or("script")?;
-        if !styles[0].unstyled
-            || !styles[body].unstyled
-            || !crate::compare::only_subtree_geometry(doc, |i, _| i > body, |_| false)
-        {
-            return Err("script".into());
-        }
-    }
+    controls::validate_box_sizing_edits(doc, &styles)?;
     trim::apply(doc, &styles, &nodes, &mut tree)?;
     let before_reading = before_boxes
         .into_iter()

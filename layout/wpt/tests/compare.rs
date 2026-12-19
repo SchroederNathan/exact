@@ -224,6 +224,19 @@ pub fn checked_size_axis(
     axis
 }
 
+pub fn only_contained_sizes(doc: &Document<'_>, measured: impl Fn(usize) -> bool) -> bool {
+    doc.checked.iter().flatten().all(|&i| {
+        ATTRIBUTES.iter().all(|&(name, metric)| {
+            !doc.elements[i].attrs.contains_key(name)
+                || (measured(i)
+                    && matches!(
+                        metric,
+                        Metric::Client(_) | Metric::OffsetSize(_) | Metric::Bounds(_)
+                    ))
+        })
+    })
+}
+
 pub fn only_table_widths(doc: &Document<'_>) -> bool {
     doc.actions.is_empty()
         && doc.checked.iter().flatten().all(|&i| {

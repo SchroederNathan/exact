@@ -12,6 +12,7 @@ mod alignment;
 pub(crate) mod auto_placement;
 mod baselines;
 mod buttons;
+pub(crate) mod containment;
 mod margins;
 mod replaced;
 mod sizing;

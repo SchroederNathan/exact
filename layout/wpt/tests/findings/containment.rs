@@ -1,0 +1,113 @@
+use super::*;
+use crate::seeds::HARNESS;
+
+pub(crate) const BOX: &str = r#"<style>#t::before{content:'';display:block;width:83px;height:42px}</style>
+    <div id="t" style="display:inline-block;contain:size;contain-intrinsic-size:37px 19px;
+        padding:3px 5px;border:2px solid;box-sizing:border-box;min-height:32px"
+        data-expected-width="51" data-expected-height="32"
+        data-expected-client-width="47" data-expected-client-height="28"></div>"#;
+
+#[test]
+fn size_containment_changes_the_content_contribution_before_box_limits() {
+    admit(BOX, CHECK);
+    let wider = BOX.replace("37px", "52px");
+    assert!(matches!(fixture(&wider, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "66"));
+}
+
+#[test]
+fn strict_flex_items_take_no_size_from_their_labels() {
+    for direction in ["row", "column"] {
+        let row = format!(
+            r#"<p>Caption:</p><div id="t" style="display:inline-flex;flex-direction:{direction}"
+                data-expected-width="37" data-expected-height="20">
+                <div style="contain:strict;contain-intrinsic-size:37px 20px"
+                    data-expected-width="37" data-expected-height="20">Long text</div></div>"#
+        );
+        let run = fixture(&row, CHECK, HARNESS);
+        assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+        let reading = run.html.unwrap();
+        assert!(reading.contains("Long text") && reading.contains("Caption:"));
+        let empty = row.replace(";contain-intrinsic-size:37px 20px", "");
+        assert!(matches!(fixture(&empty, CHECK, HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "0"));
+    }
+}
+
+#[test]
+fn contained_buttons_fit_their_inner_size_inside_the_authored_edges() {
+    let button = BOX
+        .replace("div", "button")
+        .replace("display:inline-block;", "");
+    admit(&format!(r#"<meta charset="utf8">{button}"#), CHECK);
+    let no_width = button.replace("37px", "none");
+    assert!(matches!(fixture(&no_width, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "14"));
+}
+
+#[test]
+fn intrinsic_size_shorthand_resets_both_axes_before_longhand_overrides() {
+    let page = r#"<div id="t" style="display:inline-block;contain:size;
+        contain-intrinsic-size:23px;contain-intrinsic-height:38px"
+        data-expected-width="23" data-expected-height="38"></div>"#;
+    admit(page, CHECK);
+    admit(
+        &page.replace("intrinsic-height", "intrinsic-block-size"),
+        CHECK,
+    );
+    admit(
+        &page.replace(
+            "23px;contain-intrinsic-height:38px",
+            "10px 38px;contain-intrinsic-inline-size:23px",
+        ),
+        CHECK,
+    );
+    admit(
+        &page
+            .replace("23px;contain-intrinsic-height:38px", "23px")
+            .replace("38", "23"),
+        CHECK,
+    );
+    for (invalid, property) in [
+        ("-3px", "width"),
+        ("5%", "width"),
+        ("none auto", "height"),
+        ("auto 23px", "width"),
+        ("2px 3px 4px", "size"),
+    ] {
+        refuse(
+            &page.replace("23px", invalid),
+            CHECK,
+            &format!("value contain-intrinsic-{property}"),
+        );
+    }
+}
+
+#[test]
+fn size_containment_needs_independent_checks_and_a_stable_log() {
+    let row = r#"<div id="t" style="display:inline-flex" data-expected-width="0">
+        <div style="contain:strict">Text</div></div>"#;
+    let log = r#"<div id="log"></div>"#;
+    admit(&format!("{log}{row}"), CHECK);
+    for unsafe_page in [
+        row.replace("data-expected-width", "data-offset-x"),
+        row.replace("data-expected-width", "data-expected-scroll-width"),
+        row.replace("Text", "<span>Text</span>"),
+        row.replace(">Text", r#" id="log">Text"#),
+        row.replace("Text</div>", "Text</div><div></div>"),
+        row.replace("strict", "size"),
+        format!("<style>body > :last-child {{width:90px}}</style>{row}"),
+        format!(r#"<div id="log" style="height:10px"></div>{row}"#),
+        BOX.replace("inline-block", "block"),
+        BOX.replace("inline-block", "inline-block;writing-mode:vertical-lr"),
+        BOX.replace("inline-block", "inline-block;white-space:pre"),
+        BOX.replace("</div>", "Text</div>"),
+    ] {
+        refuse(&unsafe_page, CHECK, "size containment");
+    }
+    refuse(
+        row,
+        "<script>t.style.width = '80px'; checkLayout('#t')</script>",
+        "size containment",
+    );
+}

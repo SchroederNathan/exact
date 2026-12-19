@@ -251,6 +251,8 @@ pub fn physical(name: &str, writing: exact_layout::Writing) -> Option<String> {
         ("width", "height")
     };
     let (prefix, physical) = match name {
+        "contain-intrinsic-inline-size" => ("contain-intrinsic-", inline_dim),
+        "contain-intrinsic-block-size" => ("contain-intrinsic-", block_dim),
         "inline-size" => ("", inline_dim),
         "min-inline-size" => ("min-", inline_dim),
         "max-inline-size" => ("max-", inline_dim),
@@ -511,6 +513,11 @@ pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
             }
         }
         "font" => out = font_parts(value).ok_or_else(bad)?,
+        "contain-intrinsic-size" => {
+            let (width, height) = pair(&seq).ok_or_else(bad)?;
+            put("contain-intrinsic-width", width);
+            put("contain-intrinsic-height", height);
+        }
         "flex-flow" => {
             let mut direction = None;
             let mut wrap = None;
@@ -725,6 +732,10 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
             true
         }
         "margin-trim" => margin_trim(value).is_ok(),
+        "contain" => matches!(value, "none" | "size" | "strict"),
+        "contain-intrinsic-width" | "contain-intrinsic-height" => {
+            value == "none" || matches!(dimension(value), Some((n, "px")) if n >= 0.)
+        }
         "box-sizing" => one_of(value, "border-box content-box"),
         "border-spacing" => {
             (1..=2).contains(&words.len())

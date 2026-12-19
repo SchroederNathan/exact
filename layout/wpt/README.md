@@ -75,8 +75,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   tree and document mode. The converter uses the original tree and the
   browser receives the original source.
   ASCII is admitted without an
-  encoding declaration. Non-ASCII bytes require UTF-8 with a BOM or a UTF-8
-  `meta charset` in the head within the first 1,024 bytes. Other declarations and
+  encoding declaration. Non-ASCII bytes require UTF-8 with a BOM or a
+  `meta charset` of `utf-8` or `utf8` in the head within the first 1,024 bytes. Other declarations and
   response headers are refused. The DOM is depth-checked before conversion.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
@@ -177,6 +177,24 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Only the named logical box properties map to physical properties. The root
   must have zero margin and retain normal placement in the initial containing
   block. [CSS Values 4 §10](https://www.w3.org/TR/css-values-4/#calc-notation)
+- **Size containment.** A horizontal inline block directly under an
+  unstyled body can use `contain: size`. An empty `div`, `span` or
+  `button` may have a generated block. Keep the button's native font
+  and default border box. Each axis of `contain-intrinsic-size` takes
+  `none` or a nonnegative pixel length. One value sets both axes.
+  Physical and logical longhands take part in the same cascade.
+  With a 37 px inner width, 5 px of padding and a 2 px border on each
+  side, the box measures 51 px even if its generated child is 83 px wide.
+  [CSS Containment 2 §3.1](https://drafts.csswg.org/css-contain-2/#containment-size)
+  · [CSS Sizing 4 §5.2](https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override)
+
+  An inline flex container in the same position can have one text-only
+  item with `contain: strict`. Its label cannot contribute to the item's
+  size or align a sibling. Keep all labels in both browser documents.
+  Check only local border-box and client sizes. Unstyled sibling paragraphs
+  and spaces between boxes can move a line. Exclude scripted changes and
+  selectors that depend on later siblings. An existing harness log must
+  be an empty, unstyled `div` directly under the body.
 - **Empty controls.** A default text `input`, `textarea` or `button` can be
   measured alone in a fixed-size, top-aligned inline block directly inside
   an unstyled body. Both sizes and their limits must use pixels or `stretch`,
