@@ -214,13 +214,46 @@ pub fn evaluate_scripted(
     }
 
     for action in &doc.actions {
-        match action {
+        if dirty
+            && matches!(
+                action,
+                ScriptAction::ForceLayout
+                    | ScriptAction::Check { .. }
+                    | ScriptAction::CheckTargets { .. }
+            )
+        {
+            match relayout_now(
+                doc,
+                path,
+                files,
+                font,
+                &nodes,
+                &mut laid,
+                &mut prev_styles,
+                &mut hidden,
+                &mut rtl,
+                &initial_reading,
+                &inline_overrides,
+            )? {
+                Ok(()) => dirty = false,
+                Err(reason) => {
+                    return Ok((
+                        Outcome::Refused(format!("{reason:?}")),
+                        Reading::default(),
+                        area,
+                        html_reading,
+                    ));
+                }
+            }
+        }
+        let indices = match action {
             ScriptAction::Flex(Edit::Padding { item, value }) => {
                 inline_overrides
                     .entry(*item)
                     .or_default()
                     .insert("padding".into(), value.clone());
                 dirty = true;
+                continue;
             }
             ScriptAction::SetStyle {
                 target,
@@ -237,6 +270,7 @@ pub fn evaluate_scripted(
                     .or_default()
                     .insert(prop.clone(), value.clone());
                 dirty = true;
+                continue;
             }
             ScriptAction::WidthClass { index, width, .. } => {
                 inline_overrides
@@ -244,6 +278,7 @@ pub fn evaluate_scripted(
                     .or_default()
                     .insert("width".into(), width.clone());
                 dirty = true;
+                continue;
             }
             ScriptAction::SetDataAttr {
                 target,
@@ -255,6 +290,7 @@ pub fn evaluate_scripted(
                     .entry(idx)
                     .or_default()
                     .insert(attr.clone(), value.clone());
+                continue;
             }
             ScriptAction::SetViewportSize {
                 target,
@@ -271,151 +307,53 @@ pub fn evaluate_scripted(
                     .entry(resolve_target(target)?)
                     .or_default()
                     .insert(attr.into(), size.to_string());
+                continue;
             }
-            ScriptAction::ForceLayout => {
-                if dirty {
-                    match relayout_now(
-                        doc,
-                        path,
-                        files,
-                        font,
-                        &nodes,
-                        &mut laid,
-                        &mut prev_styles,
-                        &mut hidden,
-                        &mut rtl,
-                        &initial_reading,
-                        &inline_overrides,
-                    )? {
-                        Ok(()) => dirty = false,
-                        Err(reason) => {
-                            return Ok((
-                                Outcome::Refused(format!("{reason:?}")),
-                                Reading::default(),
-                                area,
-                                html_reading,
-                            ));
-                        }
-                    }
-                }
-            }
+            ScriptAction::ForceLayout => continue,
             ScriptAction::Check { selectors, .. } => {
-                if dirty {
-                    match relayout_now(
-                        doc,
-                        path,
-                        files,
-                        font,
-                        &nodes,
-                        &mut laid,
-                        &mut prev_styles,
-                        &mut hidden,
-                        &mut rtl,
-                        &initial_reading,
-                        &inline_overrides,
-                    )? {
-                        Ok(()) => dirty = false,
-                        Err(reason) => {
-                            return Ok((
-                                Outcome::Refused(format!("{reason:?}")),
-                                Reading::default(),
-                                area,
-                                html_reading,
-                            ));
-                        }
-                    }
-                }
                 let indices = doc.select_indices(selectors);
                 if let Some(ScriptAction::SetViewportSize { target, .. }) = doc.actions.first() {
                     if !indices.contains(&resolve_target(target)?) {
                         return Err("unchecked target".into());
                     }
                 }
-                let mut visit_lists = Vec::with_capacity(indices.len());
-                for idx in indices {
-                    let parent = doc.elements[idx].parent;
-                    total_visits += usize::from(parent.is_some()) + subtree[idx];
-                    if total_visits > crate::document::MAX_VISITS {
-                        return Err("checker visits".into());
-                    }
-                    total.harness_tests += 1;
-                    visit_lists.push(parent.into_iter().chain(idx..idx + subtree[idx]).collect());
-                }
-                let checks = Checks::from_visits_with_overrides(
-                    doc,
-                    laid.job.tree(),
-                    &nodes,
-                    &hidden,
-                    &visit_lists,
-                    &attr_overrides,
-                )?;
-                let step = checks.compare(doc, &nodes, &hidden, rtl, &laid, &select)?;
-                total.elements += step.elements;
-                total.expectations += step.expectations;
-                if total.difference.is_none() {
-                    total.difference = step.difference;
-                }
+                indices
             }
             ScriptAction::CheckTargets { targets } => {
-                if dirty {
-                    match relayout_now(
-                        doc,
-                        path,
-                        files,
-                        font,
-                        &nodes,
-                        &mut laid,
-                        &mut prev_styles,
-                        &mut hidden,
-                        &mut rtl,
-                        &initial_reading,
-                        &inline_overrides,
-                    )? {
-                        Ok(()) => dirty = false,
-                        Err(reason) => {
-                            return Ok((
-                                Outcome::Refused(format!("{reason:?}")),
-                                Reading::default(),
-                                area,
-                                html_reading,
-                            ));
-                        }
-                    }
-                }
                 // A generated ID selects one element. A phase class can select
                 // several elements, which the checker visits in document order.
-                let mut indices: Vec<usize> = targets.iter().map(resolve_target).collect::<Result<
-                    Vec<_>,
-                    _,
-                >>(
-                )?;
+                let mut indices = targets
+                    .iter()
+                    .map(resolve_target)
+                    .collect::<Result<Vec<_>, _>>()?;
                 indices.sort_unstable();
                 indices.dedup();
-                let mut visit_lists = Vec::with_capacity(indices.len());
-                for idx in indices {
-                    let parent = doc.elements[idx].parent;
-                    total_visits += usize::from(parent.is_some()) + subtree[idx];
-                    if total_visits > crate::document::MAX_VISITS {
-                        return Err("checker visits".into());
-                    }
-                    total.harness_tests += 1;
-                    visit_lists.push(parent.into_iter().chain(idx..idx + subtree[idx]).collect());
-                }
-                let checks = Checks::from_visits_with_overrides(
-                    doc,
-                    laid.job.tree(),
-                    &nodes,
-                    &hidden,
-                    &visit_lists,
-                    &attr_overrides,
-                )?;
-                let step = checks.compare(doc, &nodes, &hidden, rtl, &laid, &select)?;
-                total.elements += step.elements;
-                total.expectations += step.expectations;
-                if total.difference.is_none() {
-                    total.difference = step.difference;
-                }
+                indices
             }
+        };
+        let mut visit_lists = Vec::with_capacity(indices.len());
+        for idx in indices {
+            let parent = doc.elements[idx].parent;
+            total_visits += usize::from(parent.is_some()) + subtree[idx];
+            if total_visits > crate::document::MAX_VISITS {
+                return Err("checker visits".into());
+            }
+            total.harness_tests += 1;
+            visit_lists.push(parent.into_iter().chain(idx..idx + subtree[idx]).collect());
+        }
+        let checks = Checks::from_visits_with_overrides(
+            doc,
+            laid.job.tree(),
+            &nodes,
+            &hidden,
+            &visit_lists,
+            &attr_overrides,
+        )?;
+        let step = checks.compare(doc, &nodes, &hidden, rtl, &laid, &select)?;
+        total.elements += step.elements;
+        total.expectations += step.expectations;
+        if total.difference.is_none() {
+            total.difference = step.difference;
         }
     }
 
