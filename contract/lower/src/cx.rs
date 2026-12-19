@@ -28,6 +28,8 @@ pub enum StopMode {
 /// Optional controls passed into a lowering run (`LLP 1243.003` D1).
 #[derive(Clone, Default)]
 pub struct LowerOptions {
+    /// True only for an explicit Android publication or check.
+    pub android_target: bool,
     /// Declared package views for this compilation, keyed by tag.
     pub declared_views: BTreeMap<String, DeclaredView>,
     /// Optional early-stop mode for design-server builds.
@@ -64,6 +66,7 @@ pub struct LowerCapture {
 /// Per-compilation design/theme/icon/view state threaded explicitly through lowering and checks.
 #[derive(Default)]
 pub(crate) struct LowerCx {
+    pub android_target: bool,
     /// Resolved icons for this design, and the targets the app ships.
     pub icons: Vec<ResolvedIcon>,
     pub icon_paths: Option<Vec<std::path::PathBuf>>,
@@ -122,6 +125,7 @@ impl LowerCx {
     /// Build a fresh compilation context from `options`.
     pub(crate) fn from_options(options: LowerOptions) -> Self {
         Self {
+            android_target: options.android_target,
             icon_paths: options.observe_icon_paths.then(Vec::new),
             declared_views: options.declared_views,
             stop: options.stop,

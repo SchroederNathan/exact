@@ -2,6 +2,7 @@
 
 use super::*;
 pub(crate) use contract_syntax::inline::routes::is_stack_list;
+use contract_types::routes::ANDROID_DETENTS;
 
 /// Metadata from a declarative `routes` block used to synthesize `NavigationKey`,
 /// `NavigationBack`, and `NavigationScroll` when not authored explicitly (LLP 1212 D2/D3).
@@ -201,7 +202,10 @@ impl Lowerer<'_> {
             let detents = row
                 .fields
                 .iter()
-                .find(|f| f.name == "detents")
+                .filter(|f| {
+                    f.name == "detents" || self.cx.android_target && f.name == ANDROID_DETENTS
+                })
+                .max_by_key(|f| f.name == ANDROID_DETENTS)
                 .and_then(|f| match &f.value {
                     Expr::Str(s, _) => Some(s.as_str()),
                     _ => None,
@@ -578,10 +582,10 @@ fn route_policy(
                 continue;
             }
             // Checked by types (`pages=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`,
-            // `empty=`, `pending=`, `window=`, `detents=`) or `scroll=`.
+            // `empty=`, `pending=`, `window=`, `detents=`, `android.detents=`) or `scroll=`.
             (
-                "pages" | "scroll" | "detents" | "width" | "minWidth" | "minPane" | "maxPane"
-                | "empty" | "pending" | "window",
+                "pages" | "scroll" | "detents" | ANDROID_DETENTS | "width" | "minWidth" | "minPane"
+                | "maxPane" | "empty" | "pending" | "window",
                 _,
             ) => {
                 continue;
@@ -590,7 +594,7 @@ fn route_policy(
             ("activate", _) => "`activate` is a word: idle, never or interaction".to_owned(),
             ("paint", _) => "`paint` is a word: settled or boot".to_owned(),
             (other, _) => format!(
-                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `scroll=`, `detents=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`, `empty=`, `pending=`, or `window=`"
+                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `scroll=`, `detents=`, `{ANDROID_DETENTS}=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`, `empty=`, `pending=`, or `window=`"
             ),
         };
         return err(

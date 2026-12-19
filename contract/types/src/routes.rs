@@ -11,6 +11,9 @@ mod pages;
 pub use pages::is_external_pages_call;
 pub(super) use pages::pages_source;
 
+/// Optional Android override of a sheet's static route detents (LLP 1212 D2).
+pub const ANDROID_DETENTS: &str = "android.detents";
+
 /// The router's table of the routes the author declared, unchecked: what a
 /// location is matched against at run time (`Table::matches`), so what a
 /// location written elsewhere (the manifest's `share_target.action`) is
@@ -176,6 +179,15 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             }
         } else if field.name == "pending" {
             check_pure_component("pending", "route-guard-pending-pure", "`routes`", field)?;
+        } else if matches!(field.name.as_str(), "detents" | ANDROID_DETENTS) {
+            return err(
+                "route-detents",
+                format!(
+                    "Move `{}=` from `routes` to a `modal` or `modal-on-compact` route",
+                    field.name
+                ),
+                field.span,
+            );
         }
     }
     let check_enum = |kind: &contract_syntax::RouteParamKindAst,
@@ -404,7 +416,8 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             }
         }
         for field in &row.fields {
-            if field.name == "detents" {
+            let key = field.name.as_str();
+            if matches!(key, "detents" | ANDROID_DETENTS) {
                 let is_modal = matches!(
                     row.presentation.as_deref(),
                     Some("modal" | "modal-on-compact" | "inspector")
@@ -413,7 +426,17 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                     return err(
                         "route-detents",
                         format!(
-                            "`detents=` belongs only on a `modal` or `modal-on-compact` route (route `{}`)",
+                            "`{key}=` belongs only on a `modal` or `modal-on-compact` route (route `{}`)",
+                            row.name
+                        ),
+                        field.span,
+                    );
+                }
+                if key == ANDROID_DETENTS && !row.fields.iter().any(|f| f.name == "detents") {
+                    return err(
+                        "route-detents",
+                        format!(
+                            "Add a `detents=` fallback beside `{key}=` on route `{}`",
                             row.name
                         ),
                         field.span,
@@ -423,7 +446,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                     return err(
                         "route-detents",
                         format!(
-                            "`detents=` on route `{}` must be a string literal (e.g. \"medium,large\")",
+                            "`{key}=` on route `{}` must be a string literal (e.g. \"medium,large\")",
                             row.name
                         ),
                         field.span,
@@ -445,7 +468,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                     return err(
                         "route-detents",
                         format!(
-                            "invalid `detents=\"{raw}\"` on route `{}`: use `medium`, `large`, `fit-content`, a positive height, or a percentage (1%..=100%)",
+                            "Invalid `{key}=\"{raw}\"` on route `{}`. Use `medium`, `large`, `fit-content`, a finite positive height, or a percentage above 0% and at most 100%.",
                             row.name
                         ),
                         field.span,
