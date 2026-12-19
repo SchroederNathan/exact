@@ -1348,8 +1348,16 @@ final class SessionView: UIView {
                 serde_json::json!(["the gradient reversed or missed the box"]),
             ),
             (
+                &["--unsnapped-gradient"][..],
+                serde_json::json!(["a stop change lost the pixel-aligned gradient frame"]),
+            ),
+            (
                 &["--flush-gesture"][..],
                 serde_json::json!(["gesture drew before the rest of the frame"]),
+            ),
+            (
+                &["--start-transform-early"][..],
+                serde_json::json!(["translation ran before the first commit"]),
             ),
             (
                 &["--omit-fade-shadow"][..],

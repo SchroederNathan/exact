@@ -1,5 +1,8 @@
 component App:
   state stage = 0
+  state inset = false
+  action showInset:
+    inset = true
   action advance:
     stage = stage + 1
   view:

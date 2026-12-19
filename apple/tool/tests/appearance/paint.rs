@@ -236,18 +236,65 @@ fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> 
 }
 
 #[test]
-#[ignore = "reads one mounted UIKit paragraph across style-only and text changes"]
-fn inline_runs_keep_spacing_weight_and_ink_on_the_owning_label() -> Result<()> {
+#[ignore = "checks UIKit inline runs, gradients and inset shadows across updates"]
+fn inline_runs_and_backgrounds_follow_their_mounted_owners() -> Result<()> {
     fn check(row: &Value) {
         assert_eq!(row["failures"], serde_json::json!([]), "{row}");
-        assert_eq!(row["comparisons"], 81, "{row}");
+        // 81 inline checks, four before insertion, 23 per stage, one recycle, five per trait.
+        assert_eq!(row["comparisons"], 81 + 4 + 3 * 23 + 1 + 3 * 5, "{row}");
     }
     let source = include_str!("inline.contract");
     check_paint_colours(source, "--paint-runs", check)?;
     // Without the hidden run the product uses the flat accessibility traversal.
     let flat = source.replace("        text \"decoration\" aria-hidden=true\n", "");
     assert_ne!(flat, source);
-    check_paint_colours(&flat, "--paint-runs", check)
+    check_paint_colours(&flat, "--paint-runs", check)?;
+    // Static products can link dynamic shadows without the colour-scope presenter.
+    let inherited = source.replace(r#" color-scheme=(stage == 2 ? "dark" : "light")"#, "");
+    assert_ne!(inherited, source);
+    check_paint_colours(&inherited, "--paint-runs", check)
+}
+
+#[test]
+#[ignore = "changes UIKit shadow owners and a route controller without a new scene"]
+fn dynamic_shadows_follow_individual_owners_without_colour_scopes() -> Result<()> {
+    for (fixture, mode, owners) in [
+        (
+            include_str!("shadow-owners.contract"),
+            "--paint-shadow-owners",
+            6,
+        ),
+        (
+            include_str!("shadow-route.contract"),
+            "--paint-shadow-route",
+            1,
+        ),
+    ] {
+        check_paint_colours(fixture, mode, |row| {
+            assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+            assert_eq!(row["comparisons"], 3 * 3 * owners, "{row}");
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "checks UIKit touch routing on mounted glass controls"]
+fn interactive_glass_receives_a_controls_touch_without_hiding_its_children() -> Result<()> {
+    let source = r##"component App:
+  state changed = false
+  action toggle:
+    changed = !changed
+  view:
+    column:
+      button appearance="none" press=toggle backgroundMaterial="glass" width=100 height=44 aria-label="Interactive"
+      button appearance="none" press=toggle backgroundMaterial="glass" glassInteractive=false width=100 height=44 aria-label="Passive"
+      text (changed ? "on" : "off")
+"##;
+    check_paint_colours(source, "--paint-glass-contact", |row| {
+        assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+        assert_eq!(row["comparisons"], 16, "{row}");
+    })
 }
 
 #[test]
