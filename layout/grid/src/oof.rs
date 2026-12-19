@@ -210,7 +210,11 @@ impl GridFrame {
                 writing.reversed_physical_axes(),
             );
         }
-        self.place_fragment_with(ctx, id, offset, f_overflow, f_size, has_oof, true, true);
+        let placed = PlacedChild {
+            offset,
+            fragment: id,
+        };
+        self.place_fragment(ctx, placed, f_size, f_overflow, has_oof, true);
         self.laid_out_held_from = index + 1;
         Ok(())
     }
