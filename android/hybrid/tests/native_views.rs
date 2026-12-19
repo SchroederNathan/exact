@@ -1295,6 +1295,13 @@ fn build_script_uses_positional_args_for_all_optional_kotlin_sources_and_stub_om
         !build_sh.contains("kt_sources"),
         "build.sh must append every optional Kotlin source via `set -- \"$@\"`, never dead $kt_sources"
     );
+    let dir = "android/hybrid/app/src/main/java/exact/android";
+    let (_, sources) = build_sh
+        .split_once(&format!("for f in \"$root\"/{dir}/*.kt; do"))
+        .expect("Kotlin source loop");
+    let (replacements, additions) = sources
+        .split_once("    set -- \"$@\" \"$f\"\ndone")
+        .expect("append each selected source as one positional argument");
     for required in [
         "ibex/ExactIbexBoot.kt",
         "transforms/ExactTransforms.kt",
@@ -1302,11 +1309,12 @@ fn build_script_uses_positional_args_for_all_optional_kotlin_sources_and_stub_om
         "colours/ExactDynamicPalette.kt",
         "vectors/ExactVectorRenderer.kt",
     ] {
-        let needle = format!(
-            "set -- \"$@\" \"$root/android/hybrid/app/src/main/java/exact/android/{required}\""
-        );
+        let source = format!("\"$root/{dir}/{required}\"");
+        let replace = format!("f={source}");
+        let append = format!("set -- \"$@\" {source}");
         assert!(
-            build_sh.contains(&needle),
+            replacements.lines().any(|line| line.trim() == replace)
+                || additions.lines().any(|line| line.trim() == append),
             "build.sh missing positional append for {required}"
         );
     }

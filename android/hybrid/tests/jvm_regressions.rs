@@ -271,6 +271,8 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         None,
         &mut jvm_stubs,
     );
+    // Image tests need the Context with files, cache and assets instead of the canvas-only shell.
+    jvm_stubs.retain(|p| !p.ends_with("android/content/Context.java"));
     collect_files(
         &root.join("android/hybrid/tests/jvm/image_stubs"),
         "java",
