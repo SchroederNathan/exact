@@ -85,11 +85,20 @@ final class Native {
     static final List<String> received = new ArrayList<>();
 
     static long gestureCreate(double touchSlop) { return 1L; }
-    static void gestureDetachNode(long handle, long id) { motion.add(new Detach(id)); }
-    static int gestureRegisterDsl(long handle, long id, String spec, boolean height) { return 1; }
+    static final java.util.Set<Long> handoff = new java.util.HashSet<>();
+    static void gestureDetachNode(long handle, long id) {
+        handoff.remove(id);
+        motion.add(new Detach(id));
+    }
+    static int gestureRegisterDsl(long handle, long id, String spec, boolean height) {
+        if (spec.contains("scroll=handoff")) handoff.add(id);
+        else handoff.remove(id);
+        return 1;
+    }
     static boolean gestureSyncReorder(long handle, byte[] data, double now) { return false; }
 
     static boolean gestureHandoffBounds(long handle, long id, double[] bounds) {
+        if (!handoff.contains(id)) return false;
         bounds[1] = 100;
         return true;
     }

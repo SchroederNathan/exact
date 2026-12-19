@@ -463,6 +463,21 @@ final class CanvasHandoffTest {
         owner(ACTION_CANCEL, 220);
     }
 
+    private void directGestureTakesScroll() {
+        scene.getNodes().get(1).setGestureSpec("pan");
+        registerSheet(true);
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        drag();
+        expect(context.edgeReleases == 0 && sent.stream().noneMatch(ListReport::getCompleted), "premature rest");
+        send(ACTION_POINTER_DOWN | (1 << 8), 7, 260, 11, 260);
+        expect(context.edgeReleases == 4 && sent.stream().filter(ListReport::getCompleted).count() == 1,
+                "claimed gesture stranded the scroll " + sent);
+        send(ACTION_POINTER_UP | (1 << 8), 7, 260, 11, 260);
+        owner(ACTION_UP, 260);
+        expect(sent.stream().filter(ListReport::getCompleted).count() == 1, "duplicate rest " + sent);
+    }
+
     private void addRevealTarget() {
         var target = new SceneNode(4);
         target.setParentId(3);
@@ -524,6 +539,7 @@ final class CanvasHandoffTest {
 
     static void run() {
         new CanvasHandoffTest().catchPlacementFling();
+        new CanvasHandoffTest().directGestureTakesScroll();
         new CanvasHandoffTest().swappedIndices();
         new CanvasHandoffTest().secondaryChanges();
         new CanvasHandoffTest().ownerLift();

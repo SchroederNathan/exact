@@ -1157,7 +1157,7 @@ class ExactCanvasView(
         if (claimed && (action != MotionEvent.ACTION_CANCEL || owner >= 0)) {
             if (CANVAS_REFRESH) cancelRefresh()
             if (LAYOUT_PANS) downHit?.discardPans()
-            if (owner >= 0 && dragging) cancelScroll() // Sheet took over at the top of the list.
+            if (draggingScroll) cancelScroll()
             dragging = false
             cancelActivePress()
             lastX = x
