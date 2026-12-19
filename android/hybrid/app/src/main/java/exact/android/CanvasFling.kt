@@ -37,8 +37,13 @@ internal class CanvasFling(
     val running get() = owner != 0
     fun owns(id: Int) = owner == id
 
-    private fun live(): SceneNode? = scene.nodes[owner]?.takeIf {
-        it.inputToken === token && it.isScrollable && isCanvasTargetLive(scene, it.id, it.generation, root)
+    private fun live(): SceneNode? {
+        val node = scene.nodes[owner] ?: return null
+        if (node.inputToken !== token) return null
+        if (node.isScrollable && isCanvasTargetLive(scene, owner, node.generation, root)) return node
+        // A previous report can finish after this same mount becomes visible again.
+        reports.discard(owner)
+        return null
     }
 
     private fun begin(node: SceneNode) {

@@ -544,7 +544,9 @@ final class CanvasHandoffTest {
                 "claimed gesture must settle the drag once " + sent);
     }
 
-    private void hiddenFlingWithReportInFlight() {
+    private enum FlingChange { INERT, TRANSPARENT, HIDDEN_PARENT, NO_SCROLL, VISIBLE }
+
+    private void flingWithReportInFlight(FlingChange change) {
         list.setQuietHi(30);
         VelocityTracker.yForTest.put(7, -400f);
         owner(ACTION_DOWN, 316);
@@ -554,15 +556,33 @@ final class CanvasHandoffTest {
         var frame = canvas.frameForTest;
         expect(frame != null && moves.equals(List.of(40f, 60f)) && reports.equals(List.of(40f)),
                 "expected a fling with its second sample deferred");
-        list.setInert(true);
+        if (change != FlingChange.INERT) {
+            halfway();
+            expect(list.getScrollY() > 60 && reports.equals(List.of(40f)) && canvas.frameForTest == frame,
+                    "the fling must advance while its first report is in flight");
+        }
+        float held = list.getScrollY();
+        var parent = scene.getNodes().get(1);
+        switch (change) {
+            case INERT -> list.setInert(true);
+            case TRANSPARENT -> list.setOpacity(0);
+            case HIDDEN_PARENT -> parent.setOpacity(0);
+            case NO_SCROLL -> list.setFlags(FLAG_PRESSABLE);
+            case VISIBLE -> parent.setOpacity(0.5f);
+        }
         canvas.onSceneUpdated();
-        expect(canvas.frameForTest == null, "inert list kept its fling");
+        boolean visible = change == FlingChange.VISIBLE;
+        expect(canvas.frameForTest == (visible ? frame : null), "wrong fling lifetime " + change);
         list.setInert(false);
+        list.setOpacity(1);
+        parent.setOpacity(1);
+        list.setFlags(FLAG_SCROLLS | FLAG_PRESSABLE);
         canvas.onSceneUpdated();
         frame.run();
         canvas.onScrollReportComplete(3, false, 0, 300);
-        expect(reports.equals(List.of(40f)) && list.getScrollY() == 60 && canvas.frameForTest == null,
-                "the hidden fling replayed its deferred sample");
+        expect(reports.equals(visible ? List.of(40f, 160f) : List.of(40f)) &&
+                list.getScrollY() == (visible ? 160f : held) && canvas.frameForTest == null,
+                "wrong deferred fling sample after " + change);
         freshTap();
     }
 
@@ -1307,7 +1327,9 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().cancelledSecondary();
         new CanvasHandoffTest().cancelledSheetOwner();
         new CanvasHandoffTest().cancelledDrag();
-        new CanvasHandoffTest().hiddenFlingWithReportInFlight();
+        for (var change : FlingChange.values()) {
+            new CanvasHandoffTest().flingWithReportInFlight(change);
+        }
         new CanvasHandoffTest().interruptGlide(false, true, false);
         new CanvasHandoffTest().interruptGlide(false, true, true);
         new CanvasHandoffTest().interruptGlide(true, true, true);
