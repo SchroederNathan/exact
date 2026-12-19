@@ -34,6 +34,51 @@ fn a_single_parent_query_allocates_nothing_for_unrelated_slot_free_calls() {
 }
 
 #[test]
+fn a_menu_reads_all_mounted_children_with_one_component_index() {
+    let measure = |count| {
+        let calls = "          Panel():\n            text \"Reserved\" visibility=\"hidden\"\n"
+            .repeat(count);
+        let source = format!(
+            r#"routes nav:
+  home "/"
+component App:
+  state saved = false
+  action save:
+    saved = true
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}`:
+          header:
+            button popovertarget="choices":
+              text "Collections"
+          column id="choices" popover="auto" role="menu":
+            button role="menuitemcheckbox" aria-checked=saved press=save popovertarget="choices" popovertargetaction="hide":
+              text "Lake"
+{calls}component Panel:
+  slot
+  view:
+    column:
+      children
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(plan.component_uses.len(), count);
+        let outlet = plan.component_slots[0].parent.unwrap();
+        let (_, bytes) = state::work_tests::allocation_work(|| {
+            let (children, shared) = mounted_children(&plan);
+            assert!(shared.is_empty());
+            assert_eq!(children[outlet.0 as usize].len(), count);
+        });
+        println!("menu with {count} fills allocated {bytes} bytes");
+        bytes
+    };
+    let small = measure(64);
+    let large = measure(4096);
+    assert!(large <= 2 * 64 * small, "{small} -> {large} bytes");
+}
+
+#[test]
 fn a_root_outlet_does_not_scan_sibling_calls_for_each_fill() {
     let count = 64;
     let calls = "      Panel():\n        text \"Reserved\" visibility=\"hidden\"\n".repeat(count);

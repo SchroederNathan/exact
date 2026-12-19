@@ -835,6 +835,56 @@ component App:
     );
     let header = |spacer| untitled.replace(r#"h2 "Page""#, spacer);
     let hidden = header(r#"text "Space" visibility="hidden""#);
+    let two_parents = hidden
+        .replace(
+            "button popovertarget=",
+            "Note()\n              button popovertarget=",
+        )
+        .replace(
+            "column id=",
+            "column:\n            Note()\n          column id=",
+        );
+    for (visibility, legal) in [("", false), (r#" visibility="hidden""#, true)] {
+        let fixture =
+            format!("{two_parents}\ncomponent Note:\n  view:\n    text \"Note\"{visibility}\n");
+        let (dir, mut plan) = compile_ios_plan(&fixture);
+        assert_eq!(plan.component_uses.len(), 2);
+        for reversed in [false, true] {
+            if reversed {
+                plan.component_uses.swap(0, 1);
+            }
+            let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
+            let stamped = exact_apple_stamp::popovers::inspect(&wire, |_, _| false);
+            let admitted = admit_ios_plan(&wire, dir.path(), false);
+            assert_eq!(
+                (stamped.refused.is_empty(), admitted.is_ok()),
+                (legal, legal),
+                "note {visibility:?}, reversed {reversed}: {admitted:?}"
+            );
+            if !legal {
+                assert!(admitted
+                    .unwrap_err()
+                    .iter()
+                    .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+            }
+        }
+    }
+    let nested = hidden.replace(
+        "button popovertarget=",
+        "Panel():\n                Panel():\n                  text \"Note\"\n              button popovertarget=",
+    ) + "\ncomponent Panel:\n  slot\n  view:\n    column:\n      children\n";
+    let (dir, plan) = compile_ios_plan(&nested);
+    assert_eq!(plan.component_uses.len(), 2);
+    let (children, shared) = exact_core_plan::mounted_children(&plan);
+    let panel = plan.component_slots[0].parent.unwrap();
+    assert!(shared.contains(&panel) && children[panel.0 as usize].contains(&panel));
+    assert!(exact_apple_stamp::popovers::inspect(&plan, |_, _| false)
+        .menus
+        .is_empty());
+    assert!(admit_ios_plan(&plan, dir.path(), false)
+        .unwrap_err()
+        .iter()
+        .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
     let shared = header("").replace(
         r#"row role="group":"#,
         "row role=\"group\":\n              Space()\n              Space()",

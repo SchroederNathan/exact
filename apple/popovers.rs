@@ -113,17 +113,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     let word =
         |n, prop| last_prop(plan, &plan.node(n), prop).and_then(|b| single_constant_word(plan, &b));
     let has = |n, prop| last_prop(plan, &plan.node(n), prop).is_some();
-    let mut by_parent = vec![Vec::new(); plan.nodes.len()];
-    for (at, n) in plan.nodes.iter().enumerate() {
-        let parent = n.parent.or_else(|| {
-            exact_core_plan::ancestor_nodes(plan, None, n.arm)
-                .first()
-                .copied()
-        });
-        if let Some(parent) = parent {
-            by_parent[parent.0 as usize].push(NodesId(at as u32));
-        }
-    }
+    let (by_parent, shared) = exact_core_plan::mounted_children(plan);
     let children = |id: NodesId| by_parent[id.0 as usize].iter().copied();
     let standalone = |id| {
         ![Commandfor, Command, ContextPopover, Popover, Href]
@@ -334,11 +324,17 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     // inside a header that cannot be projected has no native anchor.
     struct Header<'a> {
         tree: &'a [Vec<NodesId>],
+        shared: &'a BTreeSet<NodesId>,
         read: &'a dyn Fn(NodesId) -> u32,
     }
     impl exact_schema::bars::Tree for Header<'_> {
         type Node = NodesId;
         fn children(&self, n: NodesId) -> Vec<NodesId> {
+            // A nested call can revisit its own declaration. The placement
+            // check below rejects a shared subtree unless the bar skips it.
+            if self.shared.contains(&n) {
+                return Vec::new();
+            }
             self.tree[n.0 as usize].clone()
         }
         fn facts(&self, n: NodesId) -> u32 {
@@ -364,6 +360,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     };
     let tree = Header {
         tree: &by_parent,
+        shared: &shared,
         read: &read,
     };
     for (at, node) in plan.nodes.iter().enumerate() {
@@ -432,7 +429,10 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 && same_guard(id, root)
                 && (has(id, Popovertarget)
                     || plan.node(id).parent.is_some_and(|p| has(p, Popovertarget)));
-            if (plan.node(id).arm != plan.node(route).arm && !optional_search && !guarded_button)
+            if shared.contains(&id)
+                || (plan.node(id).arm != plan.node(route).arm
+                    && !optional_search
+                    && !guarded_button)
                 || !visible(id, true)
                 || [Type, SemanticTag, AccessibilityRole, Commandfor]
                     .into_iter()

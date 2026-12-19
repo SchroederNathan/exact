@@ -14,6 +14,30 @@ pub fn ancestor_nodes(p: &Plan, start: Option<NodesId>, start_arm: Option<ArmsId
     Mounts::<{ u32::MAX }>::new(p).ancestors_until(start, start_arm, None, |_| false)
 }
 
+/// Every possible direct child, and the declarations with more than one parent.
+/// Nested calls may give a shared declaration a path back to itself.
+pub fn mounted_children(p: &Plan) -> (Vec<Vec<NodesId>>, BTreeSet<NodesId>) {
+    let mounts = Mounts::<{ u32::MAX }>::new(p);
+    let mut children = vec![Vec::new(); p.nodes.len()];
+    let mut shared = BTreeSet::new();
+    for (i, n) in p.nodes.iter().enumerate() {
+        let child = NodesId(i as u32);
+        if let Some(parent) = enclosing_row(p, &n) {
+            children[parent.0 as usize].push(child);
+        } else if n.arm.is_some() && !p.component_defs.is_empty() {
+            mounts.calls.get_or_init(|| Calls::new(p));
+            let parents = mounts.ancestors_until(None, n.arm, None, |_| true);
+            if parents.len() > 1 {
+                shared.insert(child);
+            }
+            for parent in parents {
+                children[parent.0 as usize].push(child);
+            }
+        }
+    }
+    (children, shared)
+}
+
 /// A component body can be entered by several definitions. A fill can also
 /// occupy the same arm, but runs in the scope of the call that supplied it.
 #[derive(Default)]
