@@ -1078,3 +1078,75 @@ fn sibling_paint_order_tracks_rank_changes_and_keeps_labels_in_source_order() {
         }
     }
 }
+
+#[cfg(all(
+    exact_native,
+    exact_android_canvas,
+    exact_typography,
+    exact_android_keyframes,
+    exact_android_press,
+    not(exact_core_product)
+))]
+#[test]
+fn scrolled_header_keeps_menu_and_title_above_animated_tint() {
+    let plan = compile_plan(
+        r##"keyframes fade:
+  from opacity=0
+  to opacity=1
+component App:
+  state raised = false
+  state opened = false
+  action report(left: number, top: number):
+    raised = top > 0.5
+  action openMenu:
+    opened = true
+  view:
+    column width=320 height=600:
+      column position="relative" flex-shrink=0:
+        if raised:
+          view testId="tint" position="absolute" top=0 bottom=0 left=0 right=0 background-color="#ffffff" aria-hidden=true pointer-events="none" animation="fade 150ms linear both"
+        row position="relative" z-index=1 height=64 testId="bar":
+          button "Menu" testId="menu" press=openMenu -exact-press-opacity=0.7
+          text "Workflows" testId="title" white-space="nowrap" text-overflow="ellipsis" overflow="hidden"
+      scroll width=320 height=240 scroll=report testId="feed":
+        column height=900 flex-shrink=0:
+          text (opened ? "Open" : "Closed") testId="status"
+"##,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let feed = mirror.by_test_id("feed").unwrap();
+    let menu = mirror.by_test_id("menu").unwrap();
+    let generation = mirror.nodes[&menu].generation;
+    assert!(mirror.by_test_id("tint").is_none());
+    assert!(session.scroll(feed, 72., 10));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let tint = mirror.by_test_id("tint").unwrap();
+    let title = mirror.by_test_id("title").unwrap();
+    let painted = mirror.painted();
+    let position = |id| painted.iter().position(|&node| node == id).unwrap();
+    assert!(position(tint) < position(menu) && position(tint) < position(title));
+    assert!(mirror.nodes[&tint].pointer_none);
+    assert!(mirror.nodes[&tint].keyframes.is_some());
+    assert_eq!(mirror.nodes[&title].text, "Workflows");
+    assert_eq!(mirror.nodes[&title].max_lines, 1);
+    assert_eq!(mirror.nodes[&menu].press.unwrap().1, 0.7);
+    assert!(session.press(mirror.revision, menu, generation, 20));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let status = mirror.by_test_id("status").unwrap();
+    assert_eq!(mirror.nodes[&status].text, "Open");
+    assert!(session.scroll(feed, 0., 30));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert!(mirror.by_test_id("tint").is_none());
+    assert_eq!(mirror.by_test_id("menu"), Some(menu));
+    assert_eq!(mirror.nodes[&menu].generation, generation);
+    assert_eq!(mirror.by_test_id("title"), Some(title));
+}
