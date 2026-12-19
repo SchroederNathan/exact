@@ -186,8 +186,9 @@ mod seeds {
         let ratio = quirks(crate::findings::flex_percentages::RATIO);
         let limits = quirks(crate::findings::flex_percentages::LIMITS);
         let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
-        let flex_edit = |body: &str| format!("<!doctype html>{HARNESS}{body}");
-        let auto_height = flex_edit(crate::findings::flex_relayout::AUTO);
+        let scripted = |body: &str| format!("<!doctype html>{HARNESS}{body}");
+        let auto_height = scripted(crate::findings::flex_relayout::AUTO);
+        let empty_grid = scripted(crate::findings::grid_position::EMPTY);
         let graphic = simple(
             "",
             r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
@@ -255,8 +256,8 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
-            same("flex-padding-before-load", flex_edit(crate::findings::flex_relayout::PADDING), "pass"),
-            same("remove-flex-items", flex_edit(crate::findings::flex_relayout::REMOVE), "pass"),
+            same("flex-padding-before-load", scripted(crate::findings::flex_relayout::PADDING), "pass"),
+            same("remove-flex-items", scripted(crate::findings::flex_relayout::REMOVE), "pass"),
             same("flex-auto-height", auto_height.clone(), "pass"),
             Seed {
                 edit: Some(("body.fit>.frame{height:auto!important}", "")),
@@ -264,6 +265,10 @@ mod seeds {
             },
             same("subgrid-at-load", subgrid, "pass"),
             same("absolute-grid-area", area.clone(), "pass"),
+            Seed {
+                edit: Some(("grid-column-end:1;", "grid-column-end:auto;")),
+                ..same("lost-grid-end", area, "reading-differs")
+            },
             same("absolute-grid-alignment", aligned.clone(), "pass"),
             Seed {
                 edit: Some(("justify-self:center;", "justify-self:end;")),
@@ -274,9 +279,10 @@ mod seeds {
                 edit: Some(("max-height:52px;", "max-height:none;")),
                 ..same("lost-grid-maximum", clamped, "reading-differs")
             },
+            same("temporary-grid-item", empty_grid.clone(), "pass"),
             Seed {
-                edit: Some(("grid-column-end:1;", "grid-column-end:auto;")),
-                ..same("lost-grid-end", area, "reading-differs")
+                edit: Some(("host.removeChild(item);", "")),
+                ..same("retained-grid-item", empty_grid, "reading-differs")
             },
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
             Seed {

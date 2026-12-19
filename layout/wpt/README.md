@@ -459,6 +459,16 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Keep the script in both browser documents and revalidate the layout
   after the write. Refuse selectors that depend on the style attribute
   or later siblings, an existing harness log and important overrides.
+- **Grids without in-flow items.** A fonts-ready load handler can call
+  one helper that appends and removes a new `div` before a single checker
+  call. Bind the parent by unique ID to an empty, visible grid selected
+  by that call. The helper sets a nonnegative pixel width and height and
+  may set a background color. Require distinct bindings and the same
+  child and parent for both operations. Refuse intervening reads.
+  Insert and remove the box in one layout transaction and revalidate
+  before checking. Both browser documents run the original script.
+  An absolute child or a removed item cannot create an implicit track.
+  [CSS Grid 2 §10](https://www.w3.org/TR/css-grid-2/#abspos)
 - **Grid template and placement changes.** A load handler or a script after
   the grids may call helpers with literal templates, sizes, placements and
   records of expected sizes and offsets. A helper may set expectations for

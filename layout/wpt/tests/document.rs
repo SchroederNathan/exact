@@ -929,6 +929,15 @@ impl<'a> Document<'a> {
                 }
                 (when, parsed)
             };
+            if setup
+                && matches!(
+                    parsed.actions.first(),
+                    Some(ScriptAction::TemporaryGridItem { .. })
+                )
+            {
+                // The temporary item's helper and entry point enclose their own setup.
+                return Err("script order".into());
+            }
             if markers.iter().any(|name| !parsed.guards.contains(name)) {
                 return Err("script".into());
             }

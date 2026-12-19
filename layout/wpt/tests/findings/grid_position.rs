@@ -187,3 +187,113 @@ fn later_text_must_preserve_scrollport_and_viewport_checks() {
     admit(&measured("AAAA"), READY);
     refuse(&measured(&"A".repeat(60)), READY, "scrollbar geometry");
 }
+
+pub(crate) const EMPTY: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">
+<style>.grid { display:grid; position:relative; width:min-content; grid-auto-rows:75px }</style>
+<script>
+function cycle() {
+    var item = document.createElement("div");
+    item.style.width = "60px";
+    item.style.height = "28px";
+    item.style.backgroundColor = "blue";
+    var host = document.getElementById("target");
+    host.appendChild(item);
+    host.removeChild(item);
+}
+setup({explicit_done:true});
+function measure() {
+    cycle();
+    checkLayout(".grid");
+}
+</script>
+<body onload="document.fonts.ready.then(() => { measure(); })">
+<div class="grid" data-expected-width="0" data-expected-height="0">
+    <div style="position:absolute;font:12px/1 Ahem" data-expected-width="36" data-expected-height="12">XYZ</div>
+</div>
+<div class="grid" id="target" data-expected-width="0" data-expected-height="0"></div>"#;
+
+#[test]
+fn neither_an_absolute_child_nor_a_removed_item_creates_an_implicit_track() {
+    let run = fixture(EMPTY, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.harness_tests), (1, 2));
+    assert_eq!((run.reading.elements, run.reading.expectations), (3, 6));
+    assert!(run.html.unwrap().contains("host.removeChild(item);"));
+    let in_flow = EMPTY.replace("position:absolute;", "");
+    assert!(matches!(fixture(&in_flow, "", HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "36"));
+    let explicit = EMPTY.replace(
+        "id=\"target\"",
+        "id=\"target\" style=\"grid-template-rows:42px\"",
+    );
+    assert!(matches!(fixture(&explicit, "", HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "42"));
+}
+
+#[test]
+fn a_temporary_item_must_leave_the_checked_grid_empty_before_the_first_read() {
+    let plain = EMPTY.replace("item.style.backgroundColor = \"blue\";", "");
+    admit(&plain, "");
+    refuse(&plain.replace("var host", "varhost"), "", "script");
+    refuse(
+        &EMPTY.replace("display:grid", "display:block"),
+        "",
+        "script",
+    );
+    refuse(
+        &EMPTY.replace("id=\"target\"", "id=\"target\" style=\"display:none\""),
+        "",
+        "script",
+    );
+    refuse(
+        &format!("<script>setup({{explicit_done:true}});</script>{EMPTY}"),
+        "",
+        "script order",
+    );
+    for (from, to) in [
+        ("host.removeChild(item);", ""),
+        ("host.removeChild", "item.removeChild"),
+        ("removeChild(item)", "removeChild(host)"),
+        ("host.removeChild", "host.offsetTop; host.removeChild"),
+        ("cycle();", "cycle(); cycle();"),
+        ("item.style.width", "host.style.width"),
+        ("60px", "70%"),
+        ("createElement(\"div\")", "createElement(\"img\")"),
+        ("var item", "var document"),
+        ("var host", "var item"),
+        ("cycle", "getComputedStyle"),
+        ("id=\"target\"", "id=\"other\""),
+        ("<body ", "<body id=\"target\" "),
+        ("checkLayout(\".grid\")", "checkLayout(\".absent\")"),
+        ("explicit_done:true", "explicit_done:false"),
+        ("</script>", "done();</script>"),
+    ] {
+        refuse(&EMPTY.replace(from, to), "", "script");
+    }
+}
+
+#[test]
+fn a_grid_edit_binds_the_new_child_and_the_checked_parent_before_layout() {
+    use crate::{mutations::ScriptAction, seeds::fixture_files, Document};
+
+    let renamed = EMPTY
+        .replace("item", "probe")
+        .replace("cycle", "prepare")
+        .replace("host", "group")
+        .replace("target", "empty")
+        .replace("60px", "23.5px");
+    let source = format!("<!doctype html>{HARNESS}{renamed}");
+    let html = scraper::Html::parse_document(&source);
+    let doc = Document::parse(&html, &source, "seed.html", &fixture_files()).unwrap();
+    let [ScriptAction::TemporaryGridItem { grid, size }, ScriptAction::Check {
+        selectors,
+        done: true,
+    }] = doc.actions.as_slice()
+    else {
+        panic!("the temporary item must precede the sole check")
+    };
+    assert_eq!(*size, [23.5, 28.]);
+    assert_eq!(doc.unique_id("empty"), Some(*grid));
+    assert!(doc.select_indices(selectors).contains(grid));
+    admit(&renamed, "");
+}
