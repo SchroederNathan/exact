@@ -90,3 +90,77 @@ fn a_pan_cannot_share_a_moving_box_or_select_a_canvas() {
         vec![(1, "pan"), (2, "pan")]
     );
 }
+
+#[test]
+fn reloadable_hosts_can_receive_their_first_layout_pan_after_linking() {
+    use crate::build::{captured_inputs, resident, swift_hooks, swift_link};
+
+    let root = crate::root();
+    let app = root.join("apple/development");
+    let source = app.join("app.contract");
+    let seed = contract::compile_path(&source).unwrap();
+    let hello = contract::compile_path(&root.join("apps/hello/app.contract")).unwrap();
+    let (pan, map) = contract::compile_path_source_mapped(
+        &source,
+        "component App:\n  state x = 0\n  action shift(dx: number, dy: number):\n    x = x + dx\n  view:\n    view pan=shift\n",
+    )
+    .unwrap();
+    let (surfaces, _) = resident::admit(&pan, &map, &app, &app, None).unwrap();
+    assert!(surfaces.drawers.is_empty());
+    let report = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web)
+        .admit_on(exact_core_plan::AdmissionHost::UIKit, &pan, |_, _| {})
+        .unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    for (plan, resident, dynamic, canvas, expected) in [
+        (&seed, true, false, false, true),
+        (&hello, false, true, false, true),
+        (&hello, false, false, false, false),
+        (&pan, false, false, false, true),
+        (&seed, true, false, true, false),
+    ] {
+        let mut sources = Vec::new();
+        let hosts = swift_link::select_opt_in_hosts(
+            plan,
+            &app,
+            canvas,
+            resident,
+            dynamic,
+            &mut sources,
+            &Default::default(),
+        )
+        .unwrap();
+        let mut header = String::new();
+        let mut links = String::new();
+        swift_hooks::attach_optional_bridges(
+            &app,
+            false,
+            &hosts,
+            (false, false, false, false),
+            &root,
+            &mut header,
+            &mut sources,
+        );
+        captured_inputs::emit_installers(
+            &mut header,
+            &mut links,
+            canvas,
+            resident,
+            [false, false, false, false, hosts.gesture_commits],
+        );
+        hosts.emit(&mut links);
+        let has = |name: &str| sources.iter().any(|path| path.ends_with(name));
+        assert_eq!(
+            has("LayoutPan.swift"),
+            expected,
+            "resident={resident}, dynamic={dynamic}, canvas={canvas}"
+        );
+        assert_eq!(has("GestureScroll.swift"), expected);
+        assert_eq!(links.contains("return LayoutPan"), expected);
+        assert!(!has("GestureBridge.swift"));
+        assert!(!links.contains("dispatchGestureCommit("));
+        assert_eq!(
+            header.contains("install_gesture_receiver("),
+            exact_core_plan::presentation::hears_pan(plan)
+        );
+    }
+}

@@ -299,6 +299,11 @@ pub(super) fn select_opt_in_hosts(
         box_shadow,
         uses_transform,
         transform,
+        gestures: swift_hooks::needs_gesture_bridge(plan),
+        gesture_commits: swift_hooks::plan_uses_gesture_commits(plan),
+        // Reloadable hosts can receive their first layout pan after linking.
+        layout_pan: !canvas
+            && (resident || dynamic_core || exact_core_plan::presentation::hears_pan(plan)),
         scroll_edge,
         refresh,
         motion,

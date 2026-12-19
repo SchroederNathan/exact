@@ -598,10 +598,9 @@ fn build_at(
         field_input = reloadable
             || field_change
             || crate::selection::field_handles(&plan, exact_plan::EventKind::Input);
-        let gestures = swift_hooks::needs_gesture_bridge(&plan);
+        let gestures = hosts.gestures;
         own.set_gestures(gestures);
-        let layout_pan = exact_core_plan::presentation::hears_pan(&plan);
-        let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
+        let gesture_commits = hosts.gesture_commits;
         let separator_keys = resident_submit || crate::selection::separator_keys(&plan);
         if separator_keys {
             sources.push(root().join("apple/swift/Separator.swift"));
@@ -1047,13 +1046,11 @@ fn build_at(
         if image_accessibility_acceptance {
             sources.push(root().join("apple/tool/tests/images/MixedChecks.swift"));
         }
-        if gestures || layout_pan || back_guards {
-            sources.push(root().join("apple/swift/GestureScroll.swift"));
-        }
         let row_raster = swift_hooks::attach_optional_bridges(
             app_dir,
             ibex_carrier,
-            (gestures, layout_pan, reports, development, simulator),
+            &hosts,
+            (back_guards, reports, development, simulator),
             &root(),
             &mut header,
             &mut sources,
@@ -1157,9 +1154,6 @@ fn build_at(
             nav_pop_acceptance,
             native_callback_acceptance,
             ibex_carrier,
-            gestures,
-            layout_pan,
-            gesture_commits,
             tier2_text: own.is_tier2(),
             tier2_stress_lab: own.has_tier2_stress_lab(),
             delivery: delivery::hooks(&delivery_json, &origin, probe),
