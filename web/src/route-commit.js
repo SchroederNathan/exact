@@ -13,8 +13,8 @@
 function routeCommit(){publishing++;try{/*commit-blur{*//*}else{*/if(publishing>1)return;/*}commit-blur*/
   /*saved-router{*/if(published&&nav.next<published.next){const next=published.next;nav=/*tabs{*/routeShape({tabs:nav.tabs,tab:nav.tab,next})/*}else{*/{...nav,next}/*}tabs*/;}/*}else{*//*}saved-router*/
   /*commit-blur{*/if(publishing>1)return;/*}else{*//*}commit-blur*/
-  if(published&&published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length/*tabs{*/&&nav.tab===published.tab/*}else{*//*}tabs*//*route.blur*/
-    )/*field-blur{*//*split-blur{*/||routeBlur.retry/*}else{*//*}split-blur*//*}else{*//*}field-blur*/)routeFocus();
+  if(published&&/*field-blur{*/(/*}else{*//*}field-blur*/published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length/*tabs{*/&&nav.tab===published.tab/*}else{*//*}tabs*/)/*route.blur*/
+    /*field-blur{*/)/*split-blur{*/||routeBlur.retry/*}else{*//*}split-blur*//*}else{*//*}field-blur*/)routeFocus();
   /*field-blur{*/routePaint();/*}else{*//*}field-blur*/
   const old=published?.stack||[],now=nav.stack,top=now.at(-1),prev=old.at(-1),url=top[2]/*continuation{*//*}else{*//*route-scroll{*/,place=published||current()!==fresh/*}else{*//*}route-scroll*//*}continuation*/;
   const /*tabs{*/tabChanged=published?.tab!==nav.tab,/*}else{*//*}tabs*/changed=/*tabs{*/tabChanged||/*}else{*//*}tabs*/prev?.[0]!==top[0]||prev?.[2]!==url/*stack-hash{*/||prev?.[5]!==top[5]/*}else{*//*}stack-hash*/;

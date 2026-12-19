@@ -282,13 +282,22 @@ export function blurRedirectTests(page,once){
     get('blurred').textContent,get('notice').open,effects,pageErrors]`);
   },mutate,"!!navigation.currentEntry?.getState()?.router",windowProbe);
  }
- for(const variant of ['blur-follow-home','blur-plain-home','blur-follow-replace']){
+ for(const [variant,focus] of [
+  ['blur-follow-home',false],['blur-plain-home',false],
+  ['blur-follow-home',true],['blur-follow-replace',true],
+ ]){
   for(const name of [variant,variant+'-release']){
-   test(name+' commits the arrived link when its authored replacement is refused',async()=>{
-    const focus=variant==='blur-follow-replace';
+   const label=focus?' with a focused field':'';
+   test(name+' commits the arrived link when its authored replacement is refused'+label,async()=>{
     const effects=[['replace','/'],['reported']];
     if(focus)effects.unshift(['replace','/other'],['reported']);
     expect(await refusedLink(name,focus)).toEqual(['/detail','/detail','/detail','0',false,effects,[]]);
+    if(focus&&variant==='blur-follow-home'){
+     const late=await refusedLink(name,true,s=>once(s,"traversing==='link'&&routeTop()[2]!==","false&&routeTop()[2]!=="));
+     expect(late).toEqual(['/detail','/',null,'0',false,
+      [['replace','/'],['reported'],['replace','/other'],['reported'],['replace','/']],[]]);
+     return;
+    }
     const lost=await refusedLink(name,focus,s=>focus
      ?once(s,'routeBlur.arrival={retry:true};','')
      :once(s,"traversing='arrived';console.error(error);","traversing='arrived';console.error(error);return 'CommitRefused';"));
@@ -792,7 +801,7 @@ export function blurRedirectTests(page,once){
    },mutate);
    const field=['modal-blur'];
    expect(await run()).toEqual(['/redirect','/redirect','1',['/redirect'],[['/redirect','redirect']],field,[]]);
-   const lost=await run(s=>once(s,')||routeBlur.retry)routeFocus();','||routeBlur.retry))routeFocus();'));
+   const lost=await run(s=>once(s,'||routeBlur.retry)routeFocus();',')routeFocus();'));
    expect(lost).toEqual(['/','/','0',[],[],field,[]]);
   });
   test(name+' carries the field save through a second wait before replay reaches blur',async()=>{

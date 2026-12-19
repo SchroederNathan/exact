@@ -414,9 +414,10 @@ pub(crate) fn departing_field(plan: &Plan) -> bool {
     handles_blur(plan) || change_without_blur(plan)
 }
 
-/// Replacing a query can change the top entry while its visit and editor stay
-/// mounted. Only a departure should ask the browser to end the edit.
-pub(crate) fn focused_field(plan: &Plan) -> String {
+/// A query edit keeps its editor. An intercepted link has already moved the
+/// browser, so deliver the edit before a handler replaces that address, even
+/// when the handler reuses the current visit.
+pub(crate) fn focused_field(plan: &Plan, replace_arrival: bool) -> String {
     let mut listeners = Vec::new();
     if handles_blur(plan) {
         listeners.push(if multiple(plan) {
@@ -435,10 +436,13 @@ pub(crate) fn focused_field(plan: &Plan) -> String {
     if listeners.is_empty() {
         return String::new();
     }
-    format!(
-        "||published.stack.at(-1)[0]!==routeTop()[0]&&({})",
-        listeners.join("||")
-    )
+    let changed = "published.stack.at(-1)[0]!==routeTop()[0]";
+    let departure = if replace_arrival {
+        format!("(traversing==='link'&&routeTop()[2]!==routeAddress()||{changed})")
+    } else {
+        changed.to_owned()
+    };
+    format!("||{departure}&&({})", listeners.join("||"))
 }
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     runtime_for_plan(plan, multiple(plan), input)

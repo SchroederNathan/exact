@@ -987,7 +987,9 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
             || props::has_prop(plan, id, PropId::Popover)
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
-    let blur = crate::active::events::focused_field(plan);
+    let redirects = plan.facts.blur_redirects();
+    let authored = crate::regions::redirects(plan);
+    let blur = crate::active::events::focused_field(plan, redirects && authored);
     let blurs = !blur.is_empty();
     let parameters = |r: &RoutesRow| plan.str(r.pattern).split('/').any(|p| p.starts_with(':'));
     let captured_parent = plan.routes.iter().any(|row| {
@@ -1031,13 +1033,11 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     }
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
-    let redirects = plan.facts.blur_redirects();
     let waits = options.data_module && (redirects || !plan.route_guards.is_empty());
     let source = split_hooks(&source, waits);
     let reset_scroll = redirects && routed_input && !kinds.is_empty();
     let source = select_template(&source, "link-scroll", reset_scroll);
     let source = select_template(&source, "keep-arrival", options.has_continuation);
-    let authored = crate::regions::redirects(plan);
     let source = select_template(&source, "redirect-link", authored && !redirects);
     let source = select_template(&source, "commit-blur", redirects);
     let source = select_template(&source, "authored-link", authored);
