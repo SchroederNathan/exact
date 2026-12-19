@@ -194,6 +194,7 @@ selection_flags! {
         retain_focus: true,
         dialogs: true => "macosHasDialogs",
         dialog_commands: true,
+        dialog_sheets: true,
         toggle_events: true => "macosHasToggleEvents",
         shortcuts: true,
         opening_keys: false,
@@ -351,6 +352,7 @@ pub(crate) fn select_with_modules(
     s.menus =
         s.shortcuts || has_props(&[PropId::MenuPlacement, PropId::MenuRemove, PropId::MenuKeys]);
     s.dialogs = selection::alerts(plan) || s.dialog_commands || s.toggle_events || context_popover;
+    s.dialog_sheets = s.dialogs && selection::dialog_sheet(plan);
     s.form_controls = plan_uses_form_controls(plan);
     s.nav_chrome = selection::navigation_chrome(plan);
     s.hrefs = selection::hrefs(plan);
