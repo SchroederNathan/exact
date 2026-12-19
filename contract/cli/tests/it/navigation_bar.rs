@@ -197,6 +197,32 @@ fn a_role_on_grouped_text_leaves_the_plain_subtitle_for_the_bar() {
 }
 
 #[test]
+fn a_linked_row_keeps_its_text_out_of_the_subtitle() {
+    for (attr, line) in [
+        (r#"href="/""#, None),
+        (r#"role="link""#, None),
+        (r#"href="""#, Some(16)),
+        (r#"href=(n == 1 ? "/" : "")"#, None),
+    ] {
+        let header = format!("  h2 \"Build\"\n  row {attr}\n    text \"Space\" visibility=\"hidden\"\n    text \"Details\"\n  text \"Running\"");
+        let expected: Vec<_> = line
+            .into_iter()
+            .map(|n| ("lower-header-unplaced".to_owned(), n))
+            .collect();
+        assert_eq!(
+            crate::warnings::warned(&route(&header)),
+            expected,
+            "{header}"
+        );
+        let heading = format!("  row {attr}\n    h2 \"Build\"\n  text \"Running\"");
+        assert!(
+            crate::warnings::warned(&route(&heading)).is_empty(),
+            "{heading}"
+        );
+    }
+}
+
+#[test]
 fn an_untitled_bar_keeps_the_actions_in_a_painted_row() {
     for paint in ["class=Painted", r#"background-color="-exact-system-blue""#] {
         for (extra, no_bar) in [

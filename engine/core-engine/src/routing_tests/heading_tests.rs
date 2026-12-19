@@ -117,6 +117,45 @@ component Reserved:
     assert_eq!(plan.component_uses.len(), 2);
 }
 
+#[test]
+fn a_linked_row_keeps_its_text_out_of_the_subtitle() {
+    for (attr, subtitle) in [
+        (r#"href="/""#, "Running"),
+        (r#"role="link""#, "Running"),
+        (r#"href="""#, "Details"),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"routes nav:
+  home "/"
+component App:
+  view:
+    main navigationBack="back" width="100%" height="100%":
+      column navigationKey="1" navigationBar="auto":
+        header:
+          h2 "Build"
+          row {attr}:
+            text "Space" visibility="hidden"
+            text "Details"
+          text "Running"
+"#
+        ))
+        .unwrap();
+        let (h, _) = host(&plan);
+        let (chrome, title) = h
+            .scene
+            .all_reading_order()
+            .into_iter()
+            .find_map(|id| h.scene.row::<exact_scene::Chrome>(id))
+            .unwrap();
+        assert_eq!(title, "Build");
+        assert_eq!(
+            h.scene.row::<exact_scene::Text>(chrome.subtitle).unwrap().1,
+            subtitle,
+            "{attr}"
+        );
+    }
+}
+
 #[cfg(exact_scene_admission)]
 #[test]
 fn metadata_preserves_the_native_header_and_primary_scroll() {

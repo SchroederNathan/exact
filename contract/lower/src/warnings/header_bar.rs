@@ -23,9 +23,8 @@ enum Part {
     Tablist,
     /// A button that presses, or opens a popover or a dialog: a bar item.
     Pressable,
-    /// `role="status"`: a readout, a bar item that nothing presses (LLP
-    /// 1075.003 §9.15), what it holds its face.
-    Status,
+    /// A link or a status readout occupies one item unless it wraps the heading.
+    Item,
     /// A plain box, walked into.
     Box,
     /// Anything else.
@@ -81,7 +80,6 @@ fn part(node: &Node, styles: &[StyleDecl]) -> Part {
     if tag == "text" && role == Some("heading") {
         return Part::Heading;
     }
-    // A link navigates, given the benefit as a pressed thing; a disabled button is a dimmed item.
     let disabled = |a: &Attr| a.name == "disabled" && !matches!(a.value, Expr::Bool(false, _));
     // A command that opens what it names (`Invocation::opens`); a computed one is given the benefit.
     let opens = |c: &str| {
@@ -93,22 +91,21 @@ fn part(node: &Node, styles: &[StyleDecl]) -> Part {
         || (has(attrs, "popovertarget") && literal(attrs, "popovertargetaction") != Some("hide"))
         || (has(attrs, "commandfor")
             && (computed(attrs, "command") || literal(attrs, "command").is_some_and(opens)));
-    if has(attrs, "press")
-        || (tag == "button" && item)
-        || tag == "link"
-        || (tag == "text"
-            && (role == Some("link") || literal(attrs, "href").is_some_and(|s| !s.is_empty())))
-    {
+    if has(attrs, "press") || (tag == "button" && item) {
         return Part::Pressable;
     }
-    if role == Some("status") && tag != "header" {
-        return Part::Status;
+    if tag == "link"
+        || role == Some("link")
+        || literal(attrs, "href").is_some_and(|s| !s.is_empty())
+        || (role == Some("status") && tag != "header")
+    {
+        return Part::Item;
     }
     match tag.as_str() {
         "text" if !positional.is_empty() && children.is_empty() && hidden_label(attrs, styles) => {
             Part::Hidden
         }
-        "text" if computed(attrs, "href") => Part::Doubt,
+        _ if computed(attrs, "href") => Part::Doubt,
         "text" if role.is_none() => Part::Text,
         "input" if computed(attrs, "type") => Part::Doubt,
         "input" if literal(attrs, "type") == Some("search") => Part::Search,
@@ -126,7 +123,7 @@ fn holds_placed(node: &Node, needs_subtitle: bool, styles: &[StyleDecl]) -> bool
         | Part::Search
         | Part::Tablist
         | Part::Pressable
-        | Part::Status => true,
+        | Part::Item => true,
         Part::Box => holds_placed(k, needs_subtitle, styles),
         Part::Text => needs_subtitle,
         Part::Hidden | Part::Other => false,
@@ -154,7 +151,7 @@ fn spacer(node: &Node, styles: &[StyleDecl]) -> bool {
 fn holds_heading(node: &Node, styles: &[StyleDecl]) -> bool {
     kids(node).iter().any(|k| match part(k, styles) {
         Part::Heading => true,
-        Part::Box | Part::Pressable | Part::Status => holds_heading(k, styles),
+        Part::Box | Part::Pressable | Part::Item => holds_heading(k, styles),
         _ => false,
     })
 }
@@ -232,7 +229,7 @@ fn title_row(row: &Node, styles: &[StyleDecl]) -> bool {
             Part::Hidden
             | Part::Doubt
             | Part::Pressable
-            | Part::Status
+            | Part::Item
             | Part::Search
             | Part::Tablist => {}
             Part::Other if symbol(k) && !has_style(k, styles, colour_fill) => {}
@@ -370,9 +367,8 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
                 walk(node, bar, styles);
             }
             Part::Pressable => bar.placed = true,
-            // A status around the heading is no readout: walked for it.
-            Part::Status if holds_heading(node, styles) => walk(node, bar, styles),
-            Part::Status => bar.placed = true,
+            Part::Item if holds_heading(node, styles) => walk(node, bar, styles),
+            Part::Item => bar.placed = true,
             Part::Text if bar.passed && !bar.subtitle => bar.subtitle = true,
             Part::Text => bar.unplaced.push((
                 span,
