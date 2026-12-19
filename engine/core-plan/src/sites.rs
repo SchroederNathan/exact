@@ -42,7 +42,7 @@ pub(super) fn literal_string(p: &Plan, code: Code) -> Option<&str> {
 }
 
 // Preserve wire order so callers can check every writer or read the last one.
-fn bindings<'p>(p: &'p Plan, n: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'p {
+pub(super) fn bindings<'p>(p: &'p Plan, n: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'p {
     n.bindings.iter().map(|id| p.binding(id))
 }
 

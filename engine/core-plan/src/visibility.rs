@@ -1,6 +1,7 @@
+use crate::sites::{bindings, literal_string};
 use crate::support::{VISIBILITY_ID, VISIBILITY_KEY};
 use crate::vocab::{NodeType, PropId};
-use exact_plan::{BindingKind, BindingsRow, NodesRow, Opcode, Plan, StrId};
+use exact_plan::{BindingKind, BindingsRow, NodesRow, Plan};
 
 pub fn selected(used: &crate::Counts) -> bool {
     used.contains_key(VISIBILITY_KEY)
@@ -12,10 +13,7 @@ pub fn declaration(b: &BindingsRow) -> bool {
 
 /// Scene projection of an admitted declaration. Admission checked the value and its owner.
 pub fn at(p: &Plan, id: exact_plan::NodesId) -> bool {
-    p.node(id)
-        .bindings
-        .iter()
-        .any(|b| declaration(&p.binding(b)))
+    bindings(p, &p.node(id)).any(|b| declaration(&b))
 }
 
 /// The bar preflight reads declarations before admission proves that the label
@@ -25,13 +23,9 @@ pub fn passive_hidden_text(p: &Plan, n: &NodesRow) -> bool {
         return false;
     }
     let (mut hidden, mut text) = (false, false);
-    for id in n.bindings.iter() {
-        let b = p.binding(id);
+    for b in bindings(p, n) {
         if declaration(&b) {
-            if hidden
-                || !crate::direct(&p.code_at(b.expr), Opcode::Str)
-                    .is_some_and(|s| p.str(StrId(s)) == "hidden")
-            {
+            if hidden || literal_string(p, b.expr) != Some("hidden") {
                 return false;
             }
             hidden = true;

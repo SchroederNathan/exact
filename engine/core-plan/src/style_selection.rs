@@ -1,3 +1,4 @@
+use crate::sites::{bindings, literal_string, style_rows};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
@@ -225,8 +226,7 @@ fn grouped_inline_run<const SELECT: u32>(mounts: &Mounts<'_, SELECT>, node: &Nod
 
 fn passive(p: &Plan, node: &NodesRow) -> bool {
     node.handlers.len == 0
-        && !node.bindings.iter().any(|id| {
-            let prop = p.binding(id);
+        && !bindings(p, node).any(|prop| {
             prop.kind == BindingKind::Prop
                 && matches!(
                     PropId::from_wire(prop.id),
@@ -238,14 +238,11 @@ fn passive(p: &Plan, node: &NodesRow) -> bool {
 pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == StyleId::UserSelect as u16
-        && crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
-            .is_some_and(|id| p.str(exact_plan::StrId(id)) == "text")
+        && literal_string(p, b.expr) == Some("text")
 }
 
 fn requests_text_selection(p: &Plan, node: &NodesRow) -> bool {
-    node.bindings
-        .iter()
-        .any(|id| selection_binding(p, &p.binding(id)))
+    bindings(p, node).any(|b| selection_binding(p, &b))
 }
 
 pub fn uses_text_selection(p: &Plan) -> bool {
@@ -287,19 +284,13 @@ pub fn selectable_group(p: &Plan, id: exact_plan::NodesId, b: &BindingsRow) -> b
     node.node_type == NodeType::View as u8
         && passive(p, &node)
         && (p.nodes.iter().any(|n| n.parent == Some(id))
-            || p.regions.iter().any(|r| r.parent == Some(id))
-            || p.component_uses.iter().any(|r| r.parent == Some(id))
-            || p.component_slots.iter().any(|r| r.parent == Some(id)))
+            || crate::mount_parents(p).any(|parent| parent == id))
 }
 
 /// Explicit exclusions and inner groups stop traversal. A selectable
 /// paragraph already has its own native presenter.
 pub(super) fn selection_boundary(p: &Plan, node: &NodesRow) -> Option<bool> {
-    node.bindings.iter().find_map(|id| {
-        let b = p.binding(id);
-        if b.kind != BindingKind::Style || b.id != StyleId::UserSelect as u16 {
-            return None;
-        }
+    style_rows(p, node, StyleId::UserSelect).find_map(|b| {
         if literal_none(p, &b) {
             return Some(false);
         }
@@ -317,8 +308,7 @@ pub fn selectable_text<const SELECT: u32>(p: &Plan, id: exact_plan::NodesId) -> 
 }
 
 fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
-    crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
-        .is_some_and(|id| p.str(exact_plan::StrId(id)) == "none")
+    literal_string(p, b.expr) == Some("none")
 }
 
 pub(super) fn outline_binding(b: &BindingsRow) -> bool {
@@ -342,10 +332,7 @@ pub fn uses_focus_ring_override(p: &Plan) -> bool {
 /// has already checked the theme.
 pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &NodesRow) -> bool {
     support::unread_style::<SELECT>(StyleId::OutlineStyle as u16)
-        && node.bindings.iter().any(|id| {
-            let binding = p.binding(id);
-            outline_binding(&binding) && literal_none(p, &binding)
-        })
+        && style_rows(p, node, StyleId::OutlineStyle).any(|b| literal_none(p, &b))
         && !(node.node_type == NodeType::Text as u8 && passive(p, node))
 }
 
