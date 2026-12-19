@@ -55,6 +55,8 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "mark_dirty",
             "intern_calc",
             "intern_calc_value",
+            "intern_box_calc",
+            "offset_box_calc",
         ],
     ),
     (

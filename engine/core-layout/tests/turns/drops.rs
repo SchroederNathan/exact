@@ -549,6 +549,21 @@ fn a_job_dropped_before_its_edits_are_laid_out_frees_their_list_a_part_a_step() 
 }
 
 #[test]
+fn dropping_a_turn_retires_its_pending_calculations_in_batches() {
+    let mut job =
+        LayoutReleases::default().into_job(1, 1, SimpleTree::default(), super::page::solvers());
+    job.begin_txn();
+    for i in 0..65_536 {
+        let term = CalcExpression {
+            px: f64::from(i),
+            ..Default::default()
+        };
+        job.intern_box_calc(term.into());
+    }
+    assert!(drained(job.retire()) > 1);
+}
+
+#[test]
 fn sparse_turn_marks_retire_a_bounded_part_per_owner_step() {
     for size in [8_191u32, 65_535] {
         let before = heap::held();

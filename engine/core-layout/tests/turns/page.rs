@@ -236,13 +236,17 @@ impl Page {
         self.job
             .txn_set_paragraph_limit(added, std::num::NonZeroU32::new(2));
         self.job.mark_dirty(self.loose);
-        self.job.intern_calc(CalcExpression {
+        let length = CalcExpression {
             px: 5. + turn as f64,
             fraction: 0.5,
             ..Default::default()
-        });
+        };
+        self.job.intern_calc(length);
         self.job
             .intern_calc_value(exact_layout::CalcValue::Linear(CalcExpression::default()));
+        let bounded = exact_layout::CalcValue::from(length).nonnegative().unwrap();
+        let id = self.job.intern_box_calc(bounded);
+        self.job.offset_box_calc(id, length.px).unwrap();
     }
 
     /// Removes a box, as the driver does: to its end.

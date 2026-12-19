@@ -432,6 +432,7 @@ pub(crate) fn format_op(op: MathOp) -> String {
             format!("Op::SegmentPlus({var}, {x}, {y}, {})", f32_lit(v))
         }
         Op::TitleBar(var, fallback) => format!("Op::TitleBar({var}, {fallback:?})"),
+        Op::PixelSum(s, l) => format!("Op::PixelSum({s}, {l})"),
         Op::Sum(s, l) => format!("Op::Sum({s}, {l})"),
         Op::Product(s, l) => format!("Op::Product({s}, {l})"),
         Op::Negate(i) => format!("Op::Negate({i})"),

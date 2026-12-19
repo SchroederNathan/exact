@@ -296,37 +296,22 @@ impl CoreLayoutDriver {
         self.text_saved.reclaim(self.job.arena());
         // A leaf the turn replaced is put back: nothing is to be published again.
         self.releafed.clear();
-        if let Some(styled) = self.styled_before.take() {
-            self.styled = styled;
+        fn restore<T>(field: &mut T, saved: &mut Option<T>) {
+            if let Some(old) = saved.take() {
+                *field = old;
+            }
         }
-        if let Some(intrinsic) = self.intrinsic_before.take() {
-            self.intrinsic = intrinsic;
-        }
-        if let Some(reservations) = self.reservations_before.take() {
-            self.reservations = reservations;
-        }
-        if let Some(runs) = self.text_runs_before.take() {
-            self.text_runs = runs;
-        }
-        if let Some(space) = self.viewport_space_before.take() {
-            self.viewport_space = space;
-        }
-        if let Some(safe) = self.safe_area_before.take() {
-            self.safe_area = safe;
-        }
+        restore(&mut self.styled, &mut self.styled_before);
+        restore(&mut self.intrinsic, &mut self.intrinsic_before);
+        restore(&mut self.reservations, &mut self.reservations_before);
+        restore(&mut self.text_runs, &mut self.text_runs_before);
+        restore(&mut self.viewport_space, &mut self.viewport_space_before);
+        restore(&mut self.safe_area, &mut self.safe_area_before);
         self.rollback_math();
-        if let Some(env) = self.env_before.take() {
-            self.env = env;
-        }
-        if let Some(covered) = self.covered_before.take() {
-            self.covered = covered;
-        }
-        if let Some(tables) = self.tables_before.take() {
-            self.tables = tables;
-        }
-        if let Some(dirty_buttons) = self.dirty_buttons_before.take() {
-            self.dirty_buttons = dirty_buttons;
-        }
+        restore(&mut self.env, &mut self.env_before);
+        restore(&mut self.covered, &mut self.covered_before);
+        restore(&mut self.tables, &mut self.tables_before);
+        restore(&mut self.dirty_buttons, &mut self.dirty_buttons_before);
         self.rollback_inline();
         self.undo.settle();
         self.poll_releases();
@@ -732,6 +717,10 @@ impl CoreLayoutDriver {
         } else {
             let mut solved = self.box_style(kind, style)?;
             solved.overflow = Overflow::computed_pair(solved.overflow);
+            // A cached solver style could outlive its last box and hold a reused ID.
+            if math::has_calculation(style) {
+                return Ok((Rc::new(style.clone()), Rc::new(solved)));
+            }
             if self.styled.len() == 2 * KEPT_STYLES {
                 self.styled.remove(0);
             }

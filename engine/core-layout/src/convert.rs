@@ -29,16 +29,24 @@ impl CoreLayoutDriver {
             StyleValue::Percent(bp) => {
                 LengthValue::AuthoredPercent(AuthoredPercentage::from_basis_points(bp))
             }
-            StyleValue::Calc(c) => LengthValue::Calc(self.job.intern_calc(CalcExpression {
-                px: f64::from(c.length) / 64.,
-                fraction: 0.,
-                percent: AuthoredPercentage::from_basis_points(c.basis_points),
-            })),
-            _ if let Some(input) = value.math_input() => {
+            StyleValue::Calc(c) => {
+                let expr = CalcExpression {
+                    px: f64::from(c.length) / 64.,
+                    fraction: 0.,
+                    percent: AuthoredPercentage::from_basis_points(c.basis_points),
+                };
+                let value = if signed || (c.length >= 0 && c.basis_points >= 0) {
+                    expr.into()
+                } else {
+                    crate::math::bounded(expr.into(), false).ok_or(CoreFault::MalformedStyle)?
+                };
+                LengthValue::Calc(self.job.intern_box_calc(value))
+            }
+            _ => {
+                let input = value.math_input().ok_or(CoreFault::MalformedStyle)?;
                 self.resolve_before_extension(input, signed, initial, None, [0; 4])?
                     .0
             }
-            _ => return Err(CoreFault::MalformedStyle),
         })
     }
 
@@ -109,9 +117,9 @@ impl CoreLayoutDriver {
         let initial = LengthValue::Px(0.);
         let mut padding = [initial; 4];
         for (edge, value) in values.into_iter().enumerate() {
-            if let StyleValue::Math(id) = value {
+            if let Some(input) = value.math_input() {
                 (padding[edge], limits[edge]) =
-                    self.resolve_math(id, false, initial, Some(edge))?;
+                    self.resolve_before_extension(input, false, initial, Some(edge), [0; 4])?;
             } else if matches!(value, StyleValue::ControllerPadding(..)) {
                 padding[edge] = self.grouped_length(value, |m| m[usize::from(edge == 1)])?;
             } else {

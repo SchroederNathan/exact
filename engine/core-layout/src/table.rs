@@ -1040,28 +1040,29 @@ impl CoreLayoutDriver {
         if added == 0. {
             return value;
         }
-        match value {
-            LengthValue::Auto => LengthValue::Px(added),
-            LengthValue::Px(v) => LengthValue::Px(v.max(0.) + added),
-            LengthValue::AuthoredPercent(p) => {
-                LengthValue::Calc(self.job.intern_calc(CalcExpression {
-                    px: f64::from(added),
-                    fraction: 0.,
-                    percent: p,
-                }))
-            }
-            LengthValue::Percent(p) => LengthValue::Calc(self.job.intern_calc(CalcExpression {
-                px: f64::from(added),
+        let delta = CalcExpression {
+            px: f64::from(added),
+            ..Default::default()
+        };
+        let linear = match value {
+            LengthValue::Auto => return LengthValue::Px(added),
+            LengthValue::Px(v) => return LengthValue::Px(v.max(0.) + added),
+            LengthValue::AuthoredPercent(percent) => CalcExpression { percent, ..delta },
+            LengthValue::Percent(p) => CalcExpression {
                 fraction: f64::from(p),
-                percent: AuthoredPercentage::default(),
-            })),
+                ..delta
+            },
             LengthValue::Calc(id) => {
+                if let Some(adjusted) = self.job.offset_box_calc(id, delta.px) {
+                    return LengthValue::Calc(adjusted);
+                }
                 let mut e = *self.job.tree().calc_table().get(id);
-                e.px += f64::from(added);
-                LengthValue::Calc(self.job.intern_calc(e))
+                e.px += delta.px;
+                e
             }
-            other => other,
-        }
+            other => return other,
+        };
+        LengthValue::Calc(self.job.intern_box_calc(linear.into()))
     }
 }
 

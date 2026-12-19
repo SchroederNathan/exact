@@ -2,6 +2,8 @@
 //! `clamp()`, `env()`). Unlinked products (such as `#![no_std]` `hello`) carry
 //! `math: None` and link zero bytes of comparison-tree evaluation.
 use super::*;
+#[cfg(test)]
+mod tests;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -91,7 +93,10 @@ impl MathEnv<'_> {
     }
 
     fn font_percent(&self, amount: f64) -> Option<f64> {
-        let (parent, reads) = self.font?;
+        let Some((parent, reads)) = self.font else {
+            // A box calculation with a zero percentage needs no basis.
+            return (amount == 0.).then_some(amount);
+        };
         reads.set(FontCalculation {
             reads_parent: true,
             ..reads.get()
@@ -198,6 +203,8 @@ pub enum MathOp {
     Auto,
     /// One finite px value supplied by the mounted binding.
     InputPx,
+    /// Absolute terms fold to a single length before mixed units are resolved.
+    PixelSum(u16, u16),
     Points(f32),
     Percent(f32),
     Number(f64),
@@ -334,7 +341,7 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
             Some(segment_wide(env, var, x, y)? + f64::from(plus))
         }
         MathOp::TitleBar(var, fallback) => Some(env.title_bar(var, fallback)?.px),
-        MathOp::Sum(start, len) => {
+        MathOp::Sum(start, len) | MathOp::PixelSum(start, len) => {
             let mut total = 0.0;
             for i in start..start.checked_add(len)? {
                 total += eval_scalar(ops, i, env)?;
@@ -417,79 +424,70 @@ impl MathTable {
 }
 
 #[inline]
-fn linear(percent: f64, px: f64) -> CalcExpression {
-    CalcExpression {
-        px,
-        fraction: percent / 100.,
-        percent: AuthoredPercentage::from_basis_points(0),
+fn pixel_value(px: f64) -> Option<CalcValue> {
+    // Arithmetic overflow can leave a folded subtotal indeterminate.
+    // Defer CSS NaN handling to the whole expression. A NaN leaf is invalid layout input.
+    if px.is_nan() {
+        return CalcValue::binary(
+            CalcOperator::Divide,
+            linear(0., 0.).into(),
+            CalcValue::Number(0.),
+        )
+        .ok();
+    }
+    Some(linear(0., px).into())
+}
+
+fn basis_points(p: f64) -> i32 {
+    let scaled = p * 100.;
+    if scaled >= 0. {
+        (scaled + 0.5) as i32
+    } else {
+        (scaled - 0.5) as i32
     }
 }
 
-#[inline]
-fn linear_px(px: f64) -> CalcValue {
-    CalcValue::Linear(linear(0., px))
+// A compact length keeps its decimal percentage until the basis is known.
+fn linear(p: f64, px: f64) -> CalcExpression {
+    let bp = basis_points(p);
+    let mut term = CalcExpression {
+        px,
+        ..Default::default()
+    };
+    if f64::from(bp) / 100. == p {
+        term.percent = AuthoredPercentage::from_basis_points(bp);
+    } else {
+        term.fraction = p / 100.;
+    }
+    term
 }
 
 fn eval_calc(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<CalcValue> {
     let op = *ops.get(usize::from(idx))?;
     match op {
-        MathOp::InputPx => Some(linear_px(env.input_px)),
-        MathOp::Px(v) => Some(linear_px(v)),
-        MathOp::Points(v) => Some(linear_px(f64::from(v))),
-        MathOp::Percent(p) => Some(CalcValue::Linear(linear(f64::from(p), 0.))),
-        MathOp::PercentF64(p) => Some(CalcValue::Linear(linear(p, 0.))),
+        MathOp::Percent(p) => Some(linear(f64::from(p), 0.).into()),
+        MathOp::PercentF64(p) => Some(linear(p, 0.).into()),
         MathOp::Number(v) => Some(CalcValue::Number(v)),
-        MathOp::Rem(v) => Some(linear_px(env.rem(v))),
-        MathOp::Viewport(axis, n) => Some(linear_px(
-            f64::from(vp_basis(axis, env.viewport)) * f64::from(n) / 100.0,
-        )),
-        MathOp::Container(axis, n) => Some(linear_px(env.container_length(axis, n))),
-        MathOp::ViewportF64(axis, n) => Some(linear_px(
-            f64::from(vp_basis(axis, env.viewport)) * n / 100.0,
-        )),
-        MathOp::Env(edge, plus) => Some(linear_px(env.window_edge(edge)? + f64::from(plus))),
-        MathOp::LocalInset(edge) => Some(linear_px(env.edge_depth(edge)?)),
-        MathOp::WindowInset(screen, edge, fallback) => {
-            Some(linear_px(env.window_inset(screen, edge, fallback)?))
+        MathOp::Calc(p, v) if v.is_nan() => {
+            let percent = linear(f64::from(p), 0.).into();
+            CalcValue::binary(CalcOperator::Add, percent, pixel_value(f64::from(v))?).ok()
         }
-        MathOp::LocalRegion(region, edge) => Some(linear_px(env.region_depth(region, edge)?)),
-        MathOp::KeyboardBottom => Some(linear_px(env.depth(4)?)),
-        MathOp::EnvInset(edge) => Some(linear_px(env.window_edge(edge)?)),
-        MathOp::Region(region, edge) => Some(linear_px(f64::from(env.regions.inset_or(
-            region,
-            edge,
-            env.safe_area,
-        )?))),
-        MathOp::RegionPlus(region, edge, plus) => Some(linear_px(
-            f64::from(env.regions.inset_or(region, edge, env.safe_area)?) + f64::from(plus),
-        )),
-        MathOp::Segment(var, x, y) => Some(linear_px(segment_wide(env, var, x, y)?)),
-        MathOp::SegmentPlus(var, x, y, plus) => {
-            Some(linear_px(segment_wide(env, var, x, y)? + f64::from(plus)))
-        }
-        MathOp::TitleBar(var, fallback) => Some(CalcValue::Linear(env.title_bar(var, fallback)?)),
-        MathOp::Calc(p, v) => Some(CalcValue::Linear(linear(f64::from(p), f64::from(v)))),
-        MathOp::Sum(start, len) => {
+        MathOp::Calc(p, v) => Some(linear(f64::from(p), f64::from(v)).into()),
+        MathOp::TitleBar(var, fallback) => Some(env.title_bar(var, fallback)?.into()),
+        MathOp::Sum(start, len) | MathOp::Product(start, len) => {
             let end = start.checked_add(len)?;
             if start >= end {
                 return None;
             }
             let mut acc = eval_calc(ops, start, env)?;
             for i in (start + 1)..end {
-                let rhs = eval_calc(ops, i, env)?;
-                acc = CalcValue::binary(CalcOperator::Add, acc, rhs).ok()?;
-            }
-            Some(acc)
-        }
-        MathOp::Product(start, len) => {
-            let end = start.checked_add(len)?;
-            if start >= end {
-                return None;
-            }
-            let mut acc = eval_calc(ops, start, env)?;
-            for i in (start + 1)..end {
-                let rhs = eval_calc(ops, i, env)?;
-                acc = CalcValue::binary(CalcOperator::Multiply, acc, rhs).ok()?;
+                // Each binary join has one node, including a subtracted term.
+                let (operator, operand) = match (op, ops.get(usize::from(i))?) {
+                    (MathOp::Product(..), _) => (CalcOperator::Multiply, i),
+                    (_, MathOp::Negate(inner)) => (CalcOperator::Subtract, *inner),
+                    _ => (CalcOperator::Add, i),
+                };
+                acc = CalcValue::binary(operator, acc, eval_calc(ops, operand, env)?).ok()?;
             }
             Some(acc)
         }
@@ -531,7 +529,7 @@ fn eval_calc(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<CalcValue> {
                 (false, false) => Some(v),
             }
         }
-        MathOp::Auto => None,
+        _ => pixel_value(eval_scalar(ops, idx, env)?),
     }
 }
 
@@ -550,12 +548,7 @@ pub fn eval_ops<'a>(
         MathOp::Auto => Some(LengthValue::Auto),
         MathOp::Points(v) => clamp_px(v, signed),
         MathOp::Percent(p) => {
-            let scaled = f64::from(p) * 100.0;
-            let bp = if scaled >= 0.0 {
-                (scaled + 0.5) as i32
-            } else {
-                (scaled - 0.5) as i32
-            };
+            let bp = basis_points(f64::from(p));
             if (f64::from(bp) / 100.0) as f32 == p {
                 Some(LengthValue::AuthoredPercent(
                     AuthoredPercentage::from_basis_points(bp),
@@ -564,44 +557,11 @@ pub fn eval_ops<'a>(
                 Some(LengthValue::Percent(p / 100.0))
             }
         }
-        MathOp::Calc(p, v) => {
-            let expr = linear(f64::from(p), f64::from(v));
-            let val = if signed {
-                CalcValue::Linear(expr)
-            } else {
-                CalcValue::compare(
-                    CalcFunction::Max,
-                    vec![
-                        CalcValue::Linear(CalcExpression::default()),
-                        CalcValue::Linear(expr),
-                    ],
-                )
-                .ok()?
-            };
-            Some(LengthValue::Calc(intern_calc(val)))
-        }
-        MathOp::Env(edge, plus) => {
-            clamp_px(narrow_px(env.window_edge(edge)? + f64::from(plus)), signed)
-        }
-        MathOp::Region(region, edge) => clamp_px(
-            narrow_px(f64::from(env.regions.inset_or(
-                region,
-                edge,
-                env.safe_area,
-            )?)),
-            signed,
-        ),
-        MathOp::RegionPlus(region, edge, plus) => clamp_px(
-            narrow_px(
-                f64::from(env.regions.inset_or(region, edge, env.safe_area)?) + f64::from(plus),
-            ),
-            signed,
-        ),
-        MathOp::Segment(var, x, y) => clamp_px(narrow_px(segment_wide(env, var, x, y)?), signed),
-        MathOp::SegmentPlus(var, x, y, plus) => clamp_px(
-            narrow_px(segment_wide(env, var, x, y)? + f64::from(plus)),
-            signed,
-        ),
+        MathOp::Env(..)
+        | MathOp::Region(..)
+        | MathOp::RegionPlus(..)
+        | MathOp::Segment(..)
+        | MathOp::SegmentPlus(..) => clamp_px(narrow_px(eval_scalar(ops, root, env)?), signed),
         MathOp::Viewport(axis, n) => clamp_px(vp_basis(axis, env.viewport) * n / 100.0, signed),
         _ => expression(ops, root, env, signed, intern_calc),
     }
@@ -620,16 +580,16 @@ fn expression(
         let v = narrow_px(eval_scalar(ops, root, env)?);
         return clamp_px(v, signed);
     }
-    let val = if signed {
-        calc
+    Some(LengthValue::Calc(intern_calc(bounded(calc, signed)?)))
+}
+
+/// Percentages need the containing block before the nonnegative lower bound applies.
+pub(super) fn bounded(calc: CalcValue, signed: bool) -> Option<CalcValue> {
+    if signed {
+        Some(calc)
     } else {
-        CalcValue::compare(
-            CalcFunction::Max,
-            vec![CalcValue::Linear(CalcExpression::default()), calc],
-        )
-        .ok()?
-    };
-    Some(LengthValue::Calc(intern_calc(val)))
+        calc.nonnegative().ok()
+    }
 }
 
 /// Evaluate an entry `id` (`1..=table.roots.len()`) from an immutable static
@@ -679,7 +639,14 @@ pub fn with_math(
 }
 
 pub(crate) fn has_math(style: &ComputedStyle) -> bool {
-    let m = |v: StyleValue| matches!(v, StyleValue::Math(_) | StyleValue::MathPx(..));
+    any_length(style, |v| v.math_input().is_some())
+}
+
+pub(super) fn has_calculation(style: &ComputedStyle) -> bool {
+    any_length(style, |v| matches!(v, StyleValue::Calc(_)))
+}
+
+fn any_length(style: &ComputedStyle, m: impl Fn(StyleValue) -> bool + Copy) -> bool {
     m(style.width)
         || m(style.height)
         || m(style.flex_basis)
@@ -691,16 +658,6 @@ pub(crate) fn has_math(style: &ComputedStyle) -> bool {
 }
 
 impl CoreLayoutDriver {
-    pub(crate) fn resolve_math(
-        &mut self,
-        id: u32,
-        signed: bool,
-        initial: LengthValue,
-        padding: Option<usize>,
-    ) -> Result<(LengthValue, Option<i32>), CoreFault> {
-        self.resolve_before_extension((id, 0.), signed, initial, padding, [0; 4])
-    }
-
     pub(super) fn resolve_before_extension(
         &mut self,
         (id, input_px): (u32, f64),
@@ -758,9 +715,7 @@ impl CoreLayoutDriver {
             extension: by,
             read: Some(&read),
         };
-        let resolved = (math.resolve)(id, input, signed, &mut |val| {
-            self.job.intern_calc_value(val)
-        });
+        let resolved = (math.resolve)(id, input, signed, &mut |val| self.job.intern_box_calc(val));
         let sources = read.get();
         if sources.container {
             let slot = slot.ok_or(CoreFault::InvalidPlan)?;
