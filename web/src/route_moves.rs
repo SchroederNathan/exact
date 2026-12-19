@@ -11,21 +11,13 @@ pub(crate) struct Operations {
     pub(super) store: bool,
 }
 
-pub(crate) fn operations<'a>(plan: &'a Plan) -> &'a Operations {
+pub(crate) fn operations(plan: &Plan) -> Operations {
     use exact_plan::{
         Opcode,
         Stdlib::{self, Back, Go, Open, Replace, Reset, Select},
     };
-    plan.facts.route_ops.get_or_init(|| {
-        // The development route door can invoke these operations without an authored call.
-        let dev = plan.facts.development;
-        let mut ops = Operations {
-            back: dev,
-            replace: dev,
-            select: dev,
-            reset: dev,
-            ..Default::default()
-        };
+    let calls = plan.facts.route_ops.get_or_init(|| {
+        let mut ops = Operations::default();
         let router = plan.router.map(|id| u64::from(id.0));
         plan.each_code(&mut |code| {
             if ops.back && ops.replace && ops.select && ops.reset && ops.shorten && ops.saved {
@@ -56,7 +48,16 @@ pub(crate) fn operations<'a>(plan: &'a Plan) -> &'a Operations {
             }
         });
         ops
-    })
+    });
+    // Development can invoke route operations without an authored call.
+    let dev = plan.facts.development;
+    Operations {
+        back: dev || calls.back,
+        replace: dev || calls.replace,
+        select: dev || calls.select,
+        reset: dev || calls.reset,
+        ..*calls
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
