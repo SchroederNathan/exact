@@ -1,9 +1,10 @@
 //! Form controls whose checked sizes are independent of native text metrics.
 use super::{
     css_whitespace, grid_labels, parity, values, BTreeMap, BTreeSet, Child, Display, Document,
-    FloatSide, LengthValue, Position, Resolved, SizeKeyword, VerticalAlign, WhiteSpace, Writing,
+    FloatSide, LengthValue, Position, Resolved, VerticalAlign, WhiteSpace, Writing,
 };
 use crate::{document::form_control, mutations::ScriptAction};
+use exact_layout::{LayoutRefusal, NodeKey, Question, SolverFactory, SolverFrame};
 
 fn pixel(value: &str) -> bool {
     matches!(values::dimension(value), Some((_, "px")))
@@ -164,12 +165,7 @@ pub(super) fn prepare(
                 return Err("form control".into());
             }
             button_items(doc, computed, id, &mut labels)?;
-            // HTML §15.5.3 keeps the computed display but fits an automatic
-            // inline size to the contents even on a block-level button.
-            let width = &mut computed[id].style.size[0];
-            if *width == LengthValue::Auto {
-                *width = LengthValue::Keyword(SizeKeyword::FitContent);
-            }
+            exact_layout_block::configure_button_content(&mut computed[id].style)?;
             continue;
         }
         let container = &computed[parent].style;
@@ -210,4 +206,18 @@ pub(super) fn prepare(
         return Err("form control".into());
     }
     Ok(labels)
+}
+
+pub(super) fn frame(
+    buttons: &BTreeMap<NodeKey, bool>,
+    question: &Question,
+    factory: SolverFactory,
+) -> Option<Result<Box<dyn SolverFrame>, LayoutRefusal>> {
+    let node = question.node;
+    let fits = *buttons.get(&node)?;
+    Some(Ok(Box::new(exact_layout_block::ButtonFrame::new(
+        &question.kind,
+        fits,
+        move |kind| factory(node, kind),
+    ))))
 }

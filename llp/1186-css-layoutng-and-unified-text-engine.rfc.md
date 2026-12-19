@@ -364,7 +364,8 @@ button centres its content safely in the block axis (start alignment on
 overflow, whatever `align-content` says), and a flex, grid, inline-flex or
 inline-grid button keeps its formatting context. The style writer builds the
 button's frame as an `exact_layout_block::ButtonFrame` around its block, flex
-or grid frame; both style writers choose it by `exact_layout_block::button_fits`.
+or grid frame. The host, the parity suite and the WPT reader use
+`exact_layout_block::button_fits` to decide when to fit the inline size.
 Asked for a block-level button (block, flex or grid) in block flow with an
 automatic inline size, neither floated nor positioned, it lays the box out at its max-content inline size, and at its
 min-content one when that does not fit, and then at
@@ -374,8 +375,10 @@ button's content its own control font, for its text and for the strut of
 every line box in it. A host that resets the control font supplies the
 inherited face, advances and line strut, as the generated recording’s web
 button does. A recorded control may also supply its measurer’s advance in ems with the inherited or authored line height. Only fields captured by the source are compared. A hidden button generates no content box. Without a supplied
-font, a button whose content
-holds text or inline-level boxes is refused as `button-text-font`. A button whose content has no
+font, the parity suite refuses a button whose content holds text or
+inline-level boxes as `button-text-font`. The WPT reader can leave a
+native label unmeasured when fixed grid columns make every checked
+width independent of the text (LLP 1236.001 D2). A button whose content has no
 baseline publishes its content box's block end as its last baseline, which
 a line aligns; its first baseline stays unset, so a flex or grid container
 synthesizes one from its border box. A line aligns an inline-flex or

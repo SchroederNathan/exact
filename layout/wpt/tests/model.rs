@@ -106,6 +106,7 @@ mod trim;
 
 pub struct Case {
     tree: SimpleTree,
+    buttons: BTreeMap<NodeKey, bool>,
     pub unverified_rows: Vec<usize>,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
@@ -990,8 +991,10 @@ pub fn convert_with_overrides(
     }
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
+    let mut buttons = BTreeMap::new();
     let mut add = Build {
         doc,
+        buttons: &mut buttons,
         first_float: styles
             .iter()
             .position(|s| !s.hidden && s.float != FloatSide::None),
@@ -1059,6 +1062,7 @@ pub fn convert_with_overrides(
     });
     Ok(Case {
         tree,
+        buttons,
         unverified_rows,
         nodes,
         hidden,
@@ -1075,6 +1079,7 @@ pub fn convert_with_overrides(
 
 struct Build<'a, 'doc, 'font> {
     doc: &'a Document<'doc>,
+    buttons: &'a mut BTreeMap<NodeKey, bool>,
     first_float: Option<usize>,
     checks_sticky_offset: bool,
     independent_text: BTreeSet<usize>,
@@ -1134,6 +1139,13 @@ impl Build<'_, '_, '_> {
         let style = &self.styles[index];
         let computed = &self.computed[index];
         let key = self.tree.insert(parent, computed.style.clone());
+        if computed.style.leaf_sizing == LeafSizing::Button {
+            let parent = parent.map(|p| self.tree.style(p).display);
+            self.buttons.insert(
+                key,
+                exact_layout_block::button_fits(&computed.style, parent),
+            );
+        }
         self.nodes[index] = key;
         self.tree.set_text_style(key, computed.text.clone());
         if self.independent_text.contains(&index) {
@@ -1416,6 +1428,7 @@ impl Case {
         exact_layout_flex::register_flex(&mut registry);
         exact_layout_grid::register_grid(&mut registry);
         registry.table = registry.grid;
+        let (flex, grid) = (registry.flex, registry.grid);
         let metrics = self.shaper.clone();
         let registry = registry.with_configured_factory(move |question| match question.solver {
             Solver::Block => Some(Ok(Box::new(
@@ -1423,6 +1436,8 @@ impl Case {
                     .with_block_alignment()
                     .with_font_services(Box::new(metrics.clone())),
             ))),
+            Solver::Flex => controls::frame(&self.buttons, question, flex),
+            Solver::Grid => controls::frame(&self.buttons, question, grid),
             _ => None,
         });
         let root = self.nodes[0];

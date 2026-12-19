@@ -120,3 +120,33 @@ fn native_button_text_cannot_determine_a_checked_size() {
         refuse(&page, CHECK, "form control");
     }
 }
+
+#[test]
+fn automatic_buttons_fit_their_edges_and_publish_the_content_end_baseline() {
+    use crate::parity::unit;
+    use exact_layout::{LayoutTree, LeafSizing, LengthValue};
+
+    for display in ["flex", "grid"] {
+        let source = format!(
+            r#"<!doctype html>{HARNESS}<button id="t" style="display:{display};height:29px;
+                padding-bottom:4px;border-bottom:3px solid" data-expected-width="16"></button>{CHECK}"#
+        );
+        let html = crate::Html::parse_document(&source);
+        let files = crate::seeds::fixture_files();
+        let doc = crate::Document::parse(&html, &source, "seed.html", &files).unwrap();
+        let case =
+            crate::model::convert(&doc, "seed.html", &files, &crate::Font::read(None).unwrap())
+                .unwrap();
+        let key = case.nodes[doc.unique_id("t").unwrap()];
+        let laid = case.run().unwrap();
+        let job = &laid.job;
+        let child = |id| job.published_child(job.arena().get(id).children.get(0).unwrap().fragment);
+        let fragment = job.arena().get(child(child(laid.root)));
+        assert_eq!(fragment.node, key);
+        assert_eq!(fragment.size.width, unit(16.));
+        assert_eq!(fragment.baselines.last, Some(unit(22.)));
+        let style = job.tree().style(key);
+        assert_eq!(style.size[0], LengthValue::Auto);
+        assert_eq!(style.leaf_sizing, LeafSizing::Button);
+    }
+}

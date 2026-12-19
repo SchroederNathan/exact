@@ -165,8 +165,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   and the converter's reading. The solver uses the button's default border
   box and the text controls' content boxes.
 - **Flex and grid buttons.** A `button` directly under the unstyled body
-  can establish a flex or grid formatting context. An automatic button
-  width and an explicit `fit-content` width use the same intrinsic range.
+  can establish a flex or grid formatting context. The production button
+  frame fits an automatic width to the content and supplies the last
+  baseline when the items provide none. An explicit `fit-content` width
+  stays a CSS size keyword.
   The pinned browser supplies 1 px of block padding, 6 px of inline
   padding and a 2 px outset border on each unset edge.
   A gap separates adjacent items, so an empty flex button with these
