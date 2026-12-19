@@ -154,6 +154,7 @@ pub struct Metrics {
     /// the content (css-sizing-4 §5.2): it grows to taller or wider content.
     pub grows: [bool; 2],
     content_limits: ContentBlockLimits,
+    contained_block: Option<U>,
 }
 impl Metrics {
     /// The border-box block bounds resolved in this layout offer.
@@ -250,6 +251,7 @@ impl Metrics {
             min: edges,
             max: [U::MAX; 2],
             content_limits: sp.content_block_limits(s),
+            contained_block: s.size_containment.as_ref().map(|c| c.block.unwrap_or(Z)),
             ..Self::default()
         };
         for a in 0..2 {
@@ -285,6 +287,13 @@ impl Metrics {
         border.min(self.max[axis]).max(self.min[axis])
     }
     pub fn used(&self, axis: usize, content: U) -> U {
+        // A contained automatic height changes the content contribution
+        // without giving descendants a definite percentage basis.
+        let content = if axis == 1 {
+            self.contained_block.unwrap_or(content)
+        } else {
+            content
+        };
         let natural = self.clamp(axis, content + self.edges[axis]);
         let used = match self.size[axis] {
             Some(size) if self.grows[axis] => size.max(natural),
@@ -575,7 +584,7 @@ pub(crate) fn try_answer_empty_block(
     let s = ctx.tree.style(ctx.node);
     if s.display != Display::Block
         || s.aspect_ratio.is_some()
-        || s.columns.is_some()
+        || s.has_columns_or_containment()
         || s.is_scroll_container()
         || s.uses_intrinsic_keyword(0)
         || !ctx.tree.children(ctx.node).is_empty()

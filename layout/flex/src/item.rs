@@ -1098,7 +1098,7 @@ fn compute_natural_width_item(
         || !(s.min_size[0] == LengthValue::Auto || s.min_size[0].is_zero_px())
         || s.max_size[0] != LengthValue::Auto
         || !non_scrolling_overflow(s)
-        || s.columns.is_some()
+        || s.has_columns_or_containment()
         || !matches!(s.position, Position::Static | Position::Relative)
         || s.float != FloatSide::None
     {
@@ -1172,7 +1172,7 @@ fn natural_width_flex(
             || cs.aspect_ratio.is_some()
             || has_item_keywords(cs)
             || !non_scrolling_overflow(cs)
-            || cs.columns.is_some()
+            || cs.has_columns_or_containment()
             || (is_row && cs.flex_basis != LengthValue::Auto)
         {
             return false;

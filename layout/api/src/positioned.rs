@@ -75,7 +75,7 @@ impl BoxStyle {
         self.position == Position::Absolute
             && self.writing == Writing::default()
             && self.aspect_ratio.is_none()
-            && self.columns.is_none()
+            && !self.has_columns_or_containment()
             && !self.margin.contains(&LengthValue::Auto)
             && [0, 1].into_iter().all(|axis| {
                 !self.uses_stretch(axis)

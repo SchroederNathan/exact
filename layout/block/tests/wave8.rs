@@ -237,6 +237,46 @@ fn txn_run(job: &mut LayoutJob, root: NodeKey, w: i32, solver: Solver) -> (Fragm
 }
 
 #[test]
+fn editing_size_containment_resizes_an_empty_item_and_its_parent() {
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+    ] {
+        let mut tree = SimpleTree::default();
+        let parent = tree.insert(None, BoxStyle { display, ..block() });
+        let item = |width, height| BoxStyle {
+            size_containment: Some(Box::new(SizeContainment {
+                inline: Some(u(width)),
+                block: Some(u(height)),
+            })),
+            ..block()
+        };
+        let child = tree.insert(Some(parent), item(37, 21));
+        let mut job = common::session(tree);
+        let check = |job: &LayoutJob, root, width, height| {
+            let parent = job.arena().get(root);
+            let f = job.arena().get(parent.children.get(0).unwrap().fragment);
+            assert_eq!(parent.size.height, u(height), "{display:?}");
+            let used = if display == Display::Flex { width } else { 200 };
+            assert_eq!(
+                [f.size.width, f.size.height],
+                [u(used), u(height)],
+                "{display:?}"
+            );
+        };
+        job.start(parent, space(200), solver).unwrap();
+        let first = finish(&mut job, 1).root;
+        check(&job, first, 37, 21);
+        job.begin_txn();
+        job.txn_set_style(child, item(83, 42));
+        let (edited, _) = txn_run(&mut job, parent, 200, solver);
+        while !job.commit_txn(&mut Budget::new(1)) {}
+        check(&job, edited, 83, 42);
+    }
+}
+
+#[test]
 fn an_edited_table_cell_changes_the_intrinsic_width_of_its_parent() {
     let leaf = |width| Rc::new(LeafMetrics::fixed([u(width), u(10)]));
     for (display, solver) in [

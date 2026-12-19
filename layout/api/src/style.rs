@@ -385,6 +385,15 @@ pub struct FlexOutset {
     pub fixed: LayoutUnit,
 }
 
+/// Intrinsic inner sizes of a size-contained block in logical axes.
+/// An absent override sizes the axis as if empty, which can still
+/// leave room for the block's own columns (CSS Sizing 4 §5.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizeContainment {
+    pub inline: Option<LayoutUnit>,
+    pub block: Option<LayoutUnit>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoxStyle {
     pub display: Display,
@@ -431,6 +440,7 @@ pub struct BoxStyle {
     /// Multi-column and break properties: none for a box that declares
     /// none, so a tree without columns holds one empty pointer a box.
     pub columns: Option<Box<ColumnStyle>>,
+    pub size_containment: Option<Box<SizeContainment>>,
     pub order: i32,
     pub aspect_ratio: Option<AspectRatio>,
     /// The authored ratio with `auto` relates content-box dimensions.
@@ -484,6 +494,7 @@ impl Default for BoxStyle {
             align_content: AlignContent::Normal,
             gap: [LengthValue::Px(0.); 2],
             columns: None,
+            size_containment: None,
             order: 0,
             aspect_ratio: None,
             aspect_ratio_content_box: false,
@@ -540,6 +551,11 @@ impl Default for ColumnStyle {
 }
 
 impl BoxStyle {
+    /// Simple flow can infer an empty child's size from its edges only
+    /// when no column or intrinsic size override contributes to it.
+    pub fn has_columns_or_containment(&self) -> bool {
+        self.columns.is_some() || self.size_containment.is_some()
+    }
     /// The box's column and break properties, initial where it declares none.
     pub fn column_style(&self) -> &ColumnStyle {
         self.columns.as_deref().unwrap_or(&ColumnStyle::INITIAL)
