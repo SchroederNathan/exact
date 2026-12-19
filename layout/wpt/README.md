@@ -574,7 +574,26 @@ block have perpendicular inline axes. The projection uses the box's own
 inline basis for those margins.
 [CSS Position 3 §3.4](https://www.w3.org/TR/css-position-3/#sticky-pos)
 
-Padding and margin string checks admit only fixed integer px values.
+Padding and fixed margin checks require whole pixels. For `auto` margins,
+require a non-replaced block or flow root directly inside another such box.
+The DOM, layout tree and published fragment must agree on the parent.
+Compare the pixel strings exactly, using the pinned browser’s six significant
+digits for automatic margins. Refuse exponential notation.
+[CSSOM §9](https://drafts.csswg.org/cssom/#resolved-values)
+
+- In horizontal block flow, measure a static, non-floating box from its
+  parent’s content edges. A float narrows the space for placement and
+  counts in the distance back to that edge. Automatic block-axis margins
+  are zero. [CSS 2 §10.3.3](https://www.w3.org/TR/CSS22/visudet.html#blockwidth)
+- For an absolutely positioned box, require a positioned parent. Measure
+  from its padding edges after applying the insets. If the insets cross,
+  keep the parent’s start inset and leave zero space between the insets.
+  An automatic inset makes automatic margins on that axis zero.
+  [CSS Position 3 §4.2](https://drafts.csswg.org/css-position/#abspos-margins)
+
+Keep a viewport meta element only with `width=device-width` and
+`initial-scale=1`, once each, in either order. Both documents must still
+pass the viewport checks at every call.
 
 The layout viewport is 800 by 600 CSS px. Root overflow, or body overflow
 when the root is visible on both axes, propagates to the viewport. The

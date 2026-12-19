@@ -46,6 +46,13 @@ fn abspos_alignment_shift(
     })
 }
 
+/// Physical low edge and extent between definite insets. When the
+/// insets cross, the containing block's logical start stays fixed.
+pub fn inset_modified_axis(bound: U, lo: U, hi: U, reverse: bool) -> (U, U) {
+    let lo = if reverse { lo.min(bound - hi) } else { lo };
+    (lo, (bound - lo - hi).max(Z))
+}
+
 impl PositionedBox {
     /// The answer belongs to this position until its final layout is placed.
     pub fn waiting(slot: &Option<Box<Self>>) -> bool {
@@ -222,9 +229,8 @@ impl PositionedBox {
             (Some(lo), Some(hi)) => {
                 let writing = self.containing.writing;
                 let reverse = writing.reversed_physical_axes()[axis];
-                // If the insets cross, retain the containing block's start inset.
-                let lo = if reverse { lo.min(bound - hi) } else { lo };
-                let spare = (bound - lo - hi).max(Z) - extent - ms - me;
+                let (lo, available) = inset_modified_axis(bound, lo, hi, reverse);
+                let spare = available - extent - ms - me;
                 let inline = usize::from(writing.mode != WritingMode::HorizontalTb);
                 let shift = match (style.margin[start], style.margin[end]) {
                     (LengthValue::Auto, LengthValue::Auto) if axis != inline || spare >= Z => {

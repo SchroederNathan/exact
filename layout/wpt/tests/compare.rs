@@ -1,3 +1,5 @@
+mod margins;
+
 use crate::{
     document::{js_space, Document, DomNode},
     model::{display_name, Case, LaidOut},
@@ -344,9 +346,6 @@ impl Checks {
                 {
                     return Err("inline CSSOM geometry".into());
                 }
-                if matches!(metric, Metric::Margin(side) if !integer_px(style.margin[side])) {
-                    return Err("margin serialization".into());
-                }
                 if matches!(metric, Metric::Padding(side) if !integer_px(style.padding[side])) {
                     return Err("padding serialization".into());
                 }
@@ -416,7 +415,7 @@ impl Checks {
             let index = *index;
             let mut count_element = false;
             for check in checks.iter().filter(|check| select(check.attribute)) {
-                let actual = observe(doc, nodes, hidden, laid, &frames, index, check.metric);
+                let actual = observe(doc, nodes, hidden, laid, &frames, index, check.metric)?;
                 count_element = true;
                 reading.expectations += 1;
                 let (equal, expected) = match &check.value {
@@ -456,25 +455,26 @@ impl Checks {
 struct BoxGeometry {
     fragment: Rc<Fragment>,
     origin: [f64; 2],
-    offset_in_parent: [f64; 2],
+    parent: Option<NodeKey>,
+    offset_in_parent: [LayoutUnit; 2],
     inside_scrollport: bool,
     sticky: LayoutPoint,
 }
 
 fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
     let mut frames = HashMap::new();
-    let mut stack = vec![(laid.root, [0., 0.], [0., 0.], false)];
-    while let Some((id, origin, offset_in_parent, inside_scrollport)) = stack.pop() {
+    let mut stack = vec![(laid.root, [0., 0.], None, [LayoutUnit::ZERO; 2], false)];
+    while let Some((id, origin, parent, offset_in_parent, inside_scrollport)) = stack.pop() {
         let fragment = laid.job.arena().get(id);
         stack.extend(fragment.children.iter().map(|child| {
-            let offset_in_parent = [child.offset.x.to_f64(), child.offset.y.to_f64()];
             (
                 laid.job.published_child(child.fragment),
                 [
-                    origin[0] + offset_in_parent[0],
-                    origin[1] + offset_in_parent[1],
+                    origin[0] + child.offset.x.to_f64(),
+                    origin[1] + child.offset.y.to_f64(),
                 ],
-                offset_in_parent,
+                Some(fragment.node),
+                [child.offset.x, child.offset.y],
                 inside_scrollport || fragment.scroll.is_some(),
             )
         }));
@@ -483,6 +483,7 @@ fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
             BoxGeometry {
                 fragment,
                 origin,
+                parent,
                 offset_in_parent,
                 inside_scrollport,
                 sticky: LayoutPoint::default(),
@@ -644,7 +645,7 @@ pub fn width_difference(
     }
     let frames = frames(laid);
     let read = |metric| observe(doc, nodes, hidden, laid, &frames, index, metric);
-    match (read(Metric::OffsetSize(0)), read(Metric::Client(0))) {
+    match (read(Metric::OffsetSize(0))?, read(Metric::Client(0))?) {
         (Actual::Number(offset), Actual::Number(client)) => Ok(offset - client),
         _ => Err("script".into()),
     }
@@ -658,32 +659,39 @@ fn observe(
     frames: &HashMap<NodeKey, BoxGeometry>,
     index: usize,
     metric: Metric,
-) -> Actual {
+) -> Result<Actual, &'static str> {
     let tree = laid.job.tree();
     let style = tree.style(nodes[index]);
     if metric == Metric::Display {
-        return Actual::Text(display_name(&doc.elements[index].name, style.display).into());
+        return Ok(Actual::Text(
+            display_name(&doc.elements[index].name, style.display).into(),
+        ));
     }
     let frame = frames.get(&nodes[index]);
     if let Metric::Margin(side) = metric {
-        let LengthValue::Px(value) = style.margin[side] else {
-            unreachable!()
+        let text = match style.margin[side] {
+            LengthValue::Px(value) if value.fract() == 0. => px_string(value),
+            LengthValue::Auto if !hidden[index] => {
+                let parent = doc.elements[index].parent.ok_or("margin serialization")?;
+                margins::automatic(laid, frames, nodes[index], nodes[parent], side)
+                    .ok_or("margin serialization")?
+            }
+            _ => return Err("margin serialization"),
         };
-        return Actual::Text(px_string(value));
+        return Ok(Actual::Text(text));
     }
     if hidden[index] {
-        return if let Metric::Padding(side) = metric {
-            match style.padding[side] {
-                LengthValue::Px(value) => Actual::Text(px_string(value)),
-                _ => unreachable!(),
-            }
-        } else {
-            Actual::Number(0.)
-        };
+        if let Metric::Padding(side) = metric {
+            let LengthValue::Px(value) = style.padding[side] else {
+                return Err("padding serialization");
+            };
+            return Ok(Actual::Text(px_string(value)));
+        }
+        return Ok(Actual::Number(0.));
     }
     if let Metric::Client(axis) = metric {
         if index == 0 {
-            return Actual::Number(f64::from(crate::VIEWPORT[axis]));
+            return Ok(Actual::Number(f64::from(crate::VIEWPORT[axis])));
         }
     }
     if matches!(metric, Metric::Client(_) | Metric::Scroll)
@@ -691,10 +699,10 @@ fn observe(
         && !style.leaf_sizing.is_replaced()
     {
         // A client box excludes inlines. Non-client inline geometry is refused at admission.
-        return Actual::Number(0.);
+        return Ok(Actual::Number(0.));
     }
     let Some(frame) = frame else {
-        return Actual::Missing;
+        return Ok(Actual::Missing);
     };
     let f = &frame.fragment;
     let size = [f.size.width.to_f64(), f.size.height.to_f64()];
@@ -744,7 +752,7 @@ fn observe(
         Metric::OffsetSize(axis) => round(size[axis]),
         Metric::Offset(axis) | Metric::Total(axis) => {
             let Some(offset) = offset(axis) else {
-                return Actual::Missing;
+                return Ok(Actual::Missing);
             };
             offset
                 + if matches!(metric, Metric::Total(_)) {
@@ -753,10 +761,13 @@ fn observe(
                     0.
                 }
         }
-        Metric::Client(axis) => snap(client(axis), frame.offset_in_parent[axis] + edge[axis]),
+        Metric::Client(axis) => snap(
+            client(axis),
+            frame.offset_in_parent[axis].to_f64() + edge[axis],
+        ),
         Metric::Bounds(axis) => size[axis],
-        Metric::Padding(side) => return Actual::Text(raw_sides(f.padding)[side].to_string()),
+        Metric::Padding(side) => return Ok(Actual::Text(raw_sides(f.padding)[side].to_string())),
         Metric::Display | Metric::Margin(_) | Metric::Scroll => unreachable!(),
     };
-    Actual::Number(value)
+    Ok(Actual::Number(value))
 }

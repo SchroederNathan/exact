@@ -10,6 +10,7 @@ use crate::{
 
 mod alignment;
 mod baselines;
+mod margins;
 mod sizing;
 mod stretch;
 mod tables;
