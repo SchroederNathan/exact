@@ -35,6 +35,12 @@ fn a_single_parent_query_allocates_nothing_for_unrelated_calls_without_fills() {
                 [label.parent.unwrap()]
             );
         });
+        let mounts = crate::Mounts::new(&plan);
+        let site = plan.nodes.iter().find(|n| n.arm == Some(arm)).unwrap();
+        for indexed in [false, true] {
+            assert_eq!(mounts.ancestors(&site), [label.parent.unwrap()]);
+            assert_eq!(mounts.calls.get().is_some(), indexed);
+        }
         bytes
     };
     let small = measure(8, "");

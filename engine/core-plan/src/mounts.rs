@@ -2,8 +2,8 @@
 use crate::sites::enclosing_row;
 use crate::vocab::NodeType;
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::{vec, vec::Vec};
-use core::cell::{OnceCell, RefCell};
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::cell::{Cell, LazyCell, OnceCell, RefCell};
 use exact_plan::{
     ArmsId, ComponentDefsId, ComponentSlotsRow, ComponentUsesRow, NodesId, NodesRow, Plan,
 };
@@ -42,8 +42,8 @@ struct Calls<'p> {
 }
 
 impl<'p> Calls<'p> {
-    fn new(p: &'p Plan) -> Self {
-        let mut calls = Self::default();
+    fn new(p: &'p Plan) -> Box<Self> {
+        let mut calls = Box::new(Self::default());
         for slot in &p.component_slots {
             calls.outlets.entry(slot.def).or_default().push(slot);
         }
@@ -104,7 +104,8 @@ impl<'p> Calls<'p> {
 /// Reuse one call and outlet index for the plan during a host check.
 pub struct Mounts<'p, const SELECT: u32> {
     pub(super) plan: &'p Plan,
-    calls: OnceCell<Calls<'p>>,
+    calls: OnceCell<Box<Calls<'p>>>,
+    scanned: Cell<bool>,
     #[cfg(test)]
     body_visits: core::cell::Cell<usize>,
 }
@@ -129,7 +130,6 @@ impl<'p> Mounts<'p, { u32::MAX }> {
             if let Some(parent) = n.parent {
                 visit(child, parent, n.order);
             } else if n.arm.is_some() {
-                self.calls.get_or_init(|| Calls::new(p));
                 self.ancestors_until(None, n.arm, None, |parent, order| {
                     visit(child, parent, order);
                     true
@@ -144,6 +144,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         Self {
             plan,
             calls: OnceCell::new(),
+            scanned: Cell::new(false),
             #[cfg(test)]
             body_visits: Default::default(),
         }
@@ -199,6 +200,14 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         let mut waiting = BTreeMap::new();
         let mut out = Vec::new();
         let mut stack = Vec::new();
+        // One lookup without fills can scan the calls without allocating an index.
+        // A second lookup shares the index with every later one.
+        let scan = LazyCell::new(|| {
+            self.calls.get().is_none()
+                && !self.scanned.replace(true)
+                && (p.component_slots.is_empty()
+                    || !p.component_use_frames.iter().any(|f| f.slot_arm.is_some()))
+        });
         let mut initial = Some((start, start_arm, None::<Outlet>, first.is_some(), 0));
         while let Some((node, arm, path, pending, order)) = initial.take().or_else(|| stack.pop()) {
             if let Some(id) = node {
@@ -223,14 +232,10 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
                 stack.push((r.parent, r.arm, path, pending, r.order));
                 continue;
             }
-            if const { SELECT & crate::COMPONENTS == 0 } {
+            if const { SELECT & crate::COMPONENTS == 0 } || p.component_uses.is_empty() {
                 continue;
             }
-            // A single lookup without fills needs only the matching calls.
-            if self.calls.get().is_none()
-                && (p.component_slots.is_empty()
-                    || !p.component_use_frames.iter().any(|f| f.slot_arm.is_some()))
-            {
+            if *scan {
                 for u in &p.component_uses {
                     if p.component_def(u.def).arm == arm {
                         stack.push((u.parent, u.arm, None, pending, u.order));
