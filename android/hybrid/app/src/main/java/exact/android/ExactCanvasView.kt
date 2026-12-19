@@ -196,7 +196,9 @@ class ExactCanvasView(
             // Stop before clearing the owner. Placement needs the hit that began the drag.
             stopFling(report = false)
             if (draggingScroll) cancelScroll()
-            if (gestures.retireScrollHandoff(activeScrollId)) finishHandoff {}
+            // Before slop a plain list still has a hit that could claim the next move.
+            val pending = downHit != null && activeScrollAxis == SCROLL_AXIS_NONE && gestures.handoffPointerId < 0
+            if (gestures.retireScrollHandoff(activeScrollId) || pending) finishHandoff {}
             activeScrollId = 0
             activeScrollAxis = SCROLL_AXIS_NONE
         }

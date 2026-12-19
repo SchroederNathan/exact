@@ -186,6 +186,26 @@ final class CanvasHandoffTest {
         expect(context.edgeReleases == 4 && reports.isEmpty(), "skip obsolete offset");
     }
 
+    private void hiddenBeforeSlop(boolean cover) {
+        registerSheet(false);
+        var route = scene.getNodes().get(1);
+        owner(ACTION_DOWN, 316);
+        owner(ACTION_MOVE, 312);
+        if (cover) route.setFlags(route.getFlags() | FLAG_COVERED);
+        else list.setInert(true);
+        canvas.onSceneUpdated();
+        route.setFlags(route.getFlags() & ~FLAG_COVERED);
+        list.setInert(false);
+        canvas.onSceneUpdated();
+        owner(ACTION_MOVE, 260);
+        owner(ACTION_UP, 260);
+        expect(list.getScrollY() == 0 && moves.isEmpty() && reports.isEmpty(),
+                "a hidden list resumed the old finger before slop");
+        freshTap();
+        drag();
+        owner(ACTION_UP, 260);
+    }
+
     private void topListRetiresBeforeSlop(boolean remove) {
         owner(ACTION_DOWN, 300);
         expect(Native.received.equals(List.of("7:0:-50")), "missing undecided sheet contact");
@@ -593,6 +613,8 @@ final class CanvasHandoffTest {
     }
 
     static void run() {
+        new CanvasHandoffTest().hiddenBeforeSlop(true);
+        new CanvasHandoffTest().hiddenBeforeSlop(false);
         new CanvasHandoffTest().topListRetiresBeforeSlop(false);
         new CanvasHandoffTest().topListRetiresBeforeSlop(true);
         new CanvasHandoffTest().sheetKeepsClaimAfterRetirement();
