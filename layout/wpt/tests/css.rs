@@ -39,7 +39,7 @@ impl Selectors {
     /// The first check can append a classless div with ID "log". Each
     /// selector must end in a class or a different ID so later checks
     /// visit the same elements. The reading also adds classes for ::before.
-    pub fn grid_check(source: &str) -> Option<Self> {
+    pub fn stable_check(source: &str) -> Option<Self> {
         static TARGET: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(&format!(r"[.#]{IDENT}$")).unwrap());
         let selectors = Self::parse(source).ok()?;
