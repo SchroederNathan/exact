@@ -27,10 +27,11 @@ class SceneBoxView: SceneIdentifiedView {
   private var borderLayers: [CALayer] = []
   private var fillLayer: CALayer? {
     willSet {
-      if let fillLayer, fillLayer !== newValue {
-        backgroundTransition.detach()
-        fillLayer.removeFromSuperlayer()
-      }
+      guard newValue !== fillLayer else { return }
+      if fillLayer != nil { backgroundTransition.detach() }
+      fillLayer?.removeFromSuperlayer()
+      // A fill layer is a sibling of the children and needs the same depth as NativeGradient.
+      newValue?.zPosition = -CGFloat(1 << 34)
     }
   }
   private typealias BoxPaint = (
