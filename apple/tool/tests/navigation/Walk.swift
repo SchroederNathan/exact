@@ -962,12 +962,12 @@ extension FrameObserver {
       }
     #elseif NATIVE_HINTS
       if let count = step["fill"].flatMap(Int.init) {
-        let useLabel = h.seeded("field-fills-label")
-        guard
-          let control = h.views.values.first(where: {
-            $0.accessibilityLabel == "Fill queue" && (useLabel ? $0 is UILabel : $0 is UIButton)
-          }),
-          let snapshot = h.snapshot, let node = snapshot.node(control.tag), let session = h.session
+        let control =
+          h.seeded("field-fills-label")
+          ? h.views.values.first { ($0 as? UILabel)?.text == "Fill queue" }
+          : h.views.values.first { ($0 as? UIButton)?.accessibilityLabel == "Fill queue" }
+        guard let control, let snapshot = h.snapshot, let node = snapshot.node(control.tag),
+          let session = h.session
         else {
           throw NSError(domain: "queue fill control is absent", code: 1)
         }
