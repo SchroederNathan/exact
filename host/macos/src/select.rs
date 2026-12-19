@@ -163,6 +163,7 @@ selection_flags! {
         window_name: true,
         keep_running: true,
         accessory: true,
+        image_data: true,
         image_edges: true,
         symbol_paint: true,
         field: true,
@@ -552,6 +553,7 @@ pub(crate) fn select_with_modules(
         .iter()
         .any(|row| exact_core_plan::host_facts::reads_window(plan, row, None));
     s.symbol_paint = has_style(StyleId::SymbolRendering);
+    s.image_data = images && exact_apple_tool::build::uses_image_data(plan);
     s.image_edges = has_prop(PropId::SafeAreaExtend);
     s.recipient_fields = text_input_has(PropId::Multiple);
     s.tab_strips = plan_uses_segments(plan, "tablist", "tab", AccessibilitySelected);
