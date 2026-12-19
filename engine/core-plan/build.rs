@@ -28,6 +28,7 @@ macro_rules! admission {
         lists { $(($list:literal, $list_rule:expr),)* }
         mutation_work { $($mutation:literal,)* }
         native { $($native:literal,)* }
+        appkit_selection { $($selection:literal,)* }
         field_events { $($field:literal,)* }
     ) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool, metadata: bool) -> String {
@@ -119,6 +120,7 @@ macro_rules! admission {
             $($(writeln!(out, "{} => {},", PropId::$reader as u16, $bit).unwrap();)*)*
             $($(writeln!(out, "{} if metadata => {},", PropId::$scene_reader as u16, $scene_bit).unwrap();)*)*
             out.push_str("_ => 0, } }\n");
+            writeln!(out, "pub const DELIVERY_CHECK: &str = {DELIVERY_CHECK:?};\npub const DELIVERY_CHECK_KEY: &str = \"command.{DELIVERY_CHECK}\";").unwrap();
             writeln!(out, "pub const PAGE_ZOOM_COMMAND: &str = {PAGE_ZOOM_COMMAND:?};").unwrap();
             writeln!(out, "pub(crate) const ROOT_FONT_COMMAND: &str = {ROOT_FONT_COMMAND:?};\npub(crate) const ROOT_FONT_KEY: &str = \"command.{ROOT_FONT_COMMAND}\";").unwrap();
             out.push_str("pub(crate) const LIST_SUPPORT: &[(&str, Lower)] = &[\n");
@@ -132,6 +134,7 @@ macro_rules! admission {
                 writeln!(out, "({id}, {kind}),").unwrap();
             }
             out.push_str("];\n");
+            writeln!(out, "pub(crate) const APPKIT_SELECTION: &[&str] = &{:?};", &[$($selection),*]).unwrap();
             unread(&mut out, &[$(StyleId::$unread),*], &[$(StyleId::$none),*]);
             let uikit_none: &[(u8, u16)] = &[
                 $($( (NodeType::$uikit_node as u8, StyleId::$none as u16), )?)*
@@ -182,6 +185,8 @@ fn main() {
     let level = rows(&heading["fields"]).find(|f| f[0] == "level").unwrap();
     let bounds = &level[2];
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
+    println!("cargo:rustc-check-cfg=cfg(exact_delivery_check)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_selection)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");

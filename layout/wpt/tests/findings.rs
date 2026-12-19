@@ -11,8 +11,14 @@ use crate::{
 mod alignment;
 pub(crate) mod auto_placement;
 mod baselines;
+mod buttons;
+pub(crate) mod containment;
+pub(crate) mod first_line;
+mod margins;
+mod replaced;
 mod sizing;
 mod stretch;
+mod subgrid;
 mod tables;
 mod track_pairs;
 pub(crate) mod track_resizing;
@@ -688,7 +694,7 @@ fn seeded_calc_cancels_before_it_narrows() {
     );
     // Every additive calculation over these terms is exact in f64.
     let units = Units {
-        em: 16.,
+        em: Some(16.),
         rem: 16.,
         ahem: false,
     };

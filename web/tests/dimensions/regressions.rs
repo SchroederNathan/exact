@@ -205,3 +205,35 @@ fn svg_pattern_lengths_reach_the_tile_attributes() {
         }
     }
 }
+
+#[test]
+fn inline_insets_follow_direction_and_keep_unsupported_window_fallbacks() {
+    let source = r#"
+component App
+  view
+    column direction="rtl" padding-top="var(--exact-safe-area-inset-start, 4px)" padding-bottom="var(--exact-layout-margins-inset-end, 5px)"
+      column direction="ltr" height="var(--exact-window-content-safe-area-inset-end, 11px)" width="var(--exact-screen-safe-area-inset-start, 12px)"
+"#;
+    for development in [false, true] {
+        let (dir, result) = publish(source, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let page = html(dir.path());
+        for term in [
+            "--exact-safe-area-inset-start:calc(",
+            "--exact-layout-margins-inset-end:calc(",
+            "--exact-inline-rtl:1",
+            "--exact-inline-rtl:0",
+            "var(--exact-window-content-safe-area-inset-end, 11px)",
+            "var(--exact-screen-safe-area-inset-start, 12px)",
+        ] {
+            assert!(page.contains(term), "{term}");
+        }
+        for term in [
+            "--exact-readable-content-inset-end:",
+            "--exact-window-content-safe-area-inset-end:",
+            "--exact-screen-safe-area-inset-start:",
+        ] {
+            assert!(!page.contains(term), "{term}");
+        }
+    }
+}

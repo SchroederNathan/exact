@@ -56,6 +56,7 @@ struct MacScrollGeometry {
         swift.push_str(&format!(
             r#"let appListRows = {prefix}list_rows
 let appListPlaced = {prefix}placed
+func appListPlacementRow(_ snapshot: Snapshot?, _ id: UInt32) -> ExactSceneScrollPlacement? {{ snapshot?.row(id, .scrollplacement) }}
 /// Core publishes placement requests once the host answers them, at this display's pixel.
 @MainActor func enableAppListPlacement(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
   let scale = host.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 0
@@ -68,6 +69,7 @@ let appListPlaced = {prefix}placed
             swift.push_str(
                 r#"@inline(__always) func appListRows(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ endSlack: UnsafeMutablePointer<Double>?) -> Int { 0 }
 @inline(__always) func appListPlaced(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32, _ applied: Double, _ offset: Double, _ cancelled: Bool) -> Bool { true }
+@inline(__always) func appListPlacementRow(_ snapshot: Snapshot?, _ id: UInt32) -> (sequence: UInt32, input_epoch: UInt32, kind: UInt32, run: UInt32, total: Float)? { nil }
 "#,
             );
         }
@@ -161,9 +163,12 @@ let appListPlaced = {prefix}placed
                 "private let reportWindowInsets = {prefix}{entry}\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
                 selected.window_content_insets, selected.screen_insets, selected.native_chain
             ));
-            if selected.native_chain && selected.route_sheets && selected.captured.is_some() {
+            if selected.native_chain
+                && (selected.route_sheets || selected.dialog_sheets)
+                && selected.captured.is_some()
+            {
                 header.push_str(&format!(
-                    "typedef struct {{ ExactWindowRect pane, presenter, session, display; ExactSafeAreaInsets presenter_safe, session_safe, content, screen; uint32_t has_screen; }} ExactSheetGeometry;\n\
+                    "typedef struct {{ ExactWindowRect pane, presenter, session, display; ExactSafeAreaInsets pane_safe, presenter_safe, session_safe, content, screen; uint32_t has_screen; }} ExactSheetGeometry;\n\
                      int32_t {prefix}update_sheet(void *, ExactContentOwnerId, const ExactOwnerSample *, const ExactSheetGeometry *);\n"
                 ));
                 swift.push_str(&format!("private let reportSheet = {prefix}update_sheet\n"));
@@ -327,7 +332,7 @@ func macTabContainer(_ role: SceneRole) -> Bool {{
 @inline(__always) func macTabFocusNode(_ view: NSView) -> UInt32? { nil }
 "#);
     }
-    emit_scroll_and_recycle_links(selected, swift);
+    emit_scroll_and_recycle_links(selected, header, swift);
     swift.push_str(if selected.hover {
         include_str!("../swift/Hover.swift")
     } else {
@@ -433,22 +438,19 @@ fn emit_host_init_and_window_links(selected: &SelectedPlan, swift: &mut String) 
     });
 }
 
-fn emit_scroll_and_recycle_links(selected: &SelectedPlan, swift: &mut String) {
-    swift.push_str(if selected.worker_engine {
-        r#"@MainActor func appRowImage(_ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace, _ draw: () -> CGImage?) -> CGImage? {
-  guard label.text.utf8.count <= 64, let list = view.enclosingScrollView as? SceneScrollView else { return draw() }
-  let images = list.rowImages ?? MacRowImages()
-  if list.rowImages == nil { list.rowImages = images }
-  return images.image(
-    label, ink, view.bounds.size, scale, space,
-    inlineDark: label.runs.joined != nil && macViewIsDark(view),
-    admitLarge: list.isLiveScrolling
-      || list.contentView.bounds.intersects(view.convert(view.bounds, to: list.contentView)), draw)
-}
-"#
-    } else {
-        "@inline(__always) func appRowImage(_ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace, _ draw: () -> CGImage?) -> CGImage? { draw() }\n"
-    });
+fn emit_scroll_and_recycle_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    if selected.scroll && selected.worker_engine && !selected.origin {
+        header.push_str("void exact_worker_scroll_active(void *, bool);\n");
+        swift.push_str("let setAppScrollActive = exact_worker_scroll_active\n");
+    } else if selected.scroll {
+        swift.push_str("@inline(__always) func setAppScrollActive(_ session: UnsafeMutableRawPointer, _ active: Bool) {}\n");
+    }
+    if selected.scroll || (selected.box_shadow && selected.native_hints) {
+        swift.push_str(include_str!("../swift/BitmapCache.swift"));
+    }
+    if !selected.scroll {
+        swift.push_str("@inline(__always) func appRowImage(_ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace, _ draw: () -> CGImage?, centered: Bool = false) -> CGImage? { draw() }\n");
+    }
     if selected.grouped_rows {
         let metric = exact_schema::metrics::named("-exact-grouped-separator-end").unwrap();
         let exact_schema::MetricValue::Number(end) = metric.macos else {
@@ -659,8 +661,29 @@ fn emit_router_and_href_links(selected: &SelectedPlan, header: &mut String, swif
             "@inline(__always) func waitingForDialog(_ host: SessionView) -> Bool { false }\n"
         },
     );
+    if selected.dialogs || !selected.route_heights.is_empty() {
+        swift.push_str(include_str!("../swift/SheetHeight.swift"));
+    }
     if selected.route_sheets && selected.captured.is_some() && !selected.origin {
-        crate::links_desktop::emit_route_owners(selected, header, swift);
+        if selected.route_heights.is_empty() {
+            swift.push_str(r#"struct MacRouteHeight {
+  @inline(__always) mutating func open(_ route: UInt32, _ height: CGFloat, _ parent: NSWindow) -> CGFloat { height }
+  @inline(__always) func fit(_ sheet: MacRouteSheet, _ pane: NSView, _ id: ExactContentOwnerId) {}
+}
+"#);
+        } else {
+            use std::fmt::Write;
+            swift.push_str(include_str!("../swift/RouteHeight.swift"));
+            swift.push_str("private func routeDetent(_ route: UInt32) -> MacSheetHeight? {\n  switch route {\n");
+            for (route, word) in &selected.route_heights {
+                writeln!(
+                    swift,
+                    "  case {route}: return MacSheetHeight({word:?}, initial: 0)"
+                )
+                .unwrap();
+            }
+            swift.push_str("  default: return nil\n  }\n}\n");
+        }
         swift.push_str(include_str!("../swift/RouteSheets.swift"));
         if selected.field || selected.local_drops {
             swift.push_str(include_str!("../swift/SheetDrops.swift"));
@@ -680,10 +703,23 @@ fn emit_router_and_href_links(selected: &SelectedPlan, header: &mut String, swif
   @MainActor @inline(__always) func settle(_ host: SessionView) { host.routeRoots.restoreFocus(host) }
   @inline(__always) func changedChrome() {}
   @inline(__always) func retry(_ host: SessionView) {}
-  @inline(__always) func fitChanged() {}
   @inline(__always) func retire() {}
 }
-struct AppRouteOwners {
+"#,
+        );
+    }
+    if (selected.route_sheets || selected.dialog_sheets)
+        && selected.captured.is_some()
+        && !selected.origin
+    {
+        crate::links_desktop::emit_route_owners(selected, header, swift);
+        if selected.dialog_sheets {
+            swift.push_str(include_str!("../swift/DialogOwner.swift"));
+        }
+    } else {
+        swift.push_str(
+            r#"struct AppRouteOwners {
+  @inline(__always) func fitChanged() {}
   @inline(__always) var hasMounts: Bool { false }
   @inline(__always) func pane(_ id: UInt32, _ generation: UInt32) -> NSView? { nil }
   @inline(__always) func localOrigin(_ id: UInt32, _ generation: UInt32, _ origin: CGPoint) -> CGPoint { .zero }

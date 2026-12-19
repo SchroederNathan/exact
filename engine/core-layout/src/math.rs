@@ -120,8 +120,14 @@ impl MathEnv<'_> {
         Some(f64::from(value))
     }
 
-    fn edge_depth(&self, edge: u8) -> Option<f64> {
-        (edge < 4).then(|| self.depth(edge)).flatten()
+    // Resolve before tracking reads. Scroll credit and view subscriptions
+    // always refer to the physical edge that supplied the value.
+    fn physical(&self, edge: u8) -> Option<u8> {
+        match edge {
+            0..=3 => Some(edge),
+            4 | 5 => Some(if (edge == 5) != self.rtl { 1 } else { 3 }),
+            _ => None,
+        }
     }
 
     fn window_inset(&self, screen: bool, edge: u8, fallback: Option<f32>) -> Option<f64> {
@@ -200,6 +206,7 @@ pub enum MathOp {
     ViewportF64(ViewportAxis, f64),
     Container(ViewportAxis, f64),
     EnvInset(u8),
+    /// Physical top, right, bottom, left (0..=3), inline start or end (4, 5).
     LocalInset(u8),
     /// A region clipped to this box by the nearest content owner.
     LocalRegion(u8, u8),
@@ -307,9 +314,11 @@ fn px_leaf(op: MathOp, env: &MathEnv<'_>) -> Option<Option<f64>> {
         MathOp::Container(axis, n) => Some(env.container_length(axis, n)),
         MathOp::ViewportF64(axis, n) => Some(env.viewport_length(axis, n)),
         MathOp::Env(edge, plus) => env.window_edge(edge).map(|v| v + f64::from(plus)),
-        MathOp::LocalInset(edge) => env.edge_depth(edge),
-        MathOp::WindowInset(screen, edge, fallback) => env.window_inset(screen, edge, fallback),
-        MathOp::LocalRegion(region, edge) => env.region_depth(region, edge),
+        MathOp::LocalInset(edge) => env.depth(env.physical(edge)?),
+        MathOp::WindowInset(screen, edge, fallback) => {
+            env.window_inset(screen, env.physical(edge)?, fallback)
+        }
+        MathOp::LocalRegion(region, edge) => env.region_depth(region, env.physical(edge)?),
         MathOp::KeyboardBottom => env.depth(4),
         MathOp::Bar(end) => {
             env.mark_read(|r| r.container = true);

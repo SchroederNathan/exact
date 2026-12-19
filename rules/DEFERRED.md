@@ -59,6 +59,10 @@ Without one of the two, a reviewer refuses the change.
   `host/web/`, `host/web-capabilities/`, `markdown/editor/`, and exact2-only `tools/browser/`
   scripts): `8f99fc310` (shared `web/serve/`, `web/motion/`, `store/collection-host/typed-slab.js`,
   `modules/web/`, and `tools/browser/` browser/schema/test helpers remain).
+- **Server rendering of web routes at request time** (LLP 1153.004, LLP 1207 D8).
+  No shipping app needs it. Reopen when a shipping app declares a `render=request` route
+  and names its serving entry point and a delivery date. Static publication keeps serving
+  the route's shell.
 - **Further investment in Thin Hermes** (`js/hermes`, `js/hermes-sys`, `tools/hermes-thin`). Retired
   in favor of `ibex3` behind `js/api` (LLP 1207 D3, LLP 1208).
 - **The earlier custom JavaScript prototype** (`js/vm`, `js/builtins`, LLP 1189) and W3 interim
@@ -129,6 +133,11 @@ Without one of the two, a reviewer refuses the change.
   the owner's ratification. A changing value may use `formatNumber(n, "decimal")`
   in the default `en-US` locale. Explicit fraction digits, other styles and
   other format locales remain deferred for live calls.
+
+- **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The food log settings screen can call `deliveryCheck()` when the app
+  links signed delivery. It reads the result through `exactDelivery()`.
+  The host keeps the installed origin and the next-launch policy.
 
 - **Request counts and header presence in authored tests** (LLP 1172.025.000 §1.1). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the

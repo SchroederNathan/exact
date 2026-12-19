@@ -329,7 +329,7 @@ pub struct Extended {
     /// Native decoration propagated through ancestors, kept beside the authored wire row.
     #[cfg(exact_typography)]
     pub decoration: u8,
-    /// Packed scroll-snap state (low nibble type, high nibble align), kept beside the wire row.
+    /// Snap type in bits 0–2, stop in bit 3 and alignment in bits 4–7.
     pub snap: u8,
     /// Keep scroll presence and indicator policy in their wire bits. This leaves
     /// room for a frozen root size without growing the stored extension.
@@ -518,6 +518,7 @@ pub(crate) struct Unstyled {
     pub kind: LayoutKind,
     pub text: Text,
     pub site: StyleSite,
+    pub inline: InlineStyle,
     pub parent: Option<SlotId>,
     pub space: Constraints,
 }
@@ -531,6 +532,8 @@ pub struct LayoutSeam {
     output_reads: core::cell::Cell<usize>,
     #[cfg(test)]
     recomputed: usize,
+    #[cfg(test)]
+    mount_cascades: usize,
     token_work: crate::style_ir::TokenWork,
     /// The session's column of the kernel's text-style table, by its index.
     column: u8,
@@ -560,6 +563,9 @@ pub struct LayoutSeam {
     counters: LayoutCounters,
 }
 impl LayoutSeam {
+    pub(crate) fn reclaim_pool(&self) {
+        self.pool.give_back();
+    }
     #[inline]
     fn clear_mount_memo(&mut self) {
         if !self.has_mount_memo {
@@ -812,10 +818,12 @@ impl LayoutSeam {
         id: SlotId,
         new: Unstyled,
         text_str: &str,
+        peer: Option<SlotId>,
         j: &mut TxnJournal,
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
         let Unstyled {
+            inline,
             kind,
             text,
             site,
@@ -823,12 +831,19 @@ impl LayoutSeam {
             space,
         } = new;
         let (mut state, mut prev) = (SelectorState::default(), None);
+        let mut ready = None;
         if let Some(p) = parent {
             let parent = self.row(p)?;
             if !parent.kind.accepts_child(kind) {
                 return Err(CoreFault::TypeMismatch);
             }
             prev = parent.last.get();
+            site.last(&mut state, true)?;
+            // The previous sibling may still have the last-child style the new box needs.
+            if !inline.is_empty() {
+                ready =
+                    peer.and_then(|id| self.peer_style(id, Some(p), kind, &site, &state, &inline));
+            }
             if let Some(prev) = prev {
                 let row = self.edit(prev, j)?;
                 row.next = Some(id);
@@ -841,13 +856,11 @@ impl LayoutSeam {
                 parent.first = CompactSlot::some(id);
             }
             parent.last = CompactSlot::some(id);
-            site.last(&mut state, true)?;
         }
         #[cfg(debug_assertions)]
         {
             self.counters.restyle_visits += 1;
         }
-        let inline = InlineStyle::default();
         let mount_key = MountKey {
             site: site.ptr_key(),
             parent_style: parent
@@ -856,8 +869,8 @@ impl LayoutSeam {
             kind,
             is_last: parent.is_some(),
         };
-        let memo_hit = self
-            .has_mount_memo
+        // The mount key describes a box before any inline declarations.
+        let memo_hit = (self.has_mount_memo && inline.is_empty())
             .then(|| {
                 let mut at = usize::from(self.last);
                 for _ in 0..self.styles.len() {
@@ -872,7 +885,8 @@ impl LayoutSeam {
                 }
                 None
             })
-            .flatten();
+            .flatten()
+            .or(ready);
         let (style, named, inherits) = if let Some(hit) = memo_hit {
             let (named, inherits) = {
                 let style = hit.get();
@@ -883,6 +897,10 @@ impl LayoutSeam {
             };
             (hit, named, inherits)
         } else {
+            #[cfg(test)]
+            {
+                self.mount_cascades += 1;
+            }
             let parent_style = parent.and_then(|p| self.style(p));
             let style = site.compute(
                 &state,
@@ -895,7 +913,8 @@ impl LayoutSeam {
                 self.insets.as_deref(),
                 self.border_grid,
             )?;
-            let cacheable = (!style.has_custom_tokens()
+            let cacheable = (inline.is_empty()
+                && !style.has_custom_tokens()
                 && parent_style
                     .as_deref()
                     .is_none_or(|p| !p.has_custom_tokens()))

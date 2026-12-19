@@ -1221,6 +1221,11 @@ counterexample a fresh session replayed to the state the walk reached: its
 inputs from launch, and the checkpoint they reach. Replay them in a session
 that has no other journal, and change the app so the fact holds there.
 
+For `exact test`, each finding names the test and the failed check. The
+first finding shows the test's recorded inputs and final checkpoint if
+any input ran. The test can continue after a failed check. Rerun it with
+the same fixtures and compare the app's state at that step.
+
 Failing input:
   --- app.contract
   // A control whose name empties at run time: pressing it clears its own label.

@@ -14,7 +14,7 @@ pub(super) fn expression(text: &str, bind_keyboard: bool) -> Option<Node> {
         && !env::reads_bar_inset(text)
         && !env::reads_local_region(text)
         && !env::reads_window_insets(text)
-        && !(text.contains(env::LOCAL_PREFIX) && text.contains(','))
+        && !text.contains(env::LOCAL_PREFIX)
     {
         return None;
     }

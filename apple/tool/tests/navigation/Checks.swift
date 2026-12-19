@@ -408,9 +408,14 @@ final class NavigationChecks {
       headingInset(h)
       return
     }
+    if argument("--nested-sheet") != nil {
+      nestedSheet(h)
+      return
+    }
     if let sample = argument("--scroll-inset-limit") {
       switch sample {
       case "yes": insetLimit(h)
+      case "sheet-fit": fittedSheet(h)
       case "sheet-reader", "sheet-end", "sheet-clear", "sheet-covered", "sheet-minimum",
         "sheet-late":
         sheetReading(h, sample)
@@ -726,7 +731,133 @@ final class NavigationChecks {
     stage += 1
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
   }
+  private func nestedSheet(_ host: SessionView) {
+    let steps: [(parent: CGFloat, child: CGFloat, root: CGFloat)] = [
+      (0, 0, 0), (0, 13, 0), (23, 13, 0), (11, 13, 0),
+      (11, 13, 31), (11, 13, 7), (11, 13, 0), (11, 0, 0),
+    ]
+    let outer = host.window?.rootViewController?.presentedViewController as? UINavigationController
+    let inner = outer?.presentedViewController as? UINavigationController
+    if stage == 1 || stage == 2 {
+      let current = stage == 1 ? outer : inner
+      guard let current, current.viewIfLoaded?.window != nil,
+        current.transitionCoordinator == nil, !current.isBeingPresented
+      else {
+        if CACurrentMediaTime() < replyDeadline {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+        } else {
+          check(false, "sheet did not finish presenting")
+          finish()
+        }
+        return
+      }
+    }
+    if stage < 2 {
+      press(stage == 0 ? "Open form" : "Options")
+    } else {
+      guard let root = host.window?.rootViewController, let parent = outer, let nav = inner,
+        let page = nav.topViewController, page.presentingViewController === parent,
+        let scene = host.snapshot
+      else {
+        check(false, "missing nested navigation stack")
+        finish()
+        return
+      }
+      let index = stage - 2
+      let top = parent.view.safeAreaInsets.top
+      let child = page.view.safeAreaInsets.top
+      let rootTop = Int(root.view.safeAreaInsets.top.rounded())
+      let expected =
+        "Presenter \(Int(top.rounded())), child \(Int(child.rounded())), root \(rootTop)"
+      let value = scene.all.lazy.map { scene.text($0) }.first { $0.hasPrefix("Presenter ") }
+      if value != expected && CACurrentMediaTime() < replyDeadline {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+        return
+      }
+      check(value == expected, "expected \(expected), read \(value ?? "nothing")")
+      geometry.append(["root": rootTop])
+      let baseline = geometry[0]["root"] as? Int
+      check(
+        top >= steps[index].parent && child >= steps[index].child
+          && baseline == rootTop - Int(steps[index].root), "missing additional insets")
+      guard index + 1 < steps.count else {
+        finish()
+        return
+      }
+      let next = steps[index + 1]
+      for (target, top) in [(parent, next.parent), (page, next.child), (root, next.root)]
+      where target.additionalSafeAreaInsets.top != top {
+        target.additionalSafeAreaInsets.top = top
+        target.view.layoutIfNeeded()
+      }
+    }
+    stage += 1
+    replyDeadline = CACurrentMediaTime() + 5
+    DispatchQueue.main.async { self.next() }
+  }
+  private func fittedSheet(_ host: SessionView) {
+    if stage == 0 {
+      press("Open fitted sheet")
+    } else {
+      guard
+        let nav = host.window?.rootViewController?.presentedViewController
+          as? UINavigationController,
+        let sheet = nav.sheetPresentationController, let page = nav.topViewController,
+        let close = button("Close sheet"), let resize = button("Resize sheet")
+      else {
+        check(false, "missing fitted sheet")
+        finish()
+        return
+      }
+      let safe = page.view.safeAreaLayoutGuide.layoutFrame
+      let edge = close.convert(close.bounds, to: page.view).maxY
+      let height: CGFloat = (3...6).contains(stage) ? 288 : 240
+      let large = stage == 5
+      check(host.viewportCover == (stage >= 9), "window fit")
+      check(nav.isNavigationBarHidden == (stage == 4), "sheet bar")
+      check(large == (sheet.selectedDetentIdentifier == .large), "sheet selection")
+      let start = resize.convert(resize.bounds, to: page.view).minY
+      check(
+        abs(edge - start - height) < 0.5 && start >= safe.minY - 0.5,
+        "body from \(start) to \(edge) in \(safe)")
+      check(
+        large ? safe.height > height : abs(edge - safe.maxY) < 0.5,
+        "guide \(safe) edge \(edge) page \(page.view.bounds) nav \(nav.view.safeAreaInsets)")
+      switch stage {
+      case 1: page.additionalSafeAreaInsets = .init(top: 9, left: 13, bottom: 17, right: 0)
+      case 2, 6: press("Resize sheet")
+      case 3: press("Toggle sheet bar")
+      case 4:
+        press("Toggle sheet bar")
+        sheet.selectedDetentIdentifier = .large
+      case 5: sheet.selectedDetentIdentifier = sheet.detents.first?.identifier
+      case 7: page.additionalSafeAreaInsets.bottom = 0
+      case 8: press("Cover window")
+      case 9: page.additionalSafeAreaInsets.bottom = 17
+      case 10: nav.additionalSafeAreaInsets.bottom = 11
+      case 11: page.additionalSafeAreaInsets = .zero
+      case 12: nav.additionalSafeAreaInsets = .zero
+      default:
+        finish()
+        return
+      }
+    }
+    stage += 1
+    DispatchQueue.main.asyncAfter(deadline: .now() + (stage == 1 ? 0.8 : 0.4)) { self.next() }
+  }
   private var sheetReference: UIScrollView?
+  private func checkDetent(
+    _ page: UIViewController, _ sheet: UISheetPresentationController, large: Bool
+  ) {
+    // Scrolling can collapse the title without changing the detent.
+    let medium = geometry[0]["container"] as! CGFloat
+    let height = page.view.bounds.height
+    let sizeMatches = large ? height > medium + 50 : abs(height - medium) < 0.5
+    check(
+      sizeMatches && sheet.selectedDetentIdentifier == (large ? .large : .medium),
+      "sheet height \(height), medium \(medium), selected \(String(describing: sheet.selectedDetentIdentifier))"
+    )
+  }
   private func sheetReading(_ host: SessionView, _ sample: String) {
     let atEnd = sample == "sheet-end"
     let startsCovered = atEnd || sample == "sheet-covered"
@@ -795,14 +926,11 @@ final class NavigationChecks {
         abs(list.contentOffset.y - reference.contentOffset.y) < 0.5,
         "sheet offset \(list.contentOffset.y), UIKit \(reference.contentOffset.y)")
       geometry.append([
-        "height": safe.height, "offset": list.contentOffset.y,
+        "container": page.view.bounds.height, "height": safe.height, "offset": list.contentOffset.y,
         "native": reference.contentOffset.y, "bottom": page.view.safeAreaInsets.bottom,
       ])
       if stage >= 5 {
-        let initial = geometry[0]["height"] as! CGFloat
-        check(
-          (safe.height > initial + 50) == large
-            && sheet.selectedDetentIdentifier == (large ? .large : .medium), "sheet detent")
+        checkDetent(page, sheet, large: large)
       }
       switch stage {
       case 2:
@@ -826,6 +954,11 @@ final class NavigationChecks {
       press("Sheet bar")
       return
     }
+    if stage == 3 {
+      // Let the large title collapse before measuring the end of the document.
+      list.contentOffset.y = 240
+      return
+    }
     let frame = list.convert(list.bounds, to: page.view)
     let top = page.view.safeAreaInsets.top
     let padding = first.convert(first.bounds, to: list).minY
@@ -839,7 +972,7 @@ final class NavigationChecks {
     func end(_ scroll: UIScrollView) -> CGFloat {
       scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
     }
-    if stage == 3 {
+    if stage == 4 {
       let reference = UIScrollView(frame: frame)
       reference.isUserInteractionEnabled = false
       reference.contentSize = CGSize(width: frame.width, height: 1600)
@@ -857,7 +990,7 @@ final class NavigationChecks {
     }
     let reference = sheetReference!
     let changes: [CGFloat] = [0, 12, 48, 12, 0]
-    let step = stage - 4
+    let step = stage - 5
     if step >= 0 {
       let index = step % changes.count
       let distance = end(list) - list.contentOffset.y
@@ -941,11 +1074,7 @@ final class NavigationChecks {
     let marker = first.convert(first.bounds, to: list).minY
     let offset: CGFloat = stage < 5 ? 0 : 240
     if stage >= 4 {
-      let large = stage < 8
-      let initial = geometry[0]["height"] as! CGFloat
-      check(
-        (safe.height > initial + 50) == large
-          && sheet.selectedDetentIdentifier == (large ? .large : .medium), "bar test detent")
+      checkDetent(page, sheet, large: stage < 8)
     }
     check(
       (page.navigationItem.scrollEdgeAppearance != nil) == clear
@@ -958,7 +1087,8 @@ final class NavigationChecks {
       abs(list.contentOffset.y - offset) < 0.5 && abs(list.adjustedContentInset.top) < 0.5
         && abs(list.adjustedContentInset.bottom) < 0.5, "sheet moved or cleared the row twice")
     geometry.append([
-      "top": top, "marker": marker, "height": safe.height, "offset": list.contentOffset.y,
+      "top": top, "marker": marker, "container": page.view.bounds.height, "height": safe.height,
+      "offset": list.contentOffset.y,
     ])
     switch stage {
     case 2, 5, 6, 8: toggle.sendActions(for: .touchUpInside)

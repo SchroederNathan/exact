@@ -287,6 +287,13 @@ pub fn final_check(source: &str) -> Result<Selectors, String> {
 /// matches many elements, called many times, multiplies into the visit list.
 pub const MAX_VISITS: usize = 1 << 16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AhemLoad {
+    Unavailable,
+    FontsReady,
+    CheckAtLoad,
+}
+
 pub struct Document<'a> {
     pub rules: Vec<Rule>,
     pub elements: Vec<DomNode>,
@@ -298,7 +305,7 @@ pub struct Document<'a> {
     pub grid_resize: Option<mutations::GridResize>,
     pub harness_tests: usize,
     pub calls: usize,
-    pub loads_ahem: bool,
+    pub ahem: AhemLoad,
     pub inline_call: bool,
     html: &'a Html,
 }
@@ -330,15 +337,30 @@ pub fn default_display(name: &str) -> Option<Display> {
         "html" | "body" | "div" | "p" | "section" | "article" | "main" | "header" | "footer"
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" | "hr" => Display::Block,
-        "span" | "a" | "br" | "code" | "img" | "canvas" | "svg" | "container" | "item" => {
-            Display::Inline
-        }
+        _ if crate::replaced::is_replaced_tag(name) => Display::Inline,
+        "span" | "a" | "br" | "code" | "container" | "item" => Display::Inline,
         _ => return None,
     })
 }
 
 pub fn metadata(name: &str) -> bool {
     default_display(name) == Some(Display::None)
+}
+
+fn desktop_viewport(content: &str) -> bool {
+    let mut width = false;
+    let mut scale = false;
+    for part in content.split(',') {
+        let Some((key, value)) = part.split_once('=') else {
+            return false;
+        };
+        match (key.trim_ascii(), value.trim_ascii()) {
+            ("width", "device-width") if !width => width = true,
+            ("initial-scale", "1") if !scale => scale = true,
+            _ => return false,
+        }
+    }
+    width && scale
 }
 
 fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), String> {
@@ -368,12 +390,43 @@ fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), Strin
             return Ok(());
         }
         if crate::replaced::allowed_svg_child(name) {
+            // HTML parsing resumes inside SVG title and desc. Their children
+            // can have HTML display values even without a rendered box.
+            if matches!(name, "title" | "desc") && element.child_elements().next().is_some() {
+                return Err("SVG content".into());
+            }
+            if element.value().attrs().any(|(key, _)| {
+                !matches!(
+                    key,
+                    "x" | "y"
+                        | "width"
+                        | "height"
+                        | "rx"
+                        | "ry"
+                        | "cx"
+                        | "cy"
+                        | "r"
+                        | "x1"
+                        | "x2"
+                        | "y1"
+                        | "y2"
+                        | "points"
+                        | "d"
+                        | "fill"
+                        | "stroke"
+                )
+            }) {
+                return Err("SVG content".into());
+            }
             return Ok(());
         }
         return Err(format!("element {name}"));
     }
     if ns != "http://www.w3.org/1999/xhtml" || default_display(name).is_none() {
         return Err(format!("element {name}"));
+    }
+    if name == "video" && element.child_elements().next().is_some() {
+        return Err("video content".into());
     }
     for (attribute, value) in element.value().attrs() {
         match (name, attribute) {
@@ -392,7 +445,7 @@ fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), Strin
             (_, "lang") if matches!(value, "" | "en") => (),
             ("html", "xmlns") if value == "http://www.w3.org/1999/xhtml" => (),
             ("img", "src" | "width" | "height" | "alt")
-            | ("canvas", "width" | "height")
+            | ("canvas" | "div", "width" | "height")
             | ("a", "href")
             | ("body", "onload")
             | ("script", "src" | "type")
@@ -400,6 +453,11 @@ fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), Strin
             | ("link", "rel" | "href" | "media" | "type")
             | ("meta", "content" | "assert") => (),
             ("meta", "name") if matches!(value, "assert" | "flags" | "description" | "author") => {
+                ()
+            }
+            ("meta", "name")
+                if value == "viewport" && element.attr("content").is_some_and(desktop_viewport) =>
+            {
                 ()
             }
             ("meta", "charset" | "http-equiv") => (),
@@ -422,7 +480,7 @@ pub fn encoding(source: &str, html: &Html) -> Result<(), String> {
         meta.attr("http-equiv").is_none()
             && meta
                 .attr("charset")
-                .is_none_or(|s| s.eq_ignore_ascii_case("utf-8"))
+                .is_none_or(|s| s.eq_ignore_ascii_case("utf-8") || s.eq_ignore_ascii_case("utf8"))
     };
     let meta = scraper::Selector::parse("meta").unwrap();
     if !html.select(&meta).all(valid) {
@@ -605,7 +663,7 @@ impl<'a> Document<'a> {
             grid_resize: None,
             harness_tests: 0,
             calls: 0,
-            loads_ahem: false,
+            ahem: AhemLoad::Unavailable,
             inline_call: false,
             html,
         };
@@ -657,7 +715,12 @@ impl<'a> Document<'a> {
                         if found.is_empty() || is_setup || when.installs_load_handler() {
                             return Err("script event handler".into());
                         }
-                        load_calls.push((when, found));
+                        let handler = if when.waits_for_fonts() {
+                            When::LoadAndFonts
+                        } else {
+                            When::Load
+                        };
+                        load_calls.push((handler, found));
                     }
                     Err(e) => {
                         if let Some(fn_call) = mutations::parse_onload_fn_call(value) {
@@ -778,7 +841,17 @@ impl<'a> Document<'a> {
             } else {
                 // Check for inline `window.onload = function() { ... }` or `document.fonts.ready.then(() => { ... })` or straight-line body script.
                 let (when, body_str) = unwrap_mutation_script(&source)?;
-                let parsed = mutations::parse_script(body_str, None, style_change_loaded, &result)?;
+                let parsed = if when == When::Here
+                    && body_str.starts_with("test(")
+                    && !style_change_loaded
+                {
+                    let parsed = mutations::resize_test(body_str, &result).ok_or("script")?;
+                    // The enclosing test registers before the checker registers its targets.
+                    result.harness_tests = 1;
+                    parsed
+                } else {
+                    mutations::parse_script(body_str, None, style_change_loaded, &result)?
+                };
                 if !when.installs_load_handler()
                     && (!in_body || last_layout_input.is_some_and(|last| last > script_index))
                 {
@@ -819,7 +892,9 @@ impl<'a> Document<'a> {
             if !last_check_done && !parsed.has_done_call {
                 return Err("checkLayout sequence".into());
             }
-            result.loads_ahem = font_sheet && when.waits_for_fonts();
+            if font_sheet && when.waits_for_fonts() {
+                result.ahem = AhemLoad::FontsReady;
+            }
             if scripts != HARNESS.len() {
                 return Err("script harness order".into());
             }
@@ -841,7 +916,19 @@ impl<'a> Document<'a> {
             inline_time = Some(when);
             calls = found;
         }
-        result.loads_ahem = font_sheet && inline_time.is_some_and(When::waits_for_fonts);
+        if font_sheet && inline_time.is_some_and(When::waits_for_fonts) {
+            result.ahem = AhemLoad::FontsReady;
+        } else if font_sheet
+            && inline_time == Some(When::Load)
+            && result.cascades().any(|rule| {
+                rule.is_ok_and(|c| {
+                    (c.get("grid-template-columns") == Some("subgrid"))
+                        != (c.get("grid-template-rows") == Some("subgrid"))
+                })
+            })
+        {
+            result.ahem = AhemLoad::CheckAtLoad;
+        }
         if scripts != HARNESS.len() {
             return Err("script harness order".into());
         }
@@ -986,12 +1073,15 @@ impl<'a> Document<'a> {
             .map(|element| Cascade::for_element(element, &self.rules))
     }
 
-    pub fn before_cascades(&self) -> impl Iterator<Item = Result<Option<Cascade>, String>> + '_ {
+    pub fn sheet_cascades(
+        &self,
+        subject: css::Subject,
+    ) -> impl Iterator<Item = Result<Option<Cascade>, String>> + '_ {
         self.html
             .root_element()
             .descendants()
             .filter_map(ElementRef::wrap)
-            .map(|element| Cascade::for_before(element, &self.rules))
+            .map(move |element| Cascade::for_subject(element, &self.rules, subject))
     }
 
     pub fn select_indices(&self, selectors: &Selectors) -> Vec<usize> {

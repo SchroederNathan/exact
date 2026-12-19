@@ -49,7 +49,7 @@ impl LayoutJob {
                         continue;
                     }
                     self.state.txn.removed_on_commit.pop();
-                    self.discard_node_caches(key);
+                    self.state.discard_node_caches(key);
                     if let Some((s, _, f)) = self.state.accepted_roots.remove(&key) {
                         self.state.arena.release_space(s);
                         self.state.arena.release(f);
@@ -67,7 +67,7 @@ impl LayoutJob {
                     .is_some_and(|table| table.retire_saved())
                 {
                     if self.drain_turn_releases() {
-                        self.finish_end();
+                        self.clear_txn();
                         return true;
                     }
                     break;
@@ -75,13 +75,6 @@ impl LayoutJob {
             }
         }
         false
-    }
-
-    fn finish_end(&mut self) {
-        if let Some(removed) = &mut self.tree.removed {
-            removed.clear();
-        }
-        self.clear_txn();
     }
 
     fn drain_turn_releases(&mut self) -> bool {
@@ -147,7 +140,7 @@ impl LayoutJob {
                     self.tree.calc.expressions.pop();
                 } else {
                     if self.drain_turn_releases() {
-                        self.finish_end();
+                        self.clear_txn();
                         return Some(replayed);
                     }
                     break;
@@ -268,7 +261,7 @@ impl LayoutJob {
                 if let Some((p, ep)) = parent_epoch {
                     self.restore_epoch_if_live(p, ep);
                 }
-                self.discard_node_caches(key);
+                self.state.discard_node_caches(key);
                 self.restore_root(key, None);
                 if let Some(saved) = displaced {
                     let (old, cache, memo) = *saved;

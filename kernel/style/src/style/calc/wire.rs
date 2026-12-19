@@ -58,7 +58,8 @@ fn node_out(n: &Node, w: &mut Writer) {
             w.u8(1);
             match term {
                 EnvTerm::InputPx => unreachable!("binding inputs exist only during linking"),
-                EnvTerm::Bar(_)
+                EnvTerm::Inline(..)
+                | EnvTerm::Bar(_)
                 | EnvTerm::KeyboardBottom
                 | EnvTerm::LocalRegion(..)
                 | EnvTerm::WindowInset(..)
