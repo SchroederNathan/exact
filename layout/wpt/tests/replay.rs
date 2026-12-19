@@ -150,8 +150,9 @@ mod seeds {
             </div>"#
         );
         let lines = simple("", crate::findings::first_line::GRID);
-        let quirks =
-            simple("", crate::findings::flex_percentages::RATIO).replacen("<!DOCTYPE html>", "", 1);
+        let quirks = |body| simple("", body).replacen("<!DOCTYPE html>", "", 1);
+        let ratio = quirks(crate::findings::flex_percentages::RATIO);
+        let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
         let graphic = simple(
             "",
             r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
@@ -247,10 +248,15 @@ mod seeds {
                     "reading-differs",
                 )
             },
-            same("quirks-flex", quirks.clone(), "pass"),
+            same("quirks-flex", ratio.clone(), "pass"),
             Seed {
                 edit: Some(("<p style=\"", "<p style=\"margin-top:16px;")),
-                ..same("quirks-author-margin", quirks, "reading-differs")
+                ..same("quirks-author-margin", ratio, "reading-differs")
+            },
+            same("quirks-wrappers", wrappers.clone(), "pass"),
+            Seed {
+                edit: Some(("<html ", "<!doctype html><html ")),
+                ..same("lost-quirks-mode", wrappers, "reading-differs")
             },
             same("first-line-grid", lines.clone(), "pass"),
             Seed {

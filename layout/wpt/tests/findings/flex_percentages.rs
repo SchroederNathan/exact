@@ -95,3 +95,71 @@ fn quirks_checks_exclude_other_height_bases_and_case_folding() {
         Outcome::Unsupported(reason) if reason == "quirks mode"
     ));
 }
+
+#[test]
+fn only_a_lone_semicolon_at_stylesheet_eof_can_be_discarded() {
+    let page = COLUMN.replace("</style>", "; \n</style>");
+    assert!(matches!(checked("", &page).outcome, Outcome::Matched));
+    for extra in [
+        "; div { height:7px }",
+        "; {}",
+        "; @media (width = 800px) {}",
+        ";;",
+    ] {
+        let page = COLUMN.replace("</style>", &format!("{extra}</style>"));
+        assert!(
+            matches!(checked("", &page).outcome, Outcome::Unsupported(_)),
+            "{extra}"
+        );
+    }
+}
+
+pub(crate) const WRAPPERS: &str = r#"<style>
+    .row {display:flex;border:3px solid}
+    .row .box {display:inline-block;vertical-align:top;width:36px}
+    </style>
+    Two automatic blocks
+    <div style="height:130px"><div class="row"><div><div><div>
+        <div class="box" id="t" style="height:50%;min-height:7px" data-expected-height="36"></div>
+        <div class="box" style="height:72px"></div>
+    </div></div></div></div></div>"#;
+
+#[test]
+fn a_stretched_item_supplies_the_final_percentage_height_through_auto_blocks() {
+    let run = checked("<!doctype quirks>", WRAPPERS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    let taller = WRAPPERS.replace("height:72px", "height:96px");
+    assert!(matches!(checked("", &taller).outcome, Outcome::Differs(d) if d.got == "48"));
+    let full = WRAPPERS.replace("height:50%", "height:100%");
+    assert!(matches!(checked("", &full).outcome, Outcome::Differs(d) if d.got == "72"));
+    let direct = WRAPPERS
+        .replace("<div><div><div>", "<div>")
+        .replace("</div></div></div>", "</div>");
+    assert!(matches!(checked("", &direct).outcome, Outcome::Matched));
+}
+
+#[test]
+fn the_unmeasured_space_cannot_choose_a_line_or_a_checked_width() {
+    for page in [
+        WRAPPERS.replace("width:36px", "width:480px"),
+        WRAPPERS.replace("top", "baseline"),
+        WRAPPERS.replace("display:flex", "display:flex;align-items:start"),
+        WRAPPERS.replace("height:72px", "height:8px"),
+        WRAPPERS.replace("height:130px", "height:130px;width:48px"),
+        WRAPPERS.replace("height:130px", "height:130px;font-size:40px"),
+        WRAPPERS.replace("<div><div><div>", "<div><div style='padding:2px'><div>"),
+        WRAPPERS.replace("<div><div><div>", "<div><div>text<div>"),
+        WRAPPERS.replace(
+            "<div><div><div>",
+            "<div><div><div data-expected-width='72'>",
+        ),
+        WRAPPERS.replace("class=\"row\"", "class=\"row\" data-expected-height=\"78\""),
+    ] {
+        let run = checked("", &page);
+        assert!(
+            matches!(run.outcome, Outcome::Unsupported(_)),
+            "{:?} for {page}",
+            run.outcome
+        );
+    }
+}

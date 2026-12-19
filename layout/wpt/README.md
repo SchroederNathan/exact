@@ -84,11 +84,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   mode and the browser’s default paragraph margins in the replay. Require
   lowercase IDs, classes and selectors because quirks mode folds ASCII
   case. Exclude attribute selectors, later-sibling dependencies, generated
-  boxes and mutations. One checker call may measure border-box sizes of
-  static horizontal flex containers and their empty or replaced items.
-  Only items can use percentage heights and bounds. An automatic flex
-  container stops the [percentage height search](https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk)
+  boxes and mutations. For direct items, one checker call may measure the
+  border-box sizes of static horizontal flex containers and their empty or
+  replaced items. Only the items can use percentage heights and bounds.
+  An automatic-height flex container stops the
+  [percentage height search](https://quirks.spec.whatwg.org/#the-percentage-height-calculation-quirk)
   before it reaches the root and body, whose sizes can depend on the viewport.
+
+  Inside a single stretched row item, automatic blocks can pass the item’s
+  final height down to top-aligned inline blocks. Require unstyled wrappers
+  and check only the inline blocks’ border-box heights. A fixed-height peer
+  must cover the default line strut. The fixed widths must fit in one row
+  even with one em for every gap. Body labels and spaces can then move the
+  boxes without changing their heights. Both browser pages keep all text.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
@@ -147,7 +155,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   literal and An+B nth positions, and comma lists.
   [Selectors 4 §§6, 13, 15](https://www.w3.org/TR/selectors-4/#structural-pseudos)
   CSS whitespace is space, tab, LF, CR, or form feed. A rule supplies declarations
-  only when its selector matches an element. Unmodelled selectors, applicable
+  only when its selector matches an element. A lone semicolon at the end of
+  a sheet cannot form a rule ([CSS Syntax §5.4.3](https://www.w3.org/TR/css-syntax-3/#consume-qualified-rule)).
+  Refuse one before another selector because it can invalidate the next rule.
+  Unmodelled selectors, applicable
   declarations and inline declarations are refused by name. Before ranking
   declarations, the converter discards a literal `left` or `right` on
   `align-self` or its `-webkit-` alias. These keywords are valid on

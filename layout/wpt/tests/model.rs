@@ -113,6 +113,7 @@ mod trim;
 
 pub struct Case {
     tree: SimpleTree,
+    quirks_percentage_heights: bool,
     buttons: BTreeMap<NodeKey, bool>,
     pub unverified_rows: Vec<usize>,
     pub nodes: Vec<NodeKey>,
@@ -411,27 +412,7 @@ fn compute(
                 _ => unreachable!(),
             },
         );
-        // Quirks mode discards a leading paragraph's default top margin
-        // at the body edge. An explicit author margin would move the body.
-        if matches!(name, "body" | "figure" | "pre")
-            || name == "p" && !doc.quirks
-            || heading.is_some()
-        {
-            for (index, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
-                let key = format!("margin-{side}");
-                if !rules.contains_key(&key) {
-                    let value = match name {
-                        "body" => "8px".into(),
-                        "figure" if index % 2 == 1 => "40px".into(),
-                        _ if index % 2 == 0 => {
-                            format!("{}px", size * heading.map_or(1., |(_, margin)| margin))
-                        }
-                        _ => "0px".into(),
-                    };
-                    emit(&key, &value);
-                }
-            }
-        }
+        flow::default_margins(name, doc.quirks, size, &rules, &mut emit);
         if name == "pre" && get("white-space").is_none() {
             emit("white-space", "pre");
         }
@@ -1010,11 +991,10 @@ pub fn convert_with_overrides(
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
-    if doc.quirks && !flex_percentages::local_sizes(doc, &styles, &computed) {
-        return Err("quirks mode".into());
-    }
     let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
     let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
+    let quirks_percentage_heights =
+        flex_percentages::inherit_height_basis(doc, &styles, &computed, &mut independent_text)?;
     independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
     if formatted.lines.is_empty() {
         independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
@@ -1080,6 +1060,7 @@ pub fn convert_with_overrides(
     });
     Ok(Case {
         tree,
+        quirks_percentage_heights,
         buttons,
         unverified_rows,
         nodes,
@@ -1439,6 +1420,7 @@ impl Case {
             Solver::Block => Some(Ok(Box::new(
                 exact_layout_block::BlockFrame::new(&question.kind)
                     .with_block_alignment()
+                    .with_quirks_percentage_heights(self.quirks_percentage_heights)
                     .with_font_services(Box::new(metrics.clone())),
             ))),
             Solver::Flex => controls::frame(&self.buttons, question, flex),

@@ -461,7 +461,14 @@ pub fn sheet(source: &str) -> Result<(bool, Vec<Rule>), String> {
         ahem = true;
     }
     let mut rules = Rules::default();
-    for parsed in StyleSheetParser::new(&mut parser, &mut rules) {
+    let mut sheet = StyleSheetParser::new(&mut parser, &mut rules);
+    while let Some(parsed) = sheet.next() {
+        // CSS Syntax §5.4.3 discards a qualified rule without a block
+        // at EOF. Earlier semicolons can be part of the next prelude.
+        if matches!(&parsed, Err((_, tail, _)) if tail.trim_matches(space) == ";" && sheet.input.is_exhausted())
+        {
+            break;
+        }
         parsed.map_err(|(error, source, _)| match error.kind {
             cssparser::ParseErrorKind::Custom(reason) => reason,
             _ => format!(
