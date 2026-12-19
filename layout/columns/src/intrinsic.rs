@@ -55,10 +55,11 @@ impl Intrinsic {
             .max(width.unwrap_or(0))
             .saturating_mul(count)
             .saturating_add(gaps);
-        Ok(metrics.inline_contribution(MinMaxSizes {
+        let sizes = MinMaxSizes {
             min_content: unit(min),
             max_content: unit(max.max(min)),
-        }))
+        };
+        Ok(metrics.inline_contribution_for(style, &space, calc, sizes)?)
     }
 }
 

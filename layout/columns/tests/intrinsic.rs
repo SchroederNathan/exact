@@ -218,14 +218,23 @@ fn a_contained_inner_width_replaces_the_whole_column_set() {
     exact_layout_columns::register_columns(&mut registry);
     let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
     assert_eq!(width(&mut job, root), px(110));
-    for (inner, maximum, expected) in [
-        (Some(42), LengthValue::Auto, 46),
-        (Some(42), LengthValue::Px(27.), 31),
-        (Some(0), LengthValue::Auto, 4),
-        (None, LengthValue::Auto, 110),
+    let min = LengthValue::Keyword(SizeKeyword::MinContent);
+    let max = LengthValue::Keyword(SizeKeyword::MaxContent);
+    let auto = LengthValue::Auto;
+    for (inner, preferred, maximum, expected) in [
+        (Some(42), auto, auto, 46),
+        (Some(42), auto, LengthValue::Px(27.), 31),
+        (Some(0), auto, auto, 4),
+        (None, auto, auto, 110),
+        (None, auto, min, 4),
+        (None, max, auto, 110),
+        (None, min, auto, 4),
+        (Some(42), min, auto, 46),
+        (Some(42), LengthValue::Px(93.), max, 46),
     ] {
         let mut style = style.clone();
         style.size_containment.as_mut().unwrap().inline = inner.map(px);
+        style.size[0] = preferred;
         style.max_size[0] = maximum;
         assert_eq!(
             job.write(move |t| t.set_style(child, style)),

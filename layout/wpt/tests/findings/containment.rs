@@ -225,6 +225,24 @@ fn the_explicit_inner_width_overrides_the_whole_column_set() {
 }
 
 #[test]
+fn intrinsic_width_limits_fit_the_contained_column_set() {
+    for (declaration, width) in [
+        ("width:min-content", "0"),
+        ("width:max-content", "106"),
+        ("width:fit-content", "106"),
+        ("max-width:min-content", "0"),
+        ("width:18px;min-width:max-content", "106"),
+        ("width:130px;max-width:fit-content", "106"),
+    ] {
+        let page = COLUMNS.replace("display:", &format!("{declaration};display:"));
+        admit(&page.replace("106", width), CHECK);
+        let overridden = page.replace("none", "42px");
+        assert!(matches!(fixture(&overridden, CHECK, HARNESS).outcome,
+            Outcome::Differs(d) if d.got == "42"));
+    }
+}
+
+#[test]
 fn column_intrinsics_need_a_contained_empty_box_and_fixed_tracks() {
     for outside in [
         COLUMNS.replace("contain:size;", ""),

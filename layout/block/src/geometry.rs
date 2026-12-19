@@ -374,7 +374,9 @@ impl Metrics {
         self.fit_inline(style, space, calc, intrinsic)
     }
 
-    pub(crate) fn fit_inline(
+    /// Fit the intrinsic border-box range to the inline offer, preferred size
+    /// and bounds. The input range excludes the box's own size constraints.
+    pub fn fit_inline(
         &self,
         style: &BoxStyle,
         space: &ConstraintSpace,

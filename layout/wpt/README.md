@@ -211,9 +211,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   An empty size-contained inline block can have columns. Require a
   positive count, a column width of at least 1 px and a pixel or
   `normal` gap. The column solver measures three 32 px columns with
-  two 5 px gaps at 106 px. With `contain-intrinsic-width: 42px`, the
-  entire column set contributes 42 px. An explicit zero removes the
-  contribution, while `none` keeps the 106 px.
+  two 5 px gaps at 106 px for `max-content` and 0 px for `min-content`.
+  With `contain-intrinsic-width: 42px`, the entire column set contributes
+  42 px at both limits. An explicit zero sets both limits to zero.
   [CSS Multi-column Layout 1 §3](https://drafts.csswg.org/css-multicol-1/#the-number-and-width-of-columns)
 - **Empty controls.** A default text `input`, `textarea` or `button` can be
   measured alone in a fixed-size, top-aligned inline block directly inside
