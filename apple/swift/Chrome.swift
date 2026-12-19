@@ -401,8 +401,7 @@ extension SessionView {
       let previous = entries.dropLast().last, controllers[previous.visit] === page
     else { return }
     let hidden = barHidden(previous, depth: entries.count - 1)
-    guard nav.isNavigationBarHidden != hidden else { return }
-    // The stack can leave its tab before a cancelled swipe returns to the departing page.
+    // A second swipe can start while UIKit still shows the first swipe’s destination bar.
     if let change = nav.transitionCoordinator, change.initiallyInteractive || change.isInteractive {
       guard let from = change.viewController(forKey: .from), let origin = entries.last,
         change.animate(
@@ -421,6 +420,12 @@ extension SessionView {
                 : self.snapshot?.entries.first { $0.visit == origin.visit }
               guard let page, page.visit == origin.visit else { return }
               let restoreHidden = self.barHidden(page, depth: nav.viewControllers.count)
+              if self.navigation[outlet] === nav,
+                deferPendingNavigationBarHidden(
+                  self, outlet: outlet, column: 0, hidden: restoreHidden)
+              {
+                return
+              }
               if nav.isNavigationBarHidden != restoreHidden {
                 nav.setNavigationBarHidden(restoreHidden, animated: false)
               }
@@ -430,7 +435,9 @@ extension SessionView {
           })
       else { return }
     }
-    nav.setNavigationBarHidden(hidden, animated: animated)
+    if nav.isNavigationBarHidden != hidden {
+      nav.setNavigationBarHidden(hidden, animated: animated)
+    }
   }
 
   @discardableResult private func bindChromeBackItem(
@@ -710,7 +717,7 @@ extension SessionView {
   private func scrollEnd(_ reader: UIScrollView) -> CGFloat {
     reader.contentSize.height + reader.adjustedContentInset.bottom - reader.bounds.height
   }
-  private func applyBar(
+  func applyBar(
     _ nav: UINavigationController, _ entries: [ExactSceneEntry], _ s: Snapshot,
     column: Bool = false, deferHidden: (Bool) -> Bool = { _ in false }
   ) {

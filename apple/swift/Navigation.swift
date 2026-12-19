@@ -421,7 +421,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     awaitInteractiveCoordinator(
       coordinator, on: nav,
       isActive: { [weak self] in self?.interactiveChromeCoords[navId] == coordId },
-      completion: { [weak self, weak nav] cancelled, from, to in
+      completion: { [weak self, weak nav] cancelled, from, _ in
         guard let self, interactiveChromeCoords[navId] == coordId else { return }
         interactiveChromeCoords[navId] = nil
         let pending = pendingBar(modal)
@@ -434,17 +434,23 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           return
         }
         guard let hidden = self[keyPath: pending].removeValue(forKey: key),
-          snapshot != nil, !installing
+          let scene = snapshot, !installing
         else { return }
-        if cancelled, !modal, let from, nav.topViewController !== from { return }
-        if !cancelled, transitionAwaitsBack(nav, from: from, to: to) { return }
+        // A presentation can lend multiple stacks its coordinator. Resume only its registered bar.
+        let current =
+          modal
+          ? modalEntryGroups().first { $0.group == key }?.entries
+          : primaryPopEntries(key)
+        // A completed Back can still be waiting on the route revision.
+        guard let entries = current, let top = entries.last, let owner = controllers[top.visit],
+          owner === nav.topViewController
+        else { return }
         UIView.performWithoutAnimation {
           #if NAV_CHROME
-            if modal {
-              self.applyModalChrome()
-            } else {
-              self.applyNavigationChrome(changed: true, coverage: [])
+            self.applyBar(nav, entries, scene, column: !modal) {
+              self.deferBarHidden($0, key: key, modal: modal)
             }
+            if modal { scheduleModalBoundsSyncHook(self) }
           #else
             if cancelled || from == nil || nav.topViewController === from,
               nav.isNavigationBarHidden != hidden
@@ -1264,6 +1270,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     postBack(outlet)
   }
 
+  private func primaryPopEntries(_ outlet: UInt32) -> [ExactSceneEntry] {
+    entriesForPop(outlet, column: splitColumnCount(outlet) > 1 ? 0 : nil)
+  }
+
   func popStack(_ navigationController: UINavigationController) -> (
     UInt32, [ExactSceneEntry]
   )? {
@@ -1273,7 +1283,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
     guard modalEntryGroups().isEmpty else { return nil }
     if let outlet = navigation.first(where: { $0.value === navigationController })?.key {
-      return (outlet, entriesForPop(outlet, column: splitColumnCount(outlet) > 1 ? 0 : nil))
+      return (outlet, primaryPopEntries(outlet))
     }
     guard let owner = splitColumnOwner(navigationController) else { return nil }
     return (owner.outlet, entriesForPop(owner.outlet, column: owner.column))

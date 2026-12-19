@@ -434,8 +434,14 @@ struct PrePushAndInsetProbeMain {
       check(item.routeBackAction === action, "a button rebuild discarded the Back guard")
     }
 
+    func nextMainTurn() async {
+      await withCheckedContinuation { next in
+        DispatchQueue.main.async { next.resume() }
+      }
+    }
     func checkNativeBack(
       interactive: Bool, switchTab: Bool, rootHidden: Bool, cancel: Bool = false,
+      publish: Bool = true, retry: Bool = false, present: Bool = false, removeChrome: Bool = false,
       replace: Bool = false, revise: Bool = false, diverge: Bool = false, leaveAfter: Bool = false
     ) async {
       let page = UIViewController()
@@ -462,7 +468,7 @@ struct PrePushAndInsetProbeMain {
       check(nav.lastAnimation == true, "native Back did not follow the UIKit transition")
       if revise { scene.chromes[20]?.bar = rootHidden ? 2 : 1 }
       if diverge { scene.entries = [home] }
-      session.applyNavigationChrome(changed: true, coverage: [])
+      if publish { session.applyNavigationChrome(changed: true, coverage: []) }
       check(nav.isNavigationBarHidden == rootHidden, "a revision undid the native Back transition")
       if switchTab {
         session.switchPrimaryNavigation(outlet: 100, to: UINavigationController())
@@ -478,40 +484,164 @@ struct PrePushAndInsetProbeMain {
           nav.isNavigationBarHidden == rootHidden, "bar changed before UIKit restored its owner")
         if cancel && !replace { nav.setViewControllers([page, leaving], animated: false) }
       }
-      nav.transition = nil
       nav.edgeRestored = false
       change.completions.forEach { $0(change) }
+      nav.transition = nil
       if cancel {
         check(
           !nav.edgeRestored && nav.isNavigationBarHidden == rootHidden,
           "cancelled Back wrote the bar before UIKit finished restoring it")
+        // UIKit can write the destination visibility as completion unwinds.
+        nav.setNavigationBarHidden(rootHidden, animated: false)
         if leaveAfter { scene.entries = [home] }
-        await withCheckedContinuation { next in
-          DispatchQueue.main.async { next.resume() }
+        if removeChrome { scene.chromes[20] = nil }
+        if retry || present {
+          let next = BackTransition(
+            from: retry ? leaving : UIViewController(), to: retry ? page : nav, interactive: true)
+          nav.transition = next
+          if retry {
+            nav.setViewControllers([page], animated: false)
+            session.navigationController(nav, willShow: page, animated: true)
+          }
+          await nextMainTurn()
+          check(
+            nav.isNavigationBarHidden == rootHidden, "a cancelled Back overwrote a new transition")
+          next.isCancelled = true
+          next.changes.forEach { $0(next) }
+          if retry { nav.setViewControllers([page, leaving], animated: false) }
+          next.completions.forEach { $0(next) }
+          nav.transition = nil
+          nav.setNavigationBarHidden(rootHidden, animated: false)
         }
+        await nextMainTurn()
+      }
+      if removeChrome {
+        check(!nav.isNavigationBarHidden, "cancelled Back ignored the current depth without chrome")
+        return
       }
       if revise || diverge || leaveAfter {
         check(nav.isNavigationBarHidden == rootHidden, "cancelled Back revived an obsolete bar")
         return
       }
       if cancel && !replace {
-        check(nav.edgeRestored == rootHidden, "cancelled Back missed the restored scroll edge")
+        check(
+          nav.edgeRestored == rootHidden,
+          rootHidden
+            ? "cancelled Back missed the restored scroll edge"
+            : "cancelled Back requested a hidden scroll edge")
         check(!nav.barNeedsLayout, "cancelled Back left the destination safe area in place")
       }
       check(
         nav.isNavigationBarHidden == (cancel && !replace ? !rootHidden : rootHidden),
-        switchTab
-          ? "tab switch lost cancelled Back recovery" : "the bar was wrong at Back completion")
+        retry
+          ? "a second cancelled Back lost its bar"
+          : switchTab
+            ? "tab switch lost cancelled Back recovery" : "the bar was wrong at Back completion")
+    }
+    func checkInheritedCancellation(hidden: Bool, replaceModal: Bool = false) async {
+      let page = UIViewController()
+      let nav = PopNav(rootViewController: page)
+      let session = SessionView()
+      let scene = Snapshot()
+      var entry = home
+      if replaceModal {
+        entry.modal_group = 5
+        session.modals.navigation[5] = nav
+        session.modals.outlets[5] = 100
+      } else {
+        session.navigation[100] = nav
+      }
+      scene.entries = [entry]
+      scene.chromes[10] = ExactSceneChrome(node: 10, bar: hidden ? 2 : 1)
+      session.controllers = [1: page]
+      session.snapshot = scene
+      nav.setNavigationBarHidden(!hidden, animated: false)
+      // A child navigation controller can inherit its presenter’s coordinator.
+      let change = BackTransition(from: UIViewController(), to: nav, interactive: true)
+      nav.transition = change
+      session.applyNavigationChrome(changed: true, coverage: [])
+      check(nav.isNavigationBarHidden != hidden, "an inherited transition lost its deferral")
+      if replaceModal { nav.setViewControllers([UIViewController()], animated: false) }
+      change.isCancelled = true
+      change.changes.forEach { $0(change) }
+      change.completions.forEach { $0(change) }
+      nav.transition = nil
+      await nextMainTurn()
+      check(
+        nav.isNavigationBarHidden == (replaceModal ? !hidden : hidden),
+        replaceModal
+          ? "a cancelled presentation changed a replaced modal stack"
+          : "a cancelled presentation lost the pending bar")
+    }
+    func checkSharedCoordinator(hidden: Bool, replacePrimary: Bool, cancel: Bool) async {
+      let root = UIViewController()
+      let page = UIViewController()
+      let nav = PopNav(rootViewController: root)
+      let modal = PopNav(rootViewController: page)
+      let session = SessionView()
+      let scene = Snapshot()
+      var sheet = detail
+      sheet.modal_group = 5
+      scene.entries = [home, sheet]
+      scene.chromes[10] = ExactSceneChrome(node: 10, bar: hidden ? 2 : 1)
+      scene.chromes[20] = ExactSceneChrome(node: 20, bar: hidden ? 2 : 1)
+      session.controllers = [1: root, 2: page]
+      session.navigation[100] = nav
+      session.modals.navigation[5] = modal
+      session.modals.outlets[5] = 100
+      session.snapshot = scene
+      let change = BackTransition(from: modal, to: nav, interactive: true)
+      for candidate in [nav, modal] {
+        candidate.setNavigationBarHidden(!hidden, animated: false)
+        candidate.transition = change
+      }
+      session.applyNavigationChrome(changed: true, coverage: [])
+      let replaced = replacePrimary ? nav : modal
+      let unchanged = replacePrimary ? modal : nav
+      replaced.setViewControllers([UIViewController()], animated: false)
+      change.isCancelled = cancel
+      change.changes.forEach { $0(change) }
+      change.completions.forEach { $0(change) }
+      nav.transition = nil
+      modal.transition = nil
+      await nextMainTurn()
+      check(
+        unchanged.isNavigationBarHidden == hidden,
+        "a shared coordinator lost the owner's pending update")
+      check(
+        replaced.isNavigationBarHidden != hidden,
+        cancel
+          ? "a sibling replayed onto a replaced bar"
+          : "a completed presentation changed a replaced bar")
     }
     for hidden in [false, true] {
+      await checkNativeBack(
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, publish: false,
+        removeChrome: true)
+      for cancel in [true, false] {
+        await checkSharedCoordinator(hidden: hidden, replacePrimary: false, cancel: cancel)
+        await checkSharedCoordinator(hidden: hidden, replacePrimary: true, cancel: cancel)
+      }
+      await checkInheritedCancellation(hidden: hidden)
+      await checkInheritedCancellation(hidden: hidden, replaceModal: true)
+      await checkNativeBack(
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, publish: false,
+        retry: true)
+      await checkNativeBack(
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, publish: false,
+        present: true)
+      await checkNativeBack(
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, publish: false)
       for switched in [false, true] {
         await checkNativeBack(
           interactive: true, switchTab: switched, rootHidden: hidden, cancel: true, revise: true)
       }
       await checkNativeBack(
-        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, diverge: true)
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, publish: false,
+        diverge: true)
       await checkNativeBack(
-        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, leaveAfter: true)
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, publish: false,
+        leaveAfter: true)
       await checkNativeBack(interactive: false, switchTab: false, rootHidden: hidden)
       await checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden)
       await checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden, cancel: true)
