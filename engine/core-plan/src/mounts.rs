@@ -61,6 +61,7 @@ struct Calls<'p> {
     entries: BTreeMap<ArmsId, Entries<'p>>,
     outlets: BTreeMap<ComponentDefsId, Vec<&'p ComponentSlotsRow>>,
     carriers: OnceCell<Vec<bool>>,
+    linked: RefCell<BTreeMap<(ArmsId, ComponentDefsId), bool>>,
     forwarding: RefCell<BTreeMap<(ArmsId, ComponentDefsId), Vec<&'p ComponentUsesRow>>>,
 }
 
@@ -90,6 +91,14 @@ impl<'p> Calls<'p> {
         if p.frame_cut(Some(start), Some(body)).is_some() {
             return true;
         }
+        *self
+            .linked
+            .borrow_mut()
+            .entry((start, owner))
+            .or_insert_with(|| self.reaches(p, start, body))
+    }
+
+    fn reaches(&self, p: &Plan, start: ArmsId, body: ArmsId) -> bool {
         let mut seen = BTreeSet::new();
         let mut stack = vec![start];
         while let Some(arm) = stack.pop() {
@@ -120,7 +129,7 @@ pub(super) struct Mounts<'p, const SELECT: u32> {
     pub plan: &'p Plan,
     calls: OnceCell<Calls<'p>>,
     #[cfg(test)]
-    pub body_visits: core::cell::Cell<usize>,
+    body_visits: core::cell::Cell<usize>,
 }
 
 impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
@@ -147,7 +156,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         if p.component_defs.is_empty() || n.arm.is_none() {
             return true;
         }
-        if SELECT & crate::COMPONENTS == 0 {
+        if const { SELECT & crate::COMPONENTS == 0 } {
             return false;
         }
         let root = core::iter::successors(n.arm, |&a| p.region(p.arm(a).region).arm)
@@ -210,8 +219,11 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
             if const { SELECT & crate::COMPONENTS == 0 } {
                 continue;
             }
-            // A single lookup without outlets needs only the matching calls.
-            if p.component_slots.is_empty() && self.calls.get().is_none() {
+            // A single lookup without fills needs only the matching calls.
+            if self.calls.get().is_none()
+                && (p.component_slots.is_empty()
+                    || !p.component_use_frames.iter().any(|f| f.slot_arm.is_some()))
+            {
                 for u in &p.component_uses {
                     if p.component_def(u.def).arm == arm {
                         stack.push((u.parent, u.arm, None, pending));
@@ -277,3 +289,7 @@ impl<'p, const SELECT: u32> Mounts<'p, SELECT> {
         out
     }
 }
+
+#[cfg(test)]
+#[path = "mounts_tests.rs"]
+mod tests;
