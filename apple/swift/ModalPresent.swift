@@ -233,16 +233,17 @@ import UIKit
     afterDismiss: @escaping @MainActor () -> Void
   ) {
     guard shouldProceed() else { return }
-    var finished = false
-    let finishOnce: @MainActor () -> Void = {
-      guard !finished else { return }
-      finished = true
-      afterDismiss()
+    // Synchronous dismissal can invoke its completion before returning to the caller.
+    func once(_ action: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+      var pending: (@MainActor () -> Void)? = action
+      return {
+        let run = pending
+        pending = nil
+        run?()
+      }
     }
-    guard let presenter = nav.presentingViewController else {
-      finishOnce()
-      return
-    }
+    let finishOnce = once(afterDismiss)
+    guard let presenter = nav.presentingViewController else { return finishOnce() }
     let chain = Array(sequence(first: nav as UIViewController, next: \.presentedViewController))
     let step: @MainActor (Int) -> Void = { [weak self, weak nav] left in
       guard let self, let nav, shouldProceed() else { return }
@@ -259,13 +260,10 @@ import UIKit
         exhaustedMessage:
           "modal dismissal transition did not settle after \(modalRetryLimit) retries; inspect stuck presentation",
         onExhausted: {
-          if let presenter = nav.presentingViewController {
-            if !nav.isBeingDismissed { beforeSyncDismiss?() }
-            presenter.dismiss(animated: false) { finishOnce() }
-            if nav.presentingViewController != nil { finishOnce() }
-          } else {
-            finishOnce()
-          }
+          guard let presenter = nav.presentingViewController else { return finishOnce() }
+          if !nav.isBeingDismissed { beforeSyncDismiss?() }
+          presenter.dismiss(animated: false) { finishOnce() }
+          if nav.presentingViewController != nil { finishOnce() }
         },
         retry: { [weak nav] cancelled in
           guard let nav, shouldProceed() else { return }
@@ -301,12 +299,7 @@ import UIKit
     if let fullScreen = chain.dropFirst().last(where: { $0.modalPresentationStyle == .fullScreen }),
       let childPresenter = fullScreen.presentingViewController
     {
-      var continued = false
-      let retrySelf: @MainActor () -> Void = {
-        guard !continued else { return }
-        continued = true
-        step(attemptsLeft)
-      }
+      let retrySelf = once { step(attemptsLeft) }
       withAnimationsEnabled(animate) { childPresenter.dismiss(animated: animate) { retrySelf() } }
       if !animate && fullScreen.presentingViewController == nil {
         retrySelf()
@@ -581,15 +574,10 @@ import UIKit
           pollFallback()
           return
         }
-        let cancelled: Bool
-        if let nav, let toVC, nav.topViewController === toVC,
-          fromVC.map({ from in !nav.viewControllers.contains(where: { $0 === from }) }) ?? true
-        {
-          cancelled = false
-        } else {
-          cancelled = true
+        guard let nav, let toVC, nav.topViewController === toVC else {
+          return completion(true, fromVC, toVC)
         }
-        completion(cancelled, fromVC, toVC)
+        completion(nav.viewControllers.contains { $0 === fromVC }, fromVC, toVC)
       }
     }
     pollFallback()
