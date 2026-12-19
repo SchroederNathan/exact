@@ -46,29 +46,6 @@ func exact_session_attach_inspector(
   _ raw: UnsafeMutableRawPointer?, _ visit: UInt64, _ id: ExactContentOwnerId, _ attached: Bool
 ) -> Int32 { 0 }
 
-final class BoundsRecorder {
-  var calls: [(group: UInt32, width: Float, height: Float)] = []
-  var returnStatus: Int32 = 1
-  var backs = 0
-}
-
-func exact_session_set_modal_bounds(
-  _ raw: UnsafeMutableRawPointer?, _ group: UInt32, _ width: Float, _ height: Float
-) -> Int32 {
-  guard let raw else { return -1 }
-  let rec = Unmanaged<BoundsRecorder>.fromOpaque(raw).takeUnretainedValue()
-  rec.calls.append((group, width, height))
-  return rec.returnStatus
-}
-func exact_session_dismiss_modal(_ raw: UnsafeMutableRawPointer?, _ visit: UInt64, _ count: UInt32)
-  -> Bool
-{ true }
-func exact_session_back(_ raw: UnsafeMutableRawPointer?) -> Bool {
-  guard let raw else { return false }
-  Unmanaged<BoundsRecorder>.fromOpaque(raw).takeUnretainedValue().backs += 1
-  return true
-}
-
 @MainActor @inline(__always)
 func layoutSearchPanes(_ host: SessionView) {}
 func searchSidebar(_ host: SessionView, _ outlet: UInt32, _ frame: CGRect) -> CGRect { frame }
@@ -975,6 +952,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       return
     }
     if shouldRun("pop") && !shouldRun("present") {
+      let rejected = SessionView(frame: .zero)
+      rejected.session = host.session
+      recorder.acceptsBack = false
+      rejected.postBack(100)
+      check(rejected.refused != nil && rejected.posts == 0, "refused Back scheduled a callback")
+      rejected.refused = nil
+      rejected.postBack(100, dismissModal: (2, 3))
+      check(
+        rejected.refused != nil && rejected.posts == 0, "refused dismissal scheduled a callback")
+      recorder.acceptsBack = true
+      recorder.backs = 0
       let snap = Snapshot()
       let detail = ExactSceneEntry(visit: 4, node: 40, outlet: 100, order: 1)
       let next = ExactSceneEntry(visit: 5, node: 50, outlet: 100, order: 2)

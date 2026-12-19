@@ -120,6 +120,7 @@ final class SessionView: UIView {
   var departingLayers = Set<CALayer>()
   var refusals: [String] = []
   var events: [(UInt32, SceneNativeEvent)] = []
+  var closes: [ExactSceneTarget] = []
   lazy var dialogues = DialogHost(self)
   func worked(_ kind: String, _ id: UInt32) {}
   func refuse(_ msg: String) { refusals.append(msg) }
@@ -127,6 +128,7 @@ final class SessionView: UIView {
     _ input: NativeTarget, _ kind: SceneNativeEvent, request: UInt64 = 0, value: String = "",
     reportError: Bool = true
   ) -> Bool {
+    if kind == .close { closes.append(input.target) }
     events.append((input.target.node, kind))
     return true
   }
@@ -197,6 +199,13 @@ struct DialogsMain {
     check(host.refusals.isEmpty, "sheet configuration refused")
   }
 
+  static func wait(until ready: () -> Bool) {
+    let deadline = Date().addingTimeInterval(5)
+    while !ready() && Date() < deadline {
+      _ = RunLoop.main.run(mode: .default, before: deadline)
+    }
+  }
+
   static func main() {
     checkSheet()
     let owner = TransitioningOwner()
@@ -238,7 +247,7 @@ struct DialogsMain {
       "should not present while owner is mid-transition")
     // Transition ends -> scheduled retry presents dialog 1 automatically.
     owner.fakeMoving = false
-    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+    wait { host.dialogues.controllers[1]?.presentingViewController != nil }
     guard let alert = host.dialogues.controllers[1] as? UIAlertController,
       alert.presentingViewController != nil
     else {
@@ -258,6 +267,23 @@ struct DialogsMain {
       "open alert controller must stay intact on disabled toggle")
     check(alert.actions[1].isEnabled == true, "Save action.isEnabled must update to true in place")
 
+    s.header.revision += 2
+    host.dialogues.refresh(replaced: [])
+    var tapped: ExactSceneTarget?
+    host.dialogues.handlers[4]? { target, _ in
+      tapped = target.target
+      return true
+    }
+    check(
+      tapped?.node == 4 && tapped?.generation == 1 && tapped?.revision == s.header.revision,
+      "a retained alert action must use the current presentation")
+    s.nodes[4]!.generation += 1
+    host.dialogues.handlers[4]? { _, _ in
+      check(false, "a retained alert action reached a replacement button")
+      return true
+    }
+    s.nodes[4]!.generation -= 1
+
     // Toggle back to disabled -> updates to false in place without refusing.
     s.nodes[4]!.flags = SceneFlag.disabled
     host.dialogues.refresh(replaced: [])
@@ -272,6 +298,14 @@ struct DialogsMain {
       host.refusals.last?.contains("open alert action list changed") == true,
       "structural action title change on open alert MUST still refuse; got \(host.refusals)"
     )
+
+    host.dialogues.close(1, timing: .afterPostedTurn)
+    s.header.revision += 3
+    wait { !host.closes.isEmpty }
+    check(
+      host.closes.count == 1 && host.closes.first?.node == 1
+        && host.closes.first?.generation == 1 && host.closes.first?.revision == s.header.revision,
+      "a deferred close must use the presentation at delivery")
 
     _ = window
     print("DIALOGS_DYNAMIC_DISABLED_AND_RETRY_PASSED")

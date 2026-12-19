@@ -571,6 +571,8 @@ extension SessionView {
     func attachAcceptanceSuites() {}
     func syncTestIdentifiers(_ session: UnsafeMutableRawPointer) {}
     func notifyLateScrollFrame() {}
+    func listPostsClose() -> Bool { false }
+    func recordListCloseWake() {}
     func seedCanvasRevision(_ revision: inout Revision) {}
     func notifyCanvasRefused(_ error: Error) {}
     func notifyCanvasImageMountAcknowledged() {}

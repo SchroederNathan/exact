@@ -87,17 +87,13 @@ func measureText(
       onExhausted()
       return
     }
-    if let coordinator,
-      coordinator.animate(
-        alongsideTransition: nil,
-        completion: { context in
-          let cancelled = context.isCancelled
-          DispatchQueue.main.async { retry(cancelled) }
-        })
-    {
-      return
+    let scheduled = coordinator?.animate(alongsideTransition: nil) { context in
+      let cancelled = context.isCancelled
+      DispatchQueue.main.async { retry(cancelled) }
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + modalRetryDelay) { retry(true) }
+    if scheduled != true {
+      DispatchQueue.main.asyncAfter(deadline: .now() + modalRetryDelay) { retry(true) }
+    }
   }
 #endif
 final class SessionView: UIView {

@@ -1115,8 +1115,8 @@
         "alert-loses-action"
       ],
       "infrastructure": false,
-      "find": "          }\n          _ = deliver(captured, close)\n        }\n",
-      "replace": "          }\n          if host.seeded(\"alert-loses-action\") {\n            close(.immediate)\n          } else {\n            _ = deliver(captured, close)\n          }\n        }\n"
+      "find": "          }\n          _ = deliver(dialogTarget(captured, in: host), close)\n        }\n",
+      "replace": "          }\n          if host.seeded(\"alert-loses-action\") {\n            close(.immediate)\n          } else {\n            _ = deliver(dialogTarget(captured, in: host), close)\n          }\n        }\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1124,8 +1124,8 @@
         "alert-allows-inert-action"
       ],
       "infrastructure": false,
-      "find": "      #endif\n      if projectsInert && s.inert(node) { return true }\n",
-      "replace": "      #endif\n      if projectsInert && !host.seeded(\"alert-allows-inert-action\") && s.inert(node) { return true }\n"
+      "find": "      #endif\n      return !s.inert(node)\n",
+      "replace": "      #endif\n      return host.seeded(\"alert-allows-inert-action\") || !s.inert(node)\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1213,8 +1213,8 @@
         "dialog-reuses-current-generation"
       ],
       "infrastructure": false,
-      "find": "    guard let host else { return }\n    if timing == .afterPostedTurn {\n      if barrierSeq > 0 { pendingPostedCloses.append(barrierSeq) }\n      // The posted turn frees queue room before Close delivers the dismissed dialog's target.\n      DispatchQueue.main.async { [weak self, weak host] in\n        for (_, target) in targets { host?.nativeInput(target, .close) }\n        if let self, barrierSeq > 0 {\n          if let index = self.pendingPostedCloses.firstIndex(of: barrierSeq) {\n            self.pendingPostedCloses.remove(at: index)\n          }\n          self.flushRetirements()\n        }\n      }\n    } else {\n      let barrier = closeBarrierSeq()\n      for (seq, target) in targets {\n        if barrier > seq {\n          deferredRetirements.append((seq, target))\n        } else {\n          host.nativeInput(target, .close)\n        }\n      }\n    }\n",
-      "replace": "    guard let host else { return }\n    let captured = targets.map { seq, target in\n      (\n        seq,\n        host.seeded(\"dialog-reuses-current-generation\")\n          ? host.snapshot?.nativeTarget(target.target.node) ?? target : target\n      )\n    }\n    if timing == .afterPostedTurn && !host.seeded(\"alert-drops-full-close\") {\n      if barrierSeq > 0 { pendingPostedCloses.append(barrierSeq) }\n      // The posted turn frees queue room before Close delivers the dismissed dialog's target.\n      DispatchQueue.main.async { [weak self, weak host] in\n        for (_, target) in captured { host?.nativeInput(target, .close) }\n        if let self, barrierSeq > 0 {\n          if let index = self.pendingPostedCloses.firstIndex(of: barrierSeq) {\n            self.pendingPostedCloses.remove(at: index)\n          }\n          self.flushRetirements()\n        }\n      }\n    } else {\n      let barrier = closeBarrierSeq()\n      for (seq, target) in captured {\n        if barrier > seq {\n          deferredRetirements.append((seq, target))\n        } else {\n          host.nativeInput(target, .close)\n        }\n      }\n    }\n"
+      "find": "    guard let host else { return }\n    if timing == .afterPostedTurn {\n      if barrierSeq > 0 { pendingPostedCloses.append(barrierSeq) }\n      // The posted turn frees queue room before Close delivers the dismissed dialog's target.\n      DispatchQueue.main.async { [weak self, weak host] in\n        if let host {\n          for (_, target) in targets { host.nativeInput(dialogTarget(target, in: host), .close) }\n        }\n        if let self, barrierSeq > 0 {\n          if let index = self.pendingPostedCloses.firstIndex(of: barrierSeq) {\n            self.pendingPostedCloses.remove(at: index)\n          }\n          self.flushRetirements()\n        }\n      }\n    } else {\n      let barrier = closeBarrierSeq()\n      for (seq, target) in targets {\n        if barrier > seq {\n          deferredRetirements.append((seq, target))\n        } else {\n          host.nativeInput(dialogTarget(target, in: host), .close)\n        }\n      }\n    }\n",
+      "replace": "    guard let host else { return }\n    let captured = targets.map { seq, target in\n      (\n        seq,\n        host.seeded(\"dialog-reuses-current-generation\")\n          ? host.snapshot?.nativeTarget(target.target.node) ?? target : target\n      )\n    }\n    if timing == .afterPostedTurn && !host.seeded(\"alert-drops-full-close\") {\n      if barrierSeq > 0 { pendingPostedCloses.append(barrierSeq) }\n      // The posted turn frees queue room before Close delivers the dismissed dialog's target.\n      DispatchQueue.main.async { [weak self, weak host] in\n        if let host {\n          for (_, target) in captured { host.nativeInput(dialogTarget(target, in: host), .close) }\n        }\n        if let self, barrierSeq > 0 {\n          if let index = self.pendingPostedCloses.firstIndex(of: barrierSeq) {\n            self.pendingPostedCloses.remove(at: index)\n          }\n          self.flushRetirements()\n        }\n      }\n    } else {\n      let barrier = closeBarrierSeq()\n      for (seq, target) in captured {\n        if barrier > seq {\n          deferredRetirements.append((seq, target))\n        } else {\n          host.nativeInput(dialogTarget(target, in: host), .close)\n        }\n      }\n    }\n"
     },
     {
       "file": "Dialogs.swift",

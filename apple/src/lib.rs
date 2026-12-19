@@ -449,24 +449,9 @@ impl<E: Engine> SessionState<E> {
     }
 
     #[doc(hidden)]
-    pub fn dismiss_modal(&mut self, modal_root_visit: u64, count: u32) -> bool {
-        #[cfg(exact_core_product)]
-        {
-            let _ = count;
-            self.post(Event::DismissModal { modal_root_visit })
-        }
-        #[cfg(not(exact_core_product))]
-        {
-            if count <= 1 {
-                return self.post(Event::DismissModal { modal_root_visit });
-            }
-            for _ in 0..count {
-                if !self.post(Event::Back) {
-                    return false;
-                }
-            }
-            true
-        }
+    pub fn dismiss_modal(&mut self, modal_root_visit: u64, _count: u32) -> bool {
+        // One UIKit dismissal reserves a single run even when the group includes pushed routes.
+        self.post(Event::DismissModal { modal_root_visit })
     }
 
     #[doc(hidden)]
