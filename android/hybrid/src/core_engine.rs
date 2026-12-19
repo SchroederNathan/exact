@@ -109,6 +109,8 @@ fn from_plan(
         require! {
             exact_android_reveals => exact_core_plan::element_reveal_required,
                 "Android element scrolling requires the reveal presenter";
+            all(exact_native, exact_android_keyframes) => exact_core_link::plan_uses_android_keyframes,
+                "Android keyframe animations require the selected canvas presenter";
             all(exact_native, exact_layout_motion) => exact_core_plan::presentation::uses_layout_motion,
                 "Android layout, translate or opacity transitions require the canvas motion presenter";
             all(exact_native, exact_transforms) => exact_core_link::plan_uses_android_transforms,

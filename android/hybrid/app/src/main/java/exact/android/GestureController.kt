@@ -200,6 +200,7 @@ class GestureController(
     fun isAnimating(): Boolean = animating
 
     fun hasActiveTransforms(): Boolean {
+        if (CANVAS_KEYFRAMES && scene.keyframes.hasVisuals()) return true
         if (animating || reorderSiblingOffsets.isNotEmpty()) return true
         for (t in transforms.values) {
             if (t.hasNonIdentity() || !t.heightOverride.isNaN()) return true
@@ -238,13 +239,16 @@ class GestureController(
             hasReorderLists() || reorderActive || liftedActive
 
     fun transformFor(nodeId: Int): TransformState? {
-        if (transforms.isEmpty() && scales.isEmpty() && reorderSiblingOffsets.isEmpty()) {
-            return scene.transforms.visual(nodeId, null)
+        val base = if (transforms.isEmpty() && scales.isEmpty() && reorderSiblingOffsets.isEmpty()) {
+            scene.transforms.visual(nodeId, null)
+        } else {
+            val direct = registrations[nodeId]?.kind == 0
+            val sample = dynamicTransform(nodeId, direct)
+            // A direct gesture already observes the authored angle through the engine.
+            if (direct && sample != null) sample else scene.transforms.visual(nodeId, sample)
         }
-        val direct = registrations[nodeId]?.kind == 0
-        val sample = dynamicTransform(nodeId, direct)
-        // A direct gesture already observes the authored angle through the engine.
-        return if (direct && sample != null) sample else scene.transforms.visual(nodeId, sample)
+        val animated = if (CANVAS_KEYFRAMES) scene.keyframes.visual(nodeId, base) else base
+        return animated
     }
 
     private fun dynamicTransform(nodeId: Int, direct: Boolean): TransformState? {

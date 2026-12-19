@@ -11,6 +11,11 @@ use super::check_admit::{self as admit, rel_display};
 #[path = "check_overlays.rs"]
 mod overlays;
 
+const CANVAS_KEYFRAMES: &str = concat!(
+    "Use fixed animation choices on a painted box, text, image or SVG root. ",
+    "Animate opacity, translation or positive uniform scale with linear or cubic easing. ",
+    "Wrap gesture targets and scale pivots. A native view can enter. Exits must finish on the canvas."
+);
 const CANVAS_ROTATION: &str =
     "Use a literal angle around the z axis on a view, text, image or button with no children.";
 
@@ -363,6 +368,9 @@ pub(super) fn check_source(
                 &sites,
                 |k| match (preview, host, k) {
                     (true, _, _) => None,
+                    (_, "android", "value.style.animation" | "value.style.exit_animation") => {
+                        Some(CANVAS_KEYFRAMES.into())
+                    }
                     (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
                         Some(CANVAS_ROTATION.into())
                     }

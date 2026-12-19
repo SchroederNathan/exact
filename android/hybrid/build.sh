@@ -416,6 +416,9 @@ fi
 if [ "$has_reveals" = "1" ]; then
     rustflags="--cfg exact_android_reveals $rustflags"
 fi
+if [ "$has_keyframes" = "1" ]; then
+    rustflags="--cfg exact_android_keyframes $rustflags"
+fi
 if [ "$has_layout_motion" = "1" ]; then
     rustflags="--cfg exact_layout_motion $rustflags"
 fi
@@ -756,6 +759,10 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$base" = SettingsStub.kt ] && [ "$has_root_settings" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/settings/Settings.kt"
     fi
+    if [ "$base" = CanvasKeyframesStub.kt ] && [ "$has_keyframes" = 1 ]; then
+        set -- "$@" "$root"/android/hybrid/app/src/main/java/exact/android/keyframes/*.kt
+        continue
+    fi
     if [ "$base" = CanvasRevealStub.kt ] && [ "$has_reveals" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/reveal/CanvasReveal.kt"
     fi
@@ -1094,6 +1101,9 @@ compile_host() {
     fi
     if [ "$has_selection" = "0" ]; then
         rm -f "$stage/classes/exact/android/CanvasSelectionStubKt.class"
+    fi
+    if [ "$has_keyframes" = 0 ]; then
+        rm -f "$stage/classes/exact/android/CanvasKeyframesStubKt.class"
     fi
     rm -f "$stage/classes/exact/android/BoundPathStubKt.class"
     rm -f "$stage/classes/exact/android/LayoutPanStubKt.class"

@@ -95,7 +95,7 @@ internal class ExactFieldHost(
 
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                if ((CANVAS_LAYOUT_MOTION) && alpha <= 0f) return false
+                if ((CANVAS_LAYOUT_MOTION || CANVAS_KEYFRAMES) && alpha <= 0f) return false
                 val clip = clipBounds
                 if (clip != null && !clip.contains(event.x.toInt(), event.y.toInt())) return false
             }
@@ -225,7 +225,7 @@ internal class ExactFieldHost(
         var presented = false
 
         fun resetPresentation() {
-            view.alpha = 1f
+            if (CANVAS_KEYFRAMES) view.alpha = 1f
             view.translationX = 0f
             view.translationY = 0f
             view.scaleX = 1f
@@ -304,7 +304,7 @@ internal class ExactFieldHost(
                 // onto `node.inert` by Rust, so do not reject an active modal field beneath an
                 // authored-inert ancestor.
                 if (p == null || p.isCovered || depth >= maxSteps ||
-                    (p.opacity <= 0f && !p.animatingOpacity)) {
+                    (p.opacity <= 0f && !p.animatingOpacity && !(CANVAS_KEYFRAMES && p.hasAnimatedAlpha()))) {
                     hidden = true
                     break
                 }
@@ -458,9 +458,9 @@ internal class ExactFieldHost(
             var depth = 0
             while (depth++ < MAX_SCENE_DEPTH) {
                 val gt = canvas.gestureTransform(p.id)
-                if (CANVAS_LAYOUT_MOTION) {
+                if (CANVAS_LAYOUT_MOTION || (CANVAS_KEYFRAMES && p.hasAnimatedAlpha())) {
                     alpha *= p.opacity
-                    if (alpha != 1f || p.animatingOpacity) moving = true
+                    if (alpha != 1f || p.animatingOpacity || CANVAS_KEYFRAMES) moving = true
                 }
                 if (p.animatingLayout || p.animatingTranslation || gt?.hasNonIdentity() == true) moving = true
                 val h = gt.heightOr(p.shownHeight)
@@ -489,7 +489,7 @@ internal class ExactFieldHost(
                 p = scene.nodes[p.parentId] ?: break
             }
             val edit = binding.view
-            if (CANVAS_LAYOUT_MOTION) {
+            if (CANVAS_LAYOUT_MOTION || CANVAS_KEYFRAMES) {
                 edit.alpha = alpha
                 val hidden = alpha <= 0f || scene.isEffectivelyAxHidden(id)
                 if (hidden != binding.isAxHidden) {

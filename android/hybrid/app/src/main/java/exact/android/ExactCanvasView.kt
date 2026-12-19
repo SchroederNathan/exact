@@ -36,7 +36,7 @@ class ExactCanvasView(
     private val onGestureCommit: (Long, Int, Int, Int, String) -> Unit,
     // A scroll the view applies itself, before the session hears of it: native fields move.
     private val onLocalScroll: () -> Unit,
-) : SelectionSurface(context) {
+) : KeyframeSurface(context) {
     private val density = resources.displayMetrics.density
     private val symbols = ExactSymbolRenderer()
     internal fun heightSettlement(id: Int) = gestures.heightSettlement(id)
@@ -154,6 +154,12 @@ class ExactCanvasView(
 
 
     init {
+        if (CANVAS_KEYFRAMES) installExitPainter { rec, node, w, h ->
+            if (ExactPredictiveBack.ENABLED && predictiveBack?.isActive == true) false else {
+                drawNodeBody(rec, node, w, h, childrenCanCache = false, suppressVideoPunch = true, opacity = 1f)
+                true
+            }
+        }
         gestures.onTransformUpdated = {
             nativeTransformListener?.invoke()
             videoTransformListener?.invoke()
@@ -544,6 +550,7 @@ class ExactCanvasView(
 
     fun destroyGestures() {
         cancelInteraction()
+        if (CANVAS_KEYFRAMES) scene.keyframes.detach(this)
         gestures.destroy()
     }
 
@@ -621,6 +628,7 @@ class ExactCanvasView(
     }.also { clearVideoPaint = it }
 
     override fun onDraw(canvas: Canvas) {
+        if (CANVAS_KEYFRAMES) scene.keyframes.present(this, System.nanoTime())
         if (gestures.isAnimating()) ax.markGeometryStale()
         val onlyRoot = renderRootOverride
         drawPbFrame = if (ExactPredictiveBack.ENABLED && onlyRoot == 0) {
@@ -652,9 +660,11 @@ class ExactCanvasView(
                 }
             } else {
                 for (rootId in scene.roots) {
+                    if (CANVAS_KEYFRAMES) scene.keyframes.drawExits(this, canvas, 0, rootId)
                     val root = scene.nodes[rootId] ?: continue
                     drawNode(canvas, root, canCache = true, cacheDepth = 0)
                 }
+                if (CANVAS_KEYFRAMES) scene.keyframes.drawExits(this, canvas, 0, 0)
                 if (ExactPredictiveBack.ENABLED) {
                     val pb = predictiveBack
                     if (pb != null && pb.phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) {
@@ -738,11 +748,10 @@ class ExactCanvasView(
         val isIncomingPreview = ExactPredictiveBack.ENABLED && pb != null && pb.isIncomingNode(node.id)
         val allowCovered = ExactPredictiveBack.ENABLED && isIncomingPreview && pb.phase != ExactPredictiveBack.Phase.SETTLING_COMMIT
         val isOutgoingPreview = ExactPredictiveBack.ENABLED && pb != null && node.id == pb.outgoingNodeId
-        if (!allowCovered) {
-            if (node.isCovered || (node.isDialogRoot && !allowDialogRoot) || node.opacity <= 0f || node.id == gestures.hiddenReorderRowId || primitives.isInvisibleLeaf(node)) return
-        } else if ((node.isDialogRoot && !allowDialogRoot) || node.opacity <= 0f || node.id == gestures.hiddenReorderRowId || primitives.isInvisibleLeaf(node)) {
-            return
-        }
+        if ((!allowCovered && node.isCovered) || (node.isDialogRoot && !allowDialogRoot) ||
+            node.opacity <= 0f || node.id == gestures.hiddenReorderRowId ||
+            (primitives.isInvisibleLeaf(node) && !(CANVAS_KEYFRAMES && scene.keyframes.hasExits(node.id)))) return
+        if (CANVAS_KEYFRAMES) scene.keyframes.painted(node, this)
         val gt = gestures.transformFor(node.id)
         val colEntry = scene.columnOf(node.id)
         val colOffsetXPx = (colEntry?.colX ?: 0f) * density
@@ -984,6 +993,7 @@ class ExactCanvasView(
                 val visTop = scrollY - 64f
                 val visBottom = scrollY + hPx / density + 64f
                 for (cid in node.children) {
+                    if (CANVAS_KEYFRAMES) scene.keyframes.drawExits(this, target, node.id, cid)
                     val child = scene.nodes[cid] ?: continue
                     if (child.isCovered && !(ExactPredictiveBack.ENABLED && drawPbFrame != null && predictiveBack?.phase != ExactPredictiveBack.Phase.SETTLING_COMMIT && predictiveBack?.isIncomingNode(child.id) == true)) continue
                     val cgt = gestures.transformFor(child.id)
@@ -1010,10 +1020,11 @@ class ExactCanvasView(
                         alignNative = false,
                     )
                 }
+                if (CANVAS_KEYFRAMES) scene.keyframes.drawExits(this, target, node.id, 0)
                 target.restoreToCount(scSave)
             }
             if (more) postInvalidateOnAnimation()
-        } else if (node.kind != KIND_SVG && node.children.isNotEmpty()) {
+        } else if (node.kind != KIND_SVG && (node.children.isNotEmpty() || (CANVAS_KEYFRAMES && scene.keyframes.hasExits(node.id)))) {
             val clipSave = if (node.clipEnabled) {
                 canvas.save().also { primitives.clipOverflow(canvas, node, hasRadius, roundedBox) }
             } else {
@@ -1022,6 +1033,7 @@ class ExactCanvasView(
             val cullX = clipLeftDp.isFinite() && clipRightDp.isFinite()
             val cullY = clipTopDp.isFinite() && clipBottomDp.isFinite()
             for (cid in node.children) {
+                if (CANVAS_KEYFRAMES) scene.keyframes.drawExits(this, canvas, node.id, cid)
                 val child = scene.nodes[cid] ?: continue
                 val cgt = gestures.transformFor(child.id)
                 val cdx = scene.transforms.dx(child) + (cgt?.tx ?: 0f)
@@ -1047,6 +1059,7 @@ class ExactCanvasView(
                     alignNative = alignNative && alphaSave < 0,
                 )
             }
+            if (CANVAS_KEYFRAMES) scene.keyframes.drawExits(this, canvas, node.id, 0)
             if (clipSave >= 0) canvas.restoreToCount(clipSave)
         }
 
@@ -1391,6 +1404,7 @@ class ExactCanvasView(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE) {
+            if (CANVAS_KEYFRAMES) scene.keyframes.detach(this)
             cancelInteraction()
         }
         ax.onSurfaceVisibilityChanged(visibility == VISIBLE)
@@ -1420,6 +1434,7 @@ class ExactCanvasView(
 
     override fun onDetachedFromWindow() {
         if (EXACT_NATIVE_VIEWS_ENABLED) touchOwner = -1
+        if (CANVAS_KEYFRAMES) scene.keyframes.detach(this)
         cancelInteraction()
         if (ExactPredictiveBack.ENABLED) cancelPredictiveBackImmediate(clearGestureFence = true)
         clearPressRipple()

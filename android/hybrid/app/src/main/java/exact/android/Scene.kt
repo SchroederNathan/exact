@@ -66,7 +66,7 @@ const val OPAQUE_OPACITY_THRESHOLD = 0.99f
 // matching the Contract parser's 256-level nesting ceiling.
 const val MAX_SCENE_DEPTH = 256
 
-class SceneNode(var id: Int) : SelectionNode() {
+class SceneNode(var id: Int) : KeyframeNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
     var role: Int = 0
@@ -113,7 +113,7 @@ class SceneNode(var id: Int) : SelectionNode() {
     val tabularNums: Boolean get() = (textFlags and 1) != 0
     internal var modelOpacity: Float = 1f
     internal val unpressedOpacity: Float
-        get() = shownOpacity
+        get() = if (CANVAS_KEYFRAMES) displayOpacity(shownOpacity) else shownOpacity
     var opacity: Float
         get() = unpressedOpacity
         set(value) { modelOpacity = value }
@@ -229,6 +229,7 @@ class SceneNode(var id: Int) : SelectionNode() {
     val canScrollY: Boolean get() = isScrollable && maxScrollY > 0.5f
 
     fun reset(newId: Int) {
+        if (CANVAS_KEYFRAMES) resetKeyframe()
         if (CANVAS_SELECTION) retireSelection()
         layoutSample = null
         inputToken = null
@@ -412,6 +413,7 @@ class SceneState : CanvasPanState() {
         vectorClearHook?.invoke()
         transforms.clear()
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewClearHook?.invoke(hardReset)
+        if (hardReset && CANVAS_KEYFRAMES) keyframes.clearKeyframes()
         if (hardReset) layoutMotion.clear()
         if (CANVAS_REVEALS) clearReveals()
     }
@@ -450,6 +452,7 @@ class SceneState : CanvasPanState() {
         }
 
         if (LAYOUT_PANS) retireChangedPan(removedIds, renewed)
+        if (CANVAS_KEYFRAMES) keyframes.prepare(this, previousGeneration, whole, oldRoots, removedIds)
         editableChanged = whole
         gesturesChanged = whole
         var scrollableTopologyChanged = whole
@@ -1248,6 +1251,7 @@ class SceneState : CanvasPanState() {
             sceneOverflowFinishDelta(this, ovChildTouched, ovParentTouched, oldEntries)
         }
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
+        if (CANVAS_KEYFRAMES && keyframes.commit(this, buf, whole)) rebuildGestureAncestors()
         if (CANVAS_REVEALS) readReveals(buf)
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()

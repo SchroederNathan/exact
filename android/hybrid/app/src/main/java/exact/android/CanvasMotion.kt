@@ -194,6 +194,10 @@ internal fun SceneState.rebuildGestureAncestors() {
     for (gid in gestureNodeIds) markAncestors(gid)
     transforms.forEachNodeId { markAncestors(it) }
     layoutMotion.forEachNode { markAncestors(it) }
+    if (CANVAS_KEYFRAMES) keyframes.forEachAnchor {
+        markAncestors(it)
+        gestureAncestors.add(it)
+    }
     for (id in motionIds) {
         val m = nodes[id]?.motion ?: continue
         if (m.hasTransform || m.kind != 0) markAncestors(id)
