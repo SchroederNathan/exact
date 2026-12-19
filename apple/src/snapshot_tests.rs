@@ -850,3 +850,49 @@ fn session_snapshot_visit_reorders_syncs_empty_and_populated_scenes() {
         exact_snapshot_free(snap);
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn side_text_looks_up_nodes_and_full_width_navigation_visits() {
+    use exact_scene::{Entry, Href, Item, Kind, Node, Presentation, Producer, Table, Tables};
+
+    let item = |node, children| Item {
+        node: Node::new(node, 1, Kind::Box as u32, 0, 0., 0., 50., 40.),
+        children,
+    };
+    let mut tables = Tables {
+        roots: vec![1],
+        items: vec![item(1, vec![2]), item(2, vec![])],
+        ..Default::default()
+    };
+    let visit = (1_u64 << 32) | 2;
+    tables.sides.entries.insert(
+        visit,
+        (
+            Entry::new(visit, 2, 1, 0, Presentation::Push as u32, 0, 0, 0),
+            "/visit".into(),
+        ),
+    );
+    tables
+        .sides
+        .hrefs
+        .insert(2, (Href::new(2, 0, 0), "/café".into()));
+    let revision = Producer::new(1, 1).unwrap().next(tables).unwrap().unwrap();
+    unsafe {
+        let raw = exact_snapshot_create();
+        assert!(exact_snapshot_apply(raw, ptr::from_ref(&revision).cast()));
+        let check = |table, key, expected: &str| {
+            let mut count = usize::MAX;
+            let bytes = exact_snapshot_side_text(raw, table, key, &mut count);
+            assert_eq!(count, expected.len());
+            assert!(!bytes.is_null());
+            assert_eq!(slice::from_raw_parts(bytes, count), expected.as_bytes());
+        };
+        check(Table::Href as u32, 2, "/café");
+        check(Table::Href as u32, 1, "");
+        check(Table::Entry as u32, visit, "/visit");
+        check(Table::Entry as u32, 2, "");
+        check(u32::MAX, 2, "");
+        exact_snapshot_free(raw);
+    }
+}

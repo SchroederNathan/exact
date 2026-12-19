@@ -5,25 +5,24 @@ import UIKit
 @MainActor func chromeOwnsReadoutView(_ s: SessionView, _ id: UInt32, _ view: UIView) -> Bool {
   ChromeBarCache.attached(to: s)?.itemsByNode[id]?.customView === view
 }
-@MainActor func chromeReadoutRoute(_: SessionView, _ id: UInt32, _ scene: Snapshot) -> UInt32? {
+@MainActor private func readoutItem(_ id: UInt32, _ scene: Snapshot) -> ExactSceneChromeItem? {
   guard let item: ExactSceneChromeItem = scene.row(id, .chromeitem),
     (item.flags & chromeReadoutFlag) != 0,
     let chrome: ExactSceneChrome = scene.row(item.route, .chrome),
     chrome.bar != 2, chrome.header == item.header
   else { return nil }
-  return item.route
+  return item
 }
-@MainActor func chromeReadoutInert(_ s: SessionView, _ id: UInt32, _ scene: Snapshot) -> Bool? {
-  guard chromeReadoutRoute(s, id, scene) != nil,
-    let item: ExactSceneChromeItem = scene.row(id, .chromeitem)
-  else { return nil }
+@MainActor func chromeReadoutRoute(_: SessionView, _ id: UInt32, _ scene: Snapshot) -> UInt32? {
+  readoutItem(id, scene)?.route
+}
+@MainActor func chromeReadoutInert(_: SessionView, _ id: UInt32, _ scene: Snapshot) -> Bool? {
+  guard let item = readoutItem(id, scene) else { return nil }
   var cur = id
   while true {
     if (scene.node(cur)?.flags ?? 0) & SceneFlag.authoredInert != 0 { return true }
-    if cur != item.header, (scene.row(cur, .covered) as ExactSceneCovered?)?.whole ?? 0 != 0 {
-      return true
-    }
     if cur == item.header { break }
+    if (scene.row(cur, .covered) as ExactSceneCovered?)?.whole ?? 0 != 0 { return true }
     let parent = scene.parent(cur)
     guard parent >= 0 else { return scene.inert(id) }
     cur = UInt32(parent)

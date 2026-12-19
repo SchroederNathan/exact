@@ -676,22 +676,22 @@ extension SessionView {
       let coverage =
         whole
         ? Set(views.keys)
-        : Set(
-          replaced + revision.covered.map(\.node)
-            + removedNodes(.covered))
+        : Set(replaced + revision.covered.map(\.node) + removedNodes(.covered))
+      func removedTable(_ table: SceneTable) -> Bool {
+        revision.removals.contains { $0.table == table.rawValue }
+      }
       let nativeScrollChanged =
         nativeScrollRemoved || nativeParentChanged
         || (nativeViewType(self) != nil
-          && (touched.contains { snapshot.node($0)?.kind == SceneKind.nativeview.rawValue }
-            || revision.removals.contains { $0.table == SceneTable.nativeviewdata.rawValue }))
+          && (removedTable(.nativeviewdata)
+            || touched.contains { snapshot.node($0)?.kind == SceneKind.nativeview.rawValue }))
       let chromeChanged =
-        navChanged || !replaced.isEmpty || !revision.chrome.isEmpty || nativeScrollChanged
-        || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
+        navChanged || !replaced.isEmpty || !revision.chrome.isEmpty
+        || nativeScrollChanged || removedTable(.chrome)
       itemRoutes.formUnion(readoutRoutes)
       // A wrapper can change groups without changing any button row.
       if !chromeChanged,
-        !reordered.isEmpty || !revision.roles.isEmpty
-          || revision.removals.contains(where: { $0.table == SceneTable.authored.rawValue })
+        !reordered.isEmpty || !revision.roles.isEmpty || removedTable(.authored)
       {
         for route in ancestors where entryByNode[route] != nil {
           if let header = chrome(route)?.header, header != 0,
