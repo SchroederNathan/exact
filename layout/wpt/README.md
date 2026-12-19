@@ -227,7 +227,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   wins. Without a definite opposite line a named span covers one track.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
   and [§8.3.1](https://www.w3.org/TR/css-grid-2/#grid-placement-errors)
-- **Subgrids.** A grid item can share both axes with its parent. The grid
+- **Subgrids.** In a horizontal inline grid with automatic sizes and zero
+  gaps, a single item can share all the automatic columns with its parent.
+  Only the item’s descendants use the interior lines. Give the subgrid
+  the inherited column count and keep its own row alignment. A subgrid
+  with one column can contain a single word. Three letters in 15 px Ahem
+  and one in 30 px Ahem occupy 75 px together. Baseline alignment puts
+  the smaller word 12 px below the larger one.
+
+  A grid item can share both axes with its parent. The grid
   solver places the item first, then places its children using the inherited
   track counts. The children share track sizing and first or last baselines
   with items outside the subgrid. An outer edge adds the subgrid’s margin,

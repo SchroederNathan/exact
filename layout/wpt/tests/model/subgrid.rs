@@ -1,8 +1,11 @@
 use super::*;
 use exact_layout_grid::{project_subgrid_axis, GridPlacement};
 
+mod standalone;
+
 #[derive(Clone, Copy)]
 pub(super) struct SharedTracks {
+    axes: [bool; 2],
     normal_gap: [bool; 2],
 }
 
@@ -13,7 +16,8 @@ pub(super) fn shared_tracks(
     let get = |key: &str| rules.get(key).map(String::as_str);
     match ["grid-template-columns", "grid-template-rows"].map(|key| get(key) == Some("subgrid")) {
         [false, false] => Ok(None),
-        [true, true] if grid_item => Ok(Some(SharedTracks {
+        axes if grid_item => Ok(Some(SharedTracks {
+            axes,
             normal_gap: ["column-gap", "row-gap"]
                 .map(|key| matches!(get(key), None | Some("normal"))),
         })),
@@ -250,6 +254,15 @@ impl Projection<'_> {
                 return Err("subgrid line name".into());
             }
         }
+        self.place(tree, node, tracks)
+    }
+
+    fn place(
+        &mut self,
+        tree: &SimpleTree,
+        node: NodeKey,
+        tracks: [usize; 2],
+    ) -> Result<GridPlacement, String> {
         let mut placement = GridPlacement::new(tree, node, tracks, BoxChildren::new)
             .map_err(|_| "subgrid placement")?;
         loop {
@@ -398,6 +411,7 @@ pub(super) fn apply(
             roots.insert(parent);
         }
     }
+    let standalone = shared.values().any(|s| s.axes != [true; 2]);
     let mut projection = Projection {
         elements,
         shared,
@@ -407,6 +421,13 @@ pub(super) fn apply(
         let body_child = doc.elements[root]
             .parent
             .is_some_and(|i| doc.elements[i].name == "body");
+        if standalone {
+            if !body_child || styles[root].display != Display::InlineGrid {
+                return Err("subgrid axes".into());
+            }
+            projection.standalone(tree, nodes[root])?;
+            continue;
+        }
         let exports = !body_child || styles[root].display == Display::InlineGrid;
         projection.project_grid(tree, nodes[root], exports)?;
     }

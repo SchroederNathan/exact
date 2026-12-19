@@ -534,7 +534,7 @@ fn compute(
                     }
                     continue;
                 }
-                "grid-template-rows" | "grid-template-columns" if subgrid.is_some() => {
+                "grid-template-rows" | "grid-template-columns" if value == "subgrid" => {
                     reading_extras.push_str(&format!("{name}:{value};"));
                     continue;
                 }

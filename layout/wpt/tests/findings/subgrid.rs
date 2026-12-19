@@ -1,5 +1,32 @@
 use super::*;
 
+#[test]
+fn shared_columns_keep_the_standalone_rows_baseline() {
+    let page = format!(
+        r#"{AHEM}<style>
+          body {{margin:0;font:15px/1 Ahem}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:repeat(2,auto)}}
+          #t div {{display:grid;grid-template-columns:subgrid;align-items:baseline}}
+        </style>
+        <div id="t" data-expected-width="75"><div style="grid-column:1 / -1">
+          <div data-expected-width="45" data-offset-y="12">AAA</div>
+          <div style="font-size:30px" data-offset-x="45" data-offset-y="0">B</div>
+        </div></div>"#
+    );
+    admit(&page, READY);
+    for invalid in [
+        page.replace("grid-column:1 / -1", "grid-column:1"),
+        page.replace("AAA", "A A"),
+        page.replace("AAA", "<div>AAA</div>"),
+    ] {
+        refuse(&invalid, READY, "subgrid contribution");
+    }
+    for changed in [page.replace("AAA", "AA"), page.replace("baseline", "start")] {
+        let run = fixture(&changed, READY, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(_)));
+    }
+}
+
 const NESTED: &str = r#"<div id="t" style="position:relative;display:grid;
     grid-template:80px 90px / 70px 70px 70px;gap:4px">
   <div style="display:grid;grid-template:subgrid / subgrid;grid-column:1 / span 2;
