@@ -1,8 +1,26 @@
 //! Plan-level capability predicates shared across build tools and `exact-core-link` (`P9`).
 
 use crate::style::paint_values::{active_text, has_style_value, literal_none, TRANSLATIONS};
-use exact_kernel_style::StyleId;
-use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, Value};
+use exact_kernel_style::{
+    generated::{NodeType, PropId},
+    StyleId,
+};
+use exact_plan::{BindingKind, BindingsRow, NodesRow, Opcode, Plan, Value};
+
+fn properties<'a>(
+    p: &'a Plan,
+    n: &NodesRow,
+    prop: PropId,
+) -> impl Iterator<Item = BindingsRow> + 'a {
+    n.bindings
+        .iter()
+        .map(|id| p.binding(id))
+        .filter(move |b| b.kind == BindingKind::Prop && b.id == prop as u16)
+}
+
+fn literal_word<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
+    exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str).map(|s| p.str(exact_plan::StrId(s)))
+}
 
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
 pub fn plan_uses_images(p: &Plan) -> bool {
@@ -18,28 +36,19 @@ pub fn plan_uses_images(p: &Plan) -> bool {
 /// Conservative for dynamic roles/sources and repeated `for`-generated tab templates so a
 /// build never omits `TabBarHost.swift` when the engine projects `Table::TabBar`.
 pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
-    use exact_kernel_style::generated::{NodeType, PropId};
     if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
         return false;
     }
-    let may_have_role = |n: &exact_plan::NodesRow, expected: &str| {
-        n.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            b.kind == BindingKind::Prop
-                && b.id == PropId::AccessibilityRole as u16
-                && match exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str) {
-                    Some(s) => p.str(exact_plan::StrId(s)) == expected,
-                    None => true,
-                }
-        })
+    let may_have_role = |n: &NodesRow, expected: &str| {
+        properties(p, n, PropId::AccessibilityRole)
+            .any(|b| literal_word(p, &b).is_none_or(|word| word == expected))
     };
     let is_literal_appearance_none = |n: &exact_plan::NodesRow| {
         n.bindings.iter().any(|id| {
             let b = p.binding(id);
             b.kind == BindingKind::Style
                 && b.id == StyleId::Appearance as u16
-                && exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str)
-                    .is_some_and(|s| p.str(exact_plan::StrId(s)) == "none")
+                && literal_word(p, &b) == Some("none")
         })
     };
     // A for inside an if has no direct node parent until the enclosing arm.
@@ -57,18 +66,11 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
         p.nodes.iter().any(|child| {
             parent(&child) == Some(tab_idx)
                 && child.node_type == NodeType::Image as u8
-                && child.bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    b.kind == BindingKind::Prop
-                        && b.id == PropId::ImageSource as u16
-                        && match exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str) {
-                            Some(s) => {
-                                let src = p.str(exact_plan::StrId(s));
-                                src.starts_with("symbol:")
-                                    || exact_core_plan::native_tables::bundled_tab_icon(src)
-                            }
-                            None => true,
-                        }
+                && properties(p, &child, PropId::ImageSource).any(|b| {
+                    literal_word(p, &b).is_none_or(|src| {
+                        src.starts_with("symbol:")
+                            || exact_core_plan::native_tables::bundled_tab_icon(src)
+                    })
                 })
         })
     };
@@ -96,7 +98,6 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
 /// Whether `p` declares any active `backgroundMaterial`, `glassGroup`, `glassInteractive`,
 /// `-exact-glass-tint`, or `buttonStyle` binding (`LLP 1053.000`, `LLP 1069.011`).
 pub fn plan_uses_material(p: &Plan) -> bool {
-    use exact_kernel_style::generated::PropId;
     let is_active_material = |name: &str| exact_kernel_style::generated::material(name).is_some();
     let is_active_button_style =
         |name: &str| exact_kernel_style::generated::button_style(name).is_some();
@@ -431,18 +432,17 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
             let Some(sid) = StyleId::from_bit(u32::from(b.id)) else {
                 continue;
             };
-            let set_style =
-                |side: usize, can_draw: &mut [bool; 4], always_inset: &mut [bool; 4]| {
-                    can_draw[side] = !all_closed(p, &b, &border_style_value_silent);
-                    // `eligibility::tree_gaps` (`!role_paint`) recognizes `inset` only from static
-                    // literal border-style bindings (`BoxStyle::inspect`).
-                    always_inset[side] = exact_core_plan::binding_literal_value(p, &b)
-                        .is_some_and(|v| border_style_value_inset(&b, &v));
-                };
-            let set_color = |side: usize,
-                             always_lit: &mut [bool; 4],
-                             lit_or_cur: &mut [bool; 4],
-                             role_free: &mut [bool; 4]| {
+            let mut set_style = |side: usize| {
+                style_can_draw[side] = !all_closed(p, &b, &border_style_value_silent);
+                // `eligibility::tree_gaps` (`!role_paint`) recognizes `inset` only from static
+                // literal border-style bindings (`BoxStyle::inspect`).
+                style_always_inset[side] = exact_core_plan::binding_literal_value(p, &b)
+                    .is_some_and(|v| border_style_value_inset(&b, &v));
+            };
+            let mut set_width = |side: usize| {
+                width_can_draw[side] = !border_width_literal_zero(&b);
+            };
+            let mut set_color = |side: usize| {
                 let all = |allow_identical, check: &dyn Fn(&BindingsRow, &Value) -> bool| {
                     exact_core_plan::binding_closed_values_with::<{ crate::STYLE_CHOICES }>(
                         p,
@@ -452,10 +452,11 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                     )
                     .is_some()
                 };
-                always_lit[side] = all(false, &border_color_value_literal);
-                lit_or_cur[side] =
-                    always_lit[side] || all(true, &border_color_value_literal_or_current);
-                role_free[side] = lit_or_cur[side] || all(true, &border_color_value_role_free);
+                color_always_literal[side] = all(false, &border_color_value_literal);
+                color_literal_or_current[side] =
+                    color_always_literal[side] || all(true, &border_color_value_literal_or_current);
+                color_role_free[side] =
+                    color_literal_or_current[side] || all(true, &border_color_value_role_free);
             };
             match sid {
                 StyleId::TextColor => {
@@ -466,54 +467,18 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                             each_expanded(p, &b, &v, |ev| text_color_value_literal(&b, ev))
                         });
                 }
-                StyleId::BorderStyleTop => {
-                    set_style(0, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderStyleRight => {
-                    set_style(1, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderStyleBottom => {
-                    set_style(2, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderStyleLeft => {
-                    set_style(3, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderWidthTop => {
-                    width_can_draw[0] = !border_width_literal_zero(&b);
-                }
-                StyleId::BorderWidthRight => {
-                    width_can_draw[1] = !border_width_literal_zero(&b);
-                }
-                StyleId::BorderWidthBottom => {
-                    width_can_draw[2] = !border_width_literal_zero(&b);
-                }
-                StyleId::BorderWidthLeft => {
-                    width_can_draw[3] = !border_width_literal_zero(&b);
-                }
-                StyleId::BorderColorTop => set_color(
-                    0,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
-                StyleId::BorderColorRight => set_color(
-                    1,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
-                StyleId::BorderColorBottom => set_color(
-                    2,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
-                StyleId::BorderColorLeft => set_color(
-                    3,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
+                StyleId::BorderStyleTop => set_style(0),
+                StyleId::BorderStyleRight => set_style(1),
+                StyleId::BorderStyleBottom => set_style(2),
+                StyleId::BorderStyleLeft => set_style(3),
+                StyleId::BorderWidthTop => set_width(0),
+                StyleId::BorderWidthRight => set_width(1),
+                StyleId::BorderWidthBottom => set_width(2),
+                StyleId::BorderWidthLeft => set_width(3),
+                StyleId::BorderColorTop => set_color(0),
+                StyleId::BorderColorRight => set_color(1),
+                StyleId::BorderColorBottom => set_color(2),
+                StyleId::BorderColorLeft => set_color(3),
                 _ => {}
             }
         }
@@ -542,20 +507,9 @@ pub fn plan_uses_dialogs(p: &Plan) -> bool {
 
 /// Whether `p` declares any `Video` node (excluding `<audio>`, which carries `SemanticTag = "audio"`).
 pub fn plan_uses_video(p: &Plan) -> bool {
-    let video_type = exact_kernel_style::generated::NodeType::Video as u8;
-    let semantic_tag = exact_kernel_style::generated::PropId::SemanticTag as u16;
     p.nodes.iter().any(|n| {
-        if n.node_type != video_type {
-            return false;
-        }
-        let is_audio = n.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == semantic_tag
-                && exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str)
-                    .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
-        });
-        !is_audio
+        n.node_type == NodeType::Video as u8
+            && !properties(p, &n, PropId::SemanticTag).any(|b| literal_word(p, &b) == Some("audio"))
     })
 }
 
@@ -582,21 +536,53 @@ pub fn plan_uses_vectors(p: &Plan) -> bool {
     p.nodes.iter().any(|n| n.node_type == svg)
 }
 
+/// Whether any node can publish a link role, explicitly or from a nonempty href.
+pub fn plan_uses_link_role(p: &Plan) -> bool {
+    use exact_core_plan::{closed_string_words, role_token};
+    p.nodes.iter().any(|n| {
+        let href = properties(p, &n, PropId::Href).last();
+        let role = properties(p, &n, PropId::AccessibilityRole).last();
+        let link = |word: &str| word.eq_ignore_ascii_case("link");
+        if let Some(role) = role {
+            if let Some(choices) = href
+                .as_ref()
+                .and_then(|h| exact_core_plan::paired_string_choices(p, h, &role))
+            {
+                return choices
+                    .into_iter()
+                    .any(|(url, word)| role_token(word).map_or(!url.is_empty(), link));
+            }
+            let (mut explicit, mut implicit) = (false, false);
+            let closed = closed_string_words(p, &role, |s| match role_token(s) {
+                Some(t) => explicit |= link(t),
+                None => implicit = true,
+            });
+            // Restored state, fetched data and open expressions can supply other roles.
+            if !closed || explicit {
+                return true;
+            }
+            if !implicit {
+                return false;
+            }
+        }
+        href.is_some_and(|b| {
+            let mut nonempty = false;
+            !closed_string_words(p, &b, |url| nonempty |= !url.is_empty()) || nonempty
+        })
+    })
+}
+
 /// Whether `p` declares any `href` property binding that can resolve to an external URL
 /// (matching `core-engine` `publication.rs`: non-empty and not a single-leading-slash app path).
 pub fn plan_uses_hrefs(p: &Plan) -> bool {
-    let href = exact_kernel_style::generated::PropId::Href as u16;
     p.bindings.iter().any(|b| {
-        if b.kind != exact_plan::BindingKind::Prop || b.id != href {
+        if b.kind != BindingKind::Prop || b.id != PropId::Href as u16 {
             return false;
         }
-        let mut may_be_external = false;
-        let closed = exact_core_plan::closed_words(p, &b, |val| {
-            if !val.is_empty() && (!val.starts_with('/') || val.starts_with("//")) {
-                may_be_external = true;
-            }
-        });
-        !closed || may_be_external
+        let mut external = false;
+        !exact_core_plan::closed_string_words(p, &b, |url| {
+            external |= !url.is_empty() && (!url.starts_with('/') || url.starts_with("//"));
+        }) || external
     })
 }
 
@@ -626,13 +612,8 @@ pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&
 ///
 /// Mirrors `core-engine` `publication.rs`: gesture-owned nodes do not project into `Table::Transform`.
 pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
-    let dataset = exact_kernel_style::generated::PropId::Dataset as u16;
     p.nodes.iter().any(|node| {
-        let has_gesture = node
-            .bindings
-            .iter()
-            .map(|bid| p.binding(bid))
-            .filter(|b| b.kind == exact_plan::BindingKind::Prop && b.id == dataset)
+        let has_gesture = properties(p, &node, PropId::Dataset)
             .last()
             .is_some_and(|b| literal_gesture(p, &b).is_some());
         if has_gesture {

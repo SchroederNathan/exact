@@ -37,19 +37,33 @@ pub(super) fn href(s: &str) -> bool {
         })
 }
 
-/// A named value that cannot produce the first revision in this catalogue.
+/// Pair literal outcomes only when both bindings on the node test the same
+/// Boolean slot or settled derive. Slots and derives have separate id spaces.
+pub fn paired_string_choices<'a>(
+    p: &'a exact_plan::Plan,
+    left: &exact_plan::BindingsRow,
+    right: &exact_plan::BindingsRow,
+) -> Option<[(&'a str, &'a str); 2]> {
+    let (left, a) = code::tested_strings::<true>(p, left)?;
+    let (right, b) = code::tested_strings::<true>(p, right)?;
+    (left? == right?).then_some([(a[0].1, b[0].1), (a[1].1, b[1].1)])
+}
+
+/// First authored role recognized by the scene catalogue.
+pub fn role_token(word: &str) -> Option<&str> {
+    word.split_ascii_whitespace().find(|token| {
+        catalog::ROLES
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(token))
+    })
+}
+
+/// Whether this catalogue accepts the named value on the first revision.
 #[inline(never)]
 pub(super) fn first_word(rule: Lower, word: &str) -> bool {
     use exact_core::scene_delta::StringProperty;
     match rule {
-        Lower::Property(Field::Role) => {
-            word.trim().is_empty()
-                || word.split_ascii_whitespace().any(|token| {
-                    catalog::ROLES
-                        .iter()
-                        .any(|(name, _)| name.eq_ignore_ascii_case(token))
-                })
-        }
+        Lower::Property(Field::Role) => word.trim().is_empty() || role_token(word).is_some(),
         Lower::Property(Field::String(StringProperty::NavigationBar)) if cfg!(exact_native) => {
             exact_core::scene_delta::Properties::navigation_mode(word).is_ok()
         }
