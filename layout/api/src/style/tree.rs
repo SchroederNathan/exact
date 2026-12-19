@@ -20,7 +20,7 @@ impl SimpleTree {
 
 impl LayoutTree for SimpleTree {
     fn retire_slot(&mut self) -> bool {
-        SimpleTree::retire_slot(self)
+        self.calc.retire_calculation() || SimpleTree::retire_slot(self)
     }
     fn has_unread_keywords(&self, root: NodeKey) -> bool {
         !root.is_anonymous_text() && self.node(root).keyword_uses() != KeywordUses::default()

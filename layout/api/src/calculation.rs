@@ -234,6 +234,24 @@ fn calculation_result(px: f64) -> f64 {
 }
 
 impl CalcTable {
+    // Only a host offset has a negative-infinity header. Its last leaf is
+    // pixels, outside the authored tree and its property bound.
+    pub(crate) fn offset_tree(&mut self, id: CalcId, len: usize, px: f64) -> CalcId {
+        let result = self.next_id();
+        let start = id.0 as usize;
+        if self.get(id).fraction == f64::NEG_INFINITY {
+            self.expressions.extend_from_within(start..start + len);
+            self.expressions.last_mut().unwrap().px += px;
+        } else {
+            let mut add = header(Operation::Binary(CalcOperator::Add), 2);
+            add.fraction = f64::NEG_INFINITY;
+            self.expressions.push(add);
+            self.expressions.extend_from_within(start..start + len);
+            self.insert(px_expression(px));
+        }
+        result
+    }
+
     /// Install a calculation only if its final dimension is a length.
     pub fn insert_length(&mut self, value: CalcValue) -> Result<CalcId, &'static str> {
         if value.length_power() != 1 {

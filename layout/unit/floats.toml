@@ -251,10 +251,10 @@ reason = "A polygon edge's position at a band and its reach under a shape margin
 "reach" = "named 6, local 9, arithmetic 8, call 15, constant 4, field 4"
 "x" = "named 2, local 1, arithmetic 4, call 2, field 2"
 
-["layout/api/src/incremental.rs"]
+["layout/api/src/incremental/calculations.rs"]
 class = "style"
-reason = "Interning a calc() expression compares its pixel and fraction terms bit for bit with the entries already stored. Nothing is computed."
-"intern_calc" = "call 4, field 4"
+reason = "Interning a calc() expression hashes and compares the bits of the pixel and fraction terms to preserve signed zero."
+"bits" = "call 2, field 2"
 
 ["layout/block/src/button_scope.rs"]
 class = "style"

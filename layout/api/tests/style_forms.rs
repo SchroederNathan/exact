@@ -352,3 +352,39 @@ fn calculation_results_censor_nan_only_at_the_top_and_clamp_infinity() {
         assert_eq!(table.resolve(id, basis, Rounding::Trunc), Ok(expected));
     }
 }
+
+#[test]
+fn repeated_calculations_reuse_linear_and_bounded_values_across_turns() {
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(0, 0, SimpleTree::default(), SolverRegistry::new(pending));
+    let length = CalcExpression {
+        px: 4.,
+        percent: AuthoredPercentage::from_basis_points(5000),
+        ..Default::default()
+    };
+    let bounded = |px| {
+        CalcValue::compare(
+            CalcFunction::Max,
+            vec![
+                CalcExpression::default().into(),
+                CalcExpression { px, ..length }.into(),
+            ],
+        )
+        .unwrap()
+    };
+    let plain = job.intern_calc(length);
+    let lower = job.intern_calc_value(bounded(-250.));
+    let other = job.intern_calc_value(bounded(-251.));
+    assert_ne!(lower, other);
+    for _ in 0..100 {
+        job.begin_txn();
+        assert_eq!(job.intern_calc_value(length.into()), plain);
+        assert_eq!(job.intern_calc_value(bounded(-250.)), lower);
+        assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
+    }
+    job.begin_txn();
+    let provisional = job.intern_calc_value(bounded(-252.));
+    job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
+    assert_eq!(job.intern_calc_value(bounded(-253.)), provisional);
+    assert_eq!(job.intern_calc_value(bounded(-251.)), other);
+}

@@ -91,14 +91,6 @@ pub enum LengthValue {
     Keyword(SizeKeyword),
 }
 impl LengthValue {
-    fn has_nan(self, calc: &CalcTable) -> bool {
-        match self {
-            Self::Auto | Self::Keyword(_) => false,
-            Self::Px(n) | Self::Percent(n) => n.is_nan(),
-            Self::AuthoredPercent(_) => false,
-            Self::Calc(id) => calc.get(id).has_nan(),
-        }
-    }
     pub fn is_percentage(self) -> bool {
         matches!(self, Self::Percent(_) | Self::AuthoredPercent(_))
     }
@@ -214,6 +206,8 @@ pub struct CalcTable {
     #[cfg(test)]
     box_scans: core::cell::Cell<usize>,
     pub(crate) expressions: Vec<CalcExpression>,
+    // A direct tree edit can replace this table, including its reusable offsets.
+    pub(crate) index: Option<Box<crate::incremental::Calculations>>,
     /// Set only when a comparison is inserted, so a table without one links
     /// no comparison evaluator.
     pub(crate) compare: Option<Compare>,
@@ -568,25 +562,16 @@ impl BoxStyle {
         }
     }
 
-    pub fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
-        #[cfg(test)]
-        calc.box_scans.set(calc.box_scans.get() + 1);
-        let mut deps = self.resolved_deps;
-        let mut read = |axis, length| read_length_deps(&mut deps, calc, axis, length);
+    pub(crate) fn visit_box_lengths(&self, mut read: impl FnMut(usize, LengthValue)) {
         for axis in 0..2 {
             for pair in [self.size, self.min_size, self.max_size, self.gap] {
                 read(axis, pair[axis]);
             }
         }
         // Insets are physical top, right, bottom, left. Percentage keys are logical.
+        let block_edge = usize::from(self.writing.mode != WritingMode::HorizontalTb);
         for (i, inset) in self.inset.into_iter().enumerate() {
-            let physical_y = i % 2 == 0;
-            let block = if self.writing.mode == WritingMode::HorizontalTb {
-                physical_y
-            } else {
-                !physical_y
-            };
-            read(usize::from(block), inset);
+            read(usize::from(i % 2 == block_edge), inset);
         }
         for side in self.margin.into_iter().chain(self.padding) {
             read(0, side)
@@ -598,54 +583,67 @@ impl BoxStyle {
             )),
             self.flex_basis,
         );
-        for (axis, tracks) in [&self.grid.columns, &self.grid.rows]
-            .into_iter()
-            .enumerate()
-        {
-            let mut stack: Vec<_> = tracks
-                .iter()
-                .chain(&self.grid_container.auto_tracks[axis])
-                .chain(
-                    self.grid_container.auto_repeat[axis]
-                        .iter()
-                        .flat_map(|r| &r.tracks),
-                )
-                .collect();
-            while let Some(track) = stack.pop() {
-                match track {
-                    GridTrackSize::Length(l) | GridTrackSize::FitContent(l) => read(axis, *l),
-                    GridTrackSize::MinLength(values) => {
-                        for &value in values {
-                            read(axis, value);
-                        }
+        if let Some(columns) = &self.columns {
+            read(0, columns.gap);
+        }
+        let grid = &self.grid_container;
+        // Walk flat lists in place. Only nested minmax() tracks need a stack.
+        let mut nested = Vec::new();
+        let explicit = [&self.grid.columns, &self.grid.rows];
+        for (axis, fixed) in explicit.into_iter().enumerate() {
+            let repeat = grid.auto_repeat[axis].as_ref().map(|r| &r.tracks);
+            for tracks in [fixed, &grid.auto_tracks[axis]].into_iter().chain(repeat) {
+                let mut tracks = tracks.iter();
+                while let Some(track) = nested.pop().or_else(|| tracks.next()) {
+                    use GridTrackSize::*;
+                    match track {
+                        Length(l) | FitContent(l) => read(axis, *l),
+                        MinLength(values) => values.iter().for_each(|&value| read(axis, value)),
+                        MinMax(pair) => nested.extend([&pair.1, &pair.0]),
+                        Auto | MinContent | MaxContent | Fr(_) => {}
                     }
-                    GridTrackSize::MinMax(pair) => {
-                        stack.push(&pair.0);
-                        stack.push(&pair.1)
-                    }
-                    _ => {}
                 }
             }
         }
-        if let GridFlowTolerance::Length(l) = self.grid_container.flow_tolerance {
+        if let GridFlowTolerance::Length(l) = grid.flow_tolerance {
             let row_lanes = self.grid.columns.is_empty()
-                && self.grid_container.auto_repeat[0].is_none()
-                && (!self.grid.rows.is_empty() || self.grid_container.auto_repeat[1].is_some());
+                && grid.auto_repeat[0].is_none()
+                && (!self.grid.rows.is_empty() || grid.auto_repeat[1].is_some());
             read(usize::from(!row_lanes), l);
         }
+    }
+
+    pub fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
+        #[cfg(test)]
+        calc.box_scans.set(calc.box_scans.get() + 1);
+        let mut deps = self.resolved_deps;
+        self.visit_box_lengths(|axis, length| deps.read_length(calc, Some(axis), length));
         deps.available_block += u32::from(deps.percentage[1] + deps.calc[1] > 0);
         deps.clearance += u32::from(self.clear != ClearSide::None);
         deps
     }
 }
-// A style checks the same length forms in every field and grid track.
-#[inline(never)]
-fn read_length_deps(deps: &mut SubtreeDeps, calc: &CalcTable, axis: usize, length: LengthValue) {
-    deps.nan_lengths += u32::from(length.has_nan(calc));
-    match length {
-        value if value.is_percentage() || value.is_stretch() => deps.percentage[axis] += 1,
-        LengthValue::Calc(id) if calc.get(id).reads_basis() => deps.calc[axis] += 1,
-        _ => (),
+impl SubtreeDeps {
+    #[inline]
+    fn read_length(&mut self, calc: &CalcTable, axis: Option<usize>, length: LengthValue) {
+        match length {
+            LengthValue::Auto => {}
+            LengthValue::Px(n) => self.nan_lengths += u32::from(n.is_nan()),
+            LengthValue::Calc(id) => {
+                let expr = calc.expressions.get(id.0 as usize);
+                self.nan_lengths += u32::from(expr.is_none_or(|e| e.has_nan()));
+                if let (Some(axis), Some(expr)) = (axis, expr) {
+                    self.calc[axis] += u32::from(expr.reads_basis());
+                }
+            }
+            value => {
+                self.nan_lengths +=
+                    u32::from(matches!(value, LengthValue::Percent(n) if n.is_nan()));
+                if let Some(axis) = axis {
+                    self.percentage[axis] += u32::from(value.is_percentage() || value.is_stretch());
+                }
+            }
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -687,29 +685,19 @@ pub struct TextStyle {
     pub widows: LineCount,
 }
 impl TextStyle {
-    fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
-        let mut deps = SubtreeDeps {
-            nan_lengths: u32::from(
-                matches!(self.vertical_align, VerticalAlign::Length(l) if l.has_nan(calc)),
-            ),
-            ..Default::default()
-        };
-        if let Some(options) = &self.properties {
-            match options.indent.amount {
-                LengthValue::Calc(id) => {
-                    if let Some(expr) = calc.expressions.get(id.0 as usize) {
-                        deps.nan_lengths += u32::from(expr.has_nan());
-                        deps.calc[0] = u32::from(expr.reads_basis());
-                    } else {
-                        deps.nan_lengths += 1;
-                    }
-                }
-                value => {
-                    deps.nan_lengths += u32::from(value.has_nan(calc));
-                    deps.percentage[0] = u32::from(value.is_percentage());
-                }
-            }
+    pub(crate) fn visit_text_lengths(&self, mut read: impl FnMut(Option<usize>, LengthValue)) {
+        if let VerticalAlign::Length(align) = self.vertical_align {
+            // The percentage basis here is the line height, independent of either box axis.
+            read(None, align);
         }
+        if let Some(properties) = &self.properties {
+            read(Some(0), properties.indent.amount);
+        }
+    }
+
+    fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
+        let mut deps = SubtreeDeps::default();
+        self.visit_text_lengths(|axis, length| deps.read_length(calc, axis, length));
         deps
     }
 }

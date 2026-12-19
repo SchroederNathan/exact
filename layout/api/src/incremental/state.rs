@@ -56,6 +56,9 @@ impl LayoutJob {
         let mut out = format!("session {session} generation {generation}\n");
         tree.state_text(&mut out);
         let _ = writeln!(out, "calculations {:?}", tree.calc.expressions);
+        if let Some(index) = &tree.calc.index {
+            index.state_text(&mut out);
+        }
         let fragment = |out: &mut String, id: FragmentId| {
             let _ = writeln!(out, "  {id:?} = {:?}", arena.get(id));
         };
@@ -161,7 +164,7 @@ impl LayoutJob {
 
 use super::ObservedEntry;
 
-/// The turn's state, which between turns holds nothing but its scratch room.
+/// The turn's state. The job's calculation table is written with the tree.
 fn txn_text(txn: &TxnState, out: &mut String) {
     let TxnState {
         validating: _,
@@ -179,7 +182,6 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         patched_saved,
         legacy_saved,
         removed_on_commit,
-        calculations: _,
         initial_slots: _,
         recycled,
         retired,

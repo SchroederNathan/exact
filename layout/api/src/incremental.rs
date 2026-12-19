@@ -6,6 +6,8 @@ use crate::no_std_prelude::*;
 use crate::*;
 use alloc::collections::BinaryHeap;
 
+mod calculations;
+pub(crate) use calculations::Calculations;
 mod children;
 pub(crate) use children::Bookmarks;
 pub use children::{ChildAnswers, ChildResume, CompletedChildren, SavedChildren};
@@ -159,6 +161,7 @@ pub(crate) const LEVELS: usize = 64;
 /// A list a turn grows with the boxes it touches, written in chunks of `CHUNK`: a record
 /// pushed moves none before it, and the list takes and gives back its room a chunk at a
 /// time whatever the turn's size (LLP 1186 §3.3).
+#[derive(Debug)]
 pub(crate) struct Chunked<T> {
     full: Vec<Vec<T>>,
     top: Vec<T>,
@@ -225,8 +228,6 @@ pub(crate) struct TxnState {
     pub(crate) patched_saved: NodeMarks,
     pub(crate) legacy_saved: bool,
     pub(crate) removed_on_commit: Vec<NodeKey>,
-    /// The calculation table's length when the turn began: what a rollback cuts it to.
-    pub(crate) calculations: usize,
     /// An insertion undoes the new box's fields and observations. A reused
     /// slot lies below the original length, so remember its new generation.
     initial_slots: usize,
@@ -366,21 +367,41 @@ impl LayoutJob {
     }
     pub fn intern_calc(&mut self, expr: CalcExpression) -> CalcId {
         finished!(self, "intern_calc", "turn", "batch of writes", "layout");
-        for (i, existing) in self.tree.calc.expressions.iter().enumerate() {
-            if existing.px.to_bits() == expr.px.to_bits()
-                && existing.fraction.to_bits() == expr.fraction.to_bits()
-                && existing.percent == expr.percent
-            {
-                return CalcId(i as u32);
-            }
-        }
-        self.tree.calc.insert(expr)
+        let id = self.tree.calc.insert(expr);
+        self.interned(id, false)
     }
 
     /// Intern a general CSS calculation or comparison tree (`min()`, `max()`, `clamp()`).
     pub fn intern_calc_value(&mut self, value: crate::CalcValue) -> CalcId {
         finished!(self, "intern_calc", "turn", "batch of writes", "layout");
-        self.tree.calc.insert_value(value)
+        let id = self.tree.calc.insert_value(value);
+        self.interned(id, false)
+    }
+
+    /// A box calculation lives through this turn and while any mounted style
+    /// uses it. Use `intern_calc_value` for longer-lived IDs.
+    pub fn intern_box_calc(&mut self, value: CalcValue) -> CalcId {
+        finished!(self, "intern_box_calc", "turn");
+        let id = self.tree.calc.insert_value(value);
+        self.interned(id, self.state.txn.active)
+    }
+
+    fn interned(&mut self, id: CalcId, scoped: bool) -> CalcId {
+        let table = &mut self.tree.calc;
+        let index = table.index.get_or_insert_with(Default::default);
+        index.intern(&mut table.expressions, id, scoped, self.state.txn.active)
+    }
+
+    fn change_lengths(&mut self, update: impl FnOnce(&mut Calculations, &SimpleTree)) {
+        if let Some(mut index) = self.tree.calc.index.take_if(|index| index.scoped != 0) {
+            update(&mut index, &self.tree);
+            self.tree.calc.index = Some(index);
+        }
+    }
+
+    fn finish_calculation(&mut self, commit: bool) -> bool {
+        let index = self.tree.calc.index.as_mut();
+        index.is_some_and(|index| index.finish_one(&mut self.tree.calc.expressions, commit))
     }
 }
 
@@ -536,7 +557,6 @@ impl LayoutJob {
         self.state.txn.active = true;
         self.state.txn.turn_begun = false;
         self.state.txn.flushed_since_turn = false;
-        self.state.txn.calculations = self.tree.calc.expressions.len();
         self.state.txn.initial_slots = self.tree.slot_count();
     }
 
@@ -616,6 +636,7 @@ impl LayoutJob {
     ) -> NodeKey {
         in_turn!(self, "txn_insert");
         self.ensure_txn_turn();
+        self.change_lengths(|index, _| index.style(&style, true));
         let grew_slots = self.tree.will_grow_slots();
         let parent_epoch = parent.map(|p| (p, self.tree.epoch(p)));
         let mut crossed = Vec::new();
@@ -685,6 +706,10 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_style");
+        self.change_lengths(|index, tree| {
+            index.style(tree.style(key), false);
+            index.style(&style, true);
+        });
         let observed = self.state.caches.observation(&key);
         let placed_by = observed.and_then(|o| o.parent());
         let prev_size = observed
@@ -771,6 +796,10 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_text_style");
+        self.change_lengths(|index, tree| {
+            index.text(tree.text_style(key), false);
+            index.text(&style, true);
+        });
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
         self.ensure_txn_turn();
@@ -880,6 +909,10 @@ impl LayoutJob {
     pub fn txn_remove_begin(&mut self, key: NodeKey) {
         in_turn!(self, "txn_remove_begin");
         self.ensure_txn_turn();
+        self.change_lengths(|index, tree| {
+            index.style(tree.style(key), false);
+            index.text(tree.text_style(key), false);
+        });
         let parent = self.tree.parent(key);
         let mut crossed = Vec::new();
         let removed = self

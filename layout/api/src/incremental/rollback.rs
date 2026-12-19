@@ -49,8 +49,8 @@ impl LayoutJob {
                 } else if let Some(item) = self.state.txn.undo.pop() {
                     self.evict_stale(item.edited_node(), core::cmp::Ordering::Less);
                     item.release(&self.state.arena);
-                } else if self.state.txn.dirty.pop().is_some() {
-                    // A box of an edit no layout was asked for.
+                } else if self.state.txn.dirty.pop().is_some() || self.finish_calculation(true) {
+                    continue;
                 } else if !self
                     .tree
                     .leaves
@@ -130,12 +130,11 @@ impl LayoutJob {
                     if wide {
                         break;
                     }
-                } else if self.state.txn.dirty.pop().is_some() {
-                    // A box the turn edited and no layout read.
-                } else if self.retire_one(false) {
-                    // The walks of the layouts the turn retired, dropped unread.
-                } else if self.tree.calc.expressions.len() > self.state.txn.calculations {
-                    self.tree.calc.expressions.pop();
+                } else if self.state.txn.dirty.pop().is_some()
+                    || self.retire_one(false)
+                    || self.finish_calculation(false)
+                {
+                    continue;
                 } else {
                     if self.drain_turn_releases() {
                         self.finish_end();

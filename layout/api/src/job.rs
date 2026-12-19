@@ -1022,6 +1022,8 @@ impl<T: LayoutTree> LayoutJob<T> {
         }
     }
     /// Call only for a layout- or text-affecting turn. Paint writes run independently.
+    /// A direct write cannot track box calculation references. While boxes own
+    /// calculations the tree is read-only here. Use the transactional setters.
     /// Public for tests.
     ///
     /// ```compile_fail
@@ -1033,10 +1035,10 @@ impl<T: LayoutTree> LayoutJob<T> {
     /// ```
     pub fn write(&mut self, edit: impl FnOnce(&mut T) + 'static) -> WriteDisposition {
         finished!(self, "write", "batch of writes", "layout");
-        self.state.bookmarks.clear(&self.state.arena);
-        if self.tree.mutations().is_none() {
+        if self.tree.mutations().is_none() || self.tree.calc_table().owns_box_calculations() {
             return WriteDisposition::ReadOnly;
         }
+        self.state.bookmarks.clear(&self.state.arena);
         self.writes.push_back(Box::new(edit));
         // A layout holds a write while it applies a batch, whatever led to it, and
         // after two cancellations while its solvers work.
