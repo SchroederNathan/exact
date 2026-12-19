@@ -277,13 +277,18 @@ final class CanvasHandoffTest {
         scene.getNodes().put(4, child);
         list.setChildren(new int[]{4});
         var down = MotionEvent.obtain(1, 1, ACTION_DOWN, 80, 316, 0);
+        var move = MotionEvent.obtain(1, 21, ACTION_MOVE, 80, 260, 0);
         try {
             expect(canvas.dispatchNativeViewHandoffTouch$main(4, down), "first native contact");
+            expect(canvas.dispatchNativeViewHandoffTouch$main(4, move), "first native move");
+            expect(moves.equals(List.of(40f)) && reports.isEmpty(), "missing quiet native drag");
             child.setY(400);
             expect(!canvas.dispatchNativeViewHandoffTouch$main(4, down), "moved child accepted restart");
         } finally {
+            move.recycle();
             down.recycle();
         }
+        settled(40);
         freshTap();
     }
 

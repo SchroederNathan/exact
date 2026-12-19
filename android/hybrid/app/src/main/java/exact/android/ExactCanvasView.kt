@@ -95,6 +95,9 @@ class ExactCanvasView(
     internal fun handleTouch(event: MotionEvent, fieldHit: CanvasHitResult?, origin: Int = 0): Boolean =
         if (!EXACT_NATIVE_VIEWS_ENABLED) processTouch(event, fieldHit)
         else routeCanvasTouch(touchOwner, origin, event.actionMasked, { touchOwner = it }) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && touchOwner == origin) {
+                event.dispatchCancel { processTouch(it, null) }
+            }
             // A moving pane can put an unrelated control at the original screen position.
             val hit = if (origin != 0 && event.actionMasked == MotionEvent.ACTION_DOWN) {
                 hitTest(event.x / density, event.y / density).also {
