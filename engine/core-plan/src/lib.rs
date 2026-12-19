@@ -309,6 +309,29 @@ pub fn needs_property_words(p: &Plan) -> bool {
     p.bindings.iter().any(|b| word_property(&b))
 }
 
+fn audio_tag(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
+    b.id == vocab::PropId::SemanticTag as u16
+        && direct(&p.code_at(b.expr), Opcode::Str)
+            .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
+}
+
+fn video_controls(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
+    b.id == vocab::PropId::Controls as u16
+        && literal_value(p, b) != Some(exact_plan::Value::Bool(false))
+}
+
+/// Audio shares the video node type but has no picture host.
+pub fn video_nodes(p: &Plan) -> impl Iterator<Item = exact_plan::NodesRow> + '_ {
+    p.nodes.iter().filter(|n| {
+        n.node_type == vocab::NodeType::Video as u8 && !sites::props(p, n).any(|b| audio_tag(p, &b))
+    })
+}
+
+/// A dynamic binding can show the transport even when its initial value is false.
+pub fn needs_video_controls(p: &Plan) -> bool {
+    video_nodes(p).any(|n| sites::props(p, &n).any(|b| video_controls(p, &b)))
+}
+
 fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
     plan.bindings
         .iter()

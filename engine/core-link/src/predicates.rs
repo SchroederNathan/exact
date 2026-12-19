@@ -499,10 +499,7 @@ pub fn plan_uses_route_sheets(p: &Plan) -> bool {
 
 /// Whether `p` declares any `Video` node (excluding `<audio>`, which carries `SemanticTag = "audio"`).
 pub fn plan_uses_video(p: &Plan) -> bool {
-    p.nodes.iter().any(|n| {
-        n.node_type == NodeType::Video as u8
-            && !properties(p, &n, PropId::SemanticTag).any(|b| literal_word(p, &b) == Some("audio"))
-    })
+    exact_core_plan::video_nodes(p).next().is_some()
 }
 
 /// Whether `p` declares any `NativeView` node (app-owned or package-owned custom view).

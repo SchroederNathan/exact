@@ -990,16 +990,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         surface_nodes += usize::from(n.surface.is_some());
         if name == Some("Video") {
             for b in props(p, &n) {
-                if b.id == PropId::SemanticTag as u16
-                    && direct(&p.code_at(b.expr), Opcode::Str)
-                        .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
-                {
+                if audio_tag(p, &b) {
                     a.count_str("node.Audio", 1, true);
                 }
-                if host != AdmissionHost::UIKit
-                    && b.id == vocab::PropId::Controls as u16
-                    && literal_value(p, &b) != Some(exact_plan::Value::Bool(false))
-                {
+                if host != AdmissionHost::UIKit && !android && video_controls(p, &b) {
                     a.count_str("value.prop.controls", 1, true);
                 }
             }

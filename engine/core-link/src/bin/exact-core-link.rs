@@ -24,6 +24,7 @@ fn main() {
                 "--has-clock" => !exact_core_plan::never_wakes(&plan),
                 "--has-wall-clock" => exact_origin_state::time::reads_wall_clock(&plan),
                 "--has-video" => exact_core_link::plan_uses_video(&plan),
+                "--has-video-controls" => exact_core_plan::needs_video_controls(&plan),
                 "--has-transforms" => exact_core_link::plan_uses_android_transforms(&plan),
                 "--has-scroll-snap" => exact_core_plan::native_tables::uses_scroll_snap(&plan),
                 "--has-layout-motion" => exact_core_plan::presentation::uses_layout_motion(&plan),
