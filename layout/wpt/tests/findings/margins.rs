@@ -117,11 +117,12 @@ fn crossed_insets_keep_the_containing_blocks_start_edge() {
     let page = r#"<div style="position:relative;width:100px;height:100px;direction:rtl">
         <div id="t" style="position:absolute;inset:60px;margin:auto;writing-mode:vertical-rl;
             width:40.015625px;height:40.015625px"
-            data-expected-margin-top="-20.0156" data-expected-margin-bottom="-20"
+            data-offset-x="0" data-expected-margin-top="-20.0156" data-expected-margin-bottom="-20"
             data-expected-margin-left="-40.0156" data-expected-margin-right="0"></div></div>"#;
     admit(page, CHECK);
     let one_inset = page
         .replace("inset:60px", "inset:auto auto 60px 60px")
+        .replace(r#"data-offset-x="0""#, r#"data-offset-x="60""#)
         .replace("-20.0156", "0")
         .replace("-20", "0")
         .replace("-40.0156", "0");
