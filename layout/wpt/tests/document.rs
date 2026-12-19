@@ -327,6 +327,13 @@ pub fn form_control(name: &str) -> bool {
     matches!(name, "input" | "textarea" | "button")
 }
 
+pub fn hyphenated_name(name: &str) -> bool {
+    name.contains('-')
+        && name
+            .split('-')
+            .all(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_lowercase()))
+}
+
 pub fn default_display(name: &str) -> Option<Display> {
     Some(match name {
         "head" | "style" | "script" | "title" | "meta" | "link" => Display::None,
@@ -340,6 +347,8 @@ pub fn default_display(name: &str) -> Option<Display> {
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" | "hr" => Display::Block,
         _ if crate::replaced::is_replaced_tag(name) => Display::Inline,
         "span" | "a" | "br" | "code" | "container" | "item" => Display::Inline,
+        // The script grammar excludes custom element registration and shadow trees.
+        _ if hyphenated_name(name) => Display::Inline,
         _ => return None,
     })
 }

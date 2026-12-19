@@ -3,7 +3,7 @@
 
 use crate::{
     css::{Rule, Selectors},
-    document::{js_space, skip_comments, Child, Document},
+    document::{hyphenated_name, js_space, skip_comments, Child, Document},
 };
 use regex::Regex;
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -560,13 +560,10 @@ fn class_loop<'a>(
 
 /// An inert marker on a div, read only by a literal attribute-presence test.
 pub fn guard_name(name: &str) -> bool {
-    name.contains('-')
-        && !name.starts_with("aria-")
+    !name.starts_with("aria-")
         && !name.starts_with("on")
         && !name.starts_with("data-")
-        && name
-            .split('-')
-            .all(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_lowercase()))
+        && hyphenated_name(name)
 }
 
 fn guarded_assignment<'a>(body: &'a str, binding: &str) -> Option<(Option<&'a str>, &'a str)> {

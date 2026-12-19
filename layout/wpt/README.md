@@ -122,6 +122,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   ratios use measured leaves. A matching `::before` rule stays in the browser
   reading and generates no layout child on a replaced element.
   [HTML §15.3.3–15.3.7](https://html.spec.whatwg.org/multipage/rendering.html#flow-content)
+
+  HTML elements named with two or more lowercase ASCII words joined by
+  hyphens start with inline display. The admitted scripts cannot register
+  custom elements. An in-flow flex item becomes block-level, while its
+  children can remain inline. In a 120 px flex column, two items with
+  equal growth and automatic bases of 40 and 20 px take 70 and 50 px.
+  [CSS Display §2.7](https://drafts.csswg.org/css-display/#transformations) ·
+  [CSS Flexbox §4](https://www.w3.org/TR/css-flexbox-1/#flex-items)
 - **Replaced elements.** [The dimension reader](tests/replaced.rs) supplies
   natural sizes and ratios for supported `img`, `canvas` and `svg` elements.
   An `img` with an empty `src` and no `alt`, `width` or `height` attributes

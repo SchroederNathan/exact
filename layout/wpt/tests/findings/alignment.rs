@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn flex_items_blockify_hyphenated_elements_but_keep_their_inline_children() {
+    let page = r#"<style>
+        flex-stack { display:flex; flex-direction:column; height:120px; line-height:0 }
+        stack-item { flex:1 1 auto }
+        word-box { display:inline-block; width:10px; height:20px }
+        </style>
+        <flex-stack id="t">
+          <stack-item style="writing-mode:vertical-rl" data-expected-display="block" data-expected-height="70">
+            <word-box data-expected-display="inline-block"></word-box><word-box></word-box>
+          </stack-item>
+          <stack-item data-expected-height="50"><word-box></word-box></stack-item>
+        </flex-stack>"#;
+    admit(page, CHECK);
+    let shorter = page.replacen("<word-box></word-box>", "", 1);
+    assert!(matches!(
+        fixture(&shorter, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "60"
+    ));
+    admit(
+        &format!(
+            r#"{AHEM}<div id="t" style="display:flex;font:20px/1 Ahem">
+            <box-item data-expected-display="block"><box-item data-expected-display="inline">X</box-item></box-item>
+            </div>"#
+        ),
+        READY,
+    );
+    for name in ["wordbox", "word--box", "word-box:part"] {
+        refuse(
+            &format!(r#"<{name} id="t" data-expected-display="inline"></{name}>"#),
+            CHECK,
+            &format!("element {name}"),
+        );
+    }
+    refuse(
+        page,
+        "<script>customElements.define('word-box',class extends HTMLElement{});checkLayout('#t')</script>",
+        "script",
+    );
+}
+
+#[test]
 fn seeded_anonymous_body_lines_preserve_local_item_geometry() {
     let page = r#"First line.
         <div style="display:grid;position:relative;grid-template-columns:30px 20px">
