@@ -470,6 +470,7 @@ fn set(
             }) && lower.contains("-exact-")
                 && !lower.contains("env(-exact-")
                 && !lower.contains("var(--exact-safe-area-inset-")
+                && !exact_kernel_style::style::env::reads_bar_inset(&lower)
                 && !exact_kernel_style::style::env::reads_local_region(&lower)
                 && !exact_kernel_style::style::env::reads_window_insets(&lower)
                 && !lower.contains(exact_kernel_style::style::env::KEYBOARD_BOTTOM))
@@ -610,6 +611,7 @@ fn set(
                 exact_kernel_style::Dimension::Viewport(axis, amount),
             )),
             Some((Unit::Rem, n)) if n >= 0. && n.is_finite() => StyleValue::Rem(n.to_bits()),
+            Some((Unit::Em, n)) if n >= 0. && n.is_finite() => StyleValue::Factor(n.to_bits()),
             _ if id == K::LineHeight => match patch.line_height {
                 exact_kernel_style::LineHeight::Normal => StyleValue::Auto,
                 exact_kernel_style::LineHeight::Number(n) if n.is_finite() && n >= 0. => {
@@ -620,7 +622,6 @@ fn set(
                 }
                 _ => return None,
             },
-            Some((Unit::Em, n)) if n >= 0. && n.is_finite() => StyleValue::Factor(n.to_bits()),
             Some((Unit::TextStyle(i), 1.)) => StyleValue::NamedFont(u16::from(i)),
             Some((Unit::TextStyleAtMost(i), cap)) => {
                 StyleValue::CappedFont(u16::from(i), cap.to_bits())

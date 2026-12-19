@@ -57,6 +57,9 @@ pub(super) struct Selected {
     ibex_carrier: bool,
     worker_haptics: bool,
     pub(super) clipboard_writer: bool,
+    /// The manifest declares `background_tasks`: the app links `ExactBackgroundAdapter` and
+    /// `apple/background/BackgroundHost.swift` (`LLP 1266.003`).
+    pub(super) background_tasks: bool,
     /// The plan binds `wakelock`: the archive compiles its holders (`exact_wakelock`) and
     /// the app links `Wakelock.swift`.
     pub(super) wakelock: bool,
@@ -239,6 +242,16 @@ impl Selected {
             return Err("Local Swift providers require a standalone UIKit app".into());
         }
         self.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
+        self.background_tasks = manifest
+            .get("background_tasks")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|entries| !entries.is_empty());
+        if self.background_tasks && !per_app {
+            return Err(
+                "background_tasks require a per-app standalone UIKit product with ExactBackgroundAdapter linked"
+                    .into(),
+            );
+        }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_wakelock(plan) {
             if !standalone {
                 return Err(message.into());
@@ -544,7 +557,6 @@ impl Selected {
     ) -> CoreArchivePlan {
         CoreArchivePlan {
             target: target.into(),
-            deployment_target: None,
             development,
             catalogue: catalogue.into(),
             piece: piece.into(),
@@ -553,11 +565,6 @@ impl Selected {
             tier2: self.is_tier2(),
             gestures: self.gestures,
             tier2_stress_lab: self.has_tier2_stress_lab(),
-            literal_colours: false,
-            debug_info: false,
-            appkit_host: false,
-            mac_reader: false,
-            mac_markdown: false,
             host_requires_std,
             ibex_carrier: self.ibex_carrier,
             app_modules: self.packages.calls,
@@ -578,9 +585,7 @@ impl Selected {
             wall_clock: self.wall_clock,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
-            mac_store: None,
-            mac_store_package: None,
-            mac_store_sources: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -690,64 +695,6 @@ const DYNAMIC: &str = "exact_core_dynamic";
 const NO_STD: &str = "exact_core_no_std";
 const TIER2_TEXT: &str = "exact_tier2_text";
 
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn recipe(
-    directory: &str,
-    target: &str,
-    development: bool,
-    catalogue: &str,
-    piece: &str,
-    images: bool,
-    tier2: bool,
-    links: Option<&str>,
-) -> Vec<String> {
-    recipe_with_options(
-        directory,
-        target,
-        development,
-        catalogue,
-        piece,
-        images,
-        false,
-        tier2,
-        false,
-        false,
-        false,
-        links,
-    )
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn recipe_with_options(
-    directory: &str,
-    target: &str,
-    development: bool,
-    catalogue: &str,
-    piece: &str,
-    images: bool,
-    worlds: bool,
-    tier2: bool,
-    gestures: bool,
-    ibex_carrier: bool,
-    tier2_stress_lab: bool,
-    links: Option<&str>,
-) -> Vec<String> {
-    let mut selected = Selected::of(&BuildAction::LinkOwn(if tier2 {
-        Own::Tier2
-    } else {
-        Own::Core
-    }));
-    selected.images = images;
-    selected.worlds = worlds;
-    selected.gestures = gestures;
-    selected.ibex_carrier = ibex_carrier;
-    selected.stress_lab = tier2_stress_lab;
-    let plan = selected.ios_plan(development, (catalogue, target, piece), false);
-    core_archive_recipe(directory, &plan, links).unwrap()
-}
-
 fn core_archive_args(directory: &str, target: &str, piece: &str) -> Vec<String> {
     let (package, _) = package_for(piece).expect("admitted core product piece");
     strings(&[
@@ -775,14 +722,11 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     let catalogue = &plan.catalogue;
     let piece = plan.piece.as_str();
     let mut args = core_archive_args(directory, target, piece);
-    let mut features = Vec::new();
-    let session_feature = |name: &str| {
-        if piece == "session" {
-            name.to_owned()
-        } else {
-            format!("exact-apple-session/{name}")
-        }
+    let session_feature = |name: &str| match piece {
+        "session" => name.to_owned(),
+        _ => format!("exact-apple-session/{name}"),
     };
+    let mut features = Vec::new();
     if plan.tier2 {
         features.push(session_feature(if plan.tier2_stress_lab {
             "tier2-stress-lab"
@@ -859,6 +803,17 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         args.push("profile.release.panic=\"abort\"".into());
         args.push("--config".into());
         args.push(format!("env.EXACT_CORE_LINKS={links:?}"));
+    }
+    for cfg in host_cfgs(plan, links) {
+        flags.extend(["--cfg", cfg]);
+    }
+    if !plan.development && plan.target.ends_with("-darwin") {
+        // Keep the speed profile for engine, layout and UTF-8 validation.
+        flags.extend([
+            "-Cpasses=mergefunc",
+            "-Cllvm-args=-mergefunc-use-aliases",
+            "-Cllvm-args=-tail-merge-size=2",
+        ]);
     }
     push_rustflags(&mut args, &flags);
     args
@@ -967,7 +922,7 @@ pub(super) fn command(
 }
 
 /// Shared single-archive Apple Core-product recipe plan (`LLP 1252` D1.2, `P11`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CoreArchivePlan {
     pub target: String,
     pub deployment_target: Option<String>,
@@ -988,6 +943,7 @@ pub struct CoreArchivePlan {
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
     pub mac_markdown: bool,
+    pub geometry_observers: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
     pub host_requires_std: bool,
     pub ibex_carrier: bool,
@@ -1049,9 +1005,15 @@ pub fn core_archive_recipe(
     }
     let mut args = recipe_for_plan(directory, plan, links_path);
     if plan.debug_info {
-        args.push("--config".into());
-        args.push("profile.release.debug=\"line-tables-only\"".into());
+        args.extend(strings(&[
+            "--config",
+            "profile.release.debug=\"line-tables-only\"",
+        ]));
     }
+    Ok(args)
+}
+
+fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static str> {
     let mut extra_cfgs = Vec::new();
     if plan.mac_store.is_some() {
         extra_cfgs.push("exact_mac_store");
@@ -1063,6 +1025,9 @@ pub fn core_archive_recipe(
         extra_cfgs.push("exact_host_appkit");
         if plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views) {
             extra_cfgs.extend([SELECTS, DYNAMIC]);
+        }
+        if plan.geometry_observers {
+            extra_cfgs.push("exact_geometry_observers");
         }
         if plan.mac_markdown {
             extra_cfgs.push("exact_mac_markdown");
@@ -1078,24 +1043,7 @@ pub fn core_archive_recipe(
             extra_cfgs.push("exact_mac_calls");
         }
     }
-    if !extra_cfgs.is_empty() {
-        let extra = extra_cfgs
-            .iter()
-            .map(|c| format!("'--cfg','{c}'"))
-            .collect::<Vec<_>>()
-            .join(",");
-        if let Some(last) = args
-            .last_mut()
-            .filter(|a| a.starts_with("build.rustflags=["))
-        {
-            let trimmed = last.trim_end_matches(']');
-            *last = format!("{trimmed},{extra}]");
-        } else {
-            args.push("--config".into());
-            args.push(format!("build.rustflags=[{extra}]"));
-        }
-    }
-    Ok(args)
+    extra_cfgs
 }
 
 /// Build a stampable dynamic-core staticlib archive for a target (`aarch64-apple-darwin` on macOS)
@@ -1112,7 +1060,11 @@ pub fn build_target_dynamic_core_archive(
     let directory = out.join(DYNAMIC_DIRECTORY);
     let mut cfgs = vec!["exact_no_scene_colours"];
     if target.ends_with("-darwin") {
-        cfgs.extend(["exact_host_appkit", "exact_mac_markdown"]);
+        cfgs.extend([
+            "exact_host_appkit",
+            "exact_mac_markdown",
+            "exact_geometry_observers",
+        ]);
     }
     let mut args = dynamic_recipe(archive_path(&directory)?, target, catalogue, piece, &cfgs);
     let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;
@@ -1147,13 +1099,7 @@ fn archive_command(
     let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;
     if let Some(store) = &plan.mac_store {
         if let Some(package) = &plan.mac_store_package {
-            package.link(
-                out,
-                &plan.target,
-                plan.deployment_target.as_deref(),
-                &mut cargo,
-                &mut args,
-            )?;
+            package.link(out, plan, &mut cargo, &mut args)?;
         }
         cargo
             .env("EXACT_MAC_STORE", store)

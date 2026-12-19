@@ -81,14 +81,13 @@ pub(super) fn height_sized_float(
 
 impl Build<'_, '_, '_> {
     // If each inline block's margins alone exceed the line width,
-    // spaces collapse at line edges. Whole-pixel margins keep the
-    // snapped client width independent of the horizontal origin.
+    // the spaces between boxes collapse at line edges.
     pub(super) fn separate_replaced_lines(&self, index: usize, children: &[Child]) -> bool {
         let LengthValue::Px(width) = self.computed[index].style.size[0] else {
             return false;
         };
         let width = parity::unit(width);
-        self.styles[index].only_width_and_margins
+        self.styles[index].normal_flow_path
             && children.iter().any(|c| matches!(c, Child::Text(_)))
             && children.iter().all(|child| match *child {
                 Child::Text(ref text) => css_whitespace(text),

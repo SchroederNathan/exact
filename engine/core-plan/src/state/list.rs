@@ -377,9 +377,7 @@ const FNS: rows::Fns = rows::Fns {
         let (nodes, list) = List::new(site, program, p, scope, previous, writes, live, MAX_STRING)?;
         Ok((nodes, Box::new(list)))
     },
-    placed: |stored, turn, parent| {
-        list_mut(stored).prime(turn, parent);
-    },
+    placed: |stored, turn, parent| list_mut(stored).prime(turn, parent),
     turn: |stored, program, p, turn, parent, scope, changed, previous, writes| {
         let patch = list(stored).stage(
             None, program, p, turn, parent, scope, changed, previous, writes,
@@ -387,13 +385,9 @@ const FNS: rows::Fns = rows::Fns {
         Ok(Some(Box::new(patch)))
     },
     install: |stored, patch, live| {
-        let patch = *patch.downcast::<Patch>().expect("window patch");
-        patch.install(list_mut(stored), live);
+        (*patch.downcast::<Patch>().expect("window patch")).install(list_mut(stored), live);
     },
-    reads_any: |stored, cells| {
-        let list = list(stored);
-        list.reads_any(cells)
-    },
+    reads_any: |stored, cells| list(stored).reads_any(cells),
     reads_index: rows::reads_index,
     #[cfg(test)]
     rendered: |patch| {
@@ -1179,6 +1173,7 @@ impl List {
         #[cfg(debug_assertions)]
         let mut item_comparisons = 0;
         let mut children = Vec::with_capacity(window.len());
+        let mut scratch = exact_core_eval::Scratch::default();
         for child in window {
             let prior = prior_mount(child);
             let held = prior.map(|at| &old.mounted[at]);
@@ -1206,8 +1201,9 @@ impl List {
                         })
                         || enclosing_changed
                         || self.row_written(b, writes)
-                        || held
-                            .is_some_and(|m| m.facts.changed(self, b, program, p, scope, changed))
+                        || held.is_some_and(|m| {
+                            m.facts.changed(self, b, p, scope, &mut scratch, changed)
+                        })
                 }
                 (a, b) => a != Some(b),
             };
@@ -1281,8 +1277,7 @@ impl List {
             edits.push(Placed::Delete(id));
             dropped.extend(walk.subtree(turn, id));
             if let Child::Row(i) = m.child {
-                let key = &old.row(i).identity;
-                removed.push(address(&self.site.path, key));
+                removed.push(address(&self.site.path, &old.row(i).identity));
             }
         }
         let mut mounted = Vec::with_capacity(children.len());
@@ -1336,7 +1331,7 @@ impl List {
             self.body_reads.extend(facts.reads());
             mounted.push(Mounted { child, slot, facts });
         }
-        tree::place(
+        let inserted = tree::place_prepared(
             turn,
             parent,
             edits,
@@ -1345,10 +1340,10 @@ impl List {
             Value::text,
             crate::held,
             program.publish,
+            None::<fn(&str, SlotId) -> bool>,
+            Some(crate::baked::scalar),
         )?;
-        self.mounted = Rc::new(mounted);
-        self.placed(turn, parent);
-        if rank != self.mounted.len() || !dropped.is_empty() || !updated.is_empty() {
+        if !inserted.is_empty() || !dropped.is_empty() || !updated.is_empty() {
             let mounts = Rc::make_mut(&mut self.mounts);
             for (root, before) in updated {
                 let mut after = BTreeSet::new();
@@ -1358,8 +1353,9 @@ impl List {
                 }
                 dropped.extend(before.into_iter().filter(|id| !after.contains(id)));
             }
-            mounts.exchange(&self.mounted, &dropped, &mut walk, turn);
+            mounts.exchange(&mut mounted, inserted, &dropped, &mut walk, turn);
         }
+        self.mounted = Rc::new(mounted);
         Ok(Patch {
             index_turn: None,
             #[cfg(test)]
