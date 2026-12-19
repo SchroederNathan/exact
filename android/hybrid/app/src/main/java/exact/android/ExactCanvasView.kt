@@ -195,17 +195,14 @@ class ExactCanvasView(
         if (flinging && (scene.nodes[activeScrollId]?.generation != flingGeneration ||
                 LIST_REVEALS && downHit?.landing?.let { it() == null } == true)
         ) stopFling()
-        val beforeSlop = activeScrollAxis == SCROLL_AXIS_NONE
-        if (activeScrollId != 0 && (downHit?.live(scene, activeScrollId, beforeSlop) == false ||
+        val lostHit = activeScrollAxis == SCROLL_AXIS_NONE && downHit?.refreshScrollers(scene) == false
+        if (lostHit || activeScrollId != 0 && (downHit?.live(scene, activeScrollId) == false ||
                 scene.isHiddenByCoverOrInert(activeScrollId, renderRootOverride))) {
             reports.discard(activeScrollId)
             // Stop before clearing the owner. Placement needs the hit that began the drag.
             stopFling(report = false)
             if (draggingScroll) cancelScroll()
-            // Losing only scrollability leaves the original press, outer scrolls and pans eligible.
-            val pending = downHit != null && activeScrollAxis == SCROLL_AXIS_NONE && gestures.handoffPointerId < 0
-            val keep = pending && beforeSlop && downHit?.retireScroller(scene, activeScrollId) == true
-            if (gestures.retireScrollHandoff(activeScrollId) || pending && !keep) finishHandoff {}
+            if (gestures.retireScrollHandoff(activeScrollId) || lostHit || dragging) finishHandoff {}
             activeScrollId = 0
             activeScrollAxis = SCROLL_AXIS_NONE
         }
