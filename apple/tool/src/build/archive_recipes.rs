@@ -1,6 +1,18 @@
 #[cfg(any(unix, test))]
 fn rust_archive_args(target: &str, catalogue: &str, package: &str) -> Vec<String> {
-    rust_archive_in(target, &format!("target/skelios/{catalogue}"), package)
+    let mut args = rust_archive_in(target, &format!("target/skelios/{catalogue}"), package);
+    push_rustflags(&mut args, &session_catalogue_flags(catalogue));
+    args
+}
+
+// Vector image variants add the vector bridge independently of the canvas image decoder.
+fn session_catalogue_flags(catalogue: &str) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    catalogue_flags(&mut flags, catalogue, false);
+    if catalogue.ends_with("-images") {
+        flags.extend(["--cfg", "exact_vector_images"]);
+    }
+    flags
 }
 
 fn rust_archive_in(target: &str, directory: &str, package: &str) -> Vec<String> {
@@ -72,56 +84,24 @@ fn both_sdk_catalogues_declare_fifty_archives() {
 fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
     let mut recipes = vectors::archive_recipes(simulator);
     let target = catalogue::target(simulator);
-    let mut args = rust_archive_args(target, "rust", "exact-apple-session");
-    let mut typography_args = args.clone();
-    let directory = typography_args
-        .iter_mut()
-        .find(|arg| arg.as_str() == "target/skelios/rust")
-        .unwrap();
-    *directory = "target/skelios/rust-typography".into();
-    typography_args.extend(strings(&[
-        "--config",
-        "build.rustflags=['--cfg','exact_typography']",
-    ]));
-    let mut native_args = typography_args.clone();
-    *native_args
-        .iter_mut()
-        .find(|a| a.as_str() == "target/skelios/rust-typography")
-        .unwrap() = "target/skelios/rust-native".into();
-    *native_args.last_mut().unwrap() =
-        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native']".into();
-    let mut admission_args = native_args.clone();
-    *admission_args
-        .iter_mut()
-        .find(|a| a.as_str() == "target/skelios/rust-native")
-        .unwrap() = "target/skelios/rust-admission".into();
-    *admission_args.last_mut().unwrap() =
-        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission']".into();
-    for mut args in [native_args, admission_args] {
-        for package in [
-            "transport",
-            "session",
-            "images",
-            "inputs",
-            "image-reports",
-            "shown",
-            "images-shown",
-        ] {
-            args[3] = format!("exact-apple-{package}");
-            recipes.push(args.clone());
-        }
-    }
-    for package in [
+
+    let native = [
+        "transport",
+        "session",
+        "images",
+        "inputs",
+        "image-reports",
+        "shown",
+        "images-shown",
+    ];
+    let typography = [
         "session",
         "images",
         "image-reports",
         "shown",
         "images-shown",
-    ] {
-        typography_args[3] = format!("exact-apple-{package}");
-        recipes.push(typography_args.clone());
-    }
-    for package in [
+    ];
+    let plain = [
         "images",
         "inputs",
         "transport",
@@ -129,9 +109,17 @@ fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
         "image-reports",
         "shown",
         "images-shown",
+    ];
+    for (catalogue, packages) in [
+        ("rust-native", native.as_slice()),
+        ("rust-admission", native.as_slice()),
+        ("rust-typography", typography.as_slice()),
+        ("rust", plain.as_slice()),
     ] {
-        args[3] = format!("exact-apple-{package}");
-        recipes.push(args.clone());
+        for package in packages {
+            let name = format!("exact-apple-{package}");
+            recipes.push(rust_archive_args(target, catalogue, &name));
+        }
     }
     recipes
 }

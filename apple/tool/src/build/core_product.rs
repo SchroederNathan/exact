@@ -1200,10 +1200,22 @@ fn archive(out: &Path, plan: &CoreArchivePlan, links_source: Option<&str>) -> Re
 
 /// The chosen static library, where Cargo's own messages say it wrote it.
 pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
-    let archives = messages
+    artifact_archives(messages, library).last()
+}
+
+pub(super) fn first_artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
+    artifact_archives(messages, library).next()
+}
+
+/// Keep the first static library from each matching message in Cargo's output order.
+fn artifact_archives<'a>(
+    messages: &'a str,
+    library: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    messages
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == library)
+        .filter(move |row| row["reason"] == "compiler-artifact" && row["target"]["name"] == library)
         .filter_map(|row| {
             let files = row["filenames"].as_array()?;
             let archive = |path: &&str| Path::new(path).extension().is_some_and(|e| e == "a");
@@ -1212,8 +1224,7 @@ pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf>
                 .filter_map(|path| path.as_str())
                 .find(archive)
                 .map(PathBuf::from)
-        });
-    archives.last()
+        })
 }
 
 #[cfg(test)]

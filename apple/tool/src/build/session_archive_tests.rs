@@ -156,3 +156,37 @@ fn resident_control_sizing_tracks_the_uikit_host() {
         }
     }
 }
+
+#[test]
+fn catalogues_keep_vector_images_separate_from_canvas_image_decoding() {
+    for simulator in [false, true] {
+        for recipe in crate::build::archive_recipes(simulator) {
+            let value = |key| recipe.windows(2).find(|pair| pair[0] == key).unwrap()[1].as_str();
+            let catalogue = value("--target-dir")
+                .strip_prefix("target/skelios/")
+                .unwrap();
+            let flags = recipe
+                .iter()
+                .find(|s| s.starts_with("build.rustflags="))
+                .map_or("", String::as_str);
+            assert!(!flags.contains("exact_canvas_images"), "{recipe:?}");
+            for (flag, expected) in [
+                ("exact_vectors", catalogue.starts_with("rust-vectors")),
+                ("exact_vector_images", catalogue.ends_with("-images")),
+                ("exact_scene_admission", catalogue.contains("-admission")),
+                (
+                    "exact_native",
+                    catalogue.contains("-native") || catalogue.contains("-admission"),
+                ),
+                (
+                    "exact_typography",
+                    ["-native", "-admission", "-typography"]
+                        .iter()
+                        .any(|suffix| catalogue.contains(*suffix)),
+                ),
+            ] {
+                assert_eq!(flags.contains(flag), expected, "{flag} for {recipe:?}");
+            }
+        }
+    }
+}

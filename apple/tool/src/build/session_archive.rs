@@ -1,5 +1,5 @@
 //! Standalone sessions that need code outside the prebuilt catalogues.
-use super::{catalogue_flags, core_product, push_rustflags, rust_archive_in, swift_hooks};
+use super::{core_product, push_rustflags, rust_archive_in, session_catalogue_flags, swift_hooks};
 use crate::{run, Failure, Result};
 use std::path::PathBuf;
 
@@ -56,10 +56,8 @@ impl SessionArchive {
             features.push(format!("{prefix}ibex-carrier"));
         }
 
-        let mut flags = Vec::new();
-        catalogue_flags(&mut flags, catalogue, false);
+        let mut flags = session_catalogue_flags(catalogue);
         for (needed, suffix, flag) in [
-            (catalogue.ends_with("-images"), "", "exact_vector_images"),
             (self.key_routes, "-keys", "exact_key_routes"),
             (self.select_control, "-select", "exact_select_control"),
             (self.switch_control, "-switch", "exact_switch_control"),

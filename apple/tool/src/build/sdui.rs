@@ -43,22 +43,11 @@ pub(super) fn build_archive(root: &Path, target: &str, out_dir: &Path) -> Result
     if !output.status.success() {
         return Err(format!("exact-sdui-host staticlib build failed for target {target}").into());
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| {
-            row["reason"] == "compiler-artifact" && row["target"]["name"] == "exact_sdui_host"
-        })
-        .filter_map(|row| {
-            row["filenames"]
-                .as_array()?
-                .iter()
-                .filter_map(|path| path.as_str())
-                .map(PathBuf::from)
-                .find(|path| path.extension().is_some_and(|ext| ext == "a"))
-        })
-        .next()
-        .ok_or_else(|| "Cargo did not report the exact-sdui-host staticlib archive".into())
+    core_product::first_artifact_archive(
+        &String::from_utf8_lossy(&output.stdout),
+        "exact_sdui_host",
+    )
+    .ok_or_else(|| "Cargo did not report the exact-sdui-host staticlib archive".into())
 }
 
 pub(super) fn attach(root: &Path, enabled: bool, bridge: &mut String, sources: &mut Vec<PathBuf>) {

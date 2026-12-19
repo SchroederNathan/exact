@@ -387,30 +387,8 @@ fn the_reference_app_has_no_engine_to_choose() {
     }
 }
 
-#[test]
-fn the_archive_is_the_one_cargo_reports_for_the_session() {
-    let artifact = |name: &str, file: &str| {
-        serde_json::json!({"reason": "compiler-artifact", "target": {"name": name},
-            "filenames": [file]})
-        .to_string()
-    };
-    let messages = [
-        artifact("exact_kernel", "/t/libexact_kernel.rlib"),
-        "not a message".to_owned(),
-        artifact("exact_apple_session", "/t/libexact_apple_session.rlib"),
-        artifact("exact_apple_session", "/t/libexact_apple_session.a"),
-    ]
-    .join("\n");
-    let archive = artifact_archive(&messages, "exact_apple_session").unwrap();
-    assert_eq!(archive, Path::new("/t/libexact_apple_session.a"));
-    assert_eq!(
-        artifact_archive(
-            &artifact("exact_kernel", "/t/libexact_kernel.a"),
-            "exact_apple_session"
-        ),
-        None
-    );
-}
+#[path = "core_product_tests/archives.rs"]
+mod archives;
 
 #[test]
 fn only_a_core_product_trades_its_registry_for_generated_links() {
