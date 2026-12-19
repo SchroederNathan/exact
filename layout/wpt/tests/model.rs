@@ -13,6 +13,7 @@ use crate::{
     VIEWPORT,
 };
 use exact_layout::*;
+pub(crate) use grid_tracks::grid_area_parent;
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
@@ -940,7 +941,9 @@ pub fn convert_with_overrides(
 
         let parent_display = parent_id.map(|id| styles[id].display);
         styles[index].apply_grid_tracks(&mut style.style, parent_display, &mut tree.calc)?;
-        if let Some(pid) = parent_id.filter(|&pid| grid(styles[pid].display)) {
+        if let Some(pid) =
+            grid_area_parent(doc, index, style.style.position, |p| &computed[p].style)
+        {
             style.style.grid_item.placement =
                 styles[index].grid_placement(&styles[pid], &computed[pid].style.grid)?;
         }

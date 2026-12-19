@@ -149,6 +149,7 @@ mod seeds {
                 </div>
             </div>"#
         );
+        let area = simple("", crate::findings::grid_position::AREA);
         let lines = simple("", crate::findings::first_line::GRID);
         let resized = format!(
             "<!doctype html>{HARNESS}{}{}",
@@ -255,6 +256,11 @@ mod seeds {
                 ..same("stale-flex-height", auto_height, "reading-differs")
             },
             same("subgrid-at-load", subgrid, "pass"),
+            same("absolute-grid-area", area.clone(), "pass"),
+            Seed {
+                edit: Some(("grid-column-end:1;", "grid-column-end:auto;")),
+                ..same("lost-grid-end", area, "reading-differs")
+            },
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
             Seed {
                 edit: Some(("column-count:3;", "column-count:2;")),

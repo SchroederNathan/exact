@@ -1,9 +1,26 @@
 use super::{
     grid, values, BoxStyle, CalcTable, ConstraintSpace, Display, Document, GridLine, GridStyle,
-    GridTrackSize, LengthValue, QuestionKind, Resolved,
+    GridTrackSize, LengthValue, Position, QuestionKind, Resolved,
 };
 use crate::mutations::{ElementRef, ScriptAction};
 use exact_layout_grid::{auto_repeat_count, GridLineNames};
+
+/// CSS Grid §10.1 resolves an absolute box's lines in the grid that
+/// establishes its containing block, even across static grid items.
+pub(crate) fn grid_area_parent<'a>(
+    doc: &Document<'_>,
+    index: usize,
+    position: Position,
+    style: impl Fn(usize) -> &'a BoxStyle,
+) -> Option<usize> {
+    let parent = if position == Position::Absolute {
+        doc.ancestors(index)
+            .find(|&p| style(p).position != Position::Static)
+    } else {
+        doc.elements[index].parent
+    };
+    parent.filter(|&p| grid(style(p).display))
+}
 
 pub(super) fn validate_placement_edits(
     doc: &Document<'_>,

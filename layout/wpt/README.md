@@ -66,9 +66,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
 ## Admission
 
-- **Documents.** Standards-mode HTML must parse without errors. The reader
-  can verify three forms of HTML parser recovery by parsing a second copy.
-  It can remove one redundant `<body>` start tag, make implied rows explicit
+- **Documents.** Standards-mode HTML must parse without errors unless the
+  reader can verify parser recovery by parsing a second copy.
+  It can remove one redundant `<body>` start tag or one stray final `</div>`
+  (keeping trailing whitespace), make implied rows explicit
   before the first `td` in a table or row group, or move the three verified
   harness scripts from between `</head>` and `<body>` into the head.
   The second parse must be error-free and reproduce the same ordered node
@@ -1120,9 +1121,13 @@ Padding and margin string checks accept integer pixel lengths. For a
 visible in-flow grid item they also accept percentages that resolve to
 whole pixels. Read padding from the published fragment and resolve
 margins against its grid area's inline size after each layout. All four
-sides use that basis, including on an orthogonal item. Compare the
-resulting string exactly after removing `px`.
+sides use that basis, including on an orthogonal item. For a visible
+absolute descendant, also accept whole-pixel percentage padding when
+the grid establishes its containing block. Resolve lines in that grid
+even through static ancestors. Compare the resulting string exactly
+after removing `px`.
 [CSS Grid 2 §6.4](https://www.w3.org/TR/css-grid-2/#item-margins) ·
+[CSS Grid 2 §10.1](https://www.w3.org/TR/css-grid-2/#abspos) ·
 [CSSOM §9](https://drafts.csswg.org/cssom/#resolved-values)
 
 For `auto` margins, require a non-replaced block or flow root directly
