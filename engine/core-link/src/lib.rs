@@ -1118,7 +1118,9 @@ fn style_entries(
                 continue 'bindings;
             }
             if !decided && height {
-                emit(v, parse_fn(p, &b, v).ok_or_else(unsupported)?, None)?;
+                let declaration = parse_fn(p, &b, v)
+                    .ok_or_else(|| format!("cannot link line-height for binding {index}"))?;
+                emit(v, declaration, None)?;
             }
         }
         if height {

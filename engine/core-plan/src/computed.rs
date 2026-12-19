@@ -69,13 +69,32 @@ pub struct StyleUnit {
     pub bind: Option<Bind>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StyleSite {
+    Dynamic,
+    Product,
+    Mounted,
+}
+
+impl crate::Links {
+    pub(crate) fn direct_site(&self) -> StyleSite {
+        self.product
+            .map_or(StyleSite::Dynamic, |_| StyleSite::Product)
+    }
+}
+
 /// The function pointer keeps template evaluation and dynamic binding out of
 /// products without non-enumerated line heights. Only open bindings need the unit scan.
 #[derive(Clone, Copy)]
 pub struct LineHeights {
     pub(crate) open: Option<StyleLink>,
-    prepare:
-        fn(&StyleUnit, &Plan, &BindingsRow, Option<crate::StyleColumn>, bool) -> Option<Binding>,
+    prepare: fn(
+        &StyleUnit,
+        &Plan,
+        &BindingsRow,
+        Option<crate::StyleColumn>,
+        StyleSite,
+    ) -> Option<Binding>,
 }
 
 impl LineHeights {
@@ -175,22 +194,12 @@ impl StyleUnit {
         b: &BindingsRow,
         paint: bool,
         column: Option<crate::StyleColumn>,
-    ) -> Option<Binding> {
-        self.prepare_for(p, b, paint, column, false)
-    }
-
-    pub(crate) fn prepare_for(
-        &self,
-        p: &Plan,
-        b: &BindingsRow,
-        paint: bool,
-        column: Option<crate::StyleColumn>,
-        mounted: bool,
+        site: StyleSite,
     ) -> Option<Binding> {
         let bind = (if paint { self.paint?.bind } else { self.bind })?;
         if !paint && b.id == crate::vocab::StyleId::LineHeight as u16 {
             if let Some(readers) = self.line_height {
-                return (readers.prepare)(self, p, b, column, mounted);
+                return (readers.prepare)(self, p, b, column, site);
             }
         }
         bind(p, b, self.parse)
@@ -218,16 +227,16 @@ impl StyleUnit {
         p: &Plan,
         b: &BindingsRow,
         column: Option<crate::StyleColumn>,
-        mounted: bool,
+        site: StyleSite,
     ) -> Option<Binding> {
         let parse = self.reader(column);
         let (known, closed) = LineHeights::collect(p, b);
         let mut forms = Alternatives::default();
         for (v, initial) in known {
             let Some(d) = parse(p, b, &v) else {
-                // An open direct binding reports a malformed value at publication,
+                // An open dynamic binding reports a malformed value at publication,
                 // with the binding identity and without exposing the value.
-                if OPEN && !mounted && !closed {
+                if OPEN && !closed && site == StyleSite::Dynamic {
                     continue;
                 }
                 return None;
@@ -237,7 +246,7 @@ impl StyleUnit {
                 Declaration::Clear => {}
                 // Only direct sites journal invalid declarations. Regional sites
                 // must be able to mount every known default and closed choice.
-                Declaration::Invalid(_) if !mounted || (!closed && !initial) => {}
+                Declaration::Invalid(_) if site != StyleSite::Mounted || (!closed && !initial) => {}
                 _ => return None,
             }
             if closed {

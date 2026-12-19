@@ -106,7 +106,7 @@ impl Mounted {
             // metric table. Publishing a row only needs its chosen value.
             || (check_product
                 && !(prop == StylePropId::LINE_HEIGHT && unit.line_height.is_some())
-                && unit.prepare(&self.plan, &binding, false, column).is_none())
+                && unit.prepare(&self.plan, &binding, false, column, crate::computed::StyleSite::Product).is_none())
         {
             return None;
         }
@@ -418,7 +418,9 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                         table.store((prop, b.written), &v, value)?;
                     }
                 } else if (links.product.is_some()
-                    && unit.prepare(p, &b, false, links.style_column).is_none())
+                    && unit
+                        .prepare(p, &b, false, links.style_column, links.direct_site())
+                        .is_none())
                     || !crate::computed::open_style_supported(prop)
                     || crate::code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_some()
                 {

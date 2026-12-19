@@ -230,6 +230,20 @@ component App:
         "width=`${size}px`",
     ),
     (
+        "direct-saved-leading",
+        r#"component App:
+  state height = "20px" persist
+  action change:
+    height = "space.md"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "A" testId="direct" line-height=height
+"#,
+        "space.md",
+        "space.sm",
+    ),
+    (
         "persist-calc-leading",
         r#"component App:
   state height = "calc(2rem + 4px)" persist

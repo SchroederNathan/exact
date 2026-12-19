@@ -123,6 +123,19 @@ fn shared_write_ranges_retain_closed_calculated_heights() {
         ["20px", "calc(3rem + 2px)"].map(exact_plan::Value::str)
     );
     assert!(closed);
+
+    // A second entry point can reuse the suffix after the first numeric store.
+    let mut overlap = plan;
+    let body = &mut overlap.actions[511].body;
+    body.offset += 14;
+    body.len -= 14;
+    let overlap = exact_plan::Plan::decode(&overlap.encode()).unwrap();
+    let (choices, closed) = crate::LineHeights::known(&overlap, &binding);
+    assert!(
+        choices.contains(&exact_plan::Value::str("calc(3rem + 2px)")),
+        "{choices:?}"
+    );
+    assert!(!closed);
 }
 
 #[test]
@@ -137,6 +150,9 @@ fn action_only_fragments_supply_both_height_choices_after_mount() {
   state tall = false
   action choose:
     piece = some("{fragment}")
+  action chooseAndToggle:
+    piece = some("{fragment}")
+    tall = !tall
   view:
     text "A" line-height=(match piece {{ case some(part) => {expr}, case none => "20px" }})
 "#

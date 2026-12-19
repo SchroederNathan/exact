@@ -1060,6 +1060,42 @@ component App
 }
 
 #[test]
+fn unrepresentable_saved_height_cannot_drop_the_product_style_unit() {
+    let source = r#"component App:
+  state height = "20px" persist
+  action change:
+    height = "33554432px"
+  view:
+    column font-size=20:
+      button "Go" press=change
+      text "A" line-height=height
+"#;
+    let plan = contract::compile(source).unwrap();
+    let index = plan
+        .bindings
+        .iter()
+        .position(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    for emitted in [
+        exact_core_link::emit(&plan),
+        exact_core_link::emit_tier2(&plan),
+    ] {
+        let reason = emitted.expect_err("an unrepresentable writer must refuse the product");
+        assert!(
+            reason.contains(&format!("binding {index}")) && reason.contains("line-height"),
+            "{reason}"
+        );
+        assert!(!reason.contains("33554432"), "{reason}");
+    }
+    let valid = contract::compile(&source.replace("33554432px", "30px")).unwrap();
+    let links = exact_core_link::emit(&valid).unwrap();
+    assert!(links.contains("styles: Some("), "{links}");
+}
+
+#[test]
 fn open_line_height_tracks_pixels_factors_and_inherited_values() {
     use exact_core_plan::{
         Declaration::{Clear, Invalid, Set},

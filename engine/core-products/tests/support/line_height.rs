@@ -996,6 +996,34 @@ fn framed_heights_keep_their_local_initializer_and_writer() {
 }
 
 #[test]
+fn a_direct_saved_height_requires_the_writers_metric_at_admission() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/direct-saved-leading.with.rs"));
+    const OLD: Links = include!(concat!(env!("OUT_DIR"), "/direct-saved-leading.without.rs"));
+    const STALE: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            metric: OLD.styles.unwrap().metric,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/direct-saved-leading.plan"
+    )))
+    .unwrap();
+    let missing = STALE
+        .in_column(StyleColumn::Ios)
+        .admit_linked::<false, { LINKS.selection() }>(&plan)
+        .unwrap()
+        .missing;
+    assert!(
+        missing.contains_key("style-binding.computed"),
+        "{missing:?}"
+    );
+    columns!("direct-saved-leading", base, &["direct"], &[20., base]);
+}
+
+#[test]
 fn persisted_line_height_keeps_its_initial_calculation_and_writer() {
     columns!(
         "persist-calc-leading",

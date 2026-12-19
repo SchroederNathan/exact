@@ -649,7 +649,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             closed || crate::computed::open_style_supported(prop)
                         }) || paint)
                         && styles
-                            .and_then(|unit| unit.prepare(p, &b, paint, links.style_column))
+                            .and_then(|unit| {
+                                unit.prepare(p, &b, paint, links.style_column, links.direct_site())
+                            })
                             .is_some();
                     has_computed |= c.computed;
                     if c.computed && block {
@@ -712,7 +714,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 })
                 .is_some()
                     || (code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_none()
-                        && unit.prepare(p, &b, true, links.style_column).is_some());
+                        && unit
+                            .prepare(p, &b, true, links.style_column, links.direct_site())
+                            .is_some());
                 c.border = u8::from(explicit) << side;
             }
         }
