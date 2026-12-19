@@ -98,10 +98,10 @@ export function regionScripts(dir, mutate) {
 }
 
 // Constant requests can share the activation script. An import map can follow it.
-export function activationScript(html) {
+export function activationScript(html, path = '/') {
   const start = Math.max(html.lastIndexOf('<script>'), html.lastIndexOf('<script data-exact-route-requests>'));
   const end = html.indexOf('</script>', start);
-  if (start < 0 || end < 0) throw Error('Missing activation script');
+  if (start < 0 || end < 0) throw Error('No activation script on ' + path);
   return {start, bodyStart: html.indexOf('>', start) + 1, end};
 }
 
@@ -139,7 +139,7 @@ export function site(dir, moment, mutate = s => s, policy = false) {
     const file = path === '/' ? 'index.html' :
       documentFor(await Bun.file(join(dir,'routes.json')).json(), path).document;
     const html = seal(mutate((await Bun.file(join(dir,file)).text()).replaceAll('https://rows.example', server.url.origin)));
-    const {start, bodyStart, end} = activationScript(html);
+    const {start, bodyStart, end} = activationScript(html, path);
     const before = html.slice(0, start) + (moment === 'back-image' ? '<img src="/eager.png" alt="">' : '');
     scripts++;
     const headers = {'content-type':'text/html'};

@@ -508,7 +508,7 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
 }
 
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
-  // Release refreshes the resource directly. Development also cancels on pagehide.
+  // This fixture also aborts on pagehide in development. The suffix selects the abort in release().
   const reload = mode === 'release' ? 'ask(0,true);' : 'forced.add(0);';
   const afterAbort = mode === 'release' ? '' : '}for(const entry of wanted)';
   const refreshCases = [
