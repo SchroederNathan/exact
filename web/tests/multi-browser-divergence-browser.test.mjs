@@ -513,10 +513,18 @@ async function verifyDevelopmentRouteCheck(context, origin, engineLabel, timeout
   }
 }
 
-async function driveJourney(browser, origin, engineLabel, mode, {disableNavigationApi = false, timeoutMs = 5000, backTimeoutMs = timeoutMs, verifyDevHost = false} = {}) {
-  const context = await browser.newContext({viewport: VIEWPORT});
+async function driveJourney(browser, origin, engineLabel, mode, options = {}) {
+  const context = await browser.newContext({viewport: options.viewport ?? VIEWPORT});
   try {
-    const page = await context.newPage();
+    return await drivePage(context, origin, engineLabel, mode, options);
+  } finally {
+    await context.close();
+  }
+}
+
+async function drivePage(context, origin, engineLabel, mode, {disableNavigationApi = false, timeoutMs = 5000, backTimeoutMs = timeoutMs, verifyDevHost = false} = {}) {
+  const page = await context.newPage();
+  try {
     const {errors, wait} = await openPublication(page, origin, engineLabel, timeoutMs, disableNavigationApi);
     const identity = await page.evaluate(() => {
       const rc = document.body?.routeCheck;
@@ -536,6 +544,7 @@ async function driveJourney(browser, origin, engineLabel, mode, {disableNavigati
       }
       return {
         userAgent: navigator.userAgent,
+        viewport: {width: innerWidth, height: innerHeight},
         historyLength: history.length,
         hasNavigationApi: typeof globalThis.navigation !== 'undefined',
         hasRouteCheck: typeof rc !== 'undefined',
@@ -644,11 +653,12 @@ async function driveJourney(browser, origin, engineLabel, mode, {disableNavigati
     return {
       engine: engineLabel,
       userAgent: identity.userAgent,
+      viewport: identity.viewport,
       ...errors,
       steps,
     };
   } finally {
-    await context.close();
+    await page.close();
   }
 }
 
