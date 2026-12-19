@@ -209,6 +209,12 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "removing the leading readout erased the Back guard",
         ),
         (
+            "replace-stock-back",
+            "item.leftItemsSupplementBackButton = !item.hidesBackButton && item.leftBarButtonItem != nil",
+            "",
+            "a module menu displaced native Back",
+        ),
+        (
             "menu-before-back",
             "moveBackFirst(back, in: &items)",
             "false",

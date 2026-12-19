@@ -382,6 +382,16 @@ struct PrePushAndInsetProbeMain {
       session.navigation[100] = nav
       let scene = Snapshot()
       scene.entries = [home, detail]
+      session.snapshot = scene
+      let menu = UIBarButtonItem(title: "Options", menu: UIMenu(children: []))
+      session.menu = menu
+      let item = page.navigationItem
+      scene.chromes[20] = ExactSceneChrome(node: 20, title_weight: 500)
+      session.applyNavigationChrome(changed: true, coverage: [])
+      check(
+        item.leftBarButtonItem === menu && item.leftItemsSupplementBackButton
+          && !item.hidesBackButton,
+        "a module menu displaced native Back")
       scene.chromes[20] = ExactSceneChrome(node: 20, header: 25, back: 22, title_weight: 500)
       scene.kids[25] = [28]
       scene.nodes[28] = ExactSceneNode(node: 28)
@@ -390,10 +400,6 @@ struct PrePushAndInsetProbeMain {
       let status = UILabel()
       session.views[28] = status
       scene.nodes[22] = ExactSceneNode(node: 22, flags: SceneFlag.disabled)
-      session.snapshot = scene
-      let menu = UIBarButtonItem(title: "Options", menu: UIMenu(children: []))
-      session.menu = menu
-      let item = page.navigationItem
       func canSwipe() -> Bool {
         nav.updatePopGuard()
         guard let edge = nav.interactivePopGestureRecognizer else { return true }
@@ -479,10 +485,8 @@ struct PrePushAndInsetProbeMain {
         check(nav.isNavigationBarHidden == rootHidden, "cancelled Back revived an obsolete bar")
         return
       }
-      if cancel && !replace && rootHidden {
-        check(nav.edgeRestored, "cancelled Back missed the restored scroll edge")
-      }
       if cancel && !replace {
+        check(nav.edgeRestored == rootHidden, "cancelled Back missed the restored scroll edge")
         check(!nav.barNeedsLayout, "cancelled Back left the destination safe area in place")
       }
       check(

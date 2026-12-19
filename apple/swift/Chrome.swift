@@ -654,17 +654,14 @@ extension SessionView {
   }
 
   private func notifyNavigationObservers(_ controller: UIViewController) {
-    #if BACK_GUARDS || TEST_IDENTIFIERS
-      let item = controller.navigationItem
-      let back = item.leftBarButtonItem as? BoundBackItem
-    #endif
+    let item = controller.navigationItem
+    let back = item.leftBarButtonItem as? BoundBackItem
     projectNativeNavigationItem(self, controller)
-    #if BACK_GUARDS || TEST_IDENTIFIERS
-      // A module may prepend a menu. Only move the original item if it is still present.
-      if let back, var items = item.leftBarButtonItems, moveBackFirst(back, in: &items) {
-        item.leftBarButtonItems = items
-      }
-    #endif
+    // A module menu must supplement system Back or follow the host's bound Back.
+    if let back, var items = item.leftBarButtonItems, moveBackFirst(back, in: &items) {
+      item.leftBarButtonItems = items
+    }
+    item.leftItemsSupplementBackButton = !item.hidesBackButton && item.leftBarButtonItem != nil
   }
 
   func refreshChromeTitles(_ touched: Set<UInt32>?, restored nav: UINavigationController? = nil) {
