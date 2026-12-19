@@ -719,7 +719,8 @@ fn switching_to_scale_clears_the_rotation() {
         }
     }
     if cfg!(exact_native)
-        && exact_core_plan::AdmissionHost::CURRENT == exact_core_plan::AdmissionHost::AndroidCanvas
+        && exact_core_plan::AdmissionHost::CURRENT.presenter()
+            == exact_core_plan::AdmissionHost::AndroidCanvas
     {
         assert!(exact_core_link::emit(&plan).is_err());
     }

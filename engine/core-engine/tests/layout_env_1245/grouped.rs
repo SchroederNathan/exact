@@ -1459,7 +1459,7 @@ component App:
             .collect();
         use exact_core_plan::AdmissionHost;
         if matches!(
-            AdmissionHost::CURRENT,
+            AdmissionHost::CURRENT.presenter(),
             AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
         ) {
             assert_eq!(images, [false; 3], "{attrs}");

@@ -7,7 +7,7 @@ fn linear_background_needs_a_native_box_and_its_paint_table() {
     view width=80 height=40 background-image="linear-gradient(to top right, white, transparent)"
 "#;
     let plan = contract::compile(src).unwrap();
-    if cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas {
+    if cfg!(exact_native) && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas {
         let code = exact_core_link::emit(&plan).unwrap();
         assert!(code.contains("LinearFill"));
         assert!(code.contains("corner: true"));
