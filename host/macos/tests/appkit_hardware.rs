@@ -273,6 +273,8 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
         &source[start..end],
         include_str!("../../../apple/selection/TextReplacement.swift"),
         include_str!("../swift/ReplaceText.swift"),
+        include_str!("../swift/PlainReplacement.swift"),
+        include_str!("FieldSelectionStub.swift"),
         include_str!("Replacement.swift"),
         include_str!("../swift/MarkdownImages.swift"),
         include_str!("ImageReplacement.swift"),
@@ -464,7 +466,7 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
     );
     assert_eq!(fields_probe["tracking_areas"].as_u64(), Some(1));
     assert_eq!(fields_probe["key_loop_rebuilds"].as_u64(), Some(0));
-    assert_eq!(fields_probe["script"]["field_views"].as_u64(), Some(2));
+    assert_eq!(fields_probe["script"]["field_views"].as_u64(), Some(3));
     assert_eq!(fields_probe["script"]["steps"].as_u64(), Some(2));
 
     // 3. 1,000-row virtualized list benchmark app exercising cursor moves (`press`),

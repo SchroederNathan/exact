@@ -222,7 +222,10 @@ fn grouped_inline_run<const SELECT: u32>(mounts: &Mounts<'_, SELECT>, node: &Nod
 }
 
 fn passive(p: &Plan, node: &NodesRow) -> bool {
-    node.handlers.len == 0 && !binds_focus_or_link(p, node)
+    node.handlers
+        .iter()
+        .all(|h| p.handler(h).event == exact_plan::EventKind::Selectionchange)
+        && !binds_focus_or_link(p, node)
 }
 
 pub fn binds_focus_or_link(p: &Plan, node: &NodesRow) -> bool {

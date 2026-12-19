@@ -37,8 +37,7 @@ fn card_plan(count: usize) -> Vec<u8> {
     contract::compile(&src).unwrap().encode()
 }
 
-#[test]
-fn each_reply_samples_the_clock_but_kept_answers_wait_for_publication() {
+fn card_worker(origin: f64) -> WorkerCore {
     let engine = core_engine(
         &card_plan(4),
         212,
@@ -50,8 +49,7 @@ fn each_reply_samples_the_clock_but_kept_answers_wait_for_publication() {
         },
     )
     .unwrap();
-    let origin = unsafe { test_fixed_uptime() };
-    let mut core = WorkerCore {
+    WorkerCore {
         loaded: Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
             e.next_turn_index() as usize
         }),
@@ -63,7 +61,6 @@ fn each_reply_samples_the_clock_but_kept_answers_wait_for_publication() {
             ..SharedClock::default()
         })),
         pending_signals: Default::default(),
-        pending_shown: Default::default(),
         pending_kept_seed: Default::default(),
         #[cfg(all(exact_host_appkit, exact_native))]
         requests: Default::default(),
@@ -72,9 +69,19 @@ fn each_reply_samples_the_clock_but_kept_answers_wait_for_publication() {
         #[cfg(exact_mac_modules)]
         modules: Default::default(),
         live_scroll_nodes: Default::default(),
+        #[cfg(not(exact_host_appkit))]
+        quiet: Default::default(),
         live_exchanges: Default::default(),
         delivery_pending: false,
-    };
+        #[cfg(target_os = "macos")]
+        burst: false,
+    }
+}
+
+#[test]
+fn each_reply_samples_the_clock_but_kept_answers_wait_for_publication() {
+    let origin = unsafe { test_fixed_uptime() };
+    let mut core = card_worker(origin);
     core.open("/").unwrap();
     let work = core.take_work();
     assert_eq!(work.len(), 4);
@@ -92,6 +99,35 @@ fn each_reply_samples_the_clock_but_kept_answers_wait_for_publication() {
     }
     core.take_work();
     assert!(core.meta.0.lock().unwrap().kept_bytes.is_some());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_batch_with_a_live_reply_arms_idle_relief() {
+    let mut core = card_worker(unsafe { test_fixed_uptime() });
+    core.open("/").unwrap();
+    let request = core.take_work().pop().unwrap();
+    let reply = || Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: br#"{"title":"live","score":1}"#.to_vec(),
+    };
+    let armed = |core: &WorkerCore| core.meta.0.lock().unwrap().idle_relief.armed();
+    // Start dormant, with no callback left over from opening the route.
+    core.meta = Default::default();
+    assert_eq!(
+        core.deliver(&request.capability, reply()),
+        Verdict::Accepted
+    );
+    assert_eq!(core.deliver(&request.capability, reply()), Verdict::Dropped);
+    assert!(!armed(&core));
+    core.take_work();
+    assert!(armed(&core));
+
+    core.meta = Default::default();
+    assert_eq!(core.deliver(&request.capability, reply()), Verdict::Dropped);
+    core.take_work();
+    assert!(!armed(&core));
 }
 
 #[test]

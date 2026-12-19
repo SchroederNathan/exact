@@ -405,6 +405,14 @@ fn canonical_value(name: &str, value: &str) -> String {
     }
 }
 
+fn size_property(name: &str) -> bool {
+    let dimension = name
+        .strip_prefix("min-")
+        .or_else(|| name.strip_prefix("max-"))
+        .unwrap_or(name);
+    matches!(dimension, "width" | "height" | "inline-size" | "block-size")
+}
+
 pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
     if grid_placement(name) {
         // A bare span invalidates the entire declaration before the cascade.
@@ -417,14 +425,12 @@ pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
             return Ok(Vec::new());
         }
     }
-    let dimension = name
-        .strip_prefix("min-")
-        .or_else(|| name.strip_prefix("max-"))
-        .unwrap_or(name);
-    if matches!(dimension, "width" | "height" | "inline-size" | "block-size") {
-        // Chromium drops the unsupported fallback before the cascade, even
-        // when it is important. Scripted assignments have separate validation.
-        if value.eq_ignore_ascii_case("-moz-available") {
+    if size_property(name) {
+        // Property names such as max-width are not sizing keywords.
+        // Drop invalid declarations before comparing priorities.
+        if size_property(&value.to_ascii_lowercase())
+            || value.eq_ignore_ascii_case("-moz-available")
+        {
             return Ok(Vec::new());
         }
         if value.eq_ignore_ascii_case("-webkit-fill-available") {
@@ -767,7 +773,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "align-self" => alignment(value, "self-start self-end", "auto baseline"),
         "justify-items" => alignment(value, "self-start self-end left right", "baseline"),
         "justify-self" => alignment(value, "self-start self-end left right", "auto baseline"),
-        "grid-template-rows" | "grid-template-columns" => tracks(value, true),
+        "grid-template-rows" | "grid-template-columns" => value == "subgrid" || tracks(value, true),
         "grid-template-areas" => parse_grid_template_areas(value).is_some(),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             grid_line(value)
