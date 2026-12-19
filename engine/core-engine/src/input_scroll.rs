@@ -730,6 +730,7 @@ where
         &mut self,
         record: Observation,
         value: &[u8],
+        _capture: Capture,
         writes: &mut Vec<Write>,
     ) -> Verdict {
         use exact_scene::{Observed, Phase};
@@ -739,11 +740,22 @@ where
         let is_scroll = is_scroll
             || (SELECT & exact_core_plan::WINDOWS != 0
                 && Observed::of(record.kind) == Some(Observed::Placement));
+        #[cfg(exact_native)]
+        let completion = _capture != Capture::Plain
+            && record.kind == Observed::Value as u32
+            && record.phase == Phase::Completed as u32;
+        #[cfg(exact_native)]
+        if completion && !self.has_change_reader(record.node) {
+            return Verdict::Dropped;
+        }
+        #[cfg(not(exact_native))]
+        let completion = false;
         let shown = {
             let scene = self.view.scene.snapshot();
             // While the worker prepares a new publication the host can still
             // scroll the acknowledged one. Earlier revisions have been retired.
-            let rev_ok = record.revision == scene.header.revision
+            let rev_ok = completion
+                || record.revision == scene.header.revision
                 || (is_scroll
                     && record.revision != 0
                     && record.revision == self.view.status.acknowledged_revision());
@@ -763,7 +775,7 @@ where
             (Some(Observed::Composition | Observed::Value), Some(phase))
                 if self.receiver.captured || self.view.sites.field_policy =>
             {
-                self.field_observation(record, phase, text, value, writes)
+                self.field_observation(record, phase, _capture, text, value, writes)
             }
             (Some(Observed::Composition | Observed::Value), Some(phase)) => {
                 if !self
@@ -786,6 +798,7 @@ where
                             node: record.node,
                             text: text.into(),
                         },
+                        Capture::Plain,
                         writes,
                     )
                 }

@@ -649,8 +649,6 @@ where
                         let stamp = inner.or_else(|| previous.map(|s| s.inner));
                         let Some(inner) = stamp.filter(|_| target.revision == *revision) else {
                             self.core.queue.pop_front();
-                            #[cfg(exact_back_fence_active)]
-                            let _ = self.core.advance_back_fence_on_pop();
                             return Verdict::Dropped;
                         };
                         target.revision = inner;

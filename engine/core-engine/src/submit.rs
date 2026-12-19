@@ -70,6 +70,8 @@ pub(super) struct Receiver {
     #[cfg(exact_native)]
     readonly_completion: Option<u64>,
     #[cfg(exact_native)]
+    pub(super) menu_request: u64,
+    #[cfg(exact_native)]
     pub(super) private_drafts: std::collections::BTreeSet<PrivateText>,
     #[cfg(exact_native)]
     composing: std::collections::BTreeMap<u32, (u32, u32, Option<String>)>,
@@ -94,6 +96,8 @@ impl Receiver {
             held_text: false,
             #[cfg(exact_native)]
             readonly_completion: None,
+            #[cfg(exact_native)]
+            menu_request: 0,
             #[cfg(exact_native)]
             private_drafts: Default::default(),
             #[cfg(exact_native)]
@@ -279,6 +283,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Only the latest context menu can still own a deferred native provider.
+    #[cfg(exact_native)]
+    pub fn take_menu_delivery(&mut self, request: u64) -> bool {
+        if request == 0 || self.receiver.menu_request != request {
+            return false;
+        }
+        self.receiver.menu_request = 0;
+        true
+    }
+
     /// Android settles pending scene work before it retries an image callback. A
     /// projection may complete without a visible change or a new revision.
     #[cfg(exact_canvas_image_errors)]
@@ -790,6 +804,38 @@ where
         }
     }
 
+    pub(super) fn input_capture(&self, _event: &Event, captured: bool) -> Capture {
+        if !captured {
+            return Capture::Plain;
+        }
+        match _event {
+            // A later unlock must not turn a read-only Return into a text edit.
+            #[cfg(exact_native)]
+            Event::Observed { record, .. }
+                if record.revision != self.view.scene.snapshot().header.revision =>
+            {
+                Capture::Plain
+            }
+            #[cfg(exact_native)]
+            Event::Observed { record, .. } => match self.completion_editable(record) {
+                Some(true) => Capture::Shown,
+                Some(false) => Capture::ReadOnly,
+                None => Capture::Plain,
+            },
+            #[cfg(exact_native)]
+            Event::Shown { revision, .. } if self.receiver.refused(*revision) => Capture::Blocked,
+            // Only a live control can finish after a timer or earlier edit disables it.
+            #[cfg(exact_native)]
+            Event::Shown { input, .. } => match input.as_ref() {
+                Event::Native { target, kind, .. } if input::finishes_control(*kind) => self
+                    .navigable(*target, *kind, false)
+                    .map_or(Capture::Blocked, |_| Capture::Finish),
+                _ => Capture::Shown,
+            },
+            _ => Capture::Shown,
+        }
+    }
+
     // A revealed field can be live while the host still displays the password
     // editor. If its issuing policy has retired, keep the callback private.
     #[cfg(exact_native)]
@@ -863,94 +909,99 @@ where
         if matches!(event, Event::Field { .. }) {
             return Err(Verdict::AppRefused);
         }
-        let is_shown = matches!(event, Event::Shown { .. });
-        #[cfg(exact_native)]
-        let is_shown = is_shown || matches!(event, Event::Native { .. });
-        if !captured && self.receiver.captured && is_shown {
-            return Err(Verdict::WrongSession);
-        }
-        #[cfg(exact_native)]
         if !captured {
-            use exact_scene::NativeEvent::{Refresh, ScrollDragStart};
             match &event {
-                Event::Submit { .. } => return Err(Verdict::AppRefused),
-                Event::Native {
-                    target,
-                    kind: kind @ (Refresh | ScrollDragStart),
-                    ..
-                } => {
-                    self.navigable(*target, *kind).ok_or(Verdict::Dropped)?;
+                Event::Shown { .. } if self.receiver.captured => return Err(Verdict::WrongSession),
+                Event::Shown { input, .. } if matches!(input.as_ref(), Event::Field { .. }) => {
+                    return Err(Verdict::Dropped)
                 }
-                _ => {}
+                #[cfg(exact_native)]
+                Event::Native { .. } if self.receiver.captured => {
+                    return Err(Verdict::WrongSession)
+                }
+                #[cfg(exact_native)]
+                Event::Submit { .. } => return Err(Verdict::AppRefused),
+                #[cfg(exact_native)]
+                Event::Native { target, kind, .. }
+                    if matches!(kind, NativeEvent::Refresh | NativeEvent::ScrollDragStart)
+                        && self.navigable(*target, *kind, false).is_none() =>
+                {
+                    return Err(Verdict::Dropped)
+                }
+                _ => return Ok(event),
             }
         }
-        let Event::Shown {
+        #[cfg(exact_native)]
+        if let Event::Shown {
             revision,
             generation,
-            input,
+            mut input,
         } = event
-        else {
-            return Ok(event);
-        };
-        match *input {
-            #[cfg(exact_native)]
-            Event::Submit { target } if captured => {
-                if !self.view.sites.submit {
-                    return Err(Verdict::AppRefused);
+        {
+            let (target, native_kind) = match input.as_mut() {
+                Event::Submit { target } if self.view.sites.submit => (*target, None),
+                Event::Native { target, kind, .. } if self.native_receiver_installed(*kind) => {
+                    (*target, Some(kind))
                 }
-                if revision != target.revision
-                    || generation != target.generation
-                    || self.receiver.refused.binary_search(&revision).is_ok()
-                {
-                    return Err(Verdict::Dropped);
+                Event::Submit { .. } | Event::Native { .. } => return Err(Verdict::AppRefused),
+                _ => {
+                    return Ok(Event::Shown {
+                        revision,
+                        generation,
+                        input,
+                    })
                 }
-                self.displayed(target, |scene, t| {
-                    scene.accepts_target(t) && scene.field_accepts_submit(t.node)
-                })
-                .ok_or(Verdict::Dropped)?;
-                Ok(*input)
+            };
+            if (revision, generation) != (target.revision, target.generation) {
+                return Err(Verdict::Dropped);
             }
-            #[cfg(exact_native)]
-            Event::Native { target, kind, .. } if captured => {
-                use exact_scene::NativeEvent as E;
-                if !self.native_receiver_installed(kind) {
-                    return Err(Verdict::AppRefused);
+            // A disabled preview can only be cleaned up, even if a timer enables it again.
+            if let Some(kind @ NativeEvent::LocalDropPreviewed) = native_kind {
+                if self.navigable(target, *kind, false).is_none() {
+                    *kind = NativeEvent::LocalLeave;
                 }
-                if revision != target.revision || generation != target.generation {
-                    return Err(Verdict::Dropped);
-                }
-                if kind == E::IntrinsicSize || self.navigable(target, kind).is_some() {
-                    return Ok(*input);
+            }
+            return Ok(*input);
+        }
+        Ok(event)
+    }
+
+    // A valid callback still orders due work when a previous input retired its target.
+    #[cfg(exact_native)]
+    pub(super) fn resolve_native_target(
+        &self,
+        event: &mut Event,
+        shown: bool,
+        capture: Capture,
+    ) -> bool {
+        if capture == Capture::Blocked {
+            return false;
+        }
+        match event {
+            Event::Native {
+                target,
+                kind,
+                request: _request,
+                ..
+            } if shown || matches!(kind, NativeEvent::Refresh | NativeEvent::ScrollDragStart) => {
+                if *kind == NativeEvent::IntrinsicSize
+                    || self
+                        .navigable(*target, *kind, capture == Capture::Finish)
+                        .is_some()
+                {
+                    return true;
                 }
                 #[cfg(exact_canvas_pans)]
-                if matches!(&*input, Event::Native { request: 0, .. })
-                    && self.finishing_pan(target, kind).is_some()
-                {
-                    return Ok(*input);
+                if *_request == 0 && self.finishing_pan(*target, *kind).is_some() {
+                    return true;
                 }
-                // A worker may have disabled a previewed target since release.
-                // Admit only its cleanup, even if it becomes enabled again.
-                let leave = exact_scene::NativeEvent::LocalLeave;
-                if kind == exact_scene::NativeEvent::LocalDropPreviewed
-                    && self.navigable(target, leave).is_some()
-                {
-                    if let Event::Native { request, value, .. } = *input {
-                        return Ok(Event::Native {
-                            target,
-                            kind: leave,
-                            request,
-                            value,
-                        });
-                    }
+                if *kind == NativeEvent::LocalDropPreviewed {
+                    *kind = NativeEvent::LocalLeave;
+                    return self.navigable(*target, *kind, false).is_some();
                 }
-                Err(Verdict::Dropped)
+                false
             }
-            Event::Field { .. } if !captured => Err(Verdict::Dropped),
-            _ => Ok(Event::Shown {
-                revision,
-                generation,
-                input,
-            }),
+            _ => true,
         }
     }
 
@@ -992,6 +1043,7 @@ where
         &mut self,
         record: Observation,
         phase: exact_scene::Phase,
+        capture: Capture,
         text: &str,
         value: &[u8],
         writes: &mut Vec<Write>,
@@ -1038,22 +1090,19 @@ where
         }
         // LLP 1172.015, completed values. The editor sends the original
         // bytes followed by the settled text. A completion is not another edit.
-        if !composition
-            && phase == Phase::Completed
-            && self
-                .view
-                .scene
-                .snapshot()
-                .item(record.node)
-                .is_some_and(|item| {
-                    item.node.kind == exact_scene::Kind::Field as u32
-                        && item.node.flags & flag::FIELDCHANGE != 0
-                })
-        {
+        if !composition && phase == Phase::Completed && self.has_change_reader(record.node) {
             // observation_text has already checked the offset and settled UTF-8.
             let (start, settled) = value.split_at(record.value_offset as usize);
             if settled.len() != text.len() || core::str::from_utf8(start).is_err() {
                 return Verdict::Dropped;
+            }
+            match self.completion_editable(&record) {
+                Some(true) if capture != Capture::ReadOnly => {}
+                Some(_) if self.submit_slot(target, true).is_some() => {
+                    self.receiver.readonly_completion = Some(self.recorded());
+                    return Verdict::Dropped;
+                }
+                _ => return Verdict::Dropped,
             }
             if start == settled {
                 return Verdict::Accepted;
@@ -1065,23 +1114,22 @@ where
                 node: record.node,
                 text: text.into(),
             },
+            Capture::Plain,
             writes,
         )
     }
-    #[cfg(exact_native)]
-    pub(super) fn submit_field(&mut self, target: Target, writes: &mut Vec<Write>) -> Verdict {
-        let Some(id) = self.live_native_slot(target, true) else {
-            return Verdict::Dropped;
-        };
-        if self
-            .session
-            .as_ref()
-            .and_then(|s| s.handler(id, EventKind::Submit))
-            .is_none()
-        {
-            return Verdict::Dropped;
+    #[cfg(all(exact_native, not(exact_core_no_std)))]
+    pub(super) fn submit_slot(&self, target: Target, shown: bool) -> Option<exact_core::SlotId> {
+        // A companion validates its own published field. Both paths recheck the live
+        // mount and handler after earlier edits and due timers.
+        if shown {
+            self.displayed(target, |scene, t| {
+                scene.accepts_target(t) && scene.field_accepts_submit(t.node)
+            })?;
         }
-        self.deliver_action(id, EventKind::Submit, None, writes)
+        let id = self.live_native_slot(target, true)?;
+        self.session.as_ref()?.handler(id, EventKind::Submit)?;
+        Some(id)
     }
 }
 

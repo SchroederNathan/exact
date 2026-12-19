@@ -309,7 +309,7 @@ where
         let session = self.session.as_ref()?;
         let id = self.live_native_slot(target, true)?;
         if !matches!(kind, Pan | PanRelease)
-            || self.navigable(target, kind) != Some(id)
+            || self.navigable(target, kind, false) != Some(id)
             || session
                 .reader()
                 .extended(id)
@@ -328,6 +328,7 @@ where
         &self,
         target: Target,
         kind: exact_scene::NativeEvent,
+        cleanup: bool,
     ) -> Option<exact_core::SlotId> {
         use exact_scene::NativeEvent as E;
         // Finishing an existing drag needs the original mount, even under a modal.
@@ -344,14 +345,16 @@ where
             if finish.is_some() {
                 return true;
             }
-            let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
+            if !cleanup && node.flags & exact_scene::flag::DISABLED != 0 {
+                return false;
+            }
+            !scene.inert(t.node)
+                || kind == E::Navigate
+                    && scene.row::<exact_scene::Href>(t.node).is_some()
+                    && scene.accepts_target(t)
                 || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                    && node.kind == Kind::Field as u32;
-            let refused = &self.receiver.refused;
-            node.flags & exact_scene::flag::DISABLED == 0
-                && (node.kind != Kind::NativeView as u32
-                    || refused.binary_search(&target.revision).is_err())
-                && (!scene.inert(t.node) || chrome && scene.accepts_target(t))
+                    && node.kind == Kind::Field as u32
+                    && (scene.accepts_target(t) || cleanup && scene.permits_header_cleanup(t.node))
         })?;
         if let Some(handler) = finish {
             self.session.as_ref()?.handler(id, handler)?;
@@ -374,7 +377,7 @@ where
                 _ => {
                     return self
                         .displayed(target, exact_scene::Snapshot::accepts_target)
-                        .is_some()
+                        .is_some();
                 }
             };
             return self
@@ -460,7 +463,12 @@ where
             .find(|&kind| session.handler(id, kind).is_some())
     }
 
-    pub(super) fn dispatch(&mut self, event: &mut Event, writes: &mut Vec<Write>) -> Verdict {
+    pub(super) fn dispatch(
+        &mut self,
+        event: &mut Event,
+        capture: Capture,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
         let Some(session) = &mut self.session else {
             return if matches!(event, Event::Observed { .. }) {
                 Verdict::Dropped
@@ -638,7 +646,7 @@ where
             Event::Observed { record, .. } if record.generation != self.view.generation => {
                 Verdict::StaleGeneration
             }
-            Event::Observed { record, value } => self.observed(*record, value, writes),
+            Event::Observed { record, value } => self.observed(*record, value, capture, writes),
             #[cfg(exact_native)]
             Event::Native {
                 target,
@@ -647,7 +655,7 @@ where
                 value,
             } => self.dispatch_native(*target, *kind, *request, value, writes),
             #[cfg(exact_native)]
-            Event::Submit { target } => self.submit_field(*target, writes),
+            Event::Submit { .. } => Verdict::AppRefused,
         }
     }
 
@@ -781,7 +789,7 @@ where
                         return false;
                     }
                     reader.extended(id).and_then(|ext| ext.interactive) != Some(false)
-                        && self.navigable(target, kind) == Some(id)
+                        && self.navigable(target, kind, false) == Some(id)
                 });
                 #[cfg(exact_canvas_pans)]
                 if let Some(id) = self.finishing_pan(target, kind) {

@@ -771,7 +771,13 @@ component App:
                 }),
             };
             assert_eq!(
-                h.engine.admit_shown_input(shown, true).is_ok(),
+                h.engine
+                    .admit_shown_input(shown, true)
+                    .is_ok_and(|mut event| h.engine.resolve_native_target(
+                        &mut event,
+                        true,
+                        Capture::Shown
+                    )),
                 active,
                 "{kind:?} {attr}"
             );

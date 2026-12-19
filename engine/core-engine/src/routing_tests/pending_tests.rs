@@ -63,9 +63,14 @@ fn pending_input_tracks_modal_route_inert_and_generation() {
         ..field
     };
     let check = |h: &mut Host, enabled: bool| {
-        assert!(h.engine.navigable(stale, NativeEvent::Focus).is_none());
+        assert!(h
+            .engine
+            .navigable(stale, NativeEvent::Focus, false)
+            .is_none());
         assert_eq!(
-            h.engine.navigable(field, NativeEvent::Focus).is_some(),
+            h.engine
+                .navigable(field, NativeEvent::Focus, false)
+                .is_some(),
             enabled
         );
         assert_eq!(
@@ -94,7 +99,10 @@ fn pending_input_tracks_modal_route_inert_and_generation() {
     check(&mut h, false);
     h.apply(&Op::Back);
     assert_eq!(h.apply(&Op::Scroll("rows")), "(Queued, Accepted)");
-    assert!(h.engine.navigable(field, NativeEvent::Focus).is_none());
+    assert!(h
+        .engine
+        .navigable(field, NativeEvent::Focus, false)
+        .is_none());
     assert!(h.apply(&Op::Present).starts_with("taken"));
     check(&mut h, true);
 }
@@ -111,7 +119,7 @@ fn navigation_and_scroll_share_one_walk_and_sidebar_keeps_other_records() {
         for _ in 0..2 {
             assert_eq!(h.apply(&Op::Press("toggle")), "(Queued, Accepted)");
             let before = projected(&h);
-            assert!(h.engine.navigable(rows, NativeEvent::Key).is_some());
+            assert!(h.engine.navigable(rows, NativeEvent::Key, false).is_some());
             let full = projected(&h) - before;
             assert!(full >= nodes);
             if seed {
@@ -119,7 +127,7 @@ fn navigation_and_scroll_share_one_walk_and_sidebar_keeps_other_records() {
                 h.engine.tests.seed = Seed::FullProjection;
             }
             assert_eq!(h.apply(&Op::Scroll("rows")), "(Queued, Accepted)");
-            assert!(h.engine.navigable(rows, NativeEvent::Key).is_some());
+            assert!(h.engine.navigable(rows, NativeEvent::Key, false).is_some());
             assert_eq!(projected(&h) - before == full, !seed);
             let before = projected(&h);
             assert!(h.apply(&Op::Present).starts_with("taken"));
@@ -153,7 +161,7 @@ fn quiet_turns_use_the_published_snapshot_even_in_flight() {
         assert_eq!(h.apply(&Op::Press("quiet")), "(Queued, Accepted)");
         assert!(h.engine.view.status.dirty());
         let before = h.engine.table_work().unwrap().sites_projected;
-        assert!(h.engine.navigable(rows, NativeEvent::Key).is_some());
+        assert!(h.engine.navigable(rows, NativeEvent::Key, false).is_some());
         assert_eq!(h.apply(&Op::Scroll("rows")), "(Queued, Accepted)");
         assert_eq!(h.engine.table_work().unwrap().sites_projected, before);
     }

@@ -124,7 +124,7 @@ fn compare(h: &Host, button: Target, port: Target) {
     };
     let enabled = !e.view.status.recovering() && accepts(e.view.scene.snapshot()) && accepts(live);
     assert_eq!(
-        e.navigable(button, NativeEvent::Activate).is_some(),
+        e.navigable(button, NativeEvent::Activate, false).is_some(),
         enabled
     );
     let id = numbers.resolve(&s.reader(), port.node).unwrap();
@@ -200,19 +200,31 @@ fn offsets_and_row_replacements_reuse_input_until_eligibility_changes() {
                 .offset_only(h.engine.session.as_ref().unwrap().core()),
             "{y}"
         );
-        assert!(h.engine.navigable(button, NativeEvent::Activate).is_some());
+        assert!(h
+            .engine
+            .navigable(button, NativeEvent::Activate, false)
+            .is_some());
         assert_eq!(h.engine.table_work().unwrap().sites_projected, before);
         compare(&h, button, port);
     }
     let old = target(&mut h, "item-500");
     assert_eq!(scroll(&mut h, port, 48000), Verdict::Accepted);
     let before = h.engine.table_work().unwrap().sites_projected;
-    assert!(h.engine.navigable(old, NativeEvent::Activate).is_none());
-    assert!(h.engine.navigable(button, NativeEvent::Activate).is_some());
+    assert!(h
+        .engine
+        .navigable(old, NativeEvent::Activate, false)
+        .is_none());
+    assert!(h
+        .engine
+        .navigable(button, NativeEvent::Activate, false)
+        .is_some());
     assert_eq!(h.engine.table_work().unwrap().sites_projected, before);
     compare(&h, button, port);
     assert_eq!(h.apply(&Op::Press("block")), "(Queued, Accepted)");
-    assert!(h.engine.navigable(button, NativeEvent::Activate).is_none());
+    assert!(h
+        .engine
+        .navigable(button, NativeEvent::Activate, false)
+        .is_none());
     assert!(h.engine.table_work().unwrap().sites_projected > before);
     compare(&h, button, port);
 }
@@ -229,12 +241,14 @@ fn routed_virtualized_scroll_burst_skips_whole_scene_rebuilds_and_invalidates() 
         assert_eq!(scroll(&mut h, port, y), Verdict::Accepted, "tick {tick}");
         assert!(
             h.engine
-                .navigable(button, NativeEvent::PointerMove)
+                .navigable(button, NativeEvent::PointerMove, false)
                 .is_some(),
             "tick {tick}"
         );
         assert!(
-            h.engine.navigable(button, NativeEvent::Activate).is_some(),
+            h.engine
+                .navigable(button, NativeEvent::Activate, false)
+                .is_some(),
             "tick {tick}"
         );
     }
@@ -251,31 +265,49 @@ fn routed_virtualized_scroll_burst_skips_whole_scene_rebuilds_and_invalidates() 
 
     assert_eq!(h.apply(&Op::Press("block")), "(Queued, Accepted)");
     let before_block = h.engine.table_work().unwrap().pending_projected;
-    assert!(h.engine.navigable(button, NativeEvent::Activate).is_none());
+    assert!(h
+        .engine
+        .navigable(button, NativeEvent::Activate, false)
+        .is_none());
     assert!(h.engine.table_work().unwrap().pending_projected > before_block);
     compare(&h, button, port);
     assert_eq!(h.apply(&Op::Press("block")), "(Queued, Accepted)");
-    assert!(h.engine.navigable(button, NativeEvent::Activate).is_some());
+    assert!(h
+        .engine
+        .navigable(button, NativeEvent::Activate, false)
+        .is_some());
     compare(&h, button, port);
 
     assert_eq!(h.apply(&Op::Press("disable")), "(Queued, Accepted)");
     let before_disable = h.engine.table_work().unwrap().pending_projected;
-    assert!(h.engine.navigable(button, NativeEvent::Activate).is_none());
+    assert!(h
+        .engine
+        .navigable(button, NativeEvent::Activate, false)
+        .is_none());
     assert!(h.engine.table_work().unwrap().pending_projected > before_disable);
     compare(&h, button, port);
     assert_eq!(h.apply(&Op::Press("disable")), "(Queued, Accepted)");
-    assert!(h.engine.navigable(button, NativeEvent::Activate).is_some());
+    assert!(h
+        .engine
+        .navigable(button, NativeEvent::Activate, false)
+        .is_some());
     compare(&h, button, port);
 
     for op in [Op::Press("open"), Op::Press("next")] {
         assert_eq!(h.apply(&op), "(Queued, Accepted)");
         let before_nav = h.engine.table_work().unwrap().pending_projected;
-        assert!(h.engine.navigable(button, NativeEvent::Activate).is_none());
+        assert!(h
+            .engine
+            .navigable(button, NativeEvent::Activate, false)
+            .is_none());
         assert_eq!(scroll(&mut h, port, 99 * 128), Verdict::Dropped);
         assert!(h.engine.table_work().unwrap().pending_projected > before_nav);
         compare(&h, button, port);
         assert_eq!(h.apply(&Op::Back), "(Queued, Accepted)");
-        assert!(h.engine.navigable(button, NativeEvent::Activate).is_some());
+        assert!(h
+            .engine
+            .navigable(button, NativeEvent::Activate, false)
+            .is_some());
         compare(&h, button, port);
     }
 }
@@ -290,7 +322,10 @@ fn replacing_the_design_discards_the_scroll_proof() {
     let replacement = contract::compile(SOURCE).unwrap().encode();
     h.engine.replace_design_plan(&replacement).unwrap();
     let before = h.engine.table_work().unwrap().sites_projected;
-    assert!(h.engine.navigable(button, NativeEvent::Activate).is_some());
+    assert!(h
+        .engine
+        .navigable(button, NativeEvent::Activate, false)
+        .is_some());
     assert!(h.engine.table_work().unwrap().sites_projected > before);
     compare(&h, button, port);
 }
@@ -313,7 +348,10 @@ fn a_cancelled_delta_leaves_the_head_ahead_without_changing_input() {
     assert_eq!(scroll(&mut h, port, 32009), Verdict::Accepted);
     let before = h.engine.table_work().unwrap().sites_projected;
     for y in 32010..=32016 {
-        assert!(h.engine.navigable(button, NativeEvent::Activate).is_some());
+        assert!(h
+            .engine
+            .navigable(button, NativeEvent::Activate, false)
+            .is_some());
         assert_eq!(scroll(&mut h, port, y), Verdict::Accepted);
     }
     assert_eq!(h.engine.table_work().unwrap().sites_projected, before);
@@ -351,8 +389,14 @@ component App
     assert_eq!(destination(&h), Some(None));
     assert_eq!(h.apply(&Op::Press("change")), "(Queued, Accepted)");
     assert_eq!(destination(&h), Some(Some("/detail".into())));
-    assert!(h.engine.navigable(button, NativeEvent::Activate).is_some());
+    assert!(h
+        .engine
+        .navigable(button, NativeEvent::Activate, false)
+        .is_some());
     assert_eq!(h.apply(&Op::Press("change")), "(Queued, Accepted)");
-    assert!(h.engine.navigable(button, NativeEvent::Activate).is_none());
+    assert!(h
+        .engine
+        .navigable(button, NativeEvent::Activate, false)
+        .is_none());
     assert!(h.engine.take_revision().unwrap_err().contains("relative"));
 }

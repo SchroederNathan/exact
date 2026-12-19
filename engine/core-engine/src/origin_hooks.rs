@@ -642,7 +642,14 @@ where
         if !is_field {
             return Verdict::AppRefused;
         }
-        self.push_input(event, secure, false, None, clock_arm::PostedOrder::Arrival)
+        let captured = Self::completes_value(&event);
+        self.push_input(
+            event,
+            secure,
+            captured,
+            None,
+            clock_arm::PostedOrder::Arrival,
+        )
     }
 
     /// Kept turn records starting at `from` or the oldest record still kept.
@@ -690,30 +697,17 @@ where
         verdict
     }
 
-    /// Drain all currently queued events (used by wrapper engines that drain before sync).
+    /// Read bare events. Use `take_posted` to preserve arrival, capture and privacy on transfer.
     /// Drops any dispatch-fenced input fail-closed (`P13`) because raw `Vec<Event>` cannot carry
     /// fence metadata across the transfer.
     pub fn take_posted_events(&mut self) -> Vec<Event> {
+        let items = self.queue.drain(..);
         #[cfg(exact_back_fence_active)]
-        if !self.back_fences.1.is_empty() {
-            let base = self.back_fences.0;
-            let fenced = core::mem::take(&mut self.back_fences.1);
-            return self
-                .queue
-                .drain(..)
-                .enumerate()
-                .filter(|&(i, _)| {
-                    !fenced
-                        .iter()
-                        .any(|&(k, _)| k == base.wrapping_add(i as u64))
-                })
-                .map(|(_, item)| item.event)
-                .collect();
-        }
-        self.queue.drain(..).map(|item| item.event).collect()
+        let items = items.filter(|item| item.back_fence.is_none());
+        items.map(|item| item.event).collect()
     }
 
-    /// Restore drained events back onto the input queue.
+    /// Requeue bare events without their original metadata. Use `restore_posted` for transfers.
     pub fn restore_posted_events(&mut self, events: Vec<Event>) {
         for event in events {
             let _ = self.enqueue(event, false, false);

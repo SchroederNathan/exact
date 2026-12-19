@@ -915,27 +915,8 @@ where
 
     #[cfg(exact_back_fence_active)]
     fn push_queue_fence(&mut self, expected_visit: Option<u64>) {
-        if let Some(len) = self.queue.len().checked_sub(1) {
-            let seq = self.back_fences.0.wrapping_add(len as u64);
-            self.back_fences.1.push((seq, expected_visit));
-        }
-    }
-
-    #[cfg(exact_back_fence_active)]
-    pub(super) fn advance_back_fence_on_pop(&mut self) -> Option<Option<u64>> {
-        if !self.back_fences.1.is_empty() {
-            let seq = self.back_fences.0;
-            self.back_fences.0 = seq.wrapping_add(1);
-            while self.back_fences.1.first().is_some_and(|&(k, _)| k < seq) {
-                self.back_fences.1.remove(0);
-            }
-            self.back_fences
-                .1
-                .first()
-                .is_some_and(|&(k, _)| k == seq)
-                .then(|| self.back_fences.1.remove(0).1)
-        } else {
-            None
+        if let Some(item) = self.queue.back_mut() {
+            item.back_fence.get_or_insert(expected_visit);
         }
     }
 

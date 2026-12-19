@@ -1,6 +1,21 @@
 use super::*;
 use exact_scene::{Chrome, ChromeItem, Covered, Href, NativeEvent, Target};
 
+fn navigate_shown(engine: &mut CoreEngine, target: Target) -> Verdict {
+    let identity = engine.shown_identity();
+    let event = Event::Native {
+        target,
+        kind: NativeEvent::Navigate,
+        request: 0,
+        value: "/detail".into(),
+    };
+    assert_eq!(
+        engine.post_shown(identity, target.revision, target.generation, event),
+        Verdict::Queued
+    );
+    engine.run()
+}
+
 #[test]
 fn routed_header_link_projects_as_chrome_item_and_navigates() {
     let source = r#"
@@ -79,28 +94,19 @@ component App:
             "projected header link accepts native input through header cover"
         );
 
-        let native = Event::Native {
-            target,
-            kind: NativeEvent::Navigate,
-            request: 0,
-            value: destination.clone(),
-        };
-        let event = if captured {
-            h.engine
-                .admit_shown_input(
-                    Event::Shown {
-                        revision,
-                        generation,
-                        input: Box::new(native),
-                    },
-                    true,
-                )
-                .expect("captured Navigate on covered header link must be admitted")
+        let result = if captured {
+            navigate_shown(&mut h.engine, target)
         } else {
-            native
+            let event = Event::Native {
+                target,
+                kind: NativeEvent::Navigate,
+                request: 0,
+                value: destination.clone(),
+            };
+            assert_eq!(h.engine.post(event), Verdict::Queued);
+            h.engine.run()
         };
-        assert_eq!(h.engine.post(event), Verdict::Queued);
-        assert_eq!(h.engine.run(), Verdict::Accepted);
+        assert_eq!(result, Verdict::Accepted);
         assert_eq!(h.engine.url(), "/detail");
     }
 }
@@ -218,21 +224,10 @@ component App:
         "disabled header link must be rejected by accepts_target"
     );
     assert_eq!(
-        h.engine.admit_shown_input(
-            Event::Shown {
-                revision: h.scene.header.revision,
-                generation: locked_gen,
-                input: Box::new(Event::Native {
-                    target: locked_target,
-                    kind: NativeEvent::Navigate,
-                    request: 0,
-                    value: "/detail".into(),
-                }),
-            },
-            true,
-        ),
-        Err(Verdict::Dropped)
+        navigate_shown(&mut h.engine, locked_target),
+        Verdict::Dropped
     );
+    assert_eq!(h.engine.url(), "/");
 
     assert_eq!(
         (trailing[3].0.flags, trailing[3].1.as_str()),
@@ -258,21 +253,10 @@ component App:
         "empty-href header link must be disabled and rejected by accepts_target"
     );
     assert_eq!(
-        h.engine.admit_shown_input(
-            Event::Shown {
-                revision: h.scene.header.revision,
-                generation: empty_gen,
-                input: Box::new(Event::Native {
-                    target: empty_target,
-                    kind: NativeEvent::Navigate,
-                    request: 0,
-                    value: "/detail".into(),
-                }),
-            },
-            true,
-        ),
-        Err(Verdict::Dropped)
+        navigate_shown(&mut h.engine, empty_target),
+        Verdict::Dropped
     );
+    assert_eq!(h.engine.url(), "/");
 
     // Authored inert on the header still blocks captured Navigate on projected header links.
     let inert_plan = contract::compile(&source.replace("header:", "header inert=true:")).unwrap();
@@ -292,21 +276,10 @@ component App:
     let add_target = Target::new(inert_host.scene.header.revision, add_id, add_gen);
     assert!(!inert_host.scene.accepts_target(&add_target));
     assert_eq!(
-        inert_host.engine.admit_shown_input(
-            Event::Shown {
-                revision: inert_host.scene.header.revision,
-                generation: add_gen,
-                input: Box::new(Event::Native {
-                    target: add_target,
-                    kind: NativeEvent::Navigate,
-                    request: 0,
-                    value: "/detail".into(),
-                }),
-            },
-            true,
-        ),
-        Err(Verdict::Dropped)
+        navigate_shown(&mut inert_host.engine, add_target),
+        Verdict::Dropped
     );
+    assert_eq!(inert_host.engine.url(), "/");
 }
 
 #[test]
@@ -424,22 +397,8 @@ component App:
     let generation = h.scene.item(item.node).unwrap().node.generation;
     let target = Target::new(revision, item.node, generation);
     assert!(!h.scene.accepts_target(&target));
-    assert_eq!(
-        h.engine.admit_shown_input(
-            Event::Shown {
-                revision,
-                generation,
-                input: Box::new(Event::Native {
-                    target,
-                    kind: NativeEvent::Navigate,
-                    request: 0,
-                    value: "/detail".into(),
-                }),
-            },
-            true,
-        ),
-        Err(Verdict::Dropped)
-    );
+    assert_eq!(navigate_shown(&mut h.engine, target), Verdict::Dropped);
+    assert_eq!(h.engine.url(), "/");
 }
 
 #[test]
@@ -513,28 +472,23 @@ component App:
         let target = Target::new(revision, item.node, generation);
         assert_eq!(h.scene.accepts_target(&target), enabled, "step {step}");
 
-        let admitted = h.engine.admit_shown_input(
-            Event::Shown {
-                revision,
-                generation,
-                input: Box::new(Event::Native {
-                    target,
-                    kind: NativeEvent::Navigate,
-                    request: 0,
-                    value: "/detail".into(),
-                }),
-            },
-            true,
+        assert_eq!(
+            h.engine
+                .navigable(target, NativeEvent::Navigate, false)
+                .is_some(),
+            enabled,
+            "step {step}"
         );
-        if enabled {
-            let event = admitted.expect("step {step}: enabled bound link admits Navigate");
-            if step == 3 {
-                assert_eq!(h.engine.post(event), Verdict::Queued);
-                assert_eq!(h.engine.run(), Verdict::Accepted);
-                assert_eq!(h.engine.url(), "/detail");
-            }
-        } else {
-            assert_eq!(admitted, Err(Verdict::Dropped), "step {step}");
+        if !enabled {
+            assert_eq!(
+                navigate_shown(&mut h.engine, target),
+                Verdict::Dropped,
+                "step {step}"
+            );
+            assert_eq!(h.engine.url(), "/");
+        } else if step == 3 {
+            assert_eq!(navigate_shown(&mut h.engine, target), Verdict::Accepted);
+            assert_eq!(h.engine.url(), "/detail");
         }
     }
 }

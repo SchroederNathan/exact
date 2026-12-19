@@ -616,8 +616,6 @@ where
         {
             self.receiver.pan = None;
         }
-        #[cfg(exact_back_fence_active)]
-        self.back_fences.1.clear();
         #[cfg(exact_dispatch_receipt)]
         {
             self.receiver.dispatched = exact_engine_api::Verdict::Idle;

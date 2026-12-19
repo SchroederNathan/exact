@@ -30,12 +30,17 @@ pub(super) enum ClockMode {
     Disabled,
 }
 
+#[derive(PartialEq)]
+pub(super) enum InputMount {
+    Unchecked,
+    Expected(Target),
+    Retired,
+}
+
 /// Opaque queue carrier for transferring posted inputs across engine wrappers.
 pub struct PostedInputs {
+    owner: Construction,
     items: Vec<QueuedInput>,
-    #[cfg(exact_back_fence_active)]
-    fences: Vec<(usize, Option<u64>)>,
-    #[cfg(exact_back_fence_active)]
     auth_epoch: u64,
 }
 
@@ -116,58 +121,32 @@ where
         self.queue.is_empty()
     }
 
+    fn check_transfer(&self, owner: &Construction, auth_epoch: u64) -> Result<(), Verdict> {
+        if auth_epoch != self.window.seen_auth_epoch {
+            return Err(Verdict::Dropped);
+        }
+        self.receiver
+            .epoch
+            .check_construction(self.session_id(), owner, |_| true)
+    }
+
     /// Drain all currently queued inputs, preserving arrivals, shown capture flags, and fences.
     pub fn take_posted(&mut self) -> Result<PostedInputs, Verdict> {
-        #[cfg(exact_back_fence_active)]
-        let fences = if self.back_fences.1.is_empty() {
-            Vec::new()
-        } else {
-            let (base, len) = (self.back_fences.0, self.queue.len());
-            self.back_fences
-                .1
-                .drain(..)
-                .filter_map(|(k, want)| {
-                    let rel = usize::try_from(k.wrapping_sub(base)).ok()?;
-                    (rel < len).then_some((rel, want))
-                })
-                .collect()
-        };
         Ok(PostedInputs {
+            owner: self.receiver.epoch.construction(self.session_id()),
             items: self.queue.drain(..).collect(),
-            #[cfg(exact_back_fence_active)]
-            fences,
-            #[cfg(exact_back_fence_active)]
             auth_epoch: self.window.seen_auth_epoch,
         })
     }
 
-    /// Restore previously taken inputs onto an empty queue, refusing carriers that predate an
-    /// intervening auth-fence reset when fence tracking is linked.
+    /// Only the issuing engine can restore a batch, and only before sign-out.
     pub fn restore_posted(&mut self, inputs: PostedInputs) -> Result<(), Verdict> {
-        #[cfg(exact_back_fence_active)]
-        {
-            self.sync_auth_fence();
-            if inputs.auth_epoch != self.window.seen_auth_epoch {
-                return Err(Verdict::Dropped);
-            }
-        }
+        self.sync_auth_fence();
+        self.check_transfer(&inputs.owner, inputs.auth_epoch)?;
         if !self.queue.is_empty() {
             return Err(Verdict::OutOfOrder);
         }
         self.queue.extend(inputs.items);
-        #[cfg(exact_back_fence_active)]
-        {
-            self.back_fences.1.clear();
-            if !inputs.fences.is_empty() {
-                let base = self.back_fences.0;
-                self.back_fences.1.extend(
-                    inputs
-                        .fences
-                        .into_iter()
-                        .map(|(rel, want)| (base.wrapping_add(rel as u64), want)),
-                );
-            }
-        }
         Ok(())
     }
 
@@ -195,9 +174,10 @@ where
     }
 
     pub(super) fn queued_wake_owner(&self) -> Option<u64> {
-        self.queue
-            .front()
-            .and_then(|item| item.wake.map(|(arm, _)| arm.owner))
+        match &self.queue.front()?.timing {
+            QueuedTiming::Wake(arm, _) => Some(arm.owner),
+            QueuedTiming::Posted(_) => None,
+        }
     }
 
     pub(super) fn turns_from_mut(&mut self, from: u64) -> &mut [Turn] {
@@ -310,10 +290,11 @@ where
             event: Event::Clock { by_ms: None },
             #[cfg(exact_native)]
             secure: false,
-            captured: false,
-            wake: Some((arm, now_ms)),
+            capture: Capture::Plain,
+            timing: QueuedTiming::Wake(arm, now_ms),
             arrival,
-            order: PostedOrder::Arrival,
+            #[cfg(exact_back_fence_active)]
+            back_fence: None,
         });
         Verdict::Queued
     }
@@ -514,13 +495,14 @@ where
         }
         self.queue.push_back(QueuedInput {
             arrival_ms,
+            capture: self.input_capture(&event, captured),
             event,
             #[cfg(exact_native)]
             secure,
-            captured,
-            wake: None,
+            timing: QueuedTiming::Posted(order),
             arrival,
-            order,
+            #[cfg(exact_back_fence_active)]
+            back_fence: None,
         });
         Verdict::Queued
     }

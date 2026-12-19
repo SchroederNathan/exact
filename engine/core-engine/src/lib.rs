@@ -139,6 +139,7 @@ mod publication;
 mod publish;
 #[cfg(not(exact_native))]
 mod publisher;
+mod queued;
 mod refusal;
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod reorder;
@@ -234,19 +235,38 @@ pub type Counters = (
     exact_core::demand::DemandCounters,
 );
 
+#[derive(Clone, Copy, PartialEq)]
+enum Capture {
+    Plain,
+    #[cfg(not(exact_core_no_std))]
+    Shown,
+    #[cfg(exact_native)]
+    ReadOnly,
+    #[cfg(exact_native)]
+    Finish,
+    #[cfg(exact_native)]
+    Blocked,
+}
+
+#[cfg(not(exact_core_no_std))]
+enum QueuedTiming {
+    Posted(clock_arm::PostedOrder),
+    Wake(ArmedDeadline, f64),
+}
+
 struct QueuedInput {
     arrival_ms: Option<f64>,
     event: Event,
     #[cfg(exact_native)]
     secure: bool,
+    capture: Capture,
     #[cfg(not(exact_core_no_std))]
-    captured: bool,
-    #[cfg(not(exact_core_no_std))]
-    wake: Option<(ArmedDeadline, f64)>,
+    timing: QueuedTiming,
     #[cfg(not(exact_core_no_std))]
     arrival: Option<Arrival>,
-    #[cfg(not(exact_core_no_std))]
-    order: clock_arm::PostedOrder,
+    // A dialog dismissal can require a check even without a specific visit.
+    #[cfg(exact_back_fence_active)]
+    back_fence: Option<Option<u64>>,
 }
 
 /// `DATA` is the product's source selection, fixed at compile time: a product without
@@ -277,8 +297,6 @@ pub struct CoreEngine<
     retired: bool,
     url: String,
     queue: VecDeque<QueuedInput>,
-    #[cfg(exact_back_fence_active)]
-    back_fences: (u64, Vec<(u64, Option<u64>)>),
     #[cfg(not(exact_core_no_std))]
     receiver: submit::Receiver,
     reply_epoch: Option<reply_authority::ReplyEpoch>,
@@ -504,8 +522,6 @@ where
             retired: false,
             url: String::new(),
             queue: VecDeque::new(),
-            #[cfg(exact_back_fence_active)]
-            back_fences: (0, Vec::new()),
             #[cfg(not(exact_core_no_std))]
             receiver: submit::Receiver::new(epoch),
             reply_epoch,
@@ -565,6 +581,7 @@ where
             };
             self.queue.push_back(QueuedInput {
                 arrival_ms,
+                capture: Capture::Plain,
                 event,
                 #[cfg(exact_native)]
                 secure,
@@ -955,130 +972,7 @@ where
     }
 
     fn run(&mut self) -> Verdict {
-        self.sync_auth_fence();
-        #[cfg_attr(exact_core_no_std, allow(unused_mut))]
-        let Some(mut queued) = self.queue.pop_front() else {
-            return Verdict::Idle;
-        };
-        #[cfg(exact_dispatch_receipt)]
-        {
-            self.receiver.dispatched = Verdict::Idle;
-        }
-        #[cfg(exact_back_fence_active)]
-        let back_fence = self.advance_back_fence_on_pop();
-        #[cfg(not(exact_core_no_std))]
-        if let Some((arm, end)) = queued.wake {
-            return self.fire_deadline(arm, end);
-        }
-        #[cfg(not(exact_core_no_std))]
-        let mut event = match self.admit_shown_input(queued.event, queued.captured) {
-            Ok(event) => event,
-            Err(verdict) => return verdict,
-        };
-        #[cfg(exact_core_no_std)]
-        let mut event = queued.event;
-        if self.session.is_none() && matches!(event, Event::Clock { .. }) {
-            return Verdict::Ended;
-        }
-        #[cfg(not(exact_core_no_std))]
-        let due_verdict = if queued.arrival.is_some() {
-            self.settle_timed_arrival(&mut queued.arrival, queued.order)
-        } else {
-            Verdict::Accepted
-        };
-        #[cfg(exact_core_no_std)]
-        let due_verdict = Verdict::Accepted;
-        if DATA || const { SELECT & exact_core_plan::TIMERS != 0 } {
-            if let Some(arrival) = queued.arrival_ms {
-                self.live_due(arrival);
-            }
-            if let Event::Clock { by_ms } = event {
-                if let Some(verdict) = self.clock_due(by_ms) {
-                    #[cfg(not(exact_core_no_std))]
-                    self.finish_timed_arrival(false);
-                    return verdict;
-                }
-            }
-        }
-        let input = if let Event::Shown {
-            revision,
-            generation,
-            input,
-        } = &mut event
-        {
-            let node = match **input {
-                Event::Press { node } | Event::Text { node, .. } => node,
-                Event::Field { node, .. } => node,
-                _ => {
-                    #[cfg(not(exact_core_no_std))]
-                    self.finish_timed_arrival(false);
-                    return Verdict::Dropped;
-                }
-            };
-            let target = exact_scene::Target::new(*revision, node, *generation);
-            if !self.accepts_shown(target, input) {
-                #[cfg(not(exact_core_no_std))]
-                self.finish_timed_arrival(false);
-                return Verdict::Dropped;
-            }
-            input.as_mut()
-        } else {
-            &mut event
-        };
-        #[cfg(exact_native)]
-        let secure = queued.secure || self.secure(input);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let dev_aimed = self.dev_aim_input(input);
-        #[cfg(exact_back_fence_active)]
-        if let Some(want) = back_fence {
-            #[cfg(exact_native)]
-            let blocked = self.has_pending_dialog_show();
-            #[cfg(not(exact_native))]
-            let blocked = false;
-            if blocked || (ROUTES && want.is_some_and(|w| self.back_top_visit() != Some(w))) {
-                self.receiver.dispatched = Verdict::Dropped;
-                self.finish_timed_arrival(false);
-                return Verdict::Dropped;
-            }
-        }
-        let mut writes = Vec::new();
-        let verdict = self.dispatch(input, &mut writes);
-        #[cfg(exact_dispatch_receipt)]
-        {
-            self.receiver.dispatched = verdict;
-        }
-        #[cfg(not(exact_core_no_std))]
-        self.finish_timed_arrival(verdict == Verdict::Accepted);
-        #[cfg(exact_native)]
-        if secure {
-            input::mask(&mut event, &mut writes);
-        }
-        #[cfg(not(exact_core_no_std))]
-        let arrival = queued.arrival;
-        #[cfg(exact_core_no_std)]
-        let arrival = None;
-        let verdict = self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        if let Some((target, handler, old)) = dev_aimed {
-            #[cfg(exact_native)]
-            let dev_secure = secure;
-            #[cfg(not(exact_native))]
-            let dev_secure = false;
-            self.describe_last_turn(target, handler, old, dev_secure);
-        }
-        if due_verdict != Verdict::Accepted {
-            due_verdict
-        } else {
-            verdict
-        }
+        self.run_with_delivery(&mut false)
     }
 
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
