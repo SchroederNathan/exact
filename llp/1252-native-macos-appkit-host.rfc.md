@@ -147,9 +147,11 @@ An acknowledged event can enqueue another delivery. Keep both turns covered
 by the same five second limit. The module fixture checks the label sent by
 a factory and refuses events from removed views without adding a delay.
 
-Launch parts belong to the application delegate. They start once on the main actor
-before any window, session or store opens. A thrown error unwinds earlier parts in reverse
-order and fails startup. Normal termination releases session views before launch parts.
+Launch parts belong to the application delegate. Start them once on the main actor
+after installing the SIGTERM handler and before building menus or reading the plan.
+This lets helpers run while the host prepares the window. If a part throws or the host
+cannot read the bundled plan, stop the started parts in reverse order and fail startup.
+Normal termination releases session views before launch parts.
 A window can close while a scene is being applied. Keep its session until the next main
 queue turn or drain it at termination before releasing the shared application handle.
 
@@ -1159,6 +1161,13 @@ A read of `exactViewport().prefersColorScheme` alone selects viewport reports. O
 (LLP 1069.000 D1). Window and view overrides affect painting only. While
 `NSApp.appearance` is set, keep the last system reading or the initial light
 default. Sample again when the application clears its override.
+
+For a reproducible launch, `--exact-appearance light` or `--exact-appearance dark`
+supplies the system preference for the process. Use it for the first viewport
+report and window appearance. Keep the window background adaptive so it follows
+later painting overrides. Returning to the system scheme restores the requested
+appearance. The `cold_boot` tests check startup order and the first frame in
+direct and worker windows.
 
 Send the scheme with the same size and edges in one direct or queued report.
 Update only bit 4 of the preferences. A full queue leaves the sample pending
@@ -2377,7 +2386,13 @@ including padding. Each scroll view retains at most 128 images. Images
 up to 64 KiB share a 2 MiB allowance. Recycling the scroll view releases
 the cache.
 
-A mounted list can extend well beyond the clip. During a live scroll,
+A mounted list can extend well beyond the clip. Defer drawing a new
+label bitmap outside the clip and its preparation margin. Keep the
+label’s layout and accessibility state current. When the clip moves
+or a row moves into view, request display for the returning labels.
+A window snapshot draws all deferred labels.
+
+During a live scroll,
 cache prepared labels on the same terms as visible ones so a reversal
 can reuse them. When the list is stationary, a label outside the clip
 can reuse any cached image and can add one up to 16 KiB, the average
@@ -2667,6 +2682,16 @@ Display intervals measure callback timing. A single automatic comparison
 does not establish physical input latency.
 
 ## 11. Drawing and ordering during live scrolling
+
+For wheel events without a gesture phase or momentum, the receiving
+scroll view stays live until 120 ms after the last event. A native
+gesture takes over settlement if it begins during that interval.
+The navigation check moves the clip eight times inside the quiet
+band and expects one final report.
+
+A native button keeps the cell’s drawing on its layer. Reuse the
+bitmap across scroll redraws while the caption, symbol, bezel,
+highlight, size, raster scale and appearance stay the same.
 
 In a painted row, layout requests another draw only when the bounds
 differ from the last draw. A solid fill can use the backing layer alone.
