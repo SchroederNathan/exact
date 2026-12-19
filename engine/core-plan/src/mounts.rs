@@ -23,6 +23,7 @@ struct Entries<'p> {
     independent: OnceCell<bool>,
 }
 
+#[derive(Default)]
 struct Calls<'p> {
     entries: BTreeMap<ArmsId, Entries<'p>>,
     outlets: BTreeMap<ComponentDefsId, Vec<&'p ComponentSlotsRow>>,
@@ -32,25 +33,20 @@ struct Calls<'p> {
 
 impl<'p> Calls<'p> {
     fn new(p: &'p Plan) -> Self {
-        let mut entries = BTreeMap::<_, Entries>::new();
-        let mut outlets = BTreeMap::<_, Vec<_>>::new();
+        let mut calls = Self::default();
         for slot in &p.component_slots {
-            outlets.entry(slot.def).or_default().push(slot);
+            calls.outlets.entry(slot.def).or_default().push(slot);
         }
         let scopes = exact_core_regions::template::component_scopes(p);
         for (u, scope) in p.component_uses.iter().zip(scopes) {
-            let body = entries.entry(p.component_def(u.def).arm).or_default();
+            let arm = p.component_def(u.def).arm;
+            let body = calls.entries.entry(arm).or_default();
             body.bodies.push((u, scope.links_caller(u)));
-            if let Some(arm) = scope.slot_arm {
-                entries.entry(arm).or_default().fills.push(u);
+            if let Some(fill) = scope.slot_arm {
+                calls.entries.entry(fill).or_default().fills.push(u);
             }
         }
-        Self {
-            entries,
-            outlets,
-            carriers: OnceCell::new(),
-            forwarding: RefCell::default(),
-        }
+        calls
     }
 
     // An outlet reads the nearest call of its definition. A body without
