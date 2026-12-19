@@ -128,8 +128,11 @@ class SceneNode(var id: Int) {
     var inert: Boolean = false
     var axValue: Int = 0
     internal var lastApplyStamp: Int = 0
+    internal var childListSupplied = false
 
     var children: IntArray = EMPTY_INTS
+    internal var sourceOrder: IntArray? = null
+    internal val readingChildren get() = sourceOrder ?: children
     var text: String = ""
     var label: String = ""
     var testId: String = ""
@@ -221,6 +224,7 @@ class SceneNode(var id: Int) {
         reportsScrollX = false
         quietLo = Float.POSITIVE_INFINITY; quietHi = Float.NEGATIVE_INFINITY
         inert = false; axValue = 0; lastApplyStamp = 0; children = EMPTY_INTS
+        sourceOrder = null; childListSupplied = false
         text = ""; label = ""; testId = ""; imageUrl = ""; placeholder = ""
         fieldHints = null
         motion = null
@@ -541,7 +545,7 @@ class SceneState : CanvasPanState() {
         var ovParentTouched: ArrayList<Int>? = null
         if (EXACT_NATIVE_VIEWS_ENABLED) sceneOverflowBeginDelta(this)
         var stamp = 0
-        if (nodeCount > 1) {
+        if (nodeCount > 0) {
             if (applyStamp == Int.MAX_VALUE) {
                 for (existingNode in nodes.values) existingNode.lastApplyStamp = 0
                 applyStamp = 0
@@ -560,7 +564,8 @@ class SceneState : CanvasPanState() {
                 "unknown partial node $id arrived without MASK_GEOM (mask=$mask)"
             }
             val node = existing ?: obtainNode(id).also { nodes[id] = it }
-            if (stamp != 0) node.lastApplyStamp = stamp
+            node.lastApplyStamp = stamp
+            node.childListSupplied = (mask and MASK_CHILDREN) != 0
 
             var request: ScrollRequest? = null
             val oldGen = node.generation
@@ -747,8 +752,9 @@ class SceneState : CanvasPanState() {
                 } else {
                     IntArray(childCount) { buf.int }
                 }
-                childrenChanged = isNew || !oldChildren.contentEquals(newChildren)
+                childrenChanged = isNew || node.sourceOrder != null || !oldChildren.contentEquals(newChildren)
                 if (childrenChanged) {
+                    node.sourceOrder = null
                     node.children = newChildren
                 }
             }
@@ -984,6 +990,10 @@ class SceneState : CanvasPanState() {
             }
         }
 
+        if (readPaintOrder(buf, stamp)) {
+            if (trackAx) axTopologyChanged = true
+            if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nvTopologyTouched = true
+        }
         readMotion(buf)
         if (motionIds.isNotEmpty() && (nodeCount > 0 || removedIds.isNotEmpty())) gesturesChanged = true
         check(buf.remaining() >= 4) { "truncated gesture count" }
@@ -1395,7 +1405,7 @@ class SceneState : CanvasPanState() {
                 if (sb.isNotEmpty() && sb.length == paragraphStart) sb.append(' ')
                 sb.append(text)
             }
-            val children = part.children
+            val children = part.readingChildren
             for (i in children.lastIndex downTo 0) {
                 val child = nodes[children[i]] ?: continue
                 if (child.isCovered || child.isDialogRoot || child.kind == KIND_FIELD || child.isEditable) continue

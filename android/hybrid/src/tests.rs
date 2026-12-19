@@ -885,7 +885,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
         children_offset: off,
         children_count: cnt,
     };
-    let parse_geom_inert = |delta: &[u8]| -> HashMap<u32, bool> {
+    let decode = |delta: &[u8]| {
         let u32_at = |at: usize| u32::from_le_bytes(delta[at..at + 4].try_into().unwrap());
         let mut at = 13;
         for _ in 0..3 {
@@ -895,6 +895,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
         let count = u32_at(at) as usize;
         at += 4;
         let mut out = HashMap::new();
+        let mut lists = HashMap::new();
         for _ in 0..count {
             let id = u32_at(at);
             at += 4;
@@ -918,6 +919,8 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
             }
             if mask & (1 << 5) != 0 {
                 let c = u32_at(at) as usize;
+                let children = (1..=c).map(|i| u32_at(at + i * 4)).collect::<Vec<_>>();
+                lists.insert(id, children);
                 at += 4 + c * 4;
             }
             if mask & (1 << 6) != 0 {
@@ -933,7 +936,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
                 at += 1 + if hints == 1 { 8 } else { 0 };
             }
         }
-        out
+        (out, lists)
     };
 
     // 1. In-place replacement of an inert parent (id=2, gen 1 -> gen 2 non-inert) while retaining
@@ -959,6 +962,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
             mk_node(4, 1, 0, 0, 0),
             mk_node(5, 1, 0, 0, 0),
         ],
+        stacking: vec![exact_scene::PaintOrder::new(2, 2, 0, 0)],
         entries: vec![Entry::new(1, 3, 1, 0, Presentation::Sheet as u32, 1, 0, 0)],
         ..Revision::default()
     };
@@ -968,6 +972,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
     assert!(session.sent_inert.contains(&2));
     assert!(session.sent_inert.contains(&4));
     assert!(session.sent_entry_nodes.contains(&3));
+    assert!(session.delta_buf.windows(4).any(|tag| tag == b"EXZO"));
 
     // Replace inert parent 2 with non-inert gen 2 AND replace modal entry 3 with gen 2 in place
     // (`rev.removals` + `rev.nodes`), leaving children 4 and 5 untouched.
@@ -992,7 +997,11 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
     };
     session.snapshot.apply(&rev2).expect("apply in-place rev2");
     session.encode_delta(&rev2, &[], false);
-    let after_replace = parse_geom_inert(&session.delta_buf);
+    // The replacement drops the old rank with the node. Parent 1 is absent
+    // from rev2, but the host must still discard the previous [3, 2] order.
+    let (after_replace, lists) = decode(&session.delta_buf);
+    assert_eq!(lists[&1], [2, 3]);
+    assert!(!session.delta_buf.windows(4).any(|tag| tag == b"EXZO"));
     assert_eq!(
         after_replace.get(&4),
         Some(&false),
@@ -1021,7 +1030,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
         .apply(&rev3)
         .expect("apply ancestor inert rev3");
     session.encode_delta(&rev3, &[], false);
-    let after_root_inert = parse_geom_inert(&session.delta_buf);
+    let (after_root_inert, _) = decode(&session.delta_buf);
     assert_eq!(after_root_inert.get(&2), Some(&true));
     assert_eq!(after_root_inert.get(&4), Some(&true));
     assert!(!session.sent_inert.contains(&3));
@@ -1065,7 +1074,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
         .apply(&deep_whole)
         .expect("apply 260-deep whole");
     session.encode_delta(&deep_whole, &[], false);
-    let whole_inert = parse_geom_inert(&session.delta_buf);
+    let (whole_inert, _) = decode(&session.delta_buf);
     assert_eq!(
         whole_inert.get(&depth),
         Some(&true),
@@ -1092,7 +1101,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
         .apply(&deep_clear)
         .expect("apply 260-deep incremental clear");
     session.encode_delta(&deep_clear, &[], false);
-    let inc_inert = parse_geom_inert(&session.delta_buf);
+    let (inc_inert, _) = decode(&session.delta_buf);
     assert_eq!(
         inc_inert.get(&depth),
         Some(&false),

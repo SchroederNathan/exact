@@ -23,6 +23,7 @@ use crate::{
 
 #[cfg(exact_native)]
 mod motion;
+mod stacking;
 
 /// Physical sides are ordered top, right, bottom, left on the wire.
 #[derive(Default)]
@@ -269,7 +270,12 @@ impl Session {
             }
         };
 
+        let mut restacked = BTreeSet::new();
         if !whole {
+            stacking::changed_parents(snapshot, rev, &mut restacked);
+            for &id in &restacked {
+                add_mask(id, MASK_CHILDREN);
+            }
             for &id in self.cover_roots.symmetric_difference(&covered) {
                 add_mask(id, MASK_GEOM);
             }
@@ -588,6 +594,7 @@ impl Session {
                     mask = MASK_ALL;
                 } else {
                     if mask & MASK_CHILDREN != 0
+                        && !restacked.contains(&id)
                         && self.sent_children.get(&id).map(Vec::as_slice)
                             == Some(item.children.as_slice())
                     {
@@ -1058,6 +1065,7 @@ impl Session {
             }
         }
 
+        stacking::encode(&mut buf, &self.snapshot, node_entries);
         #[cfg(exact_native)]
         let patch = if whole { None } else { _rev };
         #[cfg(exact_native)]

@@ -57,6 +57,7 @@ pub struct Node {
     pub pointer_none: bool,
     pub opacity: Option<f32>,
     pub children: Vec<u32>,
+    pub source_order: Option<Vec<u32>>,
     pub text: String,
     pub label: String,
     pub test_id: String,
@@ -254,6 +255,7 @@ impl Mirror {
             }
             if mask & MASK_CHILDREN != 0 {
                 node.children = r.ids();
+                node.source_order = None;
             }
             if mask & MASK_TEXT_STR != 0 {
                 node.text = r.string();
@@ -282,6 +284,36 @@ impl Mirror {
                     }
                     other => panic!("unexpected field_hints tag {other}"),
                 };
+            }
+        }
+        // EXZO permutes just the child lists supplied in this delta. As in Scene.kt,
+        // draw and hit testing use paint order while labels keep source order.
+        if bytes[r.at..].starts_with(b"EXZO") {
+            r.take(4);
+            let count = r.u32() as usize;
+            assert!((1..=(bytes.len() - r.at) / 12).contains(&count));
+            for _ in 0..count {
+                let parent = r.u32();
+                let node = self
+                    .nodes
+                    .get_mut(&parent)
+                    .expect("missing stacking parent");
+                assert!(
+                    masks.get(&parent).is_some_and(|m| m & MASK_CHILDREN != 0)
+                        && node.source_order.is_none(),
+                    "duplicate or stale stacking parent {parent}"
+                );
+                let len = node.children.len();
+                assert!((2..=(bytes.len() - r.at) / 4).contains(&len));
+                let mut seen = vec![false; len];
+                let mut paint = Vec::with_capacity(len);
+                for _ in 0..len {
+                    let index = r.u32() as usize;
+                    assert!(index < len && !seen[index], "invalid stacking permutation");
+                    seen[index] = true;
+                    paint.push(node.children[index]);
+                }
+                node.source_order = Some(std::mem::replace(&mut node.children, paint));
             }
         }
         if bytes[r.at..].starts_with(b"MOTN") {
@@ -563,7 +595,8 @@ impl Mirror {
             if !node.text.is_empty() {
                 out.push(node.text.clone());
             }
-            stack.extend(node.children.iter().rev().copied());
+            let children = node.source_order.as_ref().unwrap_or(&node.children);
+            stack.extend(children.iter().rev().copied());
         }
         out
     }

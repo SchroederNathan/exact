@@ -827,7 +827,7 @@ internal class CanvasAccessibility(
         } else {
             nodeMatrix
         }
-        for (cid in node.children) {
+        for (cid in node.readingChildren) {
             val child = scene.nodes[cid] ?: continue
             collectAx(child, childMatrix, effAlpha, nextClipL, nextClipT, nextClipR, nextClipB, nextAxParent, hasActiveModal)
         }

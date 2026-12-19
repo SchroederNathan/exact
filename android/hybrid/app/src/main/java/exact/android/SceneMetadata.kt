@@ -58,6 +58,36 @@ const val FIT_COVER = 2
 const val FIT_NONE = 3
 const val FIT_SCALE_DOWN = 4
 
+// The normal child array serves draw, hit testing and occlusion. Keep the
+// authored sequence for text and accessibility only when the two differ.
+internal fun SceneState.readPaintOrder(buf: ByteBuffer, stamp: Int): Boolean {
+    if (buf.remaining() < 4 || buf.getInt(buf.position()) != 0x4f5a5845) return false // EXZO
+    buf.int
+    check(buf.remaining() >= 4) { "Missing stacking count" }
+    val count = buf.int
+    check(count in 1..buf.remaining() / 12) { "Invalid stacking count" }
+    repeat(count) {
+        check(buf.remaining() >= 4) { "Missing stacking parent id" }
+        val node = checkNotNull(nodes[buf.int]) { "Missing stacking parent" }
+        val source = node.children
+        check(stamp != 0 && node.lastApplyStamp == stamp && node.childListSupplied && node.sourceOrder == null) {
+            "Duplicate or stale stacking parent"
+        }
+        check(source.size in 2..buf.remaining() / 4) { "Invalid stacking list" }
+        val seen = BooleanArray(source.size)
+        val paint = IntArray(source.size) {
+            val index = buf.int
+            check(index in source.indices && !seen[index]) { "Invalid stacking permutation" }
+            seen[index] = true
+            source[index]
+        }
+        node.sourceOrder = source
+        node.children = paint
+        markEnclosingRowDirty(node.id)
+    }
+    return true
+}
+
 internal class SavedScroll(
     val gen: Int,
     val x: Float,

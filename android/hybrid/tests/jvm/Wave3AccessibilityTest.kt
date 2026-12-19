@@ -8,6 +8,7 @@ import java.nio.ByteOrder
 internal object Wave3AccessibilityTest {
     fun runAll() {
         testWireValidationAndAxvlDecoding()
+        testStackedHitAndReadingOrder()
         testValuedProgressUpdatesAndGenerationReuse()
         testModalSheetEscapeAndInertOcclusionParity()
         testLiveRegionRolesAndSemantics()
@@ -16,6 +17,96 @@ internal object Wave3AccessibilityTest {
         testHiddenAncestryAndScopedLiveSnapshots()
         testTopologyInvalidationAndP1Scaling()
         testDeepTreeAncestryAndCycles()
+    }
+
+    private fun testStackedHitAndReadingOrder() {
+        fun delta(
+            revision: Long,
+            indices: IntArray?,
+            source: IntArray? = intArrayOf(2, 3),
+            parent: Int = 1,
+            copies: Int = 1,
+        ): ByteArray {
+            val buf = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN)
+            val initial = revision == 1L
+            buf.putLong(revision).putInt(1).put(if (initial) 1.toByte() else 0.toByte())
+            buf.putInt(1).putInt(1).putInt(0).putInt(0).putInt(if (initial) 3 else 1)
+            fun geom(kind: Int, role: Int, flags: Int, owner: Int) {
+                buf.putInt(1).put(kind.toByte()).put(role.toByte()).putInt(flags).putInt(owner)
+                buf.putFloat(0f).putFloat(0f).putFloat(100f).putFloat(100f).put(0.toByte())
+            }
+            val geometry = if (initial || source == null) MASK_GEOM else 0
+            val children = if (source == null) 0 else MASK_CHILDREN
+            buf.putInt(1).put((geometry or children).toByte())
+            if (geometry != 0) geom(KIND_BOX, ROLE_NONE, 0, 0)
+            if (source != null) {
+                buf.putInt(source.size)
+                for (child in source) buf.putInt(child)
+            }
+            if (initial) {
+                for (id in 2..3) {
+                    buf.putInt(id).put((MASK_GEOM or MASK_PAINT or MASK_TEXT_STR).toByte())
+                    geom(KIND_PRESSABLE, ROLE_BUTTON, FLAG_PRESSABLE, 1)
+                    buf.putInt(-1)
+                    repeat(12) { buf.putInt(0) }
+                    buf.putInt(1).put(('A'.code + id - 2).toByte())
+                }
+            }
+            if (indices != null) {
+                buf.put("EXZO".toByteArray()).putInt(copies)
+                repeat(copies) {
+                    buf.putInt(parent)
+                    for (index in indices) buf.putInt(index)
+                }
+            }
+            repeat(4) { buf.putInt(0) }
+            return buf.bytes()
+        }
+
+        val scene = SceneState()
+        scene.enableAccessibilityTracking()
+        scene.trackNativeViews = true
+        val reversed = intArrayOf(1, 0)
+        fun checkState(top: Int, label: String = "A B") {
+            val hit = hitTestScene(scene, 0, { null }, 50f, 50f)
+            requireHybridEquals(top, hit.pressableId, "topmost sibling takes the hit")
+            requireHybridEquals(top, CanvasAccessibility.hitVirtualAt(scene, 50f, 50f, 100f, 100f), "Explore by Touch")
+            for (id in 2..3) {
+                val covered = scene.coveredByLaterSibling(id, 0f, 0f, 100f, 100f, forAccessibility = true)
+                requireHybridEquals(id != top, covered, "only the lower control is occluded")
+            }
+            val text = StringBuilder()
+            scene.descendantText(scene.nodes.getValue(1), text)
+            requireHybridEquals(label, text.toString(), "labels keep authored order")
+        }
+
+        scene.applyDelta(delta(1L, reversed))
+        checkState(2)
+        scene.applyDelta(delta(2L, null, source = null))
+        checkState(2)
+        scene.applyDelta(delta(3L, null))
+        checkState(3)
+        val before = scene.nativeViewTopologySeq
+        scene.nodes.getValue(1).renderDirty = false
+        scene.applyDelta(delta(4L, reversed))
+        checkState(2)
+        requireHybridTrue(scene.nodes.getValue(1).renderDirty) { "a new permutation invalidates cached drawing" }
+        requireHybridTrue(scene.axTopologyChanged) { "rank changes invalidate the visible accessibility tree" }
+        if (EXACT_NATIVE_VIEWS_ENABLED) {
+            requireHybridTrue(scene.nativeViewTopologySeq > before) { "rank changes invalidate native underlay order" }
+        }
+        // The new authored list matches the old paint list. Only the reading order changes.
+        scene.applyDelta(delta(5L, null, source = intArrayOf(3, 2)))
+        checkState(2, "B A")
+        requireThrows("stacking without a new child list") {
+            scene.applyDelta(delta(6L, reversed, source = null))
+        }
+        for (bad in listOf(intArrayOf(0, 0), intArrayOf(0, 2), intArrayOf(-1, 0))) {
+            requireThrows("invalid paint index") { SceneState().applyDelta(delta(1L, bad)) }
+        }
+        requireThrows("duplicate stacking parent") { SceneState().applyDelta(delta(1L, reversed, copies = 2)) }
+        requireThrows("unknown stacking parent") { SceneState().applyDelta(delta(1L, reversed, parent = 55)) }
+        requireThrows("empty stacking section") { SceneState().applyDelta(delta(1L, reversed, copies = 0)) }
     }
 
     private fun testWireValidationAndAxvlDecoding() {

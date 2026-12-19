@@ -1003,3 +1003,77 @@ fn closing_press_checks_the_live_button_and_publishes_the_edits() {
         assert!(session.take_and_acknowledge_delta().is_none());
     }
 }
+
+#[test]
+fn sibling_paint_order_tracks_rank_changes_and_keeps_labels_in_source_order() {
+    let plan = compile_plan(
+        r#"component App:
+  state raised = true
+  action toggle:
+    raised = !raised
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      row testId="previews":
+        box position="relative" z-index=(raised ? 2 : 0) width=80 height=80 testId="first":
+          text "A"
+        box position="relative" z-index=0 width=80 height=80 margin-left=-12 testId="second":
+          text "B"
+        box position="relative" z-index=0 width=80 height=80 margin-left=-12 testId="third":
+          text "C"
+      row testId="layers":
+        box position="static" opacity=(raised ? 0.5 : 1) width=10 height=10 testId="fade"
+        box position="static" width=10 height=10 testId="plain"
+"#,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut view = wire::Mirror::default();
+    for turn in 0..4 {
+        let bytes = session.take_and_acknowledge_delta().expect("scene delta");
+        let delta = view.apply(&bytes);
+        let raised = turn != 1;
+        let id = |name| view.by_test_id(name).unwrap();
+        let [parent, first, second, third] = ["previews", "first", "second", "third"].map(id);
+        let [layers, fade, plain] = ["layers", "fade", "plain"].map(id);
+        let snapshot = session.snapshot();
+        assert_eq!(delta.whole, turn == 0 || turn == 3);
+        assert_eq!(
+            snapshot.item(parent).unwrap().children,
+            [first, second, third]
+        );
+        assert_eq!(
+            snapshot.row::<exact_scene::PaintOrder>(fade).is_some(),
+            raised
+        );
+        assert_eq!(view.painted(), snapshot.paint_order());
+        let previews = if raised {
+            [second, third, first]
+        } else {
+            [first, second, third]
+        };
+        let stack = if raised { [plain, fade] } else { [fade, plain] };
+        assert_eq!(view.nodes[&parent].children, previews);
+        assert_eq!(view.nodes[&layers].children, stack);
+        assert_eq!(view.texts_under(parent), ["A", "B", "C"]);
+        assert_eq!(view.nodes[&parent].source_order.is_some(), raised);
+        assert_eq!(view.nodes[&layers].source_order.is_some(), raised);
+        if turn < 2 {
+            let button = id("toggle");
+            assert!(session.press(
+                view.revision,
+                button,
+                view.nodes[&button].generation,
+                turn + 1
+            ));
+        } else if turn == 2 {
+            assert!(session.set_dark(true));
+        }
+    }
+}
