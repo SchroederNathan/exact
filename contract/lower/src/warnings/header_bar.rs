@@ -42,7 +42,13 @@ fn hidden_label(attrs: &[Attr], styles: &[StyleDecl]) -> bool {
     };
     matches!(last(&attrs, "visibility").map(|a| &a.value), Some(Expr::Str(v, _)) if v == "hidden")
         && attrs.iter().all(|a| {
-            matches!(a.name.as_str(), "testId" | "aria-label") || crate::tags::style(&a.name)
+            // A disabled part lowers to a DisabledStyled property on the label.
+            matches!(a.name.as_str(), "testId" | "aria-label")
+                || (crate::tags::style(&a.name)
+                    && !matches!(
+                        contract_syntax::state::state_of(&a.name),
+                        Some(("disabled", _))
+                    ))
         })
 }
 

@@ -201,6 +201,8 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
     for (style, own) in [
         ("height=24", " visibility=\"hidden\""),
         ("visibility=\"hidden\"", ""),
+        ("visibility=\"hidden\"", " visibility=\"hidden\""),
+        ("visibility=\"visible\"", " visibility=\"hidden\""),
     ] {
         let gap = format!("  text \"Space\" class=Gap{own}\n");
         for header in [
@@ -209,6 +211,22 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
         ] {
             let source = format!("style Gap\n  {style}\n{}", route(&header));
             assert_eq!(crate::warnings::warned(&source), [], "{source}");
+        }
+    }
+    for state in ["disabled", "active"] {
+        let label = "  text \"Space\" visibility=\"hidden\"";
+        let direct = with_button(&format!("{label}\n    :{state}\n      opacity=0.5\n"));
+        let named = with_button(&format!("{label} class=Gap\n"));
+        for src in [
+            route(&direct),
+            format!("style Gap\n  :{state}\n    opacity=0.5\n{}", route(&named)),
+        ] {
+            let warnings = crate::warnings::warned(&src);
+            assert_eq!(
+                warnings.iter().any(|(id, _)| id == "lower-header-no-bar"),
+                state == "disabled",
+                "{src}\n{warnings:?}"
+            );
         }
     }
     let named = route(&with_button("  text \"Visible\" class=Gap\n"));
