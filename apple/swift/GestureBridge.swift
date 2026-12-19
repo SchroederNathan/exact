@@ -92,6 +92,8 @@ class ReorderGrip: UIGestureRecognizer {
 }
 
 @MainActor @inline(__always)
+private func gesturePressOwner<T: UIControl>(_ control: T) -> UIControl { control }
+@MainActor @inline(__always)
 private func cancelFoldAnimations<T: UIView>(_: T, _: CALayer, verticalOnly: Bool) {}
 @MainActor @inline(__always)
 private func syncFoldGestureDrag<T: AnyObject>(_: T, _: AnyObject, height: CGFloat) {}
@@ -297,7 +299,8 @@ final class GestureSessionHost {
         let button = sequence(first: origin, next: \.superview).first(where: { $0 is UIControl })
           as? UIControl,
         button.isTracking, button.isDescendant(of: root),
-        button.actions(forTarget: sessionView, forControlEvent: .touchUpInside) != nil
+        gesturePressOwner(button).actions(forTarget: sessionView, forControlEvent: .touchUpInside)
+          != nil
       {
         button.cancelTracking(with: nil)
       }

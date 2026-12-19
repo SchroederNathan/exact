@@ -96,16 +96,16 @@ extension SessionView {
     for n in revision.nodes {
       let old = snapshot.node(n.node)
       collectAutofocus(n, replacing: old, into: &autofocus)
+      let changedFlags = (old?.flags ?? 0) ^ n.flags
       #if AUTHORED_INERT
-        if inertRoots != nil && ((old?.flags ?? 0) ^ n.flags) & SceneFlag.authoredInert != 0 {
+        if inertRoots != nil && changedFlags & SceneFlag.authoredInert != 0 {
           inertRoots?.append(n.node)
         }
       #endif
-      let shape =
-        old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation
-        || ((old!.flags ^ n.flags) & shapeFlags) != 0
-      if shape || old!.frame != n.frame { geometry.append(n.node) }
-      if shape || old?.flags != n.flags { gates.insert(n.node) }
+      let identityChanged = old?.kind != n.kind || old?.generation != n.generation
+      let shape = identityChanged || old?.tier != n.tier || changedFlags & shapeFlags != 0
+      if shape || old?.frame != n.frame { geometry.append(n.node) }
+      if shape || changedFlags != 0 { gates.insert(n.node) }
       if shape { replaced.append(n.node) }
       if let old, old.generation != n.generation { generations.append(n.node) }
       // A frame change carries the entire child list. Equal lists already
@@ -672,7 +672,7 @@ extension SessionView {
       let readoutHidden = chromeReadoutInert(self, id, snapshot)
       let inertValue = readoutHidden ?? effectiveInert(id)
       #if ACCESSIBILITY_HIDDEN
-        projectHidden(id, { chromeReadoutInert(self, $0, snapshot) ?? effectiveInert($0) })
+        projectHidden(id, { _ in inertValue })
       #else
         if inertValue || accessCustom.contains(id) || readoutHidden != nil {
           view.accessibilityElementsHidden = inertValue

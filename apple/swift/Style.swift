@@ -61,6 +61,12 @@ final class SceneScroll: SceneScrollBase {
     return super.focusItems(in: rect)
   }
 }
+@MainActor protocol ScenePressContact: AnyObject {
+  var pressOwner: UIControl? { get }
+}
+@MainActor func gesturePressOwner(_ control: UIControl) -> UIControl {
+  (control as? ScenePressContact)?.pressOwner ?? control
+}
 final class SceneControl: SceneControlBase {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
@@ -128,34 +134,29 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
     mask.flatMap { m in m.path.map { !$0.contains(view.layer.convert(point, to: m)) } } ?? false
   var scrollSurface: UIView?
   if !clipped {
-    let subviews = view.subviews
+    var subviews = view.subviews
     if subviews.count > 1 && subviews.contains(where: { $0.layer.zPosition != 0 }) {
-      let ordered = subviews.enumerated().sorted { a, b in
-        let (za, zb) = (a.element.layer.zPosition, b.element.layer.zPosition)
-        return za == zb ? a.offset > b.offset : za > zb
-      }
-      for entry in ordered {
-        if let hit = sceneHitChild(view, entry.element, point, event, &scrollSurface) { return hit }
-      }
-    } else {
-      for child in subviews.reversed() {
-        if let hit = sceneHitChild(view, child, point, event, &scrollSurface) { return hit }
-      }
+      // Stable sort keeps UIKit sibling order for equal paint ranks.
+      subviews.sort { $0.layer.zPosition < $1.layer.zPosition }
+    }
+    for child in subviews.reversed() {
+      if let hit = sceneHitChild(view, child, point, event, &scrollSurface) { return hit }
     }
   }
   if let scrollSurface { return scrollSurface }
   if let drop = localDropHit(view, clipped: clipped) { return inside && drop ? view : nil }
+  func receiver() -> UIView? {
+    #if VISUAL_STYLE
+      return inside && cssCanReceive(view) ? view : nil
+    #else
+      return inside ? view : nil
+    #endif
+  }
   #if HOVER
     if let hover = view.gestureRecognizers?.first(where: { $0 is SceneHover }) as? SceneHover,
       let host = hover.host, let node = host.snapshot?.node(UInt32(clamping: view.tag))
     {
-      if event?.type == .hover {
-        #if VISUAL_STYLE
-          return inside && cssCanReceive(view) ? view : nil
-        #else
-          return inside ? view : nil
-        #endif
-      }
+      if event?.type == .hover { return receiver() }
       if view is SceneBox || view is UILabel,
         !(inside && !clipped && hasMenuInteraction(view)),
         node.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
@@ -174,11 +175,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   {
     return nil
   }
-  #if VISUAL_STYLE
-    return inside && cssCanReceive(view) ? view : nil
-  #else
-    return inside ? view : nil
-  #endif
+  return receiver()
 }
 @MainActor func needsFullscreenBackdrop(_ host: SessionView, _ id: UInt32) -> Bool {
   guard let paint: ExactScenePaint = host.snapshot?.row(id, .paint) else { return true }

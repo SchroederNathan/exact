@@ -93,17 +93,13 @@ import UIKit
       return false
     }
     private func accessReachable(_ id: UInt32, in scene: Snapshot, covered: Set<UInt32>?) -> Bool {
-      guard covered?.contains(id) != true, accessExposed(id, in: scene),
-        !nativeDialogOwnsAccessibility(id)
-      else { return false }
-      var parent = scene.parent(id)
-      while parent >= 0 {
-        let ancestor = UInt32(parent)
-        guard covered?.contains(ancestor) != true, accessExposed(ancestor, in: scene),
-          !nativeDialogOwnsAccessibility(ancestor),
-          !scene.role(ancestor).hidesChildren
+      var at = Int64(id)
+      while at >= 0 {
+        let node = UInt32(at)
+        guard covered?.contains(node) != true, accessExposed(node, in: scene),
+          !nativeDialogOwnsAccessibility(node), node == id || !scene.role(node).hidesChildren
         else { return false }
-        parent = scene.parent(ancestor)
+        at = scene.parent(node)
       }
       return true
     }

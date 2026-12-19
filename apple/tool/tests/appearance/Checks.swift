@@ -75,6 +75,54 @@ final class AppearanceChecks {
     guard c.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
     return [r, g, b, a]
   }
+  private final class Contact: UIEvent {
+    override var type: UIEvent.EventType { .touches }
+  }
+  private final class Hover: UIEvent {
+    override var type: UIEvent.EventType { .hover }
+  }
+  private func checkGlassContact() {
+    let event = Contact()
+    for label in ["Interactive", "Passive"] {
+      guard let control = button(label),
+        let glass = control.subviews.compactMap({ $0 as? UIVisualEffectView }).first
+      else {
+        check(false, "missing material on \(label)")
+        continue
+      }
+      let center = CGPoint(x: control.bounds.midX, y: control.bounds.midY)
+      check(control.hitTest(center, with: nil) === control, "idle glass intercepted a hit")
+      let hit = control.hitTest(center, with: event)
+      if #available(iOS 26.0, *), label == "Interactive" {
+        check(
+          hit is UIControl && hit?.isDescendant(of: glass.contentView) == true,
+          "touch missed interactive glass")
+      } else {
+        check(hit === control, "passive glass intercepted a press")
+      }
+      check(control.hitTest(center, with: nil) === hit, "UIKit lost the glass contact")
+      check(control.hitTest(center, with: Hover()) === control, "hover entered glass")
+      let child = UIControl(frame: glass.contentView.bounds)
+      glass.contentView.addSubview(child)
+      check(control.hitTest(center, with: event) === child, "glass covered a child control")
+      child.removeFromSuperview()
+      var events = [UIControl.Event]()
+      for action: UIControl.Event in [.touchDown, .touchCancel, .touchUpInside] {
+        control.addAction(UIAction { _ in events.append(action) }, for: action)
+      }
+      let target = hit as? UIControl
+      target?.sendActions(for: .touchDown)
+      target?.sendActions(for: .touchCancel)
+      check(events == [.touchDown, .touchCancel], "lost cancelled press on \(label)")
+      control.isEnabled = false
+      check(control.hitTest(center, with: event) !== target || target === control, "disabled glass")
+      control.isEnabled = true
+      target?.sendActions(for: .touchDown)
+      target?.sendActions(for: .touchUpInside)
+      check(
+        events.suffix(2) == [.touchDown, .touchUpInside] && events.count == 4, "lost glass tap")
+    }
+  }
   func next() {
     guard let host = host else { return }
     if host.snapshot == nil || host.acknowledgement != nil {
@@ -98,6 +146,11 @@ final class AppearanceChecks {
       || CommandLine.arguments.contains("--paint-glyphs")
     {
       readParagraph(host)
+      return
+    }
+    if CommandLine.arguments.contains("--paint-glass-contact") {
+      checkGlassContact()
+      finish()
       return
     }
     if CommandLine.arguments.contains("--paint-window") {

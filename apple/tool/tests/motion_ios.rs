@@ -124,6 +124,24 @@ fn applier_remove_captures_exit_motion_before_retiring_navigation_or_image() {
 }
 
 #[test]
+fn ios_gesture_without_appearance_compiles() {
+    let object = compile_contract(
+        "gesture-only",
+        r#"component App:
+  state held = false
+  action hold:
+    held = true
+  view:
+    view gesture="long-press(duration=0.5)" longpress=hold
+"#,
+    )
+    .expect("a gesture-only view must compile without the appearance host");
+    let symbols = nm_symbols(&object);
+    assert!(symbols.contains("ExactGestureBridge"));
+    assert!(!symbols.contains("SceneBox"));
+}
+
+#[test]
 fn ios_press_feedback_and_keyframes_app_compiles_with_motion_symbols() {
     let obj = compile_contract(MOTION_APP_NAME, MOTION_APP_SOURCE).expect(
         "iOS app with press feedback, conditional keyframes, and exit animation must compile",

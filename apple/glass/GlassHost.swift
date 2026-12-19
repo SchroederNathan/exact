@@ -20,10 +20,55 @@ private final class GlassHostAssocKey {
   static let token = GlassHostAssocKey()
 }
 
+private final class GlassContact: UIControl, ScenePressContact {
+  weak var pressOwner: UIControl?
+
+  // Hit-test authored children first, including any behind this clear control.
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+}
+
 private final class GlassEffectView: UIVisualEffectView {
+  private var contact: GlassContact?
+
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     let hit = super.hitTest(point, with: event)
-    return (hit === self || hit === contentView) ? nil : hit
+    guard hit === self || hit === contentView else { return hit }
+    guard #available(iOS 26.0, *),
+      let owner = superview as? UIControl, owner.isEnabled,
+      (effect as? UIGlassEffect)?.isInteractive == true
+    else { return nil }
+
+    // UIKit rechecks the target without an event before animating interactive glass.
+    guard let event else { return contact }
+    guard event.type == .touches else { return nil }
+
+    // Interactive glass needs a hit inside the effect. A parent UIControl receives
+    // responder callbacks for a child hit but only tracks touches on itself.
+    if let contact { return contact }
+    let target = GlassContact(frame: contentView.bounds)
+    target.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    target.pressOwner = owner
+    for action: UIControl.Event in [
+      .touchDown, .touchDragEnter, .touchDragExit, .touchUpInside, .touchUpOutside, .touchCancel,
+    ] {
+      target.addAction(
+        UIAction { [weak self, weak owner] _ in
+          guard let owner, self?.superview === owner else { return }
+          owner.sendActions(for: owner.isEnabled ? action : .touchCancel)
+        }, for: action)
+    }
+    contentView.insertSubview(target, at: 0)
+    contact = target
+    return target
+  }
+
+  func cancelContact() {
+    if let contact, contact.isTracking { contact.cancelTracking(with: nil) }
+  }
+
+  override func willMove(toSuperview newSuperview: UIView?) {
+    if newSuperview !== superview { cancelContact() }
+    super.willMove(toSuperview: newSuperview)
   }
 }
 
@@ -48,7 +93,7 @@ func layoutTextMaterial(_ editor: UITextView) {
 @MainActor
 final class GlassHost {
   private final class Entry {
-    let effectView: UIVisualEffectView
+    let effectView: GlassEffectView
     var isGroup: Bool
     var configured: Bool = false
     var material: UInt32 = 0
@@ -59,7 +104,7 @@ final class GlassHost {
     var tintLight: UInt32 = 0
     var tintDark: UInt32 = 0
 
-    init(effectView: UIVisualEffectView, isGroup: Bool) {
+    init(effectView: GlassEffectView, isGroup: Bool) {
       self.effectView = effectView
       self.isGroup = isGroup
     }
@@ -193,6 +238,9 @@ final class GlassHost {
       || entry.tintLight != row.tint_light
       || entry.tintDark != row.tint_dark
 
+    if !isInteractive || !isGlassMaterial(row.material) || isGroup {
+      entry.effectView.cancelContact()
+    }
     if needsUpdate {
       entry.configured = true
       entry.material = row.material
@@ -253,7 +301,7 @@ final class GlassHost {
   ) {
     if keepingDisplay {
       styledButtons.remove(id)
-      entries.removeValue(forKey: id)
+      entries.removeValue(forKey: id)?.effectView.cancelContact()
       return
     }
     if let parent {
