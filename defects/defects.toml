@@ -379,8 +379,8 @@ awaited = "Add a scheduled cross-browser comparison that refuses a platform-spec
 id = "multi-browser-divergence-android"
 class = "multi-browser-divergence"
 platform = "android"
-unit = ""
-seed = ""
+unit = "android-browser-divergence-defect"
+seed = "android-platform-divergence"
 expect = ""
 awaited = "Add a scheduled cross-browser comparison that refuses a platform-specific divergence on android."
 
