@@ -58,6 +58,20 @@ const val FIT_COVER = 2
 const val FIT_NONE = 3
 const val FIT_SCALE_DOWN = 4
 
+internal data class FieldStyle(
+    val bare: Boolean,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val left: Float,
+)
+
+internal val SceneNode.textContentWidth: Float
+    get() {
+        val edges = fieldStyle ?: return width
+        return (width - edges.left - edges.right).coerceAtLeast(0f)
+    }
+
 // The normal child array serves draw, hit testing and occlusion. Keep the
 // authored sequence for text and accessibility only when the two differ.
 internal fun SceneState.readPaintOrder(buf: ByteBuffer, stamp: Int): Boolean {
@@ -90,6 +104,45 @@ internal fun SceneState.readPaintOrder(buf: ByteBuffer, stamp: Int): Boolean {
 
     val previousOpacity = node.modelOpacity
     if (!isNew) layoutMotion.opacity(node, previousOpacity)
+// Tag 2 is date bounds on a button and insets on a text run.
+internal fun SceneState.readFieldMetadata(node: SceneNode, buf: ByteBuffer, mask: Int) {
+    if (DATE_PICKERS) {
+        removePicker(node.id)
+        if (node.kind == KIND_BUTTON && buf.get(buf.position()).toInt() == 2) {
+            check(mask and MASK_TEXT_STR != 0)
+            buf.get()
+            node.hasFieldHints = false
+            node.fieldHints = 0
+            node.placeholderColor = 0
+            node.fieldStyle = null
+            readPicker(node, buf)
+            return
+        }
+    }
+    node.readFieldMetadata(buf)
+}
+
+// Keep geometry out of the IME trait word. A padding change must not restart input.
+internal fun SceneNode.readFieldMetadata(buf: ByteBuffer) {
+    val tag = buf.get().toInt() and 0xFF
+    check(tag == 0 || (tag == 2 && kind == KIND_TEXT) || (tag in 1..7 && tag and 1 != 0)) {
+        "unexpected field_hints tag $tag"
+    }
+    hasFieldHints = tag and 1 != 0
+    fieldHints = if (hasFieldHints) buf.int else 0
+    placeholderColor = if (hasFieldHints) buf.int else 0
+    val bare = tag and 4 != 0
+    fieldStyle = when {
+        tag and 2 != 0 -> {
+            check(buf.remaining() >= 16) { "truncated field insets" }
+            fun edge() = buf.float.also { check(it.isFinite() && it >= 0f) { "invalid field inset" } }
+            FieldStyle(bare, edge(), edge(), edge(), edge())
+        }
+        bare -> FieldStyle(true, 0f, 0f, 0f, 0f)
+        else -> null
+    }
+}
+
 internal class SavedScroll(
     val gen: Int,
     val x: Float,
@@ -207,14 +260,6 @@ internal fun applyAccessibilityNodeRoleAndRange(info: AccessibilityNodeInfo, nod
     }
 }
 
-internal class FieldHints(
-    val traits: Int,
-    val placeholderColor: Int,
-    val top: Float = 0f,
-    val right: Float = 0f,
-    val bottom: Float = 0f,
-    val left: Float = 0f,
-)
 // A theme refresh rebuilds the node pool. Only active or previously observed
 // input identities and images have work that can span that refresh.
 internal class ObservedMount(node: SceneNode) {

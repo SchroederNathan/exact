@@ -880,11 +880,10 @@ object AndroidHybridRegressionTest {
             scene.applyDelta(buf.bytes())
         }
         update(3)
-        val field = checkNotNull(area.fieldHints)
+        val field = checkNotNull(area.fieldStyle)
         check(field.top == 3f && field.right == 7f && field.bottom == 5f && field.left == 19f)
         update(1)
-        val plain = checkNotNull(area.fieldHints)
-        check(plain.traits == 7 && plain.top == 0f && plain.bottom == 0f && plain.left == 0f && plain.right == 0f)
+        check(area.hasFieldHints && area.fieldHints == 7 && area.fieldStyle == null)
 
         // At 450 dpi the 47 px row leaves no room for TextView's 11 px scroll margin.
         for (top in listOf(94, 0, 47)) {

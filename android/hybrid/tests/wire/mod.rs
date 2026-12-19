@@ -65,6 +65,7 @@ pub struct Node {
     pub picker: Option<(u8, i32, i32)>,
     pub field_insets: [f32; 4],
     pub field_hints: Option<exact_android::fields::DecodedFieldHints>,
+    pub field_bare: bool,
 }
 
 /// One navigation entry row of the optional tail.
@@ -265,24 +266,21 @@ impl Mirror {
                 node.test_id = r.string();
                 let _image = r.string();
                 node.placeholder = r.string();
-                let has_hints = r.u8();
-                node.picker = None;
-                node.field_insets = [0.; 4];
-                node.field_hints = match has_hints {
-                    0 => None,
-                    1 | 3 => {
-                        let packed = r.u32();
-                        let color = r.u32();
-                        if has_hints == 3 {
-                            node.field_insets = std::array::from_fn(|_| r.f32());
-                        }
-                        Some(exact_android::fields::unpack_traits(packed, color))
-                    }
-                    2 => {
-                        node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
-                        None
-                    }
-                    other => panic!("unexpected field_hints tag {other}"),
+                let tag = r.u8();
+                // The same tag carries date bounds on a button and text insets on a label.
+                let picker = tag == 2 && node.kind == 3;
+                assert!(
+                    matches!(tag, 0 | 1 | 3 | 5 | 7) || (tag == 2 && node.kind == 1) || picker,
+                    "invalid field tag {tag}"
+                );
+                node.picker = picker.then(|| (tag, r.u32() as i32, r.u32() as i32));
+                node.field_hints =
+                    (tag & 1 != 0).then(|| exact_android::fields::unpack_traits(r.u32(), r.u32()));
+                node.field_bare = tag & 4 != 0;
+                node.field_insets = if !picker && tag & 2 != 0 {
+                    std::array::from_fn(|_| r.f32())
+                } else {
+                    [0.; 4]
                 };
             }
         }

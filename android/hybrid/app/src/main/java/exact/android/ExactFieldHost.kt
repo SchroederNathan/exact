@@ -170,6 +170,7 @@ internal class ExactFieldHost(
         var topPx: Int = Int.MIN_VALUE
         var widthPx: Int = -1
         var heightPx: Int = -1
+        val defaultFontPadding = view.includeFontPadding
         var bgColor: Int = 0
         var bgColorSet: Boolean = false
         var radiusPx: Float = -1f
@@ -353,9 +354,8 @@ internal class ExactFieldHost(
             } else {
                 syncGeometry(binding, absX, absY, node.width, node.height, density)
             }
-            syncVisualStyle(binding, node, axHidden, darkMode, density)
             syncTraitsAndPolicy(binding, node, forceApply = isNewBinding)
-            if (binding.isMultiline) syncTextarea(binding, node, density)
+            syncVisualStyle(binding, node, axHidden, darkMode, density)
             reconcileEngineText(binding, node.text)
 
             if (isNewBinding) {
@@ -925,9 +925,8 @@ internal class ExactFieldHost(
             binding.textColor = tColor
             edit.setTextColor(tColor)
         }
-        val field = node.fieldHints
-        val hColor = if (field != null && ((field.traits and PLACEHOLDER_COLOURED_BIT) != 0 || field.placeholderColor != 0)) {
-            field.placeholderColor
+        val hColor = if (node.hasFieldHints && ((node.fieldHints and PLACEHOLDER_COLOURED_BIT) != 0 || node.placeholderColor != 0)) {
+            node.placeholderColor
         } else if (darkMode) {
             0xFF94A3B8.toInt()
         } else {
@@ -938,6 +937,23 @@ internal class ExactFieldHost(
             binding.hintColor = hColor
             edit.setHintTextColor(hColor)
         }
+        val style = node.fieldStyle
+        val bare = node.isFieldBare || style?.bare == true
+        // The canvas paints the authored fill and all four borders once. A
+        // prompt has no canvas, so its native view still owns the background.
+        if (bare && canvasView != null) {
+            if (edit.background != null) edit.background = null
+            binding.radiusPx = -1f
+        } else {
+            syncBackground(binding, node, density, darkMode)
+        }
+        val includePad = !bare && !node.isFieldMultiline && binding.defaultFontPadding
+        if (edit.includeFontPadding != includePad) edit.includeFontPadding = includePad
+        edit.fieldInsets(style, density, node.isFieldMultiline, binding.heightPx)
+    }
+
+    private fun syncBackground(binding: FieldBinding, node: SceneNode, density: Float, darkMode: Boolean) {
+        val edit = binding.view
         val bg = resolveFieldBackground(node, darkMode)
         val rad = node.radiusTL * density
         val bPx = if (node.borderTop > 0f && node.borderColorTop != 0) {
@@ -960,25 +976,6 @@ internal class ExactFieldHost(
         }
     }
 
-    private fun syncTextarea(binding: FieldBinding, node: SceneNode, density: Float) {
-        val edit = binding.view
-        val field = node.fieldHints
-        val left = ((field?.left ?: 0f) * density).roundToInt()
-        val top = ((field?.top ?: 0f) * density).roundToInt()
-        // Round each pair once so two half-pixel edges cannot take a pixel from the text.
-        val right = if (field == null) 0 else ((field.left + field.right) * density).roundToInt() - left
-        val bottom = if (field == null) 0 else ((field.top + field.bottom) * density).roundToInt() - top
-        if (edit.paddingLeft != left || edit.paddingTop != top ||
-            edit.paddingRight != right || edit.paddingBottom != bottom
-        ) {
-            edit.setPadding(left, top, right, bottom)
-        }
-        if (!edit.isLayoutRequested) return
-        // Let EditText use extended padding to hide a partial second line.
-        val limit = if (binding.heightPx - top - bottom < 2 * edit.lineHeight) 1 else Int.MAX_VALUE
-        if (edit.maxLines != limit) edit.maxLines = limit
-    }
-
     private fun syncTraitsAndPolicy(binding: FieldBinding, node: SceneNode, forceApply: Boolean) {
         val edit = binding.view
         val disabled = node.isDisabled
@@ -997,18 +994,13 @@ internal class ExactFieldHost(
             edit.isSingleLine = !multiline
             edit.textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             edit.gravity = if (multiline) Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL or Gravity.START
-            edit.includeFontPadding = !multiline
-            if (!multiline) {
-                val padH = (10 * context.resources.displayMetrics.density).roundToInt()
-                edit.setPadding(padH, 0, padH, 0)
-            }
         }
 
         if (forceApply || binding.isDisabled != disabled) {
             binding.isDisabled = disabled
             edit.isEnabled = !disabled
         }
-        val hints = node.fieldHints?.traits ?: 0
+        val hints = node.fieldHints
         if (forceApply || binding.isReadonly != readonly) {
             binding.isReadonly = readonly
             if (readonly) {

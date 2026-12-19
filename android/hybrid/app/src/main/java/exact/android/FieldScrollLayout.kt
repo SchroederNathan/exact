@@ -7,6 +7,7 @@ import android.view.ViewConfiguration
 import android.widget.EditText
 import android.widget.FrameLayout
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 // Remember each viewport for this focus only. A scroll report or edit with the
 // same geometry must leave the user's offset alone.
@@ -154,4 +155,21 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
             mapped.recycle()
         }
     }
+}
+
+internal fun EditText.fieldInsets(style: FieldStyle?, density: Float, multiline: Boolean, heightPx: Int) {
+    val horizontal = if (multiline) 0f else 10f
+    val leftDp = style?.left ?: horizontal
+    val topDp = style?.top ?: 0f
+    val left = (leftDp * density).roundToInt()
+    val top = (topDp * density).roundToInt()
+    // Round each pair once so two half-pixel edges cannot take a pixel from the text.
+    val right = ((leftDp + (style?.right ?: horizontal)) * density).roundToInt() - left
+    val bottom = ((topDp + (style?.bottom ?: 0f)) * density).roundToInt() - top
+    if (paddingLeft != left || paddingTop != top || paddingRight != right || paddingBottom != bottom) {
+        setPadding(left, top, right, bottom)
+    }
+    if (!multiline || !isLayoutRequested) return
+    val limit = if (heightPx - top - bottom < 2 * lineHeight) 1 else Int.MAX_VALUE
+    if (maxLines != limit) maxLines = limit
 }

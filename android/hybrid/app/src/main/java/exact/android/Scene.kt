@@ -153,7 +153,10 @@ class SceneNode(var id: Int) {
     var testId: String = ""
     var imageUrl: String = ""
     var placeholder: String = ""
-    internal var fieldHints: FieldHints? = null
+    var hasFieldHints: Boolean = false
+    var fieldHints: Int = 0
+    var placeholderColor: Int = 0
+    internal var fieldStyle: FieldStyle? = null
     internal var mountedAt = 0L
     internal var inputToken: Any? = null
     internal fun inputIdentity(): Any = inputToken ?: Any().also { inputToken = it }
@@ -241,7 +244,8 @@ class SceneNode(var id: Int) {
         inert = false; axValue = 0; lastApplyStamp = 0; children = EMPTY_INTS
         sourceOrder = null; childListSupplied = false
         text = ""; label = ""; testId = ""; imageUrl = ""; placeholder = ""
-        fieldHints = null
+        hasFieldHints = false; fieldHints = 0; placeholderColor = 0
+        fieldStyle = null
         motion = null
         gestureSpec = ""
         gestureStyleMask = 0; gestureAuthoredTx = 0f; gestureAuthoredTy = 0f
@@ -616,6 +620,7 @@ class SceneState : CanvasPanState() {
             val oldMaxLines = node.maxLines
             val oldLineHeight = node.lineHeight
             val oldTextAlign = node.textAlign
+            val oldFieldStyle = node.fieldStyle
             val oldOpacity = node.opacity
             val oldObjectFit = node.objectFit
             val oldClipEnabled = node.clipEnabled
@@ -782,18 +787,7 @@ class SceneState : CanvasPanState() {
                 node.testId = readUtf8(buf)
                 node.imageUrl = readUtf8(buf)
                 node.placeholder = readUtf8(buf)
-                if (DATE_PICKERS) removePicker(id)
-                node.fieldHints = when (val tag = buf.get().toInt() and 0xFF) {
-                    0 -> null
-                    1 -> FieldHints(buf.int, buf.int)
-                    2 -> {
-                        check(DATE_PICKERS && mask and MASK_TEXT_STR != 0)
-                        readPicker(node, buf)
-                        null
-                    }
-                    3 -> FieldHints(buf.int, buf.int, buf.float, buf.float, buf.float, buf.float)
-                    else -> error("unexpected field_hints tag $tag")
-                }
+                readFieldMetadata(node, buf, mask)
             }
 
             if (node.isEditable) {
@@ -914,7 +908,8 @@ class SceneState : CanvasPanState() {
                 oldTextFlags != node.textFlags ||
                 oldMaxLines != node.maxLines ||
                 oldLineHeight != node.lineHeight ||
-                oldTextAlign != node.textAlign
+                oldTextAlign != node.textAlign ||
+                oldFieldStyle != node.fieldStyle
             if (isNew ||
                 (INLINE_PARAGRAPHS && childrenChanged && node.kind == KIND_TEXT) ||
                 oldText != node.text ||
