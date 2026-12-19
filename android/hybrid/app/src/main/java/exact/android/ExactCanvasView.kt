@@ -736,7 +736,12 @@ class ExactCanvasView(
                 if (gt.rotateDeg != 0f) canvas.rotate(gt.rotateDeg, wPx * 0.5f, hPx * 0.5f)
                 if (gt.scale != 1f) canvas.scale(gt.scale, gt.scale, wPx * 0.5f, hPx * 0.5f)
                 if (gt.opacity < 0.999f) {
-                    canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (gt.opacity * 255f).roundToInt().coerceIn(0, 255))
+                    canvas.saveLayerAlpha(
+                        0f, 0f,
+                        if (CANVAS_BORDER_PATTERNS) node.layerWidth(wPx, density) else wPx,
+                        if (CANVAS_BORDER_PATTERNS) node.layerHeight(hPx, density) else hPx,
+                        (gt.opacity * 255f).roundToInt().coerceIn(0, 255),
+                    )
                 }
             } else {
                 canvas.translate(xPx, yPx)
@@ -794,7 +799,12 @@ class ExactCanvasView(
                     if (hasVideoDescendant) invokePreLayerPunch(videoPreLayerPunch, canvas, node, wPx, hPx)
                     if (hasNativeViewDescendant) invokePreLayerPunch(nativeViewPreLayerPunch, canvas, node, wPx, hPx)
                 }
-                canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (gt.opacity * 255f).roundToInt().coerceIn(0, 255))
+                canvas.saveLayerAlpha(
+                    0f, 0f,
+                    if (CANVAS_BORDER_PATTERNS) node.layerWidth(wPx, density) else wPx,
+                    if (CANVAS_BORDER_PATTERNS) node.layerHeight(hPx, density) else hPx,
+                    (gt.opacity * 255f).roundToInt().coerceIn(0, 255),
+                )
             }
         } else {
             canvas.translate(xPx, yPx)
@@ -875,7 +885,12 @@ class ExactCanvasView(
                 if (hasVideoDescendant) invokePreLayerPunch(videoPreLayerPunch, canvas, node, wPx, hPx)
                 if (hasNativeViewDescendant) invokePreLayerPunch(nativeViewPreLayerPunch, canvas, node, wPx, hPx)
             }
-            canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (opacity * 255f).roundToInt().coerceIn(0, 255))
+            canvas.saveLayerAlpha(
+                0f, 0f,
+                if (CANVAS_BORDER_PATTERNS) node.layerWidth(wPx, density) else wPx,
+                if (CANVAS_BORDER_PATTERNS) node.layerHeight(hPx, density) else hPx,
+                (opacity * 255f).roundToInt().coerceIn(0, 255),
+            )
         } else {
             -1
         }

@@ -54,6 +54,9 @@ pub struct Node {
     pub content_height: f32,
     pub background: u32,
     pub border_colors: [u32; 4],
+    pub border_widths: [f32; 4],
+    pub border_styles: u32,
+    pub border_radius_y: [f32; 4],
     pub text_color: u32,
     pub has_text_color: bool,
     pub text_flags: u8,
@@ -260,7 +263,9 @@ impl Mirror {
             if mask & MASK_PAINT != 0 {
                 node.press = None;
                 node.background = r.u32();
-                r.take(16);
+                node.border_styles = 0;
+                node.border_radius_y = [0.; 4];
+                node.border_widths = std::array::from_fn(|_| r.f32());
                 node.border_colors = [r.u32(), r.u32(), r.u32(), r.u32()];
                 r.take(16);
             }
@@ -579,6 +584,41 @@ impl Mirror {
                     exact_scene::motion::decode_base64_wire(&list).unwrap();
                     self.nodes.get_mut(&id).unwrap().keyframes = Some(list);
                 }
+            }
+        }
+        if bytes[r.at..].starts_with(b"EXBP") {
+            use exact_scene::KernelBorderStyle as Style;
+            r.u32();
+            let count = r.u32();
+            assert_ne!(count, 0);
+            for _ in 0..count {
+                let id = r.u32();
+                assert_ne!(masks[&id] & MASK_PAINT, 0);
+                let node = self.nodes.get_mut(&id).unwrap();
+                assert_eq!(node.generation, r.u32());
+                assert_eq!(node.border_styles, 0);
+                node.border_styles = r.u32();
+                assert_ne!(node.border_styles, 0);
+                for (tag, width) in node
+                    .border_styles
+                    .to_le_bytes()
+                    .into_iter()
+                    .zip(node.border_widths)
+                {
+                    assert!(width.is_finite() && width >= 0.);
+                    if tag != 0 {
+                        assert!(width > 0.);
+                        assert!(matches!(
+                            Style::of(tag.into()),
+                            Some(Style::Dotted | Style::Dashed)
+                        ));
+                    }
+                }
+                node.border_radius_y = std::array::from_fn(|_| r.f32());
+                assert!(node
+                    .border_radius_y
+                    .iter()
+                    .all(|v| v.is_finite() && *v >= 0.));
             }
         }
         if bytes[r.at..].starts_with(b"EXPF") {

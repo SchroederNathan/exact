@@ -82,6 +82,7 @@ object AndroidHybridRegressionTest {
         PageMotionTest.run()
         testSymbolPixelEdges()
         testCanvasFling()
+        testBorderPatterns()
         testTextBaselinePhase()
         testTranslationHitTargets()
         testParagraphRuns()

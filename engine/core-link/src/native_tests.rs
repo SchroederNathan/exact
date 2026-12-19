@@ -72,7 +72,6 @@ fn android_links_refuse_missing_canvas_effects() {
         (r#"transition="all 1s, translate 0s""#, "opacity"),
         (r#"transition=(on ? "opacity 2s" : "none")"#, "opacity"),
         ("transition=timing", "literal"),
-        (r#"border-right-style="dashed""#, "solid"),
     ] {
         let plan = contract::compile(&format!(
             r#"component App:
@@ -87,5 +86,36 @@ fn android_links_refuse_missing_canvas_effects() {
         .unwrap();
         let message = require_presenters(&plan, canvas).expect_err(style);
         assert!(message.contains(reason), "{style} received {message}");
+    }
+}
+
+#[test]
+fn android_links_select_exactly_the_edges_that_can_draw_a_pattern() {
+    let canvas = Some(NativeTarget {
+        host: AdmissionHost::AndroidCanvas,
+        scene_admission: None,
+    });
+    for (style, required) in [
+        (r##"border="1px dashed #ffffff""##, true),
+        (r##"border-left="2px dotted #ffffff""##, true),
+        (r#"border-top-style=(on ? "dotted" : "solid")"#, true),
+        (r#"border-right-style="dashed""#, true),
+        ("border-bottom-style=edge", true),
+        (r#"border-style=(on ? "inset" : "none")"#, false),
+        (r##"border="1px solid #ffffff""##, false),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state on = false
+  state edge = "solid"
+  action update(value: string):
+    edge = value
+  view:
+    view {style}
+"#
+        ))
+        .unwrap();
+        require_presenters(&plan, canvas).unwrap();
+        assert_eq!(crate::plan_uses_border_patterns(&plan), required, "{style}");
     }
 }

@@ -78,15 +78,30 @@ fn check_and_build_distinguish_owned_motion_from_unplayed_timings() {
             "transition",
             "opacity",
         );
-        check(
-            "host.android.border-pattern",
-            &[10, 13, 15],
-            "border-style",
-            "solid",
-        );
+        assert!(finding(&out, "host.android.border-pattern").is_none());
     }
     let (ios, _) = run("exact check ios", &files);
     assert_eq!(ios.exit_code, 0, "{:?}", ios.findings);
+}
+
+#[test]
+fn android_check_and_build_accept_patterned_edges() {
+    let source = br##"component App:
+  state on = false
+  view:
+    column width=232 height=88:
+      view position="absolute" left=0 right=0 height=0 border-top-style="dashed" border-top-width=1 border-top-color="#ffffff" opacity=0.45
+      view border-radius=6 border-width=2 border-style=(on ? "dotted" : "solid") border-color="#ffffff"
+      view border-left="1px dashed #ffffff"
+"##;
+    let app = br#"{"app":{"id":"org.exact.borders","name":"Borders"}}"#;
+    for command in [
+        "exact check android",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let (out, _) = run(command, &[("app.contract", source), ("app.json", app)]);
+        assert_eq!(out.exit_code, 0, "{command} {:?}", out.findings);
+    }
 }
 
 #[test]

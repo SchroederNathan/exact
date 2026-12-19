@@ -1037,6 +1037,7 @@ internal class ExactNativeViewHost private constructor(
             cBottom = node.borderColorBottom,
             cLeft = node.borderColorLeft,
             uniformRadiusPx = uniformBorderRadiusPx,
+            node = node,
         )
         val prevExcl = binding.canvasPunchExclusions
         val nextExcl = backdropPlan.canvasPunchExclusions

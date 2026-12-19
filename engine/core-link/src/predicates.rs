@@ -226,7 +226,7 @@ pub fn plan_uses_border_patterns(p: &Plan) -> bool {
     p.bindings.iter().any(|b| border_pattern(p, &b))
 }
 
-pub(super) fn border_pattern(p: &Plan, b: &BindingsRow) -> bool {
+fn border_pattern(p: &Plan, b: &BindingsRow) -> bool {
     use exact_core::style_ir::StyleValue;
     use exact_core_plan::Declaration;
     use exact_kernel_style::StyleId::*;

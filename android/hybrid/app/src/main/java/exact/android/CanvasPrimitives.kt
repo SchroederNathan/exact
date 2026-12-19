@@ -321,6 +321,7 @@ internal class CanvasPrimitives(
     }
 
     fun drawBorders(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
+        if (CANVAS_BORDER_PATTERNS && node.drawPattern(canvas, wPx, hPx, density)) return
         drawBoxBorders(
             canvas = canvas,
             wPx = wPx,

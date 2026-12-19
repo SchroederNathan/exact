@@ -66,7 +66,7 @@ const val OPAQUE_OPACITY_THRESHOLD = 0.99f
 // matching the Contract parser's 256-level nesting ceiling.
 const val MAX_SCENE_DEPTH = 256
 
-class SceneNode(var id: Int) : RouteNode() {
+class SceneNode(var id: Int) : PatternNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
     var role: Int = 0
@@ -234,6 +234,7 @@ class SceneNode(var id: Int) : RouteNode() {
         if (CANVAS_KEYFRAMES) resetKeyframe()
         if (CANVAS_SELECTION) retireSelection()
         if (CANVAS_PRESS) retirePress()
+        if (CANVAS_BORDER_PATTERNS) replacePattern(0)
         if (CANVAS_REFRESH) retireRefresh()
         layoutSample = null
         inputToken = null
@@ -561,6 +562,7 @@ class SceneState : CanvasPanState() {
                 if (motionIds.remove(id)) gesturesChanged = true
                 if (CANVAS_SELECTION) node.retireSelection()
                 if (CANVAS_PRESS) node.retirePress()
+                if (CANVAS_BORDER_PATTERNS) node.replacePattern(0)
                 if (CANVAS_REFRESH) node.retireRefresh()
                 if (node.isScrollable) {
                     if (node.scrollX != 0f || node.scrollY != 0f) {
@@ -589,6 +591,7 @@ class SceneState : CanvasPanState() {
             for (node in nodes.values) {
                 node.lastApplyStamp = 0
                 if (CANVAS_PRESS) node.clearPressStamp()
+                if (CANVAS_BORDER_PATTERNS) node.clearPatternStamp()
             }
             scrollRequests?.values?.forEach { it.stamp = 0 }
             applyStamp = 0
@@ -659,6 +662,7 @@ class SceneState : CanvasPanState() {
                 val nextGeneration = buf.int
                 if (isNew || node.generation != nextGeneration) {
                     if (CANVAS_PRESS) node.retirePress()
+                    if (CANVAS_BORDER_PATTERNS) node.replacePattern(0)
                     val previous = savedMounts?.get(id)?.takeIf { it.generation == nextGeneration }
                     node.mountedAt = previous?.mountedAt ?: revision
                     node.inputToken = previous?.token
@@ -954,6 +958,7 @@ class SceneState : CanvasPanState() {
             }
 
             val visualChanged = isNew || scrolled ||
+                (CANVAS_BORDER_PATTERNS && mask and MASK_PAINT != 0 && node.hasPattern()) ||
                 oldKind != node.kind ||
                 ((oldFlags xor node.flags) and VISUAL_FLAGS_MASK) != 0 ||
                 oldW != node.width ||
@@ -985,6 +990,7 @@ class SceneState : CanvasPanState() {
                 oldText != node.text ||
                 oldUrl != node.imageUrl
 
+            if (CANVAS_BORDER_PATTERNS && mask and MASK_PAINT != 0) node.replacePattern(stamp)
             if (visualChanged) {
                 node.renderDirty = true
                 dirtyVisual.add(id)
@@ -1269,6 +1275,7 @@ class SceneState : CanvasPanState() {
         }
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
         if (CANVAS_KEYFRAMES && keyframes.commit(this, buf, whole)) rebuildGestureAncestors()
+        if (CANVAS_BORDER_PATTERNS) readBorderPatterns(buf, stamp)
         if (CANVAS_PRESS) readPressFeedback(buf, stamp)
         if (CANVAS_REFRESH) readRefresh(buf, savedRefresh, stateChanged)
         if (CANVAS_REVEALS) readReveals(buf)

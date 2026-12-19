@@ -852,7 +852,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
     private var clipCornerViaPath: Boolean = false
     private val cornerClipPath = Path()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val borderStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val borderStrokePaint = BorderStroke(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val cutoutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF000000.toInt()
         xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
@@ -896,8 +896,10 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
         cBottom: Int,
         cLeft: Int,
         uniformRadiusPx: Float,
+        node: SceneNode? = null,
     ) {
-        if (borderTopPx != btPx || borderRightPx != brPx || borderBottomPx != bbPx || borderLeftPx != blPx ||
+        if ((CANVAS_BORDER_PATTERNS && borderStrokePaint.bindPattern(node)) ||
+            borderTopPx != btPx || borderRightPx != brPx || borderBottomPx != bbPx || borderLeftPx != blPx ||
             borderColorTop != cTop || borderColorRight != cRight || borderColorBottom != cBottom ||
             borderColorLeft != cLeft || borderUniformRadiusPx != uniformRadiusPx
         ) {
@@ -1202,6 +1204,9 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
     }
 
     private fun drawContainerBorders(canvas: Canvas) {
+        if (CANVAS_BORDER_PATTERNS &&
+            borderStrokePaint.drawPattern(canvas, width.toFloat(), height.toFloat(), backdropDensity)
+        ) return
         drawBoxBorders(
             canvas = canvas,
             wPx = width.toFloat(),

@@ -352,6 +352,17 @@ pub(super) fn emit_for(
         }
     }
     if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas)
+        && super::plan_uses_border_patterns(p)
+    {
+        links = format!(
+            r#"{{
+    #[cfg(not(exact_android_border_patterns))]
+    compile_error!("Android patterned borders require --cfg exact_android_border_patterns");
+    {links}
+}}"#
+        );
+    }
+    if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas)
         && super::plan_uses_route_sheets(p)
     {
         links = format!(
@@ -414,7 +425,7 @@ pub struct AndroidStyleRefusal {
     pub sites: BTreeSet<exact_core_plan::AdmissionSite>,
 }
 
-/// The canvas can time the channels its presenter owns. Edges carry width and colour only.
+/// The canvas can time the channels its presenter owns.
 pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
     use exact_kernel_style::StyleId;
@@ -425,7 +436,6 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
     enum Gap {
         Transition(Property),
         OpenTransition,
-        BorderPattern,
     }
 
     let mut gaps = BTreeMap::<Gap, BTreeSet<_>>::new();
@@ -454,8 +464,6 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
                 if known.is_none() {
                     gaps.entry(Gap::OpenTransition).or_default().insert(site);
                 }
-            } else if super::predicates::border_pattern(p, &b) {
-                gaps.entry(Gap::BorderPattern).or_default().insert(site);
             }
         }
     }
@@ -473,11 +481,6 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
                 "host.android.transition".into(),
                 "Android cannot check every property in this transition.".into(),
                 "Use one literal transition list or omit `transition`.".into(),
-            ),
-            Gap::BorderPattern => (
-                "host.android.border-pattern".into(),
-                "Android draws dashed and dotted borders as solid lines.".into(),
-                "Use `solid` for the border style or `none` to hide the border.".into(),
             ),
         };
         AndroidStyleRefusal { key, message, repair, sites }

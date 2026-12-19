@@ -83,7 +83,7 @@ fn preview_and_product_select_their_canvas_listeners() {
     );
     for product in [false, true] {
         for (images, errors) in [(false, false), (true, false), (true, true)] {
-            for pan in [false, true] {
+            for (pan, patterns) in [(false, false), (false, true), (true, false), (true, true)] {
                 let bit = |value: bool| if value { "1" } else { "0" };
                 let out = Command::new("sh")
                     .args(["-eu", "-c", &select])
@@ -98,6 +98,7 @@ fn preview_and_product_select_their_canvas_listeners() {
                     .env("has_images", bit(images))
                     .env("has_image_events", bit(errors))
                     .env("has_pan", bit(pan))
+                    .env("has_border_patterns", bit(patterns))
                     .output()
                     .unwrap();
                 assert!(out.status.success(), "{:?}", out.stderr);
@@ -110,6 +111,10 @@ fn preview_and_product_select_their_canvas_listeners() {
                 assert_eq!(includes("exact_core_product"), product);
                 assert_eq!(includes("exact_canvas_image_events"), product && errors);
                 assert_eq!(includes("exact_canvas_pans"), product && pan);
+                assert_eq!(
+                    includes("exact_android_border_patterns"),
+                    !product || patterns
+                );
             }
         }
     }
@@ -148,6 +153,7 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
         "ListRevealsStubKt.class",
         "ImageEventsStubKt.class",
         "OpenUrlStubKt.class",
+        "BorderPatternsStubKt.class",
     ] {
         assert!(deleted.contains(&name), "missing {name} in {classes:?}");
     }
@@ -161,6 +167,8 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
         "exact.android.ExactActivity",
         "exact.android.ExactCanvasView",
         "exact.android.CanvasFling",
+        "exact.android.CanvasPrimitives",
+        "exact.android.SceneNode",
         "exact.android.CanvasScrollReports",
         "exact.android.FieldScrollLayout",
         "exact.android.FieldScrollLayout$Contact",
@@ -214,6 +222,10 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
         "dispatchImageResult",
         "bindImageEvents",
         "choosePan",
+        "replacePattern",
+        "readBorderPatterns",
+        "drawPattern",
+        "bindPattern",
     ] {
         assert!(!code.contains(helper), "listener-free host kept {helper}");
     }
@@ -271,7 +283,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         None,
         &mut jvm_stubs,
     );
-    // Image tests need the Context with files, cache and assets instead of the canvas-only shell.
+    // The image fixture supplies Context with files, cache and assets.
     jvm_stubs.retain(|p| !p.ends_with("android/content/Context.java"));
     collect_files(
         &root.join("android/hybrid/tests/jvm/image_stubs"),
@@ -314,6 +326,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/PageMotionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/SymbolPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/CanvasFlingTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/BorderPatternsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/TextBaselinePhaseTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
@@ -421,6 +434,7 @@ object PlainStubParityTest {
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
         check(!LIST_REVEALS)
+        check(!CANVAS_BORDER_PATTERNS)
         val s = SceneState()
         val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         check(s.applyDelta(empty.putLong(1L).putInt(1).put(1.toByte()).array()) == null)

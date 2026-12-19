@@ -401,6 +401,10 @@ impl Session {
             for row in &rev.paints {
                 add_mask(row.node, MASK_PAINT);
             }
+            #[cfg(exact_android_border_patterns)]
+            for row in &rev.border_patterns {
+                add_mask(row.node, MASK_PAINT);
+            }
             for id in rev
                 .colours
                 .iter()
@@ -563,6 +567,8 @@ impl Session {
                     #[cfg(exact_native)]
                     Table::SnapPort | Table::SnapArea if crate::core_engine::SNAP => MASK_GEOM,
                     Table::Paint => MASK_PAINT,
+                    #[cfg(exact_android_border_patterns)]
+                    Table::BorderPattern => MASK_PAINT,
                     #[cfg(all(exact_native, exact_android_press))]
                     Table::PressFeedback => MASK_PAINT,
                     Table::TextColour | Table::Font | Table::Heading | Table::TextStyle => {
@@ -690,6 +696,8 @@ impl Session {
         let mut valued_entries: Vec<(u32, u32)> = Vec::new();
         #[cfg(all(exact_native, exact_android_press))]
         let mut presses = Vec::new();
+        #[cfg(exact_android_border_patterns)]
+        let mut patterns = Vec::new();
         for &(id, mask) in node_entries {
             let Some(item) = self.snapshot.item(id) else {
                 continue;
@@ -857,6 +865,19 @@ impl Session {
                 }
                 let empty = Paint::default();
                 let p = self.snapshot.row::<Paint>(id).map_or(&empty, |(p, _)| p);
+                #[cfg(exact_android_border_patterns)]
+                if let Some((row, _)) = self.snapshot.row::<exact_scene::BorderPattern>(id) {
+                    // The fixed paint only carries horizontal corner radii.
+                    patterns.push([
+                        id,
+                        n.generation,
+                        row.styles,
+                        p.top_left_y.to_bits(),
+                        p.top_right_y.to_bits(),
+                        p.bottom_right_y.to_bits(),
+                        p.bottom_left_y.to_bits(),
+                    ]);
+                }
                 let (bg, borders) = if dark {
                     (
                         p.background_dark,
@@ -1309,6 +1330,14 @@ impl Session {
                     push_u32(&mut buf, id);
                     push_str(&mut buf, list);
                 }
+            }
+        }
+        #[cfg(exact_android_border_patterns)]
+        if !patterns.is_empty() {
+            buf.extend_from_slice(b"EXBP");
+            push_u32(&mut buf, patterns.len() as u32);
+            for word in patterns.into_iter().flatten() {
+                push_u32(&mut buf, word);
             }
         }
         #[cfg(all(exact_native, exact_android_press))]
