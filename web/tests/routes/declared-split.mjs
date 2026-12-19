@@ -474,15 +474,30 @@ export function declaredSplitTests({ test, afterAll }) {
       const server = serve('waiting-' + profile, join(root, 'waiting', profile));
       await page.addInitScript(seed => {
         if (seed) MutationObserver.prototype.takeRecords = () => [];
-        window.detailScrollWrites = 0;
+        // A saved offset can exceed the current extent. A retry measures the pane
+        // even when it cannot move any farther.
+        const work = window.detailScrollWork = {measures: 0, writes: 0};
+        const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight');
+        Object.defineProperty(Element.prototype, 'scrollHeight', {
+          ...height,
+          get() {
+            if (this.dataset?.testid === 'detail-scroll') work.measures++;
+            return height.get.call(this);
+          },
+        });
         const position = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
         Object.defineProperty(Element.prototype, 'scrollTop', {
           ...position,
           set(value) {
-            if (this.dataset?.testid === 'detail-scroll') window.detailScrollWrites++;
+            if (this.dataset?.testid === 'detail-scroll') work.writes++;
             position.set.call(this, value);
           },
         });
+        const scrollTo = Element.prototype.scrollTo;
+        Element.prototype.scrollTo = function (...args) {
+          if (this.dataset?.testid === 'detail-scroll') work.writes++;
+          return scrollTo.apply(this, args);
+        };
       }, seed);
       await page.goto(server.url.href);
       await page.getByTestId('first-link').click();
@@ -491,17 +506,17 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.equal(await detail.evaluate(node => (node.scrollTop = 320, node.scrollTop)), 320);
       await page.getByTestId('more').click();
       await page.getByTestId('pane-second').getByTestId('shrink').click();
-      const departed = await page.evaluate(() => window.detailScrollWrites);
+      const departed = await page.evaluate(() => window.detailScrollWork.measures);
       await page.goBack();
       await frames(page);
       assert.ok(await page.evaluate(() => navigation.currentEntry.getState().scroll.nodes
         .some(([, , y]) => y === 320)), 'the real traversal has a saved position');
       assert.ok(await detail.evaluate(node => node.scrollTop) < 320, 'the shorter detail leaves the restore waiting');
-      const before = await page.evaluate(() => window.detailScrollWrites);
-      assert.ok(before > departed, 'the browser attempted to restore the detail');
+      const before = await page.evaluate(() => window.detailScrollWork);
+      assert.ok(before.measures > departed, 'the browser checked the saved detail offset against its extent');
       await page.setViewportSize({ width: 900, height: 760 });
       await frames(page);
-      assert.equal(await page.evaluate(() => window.detailScrollWrites), before,
+      assert.deepEqual(await page.evaluate(() => window.detailScrollWork), before,
         'widening the list leaves the waiting detail alone');
       await page.getByTestId('grow').click();
       await frames(page);
@@ -512,7 +527,9 @@ export function declaredSplitTests({ test, afterAll }) {
 
   test('declared split rejects a resize that wakes detail restoration', async () => {
     await assert.rejects(() => waitingScroll('chromium', 'dev', true), error =>
-      error.code === 'ERR_ASSERTION' && error.message.startsWith('widening the list leaves the waiting detail alone'));
+      error.code === 'ERR_ASSERTION' &&
+      error.message.startsWith('widening the list leaves the waiting detail alone') &&
+      error.actual.measures > error.expected.measures);
   }, 45_000);
 
   for (const engine of engines) for (const profile of profiles) {
