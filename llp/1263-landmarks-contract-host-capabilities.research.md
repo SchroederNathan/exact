@@ -709,6 +709,59 @@ With `always` and `scrollable-axes`, saving the reader only for `automatic` let 
 
 Remember the position for all three native adjustment policies (LLP 1245.000 S3). In release builds the row stayed at −132 on the SE and −80 on both Duo displays. Repeat with the default policy under ordinary and transparent bars. All twelve runs kept the same row position and revision. Check an elastic pull during the first change so even a window without a home indicator has bottom clearance. Under `never`, moving from 220 to 224 while a report is pending must leave the reader at 224.
 
+### R95. Who owns a scroll between a window change and its report?
+
+Start a padded scroll view at (120, 220). Schedule a window inset change, move to (124, 224) and deliver the new insets. In the host probe, model tracking, dragging and deceleration separately at the first reading and let each finish before the report. Checking for motion only at the report took the reader back to (120, 220). Skipping the initial snapshot during motion left all three at (124, 224). An idle reader still returned to (120, 220) under each native adjustment policy in R94.
+
+Repeat from idle with a scroll request before the report. Keeping the entire snapshot lost the request. Replacing it entirely kept UIKit’s displacement on the other axis. On the Duo and SE simulators, accepting only the requested axes gave (248, 220) for `scrollLeft` of 300 and (120, 342) for `scrollTop` of 400. Requesting both coordinates already reached by UIKit kept (124, 224). Requesting zero on one axis kept the first column at −80 or the first row at −82 after the insets changed (LLP 1245.000 S3).
+
+### R96. Does the reader still want the old row when search opens?
+
+At the end of a list, focus the header search field or a floating find field. In the viewport probe, lower the bottom inset to 66 points before the keyboard arrives. This clamps offsets of 1,350 and 1,364 to 1,330. Requesting `scrollTop` of 1,330 leaves the offset unchanged. Comparing offsets alone restored the old row in both cases.
+
+On the Duo and SE simulators, discard the saved search row when the list accepts a new vertical request (LLP 1263.002 D2). With 347 points of keyboard clearance for header search and 320 for the floating field, the list followed the bottom to 1,677 and 1,650 respectively. Changing only `scrollLeft` to 20 kept that horizontal position and restored the original row in each case.
+
+### R97. Can two searches start at the same row and scroll different distances?
+
+On the open Duo simulator running iOS 27.2, start at `/` and enter `e`. Drag from (600, 315) to (600, 75) slowly and hold for a quarter second before release. Measure result 1004 in window coordinates. In both apps it started at 356⅓ points. The list top moved from 82 to 24 as the title collapsed. The reference row moved 230 points to 126⅓. In the port it moved 288 points to 68⅓. Both returned the first row to 122⅓ after Clear and a new query.
+
+Put `-exact-safe-area-ignore="container top"` on the results column. Two alternating comparisons measured 288 points of travel without the declaration and 230 with it. Putting it on the list itself started the first row at 40⅓ in the window, under the bar. For empty results, wrap the message in a stationary column with `padding-top="var(--exact-safe-area-inset-top, 0px)"`. Using that inset as the message’s own margin moved its measurement edge and the engine refused the edit.
+
+With the wrapper, appending `zxzz` to `a` in one operation and one letter at a time both produced the full query. In both runs the message started at 82 and result 1011 after the drag was 414⅓ points below the list top, matching R39. The held drag missed the original 340-point travel bound in the reference as well. Keep that gesture check separate. The port’s list ended at the keyboard and its cell started at x = 320. The reference list continued behind the keyboard and its cell started at x = 340. These are settled simulator observations (LLP 1263.002 D2).
+
+### R98. Why does an inset-grouped result touch the sidebar?
+
+In R97 the page was 951 points wide. Its safe area excluded 320 points on the left and 84 on the right. The controller’s minimum layout margins were 20 leading and zero trailing. Place a UIKit inset-grouped collection in the same controller and vary its frame. Measure the cell separately from its label.
+
+| List x | List width | Cell x | Cell width | Label inset within cell |
+|---:|---:|---:|---:|---:|
+| 320 | 547 | 320 | 547 | 20 |
+| 0 | 951 | 340 | 527 | 20 |
+| 0 | 867 | 340 | 527 | 20 |
+| 326 | 525 | 326 | 525 | 20 |
+
+The narrower list already clears the controller margin (R87). Let the results column extend under the sides as well as the top with `-exact-safe-area-ignore="container top left right"`. Give the border-box list and the stationary empty column left and right padding from their local `--exact-safe-area-inset-left` and `--exact-safe-area-inset-right`. Keep the empty column’s top padding. This leaves the card and section label on automatic margins (LLP 1263.004 D6).
+
+In the R97 sequence, the port and reference both placed the first result at x = 340 with width 527 before and after Clear. Result 1004 travelled 230 points. With no matches the message started at (320, 82) and spanned 547 points. On an SE simulator running iOS 26.5 both first results started at (16, 60½) and spanned 343 points. The empty message containers differed in height by 1½ points there and 1⅔ on the open Duo.
+
+### R99. Does the list stop at the keyboard?
+
+Measure the scroll view separately from its accessibility frame (LLP 1263.002 D2). With the R97 declarations the native list’s bottom moved from 405 to 635 as the keyboard went away. Set `-exact-safe-area-ignore="keyboard"` on the results root identified by the search field’s `aria-controls`. It owns the controller allocation. Leave keyboard clearance on the scroll view.
+
+In the open Duo simulator the list now occupied (0, 0, 951, 635) throughout the drag and second search. Content and indicator bottom insets went from 230 to zero and back to 230. The accessible rectangle ended at 405 with the keyboard up and 635 with it down. The reference exposed 635 in both states. Requiring identical accessibility rectangles would reject the matching bottom edge and hide whether the content and indicator cleared the keys.
+
+Repeat R36 on iOS 27.2 with a four-second pause after each hinge change. On reopening, removing the primary from its parent could reenter placement of the same columns. The split still named the primary, but the primary had no split parent. The field retained `eu` and could not accept the next letter.
+
+Record sidebar ownership before the first removal callback (LLP 1263.001 D1). The port and reference both accepted `eur` without another tap. The first result started 40⅓ points below the list top at all three stops. Its left edge moved from 340 to 20 and back to 340. Repeat with a drag that dismisses the keyboard and require it to stay down (LLP 1263.002 D1).
+
+### R100. Can the split change without moving the inspector?
+
+In `zoomed_inspector` on macOS 27.0.1, add 19 points on the left of the split at 125% zoom. Only the detail touches that edge. Read the split through the inspector’s `exactNativeChain`. Expect 19 on the split and 3 on the list. A stale parent reading fails even if the first row stays put.
+
+Add 7 points above the split’s children, 20 above the inspector’s content and 15 to the window’s 52. The session and window report 67 window points. The split reports 60.6 page points and the inspector 80.6. At 50% they report 141 and 161 page points. Check the local variable, automatic clip insets and displayed row, then remove the additions separately (LLP 1252).
+
+The right edge also depends on the frame. A pane ending at 1151.6 in a 1152-point page cleared 0.4 points before the list began. With 5 points on the split and 8 on the pane, AppKit supplied 12.6 on the right. Adding both insets in full overcounts that edge.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.
