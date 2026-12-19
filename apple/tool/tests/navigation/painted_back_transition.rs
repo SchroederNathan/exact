@@ -70,13 +70,15 @@ fn back_starts_with_an_opaque_entering_controller() -> Result<()> {
 
 fn visits(record: &Value) -> Vec<(&str, usize)> {
     let detail = &record["walk"][1];
+    let content_top = detail["stack"]["contentFrame"][1].as_f64().unwrap();
     assert!(
         detail["labels"].as_array().unwrap().iter().any(|label| {
             label["text"] == "Detail screen"
                 && label["shown"] == true
+                && label["frame"][1].as_f64().unwrap() >= content_top
                 && label["ink"].as_u64().unwrap() > 0
         }),
-        "Detail screen did not paint after Show detail: {detail}"
+        "Detail screen must paint below the navigation bar: {detail}"
     );
     record["walk"]
         .as_array()
