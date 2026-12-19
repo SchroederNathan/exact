@@ -9,7 +9,7 @@ use crate::{
 };
 
 mod alignment;
-mod auto_placement;
+pub(crate) mod auto_placement;
 mod baselines;
 mod sizing;
 mod stretch;
@@ -551,6 +551,7 @@ fn grid_template_auto_repeat_rechecks_each_item_after_collapsing_tracks() {
     let run = fixture(page, script, crate::seeds::HARNESS);
     assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
     assert_eq!((run.reading.calls, run.reading.expectations), (2, 4));
+    admit(&format!(r#"<div id="log"></div>{page}"#), script);
     let stale = fixture(
         page,
         &script.replace("auto-fit", "auto-fill"),

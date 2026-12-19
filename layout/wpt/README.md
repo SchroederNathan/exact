@@ -215,17 +215,27 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Linked scripts, imports and handlers discovered outside these forms can
   enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
-- **Grid template changes.** A load handler or a script after the grids may
-  call helpers with literal templates, sizes, item placements and records of
-  expected sizes and offsets. A helper may set expectations for each record
-  in its argument list and then call `checkLayout` once. Targets are IDs or
-  the first element of a class. Every check reads the published positions
-  after incremental layout, including named lines and collapsed `auto-fit`
-  tracks. Clearing an area assignment requires an absent original declaration.
-  Both browser documents run the original script. Refuse attribute selectors,
-  computed arguments, writes that replace an important declaration or change
-  the calculation table, and sequences over 256 expanded actions.
-  [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition) ·
+- **Grid template and placement changes.** A load handler or a script after
+  the grids may call helpers with literal templates, sizes, placements and
+  records of expected sizes and offsets. A helper may set expectations for
+  each record in its argument list and then call `checkLayout` once. Targets
+  are IDs or the first element of a class. Every check reads the published
+  positions after incremental layout, including named lines and collapsed
+  `auto-fit` tracks. Both browser documents run the original script.
+  [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition)
+
+  An initial check may precede the first edit. A change to `grid-auto-flow`
+  or an item's `order` can move items even if all box sizes stay the same.
+  An invalid single identifier assigned to `grid-auto-flow` leaves its last
+  value intact. CSS-wide keywords and unresolved values remain unsupported.
+  Clearing `grid-template-areas` or `grid-auto-flow` requires an absent
+  original declaration. The entry function can call `done()` last, or a
+  fonts-ready callback can call it after the function returns. Count each
+  expanded write and check toward the 256-action limit. Refuse attribute
+  selectors, computed arguments and edits that replace an important
+  declaration or change the calculation table. For auto-placement, refuse
+  an existing harness log or selectors that depend on later siblings.
+  [CSS Grid 2 §8.5](https://www.w3.org/TR/css-grid-2/#auto-placement-algo) ·
   [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
 
   A named load handler that waits for fonts may iterate pairs of literal
@@ -313,9 +323,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   before the text, zero block margins on the group's children and no
   scripted edits. Each child must float or establish an independent
   formatting context. Check only border-box sizes inside that group.
-  Exclude sticky, fixed and generated boxes, scripted expectation
-  changes and style changes other than width or height. Recheck the
-  containing widths at every layout read.
+  Exclude sticky, fixed and generated boxes. At every layout read, recheck
+  the containing widths. Allow changes to width, height, a grid's flow or
+  its items' order. For auto-placement helpers, bind each expectation to
+  its target and apply the same size and offset rules to every assignment.
   Both browser replays retain the text and check viewport overflow.
 
   An offset inside a sibling can still depend on that sibling's font.

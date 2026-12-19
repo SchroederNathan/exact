@@ -376,6 +376,19 @@ mod seeds {
                 ),
                 "pass",
             ),
+            // Pinning the row agrees with the first check but prevents the
+            // item from moving down when the script switches to column flow.
+            Seed {
+                edit: Some(("grid-row-start:auto;", "grid-row-start:1;")),
+                ..same(
+                    "grid-flow-change",
+                    format!(
+                        "<!doctype html>{HARNESS}{}",
+                        crate::findings::auto_placement::FLOW
+                    ),
+                    "reading-differs",
+                )
+            },
             Seed {
                 edit: Some(("grid-column-start:2;", "grid-column-start:auto;")),
                 ..same(

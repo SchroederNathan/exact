@@ -129,6 +129,10 @@ impl Selectors {
         self.reads_attributes
     }
 
+    pub fn reads_later_siblings(&self) -> bool {
+        self.reads_later_siblings
+    }
+
     fn specificity(&self, element: ElementRef<'_>) -> Option<Specificity> {
         self.normal
             .iter()
@@ -150,33 +154,35 @@ struct RawDeclaration {
     important: bool,
 }
 
-// CSS Writing Modes §3.1 includes legacy SVG aliases. They, sideways modes
-// and CSS-wide keywords must still reach validation even without solver support.
-fn invalid_writing_mode(value: &str) -> bool {
+// A single unrecognized identifier is invalid only after accounting for
+// CSS-wide keywords and valid forms outside the solver's vocabulary.
+fn invalid_keyword(value: &str, recognized: impl FnOnce(&str) -> bool) -> bool {
     let mut input = Parser::new(value);
     let Ok(keyword) = input.expect_ident_cloned() else {
         return false;
     };
     let keyword = keyword.to_ascii_lowercase();
     input.is_exhausted()
-        && values::writing_mode(&keyword).is_none()
         && !matches!(
             keyword.as_str(),
-            "sideways-rl"
-                | "sideways-lr"
-                | "lr"
-                | "lr-tb"
-                | "rl"
-                | "rl-tb"
-                | "tb"
-                | "tb-rl"
-                | "initial"
-                | "inherit"
-                | "unset"
-                | "revert"
-                | "revert-layer"
-                | "revert-rule"
+            "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule"
         )
+        && !recognized(&keyword)
+}
+
+// CSS Writing Modes §3.1 also accepts sideways modes and legacy SVG aliases.
+fn invalid_writing_mode(value: &str) -> bool {
+    invalid_keyword(value, |word| {
+        values::writing_mode(word).is_some()
+            || matches!(
+                word,
+                "sideways-rl" | "sideways-lr" | "lr" | "lr-tb" | "rl" | "rl-tb" | "tb" | "tb-rl"
+            )
+    })
+}
+
+pub fn invalid_auto_flow(value: &str) -> bool {
+    invalid_keyword(value, |word| matches!(word, "row" | "column" | "dense"))
 }
 
 struct Declarations;
@@ -276,7 +282,7 @@ impl Rule {
     }
 
     pub fn reads_later_siblings(&self) -> bool {
-        self.0.reads_later_siblings
+        self.0.reads_later_siblings()
     }
 }
 
@@ -395,7 +401,10 @@ impl Cascade {
         for (prop, value) in overrides {
             // An empty CSSOM assignment removes the inline declaration. With no
             // original declaration the fresh cascade already has the right value.
-            if prop == "grid-template-areas" && value.is_empty() && self.get(prop).is_none() {
+            if matches!(prop.as_str(), "grid-template-areas" | "grid-auto-flow")
+                && value.is_empty()
+                && self.get(prop).is_none()
+            {
                 continue;
             }
             if prop == "box-sizing" && self.winners.get(prop).is_some_and(|(p, _)| p.important) {

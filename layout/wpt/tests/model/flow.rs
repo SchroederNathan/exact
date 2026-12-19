@@ -1,8 +1,8 @@
 use super::{
-    css_whitespace, grid_labels, inline, inline_spacing, parity, replaced_flow, Child, Display,
-    Document, FloatSide, LengthValue, Position, Resolved, Writing,
+    css_whitespace, grid, grid_labels, inline, inline_spacing, parity, replaced_flow, Child,
+    Display, Document, FloatSide, LengthValue, Position, Resolved, Writing,
 };
-use crate::mutations::ScriptAction;
+use crate::mutations::{ElementRef, ScriptAction};
 use std::collections::BTreeSet;
 
 /// In normal block flow the lines in one block can move a sibling without
@@ -27,7 +27,19 @@ pub(super) fn independent_text(
         || !plain_block(0)
         || !plain_block(body)
         || doc.actions.iter().any(|action| match action {
-            ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. } => true,
+            ScriptAction::SetViewportSize { .. } => true,
+            ScriptAction::SetStyle {
+                target: ElementRef::Index(i),
+                prop,
+                ..
+            } if prop == "grid-auto-flow" => !grid(styles[*i].display),
+            ScriptAction::SetStyle {
+                target: ElementRef::Index(i),
+                prop,
+                ..
+            } if prop == "order" => !doc.elements[*i]
+                .parent
+                .is_some_and(|p| grid(styles[p].display)),
             ScriptAction::SetStyle { prop, .. } => !matches!(prop.as_str(), "width" | "height"),
             _ => false,
         })

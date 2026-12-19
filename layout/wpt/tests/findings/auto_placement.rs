@@ -35,3 +35,150 @@ fn span_conflicts_leave_named_and_numeric_spans_different_widths() {
         </div>"#;
     admit(page, CHECK);
 }
+
+pub(crate) const FLOW: &str = r#"<script>
+    function place(flow, point) {
+        const board = document.getElementsByClassName('board')[0];
+        board.style.gridAutoFlow = flow;
+        const item = document.getElementById('moving');
+        item.setAttribute('data-offset-x', point.x);
+        item.setAttribute('data-offset-y', point.y);
+        checkLayout('.board', false);
+    }
+    function verify() {
+        checkLayout('.board', false);
+        place('column', {x:'0', y:'15'});
+        place('unknown-flow', {x:'0', y:'15'});
+        place('', {x:'25', y:'0'});
+        place('dense', {x:'25', y:'0'});
+    }
+    </script>
+    <body onload="document.fonts.ready.then(() => { verify(); done(); })">
+    <div>Placement after each change</div>
+    <div style="position:relative">
+        <div class="board" style="display:grid;grid-template:15px 20px / 25px 35px">
+            <div id="moving" style="grid-row-start:auto" data-offset-x="25" data-offset-y="0"></div>
+            <div style="grid-area:1 / 1" data-expected-width="25"></div>
+        </div>
+    </div>"#;
+
+#[test]
+fn each_flow_check_uses_the_last_valid_assignment() {
+    let run = fixture(FLOW, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(
+        (
+            run.reading.calls,
+            run.reading.harness_tests,
+            run.reading.expectations
+        ),
+        (5, 5, 15)
+    );
+    for (from, to, actual) in [
+        ("data-offset-x=\"25\"", "data-offset-x=\"0\"", "25"),
+        ("'unknown-flow', {x:'0'", "'unknown-flow', {x:'25'", "0"),
+        ("'dense', {x:'25'", "'dense', {x:'0'", "25"),
+    ] {
+        let run = fixture(&FLOW.replace(from, to), "", HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(d)
+            if d.attribute == "data-offset-x" && d.got == actual));
+        assert_eq!(run.reading.expectations, 15);
+    }
+}
+
+const ORDER: &str = r#"<script>
+    function move(a, b) {
+        let left = document.getElementById('left');
+        let right = document.getElementById('right');
+        left.style.order = a.rank;
+        right.style.order = b.rank;
+        left.setAttribute('data-offset-x', a.x);
+        right.setAttribute('data-offset-x', b.x);
+        checkLayout('.tiles', false);
+    }
+    function verify() {
+        move({rank:'0', x:'0'}, {rank:'0', x:'30'});
+        move({rank:'0', x:'30'}, {rank:'-1', x:'0'});
+        move({rank:'1', x:'0'}, {rank:'10', x:'30'});
+    }
+    </script>
+    <body onload="document.fonts.ready.then(() => { verify(); done(); })">
+    <div id="label">Tiles in order</div>
+    <div style="position:relative">
+        <div class="tiles" style="display:grid;grid-template:10px / 30px 30px">
+            <div id="left"></div><div id="right"></div>
+        </div>
+    </div>"#;
+
+#[test]
+fn changing_order_repositions_same_size_items_in_the_same_grid() {
+    let run = fixture(ORDER, "", HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.expectations), (3, 6));
+    let stale = fixture(&ORDER.replace("rank:'10'", "rank:'0'"), "", HARNESS);
+    assert!(matches!(stale.outcome, Outcome::Differs(d)
+        if d.attribute == "data-offset-x" && d.expected == "0" && d.got == "30"));
+}
+
+#[test]
+fn auto_placement_preserves_completion_cascade_and_local_measurements() {
+    for (from, to) in [
+        ("verify(); done();", "done(); verify();"),
+        ("verify(); done();", "verify(); done(); done();"),
+        ("verify(); done();", "verify();"),
+        ("verify(); done();", "verify(); extra(); done();"),
+        ("{ verify(); done(); }", "verify(); done()"),
+        ("verify(); done(); })", "verify(); done(); }//)"),
+        ("</script>", "done();</script>"),
+        ("function verify()", "function extra()"),
+        ("'.tiles', false", "'.tiles', true"),
+        ("rank:'10'", "rank:'10', rank:'9'"),
+        ("'10'", "compute()"),
+        ("a.rank", "a.missing"),
+        ("a.rank", "a.rank + 1"),
+        ("'.tiles'", "'[data-offset-x]'"),
+        ("'.tiles'", "'.tiles:last-child'"),
+        ("id=\"label\"", "id=\"log\""),
+        (
+            "<script>",
+            "<style>[data-offset-x]{width:4px}</style><script>",
+        ),
+        (
+            "<script>",
+            "<style>div:last-child{width:4px}</style><script>",
+        ),
+    ] {
+        refuse(&ORDER.replace(from, to), "", "script");
+    }
+    refuse(
+        &ORDER.replace("position:relative", "position:static"),
+        "",
+        "font",
+    );
+    refuse(&ORDER.replace("'right'", "'label'"), "", "font");
+    let label_size = ORDER.replace(
+        "right.setAttribute('data-offset-x',",
+        "const label = document.getElementById('label');
+        label.setAttribute('data-expected-height',",
+    );
+    refuse(&label_size, "", "font");
+    refuse(
+        &ORDER.replace("id=\"right\"", "id=\"right\" style=\"order:0!important\""),
+        "",
+        "script priority",
+    );
+    for value in ["inherit", "initial", "revert-layer", "var(--flow)"] {
+        refuse(
+            &FLOW.replace("unknown-flow", value),
+            "",
+            "value grid-auto-flow",
+        );
+    }
+    refuse(
+        &FLOW.replace("display:grid", "display:grid;grid-auto-flow:row"),
+        "",
+        "value grid-auto-flow",
+    );
+    let call = "place('unknown-flow', {x:'0', y:'15'});";
+    refuse(&FLOW.replace(call, &call.repeat(61)), "", "script");
+}
