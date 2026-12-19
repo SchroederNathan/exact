@@ -293,3 +293,530 @@ fn change_only_switch_press_does_not_toggle_back_under_exact_native() {
     assert_eq!(engine.state(&["shared".into()]).unwrap(), ["true"]);
     assert_eq!(engine.detail(direct_turn).unwrap().handler, None);
 }
+
+#[cfg(exact_native)]
+#[test]
+fn submitting_a_password_masks_both_sides_of_the_development_write() {
+    for mode in [
+        Submission::Queued,
+        Submission::Revealed,
+        Submission::Acknowledged,
+        Submission::Retargeted,
+        Submission::Completed,
+        Submission::Replaced,
+        Submission::CompletedReplacement,
+        Submission::Reverted,
+        Submission::Filtered,
+        Submission::Same,
+        Submission::NoSubmit,
+        Submission::Began,
+        Submission::Changed,
+        Submission::Public,
+        Submission::InFlight,
+        Submission::Blur,
+        Submission::RevealedBlur,
+        Submission::PublicBlur,
+    ] {
+        check_return(mode);
+    }
+}
+
+#[cfg(exact_native)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Submission {
+    Queued,
+    Revealed,
+    Acknowledged,
+    Retargeted,
+    Completed,
+    Replaced,
+    CompletedReplacement,
+    Reverted,
+    Filtered,
+    Same,
+    NoSubmit,
+    Began,
+    Changed,
+    Public,
+    InFlight,
+    Blur,
+    RevealedBlur,
+    PublicBlur,
+}
+
+#[cfg(exact_native)]
+fn check_return(mode: Submission) {
+    use Submission::*;
+    let private = !matches!(mode, Public | InFlight | PublicBlur);
+    let blur = matches!(mode, Blur | RevealedBlur | PublicBlur);
+    let field_type = if private { "password" } else { "text" };
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    std::fs::write(
+        &entry,
+        r#"component App
+  state draft = ""
+  state revealed = false
+  state disabled = false
+  state sent = ""
+  state changes = 0
+  state previous = ""
+  action edit(value: string)
+    previous = draft
+    draft = (value == "declined" ? draft : value)
+    changes = changes + 1
+    revealed = true
+  action change(value: string)
+    REVERT
+    changes = changes + 1
+  action send
+    sent = draft
+    draft = ""
+    previous = ""
+  action tick
+    changes = changes + 1
+    disabled = true
+  action clear
+    sent = ""
+  view
+    column
+      input type=(revealed ? "text" : "INITIAL_TYPE") value=draft input=edit CHANGE submit=send blur=send disabled=disabled testId="field" aria-label="Field"
+      button "Tick" press=tick testId="tick"
+      button "Clear" press=clear testId="clear"
+      text changes.toString()
+"#.replace("INITIAL_TYPE", field_type)
+        .replace("revealed = true", if mode == Blur { "revealed = false" } else { "revealed = true" })
+        .replace("    disabled = true", if blur { "    disabled = true" } else { "" })
+        .replace("CHANGE", if matches!(mode, Completed | CompletedReplacement | Reverted) { "change=change" } else { "" })
+        .replace("REVERT", if mode == Reverted { "draft = previous" } else { "" })
+        .replace("submit=send", if mode == NoSubmit { "" } else { "submit=send" }),
+    )
+    .unwrap();
+    let app = Compiled::new(&entry).unwrap();
+    let mut engine = CoreEngine::compiled(&app, 7).unwrap();
+    engine.install_field_policy();
+    if mode != NoSubmit {
+        engine.install_field_submit();
+    }
+    engine.set_captured_mode(true, true);
+    engine.open("/").unwrap();
+    let header = engine.take_revision().unwrap().unwrap().header;
+    let identity = engine.shown_identity();
+    let ack = Acknowledgement::new(header.session, header.revision, header.generation);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "field".into(),
+        })
+        .unwrap()
+    else {
+        panic!("password field missing");
+    };
+    let generation = engine.node_generation(node).unwrap();
+    let mut target = Target::new(header.revision, node, generation);
+    let observed = |h: exact_scene::Header, phase: exact_scene::Phase| {
+        let record = exact_scene::Observation {
+            session: h.session,
+            generation: h.generation,
+            revision: h.revision,
+            node,
+            node_generation: generation,
+            interaction: 1,
+            kind: exact_scene::Observed::Value as u32,
+            phase: phase as u32,
+            value_count: 6,
+            ..Default::default()
+        };
+        ShownInput::observation(record, b"sample".to_vec(), true)
+    };
+    let posted = match mode {
+        Began => engine.post_observation(observed(header, exact_scene::Phase::Began)),
+        Changed => engine.post_observation(observed(header, exact_scene::Phase::Changed)),
+        _ => engine.post_shown(
+            identity,
+            header.revision,
+            generation,
+            ShownInput::text(node, "sample".into(), private),
+        ),
+    };
+    assert_eq!(posted, Verdict::Queued);
+    if mode != Queued {
+        assert_eq!(engine.run(), Verdict::Accepted);
+        if mode != Revealed {
+            let h = engine.take_revision().unwrap().unwrap().header;
+            let latest = Acknowledgement::new(h.session, h.revision, h.generation);
+            assert_eq!(engine.acknowledge(latest), Verdict::Accepted);
+            if mode != Acknowledged {
+                target.revision = h.revision;
+            }
+            if mode == InFlight || blur {
+                let Answered::Node(Some(tick)) = engine
+                    .sync(Question::Find {
+                        test_id: "tick".into(),
+                    })
+                    .unwrap()
+                else {
+                    panic!("tick missing");
+                };
+                assert_eq!(engine.post(Event::Press { node: tick }), Verdict::Queued);
+                if !blur {
+                    assert_eq!(engine.run(), Verdict::Accepted);
+                    let newer = engine.take_revision().unwrap().unwrap().header;
+                    assert!(newer.revision > target.revision);
+                }
+            }
+            if mode == Completed {
+                let edit = observed(h, exact_scene::Phase::Completed);
+                assert_eq!(engine.post_observation(edit), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                assert_eq!(engine.state(&["changes".into()]).unwrap(), ["2"]);
+            }
+            if matches!(
+                mode,
+                Replaced | CompletedReplacement | Reverted | Filtered | Same | NoSubmit
+            ) {
+                let value = match mode {
+                    Filtered => "declined",
+                    Same => "sample",
+                    _ => "public",
+                };
+                let public = ShownInput::text(node, value.into(), false);
+                assert_eq!(
+                    engine.post_shown(identity, target.revision, generation, public),
+                    Verdict::Queued
+                );
+                let replacement = engine.next_turn_index();
+                assert_eq!(engine.run(), Verdict::Accepted);
+                assert!(
+                    !engine
+                        .detail(replacement)
+                        .unwrap()
+                        .old
+                        .iter()
+                        .flatten()
+                        .any(|v| v.contains("sample")),
+                    "{mode:?}"
+                );
+                assert_eq!(
+                    engine
+                        .state(&["previous".into(), "changes".into()])
+                        .unwrap(),
+                    ["\"sample\"", "2"]
+                );
+                let last = engine.latest_turn().unwrap();
+                let Cause::Event(Event::Shown { input, .. }) = &last.cause else {
+                    panic!("expected shown edit");
+                };
+                assert!(matches!(input.as_ref(), Event::Text { text, .. } if text.capacity() == 0));
+                assert!(
+                    last.writes.iter().all(|w| !w.value.contains("sample")),
+                    "{mode:?}"
+                );
+                if matches!(mode, CompletedReplacement | Reverted) {
+                    let h = engine.take_revision().unwrap().unwrap().header;
+                    target.revision = h.revision;
+                    assert_eq!(
+                        engine.acknowledge(Acknowledgement::new(
+                            h.session,
+                            h.revision,
+                            h.generation
+                        )),
+                        Verdict::Accepted
+                    );
+                    let record = exact_scene::Observation {
+                        session: h.session,
+                        generation: h.generation,
+                        revision: h.revision,
+                        node,
+                        node_generation: generation,
+                        interaction: 2,
+                        kind: exact_scene::Observed::Value as u32,
+                        phase: exact_scene::Phase::Completed as u32,
+                        value_offset: 6,
+                        value_count: 6,
+                    };
+                    let completion =
+                        ShownInput::observation(record, b"samplepublic".to_vec(), false);
+                    assert_eq!(engine.post_observation(completion), Verdict::Queued);
+                    let turn = engine.next_turn_index();
+                    let parked = engine.park_input().unwrap();
+                    assert_eq!(engine.run_parked(parked, None), Verdict::Accepted);
+                    let last = engine.latest_turn().unwrap();
+                    assert!(
+                        matches!(&last.cause, Cause::Event(Event::Observed { value, .. }) if value.capacity() == 0)
+                    );
+                    assert!(last.writes.iter().all(|w| w.value == "\"•••\""));
+                    assert_eq!(
+                        engine.detail(turn).unwrap().old,
+                        vec![Some("\"•••\"".into()); 1 + usize::from(mode == Reverted)]
+                    );
+                    assert_eq!(engine.state(&["changes".into()]).unwrap(), ["3"]);
+                }
+                if mode == NoSubmit {
+                    return;
+                }
+            }
+        }
+    }
+    let event = if blur {
+        Event::Native {
+            target,
+            kind: exact_scene::NativeEvent::Blur,
+            request: 0,
+            value: String::new(),
+        }
+    } else {
+        Event::Submit { target }
+    };
+    assert_eq!(
+        engine.post_shown(identity, target.revision, generation, event),
+        Verdict::Queued
+    );
+    if mode == Queued || blur {
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+    if blur {
+        let h = engine.take_revision().unwrap().unwrap().header;
+        assert_eq!(
+            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+    }
+    let submit = engine.park_input().unwrap();
+    let turn = engine.next_turn_index();
+    if matches!(mode, Replaced | CompletedReplacement) {
+        engine.forget_turns(turn);
+    }
+    assert_eq!(engine.run_parked(submit, None), Verdict::Accepted);
+    assert_eq!(engine.state(&["draft".into()]).unwrap(), ["\"\""]);
+    let detail = engine.detail(turn).unwrap();
+    assert_eq!(detail.handler.as_deref(), Some("send"));
+    let expected = if matches!(mode, Replaced | CompletedReplacement) {
+        "\"public\""
+    } else {
+        "\"sample\""
+    };
+    assert_eq!(engine.state(&["sent".into()]).unwrap(), [expected]);
+    let writes = &engine.latest_turn().unwrap().writes;
+    let copied = matches!(
+        mode,
+        Replaced | CompletedReplacement | Reverted | Filtered | Same
+    );
+    assert_eq!(writes.len(), 2 + usize::from(copied), "{mode:?}");
+    if matches!(mode, Replaced | CompletedReplacement) {
+        let previous = writes.iter().position(|w| w.slot == "previous").unwrap();
+        assert_eq!(detail.old[previous].as_deref(), Some("\"•••\""));
+        assert!(!detail.old.iter().flatten().any(|v| v.contains("sample")));
+    }
+    if matches!(
+        mode,
+        Replaced | CompletedReplacement | Public | InFlight | PublicBlur
+    ) {
+        assert!(
+            detail.old.iter().flatten().any(|v| v == expected),
+            "{mode:?}"
+        );
+        assert!(writes.iter().any(|w| w.value == expected), "{mode:?}");
+    } else {
+        assert!(
+            detail.old.iter().flatten().all(|v| v == "\"•••\""),
+            "{mode:?}"
+        );
+        assert!(writes.iter().all(|w| w.value == "\"•••\""), "{mode:?}");
+    }
+    if blur {
+        let Answered::Node(Some(clear)) = engine
+            .sync(Question::Find {
+                test_id: "clear".into(),
+            })
+            .unwrap()
+        else {
+            panic!("clear missing");
+        };
+        let turn = engine.next_turn_index();
+        assert_eq!(engine.post(Event::Press { node: clear }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let before = if private { "\"•••\"" } else { expected };
+        assert_eq!(engine.detail(turn).unwrap().old, [Some(before.into())]);
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn a_remounted_public_editor_keeps_the_unchanged_password_private() {
+    fn find(engine: &mut CoreEngine, name: &str) -> u32 {
+        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+            test_id: name.into(),
+        }) else {
+            panic!("missing {name}");
+        };
+        node
+    }
+
+    fn present(engine: &mut CoreEngine) -> u64 {
+        let h = engine.take_revision().unwrap().unwrap().header;
+        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        h.revision
+    }
+
+    fn shown(engine: &mut CoreEngine, name: &str, revision: u64, edit: Option<&str>) {
+        let node = find(engine, name);
+        let generation = engine.node_generation(node).unwrap();
+        let target = Target::new(revision, node, generation);
+        let identity = engine.shown_identity();
+        let event = match edit {
+            Some(text) => ShownInput::text(node, text.into(), name == "entry"),
+            None => Event::Submit { target }.into(),
+        };
+        assert_eq!(
+            engine.post_shown(identity, revision, generation, event),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    std::fs::write(&entry, r#"component App:
+  state draft = ""
+  state previous = ""
+  state other = "sample"
+  state echo = ""
+  state sent = ""
+  state revealed = false
+  state page = 0
+  action edit(value: string):
+    previous = draft
+    draft = (value == "declined" ? draft : value)
+    revealed = true
+  action settle(value: string):
+    if value == "revert":
+      draft = previous
+  action next:
+    page = (page == 2 ? 1 : page + 1)
+  action reset:
+    draft = "public"
+    page = 2
+  action send:
+    sent = draft
+    draft = ""
+    previous = ""
+  action copy:
+    echo = other
+  view:
+    column:
+      if page == 0:
+        input type=(revealed ? "text" : "password") value=draft input=edit aria-label="Entry" testId="entry"
+      if page == 2:
+        input value=draft input=edit change=settle submit=send aria-label="Review" testId="review"
+        input value=other submit=copy aria-label="Other" testId="other"
+      button "Next" press=next testId="next"
+      button "Reset" press=reset testId="reset"
+"#).unwrap();
+    let app = Compiled::new(&entry).unwrap();
+    for (button, edit, public) in [
+        ("next", None, false),
+        ("next", Some("sample"), false),
+        ("next", Some("declined"), false),
+        ("next", Some("public"), true),
+        ("next", Some("revert"), false),
+        ("reset", None, true),
+    ] {
+        let mut engine = CoreEngine::compiled(&app, 7).unwrap();
+        engine.install_field_policy();
+        engine.install_field_submit();
+        engine.set_captured_mode(true, true);
+        engine.open("/").unwrap();
+        let first = present(&mut engine);
+        shown(&mut engine, "entry", first, Some("sample"));
+        let mut revision = present(&mut engine);
+        for name in ["next", button, "next", "next"] {
+            let node = find(&mut engine, name);
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            revision = present(&mut engine);
+            assert!(engine.receiver.private_drafts.len() <= 1);
+        }
+        // Equal text in a different state slot is public.
+        shown(&mut engine, "other", revision, None);
+        assert_eq!(engine.latest_turn().unwrap().writes[0].value, "\"sample\"");
+        if let Some(text) = edit {
+            shown(&mut engine, "review", revision, Some(text));
+            let turn = engine.latest_turn().unwrap();
+            let Cause::Event(Event::Shown { input, .. }) = &turn.cause else {
+                panic!("expected shown edit");
+            };
+            assert!(matches!(input.as_ref(), Event::Text { text, .. } if text.capacity() == 0));
+            assert!(turn.writes.iter().all(|w| w.value == "\"•••\""));
+            assert!(engine
+                .detail(turn.index)
+                .unwrap()
+                .old
+                .iter()
+                .flatten()
+                .all(|v| v == "\"•••\""));
+            use exact_scene::{Observed, Phase};
+            let change = [(Observed::Value, Phase::Completed)];
+            let compose = [
+                (Observed::Composition, Phase::Began),
+                (Observed::Composition, Phase::Changed),
+                (Observed::Composition, Phase::Cancelled),
+                (Observed::Value, Phase::Cancelled),
+            ];
+            let steps: &[_] = match text {
+                "sample" => &compose,
+                "declined" => &[],
+                _ => {
+                    revision = present(&mut engine);
+                    &change
+                }
+            };
+            for &(kind, phase) in steps {
+                let node = find(&mut engine, "review");
+                let h = engine.view.scene.snapshot().header;
+                let mut record = exact_scene::Observation::new(
+                    h.session,
+                    revision,
+                    h.generation,
+                    node,
+                    engine.node_generation(node).unwrap(),
+                    2,
+                    kind as u32,
+                    phase as u32,
+                );
+                let mut buffer = Vec::new();
+                if phase == Phase::Completed {
+                    buffer.extend_from_slice(b"sample");
+                }
+                record.value_offset = buffer.len() as u32;
+                record.value_count = text.len() as u32;
+                buffer.extend_from_slice(text.as_bytes());
+                let observation = ShownInput::observation(record, buffer, false);
+                assert_eq!(engine.post_observation(observation), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                let observed = engine.latest_turn().unwrap();
+                assert!(
+                    matches!(&observed.cause, Cause::Event(Event::Observed { value, .. }) if value.capacity() == 0),
+                    "{kind:?} {phase:?}"
+                );
+                assert!(observed.writes.iter().all(|w| w.value == "\"•••\""));
+                if text == "revert" {
+                    revision = present(&mut engine);
+                }
+            }
+        }
+        assert_eq!(engine.receiver.private_drafts.len(), usize::from(!public));
+        engine.forget_turns(engine.next_turn_index());
+        shown(&mut engine, "review", revision, None);
+        let value = if public { "\"public\"" } else { "\"sample\"" };
+        assert_eq!(engine.state(&["sent".into()]).unwrap(), [value]);
+        let turn = engine.latest_turn().unwrap();
+        let detail = engine.detail(turn.index).unwrap();
+        assert_eq!(detail.handler.as_deref(), Some("send"));
+        let sent = turn.writes.iter().find(|w| w.slot == "sent").unwrap();
+        assert_eq!(sent.value, if public { value } else { "\"•••\"" });
+        assert!(!detail.old.iter().flatten().any(|v| v.contains("sample")));
+        assert_eq!(detail.old.iter().flatten().any(|v| v == value), public);
+    }
+}

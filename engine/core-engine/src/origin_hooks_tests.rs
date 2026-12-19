@@ -236,6 +236,35 @@ fn type_from_host_and_clock_to_work_on_core_engine() {
     );
     let mut engine = CoreEngine::new(&plan, 3, host()).unwrap();
     assert_eq!(engine.open("/").unwrap(), "/");
+    let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+        test_id: "draft".into(),
+    }) else {
+        panic!("missing field")
+    };
+    let edit = |text: &str| Event::Text {
+        node,
+        text: text.into(),
+    };
+    assert_eq!(engine.post(edit("first")), Verdict::Queued);
+    let first = engine.park_input().unwrap();
+    assert_eq!(engine.post(edit("second")), Verdict::Queued);
+    assert_eq!(
+        engine.type_from_host("draft", "late".into()),
+        Err(Verdict::OutOfOrder)
+    );
+    assert_eq!(engine.slot_by_name("draft"), Some(&Value::str("")));
+    assert_eq!(
+        engine.run_parked(
+            first,
+            #[cfg(exact_native)]
+            None
+        ),
+        Verdict::Accepted
+    );
+    assert_eq!(engine.slot_by_name("draft"), Some(&Value::str("first")));
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.slot_by_name("draft"), Some(&Value::str("second")));
+    assert_eq!(engine.run(), Verdict::Idle);
     assert_eq!(
         engine.type_from_host("draft", "hello".into()),
         Ok(Some(false))
