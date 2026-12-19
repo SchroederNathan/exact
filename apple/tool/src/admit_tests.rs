@@ -836,9 +836,7 @@ fn file_picker_selects_only_uikit_and_delivers_a_typed_list() {
     assert!(!crate::selection::file_picker(&plain, false, false));
 }
 
-#[test]
-fn bar_menu_needs_a_local_target_and_actionable_rows() {
-    let source = r#"routes nav:
+const BAR_MENU: &str = r#"routes nav:
   home "/"
 component App:
   state checked = false
@@ -858,6 +856,72 @@ component App:
               button role="menuitemcheckbox" aria-checked=checked press=toggle popovertarget="choices" popovertargetaction="hide" testId=i:
                 text i
 "#;
+
+#[test]
+fn bar_menu_checks_the_header_of_a_route_shared_by_two_parents() {
+    // The compiler inlines routes. A decoded plan can use the same
+    // route as the body of two calls and place its outlet in the header.
+    let source = BAR_MENU
+        .replace(
+            "for e in stack(nav) key=e.id:",
+            "column:\n        Screen()\n      column:\n        Screen()\n      if checked:",
+        )
+        .replace("`${e.id}`", "\"page\"")
+        + "\ncomponent Screen:\n  slot\n  view:\n    column:\n      children\n";
+    for nested in [false, true] {
+        let fixture = if nested {
+            source.replacen("Screen()", "Screen():\n          Screen()", 1)
+        } else {
+            source.clone()
+        };
+        let (dir, mut plan) = compile_ios_plan(&fixture);
+        let route = plan
+            .nodes
+            .iter()
+            .find(|n| last_prop(&plan, n, PropId::Popover).is_some())
+            .unwrap()
+            .parent
+            .unwrap();
+        let header = plan
+            .nodes
+            .iter()
+            .position(|n| n.parent == Some(route) && n.order == 0)
+            .unwrap();
+        let arm = plan.node(route).arm.unwrap();
+        let region = plan.arm(arm).region.0 as usize;
+        let carrier = plan.arm(plan.component_defs[0].arm).region.0 as usize;
+        plan.component_defs[0].arm = arm;
+        plan.regions[carrier].parent = plan.regions[region].parent.take();
+        plan.component_slots[0].parent = Some(NodesId(header as u32));
+        plan.component_slots[0].arm = Some(arm);
+        let wire = Plan::decode(&plan.encode()).unwrap();
+        let mut parents = BTreeSet::new();
+        exact_core_plan::Mounts::new(&wire).visit_child_sites(|child, parent, _| {
+            if child == route {
+                parents.insert(parent);
+            }
+        });
+        assert_eq!(parents.len(), if nested { 3 } else { 2 });
+        assert_eq!(parents.contains(&NodesId(header as u32)), nested);
+        let stamp = popovers::inspect(&wire, |_, _| false);
+        assert_eq!(stamp.refused.is_empty(), !nested, "{:?}", stamp.refused);
+        for origin in [false, true] {
+            let admitted = admit_ios_plan(&wire, dir.path(), origin);
+            if nested {
+                assert!(admitted
+                    .unwrap_err()
+                    .iter()
+                    .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+            } else {
+                admitted.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn bar_menu_needs_a_local_target_and_actionable_rows() {
+    let source = BAR_MENU;
     let (dir, plan) = compile_ios_plan(source);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
     let untitled = source.replace(

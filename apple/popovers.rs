@@ -355,22 +355,27 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     // Run the same placement rule as the mounted navigation bar. A button
     // inside a header that cannot be projected has no native anchor.
     struct Header<'a> {
+        route: NodesId,
         tree: &'a [Vec<NodesId>],
         shared: &'a BTreeSet<NodesId>,
         read: &'a dyn Fn(NodesId) -> u32,
     }
     impl exact_schema::bars::Tree for Header<'_> {
-        type Node = NodesId;
-        fn children(&self, n: NodesId) -> Vec<NodesId> {
-            // A nested call can revisit its own declaration. The placement
-            // check below proves shared subtrees contribute no bar content.
-            if self.shared.contains(&n) {
+        // None starts the walk at the route, even when several parents
+        // mount it. A nested call can revisit the same declaration.
+        type Node = Option<NodesId>;
+        fn children(&self, node: Self::Node) -> Vec<Self::Node> {
+            if node.is_some_and(|id| id == self.route || self.shared.contains(&id)) {
                 return Vec::new();
             }
-            self.tree[n.0 as usize].clone()
+            self.tree[node.unwrap_or(self.route).0 as usize]
+                .iter()
+                .copied()
+                .map(Some)
+                .collect()
         }
-        fn facts(&self, n: NodesId) -> u32 {
-            (self.read)(n)
+        fn facts(&self, node: Self::Node) -> u32 {
+            (self.read)(node.unwrap_or(self.route))
         }
     }
     use exact_schema::bars::fact::{self, BarAttrs};
@@ -390,11 +395,6 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             opens: has(n, Popovertarget) || has(n, Commandfor),
             ..Default::default()
         })
-    };
-    let tree = Header {
-        tree: &by_parent,
-        shared: &shared,
-        read: &read,
     };
     for (at, node) in plan.nodes.iter().enumerate() {
         let root = NodesId(at as u32);
@@ -438,7 +438,16 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         {
             continue;
         }
-        let Some(shape) = exact_schema::bars::header_bar(&tree, route, true) else {
+        let tree = Header {
+            route,
+            tree: &by_parent,
+            shared: &shared,
+            read: &read,
+        };
+        let Some(shape) = exact_schema::bars::header_bar(&tree, None, true) else {
+            continue;
+        };
+        let Some(header) = shape.header else {
             continue;
         };
         // The header shape above must hold for every mount. A conditional
@@ -447,7 +456,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             Check(NodesId, bool),
             Finish(NodesId),
         }
-        let mut header_nodes = vec![Visit::Check(shape.header, false)];
+        let mut header_nodes = vec![Visit::Check(header, false)];
         let mut visiting = BTreeSet::new();
         let mut checked = BTreeSet::new();
         let mut fixed = true;
@@ -460,6 +469,10 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                     continue;
                 }
             };
+            if id == route {
+                fixed = false;
+                break;
+            }
             let facts = read(id);
             if facts & (fact::METADATA | fact::HIDDEN) != 0 {
                 continue;
@@ -467,19 +480,17 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             // The outlet lists fills from every call. A page-only fill can
             // share the spacer's parent without ever mounting in this header.
             let node = plan.node(id);
-            if inside_spacer
-                && node.parent.is_none()
-                && !mounts.ancestors(&node).contains(&shape.header)
+            if inside_spacer && node.parent.is_none() && !mounts.ancestors(&node).contains(&header)
             {
                 continue;
             }
             // A single optional search field has its own native slot. Showing it
             // does not move the menu button or change the heading.
-            let optional_search = shape.search == Some(id)
+            let optional_search = shape.search.flatten() == Some(id)
                 && node.arm.is_some_and(|arm| {
                     let region = plan.region(plan.arm(arm).region);
                     region.kind == exact_plan::RegionKind::When
-                        && region.parent == Some(shape.header)
+                        && region.parent == Some(header)
                         && region.arm == plan.node(route).arm
                 });
             let variable = node.arm != plan.node(route).arm;
@@ -555,6 +566,7 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             .leading
             .into_iter()
             .chain(shape.trailing)
+            .flatten()
             .filter(|&id| {
                 button(id)
                     && word(id, AccessibilityRole).as_deref() == Some("button")
