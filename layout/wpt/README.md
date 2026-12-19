@@ -231,10 +231,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Clearing `grid-template-areas` or `grid-auto-flow` requires an absent
   original declaration. The entry function can call `done()` last, or a
   fonts-ready callback can call it after the function returns. Count each
-  expanded write and check toward the 256-action limit. Refuse attribute
-  selectors, computed arguments and edits that replace an important
-  declaration or change the calculation table. For auto-placement, refuse
-  an existing harness log or selectors that depend on later siblings.
+  expanded write and check toward the 256-action limit. Refuse selectors
+  that read attributes or depend on later siblings. Helper writes can
+  change attributes and the harness can append a log before measuring.
+  Refuse computed arguments and edits that replace an important declaration
+  or change the calculation table. Auto-placement also requires that the
+  page has no existing harness log.
   [CSS Grid 2 §8.5](https://www.w3.org/TR/css-grid-2/#auto-placement-algo) ·
   [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
 

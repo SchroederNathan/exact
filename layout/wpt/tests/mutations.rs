@@ -407,8 +407,13 @@ pub fn parse_script(
     } else if entry.is_none() && Input(source).word() != Some("function") {
         return parse_mutation_body(source, allow_style_change, doc);
     }
-    // The converter matches selectors before the helper edits attributes.
-    if allow_style_change || doc.rules.iter().any(Rule::reads_attributes) {
+    // The cascade precedes both the helper's writes and the harness log.
+    if allow_style_change
+        || doc
+            .rules
+            .iter()
+            .any(|rule| rule.reads_attributes() || rule.reads_later_siblings())
+    {
         return Err("script".into());
     }
     grid::parse(source, entry, doc).ok_or_else(|| "script".into())

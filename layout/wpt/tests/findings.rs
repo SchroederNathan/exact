@@ -461,11 +461,10 @@ fn grid_template_changes_recompute_names_and_clear_areas() {
     ] {
         refuse(&page.replace(from, to), "", "script");
     }
-    refuse(
-        &page.replace("</style>", "[data-offset-x]{height:5px}</style>"),
-        "",
-        "script",
-    );
+    for selector in ["[data-offset-x]", "body > div:last-child #probe"] {
+        let unstable = page.replace("</style>", &format!("{selector}{{height:5px}}</style>"));
+        refuse(&unstable, "", "script");
+    }
     refuse(
         &page.replace("display:grid", "display:grid;grid-template-areas:'x y'"),
         "",
