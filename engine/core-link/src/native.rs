@@ -329,6 +329,21 @@ pub(super) fn emit_for(
     )
 }
 
+pub(super) fn supports_open_paint(
+    host: AdmissionHost,
+    id: exact_kernel_style::StyleId,
+    field: Option<exact_core_plan::paint::PaintField>,
+) -> bool {
+    use exact_core_plan::paint::PaintField as F;
+    field.is_some_and(F::supports_open_scalar)
+        || host == AdmissionHost::AppKit
+            && (id == exact_kernel_style::StyleId::PlaceholderColor
+                || matches!(
+                    field,
+                    Some(F::Fill | F::Stroke | F::CaretColor | F::ColorScheme)
+                ))
+}
+
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
 
 pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {
@@ -427,22 +442,27 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
     if scene.is_none() && exact_core_plan::uses_text_selection(p) {
         return Err("selectable paragraphs require a native Apple text presenter".into());
     }
-    if scene.is_none() && super::plan_uses_gradient(p) {
+    let host = target.map(|t| t.host.presenter());
+    let android = host == Some(AdmissionHost::AndroidCanvas);
+    let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
+    // The Apple metric column alone does not select a scene presenter.
+    let presents_gradients_and_rotation = android || (apple && scene.is_some());
+    if !presents_gradients_and_rotation && super::plan_uses_gradient(p) {
         return Err("linear backgrounds require a native LinearGradient presenter".into());
     }
-    let host = target.map(|t| t.host);
-    let android = host == Some(AdmissionHost::AndroidCanvas);
     if android {
         if let Some(issue) = android_style_refusals(p).next() {
             return Err(format!("{} {}", issue.message, issue.repair));
         }
-        if exact_core_plan::any_command(p, |name, argc| name == "scrollIntoView" && argc != 7) {
+        let wrong = |cmd, n| exact_core_plan::any_command(p, |name, argc| name == cmd && argc != n);
+        if wrong("scrollIntoView", 7) {
             return Err("Android supports only keyed scrollIntoView on a virtualized list".into());
         }
+        if wrong("focus", 1) || wrong("blur", 0) {
+            return Err("Android field commands require focus(id) or blur()".into());
+        }
     }
-    // The metric column alone cannot supply a transform presenter.
-    let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
-    if !(android || (apple && scene.is_some())) && p.bindings.iter().any(|b| rotates(&b)) {
+    if !presents_gradients_and_rotation && p.bindings.iter().any(|b| rotates(&b)) {
         return Err("Select the native UIKit transform presenter, use a literal z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
     }
     if scene.is_none() && host != Some(AdmissionHost::UIKit) {
