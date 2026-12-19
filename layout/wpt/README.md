@@ -454,7 +454,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   keep the text and run the original measurement and checker call.
 - **Fonts.** Only the pinned regular Ahem face supplies glyph advances.
   Measuring text requires the Ahem sheet and a checker called after
-  `document.fonts.ready`. Once ready, `ch` uses the pinned face’s zero advance
+  `document.fonts.ready`, with one additional way to verify a static
+  single-axis subgrid. A page load handler can run before the font set
+  is ready. At the start of every checker call, require the sole
+  [font face](https://www.w3.org/TR/css-font-loading-3/#dom-fontface-status)
+  to be Ahem with status `loaded` in both the source and its reading.
+  Observe the face without requesting it or delaying the check.
+
+  Once ready, `ch` uses the pinned face’s zero advance
   (1 em) and `ex` its x-height (0.8 em). A font-size declaration reads its
   parent’s metrics. A non-replaced in-flow inline box requires Ahem even when empty.
   [CSS Values 4 §6.1.1](https://www.w3.org/TR/css-values-4/#font-relative-lengths) ·
