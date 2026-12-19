@@ -148,9 +148,9 @@ pub(crate) fn document(
         {
             continue;
         }
-        let (source, fetch) = (plan.fetches.iter().enumerate())
-            .find(|(_, f)| plan.str(plan.sources[f.source.0 as usize].name) == row.source)
+        let source = sources::fetch_index(plan, &row.source)
             .ok_or("A launch row names a declared source")?;
+        let fetch = &plan.fetches[source];
         let params = &plan.sources[fetch.source.0 as usize].params;
         let kinds = || {
             params

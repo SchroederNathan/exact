@@ -57,12 +57,8 @@ pub(crate) fn row(plan: &Plan, page: &exact_plan::ResourcePagesRow) -> Checked<S
         let args = crate::app_data::esm::arguments(plan, row)?;
         (format!("({{pageArgs:[{args}]}})"), "", "v".into())
     } else {
-        let (source, fetch) = plan
-            .fetches
-            .iter()
-            .enumerate()
-            .find(|(_, f)| plan.str(plan.sources[f.source.0 as usize].name) == name)
-            .ok_or("paginated resource needs a declared source")?;
+        let source = fetch_index(plan, name).ok_or("paginated resource needs a declared source")?;
+        let fetch = &plan.fetches[source];
         let args = arguments(plan, row)?;
         (
             format!("pageRequest({source},[{args}])"),

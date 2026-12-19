@@ -136,6 +136,7 @@ selection_flags! {
         date_picker: true,
         select_control: false,
         switch_control: false,
+        grouped_rows: false,
         wall_clock: true,
         button_metrics: false,
         root_settings: false,

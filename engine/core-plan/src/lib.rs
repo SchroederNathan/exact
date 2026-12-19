@@ -289,6 +289,8 @@ pub struct Links {
     pub clipboard: Option<fn(&Plan, ClipboardSite<'_>, bool, &mut Option<bool>) -> bool>,
     /// The host may name a metric column distinct from its typography column.
     pub style_column: Option<StyleColumn>,
+    /// The UIKit grouped cell’s text inset in layout units, sampled at session creation.
+    pub uikit_row_inset: Option<i32>,
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
     /// table with no unit, makes a call in a guard, toggles display or matches an option, sets a

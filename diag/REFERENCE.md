@@ -789,6 +789,7 @@ Failing input:
     view:
       text("Title", aria-level=2)
   $ exact check --strict app.contract
+exact build ios --release --plan --strict
 
 Its record:
   warning[check.warning] finding: Contract compiler check reported a warning
