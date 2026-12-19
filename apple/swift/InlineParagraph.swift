@@ -105,8 +105,11 @@ func inlineParagraph(
     attributes[.foregroundColor] = ink(child, linked)
     #if APPEARANCE
       if let paint: ExactScenePaint = snapshot.row(child, .paint) {
-        attributes[.backgroundColor] =
-          host.packedColour(paint.background_light, paint.background_dark)
+        let fill = host.packedColour(paint.background_light, paint.background_dark)
+        attributes[.backgroundColor] = fill
+        if let height, height > 0, fill.cgColor.alpha > 0 {
+          (label as? TypographyLabel)?.inlineFillHeight = height
+        }
       }
     #endif
     // Keep ownership through whitespace collapse, styled descendants and repeated words.
@@ -127,3 +130,73 @@ func inlineParagraph(
 }
 
 let inlineTarget = NSAttributedString.Key("ExactInlineTarget")
+
+#if APPEARANCE
+  // UILabel draws an attributed background at the line top, ignoring half-leading.
+  // Only the drawing copy loses the fill. Selection and copy keep the source runs.
+  @MainActor func paintInlineFills(_ label: UILabel, in box: CGRect, height: CGFloat) {
+    guard let source = label.attributedText, source.length > 0,
+      let context = UIGraphicsGetCurrentContext()
+    else { return }
+    let ink = NSTextStorage(attributedString: source)
+    let all = NSRange(location: 0, length: source.length)
+    ink.removeAttribute(.backgroundColor, range: all)
+    label.attributedText = ink
+    let layout = NSLayoutManager()
+    let container = NSTextContainer(
+      size: CGSize(width: box.width, height: .greatestFiniteMagnitude))
+    container.lineFragmentPadding = 0
+    container.maximumNumberOfLines = label.numberOfLines
+    let style = source.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+    container.lineBreakMode = style?.lineBreakMode ?? label.lineBreakMode
+    // UILabel wraps before it truncates the final line. TextKit needs separate modes.
+    if label.numberOfLines > 1 && container.lineBreakMode == .byTruncatingTail {
+      source.enumerateAttribute(.paragraphStyle, in: all) { value, range, _ in
+        guard let p = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+        else { return }
+        p.lineBreakMode = .byWordWrapping
+        ink.addAttribute(.paragraphStyle, value: p, range: range)
+      }
+    }
+    layout.addTextContainer(container)
+    ink.addLayoutManager(layout)
+    layout.ensureLayout(for: container)
+    context.saveGState()
+    defer { context.restoreGState() }
+    var top = box.minY
+    layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) {
+      _, used, _, row, _ in
+      defer { top += height }
+      guard row.length > 0, used.width > 0 else { return }
+      let cut = layout.truncatedGlyphRange(inLineFragmentForGlyphAt: row.location)
+      let end = min(NSMaxRange(row), cut.location)
+      guard end > row.location else { return }
+      let visible = NSRange(row.location..<end)
+      let range = layout.characterRange(forGlyphRange: visible, actualGlyphRange: nil)
+      source.enumerateAttributes(in: range, options: []) { attrs, span, _ in
+        guard let fill = attrs[.backgroundColor] as? UIColor, fill.cgColor.alpha > 0,
+          let font = attrs[.font] as? UIFont
+        else { return }
+        let glyphs = layout.glyphRange(forCharacterRange: span, actualCharacterRange: nil)
+        let shown = NSIntersectionRange(glyphs, visible)
+        guard shown.length > 0 else { return }
+        let above = font.ascender.rounded()
+        let y = top + typographyBaseline(font, height) - above
+        context.setFillColor(fill.cgColor)
+        // A logical span can contain several disjoint visual runs in a bidi line.
+        layout.enumerateEnclosingRects(
+          forGlyphRange: shown,
+          withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
+        ) { rect, _ in
+          let fragment = rect.intersection(used)
+          guard !fragment.isEmpty else { return }
+          context.fill(
+            CGRect(
+              x: box.minX + fragment.minX, y: y, width: fragment.width,
+              height: above - font.descender.rounded()))
+        }
+      }
+    }
+    ink.removeLayoutManager(layout)
+  }
+#endif

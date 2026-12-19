@@ -839,14 +839,12 @@ final class SessionView: UIView {
     }
   #endif
   func platformFont(_ id: UInt32) -> UIFont {
-    if let heading = headingFont(id) {
-      return resolveFontFamilyHook(self, id, styledFont(id, heading))
+    func bodyStyle() -> UIFont {
+      let body = bodyFont ?? .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+      bodyFont = body
+      return bodyTextFont(self, body, snapshot?.font(id) ?? Float(body.pointSize))
     }
-    let body = bodyFont ?? .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-    bodyFont = body
-    let size = snapshot?.font(id) ?? Float(body.pointSize)
-    let base = bodyTextFont(self, body, size)
-    return resolveFontFamilyHook(self, id, styledFont(id, base))
+    return resolveFontFamilyHook(self, id, styledFont(id, headingFont(id) ?? bodyStyle()))
   }
   func childPositions<T: AnyObject>(_ children: [T]) -> [ObjectIdentifier: Int] {
     var index = [ObjectIdentifier: Int]()

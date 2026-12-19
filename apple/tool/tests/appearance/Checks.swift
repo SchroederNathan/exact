@@ -412,6 +412,58 @@ final class AppearanceChecks {
       check(abs(restored - start) < 0.5, "middle slot after reverse jump refresh=\(refresh)")
     }
   }
+  private func matchesTextBands(_ host: SessionView) -> Bool {
+    guard
+      let label = host.views.values.first(where: { $0.accessibilityIdentifier == "mark" })
+        as? UILabel, let source = label.attributedText, source.string == "Path/one/hit\nword.txt",
+      let font = source.attribute(.font, at: 9, effectiveRange: nil) as? UIFont
+    else { return false }
+    let original = NSAttributedString(attributedString: source)
+    let scale: CGFloat = 3
+    let width = Int(ceil(label.bounds.width * scale))
+    let height = Int(ceil(label.bounds.height * scale))
+    guard width > 0, height > 0,
+      let ctx = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+      let bytes = ctx.data?.assumingMemoryBound(to: UInt8.self)
+    else { return false }
+    ctx.clear(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+    ctx.translateBy(x: 0, y: CGFloat(height))
+    ctx.scaleBy(x: scale, y: -scale)
+    UIGraphicsPushContext(ctx)
+    label.drawText(in: label.bounds)
+    UIGraphicsPopContext()
+    guard label.attributedText?.isEqual(to: original) == true else { return false }
+    let body = font.ascender.rounded() - font.descender.rounded()
+    let leading = floor((21.25 - body) / 2)
+    let bands = [leading, leading + 21.25]
+    let first = ("Path/one/" as NSString).size(withAttributes: [.font: font]).width
+    let second = ("word" as NSString).size(withAttributes: [.font: font]).width
+    let hit = ("hit" as NSString).size(withAttributes: [.font: font]).width
+    let suffix = (".txt" as NSString).size(withAttributes: [.font: font]).width
+    guard CGFloat(height) / scale >= bands[1] + body else { return false }
+    for y in 0..<height {
+      let center = (CGFloat(y) + 0.5) / scale
+      let painted = (0..<width).filter { x in
+        let i = (y * width + x) * 4
+        return bytes[i] > 120 && bytes[i + 1] > 100 && bytes[i + 2] < 20
+      }
+      let band = bands.firstIndex { center >= $0 && center < $0 + body }
+      let visible = (stage == 0 && band != nil) || (stage == 1 && band == 1)
+      guard visible == !painted.isEmpty else { return false }
+      if let x = painted.first, let last = painted.last {
+        let start = band == 0 ? first : (stage == 0 ? 0 : second)
+        let end = band == 0 ? first + hit : (stage == 0 ? second : second + suffix)
+        if abs(CGFloat(x) / scale - start) > 2 || abs(CGFloat(last + 1) / scale - end) > 2 {
+          return false
+        }
+      }
+    }
+    return true
+  }
+
   func readParagraph(_ host: SessionView) {
     func report() {
       writePaint([
@@ -483,6 +535,7 @@ final class AppearanceChecks {
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")
     check(label.bounds.height > 0, "paragraph has no height")
+    check(matchesTextBands(host), "inline highlight leading")
     let exposed = host.accessibleContent(pair.key).compactMap { $0 as? UILabel }
     check(exposed.count == 1 && exposed.first === label, "exposed \(exposed.count) labels")
     let links = host.accessibleContent(nil).compactMap { $0 as? UIControl }.filter {

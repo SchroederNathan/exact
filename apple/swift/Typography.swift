@@ -159,20 +159,30 @@ class PlainTypographyLabel: UILabel {
   fileprivate func drawParagraph(_ projected: UILabel?, in rect: CGRect) {
     var content = rect
     let offset = fitParagraph(projected ?? self, &content)
+    var painted = projected
+    if let owner = self as? TypographyLabel, let height = owner.inlineFillHeight {
+      let display = projected ?? owner.projection(UILabel(frame: bounds), paint: true)
+      paintInlineFills(display, in: content, height: height)
+      painted = display
+    }
     let context = offset == nil ? nil : UIGraphicsGetCurrentContext()
     if let offset, let context {
       context.saveGState()
       context.translateBy(x: 0, y: offset)
     }
     defer { context?.restoreGState() }
-    if let projected {
-      projected.drawText(in: content)
+    if let painted {
+      painted.drawText(in: content)
     } else {
       super.drawText(in: content)
     }
   }
 }
+@inline(__always) private func paintInlineFills<T: UILabel>(_: T, in _: CGRect, height _: CGFloat) {
+}
+
 class TypographyLabel: PlainTypographyLabel {
+  var inlineFillHeight: CGFloat?
   fileprivate var hadTracking = false, suppressedDraw = false, skipKernScan = false
   fileprivate var wrapHints = false {
     didSet { if wrapHints != oldValue { setNeedsDisplay() } }
@@ -198,7 +208,7 @@ class TypographyLabel: PlainTypographyLabel {
   }
   // UIKit retains private tracking after removing its public attribute. A projection
   // of the whole current string has no history and keeps the mounted view's identity.
-  private func projection(_ label: UILabel, paint: Bool = false) -> UILabel {
+  fileprivate func projection(_ label: UILabel, paint: Bool = false) -> UILabel {
     if paint { label.textColor = textColor.resolvedColor(with: traitCollection) }
     let content = wrapHints ? attributedText.map { prewrappedLayout($0) } : attributedText
     (label.attributedText, label.numberOfLines) = (content, numberOfLines)
@@ -306,6 +316,7 @@ extension SessionView {
     let typo = label as? TypographyLabel
     let cached = label as? PlainTypographyLabel
     typo?.contentInsets = TextInsets(self, id)
+    typo?.inlineFillHeight = nil
     let row = textStyle(id)
     let height = row.flatMap { $0.line_height_set == 0 ? nil : CGFloat($0.line_height) }
     let (text, white) = (rawText ?? label.text ?? "", row?.whitespace ?? 0)
@@ -369,6 +380,7 @@ extension SessionView {
     if let typo = label as? TypographyLabel {
       typo.contentInsets = TextInsets()
       typo.wrapHints = false
+      typo.inlineFillHeight = nil
     }
     clearAttributedWithoutKernScan(label)
   }
