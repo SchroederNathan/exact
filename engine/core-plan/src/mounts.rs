@@ -14,6 +14,15 @@ pub fn ancestor_nodes(p: &Plan, start: Option<NodesId>, start_arm: Option<ArmsId
     Mounts::<{ u32::MAX }>::new(p).ancestors_until(start, start_arm, None, |_| false)
 }
 
+/// A region, call or outlet can add children even when its first mount is empty.
+pub fn mount_parents(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    p.regions
+        .iter()
+        .filter_map(|r| r.parent)
+        .chain(p.component_uses.iter().filter_map(|u| u.parent))
+        .chain(p.component_slots.iter().filter_map(|s| s.parent))
+}
+
 /// Every possible direct child, and the declarations with more than one parent.
 /// Nested calls may give a shared declaration a path back to itself.
 pub fn mounted_children(p: &Plan) -> (Vec<Vec<NodesId>>, BTreeSet<NodesId>) {

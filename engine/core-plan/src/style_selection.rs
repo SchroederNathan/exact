@@ -122,13 +122,7 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
         }
     }
     // A region, component or outlet can insert children without a direct node edge.
-    for parent in p
-        .regions
-        .iter()
-        .filter_map(|r| r.parent)
-        .chain(p.component_uses.iter().filter_map(|u| u.parent))
-        .chain(p.component_slots.iter().filter_map(|s| s.parent))
-    {
+    for parent in crate::mount_parents(p) {
         if let Some((_, safe)) = panels.get_mut(&parent) {
             *safe = false;
         }

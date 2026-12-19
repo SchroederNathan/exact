@@ -995,13 +995,7 @@ fn vector_descendants(plan: &Plan, mut sites: BTreeSet<u32>) -> BTreeSet<u32> {
             }
         }
     }
-    let mut boundaries = plan
-        .regions
-        .iter()
-        .filter_map(|r| r.parent)
-        .chain(plan.component_uses.iter().filter_map(|u| u.parent))
-        .chain(plan.component_slots.iter().filter_map(|s| s.parent));
-    if ordered && !boundaries.any(|p| sites.contains(&p.0)) {
+    if ordered && !exact_core_plan::mount_parents(plan).any(|p| sites.contains(&p.0)) {
         return sites;
     }
     (0..plan.nodes.len() as u32)
@@ -1023,9 +1017,12 @@ pub fn container_nodes(plan: &Plan) -> impl Iterator<Item = NodesId> + '_ {
     plan.nodes
         .iter()
         .filter_map(|node| node.parent)
-        .chain(plan.regions.iter().filter_map(|region| region.parent))
-        .chain(plan.component_uses.iter().filter_map(|u| u.parent))
-        .chain(plan.component_slots.iter().filter_map(|sl| sl.parent))
+        .chain(exact_core_plan::mount_parents(plan))
+}
+
+pub fn leaf_test(plan: &Plan) -> impl Fn(NodesId) -> bool + '_ {
+    let parents = std::cell::LazyCell::new(|| container_nodes(plan).collect::<BTreeSet<_>>());
+    move |id| !parents.contains(&id)
 }
 
 // UIKit takes each run’s paragraph settings from the enclosing label.
@@ -1076,6 +1073,7 @@ pub fn uikit_node_style<'p, 'plan>(
     plan: &'p Plan,
     site: NodesId,
     opt_outs: &'p StyleOptOuts<'plan, { u32::MAX }>,
+    leaf: &'p dyn Fn(NodesId) -> bool,
 ) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + use<'p, 'plan> {
     use exact_core_plan::presentation;
     let node = plan.node(site);
@@ -1100,13 +1098,15 @@ pub fn uikit_node_style<'p, 'plan>(
                 && !glyph_conflict
                 && node.node_type == exact_schema::NodeType::Text as u8
                 && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site)
-                && !container_nodes(plan).any(|parent| parent == site)
+                && leaf(site)
                 && owns_paragraph(plan, &node, StyleId::TextBoxTrim))
             || opt_out(binding) == Some(true)
             || exact_core_plan::selectable_group(plan, site, binding)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site))
-            || (exact_core_plan::visibility::declaration(binding) && opt_outs.hidden_label(&node))
+            || (exact_core_plan::visibility::declaration(binding)
+                && leaf(site)
+                && opt_outs.hidden_label(&node))
             || (heading_only && has_heading(plan, &node));
         (name, carried)
     }
@@ -1114,9 +1114,10 @@ pub fn uikit_node_style<'p, 'plan>(
 
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
+    let leaf = leaf_test(plan);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs);
+            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs, &leaf);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))

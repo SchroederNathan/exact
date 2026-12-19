@@ -833,8 +833,34 @@ component App:
         r#"role="menu" testId"#,
         r#"role="menu" position-area="right span-bottom" testId"#,
     );
-    let header = |spacer| untitled.replace(r#"h2 "Page""#, spacer);
+    let header = |spacer: &str| untitled.replace(r#"h2 "Page""#, spacer);
     let hidden = header(r#"text "Space" visibility="hidden""#);
+    for child in [
+        "text \"Visible\"",
+        "if false:\n                text \"Later\"",
+    ] {
+        let invalid = header(&format!(
+            "text \"Space\" visibility=\"hidden\":\n              {child}"
+        ));
+        let (dir, plan) = compile_ios_plan(&invalid);
+        let popovers = exact_apple_stamp::popovers::inspect(&plan, |_, _| false);
+        assert!(
+            popovers.menus.is_empty() && !popovers.refused.is_empty(),
+            "{child}"
+        );
+        for refused in [
+            exact_apple_stamp::classify::uikit_style_refusals(&plan),
+            crate::selection::style_refusals(&plan),
+        ] {
+            assert!(
+                refused.iter().any(|&(_, key)| key == "visibility"),
+                "{refused:?}"
+            );
+        }
+        for origin in [false, true] {
+            assert!(admit_ios_plan(&plan, dir.path(), origin).is_err());
+        }
+    }
     let two_parents = hidden
         .replace(
             "button popovertarget=",

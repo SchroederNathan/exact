@@ -1,5 +1,5 @@
 use crate::Result;
-use exact_apple_stamp::classify::{container_nodes, has_heading};
+use exact_apple_stamp::classify::{self, container_nodes, has_heading};
 pub(crate) use exact_apple_stamp::kinds::kind_refusals;
 pub use exact_apple_stamp::kinds::{control_kind, literal_string};
 use exact_apple_stamp::kinds::{native_kind, scene_table};
@@ -701,16 +701,13 @@ pub(crate) fn style_refusals_for_product(
                 .extend(ancestor_nodes(plan, Some(exact_plan::NodesId(site)), None).map(|id| id.0));
         }
     }
+    let leaf = classify::leaf_test(plan);
     let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
     let menus = std::cell::OnceCell::new();
-    exact_apple_stamp::classify::uikit_style_nodes(plan, vectors)
+    classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
-            let mut style = exact_apple_stamp::classify::uikit_node_style(
-                plan,
-                exact_plan::NodesId(i as u32),
-                &opt_outs,
-            );
+            let mut style = classify::uikit_node_style(plan, exact_plan::NodesId(i as u32), &opt_outs, &leaf);
             let reorder_handle = has_reorder_handle(plan, &n);
             let (parents, promoted) = (&parents, &promoted);
             let menus = &menus;

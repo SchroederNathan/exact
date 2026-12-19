@@ -733,13 +733,7 @@ pub(super) fn horizontal_ports<const LISTS: bool>(p: &Plan, children: &[usize]) 
         }
     }
     // A region or component can add children to either the row or one of its items.
-    for parent in p
-        .regions
-        .iter()
-        .filter_map(|r| r.parent)
-        .chain(p.component_uses.iter().filter_map(|u| u.parent))
-        .chain(p.component_slots.iter().filter_map(|s| s.parent))
-    {
+    for parent in crate::mount_parents(p) {
         heights[parent.0 as usize] = None;
         if let Some(port) = p.node(parent).parent {
             heights[port.0 as usize] = None;

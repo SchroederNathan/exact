@@ -342,9 +342,10 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         }
     }
     use exact_schema::bars::fact::{self, BarAttrs};
+    let leaf = crate::classify::leaf_test(plan);
     let read = |n| {
         let node = plan.node(n);
-        if exact_core_plan::visibility::passive_hidden_text(plan, &node) {
+        if exact_core_plan::visibility::passive_hidden_text(plan, &node) && leaf(n) {
             return fact::HIDDEN;
         }
         fact::from_attrs(BarAttrs {
