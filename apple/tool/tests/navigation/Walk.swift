@@ -1,25 +1,5 @@
 import UIKit
 
-#if FIELD
-  private final class FieldWriteProbe {
-    private static let key = unsafeBitCast(FieldWriteProbe.self, to: UnsafeRawPointer.self)
-    private var observation: NSKeyValueObservation?
-    var writes = 0
-    lazy var change = UIAction { [weak self] _ in self?.writes += 1 }
-
-    init(_ field: UITextField) {
-      observation = field.observe(\.text) { [weak self] _, _ in self?.writes += 1 }
-      // Live replacements send editingChanged without calling the text setter.
-      field.addAction(change, for: .editingChanged)
-      objc_setAssociatedObject(field, Self.key, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    }
-
-    static func attached(to field: UITextField) -> FieldWriteProbe? {
-      objc_getAssociatedObject(field, key) as? FieldWriteProbe
-    }
-  }
-#endif
-
 #if APPEARANCE && DEVELOPMENT
   extension SessionView {
     func observePaintCommit() {
@@ -1002,12 +982,16 @@ extension FrameObserver {
               throw NSError(domain: "image field text did not queue", code: 1)
             }
           }
+        } else if turn == "drain" {
+          edit.text = "abc"
+          _ = FieldWriteProbe(edit)
+          h.edit(edit)
         }
         var ran = false
         guard exact_session_run_shown(session, &ran) && ran else {
           throw NSError(domain: "image field text did not run", code: 1)
         }
-        h.take()
+        if turn != "drain" { h.take() }
         walk[walk.count - 1]["imageFieldTurn"] = [
           "queued": exact_session_field_edit_queued(session, node.node, node.generation),
           "editor": edit.text ?? "",

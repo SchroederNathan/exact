@@ -67,10 +67,7 @@ extension SessionView {
     guard views[id] === field, session != nil, let snapshot, let node = snapshot.node(id),
       node.flags & SceneFlag.fieldSubmit != 0, !snapshot.fieldInert(id),
       field.isEnabled, field.markedTextRange == nil,
-      let shown = snapshot.shown(
-        ExactSceneTarget(
-          revision: snapshot.header.revision,
-          node: id, generation: node.generation))
+      let shown = snapshot.shown(id, generation: node.generation)
     else { return true }
     let value = field.text ?? ""
     #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
@@ -116,6 +113,6 @@ extension SessionView {
     if !postFieldSubmit(session, &target, shown.authority.raw, &queued) {
       refuse(sessionError())
     }
-    if queued { runPosted(shown: true) }
+    if queued { runPosted(shown: true, activation: true) }
   }
 }

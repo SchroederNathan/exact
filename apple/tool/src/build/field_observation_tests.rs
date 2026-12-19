@@ -137,18 +137,17 @@ fn uikit_field_listeners_use_the_shared_native_input_entry() {
                 assert!(header.contains(&format!("{prefix}text(")));
                 assert!(swift.contains(&format!("let exact_session_text = {prefix}text")));
                 assert!(swift.contains("func postFieldText"));
-                let completion = handlers == "input=edit change=edit" && !companion;
+                let completion = handlers == "input=edit change=edit";
+                let entry = format!("{prefix}field_completed_with_cursor");
+                assert_eq!(header.contains(&format!("bool {entry}(")), completion);
                 assert_eq!(
-                    header.contains("exact_clock_shown_field_completed"),
+                    swift.contains(&format!("let postFieldCompletion = {entry}")),
                     completion
                 );
+                // Image sessions forward the edit, then read delivery on the shared clock.
                 assert_eq!(
-                    swift.contains("func postFieldCompletion("),
-                    completion && !clock
-                );
-                assert_eq!(
-                    header.contains("exact_clock_shown_field_verdict"),
-                    completion && clock
+                    header.contains("exact_clock_shown_field_verdict("),
+                    completion
                 );
                 assert_eq!(swift.contains("func readFieldCompletion("), completion);
                 check_ordinary(&header, &swift).unwrap_or_else(|reason| {

@@ -1238,8 +1238,8 @@
       "file": "Dialogs.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "      let address = captured.target\n      guard host.snapshot?.node(address.node)?.generation == address.generation,\n        host.snapshot?.inert(address.node) == false\n      else { return }\n    #endif\n    host.nativeInput(captured, .close, reportError: false)\n  }\n",
-      "replace": "      let address = captured.target\n      guard\n        reportsRefusal\n          || (host.snapshot?.node(address.node)?.generation == address.generation\n            && host.snapshot?.inert(address.node) == false)\n      else { return }\n    #endif\n    host.nativeInput(captured, .close, reportError: reportsRefusal)\n  }\n"
+      "find": "      let address = captured.target\n      guard host.snapshot?.node(address.node)?.generation == address.generation,\n        host.snapshot?.inert(address.node) == false\n      else { return }\n    #endif\n    host.nativeInput(dialogTarget(captured, in: host), .close, reportError: false)\n  }\n",
+      "replace": "      let address = captured.target\n      guard\n        reportsRefusal\n          || (host.snapshot?.node(address.node)?.generation == address.generation\n            && host.snapshot?.inert(address.node) == false)\n      else { return }\n    #endif\n    host.nativeInput(dialogTarget(captured, in: host), .close, reportError: reportsRefusal)\n  }\n"
     },
     {
       "file": "Dialogs.swift",

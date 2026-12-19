@@ -1074,7 +1074,7 @@ pub unsafe extern "C" fn exact_clock_shown_field_completed(
 /// # Safety
 /// The pointers have the same requirements as a field completion post. The
 /// writable cursor names the first possible turn of the queued interaction.
-#[cfg(all(exact_native, not(feature = "shown-archive")))]
+#[cfg(exact_native)]
 #[no_mangle]
 pub unsafe extern "C" fn exact_clock_shown_field_completed_with_cursor(
     raw: *mut c_void,
@@ -1090,9 +1090,7 @@ pub unsafe extern "C" fn exact_clock_shown_field_completed_with_cursor(
     cursor: *mut usize,
 ) -> bool {
     let session = &mut *raw.cast::<FieldSession>();
-    let from = session
-        .engine()
-        .map_or(0, |loaded| loaded.engine.next_turn_index());
+    let from = session.engine().map_or(0, |e| e.engine.next_turn_index());
     let accepted = exact_clock_shown_field_completed(
         raw,
         target,
@@ -1116,32 +1114,30 @@ pub unsafe extern "C" fn exact_clock_shown_field_completed_with_cursor(
 /// The session must be live and exclusive. The writable cursor starts at the
 /// value returned by the post for this interaction. The outcome is written only
 /// when that interaction has run.
-#[cfg(all(exact_native, not(feature = "shown-archive")))]
+#[cfg(exact_native)]
 #[no_mangle]
 pub unsafe extern "C" fn exact_clock_shown_field_verdict(
     raw: *mut c_void,
     interaction: u32,
     cursor: *mut usize,
     accepted: *mut bool,
+    read_only: *mut bool,
 ) -> bool {
     let session = &mut *raw.cast::<FieldSession>();
     let Ok(loaded) = session.engine() else {
         return false;
     };
-    // Heads borrow the cause and verdict; exporting a record would encode its written values.
-    let found = loaded
-        .engine
-        .call_turn_heads(*cursor as u64)
-        .find(|turn| {
-            *cursor = turn.index as usize + 1;
-            matches!(turn.cause, Cause::Event(Event::Observed { record, .. })
-                if record.interaction == interaction
-                    && record.kind == exact_scene::Observed::Value as u32
-                    && record.phase == exact_scene::Phase::Completed as u32)
-        })
-        .map(|turn| turn.verdict);
-    let Some(verdict) = found else { return false };
-    *accepted = verdict == Verdict::Accepted;
+    // Heads borrow the cause and verdict. Exporting a record would encode its written values.
+    let found = loaded.engine.call_turn_heads(*cursor as u64).find(|turn| {
+        *cursor = turn.index as usize + 1;
+        matches!(turn.cause, Cause::Event(Event::Observed { record, .. })
+            if record.interaction == interaction
+                && record.kind == exact_scene::Observed::Value as u32
+                && record.phase == exact_scene::Phase::Completed as u32)
+    });
+    let Some(turn) = found else { return false };
+    *accepted = turn.verdict == Verdict::Accepted;
+    *read_only = turn.verdict == Verdict::Dropped && loaded.engine.readonly_completion(turn.index);
     session.finish_reading_turns();
     true
 }

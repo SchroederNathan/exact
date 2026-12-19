@@ -418,6 +418,51 @@ pub unsafe extern "C" fn exact_images_clock_shown_field_edit_queued(
     (*raw.cast::<FieldSession>()).field_edit_queued(Target::new(0, node, generation))
 }
 
+/// # Safety
+/// Pass an exclusive image session and the buffers required by the captured field post.
+#[cfg(exact_native)]
+#[no_mangle]
+pub(super) unsafe extern "C" fn exact_images_clock_shown_field_completed_with_cursor(
+    raw: *mut c_void,
+    target: *const Target,
+    shown: *const ShownIdentity,
+    generation: u32,
+    interaction: u32,
+    offset: u32,
+    bytes: *const u8,
+    len: usize,
+    secure_at_capture: bool,
+    queued: *mut bool,
+    cursor: *mut usize,
+) -> bool {
+    let session = &mut *raw.cast::<FieldSession>();
+    let target = *target;
+    *queued = false;
+    if session.shown != Some(*shown)
+        || !session.images.producer.accepts_input(target.revision)
+        || !session.accepts_shown_target(target)
+    {
+        return true;
+    }
+    let Some(revision) = session.images.inner_revision(target.revision) else {
+        return true;
+    };
+    // The engine queues observations behind parked inputs and retains their verdicts across drains.
+    captured::exact_clock_shown_field_completed_with_cursor(
+        ptr::from_mut(&mut session.base).cast(),
+        &Target { revision, ..target },
+        shown,
+        generation,
+        interaction,
+        offset,
+        bytes,
+        len,
+        secure_at_capture || session.images.producer.secure_field(target),
+        queued,
+        cursor,
+    )
+}
+
 #[cfg(exact_native)]
 #[no_mangle]
 pub(super) unsafe extern "C" fn exact_images_clock_shown_submit(
@@ -455,11 +500,7 @@ pub(super) unsafe extern "C" fn exact_images_clock_shown_submit(
     {
         return true;
     }
-    // Reserve space without sending Submit through the core's raw input entry.
-    *queued = session.post_pending(Event::Back, |_| {
-        Pending::Shown(shown, target, Event::Submit { target }, false)
-    });
-    *queued
+    session.post_captured(shown, target, Event::Submit { target }, false, &mut *queued)
 }
 
 mod back_guards {
@@ -492,111 +533,18 @@ pub unsafe extern "C" fn exact_images_clock_shown_text_with_capture(
         Ok(text) => text,
         Err(error) => return session.base.record(Err(error)),
     };
-    let shown = *shown;
-    let target = *target;
-    if session.shown != Some(shown) || !session.accepts_shown_target(target) {
-        return true;
-    }
-    let secure = secure_at_capture || session.shown_field_secure(target);
-    let event = Event::Text {
-        node: target.node,
-        text: text.into(),
-    };
-    *queued = session.post_pending(event, |event| Pending::Shown(shown, target, event, secure));
-    *queued
+    session.post_shown::<false>(
+        *shown,
+        *target,
+        Event::Text {
+            node: (*target).node,
+            text: text.into(),
+        },
+        secure_at_capture,
+        &mut *queued,
+    )
 }
 
 #[cfg(all(test, exact_native))]
-mod field_completion_tests {
-    use super::*;
-
-    const SOURCE: &str = r#"component App
-  state during = ""
-  state after = ""
-  state edits = 0
-  state changes = 0
-  action edit(value: string)
-    during = value
-    edits = edits + 1
-  action finish(value: string)
-    after = value
-    changes = changes + 1
-  view
-    column
-      image "symbol:star"
-      input input=edit change=finish testId="field" aria-label="Field"
-"#;
-
-    struct Measured;
-    impl Platform for Measured {
-        fn measure(&self, _: &str, size: f32, _: f32) -> Metrics {
-            Metrics {
-                width: size,
-                height: size,
-                baseline: size,
-            }
-        }
-    }
-
-    fn field(source: &str) -> (FieldSession, Acknowledgement, Target, ShownIdentity) {
-        let plan = contract::compile(source).unwrap().encode();
-        let mut session = FieldSession::build::<true>(7, || {
-            let mut engine =
-                exact_apple_session::core_engine(&plan, 7, Box::new(Measured), DEFAULT_VIEWPORT)?;
-            engine.install_field_policy();
-            Ok(engine)
-        })
-        .unwrap();
-        let raw = (&mut session as *mut FieldSession).cast();
-        let revision =
-            unsafe { Box::from_raw(selected::exact_images_take(raw).cast::<Revision>()) };
-        let h = revision.header;
-        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
-        assert!(unsafe { selected::exact_images_acknowledge(raw, &ack) });
-        let shown = unsafe { *Box::from_raw(selected::exact_images_shown_identity(raw)) };
-        let Answered::Node(Some(node)) = session
-            .base
-            .engine()
-            .unwrap()
-            .sync(Question::Find {
-                test_id: "field".into(),
-            })
-            .unwrap()
-        else {
-            panic!("missing displayed field")
-        };
-        let item = session.images.producer.snapshot().item(node).unwrap();
-        let target = Target::new(h.revision, node, item.node.generation);
-        (session, ack, target, shown)
-    }
-
-    #[test]
-    fn image_field_completion_runs_through_the_issuing_publisher() {
-        let (mut session, ack, target, _) = field(SOURCE);
-        let engine = &mut session.base.engine().unwrap().engine;
-        let value = b"settled".to_vec();
-        let record = exact_core_scene::Observation {
-            session: ack.session,
-            revision: ack.revision,
-            generation: ack.generation,
-            node: target.node,
-            node_generation: target.generation,
-            interaction: 1,
-            kind: exact_core_scene::Observed::Value as u32,
-            phase: exact_core_scene::Phase::Completed as u32,
-            value_offset: 0,
-            value_count: value.len() as u32,
-        };
-        assert_eq!(
-            engine.post_observation(ShownInput::observation(record, value, false)),
-            Verdict::Queued
-        );
-        assert_eq!(engine.run(), Verdict::Accepted);
-        let turns = engine.turns(0);
-        let writes = &turns.last().unwrap().writes;
-        assert!(writes
-            .iter()
-            .any(|w| w.slot == "after" && w.value == r#""settled""#));
-        assert!(writes.iter().any(|w| w.slot == "changes" && w.value == "1"));
-    }
-}
+#[path = "field_completion_tests.rs"]
+mod field_completion_tests;

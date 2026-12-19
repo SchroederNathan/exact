@@ -1364,6 +1364,7 @@ pub(super) fn image_field_queue_walk(device: &mut Simulator) -> Result<()> {
         let steps = [
             json!({"image-field-turn": "post"}),
             json!({"image-field-turn": "next"}),
+            json!({"image-field-turn": "drain"}),
         ];
         for seed in ["", "image-field-engine-only"] {
             let record = walk_capturing(device, &product, "/", &steps, seed, |_| false)?;
@@ -1372,10 +1373,15 @@ pub(super) fn image_field_queue_walk(device: &mut Simulator) -> Result<()> {
             let passes = first == &json!({"queued": true, "editor": "ab"})
                 && shown_label(&states[1], "Model: a")
                 && second == &json!({"queued": false, "editor": "ab"})
-                && shown_label(&states[2], "Model: ab");
+                && shown_label(&states[2], "Model: ab")
+                && shown_label(&states[3], "Model: abc")
+                && states[3]["edit"]["text"] == "abc"
+                && states[3]["fieldWrites"] == 0;
             eprintln!("image field development={development} seed={seed:?}: {first} then {second}");
             if seed.is_empty() && !passes {
-                findings.push(format!("the first take must keep the parked ab: {record}"));
+                findings.push(format!(
+                    "a parked or synchronously drained edit lost its live value: {record}"
+                ));
             }
             if !seed.is_empty() {
                 assert_eq!(first, &json!({"queued": false, "editor": "a"}), "{record}");

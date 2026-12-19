@@ -654,13 +654,13 @@ pub(super) fn emit_field_entries(
         }
     });
     emit_field_capture(header, swift, shown, capture_symbol, submit);
-    if completion && !canvas && !companion {
+    if completion && !canvas {
         assert!(shown);
         sources.push(root.join("apple/swift/FieldCompletion.swift"));
         if !submit {
             sources.push(root.join("apple/swift/FieldCompletionReturn.swift"));
         }
-        emit_field_completion_entries(header, swift, selected.is_some_and(|inputs| inputs.clock));
+        emit_field_completion_entries(header, swift, prefix);
     }
     *swift += "extension SessionView { @inline(__always) func discardFieldDraft<T>(_ id: T, retainingCapture: Bool) {} }\n";
     if !submit {
@@ -678,32 +678,20 @@ pub(super) fn emit_field_entries(
     *swift += &format!("let postFieldSubmit = {symbol}\n");
 }
 
-fn emit_field_completion_entries(header: &mut String, swift: &mut String, clock: bool) {
-    if clock {
-        *header += "bool exact_clock_shown_field_completed_with_cursor(void *, const ExactSceneTarget *, const ExactShownIdentity *, uint32_t, uint32_t, uint32_t, const uint8_t *, size_t, bool, bool *, size_t *);\n";
-        *header += "bool exact_clock_shown_field_verdict(void *, uint32_t, size_t *, bool *);\n";
-        *swift += "let postFieldCompletion = exact_clock_shown_field_completed_with_cursor\n";
-        *swift += r#"
+fn emit_field_completion_entries(header: &mut String, swift: &mut String, prefix: &str) {
+    let post = format!("{prefix}field_completed_with_cursor");
+    *header += &format!("bool {post}(void *, const ExactSceneTarget *, const ExactShownIdentity *, uint32_t, uint32_t, uint32_t, const uint8_t *, size_t, bool, bool *, size_t *);\n");
+    *header +=
+        "bool exact_clock_shown_field_verdict(void *, uint32_t, size_t *, bool *, bool *);\n";
+    *swift += &format!("let postFieldCompletion = {post}\n");
+    *swift += r#"
 func readFieldCompletion(_ session: UnsafeMutableRawPointer, _ interaction: UInt32,
-    _ cursor: inout Int, _ reported: Bool?) -> Bool? {
-  var accepted = false
-  return exact_clock_shown_field_verdict(session, interaction, &cursor, &accepted) ? accepted : nil
+    _ cursor: inout Int) -> FieldVerdict? {
+  var accepted = false, readOnly = false
+  guard exact_clock_shown_field_verdict(session, interaction, &cursor, &accepted, &readOnly) else { return nil }
+  return accepted ? .accepted : readOnly ? .readOnly : .rejected
 }
 "#;
-    } else {
-        *header += "bool exact_clock_shown_field_completed(void *, const ExactSceneTarget *, const ExactShownIdentity *, uint32_t, uint32_t, uint32_t, const uint8_t *, size_t, bool, bool *);\n";
-        *swift += r#"
-func postFieldCompletion(_ session: UnsafeMutableRawPointer, _ target: UnsafePointer<ExactSceneTarget>,
-    _ owner: OpaquePointer, _ generation: UInt32, _ interaction: UInt32, _ offset: UInt32,
-    _ bytes: UnsafePointer<UInt8>?, _ count: Int, _ secure: Bool,
-    _ queued: UnsafeMutablePointer<Bool>, _ cursor: UnsafeMutablePointer<Int>) -> Bool {
-  exact_clock_shown_field_completed(session, target, owner, generation, interaction, offset,
-      bytes, count, secure, queued)
-}
-func readFieldCompletion(_ session: UnsafeMutableRawPointer, _ interaction: UInt32,
-    _ cursor: inout Int, _ reported: Bool?) -> Bool? { reported }
-"#;
-    }
 }
 
 fn emit_field_capture(

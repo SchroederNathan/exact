@@ -18,6 +18,24 @@ final class WalkKeyboard {
 }
 
 #if FIELD
+  final class FieldWriteProbe {
+    private static let key = unsafeBitCast(FieldWriteProbe.self, to: UnsafeRawPointer.self)
+    private var observation: NSKeyValueObservation?
+    var writes = 0
+    lazy var change = UIAction { [weak self] _ in self?.writes += 1 }
+
+    init(_ field: UITextField) {
+      observation = field.observe(\.text) { [weak self] _, _ in self?.writes += 1 }
+      // Live replacements send editingChanged without calling the text setter.
+      field.addAction(change, for: .editingChanged)
+      objc_setAssociatedObject(field, Self.key, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+
+    static func attached(to field: UITextField) -> FieldWriteProbe? {
+      objc_getAssociatedObject(field, key) as? FieldWriteProbe
+    }
+  }
+
   extension FrameObserver {
     func editField(_ host: SessionView, named label: String = "Edit") -> UITextField? {
       host.views.values.first { $0.accessibilityLabel == label } as? UITextField

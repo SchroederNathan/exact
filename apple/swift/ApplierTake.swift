@@ -19,7 +19,7 @@ extension SessionView {
   @inline(__always)
   func fieldCompletionAcknowledged<T>(_ accepted: T) {}
   @inline(__always)
-  func fieldCompletionDidRun<T>(_ session: T, reported: Bool? = nil) {}
+  func fieldCompletionDidRun<T>(_ session: T) {}
 
   #if RESIDENT
     func takeOpening(_ attempt: OpenPresentation) {
@@ -434,20 +434,11 @@ extension SessionView {
       let ibexDelivered = pumpIbexCarrier(self)
       self.worked("input-turn", 0)
       #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-        self.fieldCompletionDidRun(session, reported: accepted && publish)
-        var needsTake = publish || ibexDelivered
-        #if FIELD
-          // A layout report can drain an edit without taking its revision.
-          if !self.dirtyFields.isEmpty { needsTake = true }
-        #endif
-        if needsTake {
-          self.take()
-        } else {
-          drainHapticCommands(self)
-          drainClipboardWrites(self)
-          if ready && accepted { self.drainWorldCommands() }
-        }
-        if accepted && publish && observeClose { self.recordListCloseWake() }
+        self.fieldCompletionDidRun(session)
+      #endif
+      #if FIELD
+        // A layout report can drain an edit without taking its revision.
+        let needsTake = publish || ibexDelivered || !self.dirtyFields.isEmpty
       #else
         let needsTake = publish || ibexDelivered
       #endif
@@ -464,7 +455,8 @@ extension SessionView {
       completion?(ready && delivered && self.session == session)
       #if FIELD || CAPTURED_SHOWN
         self.postedRuns -= 1
-        #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+        #if FIELD && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+          if !needsTake { self.settleFields() }
           self.fieldCompletionInputsDrained(self.postedRuns)
         #endif
       #endif

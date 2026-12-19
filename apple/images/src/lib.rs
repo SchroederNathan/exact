@@ -116,36 +116,27 @@ impl ImageSession {
         shown: ShownIdentity,
         target: Target,
         event: Event,
-        #[cfg(exact_native)] field: bool,
+        #[cfg(exact_native)] secure_at_capture: bool,
         queued: &mut bool,
     ) -> bool {
         *queued = false;
-        if self.shown != Some(shown) || (!SKIP_TARGET && !self.accepts_shown_target(target)) {
+        if self.shown != Some(shown)
+            || !self.images.producer.accepts_input(target.revision)
+            || (!SKIP_TARGET && !self.accepts_shown_target(target))
+        {
             return true;
         }
         #[cfg(exact_native)]
-        let secure = field && self.shown_field_secure(target);
-        *queued = self.post_pending(event, |event| {
-            Pending::Shown(
-                shown,
-                target,
-                event,
-                #[cfg(exact_native)]
-                secure,
-            )
-        });
+        if matches!(event, Event::Text { .. })
+            && (secure_at_capture || self.images.producer.secure_field(target))
+        {
+            return self.post_captured(shown, target, event, true, queued);
+        }
+        *queued = self.enqueue(
+            |engine| engine.post(event),
+            |input| Pending::Shown(target, input),
+        ) && self.base.record(Ok(()));
         *queued
-    }
-
-    #[cfg(exact_native)]
-    fn shown_field_secure(&self, target: Target) -> bool {
-        let shown = self.images.producer.snapshot();
-        shown
-            .item(target.node)
-            .is_some_and(|item| item.node.generation == target.generation)
-            && shown
-                .row::<scene::FieldHints>(target.node)
-                .is_some_and(|(field, _)| field.secure != 0)
     }
 
     fn accepts_shown_target(&mut self, target: Target) -> bool {
@@ -247,22 +238,11 @@ impl ImageSession {
                     )
                 })
             }
-        };
-        if let Some(mut later) = later {
-            let extra = self.base.engine()?.engine.take_posted_events();
-            later.extend(extra);
-            self.base.engine()?.engine.restore_posted_events(later);
-        }
-        if let Ok((verdict, _)) = result {
-            if let (Verdict::Accepted, Pending::Shown(_, target, Event::Text { .. }, ..)) =
-                (verdict, pending)
-            {
-                self.unpublished_edits
-                    .insert((target.node, target.generation));
-            }
-            if verdict != Verdict::OutOfOrder {
-                self.pending.pop_front();
-            }
+        }?;
+        // A due timer can refuse in the same turn as an accepted edit.
+        if let Some(target) = edited.filter(|_| *delivered) {
+            self.unpublished_edits
+                .insert((target.node, target.generation));
         }
         Ok(result)
     }
@@ -581,6 +561,9 @@ impl ImageSession {
                 return self.base.record(Err(error.into()));
             }
         }
+        let secure = *kind == exact_core_scene::NativeEvent::Key
+            && self.images.producer.secure_field(target);
+        self.post_captured(shown, target, event, secure, queued)
     }
 
     fn post_captured(
@@ -652,36 +635,9 @@ mod input_order_tests;
 impl ImageSession {
     fn field_edit_queued(&mut self, target: Target) -> bool {
         self.pending.iter().any(|pending| match pending {
-            Pending::Shown(_, shown, Event::Text { .. }, ..) => {
-                shown.node == target.node && shown.generation == target.generation
-            }
-            Pending::Engine(Event::Text { node, .. }) if *node == target.node => {
-                self.base.engine().is_ok_and(|loaded| {
-                    loaded
-                        .engine
-                        .node_generation(*node)
-                        .is_none_or(|generation| generation == target.generation)
-                })
-            }
-            Pending::Engine(Event::Shown {
-                generation, input, ..
-            }) => {
-                *generation == target.generation
-                    && matches!(input.as_ref(), Event::Text { node, .. } if *node == target.node)
-            }
-            Pending::Engine(Event::Observed { record, .. }) => {
-                record.session == self.images.producer.snapshot().header.session
-                    && record.node == target.node
-                    && record.node_generation == target.generation
-                    && matches!(
-                        (Observed::of(record.kind), Phase::of(record.phase)),
-                        (
-                            Some(Observed::Value),
-                            Some(Phase::Began | Phase::Changed | Phase::Completed)
-                        ) | (Some(Observed::Composition), Some(Phase::Completed))
-                    )
-            }
-            _ => false,
+            Pending::Engine(input) | Pending::Shown(_, input) => input.edits(target),
+            #[cfg(exact_native)]
+            Pending::Captured { input, .. } => input.edits(target),
         }) || self
             .unpublished_edits
             .contains(&(target.node, target.generation))

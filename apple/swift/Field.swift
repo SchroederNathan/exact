@@ -153,20 +153,14 @@ extension SessionView: UITextFieldDelegate {
       finishTextInputChange(UInt32(clamping: field.tag), field)
     }
     func cancelFieldChange(_ id: UInt32) {
-      if cancelFieldCompletion(id) {
-        changeDrafts[id] = nil
-        clearCompositionCapture(id)
-        return
-      }
-      if changeDrafts.removeValue(forKey: id)?.owner != nil { dirtyFields[id] = .some(nil) }
+      let cancelled = cancelFieldCompletion(id)
+      let draft = changeDrafts.removeValue(forKey: id)
+      if !cancelled && draft?.owner != nil { dirtyFields[id] = .some(nil) }
       clearCompositionCapture(id)
     }
     private func discardFieldDraft(_ id: UInt32, retainingCapture: Bool) {
-      if let draft = changeDrafts.removeValue(forKey: id), retainingCapture,
-        let capture = draft.heldCapture
-      {
-        retainCompositionCapture(id, capture)
-      }
+      let capture = changeDrafts.removeValue(forKey: id)?.heldCapture
+      if retainingCapture, let capture { retainCompositionCapture(id, capture) }
     }
     func beginTextInputChange(_ id: UInt32, _ input: TextInputView) {
       guard views[id] === input, let node = snapshot?.node(id),
@@ -242,11 +236,8 @@ extension SessionView: UITextFieldDelegate {
       flags & SceneFlag.fieldPolicy != 0 && flags & SceneFlag.fieldInput == 0
     }
     func permitsFieldEdit(_ field: UITextField, continuingComposition: Bool = false) -> Bool {
-      let id = UInt32(clamping: field.tag)
-      guard views[id] === field, let snapshot, let node = snapshot.node(id),
-        !snapshot.fieldInert(id), node.flags & SceneFlag.disabled == 0
-      else { return false }
-      return (continuingComposition && field.markedTextRange != nil) || permitsEdit(node.flags)
+      textInputPermitsEdit(
+        field, continuingComposition: continuingComposition, requireEditable: false)
     }
     func textField(
       _ field: UITextField, shouldChangeCharactersIn _: NSRange, replacementString _: String
@@ -306,11 +297,13 @@ extension SessionView: UITextFieldDelegate {
     if let field = input as? UITextField { clearUnpostedFieldCapture(field) }
     clearTextInputPrivateCapture(id)
   }
-  func textInputPermitsEdit(_ input: TextInputView, continuingComposition: Bool = false) -> Bool {
+  func textInputPermitsEdit(
+    _ input: TextInputView, continuingComposition: Bool = false, requireEditable: Bool = true
+  ) -> Bool {
     let id = UInt32(clamping: input.tag)
     guard views[id] === input, let snapshot, let node = snapshot.node(id),
       !snapshot.fieldInert(id), node.flags & SceneFlag.disabled == 0,
-      node.flags & SceneFlag.editable != 0
+      !requireEditable || node.flags & SceneFlag.editable != 0
     else { return false }
     return (continuingComposition && input.markedTextRange != nil)
       || permitsEdit(node.flags)

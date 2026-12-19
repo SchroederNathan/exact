@@ -53,6 +53,9 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
 final class Snapshot {
   #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
     var authority: ShownAuthority?
+    func shown(_ id: UInt32, generation: UInt32) -> ShownTarget? {
+      shown(ExactSceneTarget(revision: header.revision, node: id, generation: generation))
+    }
     func shown(_ target: ExactSceneTarget) -> ShownTarget? {
       authority.map { ShownTarget(target: target, authority: $0) }
     }
