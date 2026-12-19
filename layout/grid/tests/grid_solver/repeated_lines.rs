@@ -50,6 +50,22 @@ fn inherited_tracks_bound_negative_lines_before_auto_placement() {
 }
 
 #[test]
+fn missing_occurrences_count_outward_from_either_edge() {
+    let (_, lines) = GridLineNames::split_template("[a] 20px [a] 40px").unwrap();
+    for sign in [-1, 1] {
+        assert_eq!(
+            lines.resolve_nth("a", sign * 4, 2, true),
+            Ok(GridLine::Line(sign * 5))
+        );
+        assert_eq!(lines.resolve_nth("a", sign * 3, 2, false), Err("grid-line"));
+        assert_eq!(
+            lines.resolve_nth("a", sign * 3, i32::MAX - 1, true),
+            Err("grid-line")
+        );
+    }
+}
+
+#[test]
 fn repeated_names_follow_the_count_before_collapse() {
     let mut style = source(vec![length(10.), length(10.)], vec![]);
     style.grid_container.auto_repeat[0] = Some(GridAutoRepeat {
