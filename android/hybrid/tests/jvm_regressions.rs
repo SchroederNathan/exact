@@ -644,7 +644,11 @@ object PlainStubParityTest {
             );
         }
         let host = classes.join("exact/android");
-        for name in ["GrowingEditText.class", "OpenUrlNative.class"] {
+        for name in [
+            "GrowingEditText.class",
+            "OpenUrlNative.class",
+            "RowDestination.class",
+        ] {
             assert_eq!(host.join(name).exists(), selected, "{name} in {classes:?}");
         }
         // Source maps name the inline stub even when no instruction calls it.

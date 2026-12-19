@@ -3,7 +3,6 @@ package exact.android
 import kotlin.math.cos
 import kotlin.math.sin
 
-internal data class RowDestination(val left: Float, val top: Float, val initialY: Float, val rowY: Float)
 internal typealias ListLanding = () -> RowDestination?
 
 internal data class CanvasHitResult(

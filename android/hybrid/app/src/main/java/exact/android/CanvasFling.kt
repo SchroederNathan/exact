@@ -123,18 +123,17 @@ internal class CanvasFling(
         val oldX = node.scrollX
         val oldY = node.scrollY
         val target = landing
-        val end = if (target != null && scroller.isFinished) target() ?: return finish() else null
-        if (target != null) {
+        var answered = false
+        if (target != null && scroller.isFinished) {
+            answered = scene.landRow(node, gesture, target() ?: return finish())
+        } else if (target != null) {
             fun sample(start: Int, finish: Int, at: Int, old: Float, maximum: Float) =
                 (if (start == finish) old else at / density).coerceIn(0f, maximum)
-            node.scrollX = end?.left ?: sample(scroller.startX, scroller.finalX, scroller.currX, oldX, node.maxScrollX)
-            node.scrollY = end?.top ?: sample(scroller.startY, scroller.finalY, scroller.currY, oldY, node.maxScrollY)
+            node.scrollX = sample(scroller.startX, scroller.finalX, scroller.currX, oldX, node.maxScrollX)
+            node.scrollY = sample(scroller.startY, scroller.finalY, scroller.currY, oldY, node.maxScrollY)
         } else if (travel.advance(node, scroller.currX, scroller.currY, density)) {
             scroller.forceFinished(true)
         }
-        // Only a successful final measurement can already include a deferred correction.
-        val answered = LIST_PLACEMENT && end != null && node.placed() &&
-            scene.placements.acknowledgeLanding(scene, node, gesture, end)
         if (oldX != node.scrollX || oldY != node.scrollY) {
             val report = node.changesReportOffset(oldX, oldY)
             if (target != null && report) glideMoved = true

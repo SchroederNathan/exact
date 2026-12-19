@@ -6,6 +6,16 @@ import kotlin.math.roundToInt
 
 internal const val LIST_REVEALS = true
 
+internal data class RowDestination(val left: Float, val top: Float, val initialY: Float, val rowY: Float)
+
+// Only a successful final measurement can already include a deferred correction.
+internal fun SceneState.landRow(node: SceneNode, gesture: Any?, end: RowDestination): Boolean {
+    node.scrollX = end.left
+    node.scrollY = end.top
+    return LIST_PLACEMENT && !node.reportsScrollX && placements.owns(node) &&
+        placements.acknowledgeLanding(this, node, gesture, end.initialY, end.rowY)
+}
+
 private data class ListStep(val owner: SceneNode, val left: Float, val top: Float, val rowY: Float)
 
 private class RowReveal(

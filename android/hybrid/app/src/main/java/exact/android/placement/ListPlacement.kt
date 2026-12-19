@@ -226,12 +226,12 @@ internal class ListPlacement {
 
     // Compare row origins. Changes in size and alignment also move the destination.
     // Answer before reporting that offset or core adds the same remainder again.
-    fun acknowledgeLanding(scene: SceneState, node: SceneNode, gesture: Any?, end: RowDestination): Boolean {
-        if (gesture == null || recovering || incoming != null || end.initialY == end.rowY) return false
+    fun acknowledgeLanding(scene: SceneState, node: SceneNode, gesture: Any?, initialY: Float, rowY: Float): Boolean {
+        if (gesture == null || recovering || incoming != null || initialY == rowY) return false
         val state = mounts[node.id] ?: return false
         if (state.generation != node.generation || state.gesture !== gesture || state.departed(node)) return false
         val request = state.request ?: return false
-        if (request.end || state.corrected(end.initialY, request) != end.rowY) return false
+        if (request.end || state.corrected(initialY, request) != rowY) return false
         if (state.offset != node.scrollY) state.scrolled = true
         state.offset = node.scrollY
         state.maximum = node.maxScrollY

@@ -5,6 +5,8 @@ import android.widget.OverScroller
 import java.nio.ByteBuffer
 
 internal const val LIST_REVEALS = false
+internal typealias RowDestination = Any
+internal inline fun SceneState.landRow(node: SceneNode, gesture: Any?, end: RowDestination) = false
 
 // Inline the empty call so the compiler drops the glide callback with its list-only helpers.
 internal inline fun SceneState.revealRows(

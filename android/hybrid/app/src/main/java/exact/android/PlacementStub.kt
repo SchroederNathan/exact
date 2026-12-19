@@ -13,7 +13,7 @@ internal object PlacementStub {
     fun owns(node: SceneNode) = false
     fun commit(scene: SceneState) {}
     fun begin(scene: SceneState, id: Int, gesture: Any, replace: Boolean = true) {}
-    fun acknowledgeLanding(scene: SceneState, node: SceneNode, gesture: Any?, end: RowDestination) = false
+    fun acknowledgeLanding(scene: SceneState, node: SceneNode, gesture: Any?, initialY: Float, rowY: Float) = false
     fun rest(scene: SceneState, id: Int, gesture: Any?) {}
     fun move(scene: SceneState, node: SceneNode, force: Boolean) = false
     fun send(h: Long, now: Long) {}
