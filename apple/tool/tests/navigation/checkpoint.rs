@@ -133,6 +133,7 @@ pub(super) fn walk_publications(
     release: &super::Product,
     development: &super::Product,
     (mutation, seed): (&super::Product, &str),
+    content_size: Option<&str>,
     capture_state: impl Fn(usize) -> bool,
 ) -> super::Result<[Value; 3]> {
     use super::{walk_capturing, Result, Simulator};
@@ -146,6 +147,9 @@ pub(super) fn walk_publications(
     let mut device = Simulator::named_for_automation(&format!("{name}-{}", std::process::id()))?;
     eprintln!("{name} simulator {}", device.id);
     let records = catch_unwind(AssertUnwindSafe(|| -> Result<_> {
+        if let Some(size) = content_size {
+            device.content_size(size)?;
+        }
         let mut run = |product, seed: &str| {
             walk_capturing(&mut device, product, "/", steps, seed, &capture_state)
         };

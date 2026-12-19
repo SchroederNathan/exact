@@ -12,6 +12,9 @@ fn editors(record: &Value) -> Vec<(&str, &str)> {
         .zip(model)
         .map(|(state, value)| {
             assert!(shown_label(state, &format!("Model: {value}")), "{state}");
+            for name in ["Edit", "Mirror", "Assign"] {
+                assert_eq!(state["hits"][name], name, "{name} unreachable at {value}");
+            }
             (
                 state["edit"]["text"].as_str().expect("settled editor"),
                 state["mirroredEdit"].as_str().expect("bound mirror"),
@@ -49,7 +52,7 @@ fn bound_edits_agree_in_development_and_release() -> Result<()> {
     );
     prepare_native()?;
     let source = source_with(
-        include_str!("field_queue.contract"),
+        include_str!("field_writer.contract"),
         "field-writer",
         "",
         false,
@@ -75,6 +78,7 @@ fn bound_edits_agree_in_development_and_release() -> Result<()> {
         &release,
         &development,
         (&development, "field-skips-bound-change"),
+        Some("accessibility-extra-extra-extra-large"),
         |_| false,
     )?;
     let published = editors(&published);

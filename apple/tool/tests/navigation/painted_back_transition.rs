@@ -148,6 +148,7 @@ fn one_push_and_back_visit_exactly_two_screens() -> Result<()> {
         &release,
         &development,
         (&detour, ""),
+        None,
         |index| index == 1,
     )?;
     for (mode, record) in ["release", "development"].into_iter().zip(&records) {

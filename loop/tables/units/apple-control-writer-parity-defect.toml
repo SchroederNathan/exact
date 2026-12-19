@@ -15,4 +15,4 @@ paths = ["apple", "scene", "engine", "apps/hello/app.json"]
 
 requires = ["xcrun --find simctl", "xcrun --find swiftc"]
 
-reason = "Compare the settled UIKit editor, its mirror and the published value in development and release. A development writer that skips a bound change must leave stale text."
+reason = "Compare the UIKit editor, its mirror and the displayed model at the largest text size in development and release. A development writer that skips a bound change must leave stale text."

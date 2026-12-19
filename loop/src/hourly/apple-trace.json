@@ -22014,7 +22014,7 @@
   {
     "id": "apple-control-writer-parity-defect",
     "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact field_turn::field_writer::bound_edits_agree_in_development_and_release",
-    "recording": "2ef054710963583c1ce1244af524101d0ef130869e7a24ce021a504c17128741",
+    "recording": "0c361ab808db5f99fd8c72d26a9b73aa35198f2936f911b96380276705d0c3b4",
     "writes": [
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/Bridge.h",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/Clock.o",
@@ -22047,12 +22047,10 @@
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/seeded_swift/ModalPresent.swift",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/seeded_swift/NativeInput.swift",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/seeded_swift/Navigation.swift",
-      "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/seeded_swift/Reports.swift",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/seeded_swift/Style.swift",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/seeded_swift/TestIdentifiers.swift",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/seeded_swift/TextStyle.swift",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/seeded_swift/Typography.swift",
-      "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/seeded_swift/Wake.swift",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-development/symbols.txt",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-release/Bridge.h",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-release/Clock.o",
@@ -22070,15 +22068,15 @@
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-release/product.json",
       "target/hourly/row-apple-control-writer-parity-defect/products/simulator-phase-field-writer-release/symbols.txt",
       "target/navigation-phase/field-writer/app.contract",
-      "target/skelios/evidence/phase-1797591990616351000.json",
-      "target/skelios/evidence/phase-1797591990616351000.json.0",
-      "target/skelios/evidence/phase-1797591990616351000.json.1",
-      "target/skelios/evidence/phase-1797591996931167000.json",
-      "target/skelios/evidence/phase-1797591996931167000.json.0",
-      "target/skelios/evidence/phase-1797591996931167000.json.1",
-      "target/skelios/evidence/phase-1797592002412753000.json",
-      "target/skelios/evidence/phase-1797592002412753000.json.0",
-      "target/skelios/evidence/phase-1797592002412753000.json.1"
+      "target/skelios/evidence/phase-1797716934034110000.json",
+      "target/skelios/evidence/phase-1797716934034110000.json.0",
+      "target/skelios/evidence/phase-1797716934034110000.json.1",
+      "target/skelios/evidence/phase-1797716942792874000.json",
+      "target/skelios/evidence/phase-1797716942792874000.json.0",
+      "target/skelios/evidence/phase-1797716942792874000.json.1",
+      "target/skelios/evidence/phase-1797716951508133000.json",
+      "target/skelios/evidence/phase-1797716951508133000.json.0",
+      "target/skelios/evidence/phase-1797716951508133000.json.1"
     ],
     "simctl": [
       "boot",
@@ -22089,7 +22087,8 @@
       "launch",
       "list",
       "shutdown",
-      "spawn"
+      "spawn",
+      "ui"
     ],
     "slots": 1
   }
