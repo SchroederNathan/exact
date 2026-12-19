@@ -713,7 +713,7 @@ final class FoldHost {
         let layer = framed.layer
         let livePos = existing.map { Self.pruneLive($0.posAnims, on: layer) } ?? [:]
         let liveSize = existing.map { Self.pruneLive($0.sizeAnims, on: layer) } ?? [:]
-        func component<T: Equatable>(
+        @MainActor func component<T: Equatable>(
           _ live: Animations, _ added: Animations, from: T, current: @autoclosure () -> T,
           target: T?, prior: T?
         ) -> (anims: Animations, from: T) {
