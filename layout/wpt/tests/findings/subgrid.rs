@@ -483,3 +483,43 @@ fn a_full_width_word_uses_the_same_span_at_either_baseline() {
     let partial = page.replace("style=\"grid-column:1 / -1\"", "style=\"grid-column:2\"");
     refuse(&partial, READY, "subgrid contribution");
 }
+
+#[test]
+fn a_full_subgrid_inherits_the_standalone_rows_and_their_names() {
+    let page = format!(
+        r#"{AHEM}<style>
+          body {{margin:0;font:15px/1 Ahem}}
+          #t {{display:inline-grid;position:relative;grid-template-columns:repeat(2,auto)}}
+          .stage {{display:grid;grid-template-columns:subgrid;grid-column:1 / -1;
+                   grid-template-rows:[head] 18px [word-start] min-content [word-end] 12px}}
+          .both {{display:grid;grid-template:subgrid/subgrid;grid-area:1/1/-1/-1}}
+          .columns {{display:grid;grid-column:1/-1;grid-row:word;
+                     grid-template-columns:subgrid;align-items:baseline}}
+          .columns>div {{display:grid;grid-template-columns:subgrid}}
+        </style>
+        <div id="t" data-expected-width="75" data-expected-height="60">
+          <div class="stage"><div class="both" data-expected-height="60">
+            <div class="columns" data-offset-y="18">
+              <div data-offset-y="30">AAA</div>
+              <div style="font-size:30px" data-offset-x="45" data-offset-y="18">B</div>
+            </div>
+          </div></div>
+        </div>"#
+    );
+    admit(&page, READY);
+    let moved = page.replace("18px", "22px").replace("12px", "8px");
+    let run = fixture(&moved, READY, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(d) if d.attribute == "data-offset-y"));
+    for partial in ["2/1/-1/-1", "1/1/-1/-1;padding:2px"] {
+        refuse(
+            &page.replace("1/1/-1/-1", partial),
+            READY,
+            "subgrid inheritance",
+        );
+    }
+    refuse(
+        &page.replace("grid-row:word", "grid-row:missing"),
+        READY,
+        "subgrid inheritance",
+    );
+}

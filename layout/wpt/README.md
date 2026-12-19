@@ -235,6 +235,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   and one in 30 px Ahem occupy 75 px together. Baseline alignment puts
   the smaller word 12 px below the larger one.
 
+  A sole child sharing both axes can carry these columns through a
+  complete row template. With no margin, border or padding, it has the
+  same row lines as its parent. Resolve row names where the rows were
+  defined. Require automatic, min-content or fixed pixel rows and
+  refuse placements outside the template.
+
   Row subgrids in separate columns share a baseline group. A 30 px
   word moves a 20 px word in another subgrid down by 8 px. Keep the
   stretched subgrid box and count its outer edges in the row. An

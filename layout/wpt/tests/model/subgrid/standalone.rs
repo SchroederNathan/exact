@@ -68,6 +68,44 @@ impl Projection<'_> {
         word(tree, *child, group)
     }
 
+    // A sole edge-free item that covers the grid has the same row
+    // coordinates as its parent. Resolve names at the row definition.
+    fn inherit_rows(
+        &self,
+        tree: &mut SimpleTree,
+        key: NodeKey,
+        source: NodeKey,
+        area: &Area,
+        style: &mut BoxStyle,
+    ) -> Result<(), String> {
+        let parent = tree.parent(key).ok_or("subgrid parent")?;
+        let grid = &tree.style(parent).grid;
+        if tree.children(parent).len() != 1
+            || area.edges != [LayoutUnit::ZERO; 4]
+            || area.lines != [[0, grid.columns.len() as i64], [0, grid.rows.len() as i64]]
+            || grid.rows.iter().any(|t| {
+                !matches!(
+                    t,
+                    GridTrackSize::Auto
+                        | GridTrackSize::MinContent
+                        | GridTrackSize::Length(LengthValue::Px(_))
+                )
+            })
+        {
+            return Err("subgrid inheritance".into());
+        }
+        style.grid.rows.clone_from(&grid.rows);
+        style.grid_item.align_self = GridAlignment::Standard(AlignSelf::Stretch);
+        let names = self.elements.get(&source).ok_or("subgrid parent")?;
+        for child in tree.children(key).to_vec() {
+            let spec = self.elements.get(&child).ok_or("subgrid child")?;
+            let mut cell = tree.style(child).clone();
+            cell.grid_item.placement[1] = spec.grid_placement(names, &style.grid)?[1];
+            tree.set_style(child, cell);
+        }
+        Ok(())
+    }
+
     // When the subgrid and its peers span every automatic column,
     // only the subgrid's descendants use the interior lines.
     pub(super) fn standalone(
@@ -78,8 +116,8 @@ impl Projection<'_> {
         if tree.style(root).float != FloatSide::None {
             return Err("subgrid container".into());
         }
-        let mut pending = vec![root];
-        while let Some(node) = pending.pop() {
+        let mut next = Some((root, root));
+        while let Some((node, row_source)) = next.take() {
             let style = tree.style(node);
             let count = style.grid.columns.len();
             if !intrinsic_grid(style) || count == 0 {
@@ -93,6 +131,14 @@ impl Projection<'_> {
             }
             let placement = self.place(tree, node, [count, style.grid.rows.len()])?;
             let items = placement.areas().ok_or("subgrid placement")?;
+            if node != row_source
+                && placement
+                    .areas()
+                    .ok_or("subgrid placement")?
+                    .any(|(_, [_, [a, b]])| a < 0 || b > style.grid.rows.len() as i64)
+            {
+                return Err("subgrid inheritance".into());
+            }
             if tree.children(node).iter().any(|key| {
                 self.shared
                     .get(key)
@@ -107,9 +153,9 @@ impl Projection<'_> {
             if tree.children(node).is_empty() {
                 return Err("subgrid contribution".into());
             }
-            let mut owner = None;
             let mut partial = false;
-            for (key, [columns, _]) in items {
+            for (key, lines) in items {
+                let columns = lines[0];
                 let mut child = tree.style(key).clone();
                 if !item(&child) || columns[0] < 0 || columns[1] > count as i64 {
                     return Err("subgrid axes".into());
@@ -124,11 +170,16 @@ impl Projection<'_> {
                     word(tree, key, node)?;
                     continue;
                 };
-                if shared.axes != [true, false] || !intrinsic_grid(&child) {
+                if !shared.axes[0] || !intrinsic_grid(&child) {
                     return Err("subgrid axes".into());
                 }
                 let tracks = (columns[1] - columns[0]) as usize;
-                if tracks == 1
+                child.grid.columns = vec![GridTrackSize::Auto; tracks];
+                if shared.axes[1] {
+                    let area = Area::new(lines, &child, shared, [LayoutUnit::ZERO; 2])?;
+                    self.inherit_rows(tree, key, row_source, &area, &mut child)?;
+                    next = Some((key, row_source));
+                } else if tracks == 1
                     && tree
                         .children(key)
                         .iter()
@@ -136,18 +187,14 @@ impl Projection<'_> {
                 {
                     self.word_grid(tree, key, node)?;
                     partial = true;
-                } else if tracks != count || owner.replace(key).is_some() {
+                } else if tracks != count || next.replace((key, key)).is_some() {
                     return Err("subgrid contribution".into());
                 }
-                child.grid.columns = vec![GridTrackSize::Auto; tracks];
                 child.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Stretch);
                 tree.set_style(key, child);
             }
-            if let Some(key) = owner {
-                if partial {
-                    return Err("subgrid contribution".into());
-                }
-                pending.push(key);
+            if partial && next.is_some() {
+                return Err("subgrid contribution".into());
             }
         }
         Ok(())
