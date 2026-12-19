@@ -745,6 +745,10 @@ async function closeAndroid(run, failures) {
       pid = owned.toString().trim();
     }
     if (/^\d+$/.test(pid) && await chromePid(device) === pid) {
+      if (!run.pid) {
+        console.error('Chrome started but Playwright could not connect. If this dedicated emulator ignores launch flags, ' +
+          `select Chrome as its debug app with adb -s ${device.serial()} shell am set-debug-app --persistent com.android.chrome`);
+      }
       await device.shell('am force-stop com.android.chrome');
     }
   } catch (error) {
