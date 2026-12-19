@@ -3,8 +3,11 @@ package exact.android.images
 import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
+import android.graphics.RectF
 import exact.android.HttpTransport
 import exact.android.SceneState
+
+internal const val BITMAP_IMAGES = false
 
 internal typealias ImageCacheKey = Any
 
@@ -27,5 +30,11 @@ class ImageStore(
         @Suppress("UNUSED_PARAMETER") reqHeightPx: Int,
         @Suppress("UNUSED_PARAMETER") fit: Int = 0,
     ): Bitmap? = null
+    internal fun getOrFetch(
+        url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int, natural: RectF?,
+    ): Bitmap? {
+        natural?.set(0f, 0f, 0f, 0f)
+        return getOrFetch(url, reqWidthPx, reqHeightPx, fit)
+    }
     fun shutdown() {}
 }

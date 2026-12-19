@@ -5,9 +5,11 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
 import android.util.LruCache
+import android.util.Size
 import exact.android.FIT_NONE
 import exact.android.HTTP_FAIL_CATEGORY_CANCELLED
 import exact.android.HTTP_PRIORITY_HIGH
@@ -29,6 +31,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 
+internal const val BITMAP_IMAGES = true
+
 data class ImageCacheKey(
     val url: String,
     val bucketW: Int,
@@ -47,10 +51,29 @@ private fun cacheKey(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int): 
     return ImageCacheKey(url, bw, bh, fit)
 }
 
+// The painted host rounds PNG requests to 128 pixels on the long side.
+// Keep small thumbnails cheap and preserve the existing low-RAM threshold.
+internal fun preferredPngTarget(
+    nw: Int, nh: Int, tw: Int, th: Int, maxBytes: Int,
+): Pair<Int, Int>? {
+    val longest = maxOf(nw, nh).toLong()
+    val wanted = maxOf(tw, th)
+    val side = minOf(longest, (wanted + 127L) / 128L * 128L)
+    if (side <= wanted) return null
+    fun axis(length: Int) = ((length * side + longest - 1L) / longest).toInt()
+    val w = axis(nw)
+    val h = axis(nh)
+    val pixels = w.toLong() * h
+    val old = tw.toLong() * th
+    // Allow at most an eighth more decoded pixels, within the RGBA cache budget.
+    if (pixels > maxBytes / 4L || pixels - old > old / 8L) return null
+    return w to h
+}
+
 /**
  * Prioritized, decoupled Android image pipeline with size-bucketed RAM LRU, `onTrimMemory`
  * eviction, scene-commit prefetch, per-URL cancellation, persistent `ImageDiskCache`, and
- * safe `ImageDecoder` (`ALLOCATOR_SOFTWARE` + `MEMORY_SIZE_POLICY_LOW_RAM`) (`LLP 1240.003` D3).
+ * software `ImageDecoder` with low-RAM photo decoding (`LLP 1240.003` D3).
  */
 class ImageStore(
     context: Context,
@@ -62,11 +85,13 @@ class ImageStore(
     private val maxRamBytes = (Runtime.getRuntime().maxMemory() / 8L)
         .coerceIn(12L * 1024L * 1024L, 32L * 1024L * 1024L)
         .toInt()
-    private val cache = object : LruCache<ImageCacheKey, Bitmap>(maxRamBytes) {
-        override fun sizeOf(key: ImageCacheKey, value: Bitmap): Int = value.allocationByteCount
+    private class Decoded(val bitmap: Bitmap, val natural: Size)
+
+    private val cache = object : LruCache<ImageCacheKey, Decoded>(maxRamBytes) {
+        override fun sizeOf(key: ImageCacheKey, value: Decoded): Int = value.bitmap.allocationByteCount
     }
     private val diskCache = ImageDiskCache(context.cacheDir)
-    private val appImages = AppImages<ImageCacheKey, Bitmap>(
+    private val appImages = AppImages<ImageCacheKey, Decoded>(
         AppFiles.forApp(context.filesDir, context.cacheDir),
     ) { it.url }
     private val deliveredInSession = ConcurrentHashMap.newKeySet<String>()
@@ -252,9 +277,19 @@ class ImageStore(
     }
 
     /** Non-blocking draw-time lookup (falls back to triggering a load only on dynamic size changes). */
-    fun getOrFetch(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int = 0): Bitmap? {
+    fun getOrFetch(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int = 0): Bitmap? =
+        getOrFetch(url, reqWidthPx, reqHeightPx, fit, null)
+
+    // Keep the header dimensions with each decode. The same URL may yield
+    // different source dimensions after a revalidation or eviction.
+    internal fun getOrFetch(
+        url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int, natural: RectF?,
+    ): Bitmap? {
         val key = cacheKey(url, reqWidthPx, reqHeightPx, fit)
-        (if (url.startsWith("app:/")) appImages[key] else cache.get(key))?.let { return it }
+        (if (url.startsWith("app:/")) appImages[key] else cache.get(key))?.let {
+            natural?.set(0f, 0f, it.natural.width.toFloat(), it.natural.height.toFloat())
+            return it.bitmap
+        }
         if (!shutdown.get()) {
             requestIfNeeded(key, HTTP_PRIORITY_HIGH)
         }
@@ -521,7 +556,7 @@ class ImageStore(
             processed.add(key)
             if (flight.cancelled || shutdown.get()) return
             val loaded = appImages.load(key, IMAGE_BODY_CEILING_BYTES, { isCurrent(flight) }) { bytes ->
-                decodeBitmap(bytes, null, key.bucketW, key.bucketH, key.fit)?.also { it.prepareToDraw() }
+                decodeBitmap(bytes, null, key.bucketW, key.bucketH, key.fit)?.also { it.bitmap.prepareToDraw() }
             }
             if (!loaded) {
                 if (missed == null) missed = HashSet()
@@ -557,12 +592,12 @@ class ImageStore(
                 anyDecoded = true
                 continue
             }
-            val bmp = decodeBitmap(bytes, assetPath, key.bucketW, key.bucketH, key.fit)
-            if (bmp != null) {
-                bmp.prepareToDraw()
+            val decoded = decodeBitmap(bytes, assetPath, key.bucketW, key.bucketH, key.fit)
+            if (decoded != null) {
+                decoded.bitmap.prepareToDraw()
                 synchronized(flight) {
                     if (!isCurrent(flight)) return
-                    cache.put(key, bmp)
+                    cache.put(key, decoded)
                 }
                 anyDecoded = true
             } else {
@@ -602,7 +637,7 @@ class ImageStore(
         bucketW: Int,
         bucketH: Int,
         fit: Int,
-    ): Bitmap? {
+    ): Decoded? {
         return try {
             val src = if (assetPath != null) {
                 ImageDecoder.createSource(assets, assetPath)
@@ -611,12 +646,14 @@ class ImageStore(
             } else {
                 return null
             }
-            ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+            var natural: Size? = null
+            val bitmap = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                natural = info.size
                 // Software allocator keeps GestureController software-canvas rendering safe (LLP 1240.003 D3).
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
                 val nw = info.size.width
                 val nh = info.size.height
+                var pixels = nw.toLong() * nh
                 if (fit != FIT_NONE && bucketW > 0 && bucketH > 0 && nw > 0 && nh > 0) {
                     val sx = bucketW.toFloat() / nw.toFloat()
                     val sy = bucketH.toFloat() / nh.toFloat()
@@ -624,10 +661,22 @@ class ImageStore(
                     if (scale < 1f) {
                         val tw = ceil(nw * scale).toInt().coerceAtLeast(1)
                         val th = ceil(nh * scale).toInt().coerceAtLeast(1)
-                        decoder.setTargetSize(tw, th)
+                        val png = if (info.mimeType == "image/png") {
+                            preferredPngTarget(nw, nh, tw, th, maxRamBytes)
+                        } else null
+                        val width = png?.first ?: tw
+                        val height = png?.second ?: th
+                        if (width != nw || height != nh) decoder.setTargetSize(width, height)
+                        pixels = width.toLong() * height
                     }
                 }
+                // Low-RAM decoding quantizes even lossless opaque PNGs to RGB565.
+                // Preserve their colors when the target fits the byte-budgeted cache.
+                if (info.mimeType != "image/png" || pixels > maxRamBytes / 4L) {
+                    decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
+                }
             }
+            Decoded(bitmap, natural ?: return null)
         } catch (_: Throwable) {
             null
         }

@@ -870,19 +870,16 @@ impl Session {
 
             if mask & MASK_TEXT_STYLE != 0 {
                 #[cfg(exact_canvas_images)]
-                let (is_symbol, is_raster_image) = if n.kind == Kind::Image as u32 {
-                    let sym = self
+                let is_image = n.kind == Kind::Image as u32;
+                #[cfg(exact_canvas_images)]
+                let is_symbol = is_image
+                    && self
                         .snapshot
                         .row::<ImageSource>(id)
                         .is_some_and(|(src, _)| src.kind == 2);
-                    (sym, !sym)
-                } else {
-                    (false, false)
-                };
                 #[cfg(not(exact_canvas_images))]
-                let (_is_symbol, is_raster_image) = (false, false);
-                #[cfg(all(not(exact_canvas_images), exact_dynamic_colours))]
-                let is_symbol = _is_symbol;
+                let (is_image, is_symbol) = (false, false);
+                let is_raster_image = is_image && !is_symbol;
                 let mut text_color_opt = if !is_raster_image {
                     self.snapshot
                         .row::<TextColour>(id)
@@ -1027,21 +1024,15 @@ impl Session {
                     .map_or("", |(_, s)| s.as_str());
                 let test_id = self.test_ids.get(&id).map_or("", String::as_str);
                 #[cfg(exact_canvas_images)]
-                let encoded_symbol: Option<String> =
-                    self.snapshot.row::<ImageSource>(id).and_then(|(src, s)| {
-                        if src.kind == 2 {
-                            Some(crate::symbols::encode_symbol(s).unwrap_or_default())
-                        } else {
-                            None
-                        }
-                    });
+                let symbol;
                 #[cfg(exact_canvas_images)]
-                let image_url = match encoded_symbol.as_deref() {
-                    Some(vec_spec) => vec_spec,
-                    None => self
-                        .snapshot
-                        .row::<ImageSource>(id)
-                        .map_or("", |(_, s)| s.as_str()),
+                let image_url = match self.snapshot.row::<ImageSource>(id) {
+                    Some((source, name)) if source.kind == 2 => {
+                        symbol = crate::symbols::encode_symbol(name).unwrap_or_default();
+                        symbol.as_str()
+                    }
+                    Some((_, url)) => url.as_str(),
+                    None => "",
                 };
                 #[cfg(not(exact_canvas_images))]
                 let image_url = "";
