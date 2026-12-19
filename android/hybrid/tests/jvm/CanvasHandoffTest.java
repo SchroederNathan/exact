@@ -1226,10 +1226,13 @@ final class CanvasHandoffTest {
         placed.setWidthPx(113);
         placed.setHeightPx(24);
         canvas.setNativeViewAncestorCheck$main(id -> id == 1 || id == 3 || id == 4);
+        var clips = new BackdropClipOutScratch();
         canvas.setNativeViewPunchClipOut$main((target, id, density, w, h, rect) -> {
             expect(id == 5, "unexpected native cutout");
             if (rect != null) placed.localPunchBounds(rect, w, h);
-            return -1;
+            var plan = NativeViewBackdropKt.resolveNativeBackdropPlan(
+                    scene, id, 0, null, 0, null, ignored -> true, canvas::gestureTransform$main);
+            return clips.clipOutAll(target, plan.getCanvasPunchExclusions(), density, w, h);
         });
         checkMenuClear(true);
         // These offsets round to zero for drawing but change the native projection.
@@ -1252,9 +1255,26 @@ final class CanvasHandoffTest {
         checkMenuClear(false);
         placed.setClipRect(null);
         checkMenuClear(true);
+
+        // The backdrop still groups a nearly opaque gesture that the canvas draws in place.
+        canvas.gestureTransform$main(1).setOpacity(0.9985f);
+        var cover = new SceneNode(6);
+        cover.setParentId(4);
+        cover.setX(74.25f);
+        cover.setY(11.25f);
+        cover.setWidth(60);
+        cover.setHeight(32);
+        cover.setBgColor(0xff202020);
+        scene.getNodes().put(6, cover);
+        inner.setChildren(new int[]{5, 6});
+        var ops = checkMenuClear(true).ops;
+        int clear = ops.indexOf(ops.stream().filter(op -> op.isClear).findFirst().orElseThrow());
+        var clip = ops.get(clear - 1);
+        expect(clip.op.equals("clipOutRect") && clip.l == 64 && clip.r == 124 &&
+                ops.get(clear + 1).op.equals("restore"), "expected the right side clipped during CLEAR " + ops);
     }
 
-    private void checkMenuClear(boolean aligned) {
+    private Canvas checkMenuClear(boolean aligned) {
         var target = new Canvas();
         canvas.draw(target);
         var cuts = target.ops.stream().filter(op -> op.isClear).toList();
@@ -1267,6 +1287,7 @@ final class CanvasHandoffTest {
             expect(cut.l == 0 && cut.t == 0 && cut.r == 112.5f && cut.b == 24,
                     "keep the local cutout " + cut);
         }
+        return target;
     }
 
     // This entry point also runs in a host with just the RVL1 presenter.

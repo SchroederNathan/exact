@@ -864,7 +864,7 @@ class ExactCanvasView(
         if (EXACT_NATIVE_VIEWS_ENABLED && node.kind == KIND_NATIVE_VIEW) {
             val s = nativeViewPunchClipOut?.invoke(canvas, node.id, density, wPx, hPx, bounds) ?: PUNCH_SKIP_HIDDEN
             if (s == PUNCH_SKIP_HIDDEN) return
-            if (bounds != null && s < 0) {
+            if (bounds != null) {
                 canvas.drawRect(bounds.left, bounds.top, bounds.right, bounds.bottom, videoClearPaint())
             } else {
                 primitives.punchClearShape(canvas, videoClearPaint(), node, wPx, hPx)
