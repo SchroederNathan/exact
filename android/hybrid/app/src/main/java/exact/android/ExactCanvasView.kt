@@ -235,10 +235,18 @@ class ExactCanvasView(
         reports.queueWrites(renderRootOverride)
     }
 
+    private val revealBusy get() = dragging || gestures.isReorderAutoScrolling()
+    private val revealDrag get() = if (revealBusy) activeScrollId else 0
+    internal val canAnimateReveal get() = velocityTracker == null && !revealBusy
+
+    internal fun admitReveal(node: SceneNode): Boolean {
+        if (node.id != revealDrag) return true
+        reports.offer(node, force = true)
+        return false
+    }
+
     internal fun revealRows(buf: java.nio.ByteBuffer, finalBatch: Boolean = true) {
-        if (!LIST_REVEALS) return
-        val busy = dragging || gestures.isReorderAutoScrolling()
-        fling.revealRows(buf, !finalBatch || velocityTracker != null || busy, if (busy) activeScrollId else 0)
+        if (LIST_REVEALS) fling.revealRows(buf, !finalBatch || !canAnimateReveal, revealDrag)
     }
 
     internal fun cancelInteraction() {

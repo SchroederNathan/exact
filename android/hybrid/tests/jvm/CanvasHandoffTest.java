@@ -539,16 +539,58 @@ final class CanvasHandoffTest {
         sent.clear();
     }
 
+    private void reveal(int mode) {
+        var request = ByteBuffer.allocate(28).putInt(0x314c5652).putInt(1)
+                .putInt(4).putInt(scene.getNodes().get(4).getGeneration()).putInt(mode).putLong(0);
+        scene.readReveals$main(request.flip());
+        CanvasRevealKt.applyReveals(scene, canvas);
+    }
+
+    private void revealDuringDrag(boolean smooth) {
+        addRevealTarget();
+        var sent = new ArrayList<ListReport>();
+        mountList(sent);
+        drag();
+        reveal(smooth ? 16 : 0);
+        if (scene.revealMotion$main(3) != null) ValueAnimator.tick(.5f);
+        expect(list.getScrollY() == 40f && sent.stream().noneMatch(ListReport::getCompleted),
+                "reveal displaced an active drag " + sent);
+        owner(ACTION_MOVE, 240);
+        owner(ACTION_UP, 240);
+        if (scene.revealMotion$main(3) != null) ValueAnimator.tick(1f);
+        var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
+        expect(ends.equals(List.of(60f)) && list.getScrollY() == 60f, "drag lost settlement " + sent);
+        expect(sent.stream().allMatch(r -> r.getSequence() == null || r.getEpoch() == 1),
+                "a late frame reopened placement " + sent);
+    }
+
+    private void revealBeforeDrag() {
+        addRevealTarget();
+        owner(ACTION_DOWN, 316);
+        reveal(16);
+        expect(list.getScrollY() == 240f && scene.revealMotion$main(3) == null, "animation under finger");
+        owner(ACTION_MOVE, 260);
+        owner(ACTION_UP, 260);
+        expect(list.getScrollY() == 280f, "drag after immediate reveal");
+    }
+
+    private void dragCatchesReveal() {
+        addRevealTarget();
+        reveal(16);
+        ValueAnimator.tick(.25f);
+        owner(ACTION_DOWN, 316);
+        owner(ACTION_MOVE, 260);
+        expect(list.getScrollY() == 100f && scene.revealMotion$main(3) == null, "drag missed reveal");
+        owner(ACTION_UP, 260);
+    }
+
     private void smoothPlacement(boolean cancel, boolean drag) {
         addRevealTarget();
         var sent = new ArrayList<ListReport>();
         mountList(sent);
         var finger = new Object();
         if (drag) scene.getPlacements$main().begin(scene, 3, finger);
-        var request = ByteBuffer.allocate(28).putInt(0x314c5652).putInt(1)
-                .putInt(4).putInt(scene.getNodes().get(4).getGeneration()).putInt(16).putLong(0);
-        scene.readReveals$main(request.flip());
-        CanvasRevealKt.applyReveals(scene, canvas);
+        reveal(16);
         ValueAnimator.tick(.25f);
         ValueAnimator.tick(.5f);
         expect(list.getScrollY() == 120f && sent.stream().noneMatch(ListReport::getCompleted),
@@ -567,6 +609,10 @@ final class CanvasHandoffTest {
     }
 
     static void run() {
+        new CanvasHandoffTest().revealDuringDrag(true);
+        new CanvasHandoffTest().revealDuringDrag(false);
+        new CanvasHandoffTest().revealBeforeDrag();
+        new CanvasHandoffTest().dragCatchesReveal();
         new CanvasHandoffTest().topListRetiresBeforeSlop(false);
         new CanvasHandoffTest().topListRetiresBeforeSlop(true);
         new CanvasHandoffTest().sheetKeepsClaimAfterRetirement();

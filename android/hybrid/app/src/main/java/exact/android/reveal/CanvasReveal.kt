@@ -73,11 +73,14 @@ open class CanvasRevealState : PlacementOwner() {
         if (surface !== view && surface != null) stop()
         val batch = takeReveals()
         if (view == null) return
-        for (request in batch) {
+        batch.forEach { request ->
             request.visit(scene, view.renderRootOverride) { node, step ->
                 running[node.id]?.animator?.cancel()
                 if (node.scrollX != step.nextX || node.scrollY != step.nextY) {
-                    if (request.smooth && ValueAnimator.areAnimatorsEnabled() && view.isAnnouncementSurfaceActive()) {
+                    if (!view.admitReveal(node)) return@forEach
+                    if (request.smooth && view.canAnimateReveal && ValueAnimator.areAnimatorsEnabled() &&
+                        view.isAnnouncementSurfaceActive()
+                    ) {
                         animate(scene, view, request, node, step)
                     } else {
                         view.applyScroll(node, step, true)
@@ -145,7 +148,7 @@ internal class ElementReveal(
         return false
     }
 
-    fun visit(scene: SceneState, root: Int, move: (SceneNode, ExactCanvasView.ScrollStepResult) -> Unit) {
+    inline fun visit(scene: SceneState, root: Int, move: (SceneNode, ExactCanvasView.ScrollStepResult) -> Unit) {
         if (!isCanvasTargetLive(scene, target, generation, root)) return
         var node = scene.nodes.getValue(target)
         val width = node.width
