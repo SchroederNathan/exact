@@ -402,7 +402,8 @@ impl Session {
             {
                 add_mask(id, MASK_TEXT_STYLE);
             }
-            for row in &rev.typography {
+            #[cfg(all(exact_native, exact_android_selection))]
+            for row in &rev.text_selections {
                 add_mask(row.node, MASK_TEXT_STYLE);
             }
             #[cfg(exact_native)]
@@ -558,6 +559,8 @@ impl Session {
                     }
                     #[cfg(exact_native)]
                     Table::Effect => MASK_TEXT_STYLE,
+                    #[cfg(all(exact_native, exact_android_selection))]
+                    Table::TextSelection => MASK_TEXT_STYLE,
                     #[cfg(exact_native)]
                     Table::Material => MASK_PAINT,
                     #[cfg(exact_dynamic_colours)]
@@ -976,6 +979,16 @@ impl Session {
                     if ef.interactive == 0 {
                         text_flags |= 1 << 5;
                     }
+                }
+                // Local boundaries only. Inheritance follows the live parent chain in the canvas.
+                #[cfg(all(exact_native, exact_android_selection))]
+                if let Some((selection, _)) = self.snapshot.row::<exact_scene::TextSelection>(id) {
+                    // Alignment occupies bits 0..1, spacing bit 4, and local selection bits 5..6.
+                    text_align |= if selection.enabled != 0 {
+                        1 << 5
+                    } else {
+                        1 << 6
+                    };
                 }
                 if text_color_opt.is_none()
                     && (n.kind == Kind::Text as u32 || crate::fields::field_surface(n.kind))

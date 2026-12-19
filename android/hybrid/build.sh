@@ -456,6 +456,9 @@ if [ "$has_tier2" = "1" ]; then
     rustflags="--cfg exact_tier2_text --cfg exact_typography $rustflags"
     cargo_feature_flags="$cargo_feature_flags --features tier2-text"
 fi
+if [ "$has_selection" = "1" ]; then
+    rustflags="--cfg exact_android_selection $rustflags"
+fi
 if [ "$has_paragraphs" = "1" ]; then
     cargo_feature_flags="$cargo_feature_flags --features inline-text"
 fi
@@ -768,6 +771,10 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$has_images" = "1" ] && [ "$base" = "ImageStoreStub.kt" ]; then
         continue
     fi
+    if [ "$has_selection" = "1" ] && [ "$base" = "CanvasSelectionStub.kt" ]; then
+        set -- "$@" "$root"/android/hybrid/app/src/main/java/exact/android/selection/*.kt
+        continue
+    fi
     if [ "$has_paragraphs" = "1" ] && [ "$base" = "ParagraphStub.kt" ]; then
         continue
     fi
@@ -849,8 +856,10 @@ if [ "$has_transforms" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/transforms/ExactTransforms.kt"
 fi
 if [ "$has_clipboard" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clipboard/ExactClipboardWriter.kt" \
-        "$root/modules/packages/clipboard/android/ClipboardText.kt"
+    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clipboard/ExactClipboardWriter.kt"
+fi
+if [ "$has_clipboard" = "1" ] || [ "$has_selection" = "1" ]; then
+    set -- "$@" "$root/modules/packages/clipboard/android/ClipboardText.kt"
 fi
 if [ "$has_hrefs" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/links/ExactExternalLink.kt"
@@ -1076,6 +1085,9 @@ compile_host() {
         rm -f "$stage/classes/exact/android/images/ImageStoreStubKt.class" \
             "$stage/classes/exact/android/images/ImageErrorsStubKt.class" \
             "$stage/classes/exact/android/images/ImageErrors.class"
+    fi
+    if [ "$has_selection" = "0" ]; then
+        rm -f "$stage/classes/exact/android/CanvasSelectionStubKt.class"
     fi
     rm -f "$stage/classes/exact/android/BoundPathStubKt.class"
     rm -f "$stage/classes/exact/android/LayoutPanStubKt.class"

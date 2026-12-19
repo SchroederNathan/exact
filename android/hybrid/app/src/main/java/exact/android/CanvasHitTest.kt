@@ -246,6 +246,12 @@ private fun hitTestNode(
         out.hitAny = true
         return true
     }
+    if (CANVAS_SELECTION && scene.selectionOwner(node) != null) {
+        out.select(node)
+        out.hitAny = true
+        out.include(node)
+        return true
+    }
     if (EXACT_NATIVE_VIEWS_ENABLED && nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW && node.shownWidth > 0f && effH > 0f) {
         if (!pointInsideRoundedNativeNode(node, nx, ny, effH)) return false
         if (!node.isDisabled) out.nativeViewId = node.id

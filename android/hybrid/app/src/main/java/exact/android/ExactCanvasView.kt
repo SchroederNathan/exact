@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
  */
 class ExactCanvasView(
     context: Context,
-    private val scene: SceneState,
+    internal val scene: SceneState,
     private val measurer: TextMeasurer,
     private val images: ImageStore,
     private val vectors: ExactVectorRenderer,
@@ -36,7 +36,7 @@ class ExactCanvasView(
     private val onGestureCommit: (Long, Int, Int, Int, String) -> Unit,
     // A scroll the view applies itself, before the session hears of it: native fields move.
     private val onLocalScroll: () -> Unit,
-) : View(context) {
+) : SelectionSurface(context) {
     private val density = resources.displayMetrics.density
     private val symbols = ExactSymbolRenderer()
     internal fun heightSettlement(id: Int) = gestures.heightSettlement(id)
@@ -185,6 +185,7 @@ class ExactCanvasView(
     }
 
     fun onSceneUpdated() {
+        if (CANVAS_SELECTION) validateSelection()
         syncGesturesFromScene()
         reports.resetAuthored()
         if (flinging && (!flingLive() || scene.wroteScroll(activeScrollId, travel.horizontal))) {
@@ -242,6 +243,7 @@ class ExactCanvasView(
     }
 
     internal fun cancelInteraction() {
+        if (CANVAS_SELECTION) clearSelection()
         if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
         cancelActivePress()
         if (dragging) reportVelocity(0f)
@@ -1127,6 +1129,7 @@ class ExactCanvasView(
                 }
             }
         }
+        if (CANVAS_SELECTION && action != MotionEvent.ACTION_DOWN && selectionTouch(event)) return true
         // The controller retires its owner on lift. Keep the id for the canvas release.
         val pan = LAYOUT_PANS && gestures.hasActivePan
         val route = action != MotionEvent.ACTION_DOWN && !pan && gestures.hasGestures()
@@ -1176,6 +1179,10 @@ class ExactCanvasView(
                         reports.offer(cur, force = false)
                     }
                 }
+                if (CANVAS_SELECTION && selectionTouch(event)) {
+                    finishTouch()
+                    return true
+                }
                 downX = event.x
                 downY = event.y
                 lastX = x
@@ -1198,8 +1205,10 @@ class ExactCanvasView(
                 activeScrollId = hits.scrollId
                 downHit = hits
                 if (LAYOUT_PANS && hits.hasPan) hits.rememberPanDown(event)
+                if (CANVAS_SELECTION && hits.hasSelection) queueSelection(scene, hits, event)
                 if (passThroughUnclaimedTouches && downTargetId == 0 && activeScrollId == 0 &&
                     !(LAYOUT_PANS && hits.hasPan) && hits.gestures.isEmpty() &&
+                    !(CANVAS_SELECTION && hits.hasSelection) &&
                     !(nativeViewsEnabled && hits.hitAny && hasVisibleNativeViewAt?.invoke(event.x, event.y) == true)
                 ) {
                     return false

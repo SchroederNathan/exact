@@ -440,15 +440,10 @@ pub(super) fn check_source(
                     files,
                 );
             }
-            if let Err(message) =
-                exact_core_link::app_clipboard_writer(&plan, &app_dir.join("app.json"))
-            {
-                refuse(
-                    message,
-                    Some("command.copyText".into()),
-                    None,
-                    Default::default(),
-                );
+            let manifest = app_dir.join("app.json");
+            if let Err(message) = exact_core_link::app_clipboard_writer(&plan, &manifest) {
+                let command = Some("command.copyText".into());
+                refuse(message, command, None, Default::default());
             }
         } else if host == "macos" {
             if let Err(refusals) =

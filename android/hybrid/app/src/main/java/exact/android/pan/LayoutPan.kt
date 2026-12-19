@@ -26,7 +26,7 @@ internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int)
         enabled(scene) && mounted(scene, root) && isCanvasTargetLive(scene, id, generation, root)
 }
 
-internal abstract class CanvasHitState {
+internal abstract class CanvasHitState : SelectionHit() {
     internal var pans: ArrayList<PanTarget>? = null
     val hasPan get() = !pans.isNullOrEmpty()
 

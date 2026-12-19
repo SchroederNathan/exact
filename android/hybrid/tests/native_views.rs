@@ -1102,6 +1102,7 @@ component NotFound:
             .arg(root.join("app/src/main/java/exact/android/FieldScrollLayout.kt"))
             .arg(root.join("app/src/main/java/exact/android/pan/LayoutPan.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasHitTest.kt"))
+            .arg(root.join("app/src/main/java/exact/android/CanvasSelectionStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasMotion.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactTransformsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/LayoutMotionStub.kt"))

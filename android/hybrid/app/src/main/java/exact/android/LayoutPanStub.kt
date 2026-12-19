@@ -6,7 +6,7 @@ import android.view.VelocityTracker
 // LAYOUT_PANS guards each call. Scrolling still needs the canvas origin at touch-down.
 internal const val LAYOUT_PANS = false
 internal fun hasLayoutPan(scene: SceneState, nodeId: Int, root: Int, dx: Float, dy: Float) = false
-internal typealias CanvasHitState = Any
+internal typealias CanvasHitState = SelectionHit
 internal typealias CanvasGestureState = CanvasTouchOrigin
 internal typealias CanvasPanState = ScrollSnapHost
 

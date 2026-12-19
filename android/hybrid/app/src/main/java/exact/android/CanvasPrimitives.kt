@@ -228,6 +228,11 @@ internal class CanvasPrimitives(
         if (!scene.tier2.draw(canvas, node, density, isDarkMode)) {
             when {
                 INLINE_PARAGRAPHS && node.children.isNotEmpty() -> drawParagraph(canvas, scene, node, textWidth, fallbackInk)
+                // Keep the painted layout as the sole source of touch and caret offsets.
+                CANVAS_SELECTION && node.text.isNotEmpty() && scene.selectionOwner(node) != null -> {
+                    val color = if (node.hasTextColor) node.textColor else fallbackInk
+                    obtainLayout(node, textWidth, color) { node.text }.draw(canvas)
+                }
                 node.text.isNotEmpty() -> drawTextFast(canvas, node, textWidth, fallbackInk, originYPx)
             }
         }

@@ -66,7 +66,7 @@ const val OPAQUE_OPACITY_THRESHOLD = 0.99f
 // matching the Contract parser's 256-level nesting ceiling.
 const val MAX_SCENE_DEPTH = 256
 
-class SceneNode(var id: Int) {
+class SceneNode(var id: Int) : SelectionNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
     var role: Int = 0
@@ -229,6 +229,7 @@ class SceneNode(var id: Int) {
     val canScrollY: Boolean get() = isScrollable && maxScrollY > 0.5f
 
     fun reset(newId: Int) {
+        if (CANVAS_SELECTION) retireSelection()
         layoutSample = null
         inputToken = null
         id = newId
@@ -546,6 +547,7 @@ class SceneState : CanvasPanState() {
                 if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews && node.kind == KIND_NATIVE_VIEW) nvLayoutTouched = true
                 node.motion = null
                 if (motionIds.remove(id)) gesturesChanged = true
+                if (CANVAS_SELECTION) node.retireSelection()
                 if (node.isScrollable) {
                     if (node.scrollX != 0f || node.scrollY != 0f) {
                         if (trackAx) axTopologyChanged = true
