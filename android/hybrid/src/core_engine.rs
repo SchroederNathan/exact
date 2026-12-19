@@ -4,6 +4,10 @@ use exact_core_plan::StyleColumn;
 use exact_engine_api::{StyledPlatform, Viewport};
 use exact_plan::Plan;
 
+// Generated animation names are static alloc::borrow::Cow values.
+#[cfg(all(exact_core_product, exact_android_keyframes))]
+extern crate alloc;
+
 #[cfg(exact_core_product)]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
 

@@ -58,6 +58,8 @@ pub struct Node {
     pub max_lines: u32,
     pub pointer_none: bool,
     pub opacity: Option<f32>,
+    #[cfg(all(exact_native, exact_android_keyframes))]
+    pub keyframes: Option<String>,
     pub children: Vec<u32>,
     pub source_order: Option<Vec<u32>>,
     pub text: String,
@@ -518,6 +520,26 @@ impl Mirror {
                         .expect("valid EXNV native-view tail");
                 self.native_views = Some(tail);
                 r.at += consumed;
+            }
+        }
+        #[cfg(all(exact_native, exact_android_keyframes))]
+        if bytes[r.at..].starts_with(&exact_scene::motion::WIRE_MAGIC) {
+            r.at += 4;
+            let mut seen = HashSet::new();
+            let count = r.u32();
+            assert!(count > 0);
+            for _ in 0..count {
+                let id = r.u32();
+                assert!(seen.insert(id));
+                let list = r.string();
+                if list.is_empty() {
+                    if let Some(node) = self.nodes.get_mut(&id) {
+                        node.keyframes = None;
+                    }
+                } else {
+                    exact_scene::motion::decode_base64_wire(&list).unwrap();
+                    self.nodes.get_mut(&id).unwrap().keyframes = Some(list);
+                }
             }
         }
         let mut reveals = Vec::new();

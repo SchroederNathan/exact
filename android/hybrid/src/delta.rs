@@ -1246,6 +1246,23 @@ impl Session {
             }
         }
 
+        #[cfg(all(exact_native, exact_android_keyframes))]
+        {
+            // The scene owns the EXKA payload. No animation list is parsed on a frame.
+            let (updates, clears) =
+                text_rows::<exact_scene::KeyframeAnim>(&self.snapshot, patch, node_entries);
+            if !updates.is_empty() || !clears.is_empty() {
+                buf.extend_from_slice(&exact_scene::motion::WIRE_MAGIC);
+                push_u32(&mut buf, (updates.len() + clears.len()) as u32);
+                for (id, list) in updates
+                    .into_iter()
+                    .chain(clears.into_iter().map(|id| (id, "")))
+                {
+                    push_u32(&mut buf, id);
+                    push_str(&mut buf, list);
+                }
+            }
+        }
         self.delta_buf = buf;
     }
 }
