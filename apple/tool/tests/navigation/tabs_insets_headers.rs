@@ -251,6 +251,30 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "native Back did not follow the UIKit transition",
         ),
         (
+            "drop-second-swipe",
+            "let hidden = barHidden(previous, depth: entries.count - 1)",
+            "let hidden = barHidden(previous, depth: entries.count - 1)\n    guard nav.isNavigationBarHidden != hidden else { return }",
+            "a second cancelled Back lost its bar",
+        ),
+        (
+            "overwrite-new-transition",
+            "deferPendingNavigationBarHidden(\n                  self, outlet: outlet, column: 0, hidden: restoreHidden)",
+            "false",
+            "a cancelled Back overwrote a new transition",
+        ),
+        (
+            "write-replaced-modal",
+            "controllers[top.visit] === nav.topViewController",
+            "modal || controllers[top.visit] === nav.topViewController",
+            "a cancelled presentation changed a replaced modal stack",
+        ),
+        (
+            "forget-cancel-visit",
+            "guard let page, page.visit == origin.visit else { return }",
+            "guard let page = page.map({ _ in origin }) else { return }",
+            "cancelled Back revived an obsolete bar",
+        ),
+        (
             "inherit-modal-owner",
             "controllers[top.visit] === nav.topViewController",
             "from === nav.topViewController",
@@ -266,7 +290,7 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "restore-hidden-edge",
             "if !hidden { restoreBarEdge(nav) }",
             "restoreBarEdge(nav)",
-            "cancelled Back missed the restored scroll edge",
+            "cancelled Back requested a hidden scroll edge",
         ),
         (
             "early-cancelled-bar",

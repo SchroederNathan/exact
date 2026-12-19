@@ -435,10 +435,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           snapshot != nil, !installing
         else { return }
         // A presentation can lend us its coordinator. Its source need not be a page in this stack.
-        if cancelled, !modal {
-          guard let top = primaryPopEntries(key).last,
-            controllers[top.visit] === nav.topViewController
-          else { return }
+        if cancelled {
+          let top =
+            modal
+            ? modalEntryGroups().first { $0.group == key }?.entries.last
+            : primaryPopEntries(key).last
+          guard let top, controllers[top.visit] === nav.topViewController else { return }
         }
         if !cancelled, transitionAwaitsBack(nav, from: from, to: to) { return }
         UIView.performWithoutAnimation {

@@ -397,8 +397,7 @@ extension SessionView {
       let previous = entries.dropLast().last, controllers[previous.visit] === page
     else { return }
     let hidden = barHidden(previous, depth: entries.count - 1)
-    guard nav.isNavigationBarHidden != hidden else { return }
-    // The stack can leave its tab before a cancelled swipe returns to the departing page.
+    // A second swipe can start while UIKit still shows the first swipe’s destination bar.
     if let change = nav.transitionCoordinator, change.initiallyInteractive || change.isInteractive {
       guard let from = change.viewController(forKey: .from), let origin = entries.last,
         change.animate(
@@ -417,6 +416,12 @@ extension SessionView {
                 : self.snapshot?.entries.first { $0.visit == origin.visit }
               guard let page, page.visit == origin.visit else { return }
               let restoreHidden = self.barHidden(page, depth: nav.viewControllers.count)
+              if self.navigation[outlet] === nav,
+                deferPendingNavigationBarHidden(
+                  self, outlet: outlet, column: 0, hidden: restoreHidden)
+              {
+                return
+              }
               if nav.isNavigationBarHidden != restoreHidden {
                 nav.setNavigationBarHidden(restoreHidden, animated: false)
               }
@@ -426,7 +431,9 @@ extension SessionView {
           })
       else { return }
     }
-    nav.setNavigationBarHidden(hidden, animated: animated)
+    if nav.isNavigationBarHidden != hidden {
+      nav.setNavigationBarHidden(hidden, animated: animated)
+    }
   }
 
   @discardableResult private func bindChromeBackItem(
@@ -818,32 +825,20 @@ extension SessionView {
     remountReleasedReadoutsHook(self, s)
   }
 }
-@inline(__always)
 private func projectNativeNavigationItem<T: UIView>(_: T, _: UIViewController) {}
-@inline(__always)
-private func restoreBarEdge<T: UIViewController>(_: T) {}
-@inline(__always)
-private func tabBarContentRectHook<T: UIView>(_: T) -> CGRect? { nil }
-@inline(__always)
-private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
-@inline(__always)
-private func inspectorChrome<T: UIView>(_: T) -> (UINavigationController, ExactSceneEntry)? { nil }
-@inline(__always)
-private func deferPendingNavigationBarHidden<T: UIView>(
-  _: T, outlet: UInt32, column: UInt32, hidden: Bool
+private func restoreBarEdge(_: some UIViewController) {}
+private func tabBarContentRectHook(_: some UIView) -> CGRect? { nil }
+private func scheduleModalBoundsSyncHook(_: some UIView) {}
+private func inspectorChrome(_: some UIView) -> (UINavigationController, ExactSceneEntry)? { nil }
+private func deferPendingNavigationBarHidden(
+  _: some UIView, outlet: UInt32, column: UInt32, hidden: Bool
 ) -> Bool { false }
-@inline(__always)
-private func deferPendingModalBarHidden<T: UIView>(_: T, group: UInt32, hidden: Bool) -> Bool {
+private func deferPendingModalBarHidden(_: some UIView, group: UInt32, hidden: Bool) -> Bool {
   false
 }
-@inline(__always)
-private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
-{}
-@inline(__always) private func searchDetailRoot<T: UINavigationController>(_: T)
-  -> UIViewController?
-{
-  nil
+private func refreshInspectorPaint(_: some UIView, _: UINavigationController, _: ExactSceneEntry?) {
 }
+private func searchDetailRoot(_: some UINavigationController) -> UIViewController? { nil }
 
 @MainActor
 func syncBlankLargeTitle(_ host: SessionView, _ c: UIViewController, _ node: UInt32) {
@@ -859,16 +854,10 @@ func syncBlankLargeTitle(_ host: SessionView, _ c: UIViewController, _ node: UIn
     if c.navigationItem.largeTitle != large { c.navigationItem.largeTitle = large }
   }
 }
-@inline(__always) private func arrangementOwnsBar<T: UIView>(_: T, _: UIViewController) -> Bool {
-  false
-}
 @MainActor @inline(__always) private func chromeReadoutRoute<T>(_: T, _: UInt32, _: Snapshot)
   -> UInt32?
 { nil }
-@MainActor @inline(__always) private func chromeReadoutCacheEnabled<T: AnyObject>(_: T) -> Bool {
-  false
-}
-@MainActor @inline(__always) private func remountReleasedReadoutsHook<T: UIView>(_: T, _: Snapshot)
-{}
-@MainActor @inline(__always)
-private func nativeRootScrollView<T: UIView>(_: T, _: UIView?) -> UIScrollView? { nil }
+private func arrangementOwnsBar(_: some UIView, _: UIViewController) -> Bool { false }
+@MainActor private func chromeReadoutCacheEnabled(_: some AnyObject) -> Bool { false }
+@MainActor private func remountReleasedReadoutsHook(_: some UIView, _: Snapshot) {}
+@MainActor private func nativeRootScrollView(_: some UIView, _: UIView?) -> UIScrollView? { nil }
