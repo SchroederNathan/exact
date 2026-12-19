@@ -1,4 +1,4 @@
-check = "env RUSTFLAGS='--cfg exact_native --cfg exact_android_canvas --cfg exact_typography --cfg exact_canvas_images --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --lib gestures::tests::layout_pan && env RUSTFLAGS='--cfg exact_native --cfg exact_android_canvas --cfg exact_typography --cfg exact_canvas_images --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test defect_pointer_occlusion -- --include-ignored --nocapture"
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_android_canvas --cfg exact_typography --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --lib gestures::tests::layout_pan && env RUSTFLAGS='--cfg exact_native --cfg exact_android_canvas --cfg exact_typography --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test defect_pointer_occlusion -- --include-ignored --nocapture"
 hourly_seconds = 25.0
 
 gate = false
@@ -7,7 +7,7 @@ daily = true
 platform = "macos"
 
 package = "exact-android"
-builds = "Build the Android canvas session with native pan and image error delivery and compile its three hit-test mutations for the JVM."
+builds = "Build the Android canvas session with native pan delivery and compile its three hit-test mutations for the JVM."
 requires = [
     "command -v java",
     'test -f "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}/platforms/android-36/android.jar"',
@@ -16,4 +16,4 @@ requires = [
 
 paths = ["android/hybrid", "engine/core-engine/src"]
 
-reason = "Replay session updates in the Android canvas. Refuse hits through an opaque cover, beyond a viewport or on a covered route. Finish an interrupted pan only on its original mount. Deliver only errors for the current bitmap after due work."
+reason = "Replay session updates in the Android canvas. Refuse hits through an opaque cover, beyond a viewport or on a covered route. Finish an interrupted pan only on its original mount."

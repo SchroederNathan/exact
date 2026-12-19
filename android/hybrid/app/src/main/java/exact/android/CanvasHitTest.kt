@@ -3,6 +3,8 @@ package exact.android
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal typealias ListLanding = () -> Pair<Float, Float>?
+
 internal data class CanvasHitResult(
     var pressableId: Int = 0,
     var pressableGen: Int = 0,
@@ -17,6 +19,7 @@ internal data class CanvasHitResult(
     val gestures: ArrayList<Int> = ArrayList(4),
 ) : CanvasHitState() {
     var nativeViewId: Int = 0
+    var videoTap: VideoTouch? = null
     var hitAny: Boolean = false
 
     fun press(node: SceneNode, sx: Float, sy: Float, nx: Float, ny: Float, height: Float) {
@@ -31,10 +34,15 @@ internal data class CanvasHitResult(
     }
 
     private var axes = 3
-    private class Candidate(val id: Int, val generation: Int, val axes: Int) {
+    private class Candidate(node: SceneNode, val axes: Int) {
+        val id = node.id
+        private val generation = node.generation
+        private val token = node.inputIdentity()
+        fun live(node: SceneNode) = node.generation == generation && node.inputToken === token &&
+            node.isScrollable && !node.inert
         fun scroller(scene: SceneState, axis: Int): SceneNode? {
             if (axes and axis == 0) return null
-            return scene.nodes[id]?.takeIf { it.generation == generation && it.isScrollable && !it.inert }
+            return scene.nodes[id]?.takeIf { live(it) && !scene.isHiddenByCoverOrInert(id) }
         }
     }
     private val candidates = ArrayList<Candidate>(2)
@@ -60,13 +68,19 @@ internal data class CanvasHitResult(
         if (!node.isScrollable || axes == 0) return
         if (axes == ExactCanvasView.SCROLL_AXIS_X && !node.canScrollX) return
         if (axes == ExactCanvasView.SCROLL_AXIS_Y && !node.canScrollY) return
-        candidates.add(Candidate(node.id, node.generation, axes))
+        candidates.add(Candidate(node, axes))
         scrollables.add(node.id)
         if (scrollId == 0) scrollId = node.id
     }
 
+    var landing: ListLanding? = null
+    fun trackScroll(node: SceneNode, end: ListLanding) {
+        landing = end
+        candidates.add(Candidate(node, 3))
+    }
+
     fun live(scene: SceneState, id: Int) =
-        candidates.any { it.id == id && scene.nodes[id]?.generation == it.generation }
+        candidates.any { it.id == id && scene.nodes[id]?.let(it::live) == true }
 
     fun choose(scene: SceneState, dx: Float, dy: Float): ExactCanvasView.ScrollAxisLock {
         val axis = if (horizontalDrag(dx, dy)) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
@@ -235,6 +249,22 @@ private fun hitTestNode(
         }
     }
     if (node.inert || !inside || node.isPointerNone) return false
+    if (EXACT_VIDEO_CONTROLS_ENABLED && node.kind == KIND_VIDEO && !node.isDisabled) {
+        val controls = scene.videoControls?.invoke(node.id)
+        if (controls != null && pointInsideRoundedNativeNode(node, nx, ny, effH)) {
+            // Only the visible bar takes the native stream. Keep body drags on
+            // the canvas even if scrolling retires the player before release.
+            if (controls.hitsBar(effH - ny)) {
+                out.nativeViewId = node.id
+            } else {
+                out.videoTap = controls
+                out.press(node, sx, sy, nx, ny, effH)
+            }
+            out.hitAny = true
+            out.include(node)
+            return true
+        }
+    }
     if (EXACT_NATIVE_VIEWS_ENABLED && nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW && node.shownWidth > 0f && effH > 0f) {
         if (!pointInsideRoundedNativeNode(node, nx, ny, effH)) return false
         if (!node.isDisabled) out.nativeViewId = node.id
@@ -243,7 +273,8 @@ private fun hitTestNode(
         return true
     }
     if (!node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
-        node.bgColor == 0 && (!node.isPressable || node.isDisabled) && node.hitPolicy == 0) return false
+        node.bgColor == 0 && (!EXACT_GRADIENTS_ENABLED || !scene.gradients.isPainted(node.id)) &&
+        (!node.isPressable || node.isDisabled) && node.hitPolicy == 0) return false
     if (EXACT_NATIVE_VIEWS_ENABLED && nativeViewsEnabled &&
         !node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
         (!node.isPressable || node.isDisabled) && node.hitPolicy == 0 &&

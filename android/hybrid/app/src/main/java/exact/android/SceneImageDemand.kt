@@ -4,9 +4,6 @@ import exact.android.images.ImageDemandSpec
 import exact.android.images.ImageStore
 import kotlin.math.ceil
 
-internal const val IMAGE_ERROR = 38
-internal const val HAS_IMAGE_ERRORS = exact.android.images.HAS_IMAGE_ERRORS
-
 /**
  * Computes live image demand specs from [SceneState], assigning HIGH priority to nodes intersecting
  * the visible viewport (plus 40 dp edge margin) and NORMAL priority to mounted lookahead rows
@@ -21,16 +18,16 @@ internal fun syncSceneImageDemands(
     isDialogOpen: (Int) -> Boolean = { false },
 ) {
     if (scene.imageNodesByUrl.isEmpty()) {
-        images.syncSceneNodes(emptyList(), scene)
+        images.syncSceneNodes(emptyList())
         return
     }
     val specs = ArrayList<ImageDemandSpec>(scene.imageNodesByUrl.size)
     for ((url, ids) in scene.imageNodesByUrl) {
-        if (url.isEmpty() || url.startsWith("exact-vec:")) continue
+        if (url.isEmpty() || (!IMAGE_EVENTS && url.startsWith("exact-vec:"))) continue
         for (id in ids) {
             val n = scene.nodes[id] ?: continue
-            if (n.kind != KIND_IMAGE || n.imageUrl != url) continue
-            if (n.isCovered || (n.isDialogRoot && !isDialogOpen(id)) || n.width <= 0f || n.height <= 0f) continue
+            if (n.isCovered || (n.isDialogRoot && !isDialogOpen(id))) continue
+            if (!IMAGE_EVENTS && (n.width <= 0f || n.height <= 0f)) continue
             var absX = if (n.isDialogRoot) 0f else n.x + (scene.columnOf(id)?.colX ?: 0f)
             var absY = if (n.isDialogRoot) 0f else n.y
             var hidden = false
@@ -39,7 +36,8 @@ internal fun syncSceneImageDemands(
             var depth = 0
             while (pid != 0 && depth < MAX_SCENE_DEPTH) {
                 val p = scene.nodes[pid]
-                if (p == null || p.isCovered || p.opacity <= 0f) {
+                // A load handler can reveal a parent whose opacity starts at zero.
+                if (p == null || p.isCovered || (!IMAGE_EVENTS && p.opacity <= 0f)) {
                     hidden = true
                     break
                 }
@@ -78,11 +76,12 @@ internal fun syncSceneImageDemands(
                     url = url,
                     widthPx = ceil(n.width * density).toInt(),
                     heightPx = ceil(n.height * density).toInt(),
+                    fit = n.objectFit,
                     priority = if (visible) HTTP_PRIORITY_HIGH else HTTP_PRIORITY_NORMAL,
-                    node = n,
                 ),
             )
+            if (IMAGE_EVENTS) specs.last().captureImageNode(id)
         }
     }
-    images.syncSceneNodes(specs, scene)
+    images.syncSceneNodes(specs)
 }

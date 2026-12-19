@@ -350,7 +350,7 @@ fn production_seeded_faults_do_not_grow() {
 fn retired_swift_seeds_have_full_out_of_band_parity() {
     use std::collections::{BTreeMap, BTreeSet};
 
-    const EXPECTED_RETIRED_SEED_COUNT: usize = 240;
+    const EXPECTED_RETIRED_SEED_COUNT: usize = 241;
 
     fn verify_parity(table: &serde_json::Value, swift_dir: &Path) -> Result<usize, String> {
         let retired: Vec<String> = table["retired_seeds"]
@@ -476,6 +476,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "DeleteDismissal.swift",
         "LinkOffer.swift",
         "FieldKeys.swift",
+        "MarkdownMenu.swift",
         "SessionChain.swift",
         "NativeChain.swift",
         "ViewGeometry.swift",
@@ -529,7 +530,10 @@ fn cover_saves_scroll_attachment_before_resize_without_inset_padding() {
         .split_once("guard scroll.contentSize != size else { return }")
         .unwrap();
     let (before, _) = resize.split_once("scroll.contentSize = size").unwrap();
-    let guard = "if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }";
+    let guard = concat!(
+        "if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) { ",
+        "positions[id] = .init(scroll, sameChildren: oldChildren[id] == nil) }"
+    );
     let captures = |s: &str| {
         s.split_whitespace()
             .collect::<Vec<_>>()
@@ -538,6 +542,7 @@ fn cover_saves_scroll_attachment_before_resize_without_inset_padding() {
     };
     assert!(captures(before));
     assert!(!captures(&before.replace("scrollInsets.cover || ", "")));
+    assert!(!captures(&before.replace("oldChildren[id] == nil", "true")));
 }
 
 #[test]
@@ -552,8 +557,8 @@ fn chat_list_recycling_ime_keyboard_and_live_region_guards_hold() {
     for (name, src, needle) in [
         ("RowRecycle.swift", recycle, "resetRecycledVector("),
         ("RowRecycle.swift", recycle, "resetRecycledInput("),
-        ("RowRecycle.swift", recycle, "enqueueRecycledArchetype("),
-        ("RowRecycle.swift", recycle, "dequeueRecycledArchetype("),
+        ("RowRecycle.swift", recycle, "poolRemovedView("),
+        ("RowRecycle.swift", recycle, "takePooledView("),
         ("Host.swift", vectors, "func resetRecycledVector("),
         ("Field.swift", field, "func resetRecycledInput("),
         ("Field.swift", field, "markedTextRange != nil"),
@@ -738,14 +743,6 @@ fn apple_off_main_lookup_scroll_priority_backoff_and_transport_invariants_hold_1
         let bin = out_dir.join("check");
         // Compile standalone Darwin host binary exercising ImageDecodeScheduler, ImageFailureBackoff,
         // classifyImagePriority, and ImageDiskCache's lock-bounded off-main lookup queue directly.
-        let disk_src = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("image-pipeline/ImageDiskCache.swift"),
-        )
-        .unwrap();
-        let sched_src = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("image-pipeline/ImageDecodeScheduler.swift"),
-        )
-        .unwrap();
         let exls_helper = carrier
             .split("    private static func isAllowedExlsURL(")
             .nth(1)
@@ -754,18 +751,28 @@ fn apple_off_main_lookup_scroll_priority_backoff_and_transport_invariants_hold_1
         let exls_src = format!("import Foundation\nfunc isAllowedExlsURL({exls_helper}");
         // Keep only the platform-agnostic parts of ImageDiskCache (above decodeImage which imports UIKit)
         // and ImageDecodeScheduler (above extension ImageLoader.Flight) so it compiles cleanly on macOS.
-        let disk_core = disk_src
+        let disk_core = disk
             .replace("import UIKit\n", "")
             .split("  static func decodeImage(")
             .next()
             .unwrap()
             .to_owned()
             + "  static func decodeExic(_ raw: Data) -> CachedEntry? {\n"
-            + disk_src
+            + disk
                 .split("  static func decodeExic(_ raw: Data) -> CachedEntry? {\n")
                 .nth(1)
-                .unwrap();
-        let sched_core = sched_src
+                .unwrap()
+            + r#"
+extension ImageDiskCache {
+  func withPausedWrites(_ body: () -> Void) {
+    io.suspend()
+    defer { io.resume() }
+    body()
+    lookupQueue.sync(flags: .barrier) {}
+  }
+}
+"#;
+        let sched_core = sched
             .split("extension ImageLoader.Flight {")
             .next()
             .unwrap();
@@ -856,6 +863,20 @@ for i in 0..<20 {
 precondition(group.wait(timeout: .now() + 5) == .success, "lookupAsync timed out")
 precondition(!sawMain, "lookupAsync callback ran on main thread!")
 precondition(hits == 10, "expected 10 cache hits, got \(hits)")
+let replacement = Data("new-bytes".utf8)
+let unrelated = DispatchGroup()
+cache.withPausedWrites {
+  cache.store(url, response: resp, data: replacement)
+  group.enter()
+  cache.lookupAsync(url) { entry in
+    precondition(entry?.data == replacement, "lookup overtook a pending write")
+    group.leave()
+  }
+  unrelated.enter()
+  cache.lookupAsync(other) { _ in unrelated.leave() }
+  precondition(unrelated.wait(timeout: .now() + 5) == .success, "unrelated lookup waited for a write")
+}
+precondition(group.wait(timeout: .now() + 5) == .success, "lookup did not resume after write")
 let small = ImageDiskCache(partition: "small", maxBytes: 1024, baseDirectory: base)
 for i in 0..<2 {
   small.storeSync(url.appendingPathComponent("\(i)"), response: resp, data: Data(count: 480))
@@ -970,6 +991,10 @@ print("OK_1240_005")
         let compile = Command::new("xcrun")
             .args([
                 "swiftc",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/image-pipeline/ImagePixels.swift"
+                ),
                 out_dir.join("Disk.swift").to_str().unwrap(),
                 out_dir.join("Sched.swift").to_str().unwrap(),
                 out_dir.join("Exls.swift").to_str().unwrap(),

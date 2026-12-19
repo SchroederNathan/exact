@@ -1,29 +1,35 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_dynamic_host)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_selection)");
+    println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
+    println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
     println!("cargo:rustc-check-cfg=cfg(exact_dialogs)");
-    let has = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
-    let std = !has("CORE_NO_STD");
-    let android = has("ANDROID_CANVAS");
-    let dynamic = !has("CORE_PRODUCT");
-    let images = android && has("CANVAS_IMAGES");
-    let errors = images && (dynamic || has("CANVAS_IMAGE_ERRORS"));
-    let back = has("BACK_FENCE") || has("DIALOGS");
-    for (flag, enabled) in [
-        ("exact_canvas_pans", android && dynamic),
-        ("exact_canvas_image_errors", images && dynamic),
-        ("exact_back_fence_active", std && back),
-        (
-            "exact_dispatch_receipt",
-            std && (back || errors || android && (dynamic || has("CANVAS_PANS"))),
-        ),
-    ] {
-        println!("cargo:rustc-check-cfg=cfg({flag})");
-        if enabled {
-            println!("cargo:rustc-cfg={flag}");
-        }
+    println!("cargo:rustc-check-cfg=cfg(exact_canvas_pans)");
+    println!("cargo:rustc-check-cfg=cfg(exact_dispatch_receipt)");
+    let enabled = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
+    let no_std = enabled("CORE_NO_STD");
+    let dynamic = !no_std && !enabled("CORE_PRODUCT");
+    if dynamic {
+        println!("cargo:rustc-cfg=exact_dynamic_host");
+    }
+    // The general AppKit engine accepts every plan. Release archives select their handlers.
+    if dynamic && enabled("HOST_APPKIT") && enabled("NATIVE") {
+        println!("cargo:rustc-cfg=exact_mac_selection");
+    }
+    let dynamic_pans = dynamic && enabled("ANDROID_CANVAS");
+    if dynamic_pans {
+        println!("cargo:rustc-cfg=exact_canvas_pans");
+    }
+    let back = enabled("BACK_FENCE") || enabled("DIALOGS");
+    if !no_std && back {
+        println!("cargo:rustc-cfg=exact_back_fence_active");
+    }
+    if !no_std && (back || dynamic_pans || enabled("CANVAS_PANS")) {
+        println!("cargo:rustc-cfg=exact_dispatch_receipt");
     }
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(output.join("sides_visit.rs"), sides_visit()).unwrap();
@@ -59,6 +65,8 @@ fn sides_visit() -> String {
                 Some("vectors") => "#[cfg(exact_vectors)] ".into(),
                 Some("sdui") => "#[cfg(any(not(target_os = \"android\"), exact_sdui))] ".into(),
                 Some("tier2_text") => "#[cfg(exact_tier2_text)] ".into(),
+                Some("audio") => "#[cfg(exact_audio)] ".into(),
+                Some("hatches") => "#[cfg(exact_hatches)] ".into(),
                 Some(other) => panic!("map the scene feature {other} to its selection"),
             }
         };

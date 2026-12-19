@@ -277,8 +277,8 @@ pub fn decode_native_views_tail(slice: &[u8]) -> Option<NativeViewTail> {
     // A node can occur at most once, even across the two lists.
     let mut seen = BTreeSet::new();
     let mut unique = |id| seen.insert(id).then_some(id);
-    let removals = r.rows(4, |r| unique(r.word()?))?;
-    let upserts = r.rows(12, |r| {
+    let removals = r.rows(4, 1024, |r| unique(r.word()?))?;
+    let upserts = r.rows(12, 1024, |r| {
         Some(NativeViewTailRow {
             node: unique(r.word()?)?,
             tag: r.text()?,

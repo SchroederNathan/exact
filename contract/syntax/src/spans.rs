@@ -117,6 +117,7 @@ leaves!(
 
 impl VisitSpans for VNextSyntax {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
+        self.api_settings.visit_spans(visit);
         for expr in self.prop_defaults.values_mut() {
             expr.visit_spans(visit);
         }
@@ -269,7 +270,7 @@ structs! {
     ResourcePages { cursor, cursor_ty, page, params, prev, next, max_pages, span }
     ResourceEach { item, list, key, span }
     Placeholder { source, args, span }
-    MutationDecl { name, shape, mode, refreshes, then, span }
+    MutationDecl { name, shape, mode, refreshes, then, failed, span }
     Param { name, ty, span }
     Action { name, params, requires, body, span }
     Task { name, kind, gate, key, timer, options, span }

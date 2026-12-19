@@ -59,6 +59,10 @@ Without one of the two, a reviewer refuses the change.
   `host/web/`, `host/web-capabilities/`, `markdown/editor/`, and exact2-only `tools/browser/`
   scripts): `8f99fc310` (shared `web/serve/`, `web/motion/`, `store/collection-host/typed-slab.js`,
   `modules/web/`, and `tools/browser/` browser/schema/test helpers remain).
+- **Server rendering of web routes at request time** (LLP 1153.004, LLP 1207 D8).
+  No shipping app needs it. Reopen when a shipping app declares a `render=request` route
+  and names its serving entry point and a delivery date. Static publication keeps serving
+  the route's shell.
 - **Further investment in Thin Hermes** (`js/hermes`, `js/hermes-sys`, `tools/hermes-thin`). Retired
   in favor of `ibex3` behind `js/api` (LLP 1207 D3, LLP 1208).
 - **The earlier custom JavaScript prototype** (`js/vm`, `js/builtins`, LLP 1189) and W3 interim
@@ -112,7 +116,17 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-18)
+## Recorded beta waivers (2026-12-04, amended 2026-12-19)
+
+- **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
+  Granted on 2026-12-18 under the owner's delegation for this backlog run,
+  pending the owner's ratification. Refuse `persist` on routed web pages
+  with an account operation until restoration can prove that the draft
+  belongs to the confirmed login. A draft can contain a private reply.
+
+- **Mutation failure handlers** (LLP 1217.000 D4, LLP 1172.013 E11), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The waiver covers only `on failed(e)` on mutations. Answers keep `then`.
+  Cancellation arms and sending the same mutation from its handler remain deferred.
 
 - **Live decimal numbers on the web** (LLP 1172.011 E1 and E10). Granted
   on 2026-12-18 under the owner's delegation for the backlog run, pending
@@ -120,12 +134,23 @@ Without one of the two, a reviewer refuses the change.
   in the default `en-US` locale. Explicit fraction digits, other styles and
   other format locales remain deferred for live calls.
 
+- **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The food log settings screen can call `deliveryCheck()` when the app
+  links signed delivery. It reads the result through `exactDelivery()`.
+  The host keeps the installed origin and the next-launch policy.
+
 - **Request counts and header presence in authored tests** (LLP 1172.025.000 §1.1). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
   owner's ratification. A hostless test may count HTTP requests by URL
   prefix and optional method from its first launch and check for a header
   name on the last match. The waiver covers only these assertions in the
   test syntax and driver. Header values remain inaccessible.
+
+- **Fixed card insets in inset-grouped lists** (LLP 1245.000 S3 and LLP 1263.004 D6),
+  granted 2026-12-18 under the owner's delegation, pending ratification.
+  The two-column meal editor in the interactions guide uses a literal
+  `cardInset` to keep rounded cards within the panel’s own margins. Automatic
+  insets remain the default.
 
 - **Accessible names in hostless tests** (LLP 1172.025.000 §1.3). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
@@ -178,6 +203,10 @@ Without one of the two, a reviewer refuses the change.
 - **Runtime-directed Vulkan creation and borrowed presentation** (owner waiver,
   LLP 1187.003). Each operation is a separate opt-in for the external OpenXR
   host. Exact owns the device and queue, and the host owns the presentation images.
+
+- **UIKit Markdown selection menu** (LLP 1207 D8, LLP 1253.000 D5, waiver granted 2026-12-19).
+  Only an already admitted writable Markdown field may offer Format actions
+  in the selection menu. These actions use the same edit path as AppKit.
 
 - **UIKit transition choices** (LLP 1207 D8, LLP 1172.012 E1), granted 2026-12-18 under the owner's delegation, pending ratification.
   The food-log voice control fixture selects a duration and easing for each
@@ -308,6 +337,14 @@ Without one of the two, a reviewer refuses the change.
   (`ExactModule` / `ExactNativeInstance` / `NativeViewHost`), plus pay-for-use Web `<video>` /
   `<audio>` playback, media events, local asset hashing, and gallery/route transition pause/cleanup,
   preserving `+0 B` on `apps/hello` (`P9`) and session-scoped isolation (`P12`).
+- **Cross-platform background tasks (`@exact/background`, `background_tasks` manifest, and host adapters)**
+  ([LLP 1266.003](../llp/1266.003-background-launch-and-ownership.rfc.md) D1–D5; owner waiver
+  2026-12-18): extends `@exact/background` beyond the Notes durable outbox wake (`LLP 1209.003` D2)
+  with single-source `background_tasks` manifest declarations, opt-in iOS pre-scene
+  `BGTaskScheduler` registration and bundled zero-argument handler dispatch, Android `WorkManager`
+  scheduling, macOS `NSBackgroundActivityScheduler` coordination, and the Windows/Linux
+  `AppBackgroundScheduler` / `DesktopBackgroundHost` state machine, preserving `+0 B` and zero
+  background plist keys or symbols on plain apps (`P9`, `P12`).
 
 ## Named debt carried past M2
 

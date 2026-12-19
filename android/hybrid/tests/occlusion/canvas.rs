@@ -73,8 +73,10 @@ impl Canvas {
             let mut mutated = body.replacen(from, to, 1);
             if name == "exposed" {
                 // A covered route is also inert, including during parent hit assignment.
-                assert_eq!(mutated.matches("node.inert").count(), 3);
-                mutated = mutated.replace("node.inert", "false");
+                for check in ["if (node.inert &&", "if (!node.inert)", "if (node.inert ||"] {
+                    assert_eq!(mutated.matches(check).count(), 1, "{check}");
+                    mutated = mutated.replacen(check, &check.replace("node.inert", "false"), 1);
+                }
             }
             let package = format!("package exact.android.{name}\nimport exact.android.*");
             fs::write(&staged, format!("{package}\n{mutated}")).unwrap();

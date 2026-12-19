@@ -1,20 +1,27 @@
 //! Plan-level capability predicates shared across build tools and `exact-core-link` (`P9`).
 
 use crate::style::paint_values::{active_text, has_style_value, literal_none, TRANSLATIONS};
-use exact_kernel_style::generated::{NodeType, PropId, StyleId};
-use exact_plan::{BindingKind, BindingsRow, EventKind, Opcode, Plan, Value};
+use exact_kernel_style::StyleId;
+use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, Value};
 
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
 pub fn plan_uses_images(p: &Plan) -> bool {
-    p.nodes.iter().any(|n| n.node_type == NodeType::Image as u8)
-}
-
-pub fn image_events(p: &Plan) -> impl Iterator<Item = EventKind> + '_ {
     p.nodes
         .iter()
-        .filter(|n| n.node_type == NodeType::Image as u8)
-        .flat_map(|n| n.handlers.iter())
-        .map(|h| p.handler(h).event)
+        .any(|n| n.node_type == exact_kernel_style::generated::NodeType::Image as u8)
+}
+
+/// Only image listeners select the canvas result queue. Native views have their own load events.
+pub fn plan_uses_image_events(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| {
+        n.node_type == exact_kernel_style::generated::NodeType::Image as u8
+            && n.handlers.iter().any(|id| {
+                matches!(
+                    p.handler(id).event,
+                    exact_plan::EventKind::Load | exact_plan::EventKind::Error
+                )
+            })
+    })
 }
 
 /// Whether `p` declares >= 2 `tab` routes and may mount a native root `role="tablist"`
@@ -24,6 +31,7 @@ pub fn image_events(p: &Plan) -> impl Iterator<Item = EventKind> + '_ {
 /// Conservative for dynamic roles/sources and repeated `for`-generated tab templates so a
 /// build never omits `TabBarHost.swift` when the engine projects `Table::TabBar`.
 pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
+    use exact_kernel_style::generated::{NodeType, PropId};
     if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
         return false;
     }
@@ -101,6 +109,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
 /// Whether `p` declares any active `backgroundMaterial`, `glassGroup`, `glassInteractive`,
 /// `-exact-glass-tint`, or `buttonStyle` binding (`LLP 1053.000`, `LLP 1069.011`).
 pub fn plan_uses_material(p: &Plan) -> bool {
+    use exact_kernel_style::generated::PropId;
     let is_active_material = |name: &str| exact_kernel_style::generated::material(name).is_some();
     let is_active_button_style =
         |name: &str| exact_kernel_style::generated::button_style(name).is_some();
@@ -178,7 +187,9 @@ pub fn plan_uses_window_commands(p: &Plan) -> bool {
 /// Host commands share one ordered drain (LLP 1258.001 D3).
 pub fn plan_uses_host_commands(p: &Plan) -> bool {
     exact_core_plan::any_command(p, |name, argc| {
-        name == "setScheme" || field_command(name, argc) || window_command(name, argc)
+        matches!(name, "setScheme" | "setSelectionRange" | "removeAllRanges")
+            || field_command(name, argc)
+            || window_command(name, argc)
     })
 }
 
@@ -194,23 +205,23 @@ pub fn plan_uses_open_window(p: &Plan) -> bool {
 
 /// Whether `p` declares any `color-scheme` binding (`Table::ColourScope` scheme override).
 pub fn plan_uses_color_scheme(p: &Plan) -> bool {
-    declares_style(p, StyleId::ColorScheme)
+    let color_scheme = exact_kernel_style::StyleId::ColorScheme as u16;
+    p.bindings
+        .iter()
+        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == color_scheme)
 }
 
 /// Whether `p` declares any `accent-color` binding (`Table::ColourScope` accent override).
 pub fn plan_uses_accent_color(p: &Plan) -> bool {
-    declares_style(p, StyleId::AccentColor)
-}
-
-fn declares_style(p: &Plan, id: StyleId) -> bool {
+    let accent_color = exact_kernel_style::StyleId::AccentColor as u16;
     p.bindings
         .iter()
-        .any(|b| b.kind == BindingKind::Style && b.id == id as u16)
+        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == accent_color)
 }
 
 fn each_expanded(p: &Plan, b: &BindingsRow, value: &Value, check: impl Fn(&Value) -> bool) -> bool {
     use exact_kernel_style::style::metrics;
-    if !b.written && value.as_str().and_then(metrics::named).is_some() {
+    if !b.written && value.as_str().and_then(metrics::sheet).is_some() {
         return crate::METRIC_COLUMNS.iter().all(|&column| {
             crate::style::in_column(p, b, value, column)
                 .as_ref()
@@ -435,18 +446,14 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
             let Some(sid) = StyleId::from_bit(u32::from(b.id)) else {
                 continue;
             };
-            let set_style =
-                |side: usize, can_draw: &mut [bool; 4], always_inset: &mut [bool; 4]| {
-                    can_draw[side] = !all_closed(p, &b, &border_style_value_silent);
-                    // `eligibility::tree_gaps` (`!role_paint`) recognizes `inset` only from static
-                    // literal border-style bindings (`BoxStyle::inspect`).
-                    always_inset[side] = exact_core_plan::binding_literal_value(p, &b)
-                        .is_some_and(|v| border_style_value_inset(&b, &v));
-                };
-            let set_color = |side: usize,
-                             always_lit: &mut [bool; 4],
-                             lit_or_cur: &mut [bool; 4],
-                             role_free: &mut [bool; 4]| {
+            let mut set_style = |side: usize| {
+                style_can_draw[side] = !all_closed(p, &b, &border_style_value_silent);
+                // `eligibility::tree_gaps` (`!role_paint`) recognizes `inset` only from static
+                // literal border-style bindings (`BoxStyle::inspect`).
+                style_always_inset[side] = exact_core_plan::binding_literal_value(p, &b)
+                    .is_some_and(|v| border_style_value_inset(&b, &v));
+            };
+            let mut set_color = |side: usize| {
                 let all = |allow_identical, check: &dyn Fn(&BindingsRow, &Value) -> bool| {
                     exact_core_plan::binding_closed_values_with::<{ crate::STYLE_CHOICES }>(
                         p,
@@ -456,10 +463,11 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                     )
                     .is_some()
                 };
-                always_lit[side] = all(false, &border_color_value_literal);
-                lit_or_cur[side] =
-                    always_lit[side] || all(true, &border_color_value_literal_or_current);
-                role_free[side] = lit_or_cur[side] || all(true, &border_color_value_role_free);
+                color_always_literal[side] = all(false, &border_color_value_literal);
+                color_literal_or_current[side] =
+                    color_always_literal[side] || all(true, &border_color_value_literal_or_current);
+                color_role_free[side] =
+                    color_literal_or_current[side] || all(true, &border_color_value_role_free);
             };
             match sid {
                 StyleId::TextColor => {
@@ -470,18 +478,10 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                             each_expanded(p, &b, &v, |ev| text_color_value_literal(&b, ev))
                         });
                 }
-                StyleId::BorderStyleTop => {
-                    set_style(0, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderStyleRight => {
-                    set_style(1, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderStyleBottom => {
-                    set_style(2, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderStyleLeft => {
-                    set_style(3, &mut style_can_draw, &mut style_always_inset)
-                }
+                StyleId::BorderStyleTop => set_style(0),
+                StyleId::BorderStyleRight => set_style(1),
+                StyleId::BorderStyleBottom => set_style(2),
+                StyleId::BorderStyleLeft => set_style(3),
                 StyleId::BorderWidthTop => {
                     width_can_draw[0] = !border_width_literal_zero(&b);
                 }
@@ -494,30 +494,10 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                 StyleId::BorderWidthLeft => {
                     width_can_draw[3] = !border_width_literal_zero(&b);
                 }
-                StyleId::BorderColorTop => set_color(
-                    0,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
-                StyleId::BorderColorRight => set_color(
-                    1,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
-                StyleId::BorderColorBottom => set_color(
-                    2,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
-                StyleId::BorderColorLeft => set_color(
-                    3,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
+                StyleId::BorderColorTop => set_color(0),
+                StyleId::BorderColorRight => set_color(1),
+                StyleId::BorderColorBottom => set_color(2),
+                StyleId::BorderColorLeft => set_color(3),
                 _ => {}
             }
         }
@@ -544,30 +524,44 @@ pub fn plan_uses_dialogs(p: &Plan) -> bool {
     exact_core_plan::dialog_commands_required(p) || exact_core_plan::needs_dialogs(p)
 }
 
-/// Whether `p` declares any `Video` node (excluding `<audio>`, which carries `SemanticTag = "audio"`).
+fn video_nodes(p: &Plan) -> impl Iterator<Item = exact_plan::NodesRow> + '_ {
+    let video = exact_kernel_style::generated::NodeType::Video as u8;
+    p.nodes
+        .iter()
+        .filter(move |n| n.node_type == video && !exact_core_plan::native_tables::is_audio(p, n))
+}
+
+/// Whether `p` declares a video. Audio uses the same node with a different semantic tag.
 pub fn plan_uses_video(p: &Plan) -> bool {
-    let video_type = exact_kernel_style::generated::NodeType::Video as u8;
-    let semantic_tag = exact_kernel_style::generated::PropId::SemanticTag as u16;
-    p.nodes.iter().any(|n| {
-        if n.node_type != video_type {
-            return false;
-        }
-        let is_audio = n.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            b.kind == BindingKind::Prop
-                && b.id == semantic_tag
-                && exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str)
-                    .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
-        });
-        !is_audio
-    })
+    video_nodes(p).next().is_some()
+}
+
+/// Whether a video in `p` can ask a host for native playback controls (`P9`).
+pub fn plan_uses_video_controls(p: &Plan) -> bool {
+    video_control_sites(p).next().is_some()
+}
+
+/// The video `controls` bindings that are not the literal `false`.
+pub fn video_control_sites(p: &Plan) -> impl Iterator<Item = exact_core_plan::AdmissionSite> + '_ {
+    video_nodes(p)
+        .flat_map(|n| n.bindings.iter())
+        .filter(move |&id| {
+            exact_core_plan::native_tables::requests_playback_controls(p, &p.binding(id))
+        })
+        .map(exact_core_plan::AdmissionSite::Binding)
+}
+
+/// Whether `p` declares any `textarea` with literal `field-sizing="content"` (`LLP 1245.001`, `P9`).
+pub fn plan_uses_growing_textarea(p: &Plan) -> bool {
+    p.nodes
+        .iter()
+        .any(|node| exact_core_plan::Site::growing_textarea(p, &node))
 }
 
 /// Whether `p` declares any `NativeView` node (app-owned or package-owned custom view).
 pub fn plan_uses_native_views(p: &Plan) -> bool {
-    p.nodes
-        .iter()
-        .any(|n| n.node_type == NodeType::NativeView as u8)
+    let native_view = exact_kernel_style::generated::NodeType::NativeView as u8;
+    p.nodes.iter().any(|n| n.node_type == native_view)
 }
 
 /// A text node can own inline runs directly or through a dynamic child site.
@@ -578,20 +572,21 @@ pub fn plan_uses_paragraphs(p: &Plan) -> bool {
         .chain(p.regions.iter().filter_map(|region| region.parent))
         .chain(p.component_uses.iter().filter_map(|u| u.parent))
         .chain(p.component_slots.iter().filter_map(|slot| slot.parent))
-        .any(|id| p.node(id).node_type == NodeType::Text as u8)
+        .any(|id| p.node(id).node_type == exact_kernel_style::generated::NodeType::Text as u8)
 }
 
 /// Whether `p` declares any inline `<svg>` vector node (`vectors.bin`).
 pub fn plan_uses_vectors(p: &Plan) -> bool {
-    p.nodes.iter().any(|n| n.node_type == NodeType::Svg as u8)
+    let svg = exact_kernel_style::generated::NodeType::Svg as u8;
+    p.nodes.iter().any(|n| n.node_type == svg)
 }
 
 /// Whether `p` declares any `href` property binding that can resolve to an external URL
 /// (matching `core-engine` `publication.rs`: non-empty and not a single-leading-slash app path).
 pub fn plan_uses_hrefs(p: &Plan) -> bool {
-    let href = PropId::Href as u16;
+    let href = exact_kernel_style::generated::PropId::Href as u16;
     p.bindings.iter().any(|b| {
-        if b.kind != BindingKind::Prop || b.id != href {
+        if b.kind != exact_plan::BindingKind::Prop || b.id != href {
             return false;
         }
         let mut may_be_external = false;
@@ -636,7 +631,7 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
             .bindings
             .iter()
             .map(|bid| p.binding(bid))
-            .filter(|b| b.kind == BindingKind::Prop && b.id == dataset)
+            .filter(|b| b.kind == exact_plan::BindingKind::Prop && b.id == dataset)
             .last()
             .is_some_and(|b| literal_gesture(p, &b).is_some());
         if has_gesture {
@@ -665,7 +660,9 @@ pub fn plan_uses_scroll_edge(p: &Plan) -> bool {
     use exact_kernel_style::generated::{SafeAreaEdges, ScrollEdgeEffect};
     p.bindings.iter().any(|b| {
         let hidden = b.id == StyleId::ScrollEdgeEffectHidden as u16;
-        if b.kind != BindingKind::Style || (!hidden && b.id != StyleId::ScrollEdgeEffect as u16) {
+        if b.kind != exact_plan::BindingKind::Style
+            || (!hidden && b.id != StyleId::ScrollEdgeEffect as u16)
+        {
             return false;
         }
         let active = |word: &str| {

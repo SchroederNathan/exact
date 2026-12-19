@@ -51,12 +51,13 @@ object AndroidHybridRegressionTest {
             println("Owner delivery passed")
             return
         }
-        require(args.size == 5) { "Expected the R8 rules path and four native event tags" }
-        testMeasurementKeepRules(java.io.File(args[0]).readText())
+        require(args.size == 4) { "Expected the R8 rules path and three pan event tags" }
+        testMeasurementKeepRules(java.io.File(args.first()).readText())
         testUnboxedFieldDispatch()
         testFieldResults()
         testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
+        testOwnerSettleWaiters()
         testVectorIconReuse()
         val raw = "demo://open/a?token=+&next=%2F#é"
         val template = "/inbox?received=%s"
@@ -69,14 +70,15 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(null, exactProtocolRoute(raw, template, true), "restoration cannot replay a launch")
         testNativeButtonCaption()
         testPickerButtons { emptyScene().bytes() }
+        testListReveals { emptyScene() }
         testRecycledNodeDropsText()
         testTruncatedEntriesTailThrowsFailClosed()
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
         testReparentedGesture()
         testCanvasMotion()
-        val (pan, release, cancel, imageError) = args.drop(1).map(String::toInt)
-        requireHybridEquals(imageError, IMAGE_ERROR, "image error wire ordinal")
+        val (pan, release, cancel) = args.drop(1).map(String::toInt)
         testLayoutPan(pan, release, cancel)
+        testPhotoRelease()
         testTranslationHitTargets()
         testParagraphRuns()
         testSingleLineStyleChanges()
@@ -90,7 +92,7 @@ object AndroidHybridRegressionTest {
         testShortLineHeightBaselineMetrics()
         testFontStackGenericBeforeBundledDoesNotInvert()
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
-        ImageErrorsTest.main(emptyArray())
+        ImageEventsTest.run()
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
         testScrollReportAxis()
@@ -104,6 +106,8 @@ object AndroidHybridRegressionTest {
         testKeptSnapshotReplacement()
         testRootSettingsEntry()
         testNativeViewAndVideoGeometryProjectionParity()
+        testDialogSheetDetentsAndGrabber()
+        testGrowingFieldSizing()
         Wave3AccessibilityTest.runAll()
         println("AndroidHybridRegressionTest passed")
     }
@@ -688,8 +692,8 @@ object AndroidHybridRegressionTest {
         requireHybridTrue(scene.axTopologyChanged) { "angle-only changes refresh accessibility geometry" }
         val target = hit(23f, 17f)
         check(target == 2 && hit(7f) == 0)
-        check(ExactCanvasView.shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 23f, 17f, 2f))
-        check(!ExactCanvasView.shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 30f, 17f, 2f))
+        check(shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 23f, 17f, 2f))
+        check(!shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 30f, 17f, 2f))
         check(!child.canCull(scene, scene.transforms.visual(child.id, sample)))
         requireThrows("truncated translation") { translate(0f, 0f, count = 2) }
         requireThrows("truncated rotation") { translate(0f, 0f, -90f, count = 2) }
@@ -763,6 +767,8 @@ object AndroidHybridRegressionTest {
         val k1 = ImageCacheKey(url, 64, 64, 0)
         val k2 = ImageCacheKey(url, 256, 256, 0)
 
+        // 1. Flight cancelled while disk lookup was in progress: installing a newly created handle
+        //    must immediately cancel that handle and return false (no leaked uncancelled fetch).
         val flightCancelled = ImageStore.Flight(url)
         flightCancelled.addDemand(k1, HTTP_PRIORITY_NORMAL)
         requireHybridEquals(null, flightCancelled.cancel(), "no handle installed yet on early cancel")
@@ -779,10 +785,11 @@ object AndroidHybridRegressionTest {
         )
         requireHybridEquals(1, handleCancels.get(), "cancelled flight must immediately cancel newly installed handle")
 
+        // 2. Active flight drains K1, accepts K2 arriving during K1 decode, then marks completed
+        //    so any K3 arriving after completion is rejected (forcing caller to spawn a fresh flight).
         val flight = ImageStore.Flight(url)
         requireHybridTrue(flight.addDemand(k1, HTTP_PRIORITY_NORMAL)) { "add k1" }
         val processed = HashSet<ImageCacheKey>()
-        requireHybridTrue(flight.awaiting(k1) && !flight.awaiting(k2)) { "retry must match the requested size" }
         val first = flight.nextUnprocessedOrComplete(processed)
         requireHybridEquals(k1, first, "drains k1 first")
         processed.add(k1)
@@ -793,31 +800,16 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(k2, second, "drains late-arriving k2 before completion")
         processed.add(k2)
 
-        val errors = exact.android.images.ImageErrors { !flight.awaiting(it) }
-        val firstSpec = exact.android.images.ImageDemandSpec(url, 64, 64, 0, HTTP_PRIORITY_NORMAL, 1, 3, 7)
-        errors.sync(listOf(firstSpec))
+        // Now all demands are drained -> flight transitions atomically to completed.
+        requireHybridEquals(null, flight.nextUnprocessedOrComplete(processed), "completes once drained")
         val k3 = ImageCacheKey(url, 512, 512, 0)
-        val drained = flight.nextUnprocessedOrComplete(processed) {
-            check(Thread.holdsLock(flight) && flight.completed)
-            errors.failed(flight.demands.keys)
-        }
-        check(drained == null && !flight.awaiting(k1))
-        check(!flight.addDemand(k3, HTTP_PRIORITY_HIGH))
-        check(flight.nextUnprocessedOrComplete(processed) { error("completed twice") } == null)
-        val failed = ArrayList<Int>()
-        errors.dispatch { spec, done ->
-            check(!Thread.holdsLock(flight))
-            failed.add(spec.node)
-            done(false)
-        }
-        check(failed == listOf(firstSpec.node))
+        requireHybridEquals(false, flight.addDemand(k3, HTTP_PRIORITY_HIGH), "completed flight rejects k3 so caller starts new flight")
 
+        // 3. Local decode failure status 422 must NOT be permanent session-long suppression.
         val backoff422 = ImageStore.nextHttpFailureBackoff(null, 422, nowMs = 1_000L)
         requireHybridEquals(false, backoff422.permanent, "422 decode failure must not permanently suppress retries")
         val backoff404 = ImageStore.nextHttpFailureBackoff(null, 404, nowMs = 1_000L)
         requireHybridEquals(true, backoff404.permanent, "404 remains permanent")
-        requireHybridEquals(true, ImageStore.isHttpRetrySuppressed(backoff422, 5_999), "retry before delay")
-        requireHybridEquals(false, ImageStore.isHttpRetrySuppressed(backoff422, 6_000), "retry after delay")
     }
 
     private fun testWorldHostDistinguishesUnattachedFromClosed() {
@@ -903,23 +895,30 @@ object AndroidHybridRegressionTest {
             flags = FLAG_FIELD_MULTILINE
         }
         scene.nodes[1] = area
-        fun update(tag: Int) {
+        fun update(tag: Int, traits: Int = 7) {
             val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(1L).putInt(1).put(0.toByte())
             buf.putInt(1).putInt(1).putInt(0).putInt(0)
             buf.putInt(1).putInt(1).put(MASK_META_STR.toByte())
             repeat(4) { buf.putInt(0) }
-            buf.put(tag.toByte()).putInt(7).putInt(0)
+            buf.put(tag.toByte()).putInt(traits).putInt(0)
             if (tag == 3) buf.putFloat(3f).putFloat(7f).putFloat(5f).putFloat(19f)
             repeat(4) { buf.putInt(0) }
             scene.applyDelta(buf.bytes())
         }
-        update(3)
+        val growing = 7 or (1 shl 19)
+        update(3, growing)
+        check(area.growsWithContent)
         val field = checkNotNull(area.fieldHints)
         check(field.top == 3f && field.right == 7f && field.bottom == 5f && field.left == 19f)
         update(1)
+        check(!area.growsWithContent)
         val plain = checkNotNull(area.fieldHints)
         check(plain.traits == 7 && plain.top == 0f && plain.bottom == 0f && plain.left == 0f && plain.right == 0f)
+        update(1, growing)
+        check(area.growsWithContent)
+        area.flags = 0
+        check(!area.growsWithContent)
 
         // At 450 dpi the 47 px row leaves no room for TextView's 11 px scroll margin.
         for (top in listOf(94, 0, 47)) {
@@ -1154,22 +1153,22 @@ object AndroidHybridRegressionTest {
     private fun testQuietScrollWakeSuppression() {
         val negInf = Float.NEGATIVE_INFINITY
         val posInf = Float.POSITIVE_INFINITY
-        requireHybridEquals(true, ExactCanvasView.isUnboundedQuiet(negInf, posInf), "unbounded quiet interval recognized")
-        requireHybridEquals(false, ExactCanvasView.isUnboundedQuiet(negInf, 400f), "finite upper bound is bounded")
-        requireHybridEquals(false, ExactCanvasView.isUnboundedQuiet(posInf, negInf), "empty interval is not quiet")
+        requireHybridEquals(true, isUnboundedQuiet(negInf, posInf), "unbounded quiet interval recognized")
+        requireHybridEquals(false, isUnboundedQuiet(negInf, 400f), "finite upper bound is bounded")
+        requireHybridEquals(false, isUnboundedQuiet(posInf, negInf), "empty interval is not quiet")
 
         // Unbounded quiet scroller must never wake during drag or on settle.
-        requireHybridEquals(false, ExactCanvasView.shouldWakeForScroll(120f, negInf, posInf, force = false), "unbounded quiet skips drag wake")
-        requireHybridEquals(false, ExactCanvasView.shouldWakeForScroll(120f, negInf, posInf, force = true), "unbounded quiet skips settle wake")
+        requireHybridEquals(false, shouldWakeForScroll(120f, negInf, posInf, force = false), "unbounded quiet skips drag wake")
+        requireHybridEquals(false, shouldWakeForScroll(120f, negInf, posInf, force = true), "unbounded quiet skips settle wake")
 
         // Finite virtualized quiet window suppresses mid-drag wakes inside [lo, hi], wakes outside or on settle.
-        requireHybridEquals(false, ExactCanvasView.shouldWakeForScroll(180f, 50f, 350f, force = false), "inside finite quiet skips drag wake")
-        requireHybridEquals(true, ExactCanvasView.shouldWakeForScroll(380f, 50f, 350f, force = false), "crossing upper bound wakes immediately")
-        requireHybridEquals(true, ExactCanvasView.shouldWakeForScroll(20f, 50f, 350f, force = false), "crossing lower bound wakes immediately")
-        requireHybridEquals(true, ExactCanvasView.shouldWakeForScroll(180f, 50f, 350f, force = true), "settle on finite virtualized window reports once")
+        requireHybridEquals(false, shouldWakeForScroll(180f, 50f, 350f, force = false), "inside finite quiet skips drag wake")
+        requireHybridEquals(true, shouldWakeForScroll(380f, 50f, 350f, force = false), "crossing upper bound wakes immediately")
+        requireHybridEquals(true, shouldWakeForScroll(20f, 50f, 350f, force = false), "crossing lower bound wakes immediately")
+        requireHybridEquals(true, shouldWakeForScroll(180f, 50f, 350f, force = true), "settle on finite virtualized window reports once")
 
         // Unknown/empty interval (+Inf, -Inf) wakes normally.
-        requireHybridEquals(true, ExactCanvasView.shouldWakeForScroll(10f, posInf, negInf, force = false), "unknown interval wakes")
+        requireHybridEquals(true, shouldWakeForScroll(10f, posInf, negInf, force = false), "unknown interval wakes")
     }
 
     private fun testFocusScopeAndCoverDetection() {

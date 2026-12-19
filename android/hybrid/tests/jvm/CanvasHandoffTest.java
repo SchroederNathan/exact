@@ -84,7 +84,8 @@ final class CanvasHandoffTest {
     }
 
     private void drag() {
-        owner(ACTION_DOWN, 300);
+        // The first 16 px clear touch slop. The remaining 40 scroll the list.
+        owner(ACTION_DOWN, 316);
         owner(ACTION_MOVE, 260);
         expect(moves.equals(List.of(40f)) && reports.isEmpty(), "quiet drag");
     }
@@ -103,9 +104,9 @@ final class CanvasHandoffTest {
     }
 
     private void swappedIndices() {
-        owner(ACTION_DOWN, 300);
-        send(ACTION_POINTER_DOWN | (1 << 8), 7, 300, 11, 200);
-        send(ACTION_MOVE, 11, 100, 7, 300);
+        owner(ACTION_DOWN, 316);
+        send(ACTION_POINTER_DOWN | (1 << 8), 7, 316, 11, 200);
+        send(ACTION_MOVE, 11, 100, 7, 316);
         expect(moves.isEmpty(), "stationary owner");
         send(ACTION_MOVE, 11, 100, 7, 260);
         send(ACTION_MOVE, 7, 250, 11, 120);
@@ -168,11 +169,82 @@ final class CanvasHandoffTest {
         freshTap();
     }
 
-    private void edgeRelease() {
-        owner(ACTION_DOWN, 500);
+    private void pullBottom() {
+        owner(ACTION_DOWN, 516);
         owner(ACTION_MOVE, 200);
         owner(ACTION_MOVE, 180);
         expect(context.edgePulls == 1, "bottom pull");
+    }
+
+    private void listRemovedBeforeSheet() {
+        pullBottom();
+        scene.getNodes().remove(3);
+        canvas.onSceneUpdated();
+        expect(context.edgeReleases == 4 && reports.isEmpty(), "release lost scroll owner");
+        registerSheet(false);
+        owner(ACTION_UP, 180);
+        expect(context.edgeReleases == 4 && reports.isEmpty(), "skip obsolete offset");
+    }
+
+    private void topListRetiresBeforeSlop(boolean remove) {
+        owner(ACTION_DOWN, 300);
+        expect(Native.received.equals(List.of("7:0:-50")), "missing undecided sheet contact");
+        if (remove) scene.getNodes().remove(3);
+        else list.setInputToken$main(null);
+        canvas.onSceneUpdated();
+        var retired = List.copyOf(Native.received);
+        owner(ACTION_MOVE, 250);
+        owner(ACTION_MOVE, 370);
+        owner(ACTION_UP, 370);
+        expect(Native.received.equals(retired), "retired list restarted the sheet " + Native.received);
+        expect(retired.size() == 2 && retired.get(1).startsWith("7:3:"), "expected one cancellation " + retired);
+        expect(moves.isEmpty() && reports.isEmpty(), "obsolete list scrolled");
+        if (remove) scene.getNodes().put(3, list);
+        freshTap();
+    }
+
+    private void sheetKeepsClaimAfterRetirement() {
+        owner(ACTION_DOWN, 300);
+        owner(ACTION_MOVE, 340);
+        list.setInputToken$main(null);
+        canvas.onSceneUpdated();
+        owner(ACTION_MOVE, 365);
+        owner(ACTION_UP, 365);
+        expect(Native.received.equals(List.of("7:0:-50", "7:1:-10", "7:1:15", "7:2:15")),
+                "list renewal cancelled the claimed sheet " + Native.received);
+        freshTap();
+    }
+
+    private void listRenewedBeforeFirstMove() {
+        list.setScrollY(80);
+        owner(ACTION_DOWN, 316);
+        var sent = List.copyOf(Native.received);
+        list.setInputToken$main(null);
+        list.setScrollY(0);
+        canvas.onSceneUpdated();
+        owner(ACTION_MOVE, 430);
+        owner(ACTION_UP, 430);
+        expect(Native.received.equals(sent), "renewal before slop started a sheet drag");
+        expect(moves.isEmpty() && reports.isEmpty(), "renewal reported a drag before slop");
+        freshTap();
+    }
+
+    private void retiredListDoesNotRestartSheet() {
+        pullBottom();
+        var sent = List.copyOf(Native.received);
+        // A renewed list can keep its numeric id and generation.
+        list.setInputToken$main(null);
+        list.setScrollY(0);
+        canvas.onSceneUpdated();
+        owner(ACTION_MOVE, 220);
+        owner(ACTION_CANCEL, 220);
+        expect(Native.received.equals(sent), "retired contact restarted sheet");
+        expect(context.edgeReleases == 4 && reports.isEmpty(), "retired drag settled twice");
+        freshTap();
+    }
+
+    private void edgeRelease() {
+        pullBottom();
         send(ACTION_POINTER_DOWN | (1 << 8), 7, 180, 11, 200);
         send(ACTION_POINTER_UP, 7, 180, 11, 100);
         settled(300);
@@ -213,9 +285,9 @@ final class CanvasHandoffTest {
         enableSnap();
         owner(ACTION_DOWN, 300);
         send(ACTION_POINTER_DOWN | (1 << 8), 7, 300, 11, 200);
-        sendAt(ACTION_MOVE, 11, 90, 100, 7, 40, 300, 0);
+        sendAt(ACTION_MOVE, 11, 90, 100, 7, 24, 300, 0);
         expect(list.getScrollX() == 40 && list.getScrollY() == 0, "owner axis");
-        sendAt(ACTION_POINTER_UP | (1 << 8), 11, 90, 100, 7, 40, 300, 0);
+        sendAt(ACTION_POINTER_UP | (1 << 8), 11, 90, 100, 7, 24, 300, 0);
         send(ACTION_CANCEL, 11, 100, -1, 0);
         finishFrame(100);
     }
@@ -253,7 +325,7 @@ final class CanvasHandoffTest {
         send(ACTION_CANCEL, 11, 60, -1, 0);
         settled(40);
         // Sheet coordinates are relative to its center at y=350.
-        expect(Native.received.equals(List.of("7:0:-50", "7:3:-90")),
+        expect(Native.received.equals(List.of("7:0:-34", "7:3:-90")),
                 "duplicate sheet input " + Native.received);
         freshTap();
     }
@@ -403,7 +475,65 @@ final class CanvasHandoffTest {
         freshTap();
     }
 
+    private void mountList(List<ListReport> sent) {
+        var placement = scene.getPlacements$main();
+        placement.attach(report -> { sent.add(report); return Unit.INSTANCE; }, node -> Unit.INSTANCE);
+        var mounts = ByteBuffer.allocate(20).putInt(0x504c5845).putInt(1)
+                .putInt(3).putInt(list.getGeneration()).putInt(0);
+        placement.read(scene, mounts.flip(), new int[0]);
+        placement.commit(scene);
+        sent.clear();
+    }
+
+    private void expectClaimedScroll(boolean windowed, List<ListReport> sent) {
+        var ends = sent.stream().filter(ListReport::getCompleted).map(ListReport::getOffset).toList();
+        expect(context.edgeReleases == 4 && canvas.frameForTest == null
+                && ends.equals(windowed ? List.of(40f) : List.of())
+                && reports.equals(windowed ? List.of() : List.of(40f)),
+                "claimed gesture must settle the drag once " + sent);
+    }
+
+    private void directGestureWithReportInFlight() {
+        scene.getNodes().get(1).setGestureSpec("pan");
+        registerSheet(true);
+        list.setQuietHi(30);
+        owner(ACTION_DOWN, 316);
+        owner(ACTION_MOVE, 260);
+        owner(ACTION_MOVE, 240);
+        expect(moves.equals(List.of(40f, 60f)) && reports.equals(List.of(40f)), "pending second sample");
+        send(ACTION_POINTER_DOWN | (1 << 8), 7, 240, 11, 240);
+        expect(context.edgeReleases == 4 && reports.equals(List.of(40f)), "claim while report is pending");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        expect(reports.equals(List.of(40f, 60f)), "claim lost the final offset inside the new quiet interval");
+        canvas.onScrollReportComplete(3, false, 0, 300);
+        send(ACTION_POINTER_UP | (1 << 8), 7, 240, 11, 240);
+        owner(ACTION_UP, 240);
+        expect(context.edgeReleases == 4 && canvas.frameForTest == null && reports.equals(List.of(40f, 60f)),
+                "duplicate settlement after claim");
+    }
+
+    private void directGestureTakesScroll(boolean windowed) {
+        scene.getNodes().get(1).setGestureSpec("pan");
+        registerSheet(true);
+        var sent = new ArrayList<ListReport>();
+        if (windowed) mountList(sent);
+        drag();
+        expect(context.edgeReleases == 0 && sent.stream().noneMatch(ListReport::getCompleted), "premature rest");
+        send(ACTION_POINTER_DOWN | (1 << 8), 7, 260, 11, 260);
+        expectClaimedScroll(windowed, sent);
+        if (!windowed) canvas.onScrollReportComplete(3, false, 0, 300);
+        send(ACTION_POINTER_UP | (1 << 8), 7, 260, 11, 260);
+        owner(ACTION_UP, 260);
+        expectClaimedScroll(windowed, sent);
+    }
+
     static void run() {
+        new CanvasHandoffTest().topListRetiresBeforeSlop(false);
+        new CanvasHandoffTest().topListRetiresBeforeSlop(true);
+        new CanvasHandoffTest().sheetKeepsClaimAfterRetirement();
+        new CanvasHandoffTest().directGestureTakesScroll(true);
+        new CanvasHandoffTest().directGestureTakesScroll(false);
+        new CanvasHandoffTest().directGestureWithReportInFlight();
         new CanvasHandoffTest().swappedIndices();
         new CanvasHandoffTest().secondaryChanges();
         new CanvasHandoffTest().ownerLift();
@@ -411,6 +541,9 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().missingAtUp();
         new CanvasHandoffTest().undecidedLift();
         new CanvasHandoffTest().edgeRelease();
+        new CanvasHandoffTest().listRenewedBeforeFirstMove();
+        new CanvasHandoffTest().retiredListDoesNotRestartSheet();
+        new CanvasHandoffTest().listRemovedBeforeSheet();
         new CanvasHandoffTest().snapAfterCancel();
         new CanvasHandoffTest().horizontalSnap();
         new CanvasHandoffTest().sheetRemovedBeforeLift();

@@ -273,6 +273,32 @@ where
         Ok(())
     }
 
+    /// A check has no arguments. All requests in a turn join the same transfer.
+    pub fn take_delivery_check(&mut self) -> bool {
+        self.session.as_mut().is_some_and(|session| {
+            !session
+                .drain_command_overloads(|name, n| {
+                    name == exact_core_plan::DELIVERY_CHECK && n == 0
+                })
+                .is_empty()
+        })
+    }
+
+    pub fn delivery_checked(&mut self, status: u8, seq: u64, staged: bool) -> Verdict {
+        if !DATA {
+            return Verdict::Accepted;
+        }
+        match self.try_update_host_facts(|facts| {
+            facts.delivery.check_status = status;
+            facts.delivery.seq = seq;
+            facts.delivery.staged = staged;
+            Ok(())
+        }) {
+            Ok(()) => Verdict::Accepted,
+            Err(_) => Verdict::CommitRefused,
+        }
+    }
+
     /// Deliver each committed clipboard argument in action order.
     pub fn take_clipboard_writes(&mut self, mut write: impl FnMut(&str)) {
         if let Some(session) = self.session.as_mut() {
@@ -386,7 +412,7 @@ where
                 .session
                 .as_ref()
                 .and_then(|s| s.due_for_clock(true))
-                .is_some_and(|(_, due)| !matches!(due, Due::Then(_) | Due::Queue(_)));
+                .is_some_and(|(_, due)| !due.is_mutation());
             if is_timer {
                 return;
             }
@@ -406,11 +432,7 @@ where
     }
 
     fn due_action(&self, due: Due) -> Option<exact_plan::ActionsId> {
-        match due {
-            Due::Then(i) => self.plan.mutations[i].then,
-            Due::Timer(i) => Some(self.plan.timers[i].action),
-            _ => None,
-        }
+        due.action(&self.plan)
     }
 
     pub(super) fn run_firing(
@@ -481,11 +503,7 @@ where
                     refresh_frames = false;
                     engine.sync_geometry_frames();
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(all(feature = "development", exact_dynamic_host))]
                 let details = engine.dev_snapshot_slots().map(|old| {
                     let handler = engine
                         .due_action(due)
@@ -537,14 +555,10 @@ where
                     *through = at;
                     halted = true;
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(all(feature = "development", exact_dynamic_host))]
                 if let Some((old, handler)) = details {
                     engine.describe_last_turn(None, handler, old, false);
-                    refresh_frames = engine.inspect.dev.as_ref().is_some_and(|d| d.authored);
+                    refresh_frames = engine.authored_test();
                 }
                 if verdict != Verdict::Accepted && result == Verdict::Accepted {
                     result = verdict;
@@ -684,6 +698,17 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
+    /// Deliver a contiguous batch of ready replies in FIFO order before one projection pass.
+    pub fn deliver_batch(
+        &mut self,
+        deliveries: impl IntoIterator<Item = (Capability, Reply)>,
+    ) -> Vec<Verdict> {
+        deliveries
+            .into_iter()
+            .map(|(c, r)| self.deliver(&c, r))
+            .collect()
+    }
+
     pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
         let ticket = cap.record.ticket();
         #[cfg(not(exact_core_no_std))]
@@ -712,9 +737,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .session
                 .as_ref()
                 .and_then(|s| s.due_for_clock(true))
-                .is_some_and(|(at, due)| {
-                    at <= cutoff && !matches!(due, Due::Then(_) | Due::Queue(_))
-                })
+                .is_some_and(|(at, due)| at <= cutoff && !due.is_mutation())
         };
         #[cfg(not(exact_core_no_std))]
         if let Some(now) = live_now {
@@ -947,27 +970,22 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             _ => Vec::new(),
         };
         let forbids_keep = http && exact_core_plan::kept::forbids_keep(&resp_headers);
-        let cond_kept = if http {
-            self.kept
-                .as_deref_mut()
-                .and_then(|s| s.conditional.remove(&cap.info.ticket))
-        } else {
-            None
-        };
-        let asked_for_kept = if http {
-            resource
-                .filter(|&i| exact_core_plan::kept::kept_declared(&self.plan, i))
-                .and_then(|i| session.resource_asked(i).map(|a| (i, a.to_vec())))
-        } else {
-            None
-        };
+        let cond_kept = self
+            .kept
+            .as_deref_mut()
+            .filter(|_| http)
+            .and_then(|s| s.conditional.remove(&cap.info.ticket));
+        let asked_for_kept = resource
+            .filter(|&i| http && exact_core_plan::kept::kept_declared(&self.plan, i))
+            .and_then(|i| session.resource_asked(i).map(|a| (i, a.to_vec())));
         let mut resolved_from_304: Option<(usize, [u8; 32])> = None;
         let answer = match (http, reply) {
-            (true, Reply::Response { status: 304, .. }) => {
-                let matched = cond_kept.and_then(|(cond_res, expected_key)| {
-                    if resource != Some(cond_res) {
-                        return None;
-                    }
+            (true, Reply::Response { status, body, .. }) if (200..300).contains(&status) => {
+                session.http_answer(cap.record, &body)
+            }
+            (true, Reply::Response { status, body, .. }) => {
+                let revalidation = cond_kept.filter(|_| status == 304);
+                let matched = revalidation.and_then(|(cond_res, expected_key)| {
                     let (_, args) = asked_for_kept.as_ref().filter(|(i, _)| *i == cond_res)?;
                     let store = self.kept.as_deref()?;
                     let current_key = exact_core_plan::kept::request_key_scoped(
@@ -989,23 +1007,15 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     Ok(val)
                 } else {
                     let row = self.plan.fetch_named(source).expect("declared HTTP source");
-                    Err(WorkFailure::new(
-                        "error",
-                        &format!("{source}: HTTP 304 from {}", self.plan.str(row.origin)),
-                        "",
-                    ))
+                    let origin = self.plan.str(row.origin);
+                    let reason = self
+                        .links
+                        .fetches
+                        .and_then(|link| link.failure)
+                        .map_or_else(String::new, |failure| (failure.http_reason)(&body));
+                    let message = format!("{source}: HTTP {status} from {origin}");
+                    Err(WorkFailure::new("error", &message, &reason))
                 }
-            }
-            (true, Reply::Response { status, body, .. }) if (200..300).contains(&status) => {
-                session.http_answer(cap.record, &body)
-            }
-            (true, Reply::Response { status, .. }) => {
-                let row = self.plan.fetch_named(source).expect("declared HTTP source");
-                Err(WorkFailure::new(
-                    "error",
-                    &format!("{source}: HTTP {status} from {}", self.plan.str(row.origin)),
-                    "",
-                ))
             }
             (true, Reply::Failed { kind, message }) => {
                 let code = match kind {

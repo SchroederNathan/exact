@@ -1047,3 +1047,278 @@ fn a_new_keyed_style_run_reserves_its_declarations_once() {
     assert_eq!(style.height, StyleValue::Length(4));
     assert_eq!(requests.get(), 1);
 }
+
+#[test]
+fn a_run_of_unchanged_choices_needs_no_copy() {
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session
+        .turn(|t| {
+            let id = t.create_text("row")?;
+            t.set_style_choice(id, 4, 7)?;
+            t.set_style_choice_pair(id, 1, [2, 3])?;
+            Ok(id)
+        })
+        .unwrap();
+    common::settle(&mut session);
+    let mut requests = |pair| {
+        REQUEST.set(Some((0, usize::MAX)));
+        let result = session.turn(|t| {
+            t.set_style_choice(id, 4, 7)?;
+            if pair {
+                t.set_style_choice_pair(id, 1, [2, 3])?;
+            }
+            Ok(())
+        });
+        let (_, left) = REQUEST.replace(None).unwrap();
+        result.unwrap();
+        assert!(session.take_revision().is_none());
+        usize::MAX - left
+    };
+    requests(true);
+    assert_eq!(requests(true), requests(false));
+}
+
+#[test]
+fn each_field_run_needs_only_its_directory_entry() {
+    use exact_core::{
+        keyed::{instances::Instances, tree},
+        scene_delta::Field,
+    };
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session.turn(|turn| turn.create_text("row")).unwrap();
+    let mut next = Instances::default();
+    for value in [1, 2] {
+        let before = next.clone();
+        let fields = vec![(Field::Role, Some(value))];
+        let original = fields.as_ptr();
+        session
+            .turn(|turn| {
+                REQUEST.set(Some((0, usize::MAX)));
+                let result = tree::publish_fields(
+                    turn,
+                    id,
+                    fields,
+                    &before,
+                    &mut next,
+                    i32::eq,
+                    |_, _, _, _| Ok(()),
+                );
+                let (_, left) = REQUEST.replace(None).unwrap();
+                assert_eq!(usize::MAX - left, 1);
+                result
+            })
+            .unwrap();
+        assert_eq!(next.fields(id).as_ptr(), original);
+        assert_eq!(next.fields(id)[0].1, Some(value));
+        if value == 2 {
+            assert_eq!(before.fields(id)[0].1, Some(1));
+        }
+    }
+}
+
+#[test]
+fn a_fresh_child_only_copies_its_label_into_the_scene() {
+    use exact_core::{
+        keyed::{instances::Instances, text::Row, tree, Scalar},
+        layout_seam::LayoutKind,
+        CoreSession,
+    };
+
+    for name in [None, Some(""), Some("a/b:β")] {
+        let mut s = CoreSession::new(17);
+        s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+        let label = "長".repeat(337);
+        let node = tree::Node {
+            row: Row {
+                key: "key".into(),
+                text: Some(label.clone()),
+                test_id: name.map(str::to_owned),
+            },
+            declaration: 42,
+            kind: LayoutKind::Text,
+            fields: vec![],
+            children: vec![],
+        };
+        let parent = s
+            .turn(|turn| {
+                let id = turn.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Default::default(),
+                    Default::default(),
+                )?;
+                REQUEST.set(Some((label.len(), usize::MAX)));
+                let result = tree::reconcile(
+                    turn,
+                    id,
+                    vec![node],
+                    &Instances::default(),
+                    &mut Instances::default(),
+                    String::as_str,
+                    String::eq,
+                    |_, _, _, _| Ok(()),
+                );
+                let (_, left) = REQUEST.replace(None).unwrap();
+                result?;
+                assert_eq!(usize::MAX - left, 1);
+                Ok(id)
+            })
+            .unwrap();
+        let rows = s.collection(parent).unwrap();
+        let child = rows.iter().next().unwrap();
+        let row = rows.row(child).unwrap();
+        assert_eq!(rows.base().version, 1);
+        assert_eq!(row.text_role(), Some((true, name)));
+        assert_eq!(
+            row.fields(),
+            &[
+                Scalar::Utf8("key".into()),
+                Scalar::Utf8(label),
+                Scalar::Bool(name.is_some()),
+                Scalar::Utf8(name.unwrap_or_default().into()),
+                Scalar::Bool(true),
+                Scalar::U32(42),
+                Scalar::U32(LayoutKind::Text as u32)
+            ]
+        );
+    }
+}
+
+#[test]
+fn encoding_interleaved_children_allocates_only_the_output() {
+    use exact_core::layout_seam::LayoutKind::{Container, Text};
+    let mut s = exact_core::CoreSession::new(23);
+    s.set_layout_driver(Some(Box::new(Fixed::new())));
+    let root = s
+        .turn(|t| {
+            let root = t.layout_node("", None, Container, SPACE, Default::default())?;
+            for _ in 0..48 {
+                let parent = t.layout_node("", Some(root), Container, SPACE, Default::default())?;
+                t.layout_node("a", Some(parent), Text, SPACE, Default::default())?;
+                t.layout_node("b", Some(parent), Text, SPACE, Default::default())?;
+            }
+            Ok(root)
+        })
+        .unwrap();
+    let revision = s.take_revision().unwrap();
+    let delta = &revision.delta;
+    REQUEST.set(Some((0, usize::MAX)));
+    let encoded = delta.encode();
+    let (_, left) = REQUEST.replace(None).unwrap();
+    let encoded = encoded.unwrap();
+    let splices: Vec<_> = delta.child_splices().collect();
+    assert_eq!(splices.len(), 49);
+    assert_eq!(splices[0].parent, root);
+    assert_eq!(splices[0].inserted_slice.len(), 48);
+    let mut tail = Vec::new();
+    for splice in splices {
+        tail.push(9);
+        for n in [
+            splice.parent.slot,
+            splice.parent.generation,
+            splice.index,
+            splice.remove_count,
+            splice.inserted_slice.len() as u32,
+        ] {
+            tail.extend(n.to_le_bytes());
+        }
+        for id in splice.inserted_slice {
+            tail.extend(id.slot.to_le_bytes());
+            tail.extend(id.generation.to_le_bytes());
+        }
+    }
+    assert!(encoded.ends_with(&tail));
+    assert_eq!(usize::MAX - left, 1);
+}
+
+#[test]
+fn creations_skip_the_update_buffer() {
+    let mut session = exact_core::CoreSession::new(11);
+    session.turn(|t| t.create_text("mounted")).unwrap();
+    REQUEST.set(Some((0, usize::MAX)));
+    let updates = session.pending_updates();
+    let (_, left) = REQUEST.replace(None).unwrap();
+    assert!(updates.is_none());
+    assert_eq!(usize::MAX - left, 0);
+}
+
+#[test]
+fn nested_update_visits_can_release_a_revision_without_allocating() {
+    use exact_core::scene_delta::PendingItem;
+    let mut session = exact_core::CoreSession::new(1);
+    let ids = session
+        .turn(|t| {
+            (0..32)
+                .map(|_| t.create_text("first"))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap();
+    let mut first = session.take_revision();
+    session.acknowledge(first.as_ref().unwrap().epoch).unwrap();
+
+    // Leave the first revision as the sole owner of two pages of old rows.
+    session
+        .turn(|t| ids.iter().try_for_each(|&id| t.set_text(id, "second")))
+        .unwrap();
+    let epoch = session.take_revision().unwrap().epoch;
+    session.acknowledge(epoch).unwrap();
+    session.turn(|t| t.set_text(ids[0], "third")).unwrap();
+
+    REQUEST.set(Some((0, usize::MAX)));
+    let result = session.visit_pending(|outer| {
+        let nested = session.visit_pending(|inner| {
+            drop(first.take().unwrap());
+            matches!(inner, PendingItem::Updated(row) if row.text == "third")
+        });
+        nested == Some(true) && matches!(outer, PendingItem::Updated(row) if row.id == ids[0])
+    });
+    let (_, left) = REQUEST.replace(None).unwrap();
+    assert_eq!(result, Some(true));
+    assert!(first.is_none());
+    assert_eq!(usize::MAX - left, 0);
+}
+
+#[test]
+fn dense_directories_pack_entries_and_iterate_without_allocating() {
+    fn requests<T: Clone>(value: impl Fn(u32) -> T) -> (usize, usize) {
+        let mut dir = exact_core::Directory::default();
+        REQUEST.set(Some((0, usize::MAX)));
+        for i in 0..1024 {
+            dir.put(u64::from(i), value(i));
+        }
+        let (_, left) = REQUEST.replace(Some((0, usize::MAX))).unwrap();
+        let ordered = dir.iter().map(|(key, _)| key).eq(0..1024);
+        let (_, remaining) = REQUEST.replace(None).unwrap();
+        assert!(ordered);
+        (usize::MAX - left, usize::MAX - remaining)
+    }
+
+    let bits = requests(|_| ());
+    let slots = requests(SlotId::initial);
+    assert!(bits.0 <= 32 && slots.0 <= 512, "{bits:?} {slots:?}");
+    assert_eq!((bits.1, slots.1), (0, 0));
+}
+
+#[test]
+fn zero_sized_values_with_destructors_live_until_their_key_is_removed() {
+    thread_local! {
+        static DROPS: Cell<usize> = const { Cell::new(0) };
+    }
+    #[derive(Clone)]
+    struct Token;
+    impl Drop for Token {
+        fn drop(&mut self) {
+            DROPS.set(DROPS.get() + 1);
+        }
+    }
+    let mut dir = exact_core::Directory::default();
+    DROPS.set(0);
+    dir.put(0, Token);
+    dir.put(1, Token);
+    assert_eq!(DROPS.get(), 0);
+    dir.remove(1);
+    assert_eq!(DROPS.get(), 1);
+    drop(dir);
+    assert_eq!(DROPS.get(), 2);
+}

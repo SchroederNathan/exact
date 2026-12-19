@@ -46,6 +46,23 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
 
 pub const CASES: &[(&str, &str, &str, &str)] = &[
     (
+        "outline",
+        r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="apply"
+      if shown:
+        for i in range(2) key=i:
+          row outline="none":
+            text "Caption"
+"#,
+        r#" outline="none""#,
+        "",
+    ),
+    (
         "row-length",
         r#"component App:
   state amount = 100
@@ -196,13 +213,13 @@ component App:
     (
         "mounted-leading",
         r#"component App:
-  state diameter = 36
+  state diameter = 0
   action change:
-    diameter = diameter + (diameter == 36 ? 4 : 0.5)
+    diameter = diameter == 0 ? 30.0192 : (diameter < 40 ? 40 : diameter + 0.5)
   view:
     column:
       button "Go" press=change testId="go"
-      if diameter > 36:
+      if diameter > 0:
         text "A" testId="letter" font-size=(diameter * 0.5) line-height=`${diameter}px`
 "#,
         " line-height=`${diameter}px`",

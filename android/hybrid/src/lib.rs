@@ -4,14 +4,14 @@
 //! delegating text input, accessibility, scroll physics, and networking to native Android
 //! platform primitives. Every mutable state hangs off [`Session`] (P12).
 
+#[cfg(exact_native)]
+use exact_engine_api::InsetViewport;
 use exact_engine_api::{
     Engine, Event, FailureKind, KeptAnswers, Reply, SafeAreaInsets, ScrollMotion, Verdict, Viewport,
 };
-#[cfg(exact_native)]
-use exact_engine_api::{InsetViewport, ShownInputs};
 use exact_loader::Loader;
 #[cfg(exact_native)]
-use exact_scene::{FieldHints, Gesture};
+use exact_scene::{FieldHints, Gesture, NativeEvent};
 use exact_scene::{Snapshot, Target};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -27,8 +27,10 @@ pub mod entries_delta;
 pub mod fields;
 pub mod flight;
 pub mod gestures;
+#[cfg(all(exact_native, exact_gradients))]
+mod gradients;
 pub mod http;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", exact_android_open_url))]
 mod jni;
 mod jni_measure;
 #[cfg(any(test, exact_layout_motion))]
@@ -40,6 +42,8 @@ mod material;
 mod measure;
 #[cfg(all(exact_native, exact_native_views))]
 pub mod native_views;
+#[cfg(all(exact_native, exact_android_placement))]
+mod placement;
 #[cfg(exact_canvas_images)]
 pub mod symbols;
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -53,7 +57,6 @@ pub mod video;
 #[cfg(any(exact_wall_clock, not(exact_core_product)))]
 pub mod wall_clock;
 pub mod window;
-#[cfg(all(exact_native, any(exact_dialogs, exact_native_views, exact_video)))]
 mod wire;
 
 pub use delta::wire_role;
@@ -150,6 +153,8 @@ pub struct Session {
     transport: QueueTransport,
     #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
     clipboard: clipboard::Writes,
+    #[cfg(exact_android_open_url)]
+    open_urls: (u64, Vec<String>),
     pub(crate) snapshot: Snapshot,
     pub(crate) roots: Vec<u32>,
     pub(crate) cover_roots: BTreeSet<u32>,
@@ -199,10 +204,14 @@ pub struct Session {
     local_calls: local_calls::LocalCalls,
     #[cfg(all(exact_native, exact_transforms))]
     pub(crate) live_transforms: BTreeSet<u32>,
+    #[cfg(all(exact_native, exact_gradients))]
+    pub(crate) gradient_schemes: BTreeMap<u32, bool>,
     #[cfg(all(exact_native, exact_hrefs))]
     pub(crate) snapshot_auth_epoch: u64,
     #[cfg(all(exact_native, exact_dialogs))]
     pub(crate) dialogs: dialogs::DialogHostState,
+    #[cfg(any(exact_list_reveals, exact_field_commands))]
+    host_commands: Vec<exact_core_engine::HostCommand>,
     #[cfg(all(exact_native, exact_native_views))]
     pub(crate) live_native_views: BTreeSet<u32>,
     #[cfg(all(exact_native, exact_native_views))]
@@ -217,14 +226,6 @@ pub struct Session {
     seed_force_full_delta: bool,
     pub(crate) seed_eager_ack: bool,
     pub(crate) seed_skip_encoder_reset_on_refuse: bool,
-}
-
-#[cfg(exact_native)]
-enum ShownAction {
-    Press,
-    Submit,
-    Text,
-    Native(exact_scene::NativeEvent),
 }
 
 /// Optional inputs owned or borrowed by one attempt to open a session.
@@ -247,6 +248,11 @@ impl Session {
     #[inline]
     pub(crate) fn engine_mut(&mut self) -> &mut ActiveEngine {
         &mut self.engine
+    }
+
+    #[inline]
+    fn run_engine(&mut self) -> Verdict {
+        self.engine.run()
     }
 
     /// Run queued engine work until `Idle`, returning the last non-idle verdict (`LLP 1246.000` D3).
@@ -375,7 +381,7 @@ impl Session {
         wall_clock: exact_core_plan::host_facts::HostFacts,
     ) -> Self {
         #[cfg(exact_native)]
-        let shown_identity = engine.shown_identity();
+        let shown_identity = exact_engine_api::ShownInputs::shown_identity(&mut engine);
         #[cfg(all(exact_native, exact_dialogs))]
         let dialog_commands_enabled = engine.select_dialog_commands().unwrap_or(false);
         #[cfg(all(exact_native, exact_hrefs))]
@@ -401,6 +407,8 @@ impl Session {
             transport: QueueTransport::new(),
             #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
             clipboard: Default::default(),
+            #[cfg(exact_android_open_url)]
+            open_urls: Default::default(),
             snapshot: Snapshot::default(),
             roots: Vec::new(),
             cover_roots: BTreeSet::new(),
@@ -450,8 +458,12 @@ impl Session {
             local_calls: Default::default(),
             #[cfg(all(exact_native, exact_transforms))]
             live_transforms: BTreeSet::new(),
+            #[cfg(all(exact_native, exact_gradients))]
+            gradient_schemes: BTreeMap::new(),
             #[cfg(all(exact_native, exact_hrefs))]
             snapshot_auth_epoch,
+            #[cfg(any(exact_list_reveals, exact_field_commands))]
+            host_commands: Vec::new(),
             #[cfg(all(exact_native, exact_dialogs))]
             dialogs: dialogs::DialogHostState {
                 dialog_commands_enabled,
@@ -607,24 +619,17 @@ impl Session {
         let event = Event::Press { node };
         #[cfg(exact_native)]
         {
-            self.run_displayed(revision, generation, event, now_ms, ShownAction::Press)
+            self.run_displayed(revision, generation, event.into(), now_ms, true)
         }
         #[cfg(not(exact_native))]
         {
-            self.run_unfenced(event, now_ms)
+            if self.engine_mut().post(event) != Verdict::Queued {
+                return false;
+            }
+            let v = self.run_engine();
+            self.pump_loader(now_ms);
+            matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
         }
-    }
-
-    #[cfg(exact_native)]
-    fn queue_displayed(
-        &mut self,
-        revision: u64,
-        generation: u32,
-        input: impl Into<exact_engine_api::ShownInput>,
-    ) -> bool {
-        self.engine
-            .post_shown(self.shown_identity, revision, generation, input)
-            == Verdict::Queued
     }
 
     #[cfg(exact_native)]
@@ -632,30 +637,30 @@ impl Session {
         &mut self,
         revision: u64,
         generation: u32,
-        input: impl Into<exact_engine_api::ShownInput>,
+        input: exact_engine_api::ShownInput,
         now_ms: u64,
-        action: ShownAction,
+        _activates: bool,
     ) -> bool {
-        if !self.queue_displayed(revision, generation, input) {
+        if exact_engine_api::ShownInputs::post_shown(
+            &mut self.engine,
+            self.shown_identity,
+            revision,
+            generation,
+            input,
+        ) != Verdict::Queued
+        {
             return false;
-        }
-        use exact_scene::NativeEvent::{ImageError, Pan, PanCancel, PanRelease};
-        if matches!(
-            action,
-            ShownAction::Native(ImageError | Pan | PanCancel | PanRelease)
-        ) {
-            return self.finish_callback(now_ms);
         }
         let v = self.drain_engine();
         #[cfg(exact_local_calls)]
-        if matches!(action, ShownAction::Press | ShownAction::Submit) {
+        if _activates {
             self.pump_after_activation(v, now_ms);
         } else {
             self.pump_loader(now_ms);
         }
         #[cfg(not(exact_local_calls))]
         self.pump_loader(now_ms);
-        v == Verdict::Accepted || (v == Verdict::Idle && !matches!(action, ShownAction::Submit))
+        matches!(v, Verdict::Accepted | Verdict::Idle)
     }
 
     /// Post and run a text edit against a displayed input node.
@@ -696,7 +701,7 @@ impl Session {
         #[cfg(exact_native)]
         {
             let input = exact_engine_api::ShownInput::text(node, value, secure_at_capture);
-            self.run_displayed(revision, generation, input, now_ms, ShownAction::Text)
+            self.run_displayed(revision, generation, input, now_ms, false)
         }
         #[cfg(not(exact_native))]
         {
@@ -719,8 +724,23 @@ impl Session {
             if !self.snapshot.accepts_target(&target) || !self.snapshot.field_accepts_submit(node) {
                 return false;
             }
-            let input = Event::Submit { target };
-            self.run_displayed(revision, generation, input, now_ms, ShownAction::Submit)
+            let identity = self.shown_identity;
+            if exact_engine_api::ShownInputs::post_shown(
+                &mut self.engine,
+                identity,
+                revision,
+                generation,
+                exact_engine_api::ShownInput::from(Event::Submit { target }),
+            ) != Verdict::Queued
+            {
+                return false;
+            }
+            let v = self.drain_engine();
+            #[cfg(exact_local_calls)]
+            self.pump_after_activation(v, now_ms);
+            #[cfg(not(exact_local_calls))]
+            self.pump_loader(now_ms);
+            v == Verdict::Accepted
         }
         #[cfg(not(exact_native))]
         {
@@ -749,9 +769,21 @@ impl Session {
         #[cfg(exact_native)]
         {
             let target = Target::new(revision, node, generation);
-            let Some(kind) = exact_scene::NativeEvent::of(wire_kind) else {
+            let Some(kind) = NativeEvent::of(wire_kind) else {
                 return false;
             };
+            // A source can change in place without renewing the node generation.
+            // Other captured inputs may legitimately refer to an older revision.
+            #[cfg(exact_canvas_images)]
+            if matches!(kind, NativeEvent::ImageError | NativeEvent::Load)
+                && (revision != self.snapshot.header.revision || self.has_pending_revision())
+                && self
+                    .snapshot
+                    .item(node)
+                    .is_some_and(|item| item.node.kind == exact_scene::Kind::Image as u32)
+            {
+                return false;
+            }
             #[cfg(all(
                 exact_dialogs,
                 exact_android_canvas,
@@ -786,20 +818,30 @@ impl Session {
                 request: 0,
                 value,
             };
-            let action = ShownAction::Native(kind);
-            let accepted = self.run_displayed(revision, generation, ev, now_ms, action);
-            #[cfg(all(
-                exact_dialogs,
-                exact_android_canvas,
-                any(exact_canvas_pans, not(exact_core_product))
-            ))]
+            #[cfg(all(exact_android_canvas, any(exact_canvas_pans, not(exact_core_product))))]
             if matches!(
                 kind,
-                exact_scene::NativeEvent::Pan | exact_scene::NativeEvent::PanRelease
+                NativeEvent::Pan | NativeEvent::PanRelease | NativeEvent::PanCancel
             ) {
+                let posted = exact_engine_api::ShownInputs::post_shown(
+                    &mut self.engine,
+                    self.shown_identity,
+                    revision,
+                    generation,
+                    ev,
+                );
+                // Earlier timer work may refuse a turn while the pan itself was accepted.
+                let accepted = posted == Verdict::Queued
+                    && self.drain_engine() != Verdict::Idle
+                    && self.engine.last_dispatch_verdict() == Verdict::Accepted;
+                #[cfg(exact_dialogs)]
                 self.engine.set_pan_shows(&[]);
+                if posted == Verdict::Queued {
+                    self.pump_loader(now_ms);
+                }
+                return accepted;
             }
-            accepted
+            self.run_displayed(revision, generation, ev.into(), now_ms, false)
         }
         #[cfg(not(exact_native))]
         {
@@ -815,14 +857,10 @@ impl Session {
             motion: ScrollMotion::Offset(offset),
             position: None,
         };
-        self.run_unfenced(event, now_ms)
-    }
-
-    fn run_unfenced(&mut self, event: Event, now_ms: u64) -> bool {
         if self.engine_mut().post(event) != Verdict::Queued {
             return false;
         }
-        let v = self.engine.run();
+        let v = self.run_engine();
         self.pump_loader(now_ms);
         matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
     }
@@ -834,28 +872,16 @@ impl Session {
         if !self.no_open_dialogs() || self.engine_mut().post_back_fenced(None) != Verdict::Queued {
             return false;
         }
-        self.finish_callback(now_ms)
-    }
-
-    // Keep the event's own receipt across a refusal in earlier timer work.
-    fn finish_callback(&mut self, now_ms: u64) -> bool {
-        let verdict = self.drain_engine();
-        #[cfg(any(
-            exact_back_fence,
-            exact_dialogs,
-            all(exact_android_canvas, any(not(exact_core_product), exact_canvas_pans)),
-            all(
-                exact_android_canvas,
-                exact_canvas_images,
-                any(not(exact_core_product), exact_canvas_image_errors)
-            )
-        ))]
-        let verdict = match verdict {
-            Verdict::Idle => Verdict::Idle,
-            _ => self.engine().last_dispatch_verdict(),
+        let v = self.drain_engine();
+        #[cfg(any(exact_back_fence, exact_dialogs))]
+        let accepted = {
+            let _ = v;
+            self.engine().last_dispatch_verdict() == Verdict::Accepted
         };
+        #[cfg(not(any(exact_back_fence, exact_dialogs)))]
+        let accepted = v == Verdict::Accepted;
         self.pump_loader(now_ms);
-        verdict == Verdict::Accepted
+        accepted
     }
 
     /// Outgoing visit for the current stack pop or opted-in tab switch.
@@ -883,7 +909,16 @@ impl Session {
         {
             return false;
         }
-        self.finish_callback(now_ms)
+        let v = self.drain_engine();
+        #[cfg(any(exact_back_fence, exact_dialogs))]
+        let accepted = {
+            let _ = v;
+            self.engine().last_dispatch_verdict() == Verdict::Accepted
+        };
+        #[cfg(not(any(exact_back_fence, exact_dialogs)))]
+        let accepted = v == Verdict::Accepted;
+        self.pump_loader(now_ms);
+        accepted
     }
 
     /// Update viewport dimensions and safe-area insets.

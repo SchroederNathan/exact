@@ -250,6 +250,10 @@ pub(super) fn populate_all_sides_for_node(
         sides.entries.insert(visit, (entry, format!("/item/{visit}")));
     }
     crate::populate_images(sides, node);
+    #[cfg(exact_audio)]
+    sides.audio_playback.insert(key, (AudioPlayback::new(node, 0.5, 1.5), String::new()));
+    #[cfg(exact_hatches)]
+    sides.hatches.insert(key, (Hatch::new(node), "marker\0{}".into()));
     #[cfg(exact_native)]
     {
         sides

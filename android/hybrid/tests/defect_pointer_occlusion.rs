@@ -223,6 +223,7 @@ fn android_pointer_occlusion_blocks_covered_targets_and_refuses_seeds() {
     assert!(no_hit(exposed, route).unwrap_err().contains(route));
     assert!(!routed.press(exposed.unwrap(), 2));
     assert_eq!(routed.text("home-count"), "Home: 0");
+    eprintln!();
     eprintln!("seed refused: android-pointer-occlusion-bypass :: {diagnostic}");
 }
 
@@ -369,78 +370,6 @@ fn pan_lift_without_release_handler_retires_covered_cleanup() {
     assert_eq!(app.text("home-count"), "Home: 1");
 }
 
-#[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]
-fn timed_image(action: &str) -> App {
-    let mut app = App::open(&format!(
-        r#"component App:
-  state url = "https://example.com/a.png"
-  state count = 0
-  state keyNum = 1
-  action change:
-    {action}
-  action failed(message: string):
-    count = count + 1
-  task expire mount:
-    after(100, change)
-  task keyed when keyNum != 1 key=keyNum:
-    every(100, change)
-  view:
-    column z-index=keyNum:
-      image url width=40 height=40 error=failed testId="image"
-      text url testId="url"
-      text `Errors: ${{count}}` testId="count"
-"#
-    ));
-    app.session.set_test_clock_ms(0.);
-    let d = app.session.next_deadline().expect("expiry armed");
-    app.session.set_test_clock_ms(d.at_ms);
-    app
-}
-
-#[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]
-#[test]
-fn image_error_waits_for_a_replacement_committed_by_a_due_timer() {
-    let mut app = timed_image(r#"url = "https://example.com/b.png""#);
-    let (node, generation) = app.target(app.node("image"));
-    let rev = app.scene.revision;
-    assert!(!app
-        .session
-        .native_event(rev, node, generation, 38, String::new(), 100));
-    app.publish();
-    assert_eq!(app.text("url"), "https://example.com/b.png");
-    assert_eq!(app.target(app.node("image")), (node, generation));
-    assert_eq!(app.text("count"), "Errors: 0");
-    assert!(app
-        .session
-        .native_event(app.scene.revision, node, generation, 38, String::new(), 101));
-    app.publish();
-    assert_eq!(app.text("count"), "Errors: 1");
-}
-
-#[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]
-#[test]
-fn image_error_reports_its_own_acceptance_after_a_refused_timer() {
-    let mut app = timed_image("keyNum = 1 / 0");
-    let (node, generation) = app.target(app.node("image"));
-    let rev = app.scene.revision;
-    let accepted = app
-        .session
-        .native_event(rev, node, generation, 38, String::new(), 100);
-    while let Some(delta) = app.session.take_and_acknowledge_delta() {
-        app.scene.apply(&delta);
-    }
-    assert_eq!(app.text("count"), "Errors: 1");
-    assert!(accepted);
-    assert!(!app.session.native_event(
-        app.scene.revision,
-        node,
-        generation + 1,
-        38,
-        String::new(),
-        101
-    ));
-}
-
 #[cfg(all(exact_native, exact_android_canvas))]
 #[test]
 fn pan_move_rechecks_a_cover_opened_at_its_deadline() {
@@ -493,71 +422,6 @@ fn pan_move_rechecks_a_cover_opened_at_its_deadline() {
     assert!(app.session.back(102));
     app.publish();
     assert_eq!(app.text("counts"), "Moves 1, cancelled 1");
-}
-
-#[cfg(all(exact_native, exact_android_canvas, exact_canvas_images))]
-#[test]
-fn image_error_can_retry_after_invisible_timer_work() {
-    let mut app = timed_image("keyNum = 2");
-    let (node, generation) = app.target(app.node("image"));
-    let rev = app.scene.revision;
-    let deliver = |app: &mut App| {
-        app.session
-            .native_event(rev, node, generation, 38, String::new(), 100)
-    };
-    let accepted = deliver(&mut app);
-    assert!(!accepted, "the timer left a scene to project");
-    assert!(app.session.has_pending_revision());
-    app.publish();
-    assert_eq!(
-        app.scene.revision, rev,
-        "the timer did not change the displayed image"
-    );
-    assert!(!app.session.has_pending_revision());
-    assert!(deliver(&mut app));
-    app.publish();
-    assert_eq!(app.text("count"), "Errors: 1");
-}
-
-#[cfg(all(exact_native, exact_android_canvas, exact_dialogs, exact_canvas_images))]
-#[test]
-fn an_image_error_waits_for_a_timer_that_only_closes_the_sheet() {
-    let mut app = App::open(
-        r#"component App:
-  state count = 0
-  action present:
-    showModal("sheet")
-  action dismiss:
-    close("sheet")
-  action failed(message: string):
-    count = count + 1
-  task expiry mount:
-    after(100, dismiss)
-  view:
-    column:
-      button press=present testId="open":
-        text "Open"
-      text `Errors: ${count}` testId="count"
-      dialog id="sheet" closedby="any" testId="sheet":
-        image "https://example.com/a.png" width=40 height=40 error=failed testId="image"
-"#,
-    );
-    app.session.set_test_clock_ms(0.);
-    assert!(app.press(app.target(app.node("open")), 1));
-    assert_eq!(
-        app.scene.dialogs.as_ref().unwrap().open_stack,
-        [app.node("sheet")]
-    );
-    let (node, generation) = app.target(app.node("image"));
-    let deadline = app.session.next_deadline().expect("expiry armed");
-    app.session.set_test_clock_ms(deadline.at_ms);
-    let accepted =
-        app.session
-            .native_event(app.scene.revision, node, generation, 38, String::new(), 100);
-    app.publish();
-    assert!(app.scene.dialogs.as_ref().unwrap().open_stack.is_empty());
-    assert_eq!(app.text("count"), "Errors: 0");
-    assert!(!accepted);
 }
 
 #[cfg(all(exact_native, exact_android_canvas, exact_dialogs))]

@@ -10,6 +10,7 @@ use crate::plist::{
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
+use exact_core_plan::{AdmissionHost, StyleOptOuts};
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
@@ -310,6 +311,20 @@ fn unused_local_packages(root: &Path, packages: &serde_json::Value) -> bool {
     })
 }
 
+fn unknown_key(reasons: &mut Vec<NativeReason>, scope: &str, key: &str) {
+    push(
+        reasons,
+        "unknown_manifest_key",
+        format!("unclassified key `{scope}{key}` fails closed"),
+        Some("app.json"),
+        Some(format!("/{}{key}", scope.replace('.', "/"))),
+    );
+}
+
+fn manifest_entries(value: &serde_json::Value) -> BTreeMap<&String, &serde_json::Value> {
+    value.as_object().into_iter().flatten().collect()
+}
+
 fn classify_manifest(
     manifest: &contract::Manifest,
     template: &HostTemplate,
@@ -317,41 +332,19 @@ fn classify_manifest(
     routed: bool,
     reasons: &mut Vec<NativeReason>,
 ) {
-    let Some(root) = manifest.json.as_object() else {
-        return;
-    };
-    for (key, value) in root.iter().collect::<BTreeMap<_, _>>() {
+    use ManifestImpact::*;
+    for (key, value) in manifest_entries(&manifest.json) {
         match manifest_impact::top_level(key) {
-            None => push(
-                reasons,
-                "unknown_manifest_key",
-                format!("unclassified key `{key}` fails closed"),
-                Some("app.json"),
-                Some(format!("/{key}")),
-            ),
-            Some(
-                ManifestImpact::MetadataOnly
-                | ManifestImpact::StampPlist
-                | ManifestImpact::StampEntitlements,
-            ) => {}
-            Some(ManifestImpact::Scoped) if key == "app" => {
-                if let Some(obj) = value.as_object() {
-                    for k in obj.keys().collect::<BTreeSet<_>>() {
-                        if manifest_impact::app_key(k).is_none() {
-                            push(
-                                reasons,
-                                "unknown_manifest_key",
-                                format!("unclassified key `app.{k}` fails closed"),
-                                Some("app.json"),
-                                Some(format!("/app/{k}")),
-                            );
-                        }
+            None => unknown_key(reasons, "", key),
+            Some(Scoped) if key == "app" => {
+                for (k, _) in manifest_entries(value) {
+                    if manifest_impact::app_key(k).is_none() {
+                        unknown_key(reasons, "app.", k);
                     }
                 }
             }
-            Some(ManifestImpact::Scoped) if key == "host" => classify_host(value, reasons),
-            Some(ManifestImpact::Scoped) => {}
-            Some(ManifestImpact::StampPayload) => match key.as_str() {
+            Some(Scoped) if key == "host" => classify_host(value, reasons),
+            Some(StampPayload) => match key.as_str() {
                 "deploy" => {
                     if let Some(mode) = value.pointer("/store/ios").and_then(|v| v.as_str()) {
                         if mode != "0" {
@@ -378,66 +371,25 @@ fn classify_manifest(
                 }
                 _ => {}
             },
-            Some(ManifestImpact::NativeBinary)
+            Some(NativeBinary)
                 if key == "start_url" && (!routed || matches!(value.as_str(), Some("" | "/"))) => {}
-            Some(ManifestImpact::NativeBinary) if key == "packages" && unused_local_packages => {}
-            Some(ManifestImpact::NativeBinary) => {
-                classify_native_key(manifest, key, value, reasons)
-            }
+            Some(NativeBinary) if key == "packages" && unused_local_packages => {}
+            Some(NativeBinary) => classify_native_key(manifest, key, value, reasons),
+            Some(Scoped | MetadataOnly | StampPlist | StampEntitlements) => {}
         }
     }
 }
 
 fn classify_host(value: &serde_json::Value, reasons: &mut Vec<NativeReason>) {
-    let Some(host_obj) = value.as_object() else {
-        return;
-    };
-    for (plat, plat_val) in host_obj.iter().collect::<BTreeMap<_, _>>() {
-        match manifest_impact::host_platform(plat) {
-            None => push(
-                reasons,
-                "unknown_manifest_key",
-                format!("unclassified key `host.{plat}` fails closed"),
-                Some("app.json"),
-                Some(format!("/host/{plat}")),
-            ),
-            Some(ManifestImpact::Scoped) if plat == "ios" => {
-                if let Some(ios) = plat_val.as_object() {
-                    for (k, v) in ios.iter().collect::<BTreeMap<_, _>>() {
-                        match manifest_impact::host_ios_key(k) {
-                            None => push(
-                                reasons,
-                                "unknown_manifest_key",
-                                format!("unclassified key `host.ios.{k}` fails closed"),
-                                Some("app.json"),
-                                Some(format!("/host/ios/{k}")),
-                            ),
-                            Some(ManifestImpact::NativeBinary)
-                                if k == "infoPlist" || k == "entitlements" =>
-                            {
-                                push(
-                                    reasons,
-                                    "raw_plist_or_entitlements_refused",
-                                    format!("raw `host.ios.{k}` dictionaries are refused"),
-                                    Some("app.json"),
-                                    Some(format!("/host/ios/{k}")),
-                                );
-                            }
-                            Some(ManifestImpact::NativeBinary)
-                                if (k == "backgroundModes"
-                                    && v.as_array().is_some_and(Vec::is_empty))
-                                    || (k == "webBrowser" && v.as_bool() == Some(false)) => {}
-                            Some(ManifestImpact::NativeBinary) => {
-                                push(
-                                    reasons,
-                                    "manifest_native_binary",
-                                    format!("`host.ios.{k}` requires a native iOS binary"),
-                                    Some("app.json"),
-                                    Some(format!("/host/ios/{k}")),
-                                );
-                            }
-                            Some(_) => {}
-                        }
+    for (platform, settings) in manifest_entries(value) {
+        match manifest_impact::host_platform(platform) {
+            None => unknown_key(reasons, "host.", platform),
+            Some(ManifestImpact::Scoped) if platform == "ios" => {
+                for (key, value) in manifest_entries(settings) {
+                    match manifest_impact::host_ios_key(key) {
+                        None => unknown_key(reasons, "host.ios.", key),
+                        Some(ManifestImpact::NativeBinary) => classify_ios_key(key, value, reasons),
+                        Some(_) => {}
                     }
                 }
             }
@@ -446,50 +398,54 @@ fn classify_host(value: &serde_json::Value, reasons: &mut Vec<NativeReason>) {
     }
 }
 
+fn classify_ios_key(key: &str, value: &serde_json::Value, reasons: &mut Vec<NativeReason>) {
+    let (kind, detail) = match key {
+        "backgroundModes" if value.as_array().is_some_and(Vec::is_empty) => return,
+        "webBrowser" if value == false => return,
+        "infoPlist" | "entitlements" => (
+            "raw_plist_or_entitlements_refused",
+            format!("raw `host.ios.{key}` dictionaries are refused"),
+        ),
+        _ => (
+            "manifest_native_binary",
+            format!("`host.ios.{key}` requires a native iOS binary"),
+        ),
+    };
+    let pointer = format!("/host/ios/{key}");
+    push(reasons, kind, detail, Some("app.json"), Some(pointer));
+}
+
 fn classify_native_key(
     manifest: &contract::Manifest,
     key: &str,
     value: &serde_json::Value,
     reasons: &mut Vec<NativeReason>,
 ) {
-    match key {
-        "rust" if manifest.rust_mode("ios", true).ok() == Some("off") => {}
-        "link" => {
-            if let Some(arr) = value.as_array() {
-                if arr.is_empty() {
-                    return;
-                }
-                if arr.iter().any(|v| v.as_str() == Some("sqlite")) {
-                    push(
-                        reasons,
-                        "sqlite_unlinked",
-                        "`link` requests `sqlite`, excluded from prebuilt hosts (rules/DEFERRED.md)",
-                        Some("app.json"),
-                        Some("/link".into()),
-                    );
-                    return;
-                }
-            }
-            push(
-                reasons,
-                "manifest_native_binary",
-                format!("`link` requests native capabilities: {value}"),
-                Some("app.json"),
-                Some("/link".into()),
-            );
+    let list = value.as_array();
+    let (kind, detail) = match key {
+        "rust" if manifest.rust_mode("ios", true).ok() == Some("off") => return,
+        "worlds" if value.as_object().is_some_and(|m| m.is_empty()) => return,
+        "link" | "modules" | "launch" | "widgets" | "live_activities" | "shortcuts"
+        | "file_handlers" | "protocol_handlers" | "data" | "background_tasks"
+            if list.is_some_and(Vec::is_empty) =>
+        {
+            return
         }
-        "worlds" if value.as_object().is_some_and(|m| m.is_empty()) => {}
-        "modules" | "launch" | "widgets" | "live_activities" | "shortcuts" | "file_handlers"
-        | "protocol_handlers" | "data"
-            if value.as_array().is_some_and(Vec::is_empty) => {}
-        _ => push(
-            reasons,
+        "link" if list.is_some_and(|links| links.iter().any(|v| v == "sqlite")) => (
+            "sqlite_unlinked",
+            "`link` requests `sqlite`, excluded from prebuilt hosts (rules/DEFERRED.md)".into(),
+        ),
+        "link" => (
+            "manifest_native_binary",
+            format!("`link` requests native capabilities: {value}"),
+        ),
+        _ => (
             "manifest_native_binary",
             format!("`{key}` requires a native iOS binary"),
-            Some("app.json"),
-            Some(format!("/{key}")),
         ),
-    }
+    };
+    let pointer = format!("/{key}");
+    push(reasons, kind, detail, Some("app.json"), Some(pointer));
 }
 
 fn scan_dir(
@@ -568,10 +524,8 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
             !id.starts_with("local/") && *id != exact_core_plan::clipboard_identity::PACKAGE_ID
         })
         || exact_core_link::admit_ios(plan, false).is_err()
-        || plan
-            .nodes
-            .iter()
-            .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
+        || exact_core_link::plan_uses_images(plan)
+        || exact_core_plan::native_tables::uses_audio(plan)
         || exact_core_link::plan_uses_video(plan)
         || exact_core_link::plan_uses_material(plan)
         || exact_core_link::plan_uses_native_tab_bar(plan)
@@ -596,12 +550,24 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
     })
 }
 
+pub fn unlinked_delivery(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    let key = exact_core_plan::delivery_check_key(plan)?;
+    Some((key, "To use deliveryCheck() or checkStatus on iOS, add a signed delivery.json beside app.contract and build a standalone app."))
+}
+
 /// An initial end position requires a host that answers placement requests
 /// (LLP 1172.002.001). Following later appends is independent.
 pub fn unlinked_list_placement(plan: &Plan) -> Option<(&'static str, &'static str)> {
     exact_core_plan::lists::starts_at_end(plan).then_some((
         "list.window-policy",
         r#"Opening a list with scroll-start="end" requires a per-app UIKit link with list placement. Use scroll-start="start" on this host."#,
+    ))
+}
+
+pub fn unlinked_audio(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::native_tables::uses_audio(plan).then_some((
+        "node.Audio",
+        "Omit audio or build a standalone UIKit app for foreground playback.",
     ))
 }
 
@@ -685,7 +651,12 @@ fn classify_plan(
     if let Some(message) = crate::popovers::inspect(plan, |_, _| false).message() {
         contract_reason(reasons, "uikit_popover_unsupported", message);
     }
+    for refusal in crate::kinds::kind_refusals(plan, true) {
+        contract_reason(reasons, "uikit_kind_unsupported", refusal.message());
+    }
     for (kind, check) in [
+        ("delivery_check_unlinked", unlinked_delivery(plan)),
+        ("audio_unlinked", unlinked_audio(plan)),
         ("list_placement_unlinked", unlinked_list_placement(plan)),
         ("orientationlock_unlinked", unlinked_orientationlock(plan)),
         ("wakelock_unlinked", unlinked_wakelock(plan)),
@@ -780,12 +751,7 @@ fn classify_plan(
         }
     }
     let images = linked("exact/images", "image");
-    if !images
-        && plan
-            .nodes
-            .iter()
-            .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
-    {
+    if !images && exact_core_link::plan_uses_images(plan) {
         contract_reason(reasons, "images_unsupported", link_error("image loading"));
     }
     if exact_core_link::plan_uses_video(plan) && !linked("exact/video", "video") {
@@ -871,7 +837,7 @@ fn classify_plan(
         exact_core_link::dynamic(column)
     };
     let admission = links
-        .admit_on(exact_core_plan::AdmissionHost::UIKit, plan, |_, _| {})
+        .admit_on(AdmissionHost::UIKit, plan, |_, _| {})
         .and_then(|mut report| {
             // The resident simulator has its own engine surface but projects the
             // same UIKit style values as the device host.
@@ -1059,12 +1025,14 @@ pub fn uikit_style_nodes(
 }
 
 /// Both UIKit preflights reuse a node’s rotation check for its angle and axis.
-pub fn uikit_node_style(
-    plan: &Plan,
+pub fn uikit_node_style<'p>(
+    plan: &'p Plan,
     site: NodesId,
-) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + '_ {
+    opt_outs: &'p StyleOptOuts<'_, { u32::MAX }>,
+) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + 'p {
     use exact_core_plan::presentation;
     let node = plan.node(site);
+    let opt_out = opt_outs.for_node(node);
     let mut rotation = None;
     move |binding, glyph_conflict| {
         let id = binding.id.into();
@@ -1087,8 +1055,7 @@ pub fn uikit_node_style(
                 && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site)
                 && !container_nodes(plan).any(|parent| parent == site)
                 && owns_paragraph(plan, &node, StyleId::TextBoxTrim))
-            || exact_core_plan::plain_text_style(plan, &node, binding) == Some(true)
-            || exact_core_plan::uikit_inert(plan, &node, binding)
+            || opt_out(binding) == Some(true)
             || exact_core_plan::selectable_group(plan, site, binding)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site))
@@ -1099,9 +1066,10 @@ pub fn uikit_node_style(
 }
 
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
+    let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(plan, NodesId(i as u32));
+            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))

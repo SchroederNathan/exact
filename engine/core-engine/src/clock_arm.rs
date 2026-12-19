@@ -229,19 +229,15 @@ where
 
     pub(super) fn clock_floor(&self) -> f64 {
         let now = self.session.as_ref().map_or(0., Session::now);
-        let committed = self
-            .timing
-            .arm
-            .last_arrival
-            .map_or(now, |last| last.max(now));
         self.queue
             .iter()
             .filter_map(|item| item.arrival.map(Arrival::ms))
-            .fold(committed, f64::max)
+            .chain(self.timing.arm.last_arrival)
+            .fold(now, f64::max)
     }
 
     /// Read the live clock, clamped only against the committed session clock.
-    pub(super) fn read_live_now(&mut self) -> Option<f64> {
+    pub fn read_live_now(&mut self) -> Option<f64> {
         let floor = self.session.as_ref().map_or(0., Session::now);
         let sample = self.timing.clock.as_mut()?();
         Some(clamp_clock(sample, floor))
@@ -503,6 +499,23 @@ where
             order,
         });
         Verdict::Queued
+    }
+
+    pub(super) fn refuse_posted(&self, event: &Event) -> Option<Verdict> {
+        let is_shown = matches!(event, Event::Shown { .. });
+        #[cfg(exact_native)]
+        let is_shown = is_shown || matches!(event, Event::Native { .. });
+        if self.receiver.captured && is_shown {
+            return Some(Verdict::WrongSession);
+        }
+        #[cfg(exact_native)]
+        if self.view.sites.submit && matches!(event, Event::Submit { .. }) {
+            return Some(Verdict::WrongSession);
+        }
+        if self.refuses_raw_clock(event) {
+            return Some(Verdict::AppRefused);
+        }
+        self.refused_at_posting(event)
     }
 
     /// Settle live due work prior to a queued timed input, caching its sampled live time and

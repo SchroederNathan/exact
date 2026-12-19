@@ -6,10 +6,11 @@ pub(crate) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self { rest: bytes }
     }
 
+    #[cfg(all(exact_native, any(exact_dialogs, exact_native_views, exact_video)))]
     pub(crate) fn block(bytes: &'a [u8], magic: u32) -> Option<Self> {
         let mut reader = Self::new(bytes);
         (reader.word()? == magic).then_some(reader)
@@ -31,6 +32,10 @@ impl<'a> Reader<'a> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
 
+    pub(crate) fn float(&mut self) -> Option<f32> {
+        self.word().map(f32::from_bits)
+    }
+
     pub(crate) fn text(&mut self) -> Option<String> {
         let len = self.word()? as usize;
         std::str::from_utf8(self.take(len)?).ok().map(str::to_owned)
@@ -40,13 +45,14 @@ impl<'a> Reader<'a> {
     pub(crate) fn rows<T>(
         &mut self,
         minimum: usize,
+        reserve_limit: usize,
         mut read: impl FnMut(&mut Self) -> Option<T>,
     ) -> Option<Vec<T>> {
         let count = self.word()? as usize;
         if count > self.remaining() / minimum {
             return None;
         }
-        let mut rows = Vec::with_capacity(count.min(256));
+        let mut rows = Vec::with_capacity(count.min(reserve_limit));
         for _ in 0..count {
             rows.push(read(self)?);
         }

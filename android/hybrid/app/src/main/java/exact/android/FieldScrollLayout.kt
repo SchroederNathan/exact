@@ -48,7 +48,7 @@ internal class FieldFocus(private val id: Int, private val generation: Int) {
 
 // Keep the stream on the common parent once the canvas takes it. Scrolling can
 // move the original editor under a footer and remove it before the finger lifts.
-internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
+internal open class FieldScrollLayout(context: Context) : FrameLayout(context) {
     private class Contact(
         val edit: EditText,
         val scene: SceneState,
@@ -62,6 +62,7 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
         private val id = field.id
         private val generation = field.generation
         private val mountedAt = field.mountedAt
+        private val token = field.inputIdentity()
         // Capture the original pointer and screen sample before the sheet moves.
         val down = MotionEvent.obtain(event).apply {
             offsetLocation((edit.left - canvas.left).toFloat(), (edit.top - canvas.top).toFloat())
@@ -71,6 +72,7 @@ internal class FieldScrollLayout(context: Context) : FrameLayout(context) {
         fun canHandOff(dx: Float, dy: Float, pan: Boolean): Boolean {
             if (edit.canScrollVertically(if (dy < 0) 1 else -1)) return false
             if (root != canvas.renderRootOverride || document != scene.generation ||
+                scene.nodes[id]?.inputToken !== token ||
                 scene.nodes[id]?.mountedAt != mountedAt || !isCanvasTargetLive(scene, id, generation, root)
             ) return false
             if (pan) return true

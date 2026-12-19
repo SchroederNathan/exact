@@ -113,8 +113,8 @@ pub(crate) fn encode_video_tail(
 pub fn decode_video_tail(slice: &[u8]) -> Option<VideoTail> {
     let mut r = crate::wire::Reader::block(slice, VIDEO_TAIL_MAGIC)?;
     let whole = r.byte()? != 0;
-    let removals = r.rows(4, |r| r.word())?;
-    let upserts = r.rows(13, |r| {
+    let removals = r.rows(4, 1024, |r| r.word())?;
+    let upserts = r.rows(13, 1024, |r| {
         Some(VideoTailRow {
             node: r.word()?,
             flags: r.word()?,
