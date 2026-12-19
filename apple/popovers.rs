@@ -469,10 +469,6 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                     continue;
                 }
             };
-            if id == route {
-                fixed = false;
-                break;
-            }
             let facts = read(id);
             if facts & (fact::METADATA | fact::HIDDEN) != 0 {
                 continue;
@@ -484,6 +480,10 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 && spacer_parent.is_some_and(|parent| !mounts.mounts_under(&node, parent, header))
             {
                 continue;
+            }
+            if id == route {
+                fixed = false;
+                break;
             }
             // A single optional search field has its own native slot. Showing it
             // does not move the menu button or change the heading.

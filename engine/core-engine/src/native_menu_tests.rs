@@ -65,6 +65,18 @@ component App:
             }
         }
     };
+    let (root, route) = menu.split_once("key=e.id:\n").unwrap();
+    for (visibility, legal) in [(" visibility=\"hidden\"", true), ("", false)] {
+        let body = route.replace(
+            "button popovertarget=",
+            &format!("Panel():\n                text \"Space\"{visibility}\n              button popovertarget="),
+        );
+        let nested: String = body.lines().map(|s| format!("    {s}\n")).collect();
+        let fixture = format!(
+            "{root}key=e.id:\n        column:\n          Panel():\n{nested}component Panel:\n  slot\n  view:\n    column:\n      children\n"
+        );
+        check(fixture, 2, legal);
+    }
     let space = "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
     for (place, legal) in [("header:", false), ("column id=", true)] {
         let fixture = menu.replace(

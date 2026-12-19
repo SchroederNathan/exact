@@ -857,20 +857,36 @@ component App:
                 text i
 "#;
 
+fn call_orders(mut plan: Plan) -> impl Iterator<Item = (bool, Plan)> {
+    [false, true].into_iter().map(move |reversed| {
+        if reversed {
+            plan.component_uses.reverse();
+            for frame in &mut plan.component_use_frames {
+                frame.use_id.0 = plan.component_uses.len() as u32 - 1 - frame.use_id.0;
+            }
+        }
+        (reversed, Plan::decode(&plan.encode()).unwrap())
+    })
+}
+
 #[test]
 fn bar_menu_checks_the_header_of_a_route_shared_by_two_parents() {
-    // The compiler inlines routes. A decoded plan can use the same
-    // route as the body of two calls and place its outlet in the header.
+    // The compiler inlines routes. A decoded plan can share one route
+    // between an outer panel's fill and a second, direct caller.
     let source = BAR_MENU
         .replace(
             "for e in stack(nav) key=e.id:",
-            "column:\n        Screen()\n      column:\n        Screen()\n      if checked:",
+            "column:\n        Panel():\n          Screen()\n      column:\n        Screen()\n      if checked:",
         )
         .replace("`${e.id}`", "\"page\"")
-        + "\ncomponent Screen:\n  slot\n  view:\n    column:\n      children\n";
+        .replace(
+            "button popovertarget=",
+            "Panel()\n              button popovertarget=",
+        )
+        + "\ncomponent Screen:\n  slot\n  view:\n    column:\n      children\ncomponent Panel:\n  slot\n  view:\n    column:\n      children\n";
     for nested in [false, true] {
         let fixture = if nested {
-            source.replacen("Screen()", "Screen():\n          Screen()", 1)
+            source.replacen("Screen()", "Screen():\n            Screen()", 1)
         } else {
             source.clone()
         };
@@ -887,33 +903,67 @@ fn bar_menu_checks_the_header_of_a_route_shared_by_two_parents() {
             .iter()
             .position(|n| n.parent == Some(route) && n.order == 0)
             .unwrap();
+        let header = NodesId(header as u32);
         let arm = plan.node(route).arm.unwrap();
-        let region = plan.arm(arm).region.0 as usize;
-        let carrier = plan.arm(plan.component_defs[0].arm).region.0 as usize;
-        plan.component_defs[0].arm = arm;
-        plan.regions[carrier].parent = plan.regions[region].parent.take();
-        plan.component_slots[0].parent = Some(NodesId(header as u32));
-        plan.component_slots[0].arm = Some(arm);
-        let wire = Plan::decode(&plan.encode()).unwrap();
-        let mut parents = BTreeSet::new();
-        exact_core_plan::Mounts::new(&wire).visit_child_sites(|child, parent, _| {
-            if child == route {
-                parents.insert(parent);
-            }
-        });
-        assert_eq!(parents.len(), if nested { 3 } else { 2 });
-        assert_eq!(parents.contains(&NodesId(header as u32)), nested);
-        let stamp = popovers::inspect(&wire, |_, _| false);
-        assert_eq!(stamp.refused.is_empty(), !nested, "{:?}", stamp.refused);
-        for origin in [false, true] {
-            let admitted = admit_ios_plan(&wire, dir.path(), origin);
-            if nested {
-                assert!(admitted
-                    .unwrap_err()
-                    .iter()
-                    .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
-            } else {
-                admitted.unwrap();
+        let panel = plan
+            .component_uses
+            .iter()
+            .find(|u| u.arm == Some(arm))
+            .unwrap()
+            .def;
+        let screen = plan
+            .component_uses
+            .iter()
+            .find(|u| u.def != panel)
+            .unwrap()
+            .def;
+        // Keep the old body in a component region so it cannot mount as a conditional.
+        plan.component_defs.push(plan.component_def(screen).clone());
+        plan.component_defs[screen.0 as usize].arm = arm;
+        let region = plan.arm(arm).region;
+        plan.regions[region.0 as usize].parent = None;
+        let slot = plan
+            .component_slots
+            .iter_mut()
+            .find(|s| s.def == screen)
+            .unwrap();
+        slot.parent = Some(header);
+        slot.arm = Some(arm);
+        for (_, wire) in call_orders(plan) {
+            let mut parents = BTreeSet::new();
+            exact_core_plan::Mounts::new(&wire).visit_child_sites(|child, parent, _| {
+                if child == route {
+                    parents.insert(parent);
+                }
+            });
+            assert_eq!(parents.len(), if nested { 3 } else { 2 });
+            assert_eq!(parents.contains(&header), nested);
+            let session = exact_core_link::boot(
+                &wire,
+                1,
+                Default::default(),
+                exact_core_plan::StyleColumn::Ios,
+            )
+            .unwrap();
+            let reader = session.reader();
+            assert_eq!(
+                (0..reader.len())
+                    .filter(|&i| reader.node_at(i).unwrap().text == "Collections")
+                    .count(),
+                parents.len()
+            );
+            let stamp = popovers::inspect(&wire, |_, _| false);
+            assert_eq!(stamp.refused.is_empty(), !nested, "{:?}", stamp.refused);
+            for origin in [false, true] {
+                let admitted = admit_ios_plan(&wire, dir.path(), origin);
+                if nested {
+                    assert!(admitted
+                        .unwrap_err()
+                        .iter()
+                        .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
+                } else {
+                    admitted.unwrap();
+                }
             }
         }
     }
@@ -937,16 +987,9 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
     let header = |spacer: &str| untitled.replace(r#"h2 "Page""#, spacer);
     let menu = header("view");
     let check_mounts = |fixture: &str, count, legal| {
-        let mut plan = compile(fixture);
+        let plan = compile(fixture);
         assert_eq!(plan.component_uses.len(), count);
-        for reversed in [false, true] {
-            if reversed {
-                plan.component_uses.reverse();
-                for frame in &mut plan.component_use_frames {
-                    frame.use_id.0 = count as u32 - 1 - frame.use_id.0;
-                }
-            }
-            let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
+        for (reversed, wire) in call_orders(plan) {
             let stamped = exact_apple_stamp::popovers::inspect(&wire, |_, _| false);
             let admitted = admit_ios_plan(&wire, dir.path(), false);
             assert_eq!(
@@ -962,6 +1005,18 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
             }
         }
     };
+    let (root, route) = menu.split_once("key=e.id:\n").unwrap();
+    for (visibility, legal) in [(" visibility=\"hidden\"", true), ("", false)] {
+        let body = route.replace(
+            "button popovertarget=",
+            &format!("Panel():\n                text \"Space\"{visibility}\n              button popovertarget="),
+        );
+        let nested: String = body.lines().map(|s| format!("    {s}\n")).collect();
+        let fixture = format!(
+            "{root}key=e.id:\n        column:\n          Panel():\n{nested}component Panel:\n  slot\n  view:\n    column:\n      children\n"
+        );
+        check_mounts(&fixture, 2, legal);
+    }
     let space = "\ncomponent Space:\n  view:\n    text \"Space\" visibility=\"hidden\"\n";
     for (place, legal) in [("header:", false), ("column id=", true)] {
         for calls in [
