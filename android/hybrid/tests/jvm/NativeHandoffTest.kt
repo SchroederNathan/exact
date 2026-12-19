@@ -2,6 +2,8 @@ package exact.android
 
 import android.content.Context
 import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.VelocityTracker.Sample
 import android.view.View
 import android.widget.EditText
 import java.nio.ByteBuffer
@@ -141,6 +143,7 @@ internal object NativeHandoffTest {
         wholeSnapshotDuringContact()
         failedPublicationDuringContact()
         stationaryReleaseAfterRelocation()
+        panVelocityAfterHandoff()
         fieldInOffsetSheet()
         nativeInMovingSheet()
     }
@@ -332,6 +335,36 @@ internal object NativeHandoffTest {
             check((hit != null) == (kotlin.math.abs(dy) > dx)) { "Field handoff $dx,$dy" }
             val expected = if (dy > dx) listOf(29 to "$dx,$dy") else emptyList()
             check(sent == expected) { "Field drag $dx,$dy sent $sent" }
+        }
+    }
+
+    private fun panVelocityAfterHandoff() {
+        for (direct in listOf(true, false)) {
+            val controller = GestureController()
+            val tracker = VelocityTracker.obtain()
+            fun sample(time: Long, dx: Float, sheetX: Float): MotionEvent {
+                val action = if (time == 0L) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE
+                val event = MotionEvent.obtain(7L, 7L + time, action, 110f + dx, 220f, 0)
+                event.setLocation(10f + dx - sheetX, 20f)
+                if (time == 0L) controller.rememberTouchOrigin(event)
+                controller.addTouchSample(tracker, event, controller.touchX(event), controller.touchY(event))
+                return event
+            }
+            sample(0, 0f, 0f).recycle()
+            // Until recognition the child keeps these moves. The canvas sees them directly.
+            if (direct) sample(10, 1f, -45f).recycle()
+            val deciding = sample(25, 40f, -45f)
+            controller.startPanVelocity(tracker, deciding, 10f, 20f)
+            check(deciding.x == 95f && !deciding.recycled)
+            deciding.recycle()
+            val flick = listOf(
+                Sample(MotionEvent.ACTION_DOWN, 7, 10f, 20f),
+                Sample(MotionEvent.ACTION_MOVE, 32, 50f, 20f),
+            )
+            check(tracker.samples == flick) { tracker.samples }
+            sample(38, 53f, 11f).recycle()
+            check(tracker.samples == flick + Sample(MotionEvent.ACTION_MOVE, 45, 63f, 20f)) { tracker.samples }
+            tracker.recycle()
         }
     }
 

@@ -19,6 +19,9 @@ internal val CanvasHitResult.hasPan get() = false
 internal fun CanvasHitResult.discardPans() {}
 internal val GestureController.hasActivePan get() = false
 internal fun CanvasHitResult.choosePan(scene: SceneState, root: Int, dx: Float, dy: Float): Any? = null
+internal fun GestureController.startPanVelocity(
+    tracker: VelocityTracker, event: MotionEvent, downX: Float, downY: Float,
+) {}
 internal fun GestureController.refreshLayoutPans(hit: CanvasHitResult?) {}
 internal fun GestureController.cancelLayoutPan(hit: CanvasHitResult? = null) {}
 internal fun GestureController.beginLayoutPan(

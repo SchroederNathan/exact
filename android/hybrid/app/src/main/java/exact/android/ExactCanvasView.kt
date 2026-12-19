@@ -1223,7 +1223,10 @@ class ExactCanvasView(
                 if (!dragging && exceededTouchSlop(totalDx, totalDy, touchSlop.toFloat())) {
                     val lock = downHit?.choose(scene, totalDx, totalDy) ?: ScrollAxisLock(0, SCROLL_AXIS_NONE)
                     if (gestures.claimDrag(downHit, event, downX, downY, lock.nodeId != 0)) {
-                        if (LAYOUT_PANS && gestures.hasActivePan) downHit = null
+                        if (LAYOUT_PANS && gestures.hasActivePan) {
+                            downHit = null
+                            gestures.startPanVelocity(tracker, event, downX, downY)
+                        }
                         cancelActivePress()
                         return true
                     }

@@ -228,6 +228,7 @@ fn remove_unused_stubs(classes: &Path, native_views: bool) {
     }
     for helper in [
         "beginLayoutPan",
+        "startPanVelocity",
         "continueLayoutPan",
         "cancelLayoutPan",
         "interruptPan",

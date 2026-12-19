@@ -197,6 +197,20 @@ internal inline fun GestureController.beginLayoutPan(
     return true
 }
 
+// A field or native child keeps moves below slop. Start every pan with the same
+// down and deciding move so even a single-move flick has a velocity.
+internal fun GestureController.startPanVelocity(
+    tracker: VelocityTracker, event: MotionEvent, downX: Float, downY: Float,
+) {
+    val down = MotionEvent.obtain(event.downTime, event.downTime, MotionEvent.ACTION_DOWN, downX, downY, 0)
+    try {
+        tracker.addMovement(down)
+    } finally {
+        down.recycle()
+    }
+    addTouchSample(tracker, event, touchX(event), touchY(event))
+}
+
 internal fun GestureController.refreshLayoutPans(hit: CanvasHitResult?) {
     hit?.refreshPans(scene, canvasRoot)
     layoutPan?.refresh(canvasRoot)
