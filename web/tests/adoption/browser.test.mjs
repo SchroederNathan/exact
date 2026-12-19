@@ -508,13 +508,16 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
 }
 
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
+  // Release refreshes the resource directly. Development also cancels on pagehide.
+  const reload = mode === 'release' ? 'ask(0,true);' : 'forced.add(0);';
+  const afterAbort = mode === 'release' ? '' : '}for(const entry of wanted)';
   const refreshCases = [
     ['resource refresh before activation', ['default','abort','reload','abort','reload']],
     ['seed/discard the second refresh', ['default','abort','reload'],
-      'forced.add(0);', 'if(!window.refreshed){window.refreshed=true;forced.add(0);}'],
+      reload, `if(!window.refreshed){window.refreshed=true;${reload}}`],
     ['seed/delay cancellation until after reload', ['default','reload','reload','abort','abort'],
-      'entry.controller.abort();}for(const entry of wanted)',
-      'queueMicrotask(()=>entry.controller.abort());}for(const entry of wanted)'],
+      'entry.controller.abort();' + afterAbort,
+      'queueMicrotask(()=>entry.controller.abort());' + afterAbort],
   ];
   for (const [name,sequence,needle,replacement] of refreshCases) {
     test([engine,mode,name].join('/'), async () => {
