@@ -936,6 +936,27 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   suffix for every character.
   Discard the samples before measurement. Only a matching whole request
   can supply a font.
+- Keep the text and its UTF-16 length together in the key. Zero
+  padding alone would make `A` and `A\0` match. Store the text and
+  both names inline. For a null-terminated locale or family, distinguish
+  a missing name from an empty one. Bypass reuse for a name longer than
+  32 UTF-16 units. [Check the last unit](../host/windows/editor/tests/shaping/reference.rs)
+  at the limit and reject a 33rd.
+
+  On Windows 11 x64 the table grows from 136 to 240 bytes and each
+  key and mapping pair from 40 to 64, excluding separate buffers and
+  spare capacity. For 4,096 copies of `Latin עברית كتب `, four keys
+  serve 16,384 requests. Inline storage removes 32,768 nonempty text
+  and name buffers holding 384 KiB in total over one layout.
+
+  At 406 DIPs, alternate the two paths in one optimized process.
+  Reverse the order in the middle two of every four pairs. Discard
+  four warmups and time 40 pairs from layout creation through metrics.
+  Match each result to plain DirectWrite. On that paragraph the median
+  paired saving was 0.53 ms, with 30 of 40 pairs faster. With 32 copies
+  of `ticket price ` appended, the saving was 0.52 ms. Replacing
+  successive copies of `Latin` with `L0000` through `L4095` bypassed
+  reuse. The median difference was 0.02 ms with 21 of 40 pairs faster.
 - On a worker, also reuse whole requests for recurring pairs of short
   runs in paragraphs of at least 16,384 UTF-16 units. Split the sample
   on entry to and exit from U+0590–06FF. Match the run inside that
@@ -1819,6 +1840,16 @@ change the letter's type. Wait for layout in that case. Preserve
 the new edge and the selection anchor. Keep screen geometry
 unavailable until paint.
 
+For a [precomposed Hangul syllable](../host/windows/editor/src/tsf/edge.rs)
+from U+AC00 through U+D7A3, move Right from its leading edge or Left
+from its trailing edge. These syllables have [bidi class L](https://www.unicode.org/Public/UCD/latest/ucd/extracted/DerivedBidiClass.txt).
+Require the syllable to fill the whole grapheme. A following jamo can
+join even a syllable that already has a final consonant under
+[UAX #29 GB7 and GB8](https://www.unicode.org/reports/tr29/#GB7).
+Wait for layout on decomposed syllables, added jamo, marks and
+directional overrides. Keep the rules for collapsing a selection
+and crossing from a neighboring row unchanged.
+
 For a single ASCII, Arabic-Indic, extended Arabic-Indic or fullwidth
 digit, move Right from the leading edge and Left from the trailing
 edge. [W2](https://www.unicode.org/reports/tr9/#W2) and
@@ -1866,6 +1897,46 @@ reached the form before a layout reply. Every caret matched. The
 interval excludes physical input and display refresh. The final
 layout still exceeds the 16 ms echo target.
 
+[Compare the two arrow steps](../host/windows/tests/multiline/bidi.rs)
+with and without Shift in `서울` and `한국`. Test a syllable after a
+Hebrew letter and inside a right-to-left isolate. Check the inward
+step at both paragraph edges. [Require layout](../host/windows/tests/multiline/reflow.rs)
+for a decomposed syllable, a trailing jamo, a tone mark and a
+directional override. In the [form](../host/windows/form/tests/desktop/reflow.rs),
+press Ctrl+Left, Right and Shift+Left after pasting each word at
+the end of a long paragraph. Type X. Undo must restore and select
+the first syllable. Repeat on painted rows and match the caret.
+
+On Windows 11 x64, divide all 11,172 precomposed Hangul syllables
+into groups of at most 512 in code point order. Put 256 copies of
+`Latin עברית كتب ` before each group. At each syllable,
+step Right and back with and without Shift. Use 6, 31, 201 and
+406 pixels at 96, 120, 144 and 192 DPI respectively and one
+unwrapped line at 320 pixels and 96 DPI. All 223,440 movements
+matched the painted selection, active end and caret side.
+
+For timing, paste 4,096 copies of the mixed text followed by `서울`
+or `한국`. For `한글`, press Shift+Left alone to select the last syllable.
+For `바다`, select the first syllable after 2,570 copies of
+`GPU 렌더링 CPU 테스트 16 ms `. Type X in each case. Prefix each
+paragraph with the case and cycle. Run four optimized pairs with
+the new build first in the middle two, then reverse every pair
+and time Undo separately. Exclude two of seven cycles per launch.
+
+In all 160 pairs the edit reached the form before the first layout
+reply, up from none. The median from paste to delivery fell from
+86.66 to 0.79 ms and through local GDI flush from 177.40 to
+90.05 ms. All replacement ranges, caret rectangles and field pixel
+hashes matched. In separate controls, replacing the first letter of
+`draft` always went through early. Replacing a final `가` joined to
+U+11A8 always waited. Both controls also drew faster at the median,
+by 15 and 22 ms in paired comparisons.
+
+Undo now needs the original rows. In the second 80 pairs its median
+through flush rose from 5.56 to 92.12 ms. The median sum of editing
+and undoing was about 183 ms with either build. All restored ranges
+and field pixel hashes matched. These times exclude display refresh.
+
 In a single-line field the arrow can also move away from the
 current edge between simple letters of the same strong direction.
 Follow the direction of the run. At a field edge allow movement
@@ -1889,10 +1960,11 @@ listed punctuation and Latin, Greek, Cyrillic, Han or kana letters
 when crossing from a neighboring row. A final space or wide glyph can
 fall outside the clip used for the hit from that row.
 
-From the edge itself, also admit a space, a regional indicator or flag
-pair, a neutral pictograph sequence with joiners, skin tones or emoji
-presentation selectors, or one of the left-to-right letters above
-with optional nonspacing marks. Limit this check to 64 UTF-16 units.
+From the edge itself, also admit a space, a single precomposed Hangul
+syllable, a regional indicator or flag pair, a neutral pictograph
+sequence with joiners, skin tones or emoji presentation selectors, or
+a Latin, Greek, Cyrillic, Han or kana letter with optional nonspacing
+marks. Limit this check to 64 UTF-16 units.
 In the absence of explicit direction changes, a neutral at a
 level-zero paragraph edge resolves to L under [N1 and N2](https://www.unicode.org/reports/tr9/#N2).
 A [nonspacing mark](https://www.unicode.org/reports/tr9/#W1) follows

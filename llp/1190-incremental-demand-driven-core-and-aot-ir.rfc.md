@@ -175,12 +175,27 @@ The hostless Slice 3 encoder extends this mini-plan with version 2. A length-del
 
 Every cross-structure reference to a session object carries `SlotId { slot: u32, generation: u32 }`. All journaled session columns use fixed-size pages addressed by slot number. This includes document and reactive values, membership, parentage, bindings, order nodes, layout records and the slot allocator's metadata. Page lookup has bounded depth for the fixed-width slot space. Each page directory doubles as it grows and holds one pointer per page. A journaled column uses 64 entries per page.
 
+Display extraction reads the published row's string fields in place. It
+copies strings that the result owns while the row still holds the source.
+Heading typography requires the entire role value to equal `heading`.
+For a text node the displayed text takes precedence over an input value.
+An empty displayed string contributes no text. The retained snapshot and
+a later edit are checked by `display_text_and_roles_follow_the_published_row`.
+
 A shared pool uses 16 entries per page because a single entry can hold
 a scene directory node with 16 links. A free entry stores the next free
 slot in the space a live entry uses for its value and owner count.
 Both page sizes address all 65,536 slots. If growth fails, the next slot
 and every live handle remain unchanged. Releasing the last owner returns
 the slot to the pool before dropping its value outside the pool borrow.
+
+A pending edit visitor can release an earlier revision while borrowing a
+created or updated row. Each row that loses its last owner uses its owner
+count to link to the next such row. The outermost visit reclaims these
+slots after the borrow ends, even on an early return. Acknowledgement
+remains separate. In `nested_update_visits_can_release_a_revision_without_allocating`,
+two nested visits release a revision holding 32 old rows with zero
+allocations.
 
 Window measurements read the committed frame of each live wrapper.
 A frame or membership query checks the slot generation and borrows
