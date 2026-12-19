@@ -8,9 +8,19 @@
 use crate::Ty;
 use contract_syntax::Expr;
 
-/// Every DOM/host event handler attribute recognized across `contract-types`,
-/// `contract-analyze`, and `contract-lower` (`LLP 1223.002` D4, `P15`).
-pub const HANDLERS: [&str; 94] = [
+macro_rules! handlers {
+    ($($name:literal),+ $(,)?) => {
+        /// The events shared by type checking, analysis and lowering (LLP 1223.002 D4).
+        pub const HANDLERS: [&str; [$($name),+].len()] = [$($name),+];
+
+        #[inline]
+        fn is_handler_name(name: &str) -> bool {
+            matches!(name, $($name)|+)
+        }
+    };
+}
+
+handlers! {
     "press",
     "change",
     "input",
@@ -149,16 +159,29 @@ pub const HANDLERS: [&str; 94] = [
     // `resize`, whose string is CSS's property ([`is_handler`]).
     "resize",
     "intersect",
-];
+}
 
 /// Whether `name=value` is a handler: one of [`HANDLERS`], except `resize`
 /// with anything but an action (an `Ident` or a `Call`, never valid CSS
 /// there), which is CSS's `resize` property, and `capture` with anything
 /// but an action, which is a file input's attribute (refused by lowering).
+#[inline]
 pub fn is_handler(name: &str, value: &Expr) -> bool {
-    HANDLERS.contains(&name)
+    is_handler_name(name)
         && (!matches!(name, "resize" | "capture")
             || matches!(value, Expr::Ident(..) | Expr::Call(..)))
+}
+
+impl crate::Shapes {
+    pub(crate) fn view_event(&self, tag: &str, name: &str) -> Option<&[String]> {
+        self.view_events.get(tag)?.get(name).map(Vec::as_slice)
+    }
+
+    /// Lowering checks a local view's declared events against its own schema.
+    /// Only the remaining handlers take their signature from the host table.
+    pub fn is_host_handler(&self, tag: &str, attr: &contract_syntax::Attr) -> bool {
+        is_handler(&attr.name, &attr.value) && self.view_event(tag, &attr.name).is_none()
+    }
 }
 
 /// What a handler's event carries as its action's last argument: `input`

@@ -1,5 +1,6 @@
 //! Place scene boxes on physical pixels without changing layout or scroll offsets.
-use super::{IdMap, Snapshot};
+use super::compact_map::CompactMap;
+use super::Snapshot;
 use alloc::vec::Vec;
 
 /// A display's snapped placements. A parent keeps its fractional layout origin so
@@ -7,7 +8,7 @@ use alloc::vec::Vec;
 #[derive(Default)]
 pub struct PixelGrid {
     scale: f64,
-    origins: IdMap<u32, [f64; 2]>,
+    origins: CompactMap<[f64; 2]>,
     stack: Vec<u32>,
     changed: Vec<u32>,
 }
@@ -31,9 +32,12 @@ impl PixelGrid {
             None => [0., 0.],
         };
         let node = &s.item(id)?.node;
-        // Whole points do not affect either rounding on an integral display scale.
+        // Discard only translations exact on both the 1/64-point layout grid
+        // and the display grid. At 2x, even a half point carries the whole subtree.
         Some([x + f64::from(node.x), y + f64::from(node.y)].map(|p| {
-            if self.scale % 1. == 0. {
+            if self.scale == 2. {
+                p - nearest(2. * p) * 0.5
+            } else if self.scale % 1. == 0. {
                 p - nearest(p)
             } else {
                 p
@@ -55,7 +59,7 @@ impl PixelGrid {
         let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
         if whole || scale != self.scale {
             self.scale = scale;
-            self.origins.clear();
+            self.origins.reset_for_whole(s.items.len(), s.items.dense.iter().map(|i| i.node.node));
             self.stack.extend(s.roots());
             while let Some(id) = self.stack.pop() {
                 let xy = self.origin(s, id).expect("validated scene preorder");
@@ -65,10 +69,15 @@ impl PixelGrid {
                 }
                 self.stack.extend(&s.item(id).unwrap().children);
             }
+            if self.stack.capacity() > 64 {
+                self.stack.shrink_to(64);
+            }
+            self.trim_changed();
             return &self.changed;
         }
+        let mut removed_any = false;
         for id in removed {
-            self.origins.remove(&id);
+            removed_any |= self.origins.remove(&id).is_some();
         }
         // Invalidate before resolving anything. A changed descendant can precede
         // its parent in a delta. Removing an origin also marks the node visited.
@@ -102,7 +111,21 @@ impl PixelGrid {
                 self.origins.insert(i, xy);
             }
         }
+        if removed_any {
+            self.origins.maybe_shrink();
+            let stack_limit = self.origins.len().saturating_add(32).min(256);
+            if self.stack.capacity() > stack_limit {
+                self.stack.shrink_to(stack_limit);
+            }
+            self.trim_changed();
+        }
         &self.changed
+    }
+
+    fn trim_changed(&mut self) {
+        if self.changed.capacity() > 64 && self.changed.len() * 2 < self.changed.capacity() {
+            self.changed.shrink_to(self.changed.len().max(16));
+        }
     }
 
     /// The rectangle is relative to the actual mount parent, which may skip

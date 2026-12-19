@@ -16,15 +16,13 @@ struct Axis {
     static_size: U,
     align: AlignSelf,
     safe: bool,
+    start_is_child_end: bool,
 }
 
 impl Axis {
-    fn room(self) -> U {
-        self.bounds
-            - self.inset[0].unwrap_or_default()
-            - self.inset[1].unwrap_or_default()
-            - self.margin[0].unwrap_or_default()
-            - self.margin[1].unwrap_or_default()
+    fn available(self) -> U {
+        let [start, end] = self.inset.map(Option::unwrap_or_default);
+        inset_modified_axis(self.bounds, start, end, false).1
     }
 
     fn offset(self, axis: usize, extent: U) -> U {
@@ -32,9 +30,11 @@ impl Axis {
         let after = self.margin[1].unwrap_or_default();
         match self.inset {
             [Some(lo), Some(_)] => {
-                let free = self.room() - extent;
+                let free = self.available() - before - after - extent;
                 let shift = match self.margin {
-                    [None, None] if axis == 1 || free >= ZERO => U::from_raw(free.raw() / 2),
+                    [None, None] if axis == 1 || free >= ZERO => {
+                        abspos_margin_share(free, self.start_is_child_end)
+                    }
                     [None, None] | [Some(_), None] => ZERO,
                     [None, Some(_)] => free,
                     [Some(_), Some(_)] => match self.align {
@@ -57,7 +57,7 @@ impl Axis {
 
 pub(crate) struct Positioned {
     pub node: NodeKey,
-    pub space: ConstraintSpace,
+    pub fit: PositionedFit,
     axes: [Axis; 2],
     writing: Writing,
     parent_size: [U; 2],
@@ -126,60 +126,45 @@ impl Positioned {
             },
             writing,
         };
-        let mut phys_insets = resolve_lengths(
-            style.inset,
-            [
-                physical.height,
-                physical.width,
-                physical.height,
-                physical.width,
-            ]
-            .map(Some),
-            calc,
-        )?;
-        let credit = style.inset_credit;
-        if credit != 0 && cb.is_none() {
-            // Credit clearance only on physical edges that used the cleared padding box
-            // (not explicit grid track lines, which are already inside the cover).
-            let cleared_phys = if writing.mode == WritingMode::HorizontalTb {
-                let (l_edge, r_edge) = if writing.direction == Direction::Rtl {
-                    (track_edges[0][1], track_edges[0][0])
-                } else {
-                    (track_edges[0][0], track_edges[0][1])
-                };
-                [
-                    track_edges[1][0].is_none(),
-                    r_edge.is_none(),
-                    track_edges[1][1].is_none(),
-                    l_edge.is_none(),
-                ]
-            } else {
-                [false; 4]
-            };
-            let cl_arr = [cl_sides.top, cl_sides.right, cl_sides.bottom, cl_sides.left];
-            for i in 0..4 {
-                if cleared_phys[i] && (credit & (1 << i)) != 0 && cl_arr[i] > ZERO {
-                    if let Some(v) = phys_insets[i].as_mut() {
-                        *v = (*v - cl_arr[i]).max(ZERO);
+        // An explicit grid line replaces the padding edge on that side.
+        let mut clearance = [ZERO; 4];
+        if style.inset_credit != 0 && writing.mode == WritingMode::HorizontalTb {
+            for axis in 0..2 {
+                for (edge, side) in writing.logical_sides(axis).into_iter().enumerate() {
+                    if track_edges[axis][edge].is_none() {
+                        clearance[side] = cl_logical[axis][edge];
                     }
                 }
             }
         }
+        let phys_insets = style.positioned_insets(containing.padding_box, clearance, calc)?;
         let inset = logical_edges(writing, phys_insets);
-        let resolved_margins = resolve_lengths(style.margin, [Some(bounds[0]); 4], calc)?;
-        let physical_margins = sides(resolved_margins.map(Option::unwrap_or_default));
-        let margin = logical_edges(writing, resolved_margins);
+        let orthogonal = writing.mode.is_vertical() != style.writing.mode.is_vertical();
+        let inline_basis = bounds[usize::from(orthogonal)];
+        let margins = style.positioned_margins(bounds[0], inline_basis, calc)?;
+        let physical_margins = physical_sides(margins.placement.map(Option::unwrap_or_default));
+        let margin = logical_edges(writing, margins.placement);
+        let sizing = logical_edges(writing, margins.sizing);
         let axes = core::array::from_fn(|axis| {
-            let (align, safe) = if inherited.is_some() {
-                (AlignSelf::Normal, false)
-            } else {
+            let (align, safe) = if inset[axis] == [None; 2] && inherited.is_none() {
                 item_alignment(container, style, axis)
+            } else {
+                resolve_alignment(
+                    abspos_self_alignment(style, axis),
+                    AlignSelf::Normal,
+                    axis,
+                    writing,
+                    style.writing,
+                )
             };
             // CSS Position 3 §3.5.2: a grid that establishes the containing
             // block also supplies the positioned grid area's static rectangle.
             let static_grid_area =
                 establishes && inherited.is_none() && style.position == Position::Absolute;
+            let physical = axis ^ usize::from(writing.mode.is_vertical());
             Axis {
+                start_is_child_end: writing.reversed_physical_axes()[physical]
+                    != style.writing.reversed_physical_axes()[physical],
                 bounds: bounds[axis],
                 origin: origins[axis],
                 inset: inset[axis],
@@ -198,19 +183,18 @@ impl Positioned {
                 safe,
             }
         });
-        let orthogonal = writing.mode.is_vertical() != style.writing.mode.is_vertical();
-        let mut space = ConstraintSpace {
+        let space = ConstraintSpace {
             writing: style.writing,
+            orthogonal_flow: orthogonal,
+            percent_basis: [0, 1].map(|axis| Some(bounds[axis ^ usize::from(orthogonal)])),
             env: parent.env,
             new_formatting_context: true,
             ..Default::default()
         };
-        // Resolve the child's inline stretch before a normal block size can use its ratio.
-        for child_axis in 0..2 {
+        let offers = core::array::from_fn(|child_axis| {
             let grid_axis = child_axis ^ usize::from(orthogonal);
             let a = axes[grid_axis];
-            space.percent_basis[child_axis] = Some(a.bounds);
-            let mut room = a.room().max(ZERO);
+            let mut available = a.available();
             if let Some(entry) = inherited.filter(|_| a.inset == [None; 2]) {
                 // A forwarded box with both insets automatic fits the space
                 // its static position, or its static rectangle, leaves in
@@ -220,60 +204,22 @@ impl Positioned {
                     Some(cb) => [cb.padding_box.x, cb.padding_box.y][physical_axis],
                     None => [parent.border.left, parent.border.top][physical_axis],
                 };
-                let offer = entry.static_offer(
+                available = entry.static_offer(
                     physical_axis,
                     origin,
                     [physical.width, physical.height][physical_axis],
                 );
-                room = (offer - a.margin[0].unwrap_or_default() - a.margin[1].unwrap_or_default())
-                    .max(ZERO);
             }
-            space.available[child_axis] = Available::Definite(room);
-            if style.size[child_axis] != LengthValue::Auto || a.inset.contains(&None) {
-                continue;
-            }
-            let explicit = abspos_self_alignment(style, grid_axis)
-                == GridAlignment::Standard(AlignSelf::Stretch);
-            if !explicit {
-                if style.leaf_sizing.is_replaced()
-                    || !matches!(a.align, AlignSelf::Normal | AlignSelf::Stretch)
-                    || (style.aspect_ratio.is_some() && space.fixed[0].is_some())
-                {
-                    continue;
-                }
-                if child_axis == 0 {
-                    if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
-                        if style.size[1] == LengthValue::Auto
-                            && axes[1 - grid_axis].inset.contains(&None)
-                        {
-                            if let Some(max) = resolve_length(
-                                style.max_size[1],
-                                Some(bounds[1 - grid_axis]),
-                                calc,
-                            )? {
-                                let to_width = !style.writing.mode.is_vertical();
-                                space.available[child_axis] =
-                                    Available::Definite(ratio.transfer(max, to_width).min(room));
-                            }
-                        }
-                    }
-                    continue;
-                }
-            }
-            let inline_basis = bounds[usize::from(orthogonal)];
-            let size = clamp_stretch(
-                style,
-                child_axis,
-                room,
-                Some(a.bounds),
-                Some(inline_basis),
-                calc,
-            )?;
-            space.fixed[child_axis] = Some((size, Definite(true)));
-        }
+            PositionedAxis::new(
+                available,
+                sizing[grid_axis],
+                !a.inset.contains(&None),
+                abspos_self_alignment(style, grid_axis),
+            )
+        });
         Ok(Self {
             node,
-            space,
+            fit: space.size_positioned(style, offers, calc)?,
             axes,
             writing,
             parent_size: size,
@@ -282,26 +228,6 @@ impl Positioned {
             inherited,
             containing,
         })
-    }
-
-    /// A replaced box answers its own automatic size from the offer, as in
-    /// block (CSS 2 §10.3.8): natural dimensions where it has them, the
-    /// inset-modified offer where only a ratio sizes it.
-    pub fn needs_intrinsic(&self, style: &BoxStyle) -> bool {
-        let orthogonal = self.writing.mode.is_vertical() != style.writing.mode.is_vertical();
-        let inline = self.axes[usize::from(orthogonal)];
-        style.size[0] == LengthValue::Auto
-            && !style.leaf_sizing.is_replaced()
-            && (inline.inset.contains(&None)
-                || !matches!(inline.align, AlignSelf::Normal | AlignSelf::Stretch))
-    }
-
-    pub fn shrink(&mut self, sizes: MinMaxSizes) {
-        let Available::Definite(offer) = self.space.available[0] else {
-            unreachable!()
-        };
-        self.space.available[0] =
-            Available::Definite(sizes.max_content.min(offer).max(sizes.min_content));
     }
 
     /// The static position another box resolves: the static rectangle and

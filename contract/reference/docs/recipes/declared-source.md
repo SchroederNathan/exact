@@ -34,8 +34,11 @@ component Now
 - **The answer** is the JSON at `pointer` (`/data/items/0`), read field by field: other
   fields are left out, an absent `option` is `none`, anything else missing is `shape`.
   Rename in a `derive`.
-- **A failure** is a TypeScript `fetch`'s: `offline`, `timeout`, `refused`; `error` for a
-  status outside 200–299.
+- **A failure** can be `offline`, `timeout` or `refused`. For an HTTP error, Exact reads
+  a top-level string `reason` from the JSON body. Only successful replies use `pointer`.
+  For example, a 409 with `{"reason":"duplicate_post"}` sets both `failure(x).reason`
+  and `failure(x).code` to `"duplicate_post"`. Without a nonempty string, `reason`
+  is `""` and `code` is `"error"`.
 
 ## GraphQL, with a token the data module keeps
 
@@ -60,4 +63,7 @@ A reply's `errors` fail it with `error` (`extensions.code` is `failure(r).reason
 secret needs `secret.keep github.token` in `app.ts`'s grants; while it is absent nothing
 is sent (`refused`). A `send` takes `method "POST"` and `body json`.
 
-Token refresh, pagination, offline queues, overlays, streams and uploads stay in `app.ts`.
+To show a proposed value while a write is in flight, use a Contract `derive`
+such as `derive shown = pending(saved) ? proposed : item`. A mutation that
+`refreshes item` asks for a new answer after the write settles. Named
+TypeScript sources have no automatic `overlay` hook.

@@ -3,7 +3,7 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use crate::shaping::{Edges, IsolatedShape, LineSource};
+use crate::shaping::{IsolatedShape, LineSource};
 use core::ops::Range;
 mod alignment;
 mod ends;
@@ -11,14 +11,40 @@ pub(super) mod fast;
 use alignment::{Alignment, Attachment, Extent};
 use ends::Ends;
 
-#[derive(Default, Clone)]
+// Only clusters with multiple glyphs own a buffer. Keeping those buffers
+// together lets cancellation retire them without walking all the slots.
+#[derive(Default, Clone, Copy)]
+enum SlotGlyphs {
+    #[default]
+    Empty,
+    One(Glyph),
+    Many(usize),
+}
+impl SlotGlyphs {
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    fn push(&mut self, glyph: Glyph, spills: &mut Vec<Vec<Glyph>>) {
+        match *self {
+            Self::Empty => *self = Self::One(glyph),
+            Self::One(first) => {
+                *self = Self::Many(spills.len());
+                spills.push(vec![first, glyph]);
+            }
+            Self::Many(i) => spills[i].push(glyph),
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
 struct Slot {
     /// First cell contributed by this text object on the line.
     text_item: usize,
     advance: f64,
     visual_edges: [f64; 2],
     opening_box: Option<usize>,
-    glyphs: Vec<Glyph>,
+    glyphs: SlotGlyphs,
     font: FontId,
     source_end: usize,
     extent: Extent,
@@ -46,6 +72,7 @@ pub(super) const STEPS_PER_CHARGE: usize = 128;
 
 enum Phase {
     Trim,
+    DirectLtr(fast::DirectLtr),
     Slots,
     Run,
     Shape(IsolatedShape),
@@ -122,6 +149,7 @@ pub(super) struct PaintJob {
     run_start: usize,
     cluster_end: usize,
     slots: Vec<Slot>,
+    spills: Vec<Vec<Glyph>>,
     releases: Option<exact_layout::FragmentArena>,
     alignment: Option<Alignment>,
     needs_alignment: bool,
@@ -142,6 +170,7 @@ pub(super) struct PaintJob {
     justification_edges: Option<[f64; 2]>,
     aligned: f64,
     order: Vec<usize>,
+    direct_ltr: bool,
     order_levels: Vec<Option<u8>>,
     visual_cursor: usize,
     pieces: Pieces,
@@ -149,9 +178,6 @@ pub(super) struct PaintJob {
     has_empty_inline: bool,
     has_line_content: bool,
     hanging: Option<[f64; 2]>,
-    /// Edges on removed collapsible spaces at a soft wrap: in the line's
-    /// used width, not in its fit.
-    fit_excess: f64,
     glyphs: Vec<PlacedGlyph>,
     text_ranges: Vec<PlacedTextRange>,
     range_count: usize,
@@ -171,10 +197,7 @@ pub(super) struct PaintJob {
     alignment_lookups: usize,
     #[cfg(test)]
     justification_corrections: usize,
-    /// The walk in progress of the three that find where the line's
-    /// content, its trailing white space and its last places end, in a
-    /// paragraph that has a place: each reads one cell a step, before the
-    /// line's own steps.
+    /// Each step of the line-end search reads at most one cell.
     ends: Option<Ends>,
     /// White space trails before the places that end the line.
     space: bool,
@@ -191,19 +214,17 @@ pub(super) struct PaintJob {
 
 impl Drop for PaintJob {
     fn drop(&mut self) {
-        // Completed painting already drains the slots in its cleanup phase.
-        // An abandoned line's glyph buffers and each piece's buffers are owned
-        // by the release queue as soon as the frame lets them go.
+        // Cancellation can leave unconsumed glyph and piece buffers.
         if let Some(arena) = &self.releases {
-            arena.retire_list(core::mem::take(&mut self.slots));
+            arena.retire_list(core::mem::take(&mut self.spills));
             self.pieces.retire(arena);
         }
     }
 }
 
-impl Prepared {
+impl PreparedRef<'_> {
     pub(crate) fn paint(
-        &self,
+        self,
         start: usize,
         b: BreakPoint,
         block: LayoutUnit,
@@ -211,10 +232,10 @@ impl Prepared {
         available: f64,
         shaper: &mut dyn Shaper,
     ) -> (Line, f64) {
-        let mut job = PaintJob::new(self.as_ref(), start, b, block, origin, available);
+        let mut job = PaintJob::new(self, start, b, block, origin, available);
         job.synchronous = true;
         loop {
-            if let Poll::Ready(line) = job.poll(self.as_ref(), shaper, &mut Budget::new(u32::MAX)) {
+            if let Poll::Ready(line) = job.poll(self, shaper, &mut Budget::new(u32::MAX)) {
                 return line;
             }
         }
@@ -232,16 +253,7 @@ impl PaintJob {
     ) -> Self {
         let end = p.flow.index(b.byte());
         let first = p.trim_start_at(start).min(end);
-        // An out-of-flow box's place is no content of its line: white space
-        // that would trail without it trails before it (CSS Text 3 §4.1.3).
-        // The place stays on the line only where that space fits, so the
-        // measure counts the space and the painted line does not. The line's
-        // content ends before the last run of trailing white space and
-        // places, however they alternate.
-        // In a paragraph with no place the line's content ends where its
-        // trailing white space is trimmed, and no cell is read to find it.
-        // With one, three walks back from the line's end find it, a cell a
-        // step (`find_ends`).
+        // The final trim can extend through out-of-flow places in find_ends.
         let fit_end = p.trim_end_at(end).max(first);
         let space = fit_end < end;
         let root = extents(p.strut, &p.styles[0]);
@@ -262,6 +274,7 @@ impl PaintJob {
             run_start: 0,
             cluster_end: 0,
             slots: Vec::new(),
+            spills: Vec::new(),
             releases: p.runs.releases.clone(),
             alignment: None,
             needs_alignment: !p.itemization.boxes.is_empty(),
@@ -286,6 +299,7 @@ impl PaintJob {
             justification_edges: None,
             aligned: origin,
             order: Default::default(),
+            direct_ltr: false,
             order_levels: Vec::new(),
             visual_cursor: 0,
             pieces: Pieces::default(),
@@ -293,7 +307,6 @@ impl PaintJob {
             has_empty_inline: false,
             has_line_content: false,
             hanging: None,
-            fit_excess: 0.,
             glyphs: Vec::new(),
             text_ranges: Vec::new(),
             range_count: 0,
@@ -330,12 +343,27 @@ impl PaintJob {
         shaper: &mut dyn Shaper,
         budget: &mut Budget,
     ) -> Poll<(Line, f64)> {
+        if budget.remaining == 0 {
+            return Poll::Pending;
+        }
         if matches!(self.phase, Phase::Trim) && self.ends.is_some() {
             if let Some(done) = self.try_paint_simple_ltr(p, shaper, budget) {
                 return done;
             }
+            self.try_start_direct_ltr(p, shaper);
         }
         while budget.charge(1) {
+            if let Phase::DirectLtr(draw) = &mut self.phase {
+                #[cfg(test)]
+                {
+                    self.steps += draw.remaining().min(STEPS_PER_CHARGE).max(1);
+                }
+                if draw.paint(p, self.run, self.fit_end, &mut self.x, &mut self.glyphs) {
+                    self.used = self.x - self.origin;
+                    return Poll::Ready(self.finish(p));
+                }
+                continue;
+            }
             for _ in 0..STEPS_PER_CHARGE {
                 #[cfg(test)]
                 {
@@ -369,31 +397,22 @@ impl PaintJob {
         }
         match &mut self.phase {
             Phase::Trim => {
-                if self.ink_end > self.fit_end {
-                    let c = p.flow.cells[self.ink_end - 1];
-                    // A place is passed whatever its own `white-space`.
-                    if c.is_forced_break()
-                        || (c.is_place() && p.settings.applies(PlaceRule::TrailingTrim))
-                        || whitespace::phase_two(
-                            p.styles[p.flow.style(self.ink_end - 1)].white_space,
-                        ) != whitespace::Trailing::Hang
-                    {
-                        self.ink_end -= 1;
-                        return Poll::Ready(false);
-                    }
+                if self.ink_end > self.fit_end && p.trims_ink(self.ink_end - 1, self.end) {
+                    self.ink_end -= 1;
+                    return Poll::Ready(false);
                 }
+                self.fit_end = p.measured_end(self.fit_end, self.ink_end);
                 self.slots.reserve_exact(self.end - self.start);
                 self.glyphs.reserve(self.end - self.start);
                 self.phase = Phase::Slots;
             }
+            Phase::DirectLtr(_) => unreachable!(),
             Phase::Slots if self.slots.len() < self.end - self.start => {
                 let i = self.start + self.slots.len();
                 let cell = &p.flow.cells[i];
                 self.range_count += usize::from(has_text_range(&p.flow, i, &p.settings));
-                if cell.is_empty_inline() {
-                    self.has_empty_inline = true;
-                    self.has_line_content |= !cell.is_undecorated_empty();
-                }
+                self.has_empty_inline |=
+                    cell.is_empty_inline() || cell.is_place() && p.itemization.context(i).is_some();
                 let separate = |c: &Cell| c.is_atomic() || c.is_empty_inline();
                 let text_item = self
                     .slots
@@ -433,7 +452,7 @@ impl PaintJob {
                     let slot = &mut self.slots[i - self.start];
                     slot.advance += f64::from(glyph.advance);
                     slot.font = font;
-                    slot.glyphs.push(glyph.clone());
+                    slot.glyphs.push(*glyph, &mut self.spills);
                     *offset += 1;
                 } else {
                     self.phase = Phase::Metrics;
@@ -486,7 +505,8 @@ impl PaintJob {
                 let has_content = if c.is_forced_break() {
                     *cell + 1 == bx.cells.end && bx.edges[1].advance() != 0.
                 } else {
-                    (self.first..self.ink_end).contains(cell) && !c.is_bidi_control()
+                    c.is_place()
+                        || (self.first..self.ink_end).contains(cell) && !c.is_bidi_control()
                 };
                 if !bx.culled && bx.cells.start.max(self.start) == *cell {
                     self.slots[*cell - self.start].opening_box = Some(*index);
@@ -501,8 +521,11 @@ impl PaintJob {
             }
             Phase::Attach => {
                 if let Some(edges) = self.pieces.attachment(self.visual_cursor) {
-                    for (side, (cell, advance)) in edges.into_iter().enumerate() {
-                        self.slots[cell - self.start].visual_edges[side] += advance;
+                    for (side, (cell, edge)) in edges.into_iter().enumerate() {
+                        // A margin can cancel the advance of a real border or padding.
+                        self.has_line_content |= edge != Default::default()
+                            && p.flow.cells[cell].is_outside_line_breaking();
+                        self.slots[cell - self.start].visual_edges[side] += edge.advance();
                     }
                     self.visual_cursor += 1;
                 } else {
@@ -511,7 +534,7 @@ impl PaintJob {
                 }
             }
             Phase::Emit => {
-                if let Some(&i) = self.order.get(self.visual_cursor) {
+                if let Some(i) = self.order_at(self.visual_cursor) {
                     self.visual_cursor += 1;
                     self.start_emit(p, i);
                 } else {
@@ -631,7 +654,7 @@ impl PaintJob {
                     self.phase = Phase::Cleanup;
                 }
             }
-            Phase::Cleanup => return Poll::Ready(self.slots.pop().is_none()),
+            Phase::Cleanup => return Poll::Ready(self.spills.pop().is_none()),
             Phase::EmitGlyphs {
                 glyphs,
                 source,
@@ -641,22 +664,16 @@ impl PaintJob {
                 expansion,
                 range_end,
             } => {
-                if let Some(mut glyph) = glyphs.next() {
+                if let Some(glyph) = glyphs.next() {
+                    let is_last = glyphs.len() == 0;
+                    let (source, baseline, font, expansion, range_end) =
+                        (source.clone(), *baseline, *font, *expansion, *range_end);
                     let advance = f64::from(glyph.advance);
-                    let origin = unit(*inline, Rounding::Trunc);
-                    let end = *inline + advance + *expansion;
-                    if glyphs.len() == 0 && (*expansion != 0. || range_end.is_some()) {
-                        let end = range_end.unwrap_or(end);
-                        glyph.advance = (unit(end, Rounding::Trunc) - origin).to_f64() as f32;
-                    }
-                    self.glyphs.push(PlacedGlyph {
-                        glyph,
-                        source: source.clone(),
-                        font: *font,
-                        inline: origin,
-                        baseline: *baseline,
-                    });
+                    let at = *inline;
                     *inline += advance;
+                    self.push_placed_glyph(
+                        glyph, source, font, at, baseline, expansion, range_end, is_last,
+                    );
                 } else {
                     let last = self.glyphs.last().expect("emitted glyph");
                     self.pen_gap = self.x - last.inline.to_f64() - f64::from(last.glyph.advance);
@@ -698,27 +715,13 @@ impl PaintJob {
             self.phase = Phase::Metrics;
             return;
         }
-        let joining = shaping::joining_run(&cache.run);
-        let joined = |at: usize| {
-            cache.run.bytes.contains(&at)
-                && at > cache.run.bytes.start
-                && !p.flow.text[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_whitespace() || c == '\u{ad}')
-                && !p.flow.text[at..].starts_with(char::is_whitespace)
-        };
         // The text run can contain trailing paint positions after the break.
         let range = range.start
             ..self
                 .hyphen_end
                 .filter(|&end| range.start < end && end < range.end)
                 .unwrap_or(range.end);
-        let edges = Edges {
-            join_start: joining && joined(range.start),
-            join_end: joining && joined(range.end),
-            hyphen: Some(range.end) == self.hyphen_end,
-        };
+        let edges = p.shaping_edges(cache, &range, Some(range.end) == self.hyphen_end);
         self.phase = match cache.line_source(
             &p.styles[cache.run.style],
             range,
@@ -798,7 +801,7 @@ impl PaintJob {
             )
         {
             self.hyphen_end = None;
-            slot.glyphs.clear();
+            slot.glyphs = SlotGlyphs::Empty;
             slot.advance = 0.;
         }
         if cell.is_soft_hyphen() && self.b.kind == BreakKind::Soft {
@@ -816,7 +819,9 @@ impl PaintJob {
                 }
                 let through_spaces = self.x - self.origin + (p.prefix[h.end] - p.prefix[i]);
                 if h.shows(through_spaces, self.available) {
-                    slot.glyphs.extend_from_slice(&h.glyphs.glyphs);
+                    for &glyph in &h.glyphs.glyphs {
+                        slot.glyphs.push(glyph, &mut self.spills);
+                    }
                     slot.font = h.glyphs.font;
                     slot.advance += h.width;
                     slot.source_end = p.flow.source_end(i);
@@ -855,6 +860,27 @@ impl PaintJob {
             let t = tabs.binary_search_by_key(&i, |p| p.0).unwrap();
             slot.advance = tabs[t].1.advance(self.x + self.tab_offset + ew.0);
         }
+        // When the next run shares a minimum contribution with the
+        // preceding word, only the inline edges survive its trailing trim.
+        if p.filter == BreakFilter::MinContent
+            && cell.ch() == ' '
+            && matches!(
+                whitespace::wrapping_mode(&p.styles[cell_style]),
+                WhiteSpace::Pre | WhiteSpace::BreakSpaces | WhiteSpace::Nowrap
+            )
+        {
+            let cut = p.trim_end_at(i).max(self.first);
+            if cut < i
+                && p.flow.cells[cut].ch() == ' '
+                && whitespace::wraps(p.styles[p.flow.style(cut)].white_space)
+            {
+                let edges = p
+                    .edge_prefix()
+                    .get(i)
+                    .map_or(0., |after| after - p.edge_prefix()[cut]);
+                self.x -= p.prefix[i] - p.prefix[cut] - edges;
+            }
+        }
         slot.advance += ew.0 + ew.1;
         let advance = slot.advance;
         self.x += advance;
@@ -869,15 +895,7 @@ impl PaintJob {
                 self.leading_width += advance;
             }
         } else {
-            let edges = ew.0 + ew.1;
-            self.used += edges;
-            if matches!(self.b.kind, BreakKind::Soft | BreakKind::Emergency)
-                && cell.ch() == ' '
-                && whitespace::phase_two(p.styles[cell_style].white_space)
-                    == whitespace::Trailing::Remove
-            {
-                self.fit_excess += edges;
-            }
+            self.used += ew.0 + ew.1;
         }
         self.cursor += 1;
     }
@@ -993,6 +1011,18 @@ impl PaintJob {
             };
             let [first, last] = widths.map(|v| unit(v, Rounding::Ceil).to_f64());
             self.justification_edges = Some([self.x + first, self.x + first + last]);
+        }
+        let uniform = p.bidi.levels.is_empty() && base == 0;
+        #[cfg(test)]
+        let uniform = uniform && !self.lookup_every_cell;
+        if uniform
+            && self.hyphen_end.is_none()
+            && p.itemization.boxes.is_empty()
+            && self.justification_edges.is_none()
+        {
+            self.direct_ltr = true;
+            self.phase = Phase::Emit;
+            return;
         }
         self.phase = Phase::Visual(
             bidi::VisualOrder::new(
@@ -1144,6 +1174,42 @@ impl PaintJob {
         }
     }
 
+    #[inline]
+    fn order_at(&self, cursor: usize) -> Option<usize> {
+        if self.direct_ltr {
+            (cursor < self.end - self.start).then(|| self.start + cursor)
+        } else {
+            self.order.get(cursor).copied()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn push_placed_glyph(
+        &mut self,
+        mut glyph: Glyph,
+        source: Range<usize>,
+        font: FontId,
+        inline: f64,
+        baseline: LayoutUnit,
+        expansion: f64,
+        range_end: Option<f64>,
+        is_last: bool,
+    ) {
+        let origin = unit(inline, Rounding::Trunc);
+        if is_last && (expansion != 0. || range_end.is_some()) {
+            let end = range_end.unwrap_or(inline + f64::from(glyph.advance) + expansion);
+            glyph.advance = (unit(end, Rounding::Trunc) - origin).to_f64() as f32;
+        }
+        self.glyphs.push(PlacedGlyph {
+            glyph,
+            source,
+            font,
+            inline: origin,
+            baseline,
+        });
+    }
+
     fn emit_glyphs(
         &mut self,
         p: PreparedRef<'_>,
@@ -1154,28 +1220,42 @@ impl PaintJob {
     ) {
         let expansion = self.expansion(p, i);
         let slot = &mut self.slots[i - self.start];
-        self.phase = if slot.glyphs.is_empty() {
-            Phase::Emit
-        } else {
-            // The chosen hyphen owns its source even when it was invisible
-            // during shaping and the preceding cluster originally covered it.
-            if let Some(end) = self.hyphen_end {
-                let h_idx = p.flow.index(end) - 1;
-                let hyphen = p.flow.cells[h_idx];
-                if p.flow.cells[i].byte() < hyphen.byte() {
-                    slot.source_end = slot.source_end.min(p.flow.source_start(h_idx));
-                }
+        if slot.glyphs.is_empty() {
+            self.phase = Phase::Emit;
+            return;
+        }
+        // A visible hyphen owns its source even if the preceding cluster
+        // covered it during shaping.
+        if let Some(end) = self.hyphen_end {
+            let h_idx = p.flow.index(end) - 1;
+            if p.flow.cells[i].byte() < p.flow.cells[h_idx].byte() {
+                slot.source_end = slot.source_end.min(p.flow.source_start(h_idx));
             }
-            Phase::EmitGlyphs {
-                glyphs: core::mem::take(&mut slot.glyphs).into_iter(),
-                source: p.flow.source_start(i)..slot.source_end,
-                baseline,
-                inline,
-                font: slot.font,
-                expansion,
-                range_end,
+        }
+        let source = p.flow.source_start(i)..slot.source_end;
+        let font = slot.font;
+        match core::mem::take(&mut slot.glyphs) {
+            SlotGlyphs::Empty => unreachable!(),
+            SlotGlyphs::One(glyph) => {
+                self.push_placed_glyph(
+                    glyph, source, font, inline, baseline, expansion, range_end, true,
+                );
+                let last = self.glyphs.last().unwrap();
+                self.pen_gap = self.x - last.inline.to_f64() - f64::from(last.glyph.advance);
+                self.phase = Phase::Emit;
             }
-        };
+            SlotGlyphs::Many(i) => {
+                self.phase = Phase::EmitGlyphs {
+                    glyphs: core::mem::take(&mut self.spills[i]).into_iter(),
+                    source,
+                    baseline,
+                    inline,
+                    font,
+                    expansion,
+                    range_end,
+                };
+            }
+        }
     }
 
     fn expansion(&self, p: PreparedRef<'_>, i: usize) -> f64 {
@@ -1194,9 +1274,9 @@ impl PaintJob {
 
     fn justification_end(&self, cell: usize) -> Option<f64> {
         let edges = self.justification_edges?;
-        match self.order.get(self.visual_cursor) {
+        match self.order_at(self.visual_cursor) {
             None => Some(edges[1]),
-            Some(&next) if (cell < self.leading_end) != (next < self.leading_end) => Some(edges[0]),
+            Some(next) if (cell < self.leading_end) != (next < self.leading_end) => Some(edges[0]),
             _ => None,
         }
     }
@@ -1206,10 +1286,12 @@ impl PaintJob {
         // (CSS Text 3 §4.1.2: a preserved segment break is a forced break).
         let empty_inline_line =
             self.has_empty_inline && !self.has_line_content && self.b.kind != BreakKind::Forced;
-        let mut typed = unit(self.used, Rounding::Ceil);
-        if fits(self.used, self.available) {
-            typed = typed.min(unit(self.available.max(0.), Rounding::Trunc));
-        }
+        let (height, baseline) = if empty_inline_line {
+            (0., 0.)
+        } else {
+            (self.ascent + self.descent, self.ascent)
+        };
+        let typed = line_width(self.used, self.available);
         let scrollable_width = self
             .justification_edges
             .map_or(typed, |[_, end]| unit(end - self.aligned, Rounding::Trunc));
@@ -1225,16 +1307,8 @@ impl PaintJob {
                 source: p.flow.source_start(self.start)..p.flow.source_end(self.end - 1),
                 block: self.block,
                 origin: unit(self.aligned, Rounding::Trunc),
-                height: if empty_inline_line {
-                    LayoutUnit::ZERO
-                } else {
-                    unit(self.ascent + self.descent, Rounding::Ceil)
-                },
-                baseline: if empty_inline_line {
-                    LayoutUnit::ZERO
-                } else {
-                    unit(self.ascent, Rounding::Trunc)
-                },
+                height: unit(height, Rounding::Ceil),
+                baseline: unit(baseline, Rounding::Trunc),
                 used: typed,
                 available: unit(self.available, Rounding::NearestAway),
                 scrollable_width,
@@ -1253,7 +1327,12 @@ impl PaintJob {
                 pieces: core::mem::take(&mut self.placed_pieces),
                 shape_failure: self.shape_failure,
             },
-            self.used - self.fit_excess,
+            self.used
+                - p.overflow_edges(
+                    self.fit_end,
+                    self.end,
+                    matches!(self.b.kind, BreakKind::Soft | BreakKind::Emergency),
+                ),
         )
     }
 }

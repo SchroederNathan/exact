@@ -108,11 +108,29 @@ source me() -> Profile:
   header "Authorization" "Bearer {secret:auth.access_token}"
 ```
 
-- The name is the `auth` block's `secret`, or a name that `app.json` grants with `secret.keep <name>`. Another name is refused with `app-auth-source-secret`.
+- Use the name from `auth.secret` in `app.json` for the access token. It needs no separate grant.
 - A placeholder works only in a header, never in the URL.
 - On iOS the host fills the placeholder from the Keychain as the request leaves. With no token stored, as when no one is signed in, the request is refused before anything is sent. The Keychain item stays on the device and can be read only after the device is first unlocked.
 - When a request gets a 401, or the token has expired, the host refreshes the token once and sends the request again. A refusal of the refresh token (`invalid_grant`) signs the person out.
 - The web refuses a `{secret:…}` header with `web.static-required`. Send the request to the page's own server instead, and let it add the token (see [Sign in on the web](#sign-in-on-the-web)).
+
+### Use another secret in a header
+
+On iOS, a request can use a second header such as `header "X-Device-Key" "{secret:device.key}"`. Declare `secret.keep device.key` in the app's data module. If you put the grant only in `app.json`, the compiler reports `app-auth-source-secret`. The grant lets the host read the secret. The value must already be in the Keychain when the request leaves.
+
+In `app.ts`, export the grants as a single string literal, with one grant per line.
+
+```ts app.ts
+export const grants = "secret.keep device.key";
+```
+
+If the app has no `app.ts` and uses a Rust data crate (`data/Cargo.toml`), return the literal from `grants()` in `data/src/lib.rs`.
+
+```rust data/src/lib.rs
+pub fn grants() -> &'static str {
+    "secret.keep device.key"
+}
+```
 
 ### What the token endpoint returns
 
@@ -186,7 +204,7 @@ With the `Account`, `AuthOutcome` and `Profile` types and the `me()` source from
 
 For an iOS app with an account partition, keep text fields simple. Use `value` and one `input` handler. Omit `submit`, `keycapture`, `keydown` and `hover`, and avoid combining `input` and `change` on one field.
 
-This host also excludes gestures, drag handles, reorder lists, images, vector drawings (`svg`), alerts, dialogs, back guards, `copyText`, `orientationlock`, wake lock, list placement, share commands, `-exact-control-size` and `app.ts`. Run `exact check ios app.contract` to find unsupported features.
+This host also excludes gestures, drag handles, reorder lists, images, vector drawings (`svg`), alerts, dialogs, back guards, `copyText`, `orientationlock`, wake lock, list placement, share commands and `-exact-control-size`. You can [declare grants in `app.ts`](#use-another-secret-in-a-header), but the iOS account host cannot run TypeScript functions or bundle `app.ibc`. Run `exact check ios app.contract` to find unsupported features.
 
 ## Sign in on the web
 
@@ -208,8 +226,23 @@ Each path starts with a single `/` and stays on the page's origin. Omit fragment
 
 The page sends its own requests with the session cookie, so keep the API behind the same origin: the server checks the session and adds the bearer token when it calls the API. [Calling an API after web sign-in](../../@main/web/DATA.md#calling-an-api-after-web-sign-in) shows such a source.
 
-The web publishes sign-in only for a page without `routes`, without `keep`, and built as a whole live document. A routed page is refused with `web.static-required`.
+Declare an account operation such as `exactAccount()` in Contract to enable the cookie session. Configuring `auth.web` alone leaves API requests anonymous.
+
+All visits in one live document share an account. Direct entry waits for confirmation before starting API reads. The publisher refuses snapshots, split regions, embedding, fragments, `keep`, `event_streams` and a source that declares the reserved `Exact-Login` header. Routed account pages also refuse `persist`.
+
+The same [cookie session protocol](../../@main/contract/reference/APP-JSON.md#web-cookie-sessions) applies with and without routes. Update existing backends before publishing.
+
+1. Mint a fresh generation at every login, even for the same subject. Encode at least 128 random bits as unpadded base64url. Keep it on token refresh and use `none` when signed out.
+2. Return the generation in `Exact-Login` with `Cache-Control: no-store` on the session GET. Without either header the page reports `error`, names the header in the console and sends no API request.
+3. Before handling any same-origin API request or either account POST, compare `Exact-Login` with the cookie's login. On mismatch or a missing or malformed header, do nothing and return an empty `409` with `Exact-Login: changed` and `Cache-Control: no-store`.
+4. Confirm every accepted response with the generation from the incoming cookie, including ordinary application conflicts. Never log it.
+
+The page checks this header before displaying a reply. A change in this tab or another clears private answers and drafts and cancels outstanding work. Queued writes fail with `login-changed`. Web Locks and BroadcastChannel coordinate the tabs. A tab that opens under the same login leaves other tabs' drafts and answers in place. If a provider callback replaces the cookie directly, a tab may still show the previous account's local files until its next request or a peer's announcement.
 
 ## Standard sign-in packages
 
-Built-in sign-in does not use the `@exact/oauth`, `@exact/sign-in`, `@exact/auth-session` or `@exact/local-auth` packages. Of those, `@exact/auth-session` and `@exact/sign-in` (Apple and Google sign-in) work on the web today, while native hosts refuse them. `exact check` refuses `@exact/oauth` on every host (`manifest-grant-scope-owed`), and `@exact/local-auth`, a biometric check rather than a sign-in, is refused on every host too.
+Built-in sign-in needs no [standard package](../../@main/modules/PACKAGES.md).
+
+- On the web, `@exact/auth-session` opens a sign-in page in a popup. Native hosts refuse the package.
+- On the web, [`@exact/sign-in`](../../@main/modules/PACKAGES.md#exactsign-in) passes each configured client ID to the corresponding provider. Load the provider's browser SDK before calling `signInWithApple` or `signInWithGoogle`. Native hosts refuse the package.
+- Every host refuses `@exact/oauth` (`manifest-grant-scope-owed`) and `@exact/local-auth` (a biometric or passcode check).

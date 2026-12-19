@@ -1,5 +1,5 @@
 //! A Mac store can use one local Cargo library on its existing call thread (LLP 1252 D1).
-use super::{catalogue, root, strings, Result};
+use super::{catalogue, root, strings, CoreArchivePlan, Result};
 use crate::tool_command;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -16,6 +16,7 @@ pub struct Package {
     package: String,
     id: String,
     library: String,
+    local_work: Option<PathBuf>,
 }
 
 impl Package {
@@ -65,6 +66,7 @@ impl Package {
             .and_then(|t| t["name"].as_str())
             .ok_or_else(|| format!("Give {package} a Rust library target (lib or rlib)."))?;
         Ok(Self {
+            local_work: None,
             manifest,
             package: package.to_owned(),
             id: local["id"]
@@ -75,18 +77,23 @@ impl Package {
         })
     }
 
-    pub(super) fn link(
+    /// Keep arbitrary workspace build scripts and path dependencies local to this app.
+    pub fn local_target(&mut self, work: &Path) {
+        self.local_work = Some(work.to_owned());
+    }
+
+    fn build_args(
         &self,
-        out: &Path,
+        directory: &Path,
         target: &str,
-        deployment: Option<&str>,
-        archive: &mut Command,
-        recipe: &mut Vec<String>,
-    ) -> Result<()> {
-        let directory = out
-            .canonicalize()
-            .map_err(|e| e.to_string())?
-            .join("rust-mac-data");
+        release: bool,
+        debug_info: bool,
+    ) -> Result<Vec<String>> {
+        let lto = if self.local_work.is_some() {
+            "profile.release.lto=\"off\""
+        } else {
+            "profile.release.lto=\"fat\""
+        };
         let mut args = strings(&[
             "build",
             "--locked",
@@ -101,21 +108,80 @@ impl Package {
             "--target",
             target,
             "--target-dir",
-            path_text(&directory)?,
+            path_text(directory)?,
             "--config",
             "profile.release.panic=\"abort\"",
             "--config",
-            "profile.release.lto=\"fat\"",
+            lto,
             "--config",
             "profile.release.build-override.strip=false",
         ]);
+        // A shared dependency can have the same crate ID in both workspaces
+        // once their profiles match. Give the store its own metadata.
+        if release && self.local_work.is_none() && target.ends_with("-darwin") {
+            args.extend(strings(&[
+                "--config",
+                "profile.release.opt-level=\"z\"",
+                "--config",
+                "profile.release.codegen-units=1",
+                "--config",
+                "profile.release.strip=false",
+                "--config",
+                "build.rustflags=['-Cmetadata=exact-mac-store']",
+            ]));
+            if debug_info {
+                args.extend(strings(&[
+                    "--config",
+                    "profile.release.debug=\"line-tables-only\"",
+                ]));
+            }
+        }
+        Ok(args)
+    }
+
+    pub(super) fn link(
+        &self,
+        out: &Path,
+        plan: &CoreArchivePlan,
+        archive: &mut Command,
+        recipe: &mut Vec<String>,
+    ) -> Result<()> {
+        let directory = self
+            .local_work
+            .as_deref()
+            .unwrap_or(out)
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .join("rust-mac-data");
+        let mut args =
+            self.build_args(&directory, &plan.target, !plan.development, plan.debug_info)?;
         let mut command = catalogue::device_cargo(&root(), &directory, &mut args)?;
-        if let Some(deployment) = deployment {
+        if let Some(deployment) = &plan.deployment_target {
             command.env("MACOSX_DEPLOYMENT_TARGET", deployment);
         }
         let messages = catalogue::run_recipe_command(&root(), command, "cargo", &args)?;
         let mut directories = BTreeSet::new();
-        let (library, revision) = self.artifacts(&messages, &mut directories)?;
+        let (mut library, revision) = self.artifacts(&messages, &mut directories)?;
+        // Cargo fingerprints rustflags for every dependency. The slot lock protects
+        // this fresh alias until link. Session tracks the store path and rlib digest.
+        if self.local_work.is_some() {
+            let imports = out.join("imports/data");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&directory, &imports).map_err(|e| e.to_string())?;
+            library = import_path(&directory, &imports, &library)?;
+            directories = directories
+                .iter()
+                .map(|path| import_path(&directory, &imports, path))
+                .collect::<Result<_>>()?;
+            recipe.extend(strings(&[
+                "--config",
+                "profile.release.lto=\"off\"",
+                "--config",
+                "profile.release.package.exact-apple-session.codegen-units=16",
+                "--config",
+                "profile.release.package.exact-apple-inputs.codegen-units=16",
+            ]));
+        }
         let mut flags = vec![
             "--extern".to_string(),
             format!("{}={}", self.library, path_text(&library)?),
@@ -186,58 +252,18 @@ impl Package {
     }
 }
 
+fn import_path(root: &Path, imports: &Path, path: &Path) -> Result<PathBuf> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| "store artifact outside target")?;
+    Ok(imports.join(relative))
+}
+
 fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| "Mac store paths must be UTF-8".into())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seeded_store_rejects_another_packages_library_and_tracks_its_inputs() {
-        let root = tempfile::tempdir().unwrap();
-        let library = root.path().join("libjournal.rlib");
-        let module = Package {
-            manifest: root.path().join("Cargo.toml"),
-            package: "journal".into(),
-            id: "local".into(),
-            library: "journal".into(),
-        };
-        let dependency = root.path().join("build-a/libmodel.rlib");
-        let derive = root.path().join("build-b/libderive.dylib");
-        for path in [&library, &dependency, &derive] {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "first").unwrap();
-        }
-        let event = |package: &str, name: &str, path: &Path| {
-            serde_json::json!({
-                "reason": "compiler-artifact", "package_id": package,
-                "target":{"name":name}, "filenames": [path]
-            })
-            .to_string()
-        };
-        let read = |id| {
-            let messages = [
-                event(id, "journal", &library),
-                event("model", "model", &dependency),
-                event("derive", "derive", &derive),
-            ]
-            .join("\n");
-            let mut directories = BTreeSet::new();
-            let (path, hash) = module.artifacts(&messages, &mut directories)?;
-            assert_eq!(path, library);
-            assert_eq!(directories.len(), 3);
-            Ok::<_, crate::Failure>(hash)
-        };
-        assert!(read("other").is_err());
-        let old = read("local").unwrap();
-        assert_eq!(read("local").unwrap(), old);
-        fs::write(&dependency, "other").unwrap();
-        let changed = read("local").unwrap();
-        assert_ne!(changed, old);
-        fs::write(&derive, "other").unwrap();
-        assert_ne!(read("local").unwrap(), changed);
-    }
-}
+#[path = "mac_store_tests.rs"]
+mod tests;

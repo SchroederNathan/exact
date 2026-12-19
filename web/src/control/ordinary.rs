@@ -1,7 +1,20 @@
 //! Native adoption on pages with interfering control bindings.
 use super::{compact_parts, owned, pick, Hooks, RowHooks};
 
+// Firefox can restore fields during parsing without an input event. Capture
+// edits before the first field and release the listener at activation.
+pub(super) const RELOAD_EDITS: &str = "<script>{const s=document.currentScript,r=s.parentNode;\
+    if(performance.getEntriesByType('navigation')[0]?.type==='reload'){\
+      const edits=new WeakSet(),mark=e=>edits.add(e.target);\
+      r.addEventListener('input',mark,true);\
+      r._draftEdits=()=>{r.removeEventListener('input',mark,true);delete r._draftEdits;return edits};\
+    }s.replaceWith('')}</script>";
+
 impl Hooks {
+    pub(crate) fn ordinary_inputs_only(&self) -> bool {
+        self.ordinary && self.text_reader_only() && self.all_read()
+    }
+
     pub(super) fn ordinary_activation(&self) -> Result<String, String> {
         if !self.selected {
             return Ok(String::new());
@@ -33,12 +46,12 @@ impl Hooks {
         let shown = pick(!text_only, "n._shown=null;");
         let bound = pick(self.unbound_text, "n.model!==undefined&&");
         let write_value = self.write_value();
-        let paint = if text_only {
-            if self.text_writer {
-                format!("if({bound}(write||n.value!==n.model)){{{write_value}}}")
-            } else {
-                format!("if({bound}(write||n.value!==n.model))n.value=n.model;")
-            }
+        let paint = if text_only && self.text_writer && !self.unbound_text {
+            write_value.to_owned()
+        } else if text_only && self.text_writer {
+            format!("if({bound}(write||n.value!==n.model)){{{write_value}}}")
+        } else if text_only {
+            format!("if({bound}(write||n.value!==n.model))n.value=n.model;")
         } else if values {
             format!("if({bound}(write||n.value!==(n._painted??n.model))){{{write_value}{range}{shown}}}")
         } else {
@@ -179,9 +192,19 @@ impl Hooks {
             ("blur", pick(text_offer, "n.addEventListener('focus',controlNextEdit);n.addEventListener('blur',()=>{if(n._retired||!r.contains(n))return;if(n._offer){controlRetire(n);controlRepair(n);}});")),
         ])).transpose()?.unwrap_or_default();
         let early_activate = if hold {
+            let (focused, queued, fields, guard) = if self.ordinary_inputs_only() {
+                ("last=[n,p];", "[n,p]", "[n,p]", "")
+            } else {
+                (
+                    "if(n._input)last=[n,true,false,p];",
+                    "[n,!!n._input,!!n._change,p]",
+                    "[n,in_,ch,p]",
+                    pick(self.input, "if(in_)"),
+                )
+            };
             let run_input = pick(
                 self.input,
-                "if(in_)controlRun(n,{type:'input',_early:true,stopPropagation(){}},n._input,p);",
+                "controlRun(n,{type:'input',_early:true,stopPropagation(){}},n._input,p);",
             );
             let run_change = pick(
                 self.change,
@@ -192,6 +215,12 @@ impl Hooks {
                 "else if(n._change){n._edit=(n._edit||0)+1;p.edit=n._edit;controlOffer(n,p);}",
             );
             let bound_val = pick(self.unbound_text, "value!==undefined&&");
+            let reload = pick(self.persisted_text, "const edited=r._draftEdits?.();");
+            let untouched = if self.persisted_text {
+                "edited&&n.hasAttribute('data-exact-persist')?!edited.has(n):cur===cold"
+            } else {
+                "cur===cold"
+            };
             let discrete = pick(
                 self.checked || self.range || self.calendar || self.select,
                 "if(n._control!==2){controlPublish(n,value,shape);continue;}",
@@ -210,20 +239,21 @@ impl Hooks {
             format!(
                 "let controlEarly=[];\
                  function controlActivate(){{\
+                   {reload}\
                    const items=controlEarly;controlEarly=null;if(!items?.length)return;\
                    const active=document.activeElement,reads=items.map(([n,v,s])=>[n,v,s,controlRead(n)]),deliveries=[];let last;\
                    for(const [n,value,shape,p]of reads){{\
                      {discrete}\
                      n.model=value;const cur=p.value,cold=n.defaultValue;\
-                     if(cur===cold){{if({bound_val}cur!==value)controlRepair(n,true);continue;}}\
+                     if({untouched}){{if({bound_val}cur!==value)controlRepair(n,true);continue;}}\
                      {editable_guard}\
                      {unread}\
-                     if(n===active){{n._hold=true;n.addEventListener('keyup',e=>{{if(!e.isComposing)controlRelease(n);}});n.addEventListener('blur',()=>controlRelease(n));if(cur!==value){{if(n._input)last=[n,true,false,p];{hold_offer}}}continue;}}\
+                     if(n===active){{n._hold=true;n.addEventListener('keyup',e=>{{if(!e.isComposing)controlRelease(n);}});n.addEventListener('blur',()=>controlRelease(n));if(cur!==value){{{focused}{hold_offer}}}continue;}}\
                      if(cur===value)continue;\
-                     deliveries.push([n,!!n._input,!!n._change,p]);\
+                     deliveries.push({queued});\
                    }}\
                    if(last)deliveries.push(last);\
-                   for(const [n,in_,ch,p]of deliveries){{{run_input}{run_change}}}\
+                   for(const {fields}of deliveries){{{guard}{run_input}{run_change}}}\
                  }}"
             )
         } else {
@@ -232,7 +262,7 @@ impl Hooks {
         #[rustfmt::skip]
         let script = [
             pick(self.range_reader, include_str!("../range-number.js")),
-            pick(self.text_writer, include_str!("textarea.js")),
+            &self.text_writer_script(),
             &choices,
             &editor,
             &hold_helper,
@@ -267,15 +297,13 @@ impl Hooks {
             String::new()
         };
         let deliver = if restore {
-            let input = pick(
-                self.input,
-                "if(n._input)controlRun(n,{type:'input',stopPropagation(){}},n._input,p);",
-            );
+            let guard = pick(self.input && !self.ordinary_inputs_only(), "if(n._input)");
+            let input = pick(self.input, "controlRun(n,{type:'input',stopPropagation(){}},n._input,p);");
             let change = pick(
                 self.change,
                 "if(n._change)controlRun(n,{type:'change',stopPropagation(){}},n._change,p);",
             );
-            format!("{last}for(const [n,p] of pending){{{input}{change}}}")
+            format!("{last}for(const [n,p] of pending){{{guard}{input}{change}}}")
         } else {
             String::new()
         };
@@ -367,7 +395,7 @@ impl Hooks {
             let editor = pick(self.text, "if(n._control===2)controlEditor(n);else ");
             let gesture = pick(self.range_cancel, "if(n.type==='range'&&n._change){n.onpointerdown=controlNextEdit;n.onpointercancel=()=>controlCancel(n)}");
             let escape = pick(self.select_change, "if(n.localName==='select'&&n._change)n.onkeydown=e=>{if(e.key==='Escape'&&n._offer)controlCancel(n)};");
-            let change = pick(self.change, "n._change=events?.find(e=>e.event[0]==='change')?.press||(row.event?.[0]==='change'?row.press:null);if(n._change){n.onchange=e=>controlRun(n,e,n._change);if(n._control===1)n.onblur=()=>{if(n._offer)controlOffer(n,null)};}");
+            let change = self.change_reader();
             let input = pick(self.input, "n._input=events?.find(e=>e.event[0]==='input')?.press||(!row.event&&!events||row.event?.[0]==='input'?row.press:null);");
             hooks.listeners.push_str(&format!("function controlListen(n,row){{const events=row.events;{input}{change}n._reader=n._input||n._change;if(n._reader&&!n.oninput){{{editor}n.oninput=e=>controlRun(n,e,n._input);{gesture}{escape}}}{editable}}}"));
         } else if self.editable {

@@ -15,12 +15,11 @@ func resetPooledLayerScope(_ layer: CALayer) {
 extension SceneBox {
   // A sheet can finish applying its appearance after its controller repaints.
   func refreshScopedPaint(after previous: UITraitCollection?) {
-    let scheme = traitCollection.userInterfaceStyle
     let id = UInt32(truncatingIfNeeded: tag)
-    guard previous?.userInterfaceStyle != scheme, let host, host.views[id] === self else { return }
-    guard let layer = host.layers[id] as? ScopedPaintLayer, layer.traitOwner === self else {
-      return
-    }
+    guard previous?.userInterfaceStyle != traitCollection.userInterfaceStyle, let host,
+      host.views[id] === self, let layer = host.layers[id] as? ScopedPaintLayer,
+      layer.traitOwner === self
+    else { return }
     host.refreshScopedPaint(id, layer, for: self)
   }
 }
@@ -139,7 +138,9 @@ extension SessionView {
       if #available(iOS 17, *) { owner.updateTraitsIfNeeded() }
       refreshScopedPaint(id, layer, for: owner)
     }
+    refreshScopedHatches(self, ids)
   }
 }
 
 @inline(__always) private func refreshScopedShadow<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func refreshScopedHatches<T: UIView>(_: T, _: Set<UInt32>) {}

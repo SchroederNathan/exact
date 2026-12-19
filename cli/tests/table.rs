@@ -2,12 +2,18 @@
 //! reference page (P15), and every verb's passing envelope against the
 //! schema generated from its row.
 
+#[path = "table/android.rs"]
+mod android;
 #[path = "table/authored.rs"]
 mod authored;
+#[path = "table/ios.rs"]
+mod ios;
 #[path = "table/macos.rs"]
 mod macos;
 #[path = "support/mobile.rs"]
 mod mobile;
+#[path = "table/reference.rs"]
+mod reference;
 mod support;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "table/updates.rs"]
@@ -18,7 +24,7 @@ mod vectors;
 use exact_cli::table::{BUDGET, OPERATIONS};
 use exact_op::{Envelope, Verdict};
 use sha2::{Digest, Sha256};
-use support::{generated, validate, Scratch, GOVERNED_DOC};
+use support::{validate, Scratch, GOVERNED_DOC};
 
 type Files<'a> = &'a [(&'a str, &'a [u8])];
 
@@ -26,6 +32,21 @@ fn run(line: &str, files: &[(&str, &[u8])]) -> (Envelope, Scratch) {
     let scratch = Scratch::new(files);
     let args: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
     (exact_cli::run(&args, &scratch.0), scratch)
+}
+
+#[test]
+fn android_check_accepts_image_error_handlers() {
+    let source = br#"component App:
+  state status = "pending"
+  action failed(message: string):
+    status = message
+  view:
+    column:
+      image "https://example.com/photo.png" width=48 height=48 aria-label="Photo" error=failed
+      text status
+"#;
+    let (out, _) = run("exact check android", &[("app.contract", source)]);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
 }
 
 #[test]
@@ -148,6 +169,29 @@ fn finding_sites<'a>(out: &'a Envelope, key: &str) -> Vec<(&'a str, usize)> {
         .chain(finding.related.iter().map(|loc| &loc.range))
         .map(|r| (r.file.as_str(), r.line))
         .collect::<Vec<_>>()
+}
+
+#[test]
+fn named_source_checks_locate_the_unsupported_sqlite_grant() {
+    let contract = b"component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n";
+    let entry = br#"import type { Storage } from './app.contract';
+export const grants = "sqlite.open app:/data/probe.db";
+export function probe() { return "ready"; }"#;
+    let files: Files = &[("app.contract", contract), ("app.ts", entry)];
+    for command in [
+        "exact check ios",
+        "exact check android",
+        "exact check --strict",
+    ] {
+        let (out, _) = run(command, files);
+        assert_eq!(out.exit_code, 1, "{command}: {:?}", out.findings);
+        assert_eq!(finding_sites(&out, "contract-ts-grants"), [("app.ts", 2)]);
+        let error = finding(&out, "contract-ts-grants").unwrap();
+        assert!(error.message.contains("sqlite.open"));
+    }
+    let static_view = b"component App:\n  view:\n    text \"Ready\"\n";
+    let plain: Files = &[("app.contract", static_view), files[1]];
+    assert_eq!(run("exact check ios", plain).0.exit_code, 0);
 }
 
 #[test]
@@ -352,16 +396,6 @@ fn verbs_and_help_bytes_are_within_their_budget() {
 }
 
 #[test]
-fn the_reference_page_is_current() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("REFERENCE.md");
-    generated(
-        &path,
-        &exact_cli::reference::page(),
-        "cargo test -p exact-cli --test table",
-    );
-}
-
-#[test]
 fn the_reopen_schema_admits_scoped_text_verification() {
     let (ops, _) = run("exact ops reopen", &[]);
     let schema = &ops.result["operations"][0]["output_schema"];
@@ -378,6 +412,42 @@ fn the_reopen_schema_admits_scoped_text_verification() {
             &mut errors,
         );
         assert!(errors.is_empty(), "{errors:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_test_operation_describes_a_mixed_suite() {
+    let app = b"component App:\n  view:\n    text \"Hello\" testId=\"greeting\"\n";
+    let suite = br#"test "present"
+  expect text "greeting" == "Hello"
+test "mismatch"
+  expect text "greeting" == "Goodbye"
+test "on device" on ios
+  expect text "greeting" == "Hello"
+"#;
+    let (out, _) = run(
+        "exact test --json",
+        &[("app.contract", app), ("app.test.contract", suite)],
+    );
+    assert_eq!(out.exit_code, 1, "{:?}", out.findings);
+    let tests = out.result["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 3);
+    assert!(tests[0]["checkpoint"].is_string());
+    assert_eq!(tests[0]["failures"], serde_json::json!([]));
+    assert!(tests[1]["failures"][0].is_string());
+    assert_eq!(tests[2]["unknown"], "requires a host from ios");
+    assert_eq!(tests[2]["inputs"], serde_json::json!([]));
+    assert!(tests[2]["checkpoint"].is_null());
+
+    let (ops, _) = run("exact ops test --json", &[]);
+    let op = &ops.result["operations"][0];
+    let errors = validate(&op["output_schema"], &serde_json::to_value(&out).unwrap());
+    assert!(errors.is_empty(), "{errors:?}");
+    let refusals = op["refusals"].as_array().unwrap();
+    for id in ["verify.false", "verify.incomplete"] {
+        assert!(out.findings.iter().any(|f| f.id == id), "missing {id}");
+        assert!(refusals.iter().any(|r| r == id), "undeclared {id}");
     }
 }
 
@@ -634,7 +704,7 @@ fn dev_refuses_unsupported_registered_host_without_session_engine_wording() {
     let rendered = exact_cli::render::envelope(&envelope);
     assert!(
         !rendered.contains("session's engine"),
-        "non-engine host_optional verb must not suggest session's engine:\n{rendered}"
+        "dev must not suggest using the session's engine:\n{rendered}"
     );
 }
 
@@ -1158,8 +1228,12 @@ component CopyButton:
             ("resource.modules", &[resource][..]),
             ("completion.modules", &[resource, read][..]),
         ] {
-            let d = out
-                .findings
+            let findings = if host == "ios" && key == "send.modules" {
+                &finding(&out, "modules.send").unwrap().consequences
+            } else {
+                &out.findings
+            };
+            let d = findings
                 .iter()
                 .find(|d| d.actual.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("{host} {key}: {:?}", out.findings));

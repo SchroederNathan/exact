@@ -1,12 +1,11 @@
 //! An opted-in hostless session's TypeScript carrier (LLP 1172.005 E20).
 #![forbid(unsafe_code)]
 
-use exact_data_actor_api::{DecodeBudget, StatelessCall, StatelessReply, WireMessage};
+use exact_data_actor_api::{DecodeBudget, StatelessCall, StatelessReply};
 use exact_engine_api::{CallFailure, CallFailureKind, Reply};
 use exact_engine_carrier::{Answered, Asked, Heard};
 use exact_js_api::EngineConfig;
 use exact_js_ibex::IbexAppCarrier;
-use exact_js_ibex_compile::{compile_bundle, BundleInput};
 use exact_js_ts_build::{build_with_output, BuildMode, BuildRequest, Tools};
 use exact_plan::Plan;
 use exact_session::{AppCarriers, Hosts, Started};
@@ -69,6 +68,8 @@ impl Options {
 pub struct Counts {
     #[cfg(debug_assertions)]
     work: Arc<std::sync::Mutex<Work>>,
+    #[cfg(debug_assertions)]
+    on_invoke: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[cfg(debug_assertions)]
@@ -87,6 +88,14 @@ pub struct Work {
 
 #[cfg(debug_assertions)]
 impl Counts {
+    /// Observe the worker after it accepts a call and before it invokes the export.
+    pub fn on_invoke(observe: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            on_invoke: Some(Arc::new(observe)),
+            ..Self::default()
+        }
+    }
+
     pub fn read(&self) -> Work {
         *self.work.lock().unwrap()
     }
@@ -160,14 +169,14 @@ impl Carrier {
         hear: Arc<dyn Fn(Heard) + Send + Sync>,
         lost: impl FnOnce(String) + Send + 'static,
     ) -> Result<Self, String> {
-        Self::spawn(app, plan, options, Arc::default(), hear, lost)
+        Self::spawn(app, plan.into(), options, Arc::default(), hear, lost)
     }
 
     /// [`Carrier::start`], its runtime made from the bytecode `compiled` holds, built by the
     /// first runtime that needs it.
     pub(crate) fn spawn(
         app: &Path,
-        plan: Vec<u8>,
+        plan: Arc<[u8]>,
         options: Options,
         compiled: Shared,
         hear: Arc<dyn Fn(Heard) + Send + Sync>,
@@ -324,23 +333,19 @@ impl Compiled {
             &output,
         )
         .map_err(|why| why.to_string())?;
-        let export = bundle
-            .bundle_mjs
-            .export()
-            .ok_or("app.ts has no verified exports. Export the app's sources.")?;
-        let input = BundleInput::admit(&bundle.bundle_mjs, export.range.clone(), &export.bindings)
-            .map_err(|why| why.to_string())?;
-        let bytecode = compile_bundle("app.bundle.mjs", &input, bundle.manifest.export_range)
-            .map_err(|why| why.to_string())?;
-        Ok(Self {
-            plan,
-            bytecode: bytecode.bytes,
-        })
+        if bundle.bundle_mjs.export().is_none() {
+            return Err("app.ts has no verified exports. Export the app's sources.".into());
+        }
+        let bytecode = exact_js_ts_build::compile_to_ibc(&bundle).map_err(|why| why.to_string())?;
+        Ok(Self { plan, bytecode })
     }
 }
 
+const MAX_RETAINED_WIRE_BUF: usize = 64 * 1024;
+
 struct Execution {
     carrier: IbexAppCarrier,
+    wire_buf: Vec<u8>,
 }
 
 impl Execution {
@@ -418,41 +423,54 @@ impl Execution {
         };
         #[cfg(debug_assertions)]
         options.counts.count(|work| work.runtimes += 1);
-        Ok(Self { carrier })
+        Ok(Self {
+            carrier,
+            wire_buf: Vec::new(),
+        })
     }
 
     fn run(&mut self, asked: &Asked, options: &Options) -> Reply {
+        let reply = self.run_frame(asked, options);
+        if self.wire_buf.capacity() > MAX_RETAINED_WIRE_BUF {
+            self.wire_buf = Vec::new();
+        }
+        reply
+    }
+
+    fn run_frame(&mut self, asked: &Asked, options: &Options) -> Reply {
         let fail = |kind: CallFailureKind, message: String| {
             Reply::Called(Err(CallFailure::new(kind, message)))
         };
-        let wire_req = WireMessage::StatelessCall(StatelessCall {
-            correlation: asked.key,
-            grant_id: asked.key,
-            export_name: asked.source.clone(),
-            args_bytes: asked.args.clone(),
-        });
-        let encoded_req = match wire_req.encode() {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                return fail(
-                    CallFailureKind::Unavailable,
-                    format!("[wire:v2] encode {}: {err:?}", asked.source),
-                );
-            }
-        };
-        let decoded_req = match WireMessage::decode(&encoded_req, &DecodeBudget::default()) {
-            Ok(WireMessage::StatelessCall(call)) => call,
-            Ok(_) | Err(_) => {
-                return fail(
-                    CallFailureKind::Unavailable,
-                    format!("[wire:v2] decode {}: malformed request frame", asked.source),
-                );
-            }
-        };
+        let budget = DecodeBudget::default();
+        self.wire_buf.clear();
+        if let Err(err) = StatelessCall::encode_frame_into(
+            &mut self.wire_buf,
+            asked.key,
+            asked.key,
+            &asked.source,
+            &asked.args,
+        ) {
+            return fail(
+                CallFailureKind::Unavailable,
+                format!("[wire:v2] encode {}: {err:?}", asked.source),
+            );
+        }
+        let (correlation, _, export_name, args_bytes) =
+            match StatelessCall::decode_frame_ref(&self.wire_buf, &budget) {
+                Ok(call) => call,
+                Err(_) => {
+                    return fail(
+                        CallFailureKind::Unavailable,
+                        format!("[wire:v2] decode {}: malformed request frame", asked.source),
+                    );
+                }
+            };
         let before = self.carrier.retire_replacements();
-        let res = self
-            .carrier
-            .invoke_bytes(&decoded_req.export_name, &decoded_req.args_bytes);
+        #[cfg(debug_assertions)]
+        if let Some(observe) = &options.counts.on_invoke {
+            observe();
+        }
+        let res = self.carrier.invoke_bytes(export_name, args_bytes);
         let replaced = self.carrier.retire_replacements() - before;
         #[cfg(not(debug_assertions))]
         let _ = (options, replaced);
@@ -470,52 +488,40 @@ impl Execution {
         }
         let mut failure_kind = CallFailureKind::Unavailable;
         let mut failure_code: Option<String> = None;
-        let wire_reply = match res {
-            Ok((value_bytes, _)) => WireMessage::StatelessReply(StatelessReply {
-                correlation: decoded_req.correlation,
-                ok: true,
-                value_bytes,
-                error_text: String::new(),
-            }),
+        let (ok, value_bytes, error_text) = match res {
+            Ok((value_bytes, _)) => (true, value_bytes, String::new()),
             Err(why) => {
-                let failure = why.to_call_failure(&decoded_req.export_name);
+                let failure = why.to_call_failure(&asked.source);
                 failure_kind = failure.kind;
                 failure_code = failure.source_code;
-                WireMessage::StatelessReply(StatelessReply {
-                    correlation: decoded_req.correlation,
-                    ok: false,
-                    value_bytes: Vec::new(),
-                    error_text: failure.message,
-                })
+                (false, Vec::new(), failure.message)
             }
         };
-        let encoded_reply = match wire_reply.encode() {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                return fail(
-                    CallFailureKind::Unavailable,
-                    format!("[wire:v2] encode reply {}: {err:?}", asked.source),
-                );
-            }
-        };
-        match WireMessage::decode(&encoded_reply, &DecodeBudget::default()) {
-            Ok(WireMessage::StatelessReply(reply)) if reply.ok => {
-                Reply::Called(Ok(reply.value_bytes))
-            }
-            Ok(WireMessage::StatelessReply(reply)) => Reply::Called(Err(
-                CallFailure::with_source_code(failure_kind, reply.error_text, failure_code),
-            )),
-            Ok(_) => fail(
-                CallFailureKind::Unavailable,
-                format!(
-                    "[wire:v2] decode reply {}: unexpected frame kind",
-                    asked.source
-                ),
-            ),
+        self.wire_buf.clear();
+        let encoded = StatelessReply::encode_frame_into(
+            &mut self.wire_buf,
+            correlation,
+            ok,
+            &value_bytes,
+            &error_text,
+        );
+        match encoded {
             Err(err) => fail(
                 CallFailureKind::Unavailable,
-                format!("[wire:v2] decode reply {}: {err:?}", asked.source),
+                format!("[wire:v2] encode reply {}: {err:?}", asked.source),
             ),
+            Ok(()) => match StatelessReply::decode_frame_ref(&self.wire_buf, &budget) {
+                Ok((_, true, _, _)) => Reply::Called(Ok(value_bytes)),
+                Ok((_, false, _, _)) => Reply::Called(Err(CallFailure::with_source_code(
+                    failure_kind,
+                    error_text,
+                    failure_code,
+                ))),
+                Err(err) => fail(
+                    CallFailureKind::Unavailable,
+                    format!("[wire:v2] decode reply {}: {err:?}", asked.source),
+                ),
+            },
         }
     }
 }

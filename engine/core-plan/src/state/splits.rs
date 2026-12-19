@@ -6,10 +6,8 @@
 //! `layout.flush()`—so split columns, modal sheet routes, and active `empty=` placeholders
 //! lay out at exact container bounds with zero second layout turn. Returns immediately in
 //! O(1) with no splits, presentation requests, modal bounds or mounted owners.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use exact_core::style_ir::{Display, StyleOperand, StylePropId, StyleValue};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_eval::routes::{
@@ -56,6 +54,7 @@ pub(super) struct SavedPane {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct OwnerPolicy {
+    dialog: bool,
     resize_content: bool,
     // Only a visible bar with a bound scroll view can release the top.
     scroll_bar: Option<bool>,
@@ -85,17 +84,7 @@ impl SavedPane {
             self.chain = None;
         }
         if let Some(block) = owner {
-            self.clearance = block.band;
-            retain_edges(&mut self.clearance, block.reserved);
-            if block.reserved & 16 != 0 {
-                // Physical regions overlap. Preserve the full measurement for
-                // readers even if the keyboard covers the entire content box.
-                let keys = block
-                    .keyboard
-                    .unwrap_or_default()
-                    .min(block.size.height - self.clearance[0]);
-                self.clearance[2] = self.clearance[2].max(keys);
-            }
+            self.clearance = block.clearance();
         }
         true
     }
@@ -136,6 +125,10 @@ impl SavedPane {
     }
 
     fn overrides(&self) -> [Option<StyleValue>; 8] {
+        // A dialog already has a separate solver viewport. Keep its authored size.
+        if self.policy.dialog {
+            return [None; 8];
+        }
         use StyleValue::{Auto, Keyword, Length};
         let Some((x, y, width, height)) = self.allocation() else {
             return [None; 8];
@@ -301,6 +294,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         modal_route: Option<u32>,
         resize_content: bool,
         scroll_bar: Option<bool>,
+        dialog: bool,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let Some(state) = self.state.as_ref() else {
             return Ok(false);
@@ -323,6 +317,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                         && (pinned || style.height == StyleValue::Auto)
                 }));
         let policy = OwnerPolicy {
+            dialog,
             resize_content,
             scroll_bar,
             ignored: self.ignored_edges(slot),
@@ -557,9 +552,48 @@ fn set_placeholder_bounds(
     set_pane_bounds(turn, saved, slot, bounds, None)
 }
 
+pub(super) fn stage_columns(
+    plan: &Plan,
+    state: &mut super::State,
+    changes: &BTreeMap<usize, Value>,
+    has_demands: bool,
+    turn: &mut Turn<'_>,
+    before: &mut Option<PaneStyleState>,
+) -> Result<(), CoreFault> {
+    let staged_router = plan.router.and_then(|slot| changes.get(&(slot.0 as usize)));
+    let needs_pane_styles = !plan.route_splits.is_empty()
+        || (state.split_saved_styles.requests.is_some()
+            && turn.pane_requests_changed(crate::vocab::PropId::NavigationPresentation as u16))
+        || ((staged_router.is_some()
+            || has_demands
+            || state.split_saved_styles.any_saved_pane_overwritten(turn))
+            && (!state.split_saved_styles.modal_bounds.is_empty()
+                || !state.split_saved_styles.saved.is_empty()));
+    if needs_pane_styles {
+        if let Some(geom) = state.split_geometry {
+            *before = Some(state.split_saved_styles.clone());
+            route_columns(plan, state, staged_router, turn, geom)?;
+        }
+    }
+    Ok(())
+}
+
 /// Apply pre-flush column and modal container bounds to mounted/staged
 /// route panes and activate or hide native `empty=` placeholder boxes in the current `turn`.
 pub(super) fn apply_column_styles(
+    plan: &Plan,
+    state: &mut super::State,
+    router_override: Option<&Value>,
+    turn: &mut Turn<'_>,
+    geom: ViewportGeometry,
+) -> Result<(), CoreFault> {
+    let Some(link) = state.router else {
+        return Ok(());
+    };
+    (link.operations.columns)(plan, state, router_override, turn, geom)
+}
+
+pub(super) fn route_columns(
     plan: &Plan,
     state: &mut super::State,
     router_override: Option<&Value>,

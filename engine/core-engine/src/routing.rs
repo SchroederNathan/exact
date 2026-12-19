@@ -1,12 +1,11 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_scene::{Entry, Presentation, Rows};
 
 #[derive(Default)]
 pub(super) struct Entries {
     pub rows: Rows<Entry>,
+    #[cfg(all(exact_native, exact_host_appkit))]
+    pub history: Option<Box<crate::input::wheel::History>>,
     inspector: Option<Inspector>,
     #[cfg(exact_host_appkit)]
     inspector_column: Option<exact_route::ColumnRect>,
@@ -213,6 +212,14 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
     let router = routes.router(value).expect("validated router");
     let url = routes.spelled(value, |router| spelled(plan, router))??;
     let mut entries = Entries::default();
+    #[cfg(all(exact_native, exact_host_appkit))]
+    if plan
+        .handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Historyswipe)
+    {
+        entries.history = Some(Box::new(crate::input::wheel::History::new(&router)));
+    }
     #[cfg(exact_native)]
     let selected = routes
         .table
@@ -361,9 +368,10 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
     entries: &mut Entries,
     covered: &covered::Covered,
 ) {
-    if ROUTES {
-        covered.clear();
+    if !ROUTES {
+        return;
     }
+    covered.clear();
     if let Some((next_url, mut next)) = projection::<DATA, ROUTES, SELECT>(plan, session, geom) {
         if let Some(held) = entries.inspector {
             let pair = session
@@ -374,6 +382,10 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
             {
                 next.attach(held);
             }
+        }
+        #[cfg(all(exact_native, exact_host_appkit))]
+        if let (Some(now), Some(before)) = (&mut next.history, entries.history.take()) {
+            now.follow(*before);
         }
         (*url, *entries) = (next_url, next);
     }
@@ -496,6 +508,8 @@ where
             &mut writes,
         );
         if verdict == Verdict::Accepted && !self.plan.route_guards.is_empty() {
+            #[cfg(not(exact_core_no_std))]
+            Self::discard_android_urls(self.session.as_mut(), &mut self.window);
             self.broadcast_auth_fence_if_attached();
         }
         self.record(Cause::Open(self.url.clone()), verdict, writes);
@@ -505,14 +519,10 @@ where
     // A keyed lookup can replace a pane without a router write. Clear the
     // old placement before publishing the new mount, even on a delta turn.
     pub(super) fn expire_inspector(&mut self) {
-        let Some(held) = self.view.entries.inspector else {
+        let (Some(held), Some(session)) = (self.view.entries.inspector, &self.session) else {
             return;
         };
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.reader().get(held.slot).is_none())
-        {
+        if session.reader().get(held.slot).is_none() {
             self.view.entries.detach(held.visit);
             self.view.covered.clear();
             self.view.status.changed(true);
@@ -564,15 +574,13 @@ where
             slot,
         };
         let entries = &mut self.view.entries;
+        let was_attached = entries.inspector == Some(report);
+        if attached == was_attached {
+            return Verdict::Idle;
+        }
         if attached {
-            if entries.inspector == Some(report) {
-                return Verdict::Idle;
-            }
             entries.attach(report);
         } else {
-            if entries.inspector != Some(report) {
-                return Verdict::Idle;
-            }
             entries.detach(visit);
         }
         self.view.covered.clear();
@@ -580,13 +588,10 @@ where
         Verdict::Accepted
     }
 
-    /// Pop the selected stack; a root is unchanged.
     fn live_inspector(&self) -> Option<Inspector> {
-        self.view.entries.inspector.filter(|i| {
-            self.session
-                .as_ref()
-                .is_some_and(|s| s.reader().get(i.slot).is_some())
-        })
+        let held = self.view.entries.inspector?;
+        self.session.as_ref()?.reader().get(held.slot)?;
+        Some(held)
     }
 
     #[cfg(not(exact_core_no_std))]
@@ -596,27 +601,33 @@ where
             .map(|i| i.detail)
     }
 
+    /// Pop the selected stack, leaving a root unchanged.
     pub(super) fn back(&mut self, writes: &mut Vec<Write>) -> Verdict {
         #[cfg(test)]
         if self.tests.seed == Seed::InertBack {
             return Verdict::Accepted;
         }
+        let step = self.back_step();
+        self.navigate(|table, _, _, router| step(table, router), writes)
+    }
+
+    pub(super) fn back_step(
+        &self,
+    ) -> impl FnOnce(&exact_route::Table, exact_route::Router) -> exact_route::Router
+           + use<DATA, EDITS, ROUTES, SELECT> {
         let inspector = self.live_inspector();
         let tab = self.tab_return().map(|(_, name)| String::from(name));
-        self.navigate(
-            |table, _, _, router| {
-                if let Some(i) =
-                    inspector.filter(|i| exact_route::top(&router).is_some_and(|e| e.id == i.visit))
-                {
-                    return exact_route::dismiss_group(table, router, i.detail).0;
-                }
-                if let Some(name) = tab {
-                    return exact_route::select(table, router, &name).0;
-                }
-                exact_route::back(table, router).0
-            },
-            writes,
-        )
+        move |table, router| {
+            if let Some(i) =
+                inspector.filter(|i| exact_route::top(&router).is_some_and(|e| e.id == i.visit))
+            {
+                return exact_route::dismiss_group(table, router, i.detail).0;
+            }
+            if let Some(name) = tab {
+                return exact_route::select(table, router, &name).0;
+            }
+            exact_route::back(table, router).0
+        }
     }
 
     /// Atomically dismiss a modal presentation group rooted at `modal_root_visit`,
@@ -811,6 +822,12 @@ where
     /// Select the Android system Back policy before opening the window.
     pub fn set_back_to_first_tab(&mut self, enabled: bool) {
         self.window.back_to_first_tab = enabled;
+    }
+
+    /// Keep each route's header and tablist drawn where they are authored, for a host that
+    /// puts no native bar over them.
+    pub fn set_drawn_bars(&mut self, enabled: bool) {
+        self.view.sites.drawn_bars = enabled;
     }
 
     fn tab_return(&self) -> Option<(u64, &str)> {
