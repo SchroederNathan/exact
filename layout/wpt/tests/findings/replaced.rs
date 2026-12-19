@@ -11,6 +11,57 @@ const FLOAT: &str = r#"<p>Picture</p><div id="t" style="height:140px">
 const RESIZE: &str = "document.body.offsetTop; document.getElementById('t').style.height = '80px'; checkLayout('#t');";
 
 #[test]
+fn a_synchronous_resize_counts_the_enclosing_harness_test() {
+    let source = format!("test(() => {{ {RESIZE} }}, 'Resize the picture');");
+    let script = format!("<script>{source}</script>");
+    let run = fixture(FLOAT, &script, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.harness_tests, run.reading.calls), (2, 1));
+    assert_eq!((run.reading.elements, run.reading.expectations), (3, 3));
+    let reading = run.html.unwrap();
+    assert!(reading.contains(&source) && reading.contains(">Picture</p>"));
+    let stale = script.replace("80px", "140px");
+    assert!(matches!(
+        fixture(FLOAT, &stale, HARNESS).outcome,
+        Outcome::Differs(d) if d.got == "140"
+    ));
+    let set_width = script.replace("style.height", "style.width");
+    admit(
+        r#"<div id="t" style="width:25px"><canvas style="width:50%" data-expected-width="40"></canvas></div>"#,
+        &set_width,
+    );
+    admit(
+        r#"<div id="t" style="width:25px" data-expected-width="65"><canvas width="65"></canvas></div>"#,
+        &set_width.replace("80px", "max-content"),
+    );
+    for invalid in [
+        script.replace("() =>", "()\n=>"),
+        script.replace("offsetTop;", "missing();"),
+        script.replace("document.body.offsetTop;", ""),
+        script.replace("'80px'", "height()"),
+        script.replace("height =", "marginTop ="),
+        script.replace(".style.height", ".firstElementChild.style.height"),
+        script.replace("checkLayout", "done(); checkLayout"),
+        script.replace("'#t'", "'#t', false"),
+        script.replace("'#t'", "'div'"),
+        script.replace("'#t'", "'#other'"),
+        script.replace("'Resize the picture'", "description()"),
+        script.replace("</script>", "checkLayout('#t')</script>"),
+    ] {
+        refuse(FLOAT, &invalid, "script");
+    }
+    for unsafe_page in [
+        FLOAT.replace("height:140px", "height:140px !important"),
+        format!("<style>div[style] {{ width:10px }}</style>{FLOAT}"),
+        format!("<style>body > div:last-child {{ height:10px }}</style>{FLOAT}"),
+        format!("<div id='log'></div>{FLOAT}"),
+        format!("<div id='t'></div>{FLOAT}"),
+    ] {
+        refuse(&unsafe_page, &script, "script");
+    }
+}
+
+#[test]
 fn a_float_takes_its_replaced_width_from_the_new_percentage_height() {
     let script = format!("<script>{RESIZE}</script>");
     for label in ["Picture".into(), "Picture ".repeat(50)] {

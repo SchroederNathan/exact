@@ -59,6 +59,7 @@ Following `LLP 1236` and `LLP 1239`, two owner-waived follow-ups close the remai
 - For a literal `.style.fontSize` change, apply direct and inherited sizes through `txn_set_text_style`. The Ahem shaper reads the current font instance for both advances and line metrics. Four grid files check 16 offsets before and after auto margins redistribute free space on the inline and block axes (LLP 1186.000 S6.8).
 - Bind literal grid template, size and placement arguments directly to ordered writes. A `for…of` over the helper's rest parameter may only set expectations from flat records before one checker call for the list. Count every expanded write and check toward the 256-action limit. Both browser documents execute the original script (LLP 1236.001 D2).
 - A check after a style transaction reads overflow from the accepted layout. Changing a 180 px container from `overflow: auto` to `visible` exposes its 1,200 px child to the viewport check (LLP 1236.001 D2).
+- A synchronous resize test uses the initial layout for its offset read and the revalidated layout for the checker. The browser replay detects a stale 90 px height in place of a 60 px write even when the original canvas dimensions stay fixed (LLP 1236.001 D2).
 
 ## Hardware & Browser Qualification Readings (2026-12-09)
 

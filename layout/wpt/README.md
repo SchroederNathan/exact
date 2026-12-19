@@ -226,6 +226,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Linked scripts, imports and handlers discovered outside these forms can
   enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
+- **Synchronous resize tests.** A final body script may call `test` with a
+  parameterless arrow block and a literal description. The block reads
+  a body offset, sets the width or height of one element by ID to a
+  nonnegative integer pixel length or `max-content`, then calls `checkLayout`
+  on that unique ID. Count both the enclosing test and the checker's test.
+  Keep the script in both browser documents and revalidate the layout
+  after the write. Refuse selectors that depend on the style attribute
+  or later siblings, an existing harness log and important overrides.
 - **Grid template changes.** A load handler or a script after the grids may
   call helpers with literal templates, sizes, item placements and records of
   expected sizes and offsets. A helper may set expectations for each record

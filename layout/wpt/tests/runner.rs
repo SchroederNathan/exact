@@ -91,6 +91,7 @@ pub fn evaluate_scripted(
 
     let mut dirty = false;
     let mut total = Reading {
+        harness_tests: doc.harness_tests,
         calls: doc.calls,
         ..Reading::default()
     };

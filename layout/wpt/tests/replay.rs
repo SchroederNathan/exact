@@ -167,6 +167,22 @@ mod seeds {
         vec![
             same("control", control.clone(), "pass"),
             Seed {
+                edit: Some(("height = '60px'", "height = '90px'")),
+                ..same(
+                    "stale-replaced-height",
+                    page(
+                        "",
+                        "",
+                        r#"<p>Picture</p><div id="t" style="height:90px">
+                            <div style="float:left;height:100%" data-expected-width="90">
+                                <canvas width="30" height="20" style="display:block;height:100%"></canvas>
+                            </div></div>"#,
+                        "test(() => { document.body.offsetHeight; document.getElementById('t').style.height = '60px'; checkLayout('#t'); }, 'Resize');",
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
                 edit: Some(("justify-self:stretch;", "justify-self:normal;")),
                 ..same(
                     "positioned-table-fit",

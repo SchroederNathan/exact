@@ -792,8 +792,17 @@ impl<'a> Document<'a> {
             } else {
                 // Check for inline `window.onload = function() { ... }` or `document.fonts.ready.then(() => { ... })` or straight-line body script.
                 let (when, body_str) = unwrap_mutation_script(&source)?;
-                let parsed =
-                    mutations::parse_script(body_str, None, false, style_change_loaded, &result)?;
+                let parsed = if when == When::Here
+                    && body_str.starts_with("test(")
+                    && !style_change_loaded
+                {
+                    let parsed = mutations::resize_test(body_str, &result).ok_or("script")?;
+                    // The enclosing test registers before the checker registers its targets.
+                    result.harness_tests = 1;
+                    parsed
+                } else {
+                    mutations::parse_script(body_str, None, false, style_change_loaded, &result)?
+                };
                 if !when.installs_load_handler()
                     && (!in_body || last_layout_input.is_some_and(|last| last > script_index))
                 {
