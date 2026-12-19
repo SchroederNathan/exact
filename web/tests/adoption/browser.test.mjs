@@ -616,9 +616,11 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
   for (const seeded of mode === 'release' ? [false,true] : [false]) test(
     [engine,mode,seeded ? 'seed/literal window drain' : 'literal window button'].join('/'), async () => {
-    const edit = editSource('if(e instanceof Event&&e.isTrusted&&target===n)', 'if(false)');
-    const counted = mode==='release' ? editSource('if(e instanceof Event&&e.isTrusted&&target===n)press(e)', 'if(e instanceof Event&&e.isTrusted&&target===n){window.delivered++;press(e)}') : editSource('action?.call(n,e);', 'if(action)window.delivered++;action?.call(n,e);');
-    const origin = site(published.dirs.get('literalMode/'+mode),'script',html=>seeded ? edit.apply(counted.apply(html)) : counted.apply(html));
+    const guard = 'if(t===n&&e instanceof Event&&e.isTrusted)';
+    const edit = mode === 'release'
+      ? editSource(guard + 'press(e);', (seeded ? 'if(false)' : guard) + '{window.delivered++;press(e);}')
+      : editSource('action?.call(n,e);', 'if(action)window.delivered++;action?.call(n,e);');
+    const origin = site(published.dirs.get('literalMode/'+mode),'script',edit.apply);
     const page = await (await browserFor(engine,'none')).newPage();
     try {
       await page.goto(origin.url,{waitUntil:'commit'});
@@ -641,9 +643,9 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
       expect(await tuple()).toBe('density=compact');
       origin.release();
       await page.waitForLoadState();
+      expect(edit.hits()).toBe(1);
       expect(await tuple()).toBe(seeded ? 'density=compact' : 'density=roomy');
       expect(await page.evaluate(() => [window.delivered,window.nativeActivations])).toEqual([seeded ? 0 : 2,2]);
-      expect(edit.hits()).toBe(Number(seeded));
     } finally { await page.context().close().finally(origin.close); }
   });
 }
