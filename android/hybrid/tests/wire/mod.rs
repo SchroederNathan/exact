@@ -463,10 +463,11 @@ impl Mirror {
                 && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap())
                     == NATIVE_VIEW_TAIL_MAGIC
             {
-                let tail = exact_android::native_views::decode_native_views_tail(&bytes[r.at..])
-                    .expect("valid EXNV native-view tail");
+                let (tail, consumed) =
+                    exact_android::native_views::decode_native_views_tail_prefix(&bytes[r.at..])
+                        .expect("valid EXNV native-view tail");
                 self.native_views = Some(tail);
-                r.at = bytes.len();
+                r.at += consumed;
             }
         }
         assert_eq!(r.at, bytes.len(), "the delta is read to its end");

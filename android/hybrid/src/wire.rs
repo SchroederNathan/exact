@@ -6,7 +6,7 @@ pub(crate) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self { rest: bytes }
     }
 
@@ -19,7 +19,7 @@ impl<'a> Reader<'a> {
         self.rest.len()
     }
 
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+    pub(crate) fn take(&mut self, len: usize) -> Option<&'a [u8]> {
         self.rest.split_off(..len)
     }
 
@@ -29,6 +29,10 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn word(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    pub(crate) fn float(&mut self) -> Option<f32> {
+        self.word().map(f32::from_bits)
     }
 
     pub(crate) fn text(&mut self) -> Option<String> {

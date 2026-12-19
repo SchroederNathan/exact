@@ -184,61 +184,46 @@ pub(crate) fn encode_native_views_tail(
     node_entries: &[(u32, u8)],
     live_native_views: &mut BTreeSet<u32>,
 ) -> bool {
-    let mut upserts: BTreeMap<u32, (String, String)> = BTreeMap::new();
-    let mut removals: BTreeSet<u32> = BTreeSet::new();
+    let mut upserts = BTreeMap::new();
+    let mut removals = BTreeSet::new();
     let mut live_set_changed = whole;
-
     if whole {
         live_native_views.clear();
-        for &(id, _) in node_entries {
-            if let Some(payload) = live_native_view_payload(snapshot, id) {
-                live_native_views.insert(id);
-                let (tag, props) = split_payload(payload);
-                upserts.insert(id, (tag.to_owned(), props.to_owned()));
-            }
-        }
-    } else {
-        if let Some(rev) = rev {
-            for row in &rev.native_views {
-                if let Some(payload) = live_native_view_payload(snapshot, row.node) {
-                    if live_native_views.insert(row.node) {
-                        live_set_changed = true;
-                    }
-                    let (tag, props) = split_payload(payload);
-                    upserts.insert(row.node, (tag.to_owned(), props.to_owned()));
-                } else if live_native_views.remove(&row.node) {
-                    live_set_changed = true;
-                    removals.insert(row.node);
-                }
-            }
-            for r in &rev.removals {
-                if r.table == Table::NativeViewData as u32 || r.table == Table::Node as u32 {
-                    let id = r.key as u32;
-                    if live_native_views.contains(&id)
-                        && live_native_view_payload(snapshot, id).is_none()
-                    {
-                        live_native_views.remove(&id);
-                        live_set_changed = true;
-                        removals.insert(id);
-                    }
-                }
-            }
-        }
-        for &(id, _) in node_entries {
-            if !upserts.contains_key(&id) {
-                if let Some(payload) = live_native_view_payload(snapshot, id) {
-                    if live_native_views.insert(id) {
-                        live_set_changed = true;
-                        let (tag, props) = split_payload(payload);
-                        upserts.insert(id, (tag.to_owned(), props.to_owned()));
-                    }
-                } else if live_native_views.remove(&id) {
-                    live_set_changed = true;
-                    removals.insert(id);
-                }
+    }
+    let delta = rev.filter(|_| !whole);
+    if let Some(rev) = delta {
+        for row in &rev.removals {
+            let id = row.key as u32;
+            if (row.table == Table::NativeViewData as u32 || row.table == Table::Node as u32)
+                && live_native_views.contains(&id)
+                && live_native_view_payload(snapshot, id).is_none()
+            {
+                live_native_views.remove(&id);
+                removals.insert(id);
             }
         }
     }
+    // An explicit props write must reach an existing mount. Geometry alone only
+    // needs a payload for a new mount.
+    let writes = delta
+        .into_iter()
+        .flat_map(|r| &r.native_views)
+        .map(|row| (row.node, true));
+    for (id, update) in writes.chain(node_entries.iter().map(|&(id, _)| (id, false))) {
+        if !update && upserts.contains_key(&id) {
+            continue;
+        }
+        if let Some(payload) = live_native_view_payload(snapshot, id) {
+            let fresh = live_native_views.insert(id);
+            live_set_changed |= fresh;
+            if update || fresh {
+                upserts.insert(id, split_payload(payload));
+            }
+        } else if !whole && live_native_views.remove(&id) {
+            removals.insert(id);
+        }
+    }
+    live_set_changed |= !removals.is_empty();
     if upserts.is_empty() && removals.is_empty() {
         return live_set_changed;
     }
@@ -254,20 +239,23 @@ pub(crate) fn encode_native_views_tail(
     buf.extend_from_slice(&upsert_len.to_le_bytes());
     for (id, (tag, props_json)) in upserts {
         buf.extend_from_slice(&id.to_le_bytes());
-        let tb = tag.as_bytes();
-        let tb_len = u32::try_from(tb.len()).expect("EXNV tag length fits in u32");
-        buf.extend_from_slice(&tb_len.to_le_bytes());
-        buf.extend_from_slice(tb);
-        let pb = props_json.as_bytes();
-        let pb_len = u32::try_from(pb.len()).expect("EXNV props length fits in u32");
-        buf.extend_from_slice(&pb_len.to_le_bytes());
-        buf.extend_from_slice(pb);
+        for field in [tag, props_json] {
+            let len = u32::try_from(field.len()).expect("EXNV field length fits in u32");
+            buf.extend_from_slice(&len.to_le_bytes());
+            buf.extend_from_slice(field.as_bytes());
+        }
     }
     live_set_changed
 }
 
 /// Decode an `EXNV` tail block starting at `slice[0..]` (for hostless tests and wire checks).
 pub fn decode_native_views_tail(slice: &[u8]) -> Option<NativeViewTail> {
+    let (tail, used) = decode_native_views_tail_prefix(slice)?;
+    (used == slice.len()).then_some(tail)
+}
+
+/// Decode one EXNV block without consuming a later optional table.
+pub fn decode_native_views_tail_prefix(slice: &[u8]) -> Option<(NativeViewTail, usize)> {
     let mut r = crate::wire::Reader::block(slice, NATIVE_VIEW_TAIL_MAGIC)?;
     let whole = match r.byte()? {
         0 => false,
@@ -285,11 +273,12 @@ pub fn decode_native_views_tail(slice: &[u8]) -> Option<NativeViewTail> {
             props_json: r.text()?,
         })
     })?;
-    (r.remaining() == 0).then_some(NativeViewTail {
+    let tail = NativeViewTail {
         whole,
         upserts,
         removals,
-    })
+    };
+    Some((tail, slice.len() - r.remaining()))
 }
 
 #[cfg(test)]

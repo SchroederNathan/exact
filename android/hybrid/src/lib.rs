@@ -53,7 +53,6 @@ pub mod video;
 #[cfg(any(exact_wall_clock, not(exact_core_product)))]
 pub mod wall_clock;
 pub mod window;
-#[cfg(all(exact_native, any(exact_dialogs, exact_native_views, exact_video)))]
 mod wire;
 
 pub use delta::wire_role;

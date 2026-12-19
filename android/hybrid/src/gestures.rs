@@ -209,17 +209,9 @@ impl HybridGestureSession {
         else {
             return 0;
         };
-        let mut bits = 0u32;
-        if d.allow_simultaneous {
-            bits |= SCROLL_ALLOW_SIMULTANEOUS;
-        }
-        if d.require_scroll_failure {
-            bits |= SCROLL_REQUIRE_FAILURE;
-        }
-        if d.block_scroll_intercept {
-            bits |= SCROLL_BLOCK_INTERCEPT;
-        }
-        bits
+        (u32::from(d.allow_simultaneous) * SCROLL_ALLOW_SIMULTANEOUS)
+            | (u32::from(d.require_scroll_failure) * SCROLL_REQUIRE_FAILURE)
+            | (u32::from(d.block_scroll_intercept) * SCROLL_BLOCK_INTERCEPT)
     }
 
     /// Steps one pointer sample through `GestureRuntime` and returns `STATE_*`.
@@ -404,14 +396,10 @@ impl HybridGestureSession {
             &mut self.engine,
         );
         let _ = self.record_events(evs);
-        let mut bits = u32::from(claimed);
-        if self.runtime.reorder().is_active() {
-            bits |= 1 << 1;
-        }
-        if self.runtime.reorder().phase() == ReorderPhase::Dragging {
-            bits |= 1 << 2;
-        }
-        bits
+        let reorder = self.runtime.reorder();
+        u32::from(claimed)
+            | (u32::from(reorder.is_active()) << 1)
+            | (u32::from(reorder.phase() == ReorderPhase::Dragging) << 2)
     }
 
     /// Feeds live scroll offset into `ReorderSession` during drag/auto-scroll.
@@ -661,82 +649,51 @@ pub(crate) fn encode_gesture_tail(
 }
 
 fn decode_reorder_sync(bytes: &[u8]) -> Option<(Vec<ReorderListDesc>, Vec<ReorderHandleDesc>)> {
-    let mut off = 0usize;
-    let read_u32 = |o: &mut usize| -> Option<u32> {
-        let s = bytes.get(*o..*o + 4)?;
-        *o += 4;
-        Some(u32::from_le_bytes(s.try_into().ok()?))
-    };
-    let read_f32 = |o: &mut usize| -> Option<f32> { Some(f32::from_bits(read_u32(o)?)) };
-    let read_str = |o: &mut usize| -> Option<String> {
-        let len = read_u32(o)? as usize;
-        let s = bytes.get(*o..*o + len)?;
-        *o += len;
-        core::str::from_utf8(s).ok().map(str::to_owned)
-    };
-    let list_count = read_u32(&mut off)? as usize;
-    let mut lists = Vec::with_capacity(list_count.min(64));
-    for _ in 0..list_count {
-        let list_node = u64::from(read_u32(&mut off)?);
-        let total_count = read_u32(&mut off)? as usize;
-        let vp_x = f64::from(read_f32(&mut off)?);
-        let vp_y = f64::from(read_f32(&mut off)?);
-        let vp_w = f64::from(read_f32(&mut off)?);
-        let vp_h = f64::from(read_f32(&mut off)?);
-        let scroll_y = f64::from(read_f32(&mut off)?);
-        let max_scroll_y = f64::from(read_f32(&mut off)?);
-        let content_extent = f64::from(read_f32(&mut off)?);
-        let list_id = read_str(&mut off)?;
-        let group_raw = read_str(&mut off)?;
-        let group = (!group_raw.is_empty()).then_some(group_raw);
-        let slot_count = read_u32(&mut off)? as usize;
-        let mut slots = Vec::with_capacity(slot_count.min(256));
-        for _ in 0..slot_count {
-            let row_node = u64::from(read_u32(&mut off)?);
-            let logical_index = read_u32(&mut off)? as usize;
-            let y = f64::from(read_f32(&mut off)?);
-            let height = f64::from(read_f32(&mut off)?);
-            let key = read_str(&mut off)?;
-            slots.push(ReorderSlot {
-                row_node,
-                logical_index,
-                key,
-                y,
-                height,
-            });
-        }
+    let mut r = crate::wire::Reader::new(bytes);
+    let lists = r.rows(48, |r| {
+        let list_node = u64::from(r.word()?);
+        let total_count = r.word()? as usize;
+        let viewport_origin = [f64::from(r.float()?), f64::from(r.float()?)];
+        let viewport_size = [f64::from(r.float()?), f64::from(r.float()?)];
+        let scroll_y = f64::from(r.float()?);
+        let max_scroll_y = f64::from(r.float()?);
+        let content_extent = f64::from(r.float()?);
+        let list_id = r.text()?;
+        let group = r.text()?;
+        let mut slots = r.rows(20, |r| {
+            Some(ReorderSlot {
+                row_node: u64::from(r.word()?),
+                logical_index: r.word()? as usize,
+                y: f64::from(r.float()?),
+                height: f64::from(r.float()?),
+                key: r.text()?,
+            })
+        })?;
         slots.sort_by_key(|s| s.logical_index);
-        lists.push(ReorderListDesc {
+        Some(ReorderListDesc {
             list_node,
             list_id,
-            group,
-            document_x: vp_x,
+            group: (!group.is_empty()).then_some(group),
+            document_x: viewport_origin[0],
             top_clip: 0.,
             first_y: 0.,
-            viewport_origin: [vp_x, vp_y],
-            viewport_size: [vp_w, vp_h],
+            viewport_origin,
+            viewport_size,
             scroll_y,
             max_scroll_y,
             content_extent,
             total_count,
             slots,
-        });
-    }
-    let handle_count = read_u32(&mut off)? as usize;
-    let mut handles = Vec::with_capacity(handle_count.min(256));
-    for _ in 0..handle_count {
-        let handle_node = u64::from(read_u32(&mut off)?);
-        let row_node = u64::from(read_u32(&mut off)?);
-        let list_node = u64::from(read_u32(&mut off)?);
-        let disabled = *bytes.get(off)? != 0;
-        off += 1;
-        handles.push(ReorderHandleDesc {
-            handle_node,
-            row_node,
-            list_node,
-            disabled,
-        });
-    }
+        })
+    })?;
+    let handles = r.rows(13, |r| {
+        Some(ReorderHandleDesc {
+            handle_node: u64::from(r.word()?),
+            row_node: u64::from(r.word()?),
+            list_node: u64::from(r.word()?),
+            disabled: r.byte()? != 0,
+        })
+    })?;
     Some((lists, handles))
 }
 
