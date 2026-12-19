@@ -326,6 +326,9 @@ impl Session {
                     }
                 }
             }
+            for row in &rev.scroll_extents {
+                add_mask(row.node, MASK_SCROLL);
+            }
             let mut feedback = std::mem::take(&mut self.prev_quiet);
             for (&id, previous) in &mut feedback {
                 let current = self.scroll_feedback(id);
@@ -562,6 +565,7 @@ impl Session {
                     #[cfg(exact_canvas_images)]
                     Table::ImageStyle => MASK_TEXT_STYLE,
                     Table::ClipRect => MASK_CLIP,
+                    Table::ScrollExtent => MASK_SCROLL,
                     Table::Text => MASK_TEXT_STR,
                     Table::Label => MASK_META_STR,
                     #[cfg(exact_native)]
@@ -1011,7 +1015,15 @@ impl Session {
 
             if mask & MASK_SCROLL != 0 {
                 let scroll = if let Some((lo, hi, _)) = feedback {
-                    let (ew, eh) = scroll_extent(&self.snapshot, &item.children, 0.0, 0.0);
+                    // Layout includes trailing padding and clips. Infer only an unreported axis.
+                    let extent = self.snapshot.row::<exact_scene::ScrollExtent>(id);
+                    let (w, h) = extent.map_or((0., 0.), |(e, _)| (e.width, e.height));
+                    let (ew, eh) = if w > 0. && h > 0. {
+                        (w, h)
+                    } else {
+                        let (x, y) = scroll_extent(&self.snapshot, &item.children, 0., 0.);
+                        (if w > 0. { w } else { x }, if h > 0. { h } else { y })
+                    };
                     [ew.max(n.width), eh.max(n.height), lo, hi]
                 } else {
                     [0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY]
