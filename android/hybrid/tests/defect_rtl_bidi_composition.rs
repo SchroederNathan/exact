@@ -21,7 +21,10 @@ const BIDI_PROBE_APP: &str = r##"
 component App:
   state draft = ""
   state edits = 0
+  state firstEdit = ""
   action onEdit(v: string):
+    if edits == 0:
+      firstEdit = v
     draft = v
     edits = edits + 1
   action serverUpdate:
@@ -32,7 +35,7 @@ component App:
       input value=draft input=onEdit autocapitalize="none" placeholder="BiDi" aria-label="BiDi field" width=300 height=56 background-color="#ffffff" testId="bidi-field"
       button press=serverUpdate width=240 height=52 background-color="#e2e8f0" testId="btn-update":
         text "Server Update"
-      text `State | v=${draft} | n=${edits}` font-size=16 testId="bidi-state"
+      text `State | v=${draft} | n=${edits} | first=${firstEdit}` font-size=16 testId="bidi-state"
 "##;
 
 const INSTRUMENTATION_KT: &str = r##"
@@ -79,9 +82,9 @@ class BidiProbeInstrumentation : Instrumentation() {
                 errors.add("EditText textDirection=$textDir expected TEXT_DIRECTION_FIRST_STRONG")
             }
 
-            // Wait for initial engine state.
-            val initialState = waitForStateText(canvas, 10_000L) { it == "State | v= | n=0" }
-            if (initialState != "State | v= | n=0") {
+            val empty = "State | v= | n=0 | first="
+            val initialState = waitForStateText(canvas, 10_000L) { it == empty }
+            if (initialState != empty) {
                 errors.add("initial state mismatch: $initialState")
             }
 
@@ -103,7 +106,6 @@ class BidiProbeInstrumentation : Instrumentation() {
                 conn.setComposingText(" Exact", 1)
                 conn.endBatchEdit()
             }
-            Thread.sleep(250L)
             var live1 = ""
             var selStart1 = -1
             var selEnd1 = -1
@@ -119,8 +121,8 @@ class BidiProbeInstrumentation : Instrumentation() {
             if (live1 != "\u0645\u0631\u062d\u0628 Exact" || selStart1 != 10 || selEnd1 != 10 || compStart1 < 0) {
                 errors.add("atomic BiDi batch corrupted live/selection/composing: live=$live1 sel=($selStart1,$selEnd1) comp=$compStart1")
             }
-            if (stateAfterBatch != "State | v= | n=0") {
-                errors.add("mid-batch commit leaked during mixed-direction composition: $stateAfterBatch")
+            if (stateAfterBatch != empty) {
+                errors.add("unexpected state while composing: $stateAfterBatch")
             }
 
             // Journey 2: Commit mixed Arabic + Latin + digits + Hebrew in one atomic batch.
@@ -152,7 +154,10 @@ class BidiProbeInstrumentation : Instrumentation() {
             if (live2 != expectedMixed || selStart2 != expectedMixed.length || selEnd2 != expectedMixed.length || compStart2 >= 0) {
                 errors.add("mixed-direction commit wrong: live=$live2 sel=($selStart2,$selEnd2) comp=$compStart2")
             }
-            if (stateAfterCommit != "State | v=$expectedMixed | n=1") {
+            // Accessibility can skip the intermediate frame. The app retains the first
+            // value its input handler received even after the complete text arrives.
+            results.putString("first_edit", stateAfterCommit.substringAfter(" | first=", ""))
+            if (stateAfterCommit != "State | v=$expectedMixed | n=1 | first=$expectedMixed") {
                 errors.add("mixed-direction delivery mismatch: $stateAfterCommit")
             }
 
@@ -168,7 +173,8 @@ class BidiProbeInstrumentation : Instrumentation() {
                 preSelS = edit.selectionStart
                 preSelE = edit.selectionEnd
             }
-            if (preSelS != 6 || preSelE != 11) {
+            val selected = preSelS == 6 && preSelE == 11
+            if (!selected) {
                 errors.add("pre-update BiDi selection failed: ($preSelS,$preSelE)")
             }
             val clicked = clickVirtualButton(canvas, "${targetContext.packageName}:id/btn-update")
@@ -184,6 +190,8 @@ class BidiProbeInstrumentation : Instrumentation() {
             }
             if (updatedLive != expectedUpdated) {
                 errors.add("authoritative BiDi update did not sync to EditText: $updatedLive")
+            } else if (selected && clicked) {
+                results.putString("selection_after_update", "$postSelS,$postSelE")
             }
             if (postSelS != 6 || postSelE != 11) {
                 errors.add("authoritative BiDi update clobbered mid-string selection: expected (6,11) got ($postSelS,$postSelE)")
@@ -209,7 +217,7 @@ class BidiProbeInstrumentation : Instrumentation() {
             if (live4 != expectedReplaced || selStart4 != 9 || selEnd4 != 9) {
                 errors.add("mid-string BiDi replacement wrong: live=$live4 sel=($selStart4,$selEnd4)")
             }
-            if (stateAfterReplace != "State | v=$expectedReplaced | n=2") {
+            if (stateAfterReplace != "State | v=$expectedReplaced | n=2 | first=$expectedMixed") {
                 errors.add("mid-string BiDi replacement delivery wrong: $stateAfterReplace")
             }
 
@@ -913,6 +921,25 @@ fn verify_outside_process_shipping_bidi(serial: &str, shipping_apk: &Path) {
     panic!("outside-process uiautomator dump did not observe expected BiDi state {expected_state:?}; last xml={last_xml:?}");
 }
 
+fn caught_bidi_seed(output: &str) -> bool {
+    let reported = |row: &str| output.lines().any(|line| line == row);
+    reported("INSTRUMENTATION_RESULT: first_edit=مرحب")
+        && reported("INSTRUMENTATION_RESULT: selection_after_update=19,19")
+}
+
+#[test]
+fn the_seed_requires_both_the_partial_edit_and_the_collapsed_selection() {
+    let partial = "INSTRUMENTATION_RESULT: first_edit=مرحب";
+    let complete = "INSTRUMENTATION_RESULT: first_edit=مرحبا Exact 42 שלום";
+    let collapsed = "INSTRUMENTATION_RESULT: selection_after_update=19,19";
+    let preserved = "INSTRUMENTATION_RESULT: selection_after_update=6,11";
+    assert!(caught_bidi_seed(&format!("{partial}\n{collapsed}")));
+    assert!(!caught_bidi_seed(&format!("{complete}\n{collapsed}")));
+    assert!(!caught_bidi_seed(&format!("{partial}\n{preserved}")));
+    assert!(!caught_bidi_seed(partial));
+    assert!(!caught_bidi_seed(collapsed));
+}
+
 #[test]
 #[ignore = "requires an attached Android emulator and Android SDK"]
 fn android_rtl_bidi_composition_and_selection_witnesses() {
@@ -940,9 +967,9 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         code, -1,
         "unseeded RTL/BiDi instrumentation failed (code={code}):\n{output}"
     );
-    let expected_final = "State | v=\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} App 99 \u{05e9}\u{05dc}\u{05d5}\u{05dd} | n=2";
+    let expected_final = "INSTRUMENTATION_RESULT: final_state=State | v=مرحبا App 99 שלום | n=2 | first=مرحبا Exact 42 שלום";
     assert!(
-        output.contains(expected_final),
+        output.lines().any(|line| line == expected_final),
         "unseeded instrumentation output missing final BiDi state {expected_final:?}:\n{output}"
     );
 
@@ -976,8 +1003,7 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         "seeded RTL/BiDi regression unexpectedly passed (code={seeded_code}):\n{seeded_output}"
     );
     assert!(
-        seeded_output.contains("mid-batch commit leaked")
-            && seeded_output.contains("clobbered mid-string selection"),
+        caught_bidi_seed(&seeded_output),
         "seeded failure did not catch both BiDi batch leak and selection clobber:\n{seeded_output}"
     );
 
