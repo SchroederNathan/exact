@@ -11,21 +11,8 @@ pub(super) struct Publisher {
 }
 
 pub(super) fn gesture(event: &Event) -> bool {
-    let Event::Shown { input, .. } = event else {
-        return false;
-    };
-    match **input {
-        Event::Press { .. } => true,
-        #[cfg(exact_native)]
-        Event::Submit { .. } => true,
-        #[cfg(exact_native)]
-        Event::Native {
-            kind: exact_scene::NativeEvent::Activate,
-            ref value,
-            ..
-        } if !value.is_empty() => true,
-        _ => false,
-    }
+    matches!(event, Event::Shown { input, .. }
+        if exact_apple_session::app_modules::activation_input(input))
 }
 
 impl Publisher {
@@ -33,8 +20,8 @@ impl Publisher {
         self.activated = gesture && verdict == Verdict::Queued;
     }
 
-    pub(super) fn committed(&mut self, verdict: Verdict) {
-        self.activated &= verdict == Verdict::Accepted;
+    pub(super) fn committed(&mut self, delivered: bool) {
+        self.activated &= delivered;
     }
 }
 
@@ -220,3 +207,7 @@ pub unsafe extern "C" fn exact_worker_app_modules_reply(
     let body = (success && !bytes.is_null()).then(|| slice::from_raw_parts(bytes, length));
     session.answer_module(Answer::Finish(id), body)
 }
+
+#[cfg(all(test, exact_native, exact_host_appkit, not(exact_core_product)))]
+#[path = "tests/worker_activation.rs"]
+mod tests;

@@ -356,7 +356,7 @@ impl Engine for WorkerCore {
         let mut delivered = false;
         let v = self.loaded.engine.run_with_delivery(&mut delivered);
         #[cfg(exact_mac_modules)]
-        self.modules.committed(v);
+        self.modules.committed(delivered);
         #[cfg(all(exact_host_appkit, exact_native))]
         self.finish_window_input(delivered);
         let now = self.loaded.now();

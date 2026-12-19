@@ -2,7 +2,7 @@
 //! The engine retains sole authority to admit a reply (LLP 1172.008.003 D4).
 use super::{CoreEngine, Session};
 use exact_engine_api::{
-    Call, CallFailure, CallFailureKind, Calls, CapabilityInfo, Engine, Reply, Verdict,
+    Call, CallFailure, CallFailureKind, CapabilityInfo, Cause, Engine, Reply, Verdict,
 };
 use exact_js_value::Shape;
 use exact_plan::{Plan, Value};
@@ -133,6 +133,8 @@ pub struct Inbox {
     pub(crate) requests: Vec<Nested<Ticket>>,
 }
 
+pub use exact_core_engine::activation_input;
+
 impl Pending<Ticket> {
     pub fn append(&mut self, _inbox: &mut Inbox) {
         #[cfg(feature = "ibex-carrier")]
@@ -153,7 +155,8 @@ impl Pending<Ticket> {
             live
         });
         let mut ready: Vec<(_, _, _, Option<Completion>, bool)> = Vec::new();
-        for call in engine.take_calls() {
+        let (calls, drained) = engine.take_module_calls();
+        for call in calls {
             let plan = engine.plan();
             let Some(row) = plan
                 .module_named(&call.source)
@@ -162,7 +165,14 @@ impl Pending<Ticket> {
                 self.ordinary.push(call);
                 continue;
             };
-            let gesture = activated
+            // One run can release a due timer's calls before dispatching the gesture.
+            let gesture = (drained.contains(&call.capability.ticket())
+                || activated
+                    && engine.latest_turn().is_some_and(|turn| {
+                        turn.verdict == Verdict::Accepted
+                            && matches!(&turn.cause, Cause::Event(input) if activation_input(input))
+                            && turn.released.contains(&call.capability.ticket())
+                    }))
                 && plan
                     .mutations
                     .iter()
