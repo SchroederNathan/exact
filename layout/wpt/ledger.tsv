@@ -3,10 +3,10 @@ css/CSS2	18	14	0	4	0	0	c88f42b1bfb934c13b063091ba354ac5eba0110bc8ead752fe9f25d59
 css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc0597323470cf5dc7047e
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	129	0	106	0	0	2b45304b0ae1cd3600adaf2a3a54057e65f0afb1265b7b9f673dfb0e23a8ab44
+css/css-flexbox	235	130	0	105	0	0	4990c9119f413cacac872a80760651747801bb2bb76b16685f65271222920ab8
 css/css-grid	574	247	0	327	0	0	3ce2a64237556664790fd567359c3ae2d45fa0c3879ae7071be48759405bf929
 css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-sizing	100	51	0	49	0	0	2286b8dd3439b8dd58da052183cb6e30c72133a9a66c4c1e99bdb1a79446b215
+css/css-sizing	100	56	0	44	0	0	d78c165b86eb3f06a2ce29657710615af3281a332a7d48a0eca2fd33cef3a659
 css/css-values	10	5	0	5	0	0	d5d5b8d11b4eb3640e3e269bbe75a6ce034d70b965edea27dca035d5bec5bbfe
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -223,6 +223,7 @@ css/css-flexbox/percentage-heights-012.html
 css/css-flexbox/percentage-size.html
 css/css-flexbox/relayout-align-items.html
 css/css-flexbox/stretch-after-sibling-size-change.html
+css/css-flexbox/svg-root-as-flex-item-006.html
 css/css-flexbox/svg-root-as-flex-item-007.html
 css/css-flexbox/table-as-item-cross-size.html
 css/css-flexbox/table-with-percent-intrinsic-width.html
@@ -475,11 +476,16 @@ css/css-grid/placement/grid-implicit-track-placement-001.html
 css/css-grid/placement/grid-negative-line-placement-001.html
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html
 css/css-grid/placement/grid-placement-unknown-named-area-001.html
+css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html
+css/css-sizing/aspect-ratio/box-sizing-squashed.html
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html
 css/css-sizing/aspect-ratio/replaced-element-042.html
 css/css-sizing/aspect-ratio/replaced-element-044.html
 css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html
+css/css-sizing/available-height-for-replaced-content-001.html
+css/css-sizing/intrinsic-percent-replaced-028.html
+css/css-sizing/intrinsic-size-fallback-video.html
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html
 css/css-sizing/min-max-width-contribution-box-sizing.html
