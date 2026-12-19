@@ -45,6 +45,7 @@ Following `LLP 1236` and `LLP 1239`, two owner-waived follow-ups close the remai
 ### D2. Honest WPT CSS Layout `O4` solver expansion (`49 → 345 / 1,056`, `0` differs)
 
 - **Replaced elements (`layout/wpt/tests/replaced.rs`, `layout/api/src/leaf.rs`, `layout/grid/src/geometry.rs`):** Wire `<canvas>`, `<img>` (pure-Rust PNG/GIF/SVG dimension parsing from verified `Files`), and inline `<svg>` onto production `LeafSizing::Replaced`.
+- Keep natural dimensions, the default object size and dimensions supplied entirely by CSS distinct. An image with an empty source and no dimension hints has no verified intrinsic metrics. Its measurement accepts only two known content dimensions and returns `LeafFailure::Unavailable` for an intrinsic query.
 - A video with no media or poster has no natural size or ratio. Supply the default 300 × 150 px object size to the same measured leaf as an SVG without dimensions. Keep the ratio absent unless CSS specifies one (LLP 1186.000 S3.3).
 - Replaced elements suppress `::before` children even when a selector also matches ordinary boxes ([CSS Pseudo 4 §4.1](https://drafts.csswg.org/css-pseudo-4/#generated-content)). Preserve the generated rule in the browser reading and keep the measured leaf childless.
 - Static SVG shapes affect painting inside the replaced box. Keep the shapes in the browser reading and out of the measured leaf’s child list. A seeded change to a rectangle’s width from five to three SVG units changes its rendered width from 200 to 120 px without resizing the outer SVG. Browser replay must detect the difference.

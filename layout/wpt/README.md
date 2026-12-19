@@ -97,6 +97,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [HTML §15.3.3–15.3.7](https://html.spec.whatwg.org/multipage/rendering.html#flow-content)
 - **Replaced elements.** [The dimension reader](tests/replaced.rs) supplies
   natural sizes and ratios for supported `img`, `canvas` and `svg` elements.
+  An `img` with an empty `src` and no `alt`, `width` or `height` attributes
+  can take both sizes from CSS. Require pixel lengths or percentages in
+  a horizontal block or flow root with pixel dimensions. Keep the image
+  in flow with static positioning, no ratio and no intrinsic limits.
+  The measurement fails if the solver asks for either natural dimension.
+
   A `video` without a source, poster, controls, dimension attributes or
   child elements uses a 300 × 150 px fallback. Only CSS can supply a ratio,
   so a 72 px height limit alone leaves the width at 300 px.

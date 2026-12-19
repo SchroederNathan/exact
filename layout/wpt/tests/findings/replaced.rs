@@ -2,6 +2,31 @@ use super::*;
 use crate::seeds::HARNESS;
 
 #[test]
+fn definite_css_sizes_an_empty_image_against_the_content_box() {
+    let page = r#"<div style="width:210px;height:80px;min-height:18px;padding:15px;border:5px solid">
+        <img id="t" src="" style="width:40%;height:75%" data-expected-width="84" data-expected-height="60">
+    </div>"#;
+    admit(page, CHECK);
+    let bordered = page.replace("min-height", "box-sizing:border-box;min-height");
+    let run = fixture(&bordered, CHECK, HARNESS);
+    assert!(matches!(run.outcome, Outcome::Differs(d) if d.got == "68"));
+    admit(&bordered.replace("84", "68").replace("60", "30"), CHECK);
+    for changed in [
+        page.replace("width:40%", "width:auto"),
+        page.replace("height:80px", "height:auto"),
+        page.replace("height:80px", "height:50%"),
+        page.replace("height:75%", "height:75%;position:absolute"),
+        page.replace("width:210px", "display:flex;width:210px"),
+        page.replace("height:75%", "height:min-content"),
+        page.replace("height:75%", "height:75%;min-height:max-content"),
+        page.replace("src=\"\"", "src='missing.png'"),
+        page.replace("src=\"\"", "src='' alt='Text'"),
+    ] {
+        refuse(&changed, CHECK, "img src");
+    }
+}
+
+#[test]
 fn video_fallback_dimensions_do_not_supply_a_ratio() {
     let page = r#"<div id="t" style="float:left;border:2px solid" data-expected-client-width="300">
         <video style="max-height:72px" data-expected-height="72"></video>
