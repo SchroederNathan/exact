@@ -45,10 +45,12 @@ private func checkRouteVisibility() {
   host.snapshot = Snapshot()
   host.snapshot!.shadows = [1, 2]
   var number: UInt64 = 0
-  func update(_ order: [UInt32], display: UInt32? = nil, scale: Float? = nil) {
+  func update(
+    _ order: [UInt32], display: UInt32? = nil, scale: Float? = nil, withholdBack: Bool = false
+  ) {
     let whole = number == 0
     let revision = makeRevision(&number, whole: whole, roots: [1, 2]) { rev, add in
-      rev.entries = order.map { ExactSceneEntry(node: $0) }
+      rev.entries = order.map { ExactSceneEntry(node: $0, back_withheld: withholdBack ? 1 : 0) }
       if let display {
         host.snapshot!.authored[1] = ExactSceneAuthored(state: display)
         rev.presented.append(1)
@@ -73,12 +75,15 @@ private func checkRouteVisibility() {
         mounted.count == (id == visible ? 1 : 0), "shadow at revision \(number), root \(id)")
     }
   }
-  update([2, 1], display: macDisplayNoneMask)
+  update([2, 1], display: macDisplayNoneMask, withholdBack: true)
   check(nil)
+  precondition(!host.routeRoots.backAllowed, "Back withheld by the route")
   update([], display: 0)
   check(1)
+  precondition(!host.routeRoots.backAllowed, "Display change must preserve Back policy")
   update([1, 2])
   check(2)
+  precondition(host.routeRoots.backAllowed, "Replacement route allows Back")
   update([], display: macDisplayNoneMask)
   check(2)
   update([2, 1])
@@ -119,4 +124,37 @@ private func checkHiddenContainer() {
   update(false)
   precondition(label.superview === host && !label.isHiddenOrHasHiddenAncestor)
   precondition(host.hiddenByScene.isEmpty)
+}
+
+@MainActor
+private func checkInheritedState(_ host: SessionView, _ revNum: inout UInt64) {
+  try! host.apply(
+    makeRevision(&revNum, whole: true, roots: [1]) { _, add in
+      add(1, .box, 0, 0, 0, 240, 100, [2])
+      add(2, .box, 0, 0, 0, 240, 100, [3])
+      add(3, .scroll, SceneFlag.scrolls, 0, 0, 240, 100, [4, 5])
+      add(4, .text, 0, 0, 0, 40, 20, [])
+      add(5, .pressable, SceneFlag.pressable, 0, 30, 80, 30, [])
+    })
+  let scroller = host.views[3] as! SceneScrollView
+  let label = host.views[4] as! SceneTextView
+  let action = host.views[5] as! SceneBoxView
+  precondition(host.views[2] == nil)
+  for (blocked, reader) in [(true, false), (false, false), (true, true)] {
+    if reader { label.addSubview(NSView()) }
+    try! host.apply(
+      makeRevision(&revNum, whole: false, roots: [1]) { _, add in
+        add(1, .box, blocked ? SceneFlag.authoredInert : 0, 0, 0, 240, 100, [2])
+      })
+    precondition(
+      scroller.isAccessibilityElement() != blocked && label.axHidden == blocked,
+      "scroll or text visibility did not follow inertness")
+    precondition(
+      action.isDisabled == blocked && action.isAccessibilityEnabled() != blocked,
+      "button enablement did not follow inertness")
+    let placements = reader ? 1 : 0
+    precondition(
+      label.configurations == 1 + placements && host.lastApplyPlacementCount == placements,
+      "inherited state caused \(host.lastApplyPlacementCount) placements")
+  }
 }

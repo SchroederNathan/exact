@@ -10,8 +10,34 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     (value * 64).rounded() == (edge * 64).rounded()
   }
 
+  extension UIScrollView {
+    fileprivate var canRestoreReader: Bool { !isTracking && !isDragging && !isDecelerating }
+  }
+
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
+
+    override func adjustedContentInsetDidChange() {
+      super.adjustedContentInsetDidChange()
+      if let host = insetOwner, let id = UInt32(exactly: tag), host.views[id] === self {
+        refitScrollWidth(host, self, id, shrinkOnly: true)
+      }
+    }
+
+    // During a fold UITextField can still request its old width. UIKit
+    // will animate past the document edge even after the new frame fits.
+    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+      let width = contentSize.width
+      let inset = adjustedContentInset
+      var target = rect
+      if !rect.isEmpty, width > 0, width + inset.left + inset.right <= bounds.width,
+        rect.minX < 0 || rect.maxX > width
+      {
+        target.origin.x = 0
+        target.size.width = width
+      }
+      super.scrollRectToVisible(target, animated: animated)
+    }
 
     // The document keeps the safe width. Only the native window on it widens.
     fileprivate(set) var stripInsets = UIEdgeInsets.zero
@@ -57,7 +83,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
 
     fileprivate var canRestoreStrip: Bool {
-      !isTracking && !isDragging && !isDecelerating && contentInsetAdjustmentBehavior == .automatic
+      canRestoreReader && contentInsetAdjustmentBehavior == .automatic
     }
 
     fileprivate func stripPosition(
@@ -182,7 +208,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     let y: CGFloat
 
     init?(_ view: UIScrollView) {
-      guard !view.isTracking, !view.isDragging, !view.isDecelerating,
+      guard view.canRestoreReader,
         ViewportScrollInsets.Position(view).bottom
       else { return nil }
       scroll = view
@@ -222,6 +248,21 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         sameCardsAtEnd =
           right && sameChildren && sameLayoutLength(size.height, height)
           && (scroll as? ViewportScroll)?.stripReader?.end != false
+      }
+
+      // UIKit may already have moved both axes. Keep the original reading
+      // on the untouched axis, including its attachment to an edge.
+      init(horizontal x: Self, vertical y: Self) {
+        offset = CGPoint(x: x.offset.x, y: y.offset.y)
+        leading = CGPoint(x: x.leading.x, y: y.leading.y)
+        size = CGSize(width: x.size.width, height: y.size.height)
+        height = y.height
+        atBottom = y.atBottom
+        top = y.top
+        bottom = y.bottom
+        left = x.left
+        right = x.right
+        sameCardsAtEnd = x.sameCardsAtEnd
       }
     }
     struct Policy: Equatable {
@@ -320,13 +361,22 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
   }
   extension SessionView {
     func acceptScrollPosition(_ scroll: UIScrollView, id: UInt32, axes: UInt32) {
+      if let prior = scrollInsets.beforeWindowChange[id] {
+        let current = ViewportScrollInsets.Position(scroll)
+        scrollInsets.beforeWindowChange[id] = .init(
+          horizontal: axes & 1 != 0 ? current : prior,
+          vertical: axes & 2 != 0 ? current : prior)
+      }
       // At an exact fit UIKit can follow either edge when the sidebar
       // returns. Keep the accepted position even if the offset did not move.
       if axes & 1 != 0, let strip = scroll as? ViewportScroll, strip.stripReader != nil {
         strip.rememberStripReader(.init(strip))
       }
-      if axes & 2 != 0, scrollInsets.inspectorReader?.id == id {
-        scrollInsets.inspectorReader = nil
+      if axes & 2 != 0 {
+        if scrollInsets.inspectorReader?.id == id { scrollInsets.inspectorReader = nil }
+        // A new bottom request can coincide with UIKit’s clamp before the keyboard arrives.
+        scrollInsets.floatingSearch[id] = nil
+        _ = takeSearchOrigin(self, id, scroll)
       }
     }
 
@@ -443,7 +493,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         if held?.id == id { scrollInsets.inspectorReader = nil }
         guard let route,
           let entry = entryByNode[route], chrome(route)?.scroll == id,
-          !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating
+          scroll.canRestoreReader
         else { return nil }
         // UIKit may already have changed the adjusted inset. A reader at
         // the previous end can now look like an interior reader.
@@ -733,12 +783,19 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         // Padding can trade places with native clearance without changing
         // the applied contribution. The pin still needs the credited amount.
         defer { setHeaderCredit(scroll, deducted.top) }
-        guard old != next else { return }
+        guard old != next else {
+          if returning != nil { refitScrollWidth(self, scroll, id, shrinkOnly: false) }
+          return
+        }
         var position =
           scrollInsets.beforeWindowChange.removeValue(forKey: id) ?? returning ?? positions[id]
           ?? .init(scroll)
         scrollInsets.applied[id] = next == .init() ? nil : next
         next.replace(old, on: scroll)
+        let after = scroll.adjustedContentInset
+        if after.left != before.left || after.right != before.right || marginChanged {
+          refitScrollWidth(self, scroll, id, shrinkOnly: false)
+        }
         // The docked keyboard can settle before this port receives its new inset.
         defer {
           if next.keyboard {
@@ -870,7 +927,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       beforeExchange: UIEdgeInsets? = nil
     ) {
       // Leave a live pull or momentum with UIKit, including elastic offsets.
-      guard !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+      guard scroll.canRestoreReader else { return }
       let after = scroll.adjustedContentInset
       var offset = position.offset
       if rebase {
@@ -929,14 +986,14 @@ extension SessionView {
 
   func scheduleViewportUpdate() {
     #if SCROLL
-      // UIKit can move an automatic scroll view before the settled window
-      // sample arrives. Keep the first position of each padded document.
+      // UIKit can move any port with native adjustment before the window
+      // sample settles. Keep the first position of each padded document.
       if usesScrollPadding(self), !scrollInsets.applied.isEmpty,
         scrollInsets.beforeWindowChange.isEmpty, safeAreaInsets != viewportInsets
       {
         for (id, value) in scrollInsets.applied where value.padding != .zero {
           guard let scroll = views[id] as? UIScrollView,
-            scroll.contentInsetAdjustmentBehavior == .automatic
+            scroll.contentInsetAdjustmentBehavior != .never, scroll.canRestoreReader
           else { continue }
           scrollInsets.beforeWindowChange[id] = .init(scroll)
         }
@@ -986,10 +1043,14 @@ extension SessionView {
     }
     guard let result = send() else { return nil }
     guard result >= 0 else { return sessionError() }
+    let previous = viewport
     viewport = size
     self.font = font
     viewportInsets = insets
     if publish && result > 0 { take() }
+    if publish && previous != size && rotatingFrom == nil && acknowledgement == nil {
+      settleWindowPlacement(self, from: previous)
+    }
     if publish { refreshScrollTerms(self) }
     return nil
   }
@@ -998,6 +1059,7 @@ extension SessionView {
 // Default zero-cost viewport sample hooks when `FoldHost.swift` is not linked (`P9`).
 // Plans that select fold/env/regions emit concrete `SessionView` overrides in `Links.swift`.
 private func prepareFoldHost(_: some UIView) {}
+private func settleWindowPlacement(_: some UIView, from _: CGSize) {}
 
 @inline(__always)
 private func sendViewportSample<T: UIView>(
@@ -1027,6 +1089,7 @@ private func scrollPaddingHook(_: some UIView, _: UInt64, _: UInt32) -> ExactScr
 private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
 
 private func sampleViewGeometry(_: some UIView) -> Bool { false }
+private func refitScrollWidth(_: some UIView, _: UIScrollView, _: UInt32, shrinkOnly: Bool) {}
 
 @MainActor
 func isFixedCoverViewport(_ session: SessionView) -> Bool {

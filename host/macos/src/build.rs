@@ -163,19 +163,19 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     // canImport(AppKit) in Scene.swift or a package.
     sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
     let chrome = s.nav_chrome || s.material || s.router || s.multi_window || s.workspace;
-    let menus = s.dialogs || s.menus || s.shortcuts || s.context_menus;
     let shadow = s.box_shadow && s.native_hints;
-    let rules = chrome || menus || s.field || s.field_keys;
+    let rules = chrome || s.has_menu_host() || s.field || s.field_keys;
     for (enabled, name) in [
         (rules, "WorkspaceRules"),
         (s.workspace, "Workspace"),
         (s.workspace, "Documents"),
         (calls, "Calls"),
         (s.scroll, "Scroll"),
+        (s.scroll, "ScrollReports"),
         (s.scroll, "RowRecycle"),
         (s.router, "Router"),
         (s.dialogs, "Dialogs"),
-        (menus, "Menus"),
+        (s.has_menu_host(), "Menus"),
         (s.segmented_controls(), "TabStrip"),
         (s.form_controls && s.native_hints, "FormControls"),
         (shadow, "BoxShadow"),
@@ -539,6 +539,8 @@ fn build_compiled(
         selected.custom_fonts = false;
     }
 
+    let linked = crate::links_optional::list_placement_prefix(&selected).is_some();
+    crate::admit::check_list_placement(plan, linked).map_err(|r| r.message)?;
     let mut out_dir = options
         .out_dir
         .clone()

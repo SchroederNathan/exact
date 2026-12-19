@@ -50,7 +50,7 @@ fn policy_precedes_the_append_and_leaves_a_reader_away_from_the_end_alone() {
     assert_eq!(s.window_position(id), Some((80., 80.)));
     s.action(ActionsId(1), &[]).unwrap();
     assert_eq!(s.window_position(id), Some((80., 100.)));
-    assert_eq!(s.list_placement(id).unwrap().end_slack, 0.);
+    assert_eq!(s.list_rows(id).unwrap().end_slack, 0.);
     settle(&mut s, id, 100.);
     s.action(ActionsId(1), &[]).unwrap();
     assert_eq!(s.window_position(id), Some((120., 120.)));
@@ -87,7 +87,7 @@ fn seeded_non_boolean_follow_reader_is_refused() {
 const CONDITION: &str = "(pane == 1 && !finding && !folded)";
 
 fn following(s: &Session, id: SlotId) -> bool {
-    s.list_placement(id).unwrap().end_slack > 0.
+    s.list_rows(id).unwrap().end_slack > 0.
 }
 
 #[test]
@@ -278,11 +278,11 @@ fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_
     let (mut s, id) = chat(CHAT);
     let place = |s: &mut Session, changed: bool| {
         settle(s, id, s.window_position(id).unwrap().0);
-        assert_eq!(s.publish_list(id, PLACEMENT_PIXEL), changed);
-        assert!(!s.placements_moved());
+        assert_eq!(s.publish_list(id, PLACEMENT_PIXEL, false), changed);
+        assert!(!s.placements_moved(false));
         s.list_request(id).unwrap()
     };
-    assert!(!s.publish_list(id, PLACEMENT_PIXEL));
+    assert!(!s.publish_list(id, PLACEMENT_PIXEL, false));
     s.report_list(id, 60., 60., true, PLACEMENT_PIXEL);
     s.report_list(id, 60., 60., false, PLACEMENT_PIXEL);
     s.action(ActionsId(0), &[]).unwrap();
@@ -305,15 +305,36 @@ fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_
         offset,
         cancelled: false,
     };
-    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)));
+    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)).0);
     assert_eq!(s.list_request(id), Some(second));
-    assert!(!s.placements_moved());
-    assert!(s.acknowledge_list(id, answer(second.sequence, 120.)));
-    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)));
+    assert!(!s.placements_moved(false));
+    assert!(s.acknowledge_list(id, answer(second.sequence, 120.)).0);
+    assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)).0);
     assert_eq!(s.list_request(id), None);
-    assert!(s.placements_moved());
-    assert!(s.publish_list(id, PLACEMENT_PIXEL));
-    assert!(!s.placements_moved());
+    assert!(s.placements_moved(false));
+    assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert!(!s.placements_moved(false));
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas, target_family = "wasm")))]
+#[test]
+fn a_visible_reveal_withdraws_the_end_on_the_next_projection() {
+    let source = CHAT.replace("view height=20", "view height=20 testId=`row-${i}`");
+    let (mut s, id) = chat(&source);
+    assert!(!s.publish_list(id, PLACEMENT_PIXEL, false));
+    s.report_list(id, 60., 60., true, PLACEMENT_PIXEL);
+    s.report_list(id, 60., 60., false, PLACEMENT_PIXEL);
+    s.action(ActionsId(0), &[]).unwrap();
+    settle(&mut s, id, 80.);
+    assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert!(s.list_request(id).is_some());
+
+    let target = s.target("row-6").unwrap();
+    s.reveal_list_ancestors(target);
+    assert!(s.placements_moved(false));
+    assert!(s.publish_list(id, PLACEMENT_PIXEL, false));
+    assert_eq!(s.list_request(id), None);
+    assert!(!s.placements_moved(false));
 }
 
 fn with_paged_code(mut p: Plan) -> Plan {

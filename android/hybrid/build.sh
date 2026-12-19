@@ -59,9 +59,28 @@ if [ "$origin_set" = "1" ]; then
     fi
 fi
 
+pkg_override=$pkg
 if [ -f "$app_dir/app.json" ]; then
     if [ -z "$pkg" ]; then
-        pkg=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("app",{}).get("id") or d.get("id") or "org.exact.app")' "$app_dir/app.json")
+        pkg=$(python3 - "$app_dir/app.json" <<'PYEOF'
+import json, re, sys
+with open(sys.argv[1]) as source:
+    manifest = json.load(source)
+host = manifest.get("host", {})
+if not isinstance(host, dict) or not isinstance(host.get("android", {}), dict):
+    sys.exit("Use an object for host.android in app.json")
+android = host.get("android", {})
+if "id" in android:
+    sys.exit("Use host.android.applicationId instead of host.android.id")
+if "applicationId" in android:
+    package = android["applicationId"]
+    if not isinstance(package, str) or not re.fullmatch(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)+", package, re.ASCII):
+        sys.exit("Invalid host.android.applicationId")
+    print(package)
+else:
+    print(manifest.get("app", {}).get("id") or manifest.get("id") or "org.exact.app")
+PYEOF
+)
     fi
     if [ -z "$app_name" ]; then
         app_name=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("app",{}).get("name") or d.get("name") or "Exact")' "$app_dir/app.json")
@@ -332,10 +351,10 @@ fi
 echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..."
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
-    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
+    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
     --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events \
     "$stage/assets/app.plan" > "$stage/plan-flags"
-read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_gradients has_scroll_snap has_layout_motion has_list_reveals has_field_commands has_placement has_clipboard has_hrefs has_vectors has_fonts \
+read -r has_images has_clock has_wall_clock has_ibc has_video has_video_controls has_transforms has_gradients has_scroll_snap has_layout_motion has_list_reveals has_field_commands has_placement has_clipboard has_hrefs has_vectors has_fonts \
     has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events < "$stage/plan-flags"
 if [ "$material_sp" != 0 ]; then
     has_font_typography=1
@@ -869,7 +888,13 @@ if [ "$has_wall_clock" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/clock/ExactWallClock.kt"
 fi
 if [ "$has_video" = "1" ]; then
+    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/VideoGeometry.kt"
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"
+    if [ "$has_video_controls" = "1" ]; then
+        set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoControls.kt"
+    else
+        set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/video/ExactVideoControlsStub.kt"
+    fi
 fi
 if [ "$has_ibc" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/ibex/ExactIbexBoot.kt"
@@ -1116,6 +1141,7 @@ compile_host() {
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
     rm -f "$stage/classes/exact/android/OpenUrlStubKt.class"
+    rm -f "$stage/classes/exact/android/ExactGradientsStubKt.class"
     if [ "$has_date_picker" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
     fi
@@ -1373,8 +1399,10 @@ echo "[6/6] Verifying staged APK (exact-android-tool verify-hybrid)..."
 set -- \
     verify-hybrid "$stage/signed.apk" \
     --app-dir "$app_dir" \
-    --package "$pkg" \
     --unstripped-android "$stage/unstripped/libexact_android.so"
+if [ -n "$pkg_override" ]; then
+    set -- "$@" --package "$pkg_override"
+fi
 if [ -n "$world_game" ]; then
     set -- "$@" --unstripped-surface "$stage/unstripped/libexact_surface.so"
 fi
