@@ -2,7 +2,7 @@
 # test: exact-core-layout --test turns a_long_ascii_run_needs_no_grapheme_table
 --- a/text/engine/src/edit.rs
 +++ b/text/engine/src/edit.rs
-@@ -570,18 +570,6 @@
+@@ -634,18 +634,6 @@
      fn fallback_is_edit_local(&self) -> bool {
          self.inner.fallback_is_edit_local()
      }
@@ -23,10 +23,10 @@
      }
 --- a/text/engine/src/itemize.rs
 +++ b/text/engine/src/itemize.rs
-@@ -378,9 +378,7 @@
-     work: &mut crate::work::Work,
- ) -> Result<(), exact_layout::LayoutRefusal> {
+@@ -551,9 +551,7 @@
+     let paragraph = &flow.text;
      let text = &paragraph[run.bytes.clone()];
+     let scalars = cells.len();
 -    let limit = shaper
 -        .fallback_window_limit()
 -        .min(exact_layout::FALLBACK_BYTES_PER_POLL);
@@ -34,38 +34,38 @@
      let mut bounds = None;
      if text.len() > limit {
          bounds = Some(run_boundaries(paragraph_bounds, run.bytes.start, text, scalars, work).await);
-@@ -407,7 +405,9 @@
+@@ -588,7 +586,7 @@
          } else {
              (text.len(), text.len())
          };
--        crate::work::checkpoint().await;
-+        if limit != usize::MAX {
-+            crate::work::checkpoint().await;
-+        }
+-        if work.can_wait_for_shaping {
++        if work.can_wait_for_shaping && limit != usize::MAX {
+             crate::work::checkpoint().await;
+         }
          let target = run.bytes.start + at..run.bytes.start + target_end;
-         let fonts = shaper.fallback_window(paragraph, target, &style.font, style.lang);
-         if fonts.len() > 1 && bounds.is_none() {
-@@ -469,7 +469,7 @@
-     work: &mut crate::work::Work,
- ) -> (std::borrow::Cow<'a, [usize]>, usize) {
-     use std::borrow::Cow;
--    if paragraph.binary_search(&start).is_ok() {
-+    if false && paragraph.binary_search(&start).is_ok() {
-         (Cow::Borrowed(paragraph), start)
-     } else {
-         (
+--- a/text/engine/src/grapheme.rs
++++ b/text/engine/src/grapheme.rs
+@@ -147,7 +147,7 @@
+             }
+         }
+         if !has_cr {
+-            return GraphemeBounds::EveryByte(text.len());
++            return GraphemeBounds::Explicit((0..=text.len()).collect());
+         }
+     }
+     let mut state = GraphemeState::default();
 --- a/text/engine/src/lines/prepare.rs
 +++ b/text/engine/src/lines/prepare.rs
-@@ -17,7 +17,7 @@
+@@ -20,7 +20,7 @@
      }
 
      pub fn new(
 -        mut items: Items,
 +        items: Items,
-         styles: std::rc::Rc<Vec<TextStyle>>,
+         styles: alloc::rc::Rc<Vec<TextStyle>>,
          mut settings: Settings,
          mut shaper: S,
-@@ -26,7 +26,6 @@
+@@ -29,7 +29,6 @@
          intrinsic: Option<Available>,
          releases: exact_layout::FragmentArena,
      ) -> Result<Self, LayoutRefusal> {
@@ -75,7 +75,7 @@
              let mut work = crate::work::Work::scheduled(releases);
 --- a/text/engine/src/lines/paint.rs
 +++ b/text/engine/src/lines/paint.rs
-@@ -398,7 +398,7 @@
+@@ -432,7 +432,7 @@
                  });
              }
              Phase::Slots => {
@@ -86,7 +86,7 @@
              Phase::Run => self.start_run(p, shaper),
 --- a/text/engine/src/shaping.rs
 +++ b/text/engine/src/shaping.rs
-@@ -237,15 +237,11 @@
+@@ -327,15 +327,11 @@
          &mut self,
          shaper: &mut dyn Shaper,
          text: &ShapeParagraph,
