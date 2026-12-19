@@ -102,34 +102,29 @@ pub(crate) fn collect_scope_invalidations(
         }
     }
     for r in &rev.removals {
-        if r.table == Table::ColourScope as u32 {
-            let id = r.key as u32;
-            if let Some(prev) = sent_scopes.remove(&id) {
-                if prev.0 != ScopeScheme::Inherit as u32 {
-                    scheme_roots.push(id);
-                }
-                #[cfg(exact_dynamic_colours)]
-                if prev.1 != ScopeAccent::Inherit as u32 {
-                    accent_roots.push(id);
-                }
+        let id = r.key as u32;
+        // In-place replacement wipes side rows silently. Revisit an existing subtree
+        // only when the replacement carries no scope of its own.
+        let removed_node = r.table == Table::Node as u32;
+        if removed_node {
+            if snapshot.row::<ColourScope>(id).is_some() {
+                continue;
             }
-        } else if r.table == Table::Node as u32 {
-            // In-place replacement wipes side rows silently (`scene/src/sides.rs`); clear stale
-            // `sent_scopes` and re-encode descendants when the replacement carries no `ColourScope`.
-            let id = r.key as u32;
-            if snapshot.row::<ColourScope>(id).is_none() {
-                if let Some(prev) = sent_scopes.remove(&id) {
-                    if snapshot.item(id).is_some() {
-                        if prev.0 != ScopeScheme::Inherit as u32 {
-                            scheme_roots.push(id);
-                        }
-                        #[cfg(exact_dynamic_colours)]
-                        if prev.1 != ScopeAccent::Inherit as u32 {
-                            accent_roots.push(id);
-                        }
-                    }
-                }
-            }
+        } else if r.table != Table::ColourScope as u32 {
+            continue;
+        }
+        let Some(prev) = sent_scopes.remove(&id) else {
+            continue;
+        };
+        if removed_node && snapshot.item(id).is_none() {
+            continue;
+        }
+        if prev.0 != ScopeScheme::Inherit as u32 {
+            scheme_roots.push(id);
+        }
+        #[cfg(exact_dynamic_colours)]
+        if prev.1 != ScopeAccent::Inherit as u32 {
+            accent_roots.push(id);
         }
     }
     for row in &rev.scopes {
@@ -249,36 +244,20 @@ pub(crate) fn material_background_rgba(mat: &Material, dark: bool) -> Option<u32
 /// Populate translucent background fill and subtle hairline border fallback on Android when
 /// a node declares `backgroundMaterial` or glass `buttonStyle` without an explicit fill/border.
 #[cfg(exact_native)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_material_fallback(
     mat: &Material,
     dark: bool,
-    bg: &mut u32,
-    top: &mut f32,
-    right: &mut f32,
-    bottom: &mut f32,
-    left: &mut f32,
-    bt: &mut u32,
-    br: &mut u32,
-    bb: &mut u32,
-    bl: &mut u32,
+    paint: &mut crate::delta::PaintChannels,
 ) {
-    let Some(fallback_rgba) = material_background_rgba(mat, dark) else {
+    if paint.bg & 0xFF != 0 {
+        return;
+    }
+    let Some(fill) = material_background_rgba(mat, dark).filter(|rgba| *rgba != 0) else {
         return;
     };
-    let applied_fallback_bg = (*bg & 0xFF) == 0 && fallback_rgba != 0;
-    if applied_fallback_bg {
-        *bg = fallback_rgba;
-    }
-    if applied_fallback_bg && *top == 0.0 && *right == 0.0 && *bottom == 0.0 && *left == 0.0 {
-        let hairline = if dark { 0xFFFF_FF2E } else { 0x0000_001F };
-        *top = 0.5;
-        *right = 0.5;
-        *bottom = 0.5;
-        *left = 0.5;
-        *bt = hairline;
-        *br = hairline;
-        *bb = hairline;
-        *bl = hairline;
+    paint.bg = fill;
+    if paint.widths == [0.0; 4] {
+        paint.widths = [0.5; 4];
+        paint.borders = [if dark { 0xFFFF_FF2E } else { 0x0000_001F }; 4];
     }
 }

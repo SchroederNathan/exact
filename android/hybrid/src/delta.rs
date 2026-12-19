@@ -23,6 +23,15 @@ use crate::{
 
 #[cfg(exact_native)]
 mod motion;
+
+/// Physical sides are ordered top, right, bottom, left on the wire.
+#[derive(Default)]
+pub(crate) struct PaintChannels {
+    pub bg: u32,
+    pub widths: [f32; 4],
+    pub borders: [u32; 4],
+}
+
 pub(crate) const MASK_GEOM: u8 = 1 << 0;
 const KIND_VIDEO: u8 = 7;
 #[cfg(exact_vectors)]
@@ -406,46 +415,39 @@ impl Session {
                 let track_scopes = false;
                 if !self.sent_nodes.is_empty() && (track_scopes || has_accent_text) {
                     let root_count = (rev.header.roots as usize).min(rev.children.len());
-                    let prev_roots_set: Option<std::collections::HashSet<u32>> =
-                        (self.roots.len() > 8).then(|| self.roots.iter().copied().collect());
-                    for &r in &rev.children[..root_count] {
-                        let was_root = match &prev_roots_set {
-                            Some(set) => set.contains(&r),
-                            None => self.roots.contains(&r),
-                        };
-                        if !was_root {
-                            if let Some(item) = snapshot.item(r) {
-                                if self.sent_nodes.get(&r) == Some(&item.node.generation) {
-                                    moved.push(r);
-                                }
-                            }
+                    // A root promotion and a change of parent both invalidate inherited colour.
+                    let mut track_moves = |previous: &[u32], current: &[u32]| {
+                        if previous == current || current.is_empty() {
+                            return;
                         }
-                    }
-                    for n in &rev.nodes {
-                        let Some(item) = snapshot.item(n.node) else {
-                            continue;
-                        };
-                        let prev = self.sent_children.get(&n.node).map(Vec::as_slice);
-                        if prev == Some(item.children.as_slice()) {
-                            continue;
-                        }
-                        let prev_set: Option<std::collections::HashSet<u32>> = prev
-                            .filter(|p| p.len() > 8)
-                            .map(|p| p.iter().copied().collect());
-                        for &c in &item.children {
-                            let retained = match (&prev_set, prev) {
-                                (Some(set), _) => set.contains(&c),
-                                (None, Some(p)) => p.contains(&c),
-                                (None, None) => false,
+                        let index = (previous.len() > 8).then(|| {
+                            previous
+                                .iter()
+                                .copied()
+                                .collect::<std::collections::HashSet<_>>()
+                        });
+                        for &id in current {
+                            let retained = match &index {
+                                Some(ids) => ids.contains(&id),
+                                None => previous.contains(&id),
                             };
-                            if retained {
-                                continue;
+                            if !retained
+                                && snapshot.item(id).is_some_and(|item| {
+                                    self.sent_nodes.get(&id) == Some(&item.node.generation)
+                                })
+                            {
+                                moved.push(id);
                             }
-                            if let Some(c_item) = snapshot.item(c) {
-                                if self.sent_nodes.get(&c) == Some(&c_item.node.generation) {
-                                    moved.push(c);
-                                }
-                            }
+                        }
+                    };
+                    track_moves(&self.roots, &rev.children[..root_count]);
+                    for n in &rev.nodes {
+                        if let Some(item) = snapshot.item(n.node) {
+                            let previous = self
+                                .sent_children
+                                .get(&n.node)
+                                .map_or(&[][..], Vec::as_slice);
+                            track_moves(previous, &item.children);
                         }
                     }
                 }
@@ -808,78 +810,38 @@ impl Session {
             }
 
             if mask & MASK_PAINT != 0 {
-                #[allow(unused_mut)]
-                let (
-                    mut bg,
-                    mut top,
-                    mut right,
-                    mut bottom,
-                    mut left,
-                    mut bt,
-                    mut br,
-                    mut bb,
-                    mut bl,
-                    tl_x,
-                    tr_x,
-                    br_x,
-                    bl_x,
-                ) = if let Some((p, _)) = self.snapshot.row::<Paint>(id) {
+                let empty = Paint::default();
+                let p = self.snapshot.row::<Paint>(id).map_or(&empty, |(p, _)| p);
+                let (bg, borders) = if dark {
                     (
-                        if dark {
-                            p.background_dark
-                        } else {
-                            p.background_light
-                        },
-                        p.top,
-                        p.right,
-                        p.bottom,
-                        p.left,
-                        if dark { p.top_dark } else { p.top_light },
-                        if dark { p.right_dark } else { p.right_light },
-                        if dark { p.bottom_dark } else { p.bottom_light },
-                        if dark { p.left_dark } else { p.left_light },
-                        p.top_left_x,
-                        p.top_right_x,
-                        p.bottom_right_x,
-                        p.bottom_left_x,
+                        p.background_dark,
+                        [p.top_dark, p.right_dark, p.bottom_dark, p.left_dark],
                     )
                 } else {
-                    (0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0)
+                    (
+                        p.background_light,
+                        [p.top_light, p.right_light, p.bottom_light, p.left_light],
+                    )
+                };
+                let mut paint = PaintChannels {
+                    bg,
+                    widths: [p.top, p.right, p.bottom, p.left],
+                    borders,
                 };
                 #[cfg(exact_dynamic_colours)]
-                {
-                    let mut channels = dynamic_colours::PaintChannels {
-                        bg,
-                        borders: [bt, br, bb, bl],
-                    };
-                    dynamic_colours::apply_paint_roles(
-                        &self.snapshot,
-                        id,
-                        dark,
-                        host_dark,
-                        self.dynamic_colours.palette.as_ref(),
-                        &mut channels,
-                    );
-                    bg = channels.bg;
-                    [bt, br, bb, bl] = channels.borders;
-                }
+                dynamic_colours::apply_paint_roles(
+                    &self.snapshot,
+                    id,
+                    dark,
+                    host_dark,
+                    self.dynamic_colours.palette.as_ref(),
+                    &mut paint,
+                );
                 #[cfg(exact_native)]
                 if let Some((mat, _)) = self.snapshot.row::<Material>(id) {
-                    material::apply_material_fallback(
-                        mat,
-                        dark,
-                        &mut bg,
-                        &mut top,
-                        &mut right,
-                        &mut bottom,
-                        &mut left,
-                        &mut bt,
-                        &mut br,
-                        &mut bb,
-                        &mut bl,
-                    );
+                    material::apply_material_fallback(mat, dark, &mut paint);
                 }
-                if (bg & 0xFF) == 0 && !bare && crate::fields::field_surface(n.kind) {
+                if paint.bg & 0xFF == 0 && !bare && crate::fields::field_surface(n.kind) {
                     #[cfg(exact_dynamic_colours)]
                     let fallback = self.dynamic_colours.palette.map(|p| {
                         dynamic_colours::argb_to_rgba(
@@ -888,14 +850,22 @@ impl Session {
                     });
                     #[cfg(not(exact_dynamic_colours))]
                     let fallback: Option<u32> = None;
-                    bg = fallback.unwrap_or(if dark { 0x1E29_3BFF } else { 0xF1F5_F9FF });
+                    paint.bg = fallback.unwrap_or(if dark { 0x1E29_3BFF } else { 0xF1F5_F9FF });
                 }
-                push_u32(&mut buf, rgba_to_argb(bg));
-                push_floats(&mut buf, [top, right, bottom, left]);
-                for color in [bt, br, bb, bl] {
+                push_u32(&mut buf, rgba_to_argb(paint.bg));
+                push_floats(&mut buf, paint.widths);
+                for color in paint.borders {
                     push_u32(&mut buf, rgba_to_argb(color));
                 }
-                push_floats(&mut buf, [tl_x, tr_x, br_x, bl_x]);
+                push_floats(
+                    &mut buf,
+                    [
+                        p.top_left_x,
+                        p.top_right_x,
+                        p.bottom_right_x,
+                        p.bottom_left_x,
+                    ],
+                );
             }
 
             if mask & MASK_TEXT_STYLE != 0 {
