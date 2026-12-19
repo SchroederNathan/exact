@@ -2,21 +2,27 @@
 pub mod lower;
 pub mod record;
 
-/// Android and AppKit can update only the colour rows of a baked drawing.
+/// A fixed-geometry catalogue can update only its colour rows.
 pub fn bake(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
-    bake_catalogue(plan, false)
+    bake_catalogue(lower::lower_catalogue(plan, None, false))
+}
+
+/// Return the catalogue and whether any row needs the Android path presenter.
+pub fn bake_android(plan: &exact_plan::Plan) -> Result<(Vec<u8>, bool), String> {
+    let drawings = lower::lower_android(plan);
+    let paths = drawings.0.iter().flat_map(|d| &d.record.rows).any(|r| matches!(r.what, record::Dynamic::Path(_)));
+    Ok((bake_catalogue(drawings)?, paths))
 }
 
 /// UIKit also reads bound names and updates retained shape layers from the scene.
 pub fn bake_uikit(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
-    bake_catalogue(plan, true)
+    bake_catalogue(lower::lower_plan(plan, None))
 }
 
 /// App-owned catalogue: entry count, then (site, byte count, bytes).
 /// A zero byte count names an earlier site instead. Paint row sites are relative to the root.
 /// Refusals are collected before any bytes are published.
-fn bake_catalogue(plan: &exact_plan::Plan, uikit: bool) -> Result<Vec<u8>, String> {
-    let (records, refused) = lower::lower_catalogue(plan, None, uikit);
+fn bake_catalogue((records, refused): (Vec<lower::Lowered>, Vec<lower::Refusal>)) -> Result<Vec<u8>, String> {
     if !refused.is_empty() {
         return Err(refused
             .iter()

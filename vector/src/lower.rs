@@ -104,13 +104,14 @@ fn independent_path(plan: &Plan, root: NodesRow, body: &[NodesRow]) -> bool {
 }
 
 /// Every binding of a node, by kind and id.
+#[derive(Default)]
 struct Bindings<'a> {
     props: BTreeMap<u16, Value<'a>>,
     styles: BTreeMap<u16, Value<'a>>,
 }
 
 fn bindings<'a>(plan: &'a Plan, site: u32) -> Bindings<'a> {
-    let mut b = Bindings { props: BTreeMap::new(), styles: BTreeMap::new() };
+    let mut b = Bindings::default();
     for row in plan.node(NodesId(site)).bindings.iter() {
         let row = plan.binding(row);
         let v = value(plan, row.expr);
@@ -179,6 +180,13 @@ impl Default for Inherited {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum BoundGeometry {
+    Fixed,
+    Paths,
+    Shapes,
+}
+
 struct Lowering<'a> {
     plan: &'a Plan,
     children: &'a BTreeMap<u32, Vec<(u32, u32)>>,
@@ -190,7 +198,7 @@ struct Lowering<'a> {
     node_ids: Vec<Option<String>>,
     /// Dedupes rows by (site, what).
     rows: BTreeMap<(u32, u8), u16>,
-    uikit: bool,
+    geometry: BoundGeometry,
     node_limit_refused: bool,
     row_limit_refused: bool,
 }
@@ -206,13 +214,26 @@ pub fn lower_catalogue<'a>(
     seed: Option<&'a dyn Fn(&str) -> String>,
     uikit: bool,
 ) -> (Vec<Lowered>, Vec<Refusal>) {
+    lower(plan, seed, if uikit { BoundGeometry::Shapes } else { BoundGeometry::Fixed })
+}
+
+/// Android retains the baked paint and shape metrics when its path data changes.
+pub fn lower_android(plan: &Plan) -> (Vec<Lowered>, Vec<Refusal>) {
+    lower(plan, None, BoundGeometry::Paths)
+}
+
+fn lower<'a>(
+    plan: &'a Plan,
+    seed: Option<&'a dyn Fn(&str) -> String>,
+    geometry: BoundGeometry,
+) -> (Vec<Lowered>, Vec<Refusal>) {
     let mut children = BTreeMap::<_, Vec<_>>::new();
     // The plan records the loop body under its arm, separately from the SVG's static children.
     let mut svg_loops = BTreeMap::<_, Vec<_>>::new();
     for (i, node) in plan.nodes.iter().enumerate() {
         if let Some(p) = node.parent {
             children.entry(p.0).or_default().push((node.order, i as u32));
-        } else if let Some(arm) = node.arm.filter(|_| uikit) {
+        } else if let Some(arm) = node.arm.filter(|_| geometry == BoundGeometry::Shapes) {
             let r = plan.region(plan.arm(arm).region);
             if r.kind == RegionKind::Each && r.parent.is_some_and(|p| plan.node(p).node_type == NodeType::Svg as u8) {
                 svg_loops.entry(arm).or_default().push(node);
@@ -253,7 +274,7 @@ pub fn lower_catalogue<'a>(
             },
             node_ids: vec![],
             rows: BTreeMap::new(),
-            uikit,
+            geometry,
             node_limit_refused: false,
             row_limit_refused: false,
         };
@@ -367,7 +388,7 @@ impl Lowering<'_> {
                     ),
                     Value::Str(s) => self.record.label = (!s.trim().is_empty()).then(|| s.to_owned()),
                     // The wrapper reads the current name from the scene's Label row.
-                    Value::Bound if self.uikit => {}
+                    Value::Bound if self.geometry == BoundGeometry::Shapes => {}
                     _ => {
                         self.refuse(site, "an accessible name bound to state on an svg", "Write the label as a literal")
                     }
@@ -449,7 +470,7 @@ impl Lowering<'_> {
         let mut b = bindings(plan, site);
         // Scalar updates target a retained shape. Inherited group metrics still
         // require literals because one group can feed many descendants.
-        let metrics = self.uikit && ty != NodeType::SvgGroup;
+        let metrics = self.geometry == BoundGeometry::Shapes && ty != NodeType::SvgGroup;
         let mut take_metric = |style| {
             if metrics && b.styles.get(&(style as u16)) == Some(&Value::Bound) {
                 b.styles.remove(&(style as u16));
@@ -462,13 +483,14 @@ impl Lowering<'_> {
         let width = take_metric(StyleId::StrokeWidth);
         let alpha = take_metric(StyleId::StrokeOpacity);
         let mut test_id = None;
+        let paths = self.geometry != BoundGeometry::Fixed && ty == NodeType::SvgPath;
         let mut live_path = false;
         let mut text = BTreeMap::new();
         for (&id, &v) in &b.props {
             match PropId::from_wire(id) {
                 Some(PropId::TestId) => test_id = str_of(v),
                 Some(p @ (PropId::D | PropId::Points | PropId::X1 | PropId::Y1 | PropId::X2 | PropId::Y2)) => match v {
-                    Value::Bound if self.uikit && ty == NodeType::SvgPath && p == PropId::D => live_path = true,
+                    Value::Bound if paths && p == PropId::D => live_path = true,
                     Value::Bound => self.dynamic(
                         site,
                         BindingKind::Prop,
@@ -587,17 +609,16 @@ impl Lowering<'_> {
             }
             return;
         };
-        if live_path {
-            self.row(site, Dynamic::Path(index));
-        }
-        if radius {
-            self.row(site, Dynamic::Radius(index));
-        }
-        if width {
-            self.row(site, Dynamic::StrokeWidth(index));
-        }
-        if alpha {
-            self.row(site, Dynamic::StrokeOpacity(index));
+        let rows = [
+            (live_path, Dynamic::Path(index)),
+            (radius, Dynamic::Radius(index)),
+            (width, Dynamic::StrokeWidth(index)),
+            (alpha, Dynamic::StrokeOpacity(index)),
+        ];
+        for (enabled, row) in rows {
+            if enabled {
+                self.row(site, row);
+            }
         }
         self.record.nodes.push(Node {
             parent,
@@ -693,22 +714,15 @@ impl Lowering<'_> {
     fn paint(&mut self, site: u32, b: &Bindings, inherited: &Inherited) -> Inherited {
         let mut p = inherited.clone();
         let get = |s: StyleId| b.styles.get(&(s as u16)).copied();
-        if let Some(v) = get(StyleId::TextColor) {
-            if let Some(c) = self.color(site, Dynamic::Color, v, inherited.current) {
-                p.current = c;
-            }
-        }
         // currentColor resolves where it is specified, to that node's color.
-        if let Some(v) = get(StyleId::Fill) {
-            if let Some(c) = self.color(site, Dynamic::Fill, v, p.current) {
-                p.fill = c;
+        let mut color = |style, what, current, slot: &mut Paint| {
+            if let Some(c) = get(style).and_then(|v| self.color(site, what, v, current)) {
+                *slot = c;
             }
-        }
-        if let Some(v) = get(StyleId::Stroke) {
-            if let Some(c) = self.color(site, Dynamic::Stroke, v, p.current) {
-                p.stroke = c;
-            }
-        }
+        };
+        color(StyleId::TextColor, Dynamic::Color, inherited.current, &mut p.current);
+        color(StyleId::Fill, Dynamic::Fill, p.current, &mut p.fill);
+        color(StyleId::Stroke, Dynamic::Stroke, p.current, &mut p.stroke);
         let number = |s: StyleId, slot: &mut f32, min: f32, this: &mut Self| match get(s) {
             None => {}
             Some(Value::Bound) => this.dynamic_style(site, s, "Write a literal number"),
@@ -786,10 +800,7 @@ impl Lowering<'_> {
         match ty {
             NodeType::SvgPath => {
                 let d = text.get(&PropId::D)?;
-                let d = match self.seed {
-                    Some(seed) => seed(d),
-                    None => d.clone(),
-                };
+                let d = self.seed.map_or_else(|| d.clone(), |seed| seed(d));
                 match svg::parse_d_whole(&d) {
                     Some(path) if path.0.len() > u16::MAX as usize => {
                         self.refuse(
@@ -976,40 +987,27 @@ fn view_box(s: &str) -> Option<svg::ViewBox> {
 fn aspect(s: &str) -> Option<(Align, bool)> {
     let mut w = s.split_whitespace();
     let align = w.next()?;
-    let slice = match w.next() {
-        None | Some("meet") => false,
-        Some("slice") => true,
+    let slice = match (w.next(), w.next()) {
+        (None | Some("meet"), None) => false,
+        (Some("slice"), None) => true,
         _ => return None,
     };
-    if w.next().is_some() {
-        return None;
-    }
     if align == "none" {
         return Some((Align::None, slice));
     }
-    let pos = |t: &str| match t {
-        "Min" => Some(0),
-        "Mid" => Some(1),
-        "Max" => Some(2),
-        _ => None,
-    };
-    let x = pos(align.strip_prefix('x')?.get(..3)?)?;
-    let y = pos(align.get(4..)?.strip_prefix('Y')?)?;
-    Some((Align::Fit(x, y), slice))
+    let (x, y) = align.strip_prefix('x')?.split_once('Y')?;
+    let pos = |t: &str| ["Min", "Mid", "Max"].iter().position(|&name| name == t).map(|i| i as u8);
+    Some((Align::Fit(pos(x)?, pos(y)?), slice))
 }
 
 fn num(v: Value) -> Option<f32> {
-    match v {
-        Value::Num(n) => Some(n as f32),
-        _ => None,
-    }
+    let Value::Num(n) = v else { return None };
+    Some(n as f32)
 }
 
 fn str_of(v: Value) -> Option<String> {
-    match v {
-        Value::Str(s) => Some(s.into()),
-        _ => None,
-    }
+    let Value::Str(s) = v else { return None };
+    Some(s.into())
 }
 
 /// A length in user units: a number, or a number with `px`.
