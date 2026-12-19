@@ -139,7 +139,7 @@ fn holds_placed(node: &Node, needs_subtitle: bool, styles: &[StyleDecl]) -> bool
     })
 }
 
-fn spacer(node: &Node, styles: &[StyleDecl]) -> bool {
+fn spacer(node: &Node, styles: &[StyleDecl], after_heading: bool) -> bool {
     let painted = |a: &Attr| {
         colour_fill(a)
             || (a.name == "background-image"
@@ -149,10 +149,10 @@ fn spacer(node: &Node, styles: &[StyleDecl]) -> bool {
                         .any(|(value, _)| !value.trim().eq_ignore_ascii_case("none"))
                 }))
     };
-    !has_style(node, styles, painted)
+    (!after_heading || !has_style(node, styles, painted))
         && kids(node).iter().all(|child| match part(child, styles) {
             Part::Hidden => true,
-            Part::Box => spacer(child, styles),
+            Part::Box => spacer(child, styles, after_heading),
             _ => false,
         })
 }
@@ -394,10 +394,10 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>, styles: &[StyleDecl]) {
             Part::Box if holds_placed(node, bar.passed && !bar.subtitle, styles) => {
                 walk(node, bar, styles)
             }
+            Part::Box if kids(node).is_empty() || spacer(node, styles, bar.passed) => {}
             Part::Box if !bar.passed && !bar.avatar && has_style(node, styles, colour_fill) => {
                 bar.avatar = true;
             }
-            Part::Box if kids(node).is_empty() || spacer(node, styles) => {}
             Part::Box => bar.unplaced.push((span, "this box".into())),
             // Drawn in the title, before or after its text.
             Part::Other if glyphs && symbol(node) && !has_style(node, styles, colour_fill) => {}

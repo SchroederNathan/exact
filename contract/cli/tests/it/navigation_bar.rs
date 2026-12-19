@@ -228,23 +228,31 @@ fn a_linked_row_keeps_its_text_out_of_the_subtitle() {
 }
 
 #[test]
-fn an_untitled_bar_keeps_the_actions_in_a_painted_row() {
+fn an_untitled_bar_keeps_actions_inside_or_beside_a_painted_box() {
     for paint in ["class=Painted", r#"background-color="-exact-system-blue""#] {
         for (extra, no_bar) in [
             ("", false),
             ("    text \"Space\" visibility=\"hidden\"\n", false),
+            (
+                "    column\n      text \"Space\" visibility=\"hidden\"\n",
+                false,
+            ),
             ("    text \"Notice\"\n", true),
         ] {
-            let row = format!("  row {paint}\n{extra}    button \"Add\" press=go");
-            let app = format!(
-                "style Painted\n  background-color=\"-exact-system-blue\"\n{}",
-                route(&row)
-            );
             let expected: Vec<_> = no_bar
                 .then(|| ("lower-header-no-bar".to_owned(), 13))
                 .into_iter()
                 .collect();
-            assert_eq!(crate::warnings::warned(&app), expected, "{row}");
+            for header in [
+                format!("  row {paint}\n{extra}    button \"Add\" press=go"),
+                format!("  view {paint} height=1\n{extra}  button \"Add\" press=go"),
+            ] {
+                let app = format!(
+                    "style Painted\n  background-color=\"-exact-system-blue\"\n{}",
+                    route(&header)
+                );
+                assert_eq!(crate::warnings::warned(&app), expected, "{header}");
+            }
         }
     }
 }
