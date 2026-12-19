@@ -81,6 +81,26 @@ impl BoxStyle {
             })
     }
 
+    /// Resolve insets against the cleared padding box. Subtract clearance
+    /// (top, right, bottom, left) only where the inset already includes it.
+    pub fn positioned_insets(
+        &self,
+        rect: LayoutRect,
+        clearance: [U; 4],
+        calc: &CalcTable,
+    ) -> Result<[Option<U>; 4], UnitDiagnostic> {
+        let basis = [rect.height, rect.width, rect.height, rect.width].map(Some);
+        let mut insets = resolve_lengths(self.inset, basis, calc)?;
+        if self.inset_credit != 0 {
+            for (side, amount) in clearance.into_iter().enumerate() {
+                if self.inset_credit & (1 << side) != 0 && amount > Z {
+                    insets[side] = insets[side].map(|v| (v - amount).max(Z));
+                }
+            }
+        }
+        Ok(insets)
+    }
+
     /// Placement uses the containing block's inline size. An orthogonal
     /// replaced box fits its margin box along its own inline axis.
     pub fn positioned_margins(

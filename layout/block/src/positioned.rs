@@ -117,32 +117,16 @@ impl PositionedBox {
         let inline = usize::from(s.writing.mode != WritingMode::HorizontalTb);
         let basis = [bounds[inline], bounds[1 - inline]];
         let calc = tree.calc_table();
-        let mut insets = resolve_lengths(
-            s.inset,
+        let insets = s.positioned_insets(
+            rect,
             [
-                Some(rect.height),
-                Some(rect.width),
-                Some(rect.height),
-                Some(rect.width),
-            ],
-            calc,
-        )?;
-        let credit = s.inset_credit;
-        if credit != 0 {
-            let cl = [
                 clearance.top,
                 clearance.right,
                 clearance.bottom,
                 clearance.left,
-            ];
-            for i in 0..4 {
-                if (credit & (1 << i)) != 0 && cl[i] > Z {
-                    if let Some(v) = insets[i].as_mut() {
-                        *v = (*v - cl[i]).max(Z);
-                    }
-                }
-            }
-        }
+            ],
+            calc,
+        )?;
         let cb_inline = usize::from(containing.writing.mode.is_vertical());
         let margins = s.positioned_margins(bounds[cb_inline], basis[0], calc)?;
         let margin = physical_sides(margins.placement.map(Option::unwrap_or_default));

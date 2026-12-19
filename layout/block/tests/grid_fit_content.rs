@@ -120,6 +120,52 @@ fn positioned_auto_margins_split_from_the_childs_logical_start() {
 }
 
 #[test]
+fn positioned_margins_credit_clearance_only_at_padding_edges() {
+    use LengthValue::{Auto, Px};
+    for (display, direction, expected_x) in [
+        (Display::Block, Direction::Ltr, 50),
+        (Display::Flex, Direction::Ltr, 50),
+        (Display::Grid, Direction::Ltr, 80),
+        (Display::Grid, Direction::Rtl, 20),
+    ] {
+        let mut tree = SimpleTree::default();
+        let mut offer = space(120);
+        offer.writing.direction = direction;
+        let mut parent = BoxStyle {
+            display,
+            writing: offer.writing,
+            position: Position::Relative,
+            absolute_clearance: physical_sides([px(8), px(6), px(12), px(14)]),
+            ..sized(120., 120.)
+        };
+        let mut child = BoxStyle {
+            position: Position::Absolute,
+            inset: [Px(4.), Px(20.), Px(20.), Px(20.)],
+            inset_credit: 0b1011,
+            margin: [Auto; 4],
+            ..sized(20., 20.)
+        };
+        if display == Display::Grid {
+            parent.grid.columns = vec![GridTrackSize::Length(Px(60.)); 2];
+            child.grid_item.placement[0][0] = GridLine::Line(2);
+        }
+        let root = tree.insert(None, parent);
+        tree.insert(Some(root), child);
+        let mut job = session(tree);
+        job.start(root, offer, display.child_solver()).unwrap();
+        let id = finish(&mut job, 1).root;
+        let at = job.arena().get(id).children.get(0).unwrap().offset;
+        // The top credit stops at zero. The bottom inset still starts
+        // inside the clearance, so the box is centered between 8 and 88.
+        assert_eq!(
+            [at.x, at.y],
+            [px(expected_x), px(38)],
+            "{display:?} {direction:?}",
+        );
+    }
+}
+
+#[test]
 fn positioned_stretch_fits_the_space_left_by_insets() {
     use LengthValue::{Auto, Keyword, Percent, Px};
     let stretch = Keyword(SizeKeyword::Stretch);
