@@ -506,7 +506,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
             if (spacer
                 && (facts != fact::BOX
                     || !standalone(id)
-                    || !exact_core_plan::passive_node(plan, &node)))
+                    || node.handlers.len != 0
+                    || exact_core_plan::binds_focus_or_link(plan, &node)))
                 || !visible(id, true)
                 || [Type, SemanticTag, AccessibilityRole, Commandfor]
                     .into_iter()

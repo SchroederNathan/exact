@@ -221,16 +221,18 @@ fn grouped_inline_run<const SELECT: u32>(mounts: &Mounts<'_, SELECT>, node: &Nod
         .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
 }
 
-/// The declaration has no handlers, link destination or focus bindings.
-pub fn passive(p: &Plan, node: &NodesRow) -> bool {
-    node.handlers.len == 0
-        && !bindings(p, node).any(|prop| {
-            prop.kind == BindingKind::Prop
-                && matches!(
-                    PropId::from_wire(prop.id),
-                    Some(PropId::TabIndex | PropId::Href | PropId::Focusable | PropId::Autofocus)
-                )
-        })
+fn passive(p: &Plan, node: &NodesRow) -> bool {
+    node.handlers.len == 0 && !binds_focus_or_link(p, node)
+}
+
+pub fn binds_focus_or_link(p: &Plan, node: &NodesRow) -> bool {
+    bindings(p, node).any(|prop| {
+        prop.kind == BindingKind::Prop
+            && matches!(
+                PropId::from_wire(prop.id),
+                Some(PropId::TabIndex | PropId::Href | PropId::Focusable | PropId::Autofocus)
+            )
+    })
 }
 
 pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {

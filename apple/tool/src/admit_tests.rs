@@ -1160,6 +1160,25 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
     ] {
         check_mounts(&format!("{boxed}      {extra}\n"), 2, false);
     }
+    // A decoded spacer can carry an observer even though Contract only
+    // accepts selectionchange on text and fields.
+    let mut observed = compile(&boxed);
+    let arm = observed.component_defs[0].arm;
+    let spacer = observed
+        .nodes
+        .to_mut()
+        .iter_mut()
+        .find(|n| n.arm == Some(arm) && n.parent.is_none())
+        .unwrap();
+    spacer.handlers = exact_plan::HandlersRange {
+        start: observed.handlers.len() as u32,
+        len: 1,
+    };
+    let mut observer = observed.handlers[0].clone();
+    observer.event = exact_plan::EventKind::Selectionchange;
+    observed.handlers.push(observer);
+    let wire = Plan::decode(&observed.encode()).unwrap();
+    assert!(popovers::inspect(&wire, |_, _| false).menus.is_empty());
     for (fixture, calls) in [
         (hidden, 0),
         (shared, 2),
