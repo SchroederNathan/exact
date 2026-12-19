@@ -197,6 +197,42 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "pushAnimated must install disabled Back item before pushViewController",
         ),
         (
+            "forget-native-back",
+            "|| transitionAwaitsBack(",
+            "|| false && transitionAwaitsBack(",
+            "a revision undid the native Back transition",
+        ),
+        (
+            "skip-unanimated-back",
+            "guard !installing else { return }\n        preparePopChrome(",
+            "guard animated, !installing else { return }\n        preparePopChrome(",
+            "unanimated Back missed the destination bar",
+        ),
+        (
+            "skip-animated-back",
+            "preparePopChrome(nav, page, stack: popStack(nav), animated: animated)",
+            "",
+            "native Back missed the destination bar",
+        ),
+        (
+            "ignore-system-animation",
+            "preparePopChrome(nav, page, stack: popStack(nav), animated: animated)",
+            "preparePopChrome(nav, page, stack: popStack(nav), animated: false)",
+            "native Back did not follow the UIKit transition",
+        ),
+        (
+            "forget-cancelled-bar",
+            "nav.setNavigationBarHidden(!hidden, animated: false)",
+            "_ = nav",
+            "tab switch lost cancelled Back recovery",
+        ),
+        (
+            "defer-cancel-layout",
+            "nav.setNavigationBarHidden(!hidden, animated: false)\n            nav.view.layoutIfNeeded()",
+            "nav.setNavigationBarHidden(!hidden, animated: false)",
+            "cancelled Back left the destination safe area in place",
+        ),
+        (
             "leak-diverged-nav",
             "interactiveDivergedNavs.removeValue(forKey: id)",
             "let _ = id",

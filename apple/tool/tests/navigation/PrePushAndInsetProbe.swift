@@ -216,6 +216,64 @@ final class SessionView: UIView {
 
 func gestureScrollAxes(_: UIScrollView) -> UInt32 { 0 }
 
+private final class BackTransition: NSObject, UIViewControllerTransitionCoordinator {
+  typealias Callback = (UIViewControllerTransitionCoordinatorContext) -> Void
+  let from, to: UIViewController
+  let initiallyInteractive: Bool
+  let isAnimated = true
+  let isInterruptible = true
+  let presentationStyle = UIModalPresentationStyle.none
+  let completionCurve = UIView.AnimationCurve.easeInOut
+  let completionVelocity: CGFloat = 1
+  let percentComplete: CGFloat = 0.25
+  let transitionDuration: TimeInterval = 0.3
+  let targetTransform = CGAffineTransform.identity
+  let containerView = UIView()
+  var isCancelled = false
+  var isInteractive: Bool { initiallyInteractive && !isCancelled }
+  var changes: [Callback] = []
+  var completions: [Callback] = []
+  init(from: UIViewController, to: UIViewController, interactive: Bool) {
+    self.from = from
+    self.to = to
+    initiallyInteractive = interactive
+  }
+  func viewController(forKey key: UITransitionContextViewControllerKey) -> UIViewController? {
+    key == .from ? from : to
+  }
+  func view(forKey key: UITransitionContextViewKey) -> UIView? { nil }
+  func animate(alongsideTransition animation: Callback?, completion: Callback?) -> Bool {
+    if let completion { completions.append(completion) }
+    return true
+  }
+  func animateAlongsideTransition(in view: UIView?, animation: Callback?, completion: Callback?)
+    -> Bool
+  {
+    animate(alongsideTransition: animation, completion: completion)
+  }
+  func notifyWhenInteractionEnds(_ handler: @escaping Callback) {}
+  func notifyWhenInteractionChanges(_ handler: @escaping Callback) {
+    changes.append(handler)
+  }
+}
+
+private final class PopNav: UINavigationController {
+  var transition: BackTransition?
+  override var transitionCoordinator: UIViewControllerTransitionCoordinator? { transition }
+  var barNeedsLayout = false
+  var lastAnimation: Bool?
+  override func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
+    lastAnimation = animated
+    super.setNavigationBarHidden(hidden, animated: false)
+    barNeedsLayout = true
+    view.setNeedsLayout()
+  }
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    barNeedsLayout = false
+  }
+}
+
 private final class SpyNav: UINavigationController {
   var itemsAtPush: Int = -1
   var trailingItemAtPush: UIBarButtonItem?
@@ -292,6 +350,67 @@ struct PrePushAndInsetProbeMain {
       detailVC.navigationItem.rightBarButtonItems?.first === spyNav.trailingItemAtPush,
       "settled chrome reconciliation must preserve pre-push trailing bar button identity"
     )
+
+    func checkNativeBack(
+      interactive: Bool, switchTab: Bool, rootHidden: Bool, cancel: Bool = false,
+      replace: Bool = false
+    ) {
+      let page = UIViewController()
+      let leaving = UIViewController()
+      let nav = PopNav(rootViewController: page)
+      let session = SessionView()
+      let scene = Snapshot()
+      scene.entries = [home, detail]
+      scene.chromes[10] = ExactSceneChrome(node: 10, bar: rootHidden ? 2 : 1)
+      scene.chromes[20] = ExactSceneChrome(node: 20, bar: rootHidden ? 1 : 2)
+      session.controllers = [1: page, 2: leaving]
+      session.navigation[100] = nav
+      session.snapshot = scene
+      nav.setNavigationBarHidden(!rootHidden, animated: false)
+      session.navigationController(nav, willShow: page, animated: false)
+      check(
+        nav.isNavigationBarHidden == rootHidden && nav.lastAnimation == false,
+        "unanimated Back missed the destination bar")
+      nav.setNavigationBarHidden(!rootHidden, animated: false)
+      let change = BackTransition(from: leaving, to: page, interactive: interactive)
+      nav.transition = change
+      session.navigationController(nav, willShow: page, animated: true)
+      check(nav.isNavigationBarHidden == rootHidden, "native Back missed the destination bar")
+      check(nav.lastAnimation == true, "native Back did not follow the UIKit transition")
+      session.applyNavigationChrome(changed: true, coverage: [])
+      check(nav.isNavigationBarHidden == rootHidden, "a revision undid the native Back transition")
+      if switchTab {
+        session.switchPrimaryNavigation(outlet: 100, to: UINavigationController())
+      }
+      if replace {
+        nav.setViewControllers([UIViewController()], animated: false)
+      }
+      if interactive {
+        // UIKit reports the finger lifting before it restores the old top on cancellation.
+        change.isCancelled = cancel
+        change.changes.forEach { $0(change) }
+        check(
+          nav.isNavigationBarHidden == rootHidden, "bar changed before UIKit restored its owner")
+        if cancel && !replace { nav.setViewControllers([page, leaving], animated: false) }
+      }
+      nav.transition = nil
+      change.completions.forEach { $0(change) }
+      if cancel && !replace {
+        check(!nav.barNeedsLayout, "cancelled Back left the destination safe area in place")
+      }
+      check(
+        nav.isNavigationBarHidden == (cancel && !replace ? !rootHidden : rootHidden),
+        switchTab
+          ? "tab switch lost cancelled Back recovery" : "the bar was wrong at Back completion")
+    }
+    for hidden in [false, true] {
+      checkNativeBack(interactive: false, switchTab: false, rootHidden: hidden)
+      checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden)
+      checkNativeBack(interactive: true, switchTab: false, rootHidden: hidden, cancel: true)
+      checkNativeBack(interactive: true, switchTab: true, rootHidden: hidden, cancel: true)
+      checkNativeBack(
+        interactive: true, switchTab: false, rootHidden: hidden, cancel: true, replace: true)
+    }
 
     // 2. switchPrimaryNavigation clears interactiveDivergedNavs and interactiveChromeCoords.
     let token = ObjectIdentifier(NSObject())

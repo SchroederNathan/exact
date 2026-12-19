@@ -396,9 +396,20 @@ extension SessionView {
     else { return }
     let hidden = barHidden(previous, depth: entries.count - 1)
     guard nav.isNavigationBarHidden != hidden else { return }
-    // Reapply the current scene if the interactive transition is cancelled.
-    _ = deferPendingNavigationBarHidden(
-      self, outlet: outlet, column: 0, hidden: nav.isNavigationBarHidden)
+    // The stack can leave its tab before a cancelled swipe returns to the departing page.
+    if let change = nav.transitionCoordinator, change.initiallyInteractive || change.isInteractive {
+      guard let from = change.viewController(forKey: .from),
+        change.animate(
+          alongsideTransition: nil,
+          completion: { [weak nav, weak from] context in
+            guard context.isCancelled, let nav, let from, nav.topViewController === from,
+              nav.isNavigationBarHidden == hidden
+            else { return }
+            nav.setNavigationBarHidden(!hidden, animated: false)
+            nav.view.layoutIfNeeded()
+          })
+      else { return }
+    }
     nav.setNavigationBarHidden(hidden, animated: animated)
   }
 
@@ -681,7 +692,9 @@ extension SessionView {
       && !(results != nil && nav.topViewController === results)
     // Hide before clearing a large title so UIKit can expand it again on Back.
     let pending = deferHidden(hidden)
-    if hidden && !pending { nav.setNavigationBarHidden(true, animated: false) }
+    if hidden && !pending && !nav.isNavigationBarHidden {
+      nav.setNavigationBarHidden(true, animated: false)
+    }
     nav.navigationBar.prefersLargeTitles =
       results != nil || entries.contains { chrome($0.node)?.large == 1 }
       || (nav.navigationBar.prefersLargeTitles && arrangementOwnsBar(self, nav))

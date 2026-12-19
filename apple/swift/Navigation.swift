@@ -329,7 +329,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       nav.view.layoutIfNeeded()
     }
   }
-  private func interactiveSwipeAwaitsBack(
+  private func transitionAwaitsBack(
     _ nav: UINavigationController?, from: UIViewController?, to: UIViewController?
   ) -> Bool {
     guard let nav, let from, let to, nav.topViewController === to,
@@ -365,7 +365,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         let diverged = id.flatMap { self.interactiveDivergedNavs[$0] } == coordId
         if diverged, let id { self.interactiveDivergedNavs[id] = nil }
         guard self.snapshot != nil, !self.installing else { return }
-        if !diverged, !cancelled, self.interactiveSwipeAwaitsBack(current, from: from, to: to) {
+        if !diverged, !cancelled, self.transitionAwaitsBack(current, from: from, to: to) {
           return
         }
         if let id, self.interactiveChromeCoords[id] == coordId {
@@ -398,7 +398,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     // A native Back tap can also overlap a revision that still names the departing page.
     guard
       pending || isInteractiveTransition(coordinator)
-        || interactiveSwipeAwaitsBack(
+        || transitionAwaitsBack(
           nav, from: coordinator?.viewController(forKey: .from),
           to: coordinator?.viewController(forKey: .to))
     else { return false }
@@ -434,7 +434,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         guard let hidden = self[keyPath: pending].removeValue(forKey: key),
           snapshot != nil, !installing
         else { return }
-        if !cancelled, interactiveSwipeAwaitsBack(nav, from: from, to: to) { return }
+        if !cancelled, transitionAwaitsBack(nav, from: from, to: to) { return }
         UIView.performWithoutAnimation {
           #if NAV_CHROME
             if modal {
@@ -1219,9 +1219,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         (nav as? GuardedNavigationController)?.expectCompletion(page)
       #endif
       #if NAV_CHROME
-        guard animated, !installing else { return }
-        preparePopChrome(
-          nav, page, stack: popStack(nav), animated: !UIAccessibility.isReduceMotionEnabled)
+        guard !installing else { return }
+        preparePopChrome(nav, page, stack: popStack(nav), animated: animated)
       #endif
     }
   #endif
