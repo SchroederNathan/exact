@@ -617,6 +617,15 @@ object PlainStubParityTest {
             }
         }
     }
+    let plain_gesture_cp =
+        std::env::join_paths([&gesture_classes, &stub_classes, &android_jar, &stdlib]).unwrap();
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&plain_gesture_cp)
+            .arg("exact.android.CanvasHandoffTest$PlainFling"),
+        "java CanvasHandoffTest without list placement",
+    );
     let plain_run_cp = std::env::join_paths([
         &stub_android_classes,
         &plain_test_classes,

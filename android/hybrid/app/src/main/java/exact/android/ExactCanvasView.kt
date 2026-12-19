@@ -159,7 +159,6 @@ class ExactCanvasView(
     private var lastY: Float = 0f
     private var dragging: Boolean = false
     private var flinging: Boolean = false
-    private var flingGeneration = 0
     private var lastGesturesVersion: Int = -1
 
     init {
@@ -191,12 +190,10 @@ class ExactCanvasView(
 
     fun onSceneUpdated() {
         syncGesturesFromScene()
-        // A replaced owner or a removed destination row ends the motion. App writes stop it in applyAuthoredScroll.
-        if (flinging && (scene.nodes[activeScrollId]?.generation != flingGeneration ||
-                LIST_REVEALS && downHit?.landing?.let { it() == null } == true)
-        ) stopFling()
-        val lostHit = activeScrollAxis == SCROLL_AXIS_NONE && downHit?.refreshScrollers(scene) == false
-        if (lostHit || activeScrollId != 0 && (downHit?.live(scene, activeScrollId) == false ||
+        // A removed destination can leave a live owner with a final offset to report.
+        if (flinging && LIST_REVEALS && downHit?.landing?.let { it() == null } == true) stopFling()
+        val lostHit = !flinging && activeScrollAxis == SCROLL_AXIS_NONE && downHit?.refreshScrollers(scene) == false
+        if (lostHit || activeScrollId != 0 && (downHit?.live(scene, activeScrollId, flinging) == false ||
                 scene.isHiddenByCoverOrInert(activeScrollId, renderRootOverride))) {
             reports.discard(activeScrollId)
             // Stop before clearing the owner. Placement needs the hit that began the drag.
@@ -506,12 +503,12 @@ class ExactCanvasView(
             val owner = scene.glideOwner(downHit, activeScrollId, renderRootOverride)
             if (report && owner != null) reports.offer(owner, true)
             else reports.discardDeferred(activeScrollId)
-            downHit = null
         }
         scroller.abortAnimation()
         removeCallbacks(flingRunnable)
         reportVelocity(0f)
         if (LIST_PLACEMENT) scene.placements.rest(scene, activeScrollId, downHit)
+        downHit = null
         reports.flush(renderRootOverride)
     }
 
@@ -546,7 +543,6 @@ class ExactCanvasView(
                     }
                     startListScroll(scroller, node, x, y, density)
                     flinging = true
-                    flingGeneration = node.generation
                     scrolledLocally(node)
                     postOnAnimation(flingRunnable)
                 }
@@ -1356,7 +1352,6 @@ class ExactCanvasView(
         } ?: 0f
         if (node != null && scroller.releaseScroll(scene, node, across, velocity, minFlingVel, density)) {
             flinging = true
-            flingGeneration = node.generation
             reportVelocity(velocity)
             postOnAnimation(flingRunnable)
         } else {
@@ -1378,8 +1373,11 @@ class ExactCanvasView(
             scene.placements.rest(scene, activeScrollId, downHit)
         }
         dragging = false
-        if (!flinging) activeScrollAxis = SCROLL_AXIS_NONE
-        if (!LIST_PLACEMENT || !flinging) downHit = null
+        // Keep the original mount identity through the last fling frame.
+        if (!flinging) {
+            activeScrollAxis = SCROLL_AXIS_NONE
+            downHit = null
+        }
         downTargetId = 0
         downTargetGen = 0
         releaseVelocityTracker()
