@@ -546,6 +546,47 @@ final class CanvasHandoffTest {
         CanvasRevealKt.applyReveals(scene, canvas);
     }
 
+    private void nestedReveals(boolean replace) {
+        addRevealTarget();
+        var outer = scene.getNodes().get(1);
+        outer.setKind(KIND_SCROLL);
+        outer.setFlags(FLAG_SCROLLS);
+        outer.setContentHeight(1400);
+        list.setY(480);
+        reveal(16);
+        expect(scene.revealMotion$main(3) != null && scene.revealMotion$main(1) != null,
+                "nested reveal needs two motions");
+        ValueAnimator.tick(0, .5f);
+        ValueAnimator.tick(1, .25f);
+        expect(list.getScrollY() == 120f && outer.getScrollY() == 120f, "incorrect nested reveal");
+        if (replace) {
+            // A target directly under the outer list supersedes only its animator.
+            var next = new SceneNode(5);
+            next.setParentId(1);
+            next.setWidth(100);
+            next.setHeight(32);
+            next.setY(320);
+            outer.setChildren(new int[]{3, 5});
+            scene.getNodes().put(5, next);
+            var batch = ByteBuffer.allocate(28).putInt(0x314c5652).putInt(1)
+                    .putInt(5).putInt(next.getGeneration()).putInt(16).putLong(0);
+            scene.readReveals$main(batch.flip());
+            CanvasRevealKt.applyReveals(scene, canvas);
+            ValueAnimator.tick(1, .5f);
+            expect(outer.getScrollY() == 220f && list.getScrollY() == 120f, "outer replacement moved inner");
+            ValueAnimator.tick(0, 1f);
+            expect(list.getScrollY() == 240f, "outer replacement cancelled inner");
+        } else {
+            scene.retireRevealAxes$main(3, false, true);
+            expect(scene.revealMotion$main(3) == null && scene.revealMotion$main(1) != null,
+                    "inner retirement cancelled outer");
+        }
+        ValueAnimator.tick(1f);
+        expect(outer.getScrollY() == (replace ? 320f : 480f) && list.getScrollY() == (replace ? 240f : 120f),
+                "a nested reveal finished at the wrong position");
+        expect(scene.revealMotion$main(3) == null && scene.revealMotion$main(1) == null, "retained motion");
+    }
+
     private void revealStopsSwipe(boolean snap, boolean nearest) {
         addRevealTarget();
         if (snap) enableSnap();
@@ -636,6 +677,8 @@ final class CanvasHandoffTest {
     }
 
     static void run() {
+        new CanvasHandoffTest().nestedReveals(false);
+        new CanvasHandoffTest().nestedReveals(true);
         new CanvasHandoffTest().revealStopsSwipe(false, true);
         new CanvasHandoffTest().revealStopsSwipe(true, false);
         new CanvasHandoffTest().revealStopsGlide();
