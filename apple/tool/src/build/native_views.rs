@@ -42,15 +42,12 @@ pub const NATIVE_VIEW_HOOKS: &str = "\
 
 /// Exercise the production graph for a simulator slice.
 #[cfg(test)]
-fn link_frameworks(
-    app_dir: &Path,
-    sdk: &str,
-    bundle: &Path,
-    args: &mut Vec<String>,
-) -> Result<(), String> {
+fn link_frameworks(app_dir: &Path, bundle: &Path) -> Result<Vec<String>, String> {
     let mut graph = sdk::Graph::default();
-    graph.frameworks(&app_dir.join("modules/apple"), sdk)?;
-    graph.link(bundle, "arm64-apple-ios17.0-simulator", args)
+    graph.frameworks(&app_dir.join("modules/apple"), "iphonesimulator")?;
+    let mut args = Vec::new();
+    graph.link(bundle, "arm64-apple-ios17.0-simulator", &mut args)?;
+    Ok(args)
 }
 
 /// Return sorted canonical paths to `modules/apple/*.swift` confined inside `app_dir/modules/apple`.
@@ -189,8 +186,7 @@ mod framework_tests {
             fs::write(dir.join("internal.swift"), "").unwrap();
         }
         assert!(discover_swift_sources(app.path()).unwrap().is_empty());
-        let mut args = vec![];
-        link_frameworks(app.path(), "iphonesimulator", bundle.path(), &mut args).unwrap();
+        let args = link_frameworks(app.path(), bundle.path()).unwrap();
         assert!(args.ends_with(&["-framework".into(), "Tiles".into()]));
         assert_eq!(
             fs::read_to_string(bundle.path().join("Tiles.bundle/icon")).unwrap(),
@@ -199,7 +195,7 @@ mod framework_tests {
         let duplicate = base.join("iphonesimulator/Other.framework/Tiles.bundle");
         fs::create_dir_all(&duplicate).unwrap();
         fs::write(duplicate.parent().unwrap().join("Other"), b"!<arch>\n").unwrap();
-        assert!(link_frameworks(app.path(), "iphonesimulator", bundle.path(), &mut args).is_err());
+        assert!(link_frameworks(app.path(), bundle.path()).is_err());
     }
 
     #[cfg(target_os = "macos")]
@@ -236,95 +232,65 @@ mod framework_tests {
         use std::process::Command;
         let app = tempfile::tempdir().unwrap();
         let root = app.path();
-        let dir = root.join("modules/apple/Frameworks/iphonesimulator/Tiles.framework");
+        let framework = "modules/apple/Frameworks/iphonesimulator/Tiles.framework";
+        let dir = root.join(framework);
         let bundle = root.join("Demo.app");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Info.plist"),r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleExecutable</key><string>Tiles</string><key>CFBundleIdentifier</key><string>dev.tiles</string><key>CFBundlePackageType</key><string>FMWK</string><key>CFBundleVersion</key><string>1</string></dict></plist>"#).unwrap();
-        let source = root.join("tiles.c");
-        fs::write(&source, "int tiles(void) {return 7;}").unwrap();
-        let binary = dir.join("Tiles");
-        let compile = |sdk: &str, triple: &str, install_name: &str, dep: Option<&Path>| {
-            let mut build = Command::new("xcrun");
-            build
-                .args([
-                    "--sdk",
-                    sdk,
-                    "clang",
-                    "-target",
-                    triple,
-                    "-dynamiclib",
-                    "-install_name",
-                    install_name,
-                    "-o",
-                ])
-                .arg(&binary)
-                .arg(&source);
-            if let Some(dep) = dep {
-                build
-                    .arg("-Xlinker")
-                    .arg("-needed_library")
-                    .arg("-Xlinker")
-                    .arg(dep);
+        fs::write(root.join("tiles.c"), "int tiles(void) {return 7;}").unwrap();
+        let output = format!("{framework}/Tiles");
+        let binary = root.join(&output);
+        let xcrun = |args: &[&str]| crate::run_in(root, "xcrun", &crate::strings(args)).unwrap();
+        let sim = "iphonesimulator";
+        let compile = |sdk, triple, id, dependency: Option<&str>| {
+            let mut args = vec!["--sdk", sdk, "clang", "-target", triple, "-dynamiclib"];
+            args.extend(["-install_name", id, "-o", &output, "tiles.c"]);
+            if let Some(peer) = dependency {
+                args.extend(["-Xlinker", "-needed_library", "-Xlinker", peer]);
             }
-            assert!(build.status().unwrap().success());
+            xcrun(&args);
         };
-        let link = || {
-            let mut args = vec![];
-            link_frameworks(root, "iphonesimulator", &bundle, &mut args)?;
-            Ok::<_, String>(args)
-        };
+        let link = || link_frameworks(root, &bundle);
         let id = "@rpath/Tiles.framework/Tiles";
         let triple = "arm64-apple-ios17.0-simulator";
-        let swift = root.join("Async.swift");
-        fs::write(&swift, "public func load() async { await Task.yield() }").unwrap();
-        assert!(Command::new("xcrun")
-            .args(["--sdk", "iphonesimulator", "swiftc"])
-            .args(["-target", "arm64-apple-ios13.0-simulator", "-emit-library"])
-            .args(["-Xlinker", "-install_name", "-Xlinker", id])
-            .arg(&swift)
-            .arg("-o")
-            .arg(&binary)
-            .status()
-            .unwrap()
-            .success());
+        fs::write(
+            root.join("Async.swift"),
+            "public func load() async { await Task.yield() }",
+        )
+        .unwrap();
+        let mut swift_args = vec![
+            "--sdk",
+            sim,
+            "swiftc",
+            "-target",
+            "arm64-apple-ios13.0-simulator",
+        ];
+        swift_args.extend(["-emit-library", "-Xlinker", "-install_name", "-Xlinker", id]);
+        swift_args.extend(["Async.swift", "-o", &output]);
+        xcrun(&swift_args);
         link().unwrap();
         fs::remove_dir_all(bundle.join("Frameworks")).unwrap();
-        compile("iphonesimulator", triple, "/tmp/Tiles", None);
+        compile(sim, triple, "/tmp/Tiles", None);
         assert!(link().unwrap_err().contains("@rpath"));
         compile("iphoneos", "arm64-apple-ios17.0", id, None);
         assert!(link().unwrap_err().contains("IOSSIMULATOR"));
-        compile("iphonesimulator", "arm64-apple-ios26.0-simulator", id, None);
+        compile(sim, "arm64-apple-ios26.0-simulator", id, None);
         assert!(link().unwrap_err().contains("minimum"));
         for dependency in [
             "@rpath/Peer.framework/Peer",
             "@rpath/libswift_Concurrency.dylib",
         ] {
-            compile("iphonesimulator", triple, dependency, None);
-            let peer = root.join("Peer");
-            fs::rename(&binary, &peer).unwrap();
-            compile("iphonesimulator", triple, id, Some(&peer));
+            compile(sim, triple, dependency, None);
+            fs::rename(&binary, root.join("Peer")).unwrap();
+            compile(sim, triple, id, Some("Peer"));
             assert!(link().unwrap_err().contains(dependency));
         }
-        compile(
-            "iphonesimulator",
-            "x86_64-apple-ios17.0-simulator",
-            id,
-            None,
-        );
+        compile(sim, "x86_64-apple-ios17.0-simulator", id, None);
         assert!(link().unwrap_err().contains("no arm64 slice"));
-        let intel = root.join("intel");
-        fs::rename(&binary, &intel).unwrap();
-        compile("iphonesimulator", triple, id, None);
-        assert!(Command::new("xcrun")
-            .args(["lipo", "-create"])
-            .arg(&binary)
-            .arg(&intel)
-            .arg("-output")
-            .arg(&binary)
-            .status()
-            .unwrap()
-            .success());
+        fs::rename(&binary, root.join("intel")).unwrap();
+        compile(sim, triple, id, None);
+        xcrun(&["lipo", "-create", &output, "intel", "-output", &output]);
         fs::create_dir_all(dir.join("Nested.framework")).unwrap();
         assert!(link().unwrap_err().contains("Nested.framework"));
         fs::remove_dir(dir.join("Nested.framework")).unwrap();
@@ -333,14 +299,13 @@ mod framework_tests {
         let args = link().unwrap();
         assert!(args.iter().any(|a| a == "@executable_path/Frameworks"));
         assert!(!bundle.join("Icons.bundle").exists());
-        let embedded = bundle.join("Frameworks/Tiles.framework");
+        let staged = "Demo.app/Frameworks/Tiles.framework";
+        let embedded = root.join(staged);
         assert!(embedded.join("Tiles").is_file());
-        let arches = Command::new("xcrun")
-            .args(["lipo", "-archs"])
-            .arg(embedded.join("Tiles"))
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8(arches.stdout).unwrap().trim(), "arm64");
+        assert_eq!(
+            xcrun(&["lipo", "-archs", &format!("{staged}/Tiles")]),
+            "arm64"
+        );
         assert_eq!(
             fs::read_to_string(embedded.join("Icons.bundle/label")).unwrap(),
             "marker"
