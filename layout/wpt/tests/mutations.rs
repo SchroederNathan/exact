@@ -8,6 +8,7 @@ use crate::{
 use regex::Regex;
 use std::{collections::BTreeMap, sync::LazyLock};
 
+pub(crate) mod flex;
 mod grid;
 pub(crate) use grid::resize::grid_load;
 
@@ -18,6 +19,7 @@ pub const STYLE_CHANGE_HELPER_SUFFIX: &str = "support/style-change.js";
 
 /// A single bounded action in a WPT script sequence.
 pub enum ScriptAction {
+    Flex(flex::Edit),
     /// Set inline CSS property `prop` (kebab-case) to `value` on element `target`.
     SetStyle {
         target: ElementRef,
@@ -46,10 +48,15 @@ pub enum ScriptAction {
     /// commits the pending transaction and runs a real incremental relayout step.
     ForceLayout,
     /// `checkLayout(selector, done)` call.
-    Check { selectors: Selectors, done: bool },
+    Check {
+        selectors: Selectors,
+        done: bool,
+    },
     /// A selector whose matches are known by element identity after a rename
     /// or a phase change in the style-change helper.
-    CheckTargets { targets: Vec<ElementRef> },
+    CheckTargets {
+        targets: Vec<ElementRef>,
+    },
 }
 
 /// A statically resolved reference to a DOM element inside a script.

@@ -7,7 +7,7 @@ use crate::{
     document::Document,
     input::Files,
     model::{self, LaidOut},
-    mutations::{ElementRef, ScriptAction},
+    mutations::{flex::Edit, ElementRef, ScriptAction},
     Outcome,
 };
 use exact_layout::*;
@@ -215,6 +215,13 @@ pub fn evaluate_scripted(
 
     for action in &doc.actions {
         match action {
+            ScriptAction::Flex(Edit::Padding { item, value }) => {
+                inline_overrides
+                    .entry(*item)
+                    .or_default()
+                    .insert("padding".into(), value.clone());
+                dirty = true;
+            }
             ScriptAction::SetStyle {
                 target,
                 prop,

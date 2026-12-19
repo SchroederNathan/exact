@@ -154,6 +154,7 @@ mod seeds {
         let ratio = quirks(crate::findings::flex_percentages::RATIO);
         let limits = quirks(crate::findings::flex_percentages::LIMITS);
         let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
+        let flex_edit = |body: &str| format!("<!doctype html>{HARNESS}{body}");
         let graphic = simple(
             "",
             r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
@@ -221,6 +222,7 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("flex-padding-before-load", flex_edit(crate::findings::flex_relayout::PADDING), "pass"),
             same("subgrid-at-load", subgrid, "pass"),
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
             Seed {

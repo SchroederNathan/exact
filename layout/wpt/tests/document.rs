@@ -840,16 +840,25 @@ impl<'a> Document<'a> {
         }
         // Try parsing bounded declarative mutation scripts when no static checkLayout matched.
         if !raw_inline_scripts.is_empty() {
-            if quirks
-                || !calls.is_empty()
-                || !load_calls.is_empty()
-                || raw_inline_scripts.len() != 1
-            {
+            if quirks || !calls.is_empty() || raw_inline_scripts.len() != 1 {
                 return Err("script".into());
             }
             result.push(html.root_element(), None);
             let (script_index, in_body, source) = raw_inline_scripts.pop().unwrap();
-            let (when, parsed) = if let Some(handler) = onload_fn {
+            let (when, parsed) = if !load_calls.is_empty() {
+                if !in_body
+                    || last_layout_input != Some(script_index)
+                    || onload_fn.is_some()
+                    || style_change_loaded
+                    || setup
+                    || !matches!(load_calls.as_slice(), [(When::Load, _)])
+                {
+                    return Err("script".into());
+                }
+                result.inline_call = true;
+                let parsed = mutations::flex::before_load(&source, &result).ok_or("script")?;
+                (When::Load, parsed)
+            } else if let Some(handler) = onload_fn {
                 let parsed =
                     mutations::parse_script(&source, Some(&handler), style_change_loaded, &result)?;
                 let when = if handler.waits_fonts {

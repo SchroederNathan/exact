@@ -495,6 +495,21 @@ refuse lost matches by name, and the ordinary replay names new matches.
   selectors, later-sibling dependencies and a preexisting harness log.
   Keep local names distinct and preserve the bindings of `document`,
   `checkLayout` and `done`.
+- **Flex block sizes after a layout read.** A final body script can read
+  an item's `offsetHeight` by unique ID and set its padding to one
+  nonnegative integer pixel length. Check its flex container by class
+  on body load. With 17 px of padding, an empty item and its automatic
+  height column both measure 34 px. The layout transaction revalidates
+  the column before the check. Keep the read, write and load handler
+  in both browser documents.
+
+  Require static blocks and flex boxes under an unstyled root and body.
+  Check only their border-box sizes. An unstyled paragraph or an empty
+  harness log can move the boxes without changing these sizes. Keep
+  them in both documents for the viewport checks. Exclude generated
+  boxes, floats, selectors that read attributes or later siblings and
+  padding writes that compete with logical or important declarations.
+  [CSS Flexbox §9.3](https://www.w3.org/TR/css-flexbox-1/#main-sizing)
 - **Intrinsic flex sizes.** A script may iterate one literal class
   with `for (const item of document.querySelectorAll(".class"))` and finish
   with `checkLayout` on that class. The loop may read `offsetWidth` or
