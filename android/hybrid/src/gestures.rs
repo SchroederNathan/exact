@@ -60,6 +60,25 @@ pub const STATE_CHANGED: u32 = 2;
 pub const STATE_ENDED: u32 = 3;
 pub const STATE_CANCELLED: u32 = 4;
 
+// Wire order for the transform channels shared by registration and sampling.
+// Height has no numeric default and belongs only to a height program.
+const TRANSFORMS: [(Property, Value); 4] = [
+    (Property::Translate, Value::ZERO),
+    (Property::Scale, Value::scalar(1.0)),
+    (Property::Rotate, Value::ZERO),
+    (Property::Opacity, Value::scalar(1.0)),
+];
+
+fn pointer_phase(code: u32) -> PointerPhase {
+    match code {
+        0 => PointerPhase::Down,
+        1 => PointerPhase::Move,
+        2 => PointerPhase::Up,
+        4 => PointerPhase::LostCapture,
+        _ => PointerPhase::Cancel,
+    }
+}
+
 /// Session-scoped Android gesture runtime + motion spring engine (`P12`).
 pub struct HybridGestureSession {
     engine: Engine,
@@ -89,18 +108,13 @@ impl HybridGestureSession {
 
     fn seed_node(&mut self, node: u64) {
         let now = self.engine.now();
-        for (prop, val) in [
-            (Property::Translate, Value::new(0.0, 0.0)),
-            (Property::Scale, Value::new(1.0, 0.0)),
-            (Property::Rotate, Value::new(0.0, 0.0)),
-            (Property::Opacity, Value::new(1.0, 0.0)),
-        ] {
-            if self.engine.value(node, prop).is_none() {
+        for (property, value) in TRANSFORMS {
+            if self.engine.value(node, property).is_none() {
                 let _ = self.engine.advance(now);
                 let _ = self.engine.observe(Change {
                     node,
-                    property: prop,
-                    value: val,
+                    property,
+                    value,
                     velocity: None,
                 });
                 let _ = self.engine.frame();
@@ -120,11 +134,8 @@ impl HybridGestureSession {
         self.runtime
             .register_dsl(node, dsl)
             .ok()
-            .and_then(|pids| {
-                pids.first()
-                    .and_then(|p| self.runtime.primary_gesture_id(*p).map(|g| g.0))
-            })
-            .unwrap_or(0)
+            .and_then(|pids| self.runtime.primary_gesture_id(*pids.first()?))
+            .map_or(0, |id| id.0)
     }
 
     /// A named sheet reports its measured height. Only the action chooses the stop.
@@ -175,24 +186,12 @@ impl HybridGestureSession {
         ) else {
             return false;
         };
-        let ok = self.engine.advance(now.max(self.engine.now())).is_ok()
+        self.engine.advance(now.max(self.engine.now())).is_ok()
             && self
                 .engine
                 .set_transitions(node, Transitions(vec![transition]))
                 .is_ok()
-            && self
-                .engine
-                .observe(Change {
-                    node,
-                    property: Property::Scale,
-                    value: Value::new(scale, 0.0),
-                    velocity: None,
-                })
-                .is_ok();
-        if ok {
-            let _ = self.engine.frame();
-        }
-        ok
+            && self.observe_and_frame(node, Property::Scale, Value::scalar(scale))
     }
 
     /// Queries the scroll arbitration bitmask for `(gesture_id, scroller_axes)`.
@@ -236,13 +235,7 @@ impl HybridGestureSession {
         trailing_edge: f64,
         hit_chain: &[u64],
     ) -> u32 {
-        let phase = match phase {
-            0 => PointerPhase::Down,
-            1 => PointerPhase::Move,
-            2 => PointerPhase::Up,
-            4 => PointerPhase::LostCapture,
-            _ => PointerPhase::Cancel,
-        };
+        let phase = pointer_phase(phase);
         let sample = PointerSample {
             pointer_id,
             phase,
@@ -293,22 +286,8 @@ impl HybridGestureSession {
         let t = now_s.max(self.engine.now());
         let _ = self.engine.advance(t);
         let _ = self.engine.frame();
-        let tr = self
-            .engine
-            .value(node, Property::Translate)
-            .unwrap_or(Value::new(0.0, 0.0));
-        let sc = self
-            .engine
-            .value(node, Property::Scale)
-            .unwrap_or(Value::new(1.0, 0.0));
-        let rot = self
-            .engine
-            .value(node, Property::Rotate)
-            .unwrap_or(Value::new(0.0, 0.0));
-        let op = self
-            .engine
-            .value(node, Property::Opacity)
-            .unwrap_or(Value::new(1.0, 0.0));
+        let [tr, sc, rot, op] = TRANSFORMS
+            .map(|(property, default)| self.engine.value(node, property).unwrap_or(default));
         let h = if self.runtime.height_program_nodes().contains(&node) {
             self.engine
                 .value(node, Property::Height)
@@ -332,15 +311,10 @@ impl HybridGestureSession {
         if !x.is_finite() || !y.is_finite() {
             return false;
         }
-        let Some(prop) = (match prop_code {
-            0 => Some(Property::Translate),
-            1 => Some(Property::Scale),
-            2 => Some(Property::Rotate),
-            3 => Some(Property::Opacity),
-            4 => Some(Property::Height),
-            _ => None,
-        }) else {
-            return false;
+        let prop = match prop_code {
+            0..=3 => TRANSFORMS[prop_code as usize].0,
+            4 => Property::Height,
+            _ => return false,
         };
         if prop == Property::Height && !self.runtime.height_program_nodes().contains(&node) {
             return false;
@@ -352,15 +326,16 @@ impl HybridGestureSession {
         if self.engine.target(node, prop) == Some(value) {
             return false;
         }
-        let t = now_s.max(self.engine.now());
-        if self.engine.advance(t).is_err() {
-            return false;
-        }
+        self.engine.advance(now_s.max(self.engine.now())).is_ok()
+            && self.observe_and_frame(node, prop, value)
+    }
+
+    fn observe_and_frame(&mut self, node: u64, property: Property, value: Value) -> bool {
         let ok = self
             .engine
             .observe(Change {
                 node,
-                property: prop,
+                property,
                 value,
                 velocity: None,
             })
@@ -414,20 +389,13 @@ impl HybridGestureSession {
         time_s: f64,
         hit_chain: &[u64],
     ) -> u32 {
-        let phase = match phase {
-            0 => PointerPhase::Down,
-            1 => PointerPhase::Move,
-            2 => PointerPhase::Up,
-            4 => PointerPhase::LostCapture,
-            _ => PointerPhase::Cancel,
-        };
         let slop = self
             .runtime
             .platform_feel()
             .map_or(PlatformFeel::android().slop, |f| f.slop);
         let (claimed, evs) = self.runtime.reorder_mut().step_pointer_root(
             pointer_id,
-            phase,
+            pointer_phase(phase),
             root_x,
             root_y,
             time_s,
