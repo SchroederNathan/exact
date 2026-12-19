@@ -433,14 +433,9 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
             if name != "Tier2Shaper.kt" {
                 stub_kt.push(p);
             }
-        } else if p.is_dir() {
-            let mut sub = Vec::new();
-            collect_files(&p, "kt", None, &mut sub);
-            stub_kt.extend(sub.into_iter().filter(|f| {
-                f.file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.ends_with("Stub.kt"))
-            }));
+        } else if p.ends_with("vectors") {
+            // RouteSheetStub belongs to the dialog host. The plain host has its own dialog stub.
+            stub_kt.push(p.join("BoundPathStub.kt"));
         }
     }
     stub_kt.sort();

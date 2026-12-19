@@ -716,7 +716,7 @@ class ExactCanvasView(
         val isIncomingPreview = ExactPredictiveBack.ENABLED && pb != null && pb.isIncomingNode(node.id)
         val allowCovered = ExactPredictiveBack.ENABLED && isIncomingPreview && pb.phase != ExactPredictiveBack.Phase.SETTLING_COMMIT
         val isOutgoingPreview = ExactPredictiveBack.ENABLED && pb != null && node.id == pb.outgoingNodeId
-        if ((!allowCovered && node.isCovered) || (node.isDialogRoot && !allowDialogRoot) ||
+        if ((!allowCovered && node.coveredForPaint) || (node.isDialogRoot && !allowDialogRoot) ||
             node.opacity <= 0f || node.id == gestures.hiddenReorderRowId ||
             (primitives.isInvisibleLeaf(node) && !(CANVAS_KEYFRAMES && scene.keyframes.hasExits(node.id)))) return
         if (CANVAS_KEYFRAMES && (!ExactPredictiveBack.ENABLED || !recordingPage)) scene.keyframes.painted(node, this)
@@ -971,7 +971,7 @@ class ExactCanvasView(
                 for (cid in node.children) {
                     if (CANVAS_KEYFRAMES) scene.keyframes.drawExits(this, target, node.id, cid)
                     val child = scene.nodes[cid] ?: continue
-                    if (child.isCovered && !(ExactPredictiveBack.ENABLED && drawPbFrame != null && predictiveBack?.phase != ExactPredictiveBack.Phase.SETTLING_COMMIT && predictiveBack?.isIncomingNode(child.id) == true)) continue
+                    if (child.coveredForPaint && !(ExactPredictiveBack.ENABLED && drawPbFrame != null && predictiveBack?.phase != ExactPredictiveBack.Phase.SETTLING_COMMIT && predictiveBack?.isIncomingNode(child.id) == true)) continue
                     val cgt = gestures.transformFor(child.id)
                     val cdx = scene.transforms.dx(child) + (cgt?.tx ?: 0f)
                     val cdy = scene.transforms.dy(child) + (cgt?.ty ?: 0f)

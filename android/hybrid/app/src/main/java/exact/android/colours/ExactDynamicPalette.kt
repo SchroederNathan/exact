@@ -184,7 +184,11 @@ class ExactThemeState : RefreshTheme() {
 
     fun safeAreaArgb(dark: Boolean): Int = surfaceArgb(dark)
 
-    fun sheetSurfaceArgb(dark: Boolean): Int = surfaceArgb(dark)
+    fun sheetSurfaceArgb(dark: Boolean, routed: Boolean): Int {
+        if (!routed) return surfaceArgb(dark)
+        val offset = if (dark) ExactDynamicPalette.ROLES_PER_SCHEME else 0
+        return palette[offset + ExactDynamicPalette.IDX_SURFACE_CONTAINER_LOW]
+    }
 
     fun onSurfaceArgb(dark: Boolean): Int =
         palette[(if (dark) ExactDynamicPalette.ROLES_PER_SCHEME else 0) + ExactDynamicPalette.IDX_ON_SURFACE]

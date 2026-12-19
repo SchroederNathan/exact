@@ -399,6 +399,10 @@ fi
 if [ "$has_video" = "1" ]; then
     rustflags="--cfg exact_video $rustflags"
 fi
+if [ "$has_route_sheets" = "1" ]; then
+    has_dialogs=1
+    rustflags="--cfg exact_route_sheets $rustflags"
+fi
 if [ "$has_dialogs" = "1" ]; then
     rustflags="--cfg exact_dialogs $rustflags"
 fi
@@ -918,6 +922,11 @@ if [ "$has_dialogs" = "1" ]; then
     set -- "$@" \
         "$root/android/hybrid/app/src/main/java/exact/android/dialogs/ExactDialogHost.kt" \
         "$root/android/hybrid/app/src/main/java/exact/android/dialogs/SheetPredictiveBackState.kt"
+    if [ "$has_route_sheets" = 1 ]; then
+        set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/dialogs/RouteSheet.kt"
+    else
+        set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/dialogs/RouteSheetStub.kt"
+    fi
 fi
 if [ "$has_predictive_back" = "1" ]; then
     for pbf in "$root"/android/hybrid/app/src/main/java/exact/android/predictiveback/*.kt; do

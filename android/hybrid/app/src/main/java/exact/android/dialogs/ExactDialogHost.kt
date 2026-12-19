@@ -95,7 +95,7 @@ internal class ExactDialogHost(
     private val onRestoreHostFocus: (ExactFieldHost.SavedFieldFocus?, Long) -> Unit = { _, _ -> },
     private val onDrainOwnerAndSettle: ((() -> Unit) -> Unit)? = null,
     private val onSurfaceActivityChanged: () -> Unit = {},
-) {
+) : RouteWindows() {
     internal data class AlertActionSpec(
         val node: Int,
         val generation: Int,
@@ -115,7 +115,14 @@ internal class ExactDialogHost(
         val title: String,
         val message: String,
         val actions: List<AlertActionSpec>,
-    )
+        val rootVisit: Long = -1,
+        val visit: Long = -1,
+        val mount: Any? = null,
+        val guarded: Boolean = false,
+    ) {
+        inline val routed get() = ROUTE_SHEETS && visit >= 0
+        val dim get() = if (routed) 0.32f else DEFAULT_SHEET_DIM
+    }
 
     private class PreservedRestore(
         val parentDialogId: Int,
@@ -147,7 +154,8 @@ internal class ExactDialogHost(
         var backCallbackGen: Int = 0,
         var predictiveBack: SheetPredictiveBackState? = null,
         var predictiveBackTransformed: Boolean = false,
-        var lastDimAmount: Float = DEFAULT_SHEET_DIM,
+        var lastDimAmount: Float = spec.dim,
+        var backPending: Boolean = false,
         var cancelRunnable: Runnable? = null,
         var programmaticDismiss: Boolean = false,
         var replacedByRecreation: Boolean = false,
@@ -159,6 +167,23 @@ internal class ExactDialogHost(
         var lastBottomRadius: Float = -1f,
     ) {
         var sheetNativeViewHost: NativeViewHostSlot? = null
+
+        fun destroySheetNativeViews() {
+            if (!EXACT_NATIVE_VIEWS_ENABLED) return
+            val views = sheetNativeViewHost ?: return
+            sheetNativeViewHost = null
+            try {
+                views.onDestroyNativeViewHost()
+            } catch (t: Throwable) {
+                android.util.Log.w("Exact", "sheet native view destroy failed error=${t::class.java.simpleName}")
+            }
+        }
+
+        fun dim(amount: Float) {
+            lastDimAmount = amount
+            if (spec.routed) sheetBackdrop?.setBackgroundColor(Color.argb(amount, 0f, 0f, 0f))
+            else dialog.window?.setDimAmount(amount)
+        }
     }
 
     private class AlertActionAdapter(
@@ -247,12 +272,8 @@ internal class ExactDialogHost(
 
     fun hasOpenDialog(): Boolean = presented.isNotEmpty() || hasDesiredOpenDialog()
 
-    fun hasDesiredOpenDialog(): Boolean {
-        for (i in 0 until openOrder.size) {
-            if (specs[openOrder[i]]?.open == true) return true
-        }
-        return false
-    }
+    fun hasDesiredOpenDialog(): Boolean = openOrder.any { isDialogOpen(it) }
+
     internal fun scrollSurface(page: ExactCanvasView): ExactCanvasView? =
         if (hasOpenDialog()) presented[topmostPresentedId()]?.sheetCanvas else page
 
@@ -288,6 +309,7 @@ internal class ExactDialogHost(
 
     fun onActivityActiveChanged(active: Boolean) {
         activityActive = active
+        if (ROUTE_SHEETS && !active) stopSheetExit()
         notifySheetSurfaceActivity()
     }
 
@@ -301,7 +323,9 @@ internal class ExactDialogHost(
     private fun notifySheetSurfaceActivity() {
         val topId = topmostPresentedId()
         for ((id, held) in presented) {
-            held.sheetCanvas?.onSurfaceActivityChanged(activityActive && id == topId)
+            val active = activityActive && id == topId
+            if (ROUTE_SHEETS && !active) cancelSheetPull(held.sheetCard)
+            held.sheetCanvas?.onSurfaceActivityChanged(active)
         }
     }
 
@@ -323,6 +347,7 @@ internal class ExactDialogHost(
     private var pendingThemeRebuild: Boolean = false
 
     fun onThemeChanged(darkMode: Boolean) {
+        if (ROUTE_SHEETS) stopSheetExit()
         // Insets and local scroll can run before sync rebuilds the alerts.
         lastDarkMode = darkMode
         pendingThemeRebuild = true
@@ -344,12 +369,7 @@ internal class ExactDialogHost(
 
     fun onPausePredictiveBack() {
         hostPaused = true
-        for (held in presented.values) {
-            detachBackHandler(held)
-            if (!held.isAlert && (held.predictiveBackTransformed || held.lastDimAmount != DEFAULT_SHEET_DIM)) {
-                resetSheetPredictiveBackVisuals(held)
-            }
-        }
+        stopSheetMotion()
     }
 
     fun onResumePredictiveBack() {
@@ -362,9 +382,15 @@ internal class ExactDialogHost(
 
     fun cancelPredictiveBackImmediate() {
         awaitingRecoverySync = true
+        stopSheetMotion()
+    }
+
+    private fun stopSheetMotion() {
+        if (ROUTE_SHEETS) stopSheetExit()
         for (held in presented.values) {
+            if (ROUTE_SHEETS) cancelSheetPull(held.sheetCard)
             detachBackHandler(held)
-            if (!held.isAlert && (held.predictiveBackTransformed || held.lastDimAmount != DEFAULT_SHEET_DIM)) {
+            if (!held.isAlert && (held.predictiveBackTransformed || held.lastDimAmount != held.spec.dim)) {
                 resetSheetPredictiveBackVisuals(held)
             }
         }
@@ -380,34 +406,35 @@ internal class ExactDialogHost(
         }
     }
 
-    private fun dispatchDismissDialog(dialogNode: Int, gen: Int, light: Boolean) {
-        owner.execute {
-            val h = handleProvider()
-            if (h != 0L) {
-                DialogNative.dismissDialog(h, dialogNode, gen, light, nowMsProvider())
-                onDrainOwner()
-            }
+    private fun dispatchDismissDialog(record: PresentedDialog, onSettled: (() -> Unit)? = null) {
+        val spec = record.spec
+        if (spec.routed) {
+            if (record.backPending || hostPaused || awaitingRecoverySync || spec.closedby == 0 ||
+                presented[spec.node] !== record || !isTopmostDialog(spec.node) ||
+                scene.nodes[spec.node]?.inputToken !== spec.mount || scene.entryByNode[spec.node]?.visit != spec.visit
+            ) return
+            record.backPending = true
         }
-    }
-
-    private fun dispatchDismissDialogWithSettle(
-        dialogNode: Int,
-        gen: Int,
-        light: Boolean,
-        onSettled: () -> Unit,
-    ) {
         owner.execute {
             val h = handleProvider()
             if (h != 0L) {
-                DialogNative.dismissDialog(h, dialogNode, gen, light, nowMsProvider())
+                if (spec.routed) Native.back(h, nowMsProvider(), spec.visit)
+                else DialogNative.dismissDialog(h, spec.node, spec.generation, true, nowMsProvider())
+            }
+            val done = {
+                record.backPending = false
+                onSettled?.invoke()
+                Unit
             }
             val settle = onDrainOwnerAndSettle
-            if (settle != null) {
-                settle(onSettled)
+            if (!spec.routed && onSettled == null) {
+                if (h != 0L) onDrainOwner()
+            } else if (settle != null) {
+                settle(done)
             } else {
                 if (h != 0L) onDrainOwner()
                 activity.postOwnerResult {
-                    if (!activity.isFinishing && !activity.isDestroyed) onSettled()
+                    if (!activity.isFinishing && !activity.isDestroyed) done()
                 }
             }
         }
@@ -441,6 +468,7 @@ internal class ExactDialogHost(
             cardHeightPx = h,
             density = density,
             centered = record.spec.kind == 3,
+            baseDim = record.spec.dim,
         )
         card.pivotX = frame.pivotXPx
         card.pivotY = frame.pivotYPx
@@ -450,8 +478,7 @@ internal class ExactDialogHost(
         card.translationY = frame.tyPx
         record.predictiveBackTransformed = true
         if (record.dialog.isShowing && abs(frame.dimAmount - record.lastDimAmount) >= 0.015f) {
-            record.lastDimAmount = frame.dimAmount
-            record.dialog.window?.setDimAmount(frame.dimAmount)
+            record.dim(frame.dimAmount)
         }
     }
 
@@ -467,9 +494,8 @@ internal class ExactDialogHost(
             card.resetPivot()
         }
         record.predictiveBackTransformed = false
-        if (!record.isAlert && record.dialog.isShowing && record.lastDimAmount != DEFAULT_SHEET_DIM) {
-            record.lastDimAmount = DEFAULT_SHEET_DIM
-            record.dialog.window?.setDimAmount(DEFAULT_SHEET_DIM)
+        if (!record.isAlert && record.dialog.isShowing && record.lastDimAmount != record.spec.dim) {
+            record.dim(record.spec.dim)
         }
     }
 
@@ -514,13 +540,13 @@ internal class ExactDialogHost(
 
     /** Parse optional trailing `EXDG` dialog block emitted by `android/hybrid/src/dialogs.rs`. */
     fun applyTail(buf: ByteBuffer) {
-        val decoded = decodeTail(buf) ?: return
-        specs.clear()
-        openOrder.clear()
-        for (row in decoded.first) {
-            specs[row.node] = row
+        decodeTail(buf)?.let { (rows, order) ->
+            specs.clear()
+            openOrder.clear()
+            for (row in rows) specs[row.node] = row
+            openOrder.addAll(order)
         }
-        openOrder.addAll(decoded.second)
+        if (ROUTE_SHEETS) projectRouteSheets(scene, specs, openOrder)
     }
 
     fun sync(darkMode: Boolean) {
@@ -537,6 +563,7 @@ internal class ExactDialogHost(
             if (specs[id]?.open == true) desiredOrder.add(id)
         }
         val desiredSet = desiredOrder.toHashSet()
+        val entering = ROUTE_SHEETS && presented.isEmpty() && desiredOrder.size == 1
 
         for (id in ArrayList(presented.keys)) {
             if (!desiredSet.contains(id)) {
@@ -558,6 +585,7 @@ internal class ExactDialogHost(
             }
             val promptField = isNativeAlert(spec.kind) && hasEditableDescendant(spec.node)
             val keep = held.spec.generation == spec.generation &&
+                held.spec.mount === spec.mount && held.spec.visit == spec.visit && held.spec.rootVisit == spec.rootVisit &&
                 held.isAlert == isNativeAlert(spec.kind) &&
                 (!held.isAlert || (!themeChanged && held.hasPromptField == promptField && sameAlertShape(held.spec, spec)))
             if (!keep) {
@@ -593,8 +621,13 @@ internal class ExactDialogHost(
                 val spec = specs[id] ?: continue
                 val held = presented[id]
                 if (held == null) {
-                    present(spec, darkMode, preservedRestore?.get(id))
+                    present(spec, darkMode, preservedRestore?.get(id), entering)
                 } else {
+                    if (spec.routed && (held.spec.closedby != spec.closedby || held.spec.guarded != spec.guarded)) {
+                        held.predictiveBack?.invalidateActiveSwipe()
+                        resetSheetPredictiveBackVisuals(held)
+                        if (ROUTE_SHEETS) cancelSheetPull(held.sheetCard)
+                    }
                     held.spec = spec
                     if (held.isAlert) {
                         updateAlert(held, spec, darkMode)
@@ -667,12 +700,13 @@ internal class ExactDialogHost(
         return true
     }
 
-    private fun present(spec: DialogSpec, darkMode: Boolean, preserved: PreservedRestore? = null) {
+    private fun present(spec: DialogSpec, darkMode: Boolean, preserved: PreservedRestore?, entering: Boolean) {
+        if (ROUTE_SHEETS) stopSheetExit()
         invalidateSheetsForStacking()
         if (isNativeAlert(spec.kind)) {
             presentAlert(spec, darkMode, preserved)
         } else {
-            presentSheet(spec, darkMode, preserved)
+            presentSheet(spec, darkMode, preserved, entering)
         }
     }
 
@@ -708,7 +742,7 @@ internal class ExactDialogHost(
                     if (record.spec.closedby != 0 &&
                         record.predictiveBack?.phase != SheetPredictiveBackState.Phase.COMMITTING
                     ) {
-                        dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                        dispatchDismissDialog(record)
                     }
                 }
                 true
@@ -744,7 +778,9 @@ internal class ExactDialogHost(
                                 record.cancelRunnable?.let { record.sheetCard.removeCallbacks(it) }
                                 record.cancelRunnable = null
                             }
-                            if (pb.onStarted(edge, !ValueAnimator.areAnimatorsEnabled(), isTopmost && record.spec.closedby != 0)) {
+                            if (ROUTE_SHEETS) cancelSheetPull(record.sheetCard)
+                            val quiet = !ValueAnimator.areAnimatorsEnabled() || (record.spec.routed && (record.spec.closedby != 2 || record.spec.guarded))
+                            if (pb.onStarted(edge, quiet, isTopmost && record.spec.closedby != 0)) {
                                 record.sheetCanvas?.cancelActiveInteractionForPredictiveBack()
                                 applySheetPredictiveBackFrame(record)
                             } else if (!pb.isActive) {
@@ -783,8 +819,8 @@ internal class ExactDialogHost(
                             }
                             record.cancelRunnable = safety
                             record.sheetCard.postDelayed(safety, SHEET_COMMIT_SAFETY_TIMEOUT_MS)
-                            dispatchDismissDialogWithSettle(record.spec.node, record.spec.generation, true) {
-                                if (presented[record.spec.node] !== record) return@dispatchDismissDialogWithSettle
+                            dispatchDismissDialog(record) {
+                                if (presented[record.spec.node] !== record) return@dispatchDismissDialog
                                 if (record.cancelRunnable === safety) {
                                     record.sheetCard.removeCallbacks(safety)
                                     record.cancelRunnable = null
@@ -801,7 +837,7 @@ internal class ExactDialogHost(
                     OnBackInvokedCallback {
                         if (record.backCallbackGen == gen && presented[record.spec.node] === record &&
                             topmostPresentedId() == record.spec.node && record.spec.closedby != 0
-                        ) dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                        ) dispatchDismissDialog(record)
                     }
                 }
         try {
@@ -814,6 +850,7 @@ internal class ExactDialogHost(
     }
 
     private fun detachBackHandler(record: PresentedDialog) {
+        if (ROUTE_SHEETS) cancelSheetPull(record.sheetCard)
         record.backCallbackGen++
         record.cancelRunnable?.let { record.sheetCard?.removeCallbacks(it) }
         record.cancelRunnable = null
@@ -846,7 +883,7 @@ internal class ExactDialogHost(
                     val x = event.x
                     val y = event.y
                     if (x < 0f || y < 0f || x > decor.width || y > decor.height) {
-                        dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                        dispatchDismissDialog(record)
                         return true
                     }
                 }
@@ -973,7 +1010,7 @@ internal class ExactDialogHost(
             restoreAxFocus = restore.axFocus,
         )
         recordRef = record
-        installAlertListeners(dialog, record)
+        installDialogListeners(dialog, record)
         presented[spec.node] = record
         dialog.show()
         installOutsideTouchInterceptor(dialog, record)
@@ -983,24 +1020,30 @@ internal class ExactDialogHost(
         }
     }
 
-    private fun installAlertListeners(dialog: AlertDialog, record: PresentedDialog) {
+    private fun installDialogListeners(dialog: Dialog, record: PresentedDialog) {
         attachBackAndShowListeners(dialog, record)
         dialog.setOnCancelListener {
             if (!record.programmaticDismiss && presented[record.spec.node] === record) {
-                dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                dispatchDismissDialog(record)
             }
         }
         dialog.setOnDismissListener {
             detachBackHandler(record)
-            record.sheetFieldHost?.destroy()
-            record.sheetCanvas?.destroyGestures()
-            if (presented[record.spec.node] === record) {
-                presented.remove(record.spec.node)
-            }
-            notifyAllSurfaceActivity()
-            if (!record.replacedByRecreation) {
-                restoreFocusAfterDismiss(record)
-            }
+            if (ROUTE_SHEETS) releaseSheetCard(record.sheetCard)
+            record.destroySheetNativeViews()
+            finishDismissal(record)
+        }
+    }
+
+    private fun finishDismissal(record: PresentedDialog) {
+        record.sheetFieldHost?.destroy()
+        record.sheetCanvas?.destroyGestures()
+        if (presented[record.spec.node] === record) {
+            presented.remove(record.spec.node)
+        }
+        notifyAllSurfaceActivity()
+        if (!record.replacedByRecreation) {
+            restoreFocusAfterDismiss(record)
         }
     }
 
@@ -1075,23 +1118,27 @@ internal class ExactDialogHost(
         }
     }
 
-    private fun presentSheet(spec: DialogSpec, darkMode: Boolean, preserved: PreservedRestore? = null) {
+    private fun presentSheet(spec: DialogSpec, darkMode: Boolean, preserved: PreservedRestore?, entering: Boolean) {
         val density = activity.resources.displayMetrics.density
-        val dialog = Dialog(activity)
+        val dialog = if (spec.routed) Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar) else Dialog(activity)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setCancelable(false)
         dialog.setCanceledOnTouchOutside(false)
 
-        val card = FieldScrollLayout(activity)
-        card.clipToOutline = true
         lateinit var sheetCanvas: ExactCanvasView
         lateinit var sheetFields: ExactFieldHost
         var recordRef: PresentedDialog? = null
         val isOwnSurfaceActive: () -> Boolean = {
             activityActive && recordRef != null && presented[spec.node] === recordRef && isTopmostDialog(spec.node)
         }
-        val recreatedSameSheet = preserved != null && !preserved.wasAlert && preserved.generation == spec.generation
-        var sheetNativeViews: NativeViewHostSlot? = null
+        val card = if (ROUTE_SHEETS && spec.routed) {
+            newRouteCard(activity, scene, spec, owner, handleProvider, onDrainOwner,
+                { recordRef?.let { isOwnSurfaceActive() && !hostPaused && !awaitingRecoverySync &&
+                    !it.backPending && it.spec.closedby == 2 && it.predictiveBack?.isActive != true } == true },
+                { recordRef?.let { dispatchDismissDialog(it) } })
+        } else FieldScrollLayout(activity)
+        card.clipToOutline = true
+        val recreatedSameSheet = !spec.routed && preserved != null && !preserved.wasAlert && preserved.generation == spec.generation
         sheetCanvas = ExactCanvasView(
             context = activity,
             scene = scene,
@@ -1106,7 +1153,7 @@ internal class ExactDialogHost(
             },
             onLocalScroll = {
                 sheetFields.sync(lastDarkMode)
-                if (EXACT_NATIVE_VIEWS_ENABLED) sheetNativeViews?.syncNativeViewHost()
+                if (EXACT_NATIVE_VIEWS_ENABLED) recordRef?.sheetNativeViewHost?.syncNativeViewHost()
                 onSheetLocalScroll()
             },
         ).apply {
@@ -1139,7 +1186,9 @@ internal class ExactDialogHost(
         )
         recordRef = record
         backdrop.setOnApplyWindowInsetsListener { v, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
+            if (ROUTE_SHEETS && spec.routed) {
+                applySheetInsets(card, v, insets)
+            } else if (Build.VERSION.SDK_INT >= 30) {
                 val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
                 v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
             } else {
@@ -1172,11 +1221,17 @@ internal class ExactDialogHost(
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
+        // PhoneWindow needs its decor before the sheet reads the insets controller.
+        if (ROUTE_SHEETS && spec.routed) {
+            bindRouteCard(card, backdrop, dialog, entering) {
+                if (presented[spec.node] === record) updateSheet(record, record.spec, lastDarkMode, failClosed = false)
+            }
+        }
         dialog.window?.let { win ->
             win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            win.setDimAmount(DEFAULT_SHEET_DIM)
+            win.setDimAmount(if (spec.routed) 0f else spec.dim)
             if (Build.VERSION.SDK_INT >= 30) {
                 @Suppress("DEPRECATION")
                 win.setDecorFitsSystemWindows(false)
@@ -1190,40 +1245,15 @@ internal class ExactDialogHost(
                 record.spec.closedby == 2 &&
                 record.predictiveBack?.phase != SheetPredictiveBackState.Phase.COMMITTING
             ) {
-                dispatchDismissDialog(record.spec.node, record.spec.generation, true)
+                dispatchDismissDialog(record)
             }
         }
-        attachBackAndShowListeners(dialog, record)
-        dialog.setOnCancelListener {
-            if (!record.programmaticDismiss && presented[record.spec.node] === record) {
-                dispatchDismissDialog(record.spec.node, record.spec.generation, true)
-            }
-        }
-        dialog.setOnDismissListener {
-            detachBackHandler(record)
-            if (EXACT_NATIVE_VIEWS_ENABLED) {
-                try {
-                    sheetNativeViews?.onDestroyNativeViewHost()
-                } catch (t: Throwable) {
-                    android.util.Log.w("Exact", "sheet native view destroy failed error=${t::class.java.simpleName}")
-                }
-            }
-            sheetFields.destroy()
-            sheetCanvas.destroyGestures()
-            if (presented[record.spec.node] === record) {
-                presented.remove(record.spec.node)
-            }
-            notifyAllSurfaceActivity()
-            if (!record.replacedByRecreation) {
-                restoreFocusAfterDismiss(record)
-            }
-        }
+        installDialogListeners(dialog, record)
         try {
             if (EXACT_NATIVE_VIEWS_ENABLED) {
-                sheetNativeViews = onCreateSheetNativeViewHost?.invoke(card, sheetCanvas)
-                record.sheetNativeViewHost = sheetNativeViews
-                if (sheetNativeViews != null) {
-                    sheetCanvas.setNativeViewTransformListener { sheetNativeViews?.syncNativeViewHost() }
+                record.sheetNativeViewHost = onCreateSheetNativeViewHost?.invoke(card, sheetCanvas)
+                if (record.sheetNativeViewHost != null) {
+                    sheetCanvas.setNativeViewTransformListener { record.sheetNativeViewHost?.syncNativeViewHost() }
                 }
             }
             presented[spec.node] = record
@@ -1236,16 +1266,11 @@ internal class ExactDialogHost(
                 }
             }
         } catch (t: Throwable) {
-            if (!EXACT_NATIVE_VIEWS_ENABLED) throw t
+            if (!EXACT_NATIVE_VIEWS_ENABLED && !spec.routed) throw t
+            if (ROUTE_SHEETS) releaseSheetCard(card)
             presented.remove(spec.node)
             detachBackHandler(record)
-            if (EXACT_NATIVE_VIEWS_ENABLED) {
-                try {
-                    sheetNativeViews?.onDestroyNativeViewHost()
-                } catch (dt: Throwable) {
-                    android.util.Log.w("Exact", "sheet native view destroy failed error=${dt::class.java.simpleName}")
-                }
-            }
+            record.destroySheetNativeViews()
             sheetFields.destroy()
             sheetCanvas.destroyGestures()
             try {
@@ -1280,8 +1305,9 @@ internal class ExactDialogHost(
             } else {
                 dm.heightPixels
             }
-            val wPx = if (node.width > 0f) ceil(node.width * density).toInt().coerceIn(1, availW) else availW
-            val hPx = if (node.height > 0f) ceil(node.height * density).toInt().coerceIn(1, availH) else (availH * 0.5f).roundToInt().coerceAtLeast(1)
+            val size = if (ROUTE_SHEETS) routeSize(card, node, availW, availH) else null
+            val wPx = size?.first ?: if (node.width > 0f) ceil(node.width * density).toInt().coerceIn(1, availW) else availW
+            val hPx = size?.second ?: if (node.height > 0f) ceil(node.height * density).toInt().coerceIn(1, availH) else (availH * 0.5f).roundToInt().coerceAtLeast(1)
             val gravity = if (spec.kind == 3) Gravity.CENTER else (Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             if (wPx != record.lastCardW || hPx != record.lastCardH || gravity != record.lastCardGravity) {
                 val lp = (card.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(wPx, hPx)
@@ -1298,12 +1324,12 @@ internal class ExactDialogHost(
             val surfaceBg = if (hasOwnBg) {
                 Color.TRANSPARENT
             } else {
-                themeState.sheetSurfaceArgb(darkMode)
+                themeState.sheetSurfaceArgb(darkMode, spec.routed)
             }
             val topRadiusPx = if (node.radiusTL > 0f || node.radiusTR > 0f) {
                 maxOf(node.radiusTL, node.radiusTR) * density
             } else {
-                20f * density
+                (if (spec.routed) 28f else 20f) * density
             }
             val bottomRadiusPx = if (spec.kind == 3) topRadiusPx else 0f
             if (surfaceBg != record.lastSurfaceBg || topRadiusPx != record.lastTopRadius || bottomRadiusPx != record.lastBottomRadius) {
@@ -1333,7 +1359,7 @@ internal class ExactDialogHost(
                 record.cancelRunnable?.let { record.sheetCard?.removeCallbacks(it) }
                 record.cancelRunnable = null
                 pb.invalidateActiveSwipe()
-                if (record.predictiveBackTransformed || record.lastDimAmount != DEFAULT_SHEET_DIM) {
+                if (record.predictiveBackTransformed || record.lastDimAmount != record.spec.dim) {
                     resetSheetPredictiveBackVisuals(record)
                 }
             } else if (pb.isActive) {
@@ -1356,16 +1382,16 @@ internal class ExactDialogHost(
                 }
             }
         }
+        if (ROUTE_SHEETS) releaseSheetCard(held.sheetCard)
         held.programmaticDismiss = true
         detachBackHandler(held)
         // Synchronously destroy sheet native views before Dialog.dismiss() posts OnDismissListener,
         // ensuring ExactNativeInstance.destroy() precedes ExactModule.destroy() and sheet recreation.
-        if (EXACT_NATIVE_VIEWS_ENABLED) {
-            try {
-                held.sheetNativeViewHost?.onDestroyNativeViewHost()
-            } catch (t: Throwable) {
-                android.util.Log.w("Exact", "sheet native view destroy failed error=${t::class.java.simpleName}")
-            }
+        held.destroySheetNativeViews()
+        if (ROUTE_SHEETS && holdSheetWindow(held.dialog, held.sheetCard)) {
+            held.dialog.setOnDismissListener(null)
+            finishDismissal(held)
+            return
         }
         if (held.dialog.isShowing) {
             try {
@@ -1379,6 +1405,7 @@ internal class ExactDialogHost(
     }
 
     private fun dismissAll() {
+        if (ROUTE_SHEETS) stopSheetExit()
         for (id in ArrayList(presented.keys)) {
             dismissProgrammatically(id)
         }
@@ -1386,6 +1413,7 @@ internal class ExactDialogHost(
 
     internal companion object {
         const val ENABLED: Boolean = true
+        const val ROUTED_WINDOWS = ROUTE_SHEETS
         const val DIALOG_TAIL_MAGIC: Int = 0x45584447
         const val DESTRUCTIVE_ENABLED_COLOR: Int = 0xFFD32F2F.toInt()
         const val DESTRUCTIVE_DISABLED_COLOR: Int = 0x61D32F2F

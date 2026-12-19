@@ -92,6 +92,9 @@ fn from_plan(
                 "plan uses node.Image, which requires --cfg exact_canvas_images on android/hybrid";
             exact_video => exact_core_link::plan_uses_video,
                 "plan uses node.Video, which requires --cfg exact_video on android/hybrid";
+            any(not(target_os = "android"), all(exact_native, exact_dialogs, exact_route_sheets))
+                => exact_core_link::plan_uses_route_sheets,
+                "Android modal routes require the selected sheet presenter";
             all(exact_native, exact_date_input) => exact_core_plan::needs_date_picker,
                 "date inputs require --cfg exact_native --cfg exact_date_input";
             exact_dialogs => exact_core_link::plan_uses_dialogs,

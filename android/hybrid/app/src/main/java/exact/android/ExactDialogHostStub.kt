@@ -4,6 +4,15 @@ import android.widget.FrameLayout
 import exact.android.images.ImageStore
 import java.nio.ByteBuffer
 
+typealias RouteNode = RefreshNode
+
+internal fun ExactDialogHost.prepareSheetExit(
+    page: ExactCanvasView, next: Long, generation: Int, whole: Boolean,
+): (() -> Unit)? = null
+internal var SceneNode.sheetLayer: Int
+    get() = 0
+    set(value) {}
+
 /**
  * Zero-cost dialog host stub compiled into Android APKs that declare no `<dialog>` / alertdialog
  * nodes (`P9`). Replaced by `dialogs/ExactDialogHost.kt` when `--has-dialogs` is `1`.
@@ -51,5 +60,6 @@ internal class ExactDialogHost(
 
     internal companion object {
         const val ENABLED: Boolean = false
+        const val ROUTED_WINDOWS = false
     }
 }

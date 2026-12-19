@@ -362,7 +362,7 @@ internal fun punchNativeViewDescendantsGeometry(
     }
     for (cid in container.children) {
         val child = scene.nodes[cid] ?: continue
-        val excluded = child.isCovered ||
+        val excluded = child.coveredForPaint ||
             (child.isDialogRoot && rootOverride != child.id) ||
             child.opacity <= 0f ||
             (hiddenReorderRowId != 0 && child.id == hiddenReorderRowId)
@@ -558,7 +558,7 @@ internal fun collectNativeViewPaintOrderGeometry(
         val depth = stackDepths[sp]
         if (depth > MAX_SCENE_DEPTH) continue
         val n = scene.nodes[id] ?: continue
-        val excluded = n.isCovered ||
+        val excluded = n.coveredForPaint ||
             (n.isDialogRoot && rootOverride != id) ||
             n.opacity <= 0f ||
             (hiddenReorderRowId != 0 && id == hiddenReorderRowId)
@@ -582,7 +582,8 @@ internal fun collectNativeViewPaintOrderGeometry(
 /**
  * Project a `KIND_NATIVE_VIEW` node through ancestor transforms, center pivots, scroll offsets,
  * and clips matching `ExactCanvasView`. Uses `node.inert` directly from `Snapshot::authored_inert(id)`
- * so active modal sheets escape authored inert ancestors; cover-root `isCovered` returns `null`.
+ * so active modal sheets escape authored inert ancestors. Native content behind a routed
+ * sheet remains visible but cannot receive touch or accessibility focus.
  */
 internal fun projectNativeViewGeometryCore(
     scene: SceneState,
@@ -594,7 +595,7 @@ internal fun projectNativeViewGeometryCore(
     transformFor: (Int) -> GestureController.TransformState? = { null },
 ): NativeViewProjection? {
     val unprojectable = node.kind != KIND_NATIVE_VIEW ||
-        node.isCovered ||
+        node.coveredForPaint ||
         (node.isDialogRoot && rootOverride != node.id) ||
         (hiddenReorderRowId != 0 && node.id == hiddenReorderRowId) ||
         node.opacity <= 0f ||
@@ -606,9 +607,9 @@ internal fun projectNativeViewGeometryCore(
     if (effH <= 0f) return null
     var effAlpha = node.opacity * (gtSelf?.opacity ?: 1f)
     if (effAlpha <= 0f) return null
-    val isInert = node.inert
+    var isInert = node.inert || node.isCovered
     val isDisabled = node.isDisabled
-    var isAxHidden = scene.isEffectivelyAxHidden(node.id)
+    var isAxHidden = node.isCovered || scene.isEffectivelyAxHidden(node.id)
 
     val chain = IntArray(MAX_SCENE_DEPTH)
     var depth = 0
@@ -616,7 +617,11 @@ internal fun projectNativeViewGeometryCore(
     var pid = if (rootOverride != 0 && node.id == rootOverride) 0 else node.parentId
     while (pid != 0 && depth < MAX_SCENE_DEPTH) {
         val p = scene.nodes[pid] ?: return null
-        if (p.isCovered || p.opacity <= 0f || (hiddenReorderRowId != 0 && pid == hiddenReorderRowId)) return null
+        if (p.isCovered) {
+            isInert = true
+            isAxHidden = true
+        }
+        if (p.coveredForPaint || p.opacity <= 0f || (hiddenReorderRowId != 0 && pid == hiddenReorderRowId)) return null
         if (rootOverride != 0 && pid == rootOverride) {
             val pgt = transformFor(pid)
             effAlpha *= p.opacity * (pgt?.opacity ?: 1f)
@@ -843,7 +848,7 @@ internal fun computeUnderlayStackZ(
     fun walk(id: Int, allowDialogRoot: Boolean, depth: Int) {
         if (depth >= MAX_SCENE_DEPTH || !visited.add(id)) return
         val n = scene.nodes[id] ?: return
-        if (n.isCovered || (n.isDialogRoot && !allowDialogRoot)) return
+        if (n.coveredForPaint || (n.isDialogRoot && !allowDialogRoot)) return
         if (n.kind == KIND_VIDEO || n.kind == KIND_NATIVE_VIEW) {
             ordered.add(id)
         }

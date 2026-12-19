@@ -20,7 +20,10 @@ class ExactThemeState : RefreshTheme() {
 
     fun safeAreaArgb(dark: Boolean): Int = if (dark) Color.BLACK else Color.WHITE
 
-    fun sheetSurfaceArgb(dark: Boolean): Int = if (dark) 0xFF1C1B1F.toInt() else 0xFFFFFFFF.toInt()
+    fun sheetSurfaceArgb(dark: Boolean, routed: Boolean): Int {
+        if (routed) return if (dark) 0xFF1D1B20.toInt() else 0xFFF7F2FA.toInt()
+        return if (dark) 0xFF1C1B1F.toInt() else 0xFFFFFFFF.toInt()
+    }
 
     fun onSurfaceArgb(dark: Boolean): Int = if (dark) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt()
 }

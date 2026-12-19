@@ -1068,6 +1068,7 @@ class ExactActivity : WakeActivity() {
                 if (::dialogHost.isInitialized) dialogHost.syncAccessibilityTrackingBeforeDelta()
                 val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
                 if (ExactPredictiveBack.ENABLED) canvasView.beforePageChange(pageTop, gen, whole)
+                val exit = if (ExactDialogHost.ROUTED_WINDOWS) dialogHost.prepareSheetExit(canvasView, pageTop, gen, whole) else null
                 var applied = try {
                     scene.applyDelta(delta)
                     true
@@ -1127,6 +1128,7 @@ class ExactActivity : WakeActivity() {
                     if (ExactPredictiveBack.ENABLED) {
                         canvasView.afterPageChange(::dialogHost.isInitialized && dialogHost.hasOpenDialog())
                     }
+                    exit?.invoke()
                     canvasView.onSceneUpdated()
                     if (CANVAS_REVEALS) {
                         val surface = if (::dialogHost.isInitialized) dialogHost.scrollSurface(canvasView) else canvasView

@@ -66,7 +66,7 @@ const val OPAQUE_OPACITY_THRESHOLD = 0.99f
 // matching the Contract parser's 256-level nesting ceiling.
 const val MAX_SCENE_DEPTH = 256
 
-class SceneNode(var id: Int) : RefreshNode() {
+class SceneNode(var id: Int) : RouteNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
     var role: Int = 0
@@ -216,7 +216,8 @@ class SceneNode(var id: Int) : RefreshNode() {
     val isAxExpanded: Boolean get() = (flags and FLAG_AX_EXPANDED) != 0
     val isAxHidden: Boolean get() = (flags and FLAG_AX_HIDDEN) != 0
     val isCovered: Boolean get() = (flags and FLAG_COVERED) != 0
-    val isDialogRoot: Boolean get() = (flags and FLAG_DIALOG_ROOT) != 0
+    internal val coveredForPaint: Boolean get() = isCovered && !(ExactDialogHost.ROUTED_WINDOWS && sheetLayer != 0)
+    val isDialogRoot: Boolean get() = (flags and FLAG_DIALOG_ROOT) != 0 || (ExactDialogHost.ROUTED_WINDOWS && sheetLayer == 1)
     val isAxLiveOff: Boolean get() = (flags and FLAG_AX_LIVE_OFF) == FLAG_AX_LIVE_OFF
     val isAxLivePolite: Boolean get() = (flags and FLAG_AX_LIVE_OFF) == FLAG_AX_LIVE_POLITE
     val isAxLiveAssertive: Boolean get() = (flags and FLAG_AX_LIVE_OFF) == FLAG_AX_LIVE_ASSERTIVE
@@ -236,6 +237,7 @@ class SceneNode(var id: Int) : RefreshNode() {
         if (CANVAS_REFRESH) retireRefresh()
         layoutSample = null
         inputToken = null
+        if (ExactDialogHost.ROUTED_WINDOWS) sheetLayer = 0
         id = newId
         generation = 0; kind = KIND_BOX; role = 0; flags = 0; parentId = 0
         x = 0f; y = 0f; width = 0f; height = 0f
@@ -1145,6 +1147,7 @@ class SceneState : CanvasPanState() {
         } else {
             null
         }
+        if (ExactDialogHost.ROUTED_WINDOWS) for (entry in entries) nodes[entry.nodeId]?.sheetLayer = 0
         entries.clear()
         entryByNode.clear()
         if (buf.remaining() >= 4) {
