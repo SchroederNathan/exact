@@ -490,7 +490,7 @@ pub(super) fn require_presenters(
         return Err("Select the native UIKit transform presenter, use a literal z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
     }
     if scene.is_none() && host != Some(AdmissionHost::UIKit) {
-        if super::plan_uses_refresh(p) {
+        if host != Some(AdmissionHost::AndroidCanvas) && super::plan_uses_refresh(p) {
             return Err(
                 "pull-to-refresh (`refresh=` / `refreshing=`) requires a native Table::Refresh presenter"
                     .into(),

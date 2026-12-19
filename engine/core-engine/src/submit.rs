@@ -607,6 +607,12 @@ where
         ExternalHrefOutcome::NotExternal
     }
 
+    /// Whether this construction needs a host presenter for the refresh table.
+    #[cfg(exact_native)]
+    pub fn uses_refresh(&self) -> bool {
+        self.view.sites.refresh
+    }
+
     #[cfg(exact_native)]
     pub(super) fn validate_native_payload(
         &self,
@@ -655,7 +661,12 @@ where
         };
         let accepts = self.session.as_ref().is_some_and(|s| {
             let site = self.view.sites.site(s.core(), id);
-            site.is_some_and(|(kind, _)| kind == Kind::Scroll) && s.handler(id, event).is_some()
+            site.is_some_and(|(kind, _)| kind == Kind::Scroll)
+                && s.handler(id, event).is_some()
+                // The previous turn may already have set busy while its revision is withheld.
+                && (event != EventKind::Refresh || s.reader().get(id).is_some_and(|row| {
+                    row.properties.flag(PropId::Refreshing as u16) != Some(true)
+                }))
         });
         if !accepts {
             return Verdict::Dropped;
