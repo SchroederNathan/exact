@@ -75,9 +75,11 @@ private final class ResultPane: UIViewController {
     }
   }
 
-  func retire() {
+  func retire(_ scene: Snapshot, _ geometry: inout [UInt32]) {
     detach()
-    guard root != 0, let host else { return }
+    guard root != 0 else { return }
+    if scene.node(root) != nil { geometry.append(root) }
+    guard let host else { return }
     let id = ExactContentOwnerId(node: root, generation: generation)
     DispatchQueue.main.async { [weak host] in
       guard let host, let session = host.session,
@@ -93,11 +95,8 @@ private final class ResultPane: UIViewController {
     obscured = nil
     if let nav = parent as? UINavigationController {
       let pages =
-        host?.snapshot?.entries.compactMap { entry -> UIViewController? in
-          guard entry.outlet == outlet, entry.column == 1, entry.modal_group == 0 else {
-            return nil
-          }
-          return host?.controllers[entry.visit]
+        host?.snapshot?.entries.compactMap {
+          isDetail($0) ? host?.controllers[$0.visit] : nil
         } ?? []
       let stack = pages.isEmpty ? blank.map { [$0] } ?? [] : pages
       let front = nav.topViewController === self
@@ -117,29 +116,24 @@ private final class ResultPane: UIViewController {
     removeFromParent()
   }
 
-  var detail: ExactSceneEntry? {
-    host?.snapshot?.entries.last {
-      $0.outlet == outlet && $0.column == 1 && $0.modal_group == 0
-    }
+  private func isDetail(_ entry: ExactSceneEntry) -> Bool {
+    entry.outlet == outlet && entry.column == 1 && entry.modal_group == 0
   }
 
+  var detail: ExactSceneEntry? { host?.snapshot?.entries.last(where: isDetail) }
+
   func layout(_ frames: [CGRect]) {
-    guard let host, let source, let search else {
-      detach()
-      return
-    }
+    guard let host, let source, let search else { return detach() }
     // Dismissal can finish while UIKit still owns the outgoing view.
     // Keep the subtree offscreen until the next presentation.
     guard search.isActive else {
       base = nil
-      detach()
-      return
+      return detach()
     }
     let top = detail?.visit ?? 0
     if base == nil { base = top }
     guard root != 0, source.navigationController?.topViewController === source else {
-      detach()
-      return
+      return detach()
     }
     let projected = frames.count == 2
     let secondary = projected ? host.splitColumnNav(outlet, 1) : nil
@@ -149,27 +143,22 @@ private final class ResultPane: UIViewController {
     {
       if show {
         if parent !== secondary { detach() }
-        if secondary.topViewController !== self {
-          blank = top == 0 ? secondary.topViewController : nil
-          priorBar = (secondary.navigationBar.prefersLargeTitles, secondary.isNavigationBarHidden)
-          navigationItem.title = NSLocalizedString(
-            "Search Results", comment: "Title of the search detail column")
-          navigationItem.largeTitleDisplayMode = .always
-          view.isHidden = false
-          view.layer.zPosition = 0
-          secondary.navigationBar.prefersLargeTitles = true
-          secondary.setViewControllers([self], animated: false)
-          secondary.setNavigationBarHidden(false, animated: false)
-          report()
-        }
-        return
+        guard secondary.topViewController !== self else { return }
+        blank = top == 0 ? secondary.topViewController : nil
+        priorBar = (secondary.navigationBar.prefersLargeTitles, secondary.isNavigationBarHidden)
+        navigationItem.title = NSLocalizedString(
+          "Search Results", comment: "Title of the search detail column")
+        navigationItem.largeTitleDisplayMode = .always
+        view.isHidden = false
+        view.layer.zPosition = 0
+        secondary.navigationBar.prefersLargeTitles = true
+        secondary.setViewControllers([self], animated: false)
+        secondary.setNavigationBarHidden(false, animated: false)
+        return report()
       }
       if parent === secondary { return }
     }
-    guard let owner = projected ? host.hostViewController() : source else {
-      detach()
-      return
-    }
+    guard let owner = projected ? host.hostViewController() : source else { return detach() }
     let container: UIView = projected ? host : owner.view
     let frame = projected ? frames[1] : container.bounds
     let moved = parent !== owner || view.frame != frame
@@ -215,7 +204,7 @@ private final class ResultPane: UIViewController {
 
 @MainActor
 private final class SearchPanes {
-  private static let key = unsafeBitCast(SearchPanes.self, to: UnsafeRawPointer.self)
+  static let key = unsafeBitCast(SearchPanes.self, to: UnsafeRawPointer.self)
   var panes: [UInt64: ResultPane] = [:]
   var roots: [UInt32: ResultPane] = [:]
 
@@ -223,56 +212,50 @@ private final class SearchPanes {
     objc_getAssociatedObject(host, key) as? SearchPanes
   }
 
-  static func bind(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {
-    let state = installed(host) ?? SearchPanes()
-    var old = state.panes
-    state.panes.removeAll(keepingCapacity: true)
-    state.roots.removeAll(keepingCapacity: true)
-    for entry in scene.entries where entry.column == 0 && entry.modal_group == 0 {
-      guard let source = host.controllers[entry.visit],
-        let search = source.navigationItem.searchController,
-        let chrome: ExactSceneChrome = scene.row(entry.node, .chrome),
-        let row = scene.children(chrome.header).compactMap({ id -> ExactSceneChromeItem? in
-          guard let item: ExactSceneChromeItem = scene.row(id, .chromeitem),
-            item.route == entry.node, item.flags & 4 != 0
-          else { return nil }
-          return item
-        }).first
-      else { continue }
-      let root = row.results
-      let generation = scene.node(root)?.generation ?? 0
-      let pane: ResultPane
-      if let previous = old[entry.visit], previous.source === source, previous.search === search,
-        previous.route == entry.node, previous.outlet == entry.outlet
-      {
-        old[entry.visit] = nil
-        pane = previous
-      } else {
-        pane = ResultPane(host, source, search, entry)
-      }
-      // The search owns the selection even while its list is absent or replaced.
-      if pane.root != root || pane.generation != generation {
-        pane.retire()
-        if pane.root != 0 && scene.node(pane.root) != nil { geometry.append(pane.root) }
-        pane.root = root
-        pane.generation = generation
-        if root != 0 { geometry.append(root) }
-      }
-      state.panes[entry.visit] = pane
-      if root != 0 { state.roots[root] = pane }
-    }
-    for pane in old.values {
-      pane.retire()
-      if pane.root != 0 && scene.node(pane.root) != nil { geometry.append(pane.root) }
-    }
-    objc_setAssociatedObject(
-      host, key, state.panes.isEmpty ? nil : state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    if !state.panes.isEmpty || !old.isEmpty { host.layoutEntries() }
-  }
-
   func frames(_ host: SessionView) -> [CGRect] {
     FoldHost.columnFrames(session: host.session, activeCols: [0, 1], height: host.bounds.height)
   }
+}
+
+@MainActor
+func bindSearchPanes(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {
+  let state = SearchPanes.installed(host) ?? SearchPanes()
+  var old = state.panes
+  state.panes.removeAll(keepingCapacity: true)
+  state.roots.removeAll(keepingCapacity: true)
+  for entry in scene.entries where entry.column == 0 && entry.modal_group == 0 {
+    guard let source = host.controllers[entry.visit],
+      let search = source.navigationItem.searchController,
+      let chrome: ExactSceneChrome = scene.row(entry.node, .chrome),
+      let row = scene.children(chrome.header)
+        .compactMap({ scene.row($0, .chromeitem) as ExactSceneChromeItem? })
+        .first(where: { $0.route == entry.node && $0.flags & 4 != 0 })
+    else { continue }
+    let root = row.results
+    let generation = scene.node(root)?.generation ?? 0
+    let pane: ResultPane
+    if let previous = old[entry.visit], previous.source === source, previous.search === search,
+      previous.route == entry.node, previous.outlet == entry.outlet
+    {
+      old[entry.visit] = nil
+      pane = previous
+    } else {
+      pane = ResultPane(host, source, search, entry)
+    }
+    // The search owns the selection even while its list is absent or replaced.
+    if pane.root != root || pane.generation != generation {
+      pane.retire(scene, &geometry)
+      pane.root = root
+      pane.generation = generation
+      if root != 0 { geometry.append(root) }
+    }
+    state.panes[entry.visit] = pane
+    if root != 0 { state.roots[root] = pane }
+  }
+  for pane in old.values { pane.retire(scene, &geometry) }
+  objc_setAssociatedObject(
+    host, SearchPanes.key, state.panes.isEmpty ? nil : state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  if !state.panes.isEmpty || !old.isEmpty { host.layoutEntries() }
 }
 
 @MainActor
@@ -309,11 +292,6 @@ func replacedSearchRoot(_ host: SessionView, _ scene: Snapshot) -> Bool {
 }
 
 @MainActor
-func bindSearchPanes(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {
-  SearchPanes.bind(host, scene, &geometry)
-}
-
-@MainActor
 func searchScrollRoute(_ view: UIView) -> UInt32? {
   guard let pane = view.next as? ResultPane, pane.viewIfLoaded === view else { return nil }
   return pane.route
@@ -330,15 +308,11 @@ func resultParent(_ host: SessionView, _ id: UInt32) -> UIView? {
 @MainActor
 func coveredSearchRoots(_ host: SessionView) -> Set<UInt32>? {
   guard let state = SearchPanes.installed(host), !state.roots.isEmpty else { return nil }
-  var covered = Set<UInt32>()
-  for (id, pane) in state.roots {
-    if !pane.visible {
-      covered.insert(id)
-    } else if pane.parent !== pane.source, let detail = pane.detail {
-      covered.insert(detail.node)
-    }
-  }
-  return covered
+  return Set(
+    state.roots.lazy.compactMap { id, pane in
+      if !pane.visible { return id }
+      return pane.parent !== pane.source ? pane.detail?.node : nil
+    })
 }
 
 @MainActor
@@ -350,8 +324,7 @@ func layoutSearchPanes(_ host: SessionView) {
 
 @MainActor
 func reportSearchOwners(_ host: SessionView) {
-  guard let state = SearchPanes.installed(host) else { return }
-  for pane in state.roots.values { pane.report() }
+  SearchPanes.installed(host)?.roots.values.forEach { $0.report() }
 }
 
 @MainActor

@@ -248,15 +248,13 @@ func floatingSearchEditor(_ nav: UINavigationController) -> UIView? {
     let editor = search.events.editor, let root = nav.viewIfLoaded,
     searchFieldOwner(editor) != nil
   else { return nil }
-  var current: UIView? = editor
-  while let view = current {
+  for view in sequence(first: editor as UIView, next: \.superview) {
     if view === nav.navigationBar || view.isHidden || view.accessibilityElementsHidden
       || view.alpha <= 0.01
     {
       return nil
     }
     if view === root { return editor }
-    current = view.superview
   }
   return nil
 }
@@ -288,14 +286,12 @@ func preserveSidebarEdit(_ primary: UINavigationController) {
   else { return }
   let text = field.text
   // UIKit can replace the toolbar field. Positions belong to their original input.
+  func offset(_ point: UITextPosition) -> Int {
+    field.offset(from: field.beginningOfDocument, to: point)
+  }
   let selection =
     field.markedTextRange == nil
-    ? field.selectedTextRange.map { range in
-      (
-        field.offset(from: field.beginningOfDocument, to: range.start),
-        field.offset(from: field.beginningOfDocument, to: range.end)
-      )
-    } : nil
+    ? field.selectedTextRange.map { (offset($0.start), offset($0.end)) } : nil
   DispatchQueue.main.async { [weak primary, weak search, weak host, weak window] in
     guard let window, window.isKeyWindow, !window.isHidden,
       window.windowScene?.activationState != .background,
