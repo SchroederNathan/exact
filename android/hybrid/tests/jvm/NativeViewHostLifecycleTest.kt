@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
 import exact.android.NativeViewHostTest.addNode
+import exact.android.images.CachedImage
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
@@ -250,6 +251,7 @@ internal object NativeViewHostLifecycleTest {
         requireEquals(false, offContainer.interceptHoverForDisabledProxy, "hidden container does not intercept proxy hover")
 
         // Verify fail-closed setProps throws out of publishScene and resets scene/retires bindings.
+        val image = CachedImage(scene, canvasView.images)
         mod.failNextSetProps = true
         val err2 = host.publishScene(
             rev = 2L,
@@ -263,10 +265,11 @@ internal object NativeViewHostLifecycleTest {
             },
             onSyncDialogs = {},
         )
-        requireTrue(err2 != null) { "throwing setProps fails publishScene closed" }
+        requireTrue(err2 != null && !mod.failNextSetProps) { "throwing setProps fails publishScene closed" }
         requireEquals(2, mod.destroyCount, "failed publishScene resets scene and destroys live instances")
         requireEquals(1, rootLayout.childCount, "reset removes native containers from rootLayout")
         requireEquals(0, canvasView.hardwareLayerAcquireCount, "hardware layer released after reset")
+        image.checkRecovery(host)
 
         // Sheet host shares module and cleanly unregisters accessibility listener on destroy.
         val sheetCard = FrameLayout(ctx)

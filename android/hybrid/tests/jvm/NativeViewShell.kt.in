@@ -1,6 +1,16 @@
 package exact.android
 import kotlin.math.abs
-internal const val IMAGE_EVENTS = false
+import exact.android.images.ImageStore
+
+// The cached-result fixture settles the UI callback directly. It never posts to the engine.
+internal class OwnerGate {
+    external fun post(block: Runnable): Boolean
+}
+internal object Native {
+    external fun hasPendingRevision(handle: Long): Boolean
+    external fun nativeEvent(handle: Long, revision: Long, node: Int, generation: Int, kind: Int, value: String, nowMs: Long): Boolean
+}
+
 internal const val PAGE_ARTWORK = true
 abstract class RouteNode : RefreshNode() {
     internal var sheetLayer = 0
@@ -36,6 +46,7 @@ internal fun GestureController.TransformState?.heightOr(layoutHeight: Float): Fl
     return if (sampled.isFinite() && sampled >= 0f) sampled else layoutHeight
 }
 class ExactCanvasView(context: android.content.Context) : android.view.View(context) {
+    @JvmField internal val images = ImageStore()
     class ScrollAxisLock(val nodeId: Int, val axis: Int)
     class ScrollStepResult(val nextX: Float, val nextY: Float)
     var renderRootOverride: Int = 0

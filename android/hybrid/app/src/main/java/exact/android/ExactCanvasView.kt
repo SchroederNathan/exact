@@ -29,7 +29,7 @@ class ExactCanvasView(
     context: Context,
     internal val scene: SceneState,
     private val measurer: TextMeasurer,
-    private val images: ImageStore,
+    @field:JvmSynthetic @JvmField internal val images: ImageStore,
     private val vectors: ExactVectorRenderer,
     private val themeState: ExactThemeState,
     private val onPress: (Long, Int, Int) -> Unit,

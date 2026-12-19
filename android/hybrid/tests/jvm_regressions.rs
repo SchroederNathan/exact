@@ -196,6 +196,7 @@ fn remove_unused_stubs(jdk: &tools::Jdk, classes: &Path, native_views: bool) {
     if native_views {
         hosts.extend([
             "exact.android.NativeHandoff",
+            "exact.android.ExactNativeViewHost",
             "exact.android.ExactNativeContainer",
         ]);
     }

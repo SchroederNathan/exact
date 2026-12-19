@@ -344,6 +344,7 @@ internal class ExactNativeViewHost private constructor(
                     android.util.Log.e("Exact", formatNativeViewErrorLog("scene", "publish", t))
                     discardPendingEvents()
                     try {
+                        if (IMAGE_EVENTS) canvasView.images.suspendImageEvents()
                         scene.resetOnDecodeFailure()
                     } finally {
                         if (!hadModuleBefore) {
