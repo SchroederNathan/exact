@@ -580,6 +580,16 @@ refuse lost matches by name, and the ordinary replay names new matches.
   lets an item with a zero basis keep a zero client height even when its
   content needs an 18 px line.
 
+  In an auto-sized inline flex row, a single vertical item can supply
+  the row's width from its line height. Require automatic sizes, no size
+  limits or borders, and mixed text orientation. The run must fit the
+  [fallback inline size](https://www.w3.org/TR/css-writing-modes-4/#orthogonal-flows)
+  of 600 px. Use a positive whole-pixel line height. For example, one
+  22 px line gives the row a width of 22 px. A height limit could wrap
+  the text and double the width. Adjacent rows can contain an empty
+  vertical item of fixed dimensions. Check only widths. The browser
+  replay also compares heights, so shortening the run must fail replay.
+
   A literal `.style.fontSize` assignment can resize verified Ahem text between
   checks. The browser reading preserves inherited sizes and unitless line
   heights so the same script resizes descendants. The layout transaction

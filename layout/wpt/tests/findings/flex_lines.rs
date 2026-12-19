@@ -91,3 +91,53 @@ fn an_indefinite_stretch_minimum_does_not_raise_a_zero_flex_basis() {
         refuse(&dependent, CHECK, "font");
     }
 }
+
+#[test]
+fn a_vertical_line_supplies_the_intrinsic_width_of_a_flex_row() {
+    for (tag, mode) in [("div", "vertical-lr"), ("span", "vertical-rl")] {
+        let page = format!(
+            r#"<div id="t" style="display:inline-flex" data-expected-width="22">
+              <{tag} style="writing-mode:{mode};line-height:22px"
+                   data-expected-width="22">Some text</{tag}>
+            </div>"#
+        );
+        admit(&page, CHECK);
+        let wider = page.replace("22px", "36px");
+        assert!(matches!(fixture(&wider, CHECK, HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "36"));
+        for dependent in [
+            page.replace("22px", "22px;height:30px"),
+            page.replace("22px", "22px;max-height:30px"),
+            page.replace("22px", "22px;aspect-ratio:1"),
+            page.replace("22px", "normal"),
+            page.replace("inline-flex", "inline-flex;height:30px"),
+            page.replace("inline-flex", "inline-flex;flex-direction:column"),
+            page.replace("inline-flex", "inline-flex;flex-wrap:wrap"),
+            page.replace("Some text", "Some <span>text</span>"),
+            page.replace("Some text", &"Word ".repeat(9)),
+            page.replace("expected-width", "expected-height"),
+            page.replace("expected-width", "offset-x"),
+        ] {
+            refuse(&dependent, CHECK, "font");
+        }
+    }
+}
+
+#[test]
+fn adjacent_rows_keep_each_vertical_items_own_width() {
+    let page = r#"<div id="log"></div>
+        <div class="row" style="display:inline-flex" data-expected-width="37">
+          <div style="writing-mode:vertical-lr;width:37px;height:60px"></div>
+        </div>
+        <div class="row" style="display:inline-flex" data-expected-width="21">
+          <span style="writing-mode:vertical-rl;line-height:21px">Text</span>
+        </div>"#;
+    let check = "<script>checkLayout('.row')</script>";
+    admit(page, check);
+    refuse(&page.replace("height:60px", "height:auto"), check, "font");
+    refuse(
+        &page.replace("</span>", "</span><div></div>"),
+        check,
+        "font",
+    );
+}
