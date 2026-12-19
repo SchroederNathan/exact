@@ -635,6 +635,8 @@ component App:
         }
         if apple || host == AdmissionHost::AndroidCanvas {
             expected.extend(pan.map(String::from));
+        }
+        if apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
         } else {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
