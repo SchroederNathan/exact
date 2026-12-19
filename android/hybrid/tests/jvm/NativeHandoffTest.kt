@@ -139,6 +139,7 @@ internal object NativeHandoffTest {
         failedPublicationDuringContact()
         stationaryReleaseAfterRelocation()
         fieldInOffsetSheet()
+        nativeInMovingSheet()
     }
 
     private fun splitStreams() {
@@ -248,6 +249,29 @@ internal object NativeHandoffTest {
                 check(events.drop(1) == tail) { "Recovery ($change, $policy) sent $events" }
             }
         }
+    }
+
+    private fun nativeInMovingSheet() {
+        val f = Fixture(Context())
+        val canvas = f.canvas
+        canvas.setScreenLocForTest(100, 600)
+        f.route.begin()
+        canvas.setScreenLocForTest(80, 530)
+        val received = ArrayList<Pair<Float, Float>>()
+        canvas.nativeTouch = { origin, event ->
+            check(origin == f.child.id && event.rawX == 110f && event.rawY == 620f)
+            received.add(event.x to event.y)
+        }
+        fun forward(action: Int) {
+            val event = MotionEvent.obtain(1L, 20L, action, 110f, 620f, 0)
+            check(f.route.forward(event))
+            check(event.x == 110f && event.y == 620f)
+            event.recycle()
+        }
+        // A stationary finger is outside the 60 px native view after the sheet moves.
+        forward(MotionEvent.ACTION_DOWN)
+        forward(MotionEvent.ACTION_MOVE)
+        check(received == listOf(10f to 20f, 30f to 90f)) { received }
     }
 
     private fun fieldInOffsetSheet() {

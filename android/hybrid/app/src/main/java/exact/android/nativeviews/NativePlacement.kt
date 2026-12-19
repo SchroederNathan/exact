@@ -3,6 +3,7 @@ package exact.android
 import android.content.Context
 import android.graphics.Rect
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
@@ -71,6 +72,7 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
                 (node.motion?.policy ?: 0) == policy && node.canScrollX == horizontal && node.canScrollY == vertical
     }
 
+    private val canvasOrigin = IntArray(2)
     private val path = ArrayList<Mount>(4)
     private var document = 0
     private var root = 0
@@ -78,6 +80,7 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
     fun cancel() = path.clear()
 
     fun begin() {
+        canvas.getLocationOnScreen(canvasOrigin)
         path.clear()
         document = scene.generation
         root = canvas.renderRootOverride
@@ -95,6 +98,18 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
             next = node.parentId
         }
         path.clear()
+    }
+
+    fun forward(ev: MotionEvent): Boolean {
+        // Hit-test the original canvas point even if the sheet moved before handoff.
+        if (ev.actionMasked != MotionEvent.ACTION_DOWN) canvas.getLocationOnScreen(canvasOrigin)
+        val mapped = MotionEvent.obtain(ev)
+        return try {
+            mapped.setLocation(ev.rawX - canvasOrigin[0], ev.rawY - canvasOrigin[1])
+            canvas.dispatchNativeViewHandoffTouch(id, mapped)
+        } finally {
+            mapped.recycle()
+        }
     }
 
     fun current(): Boolean {

@@ -1131,7 +1131,8 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
     fun acquireHardwareLayer() { hardwareLayerAcquireCount++ }
     fun releaseHardwareLayer() { if (hardwareLayerAcquireCount > 0) hardwareLayerAcquireCount-- }
     fun exposedAccessibilityIds(): Set<Int> = exposedIdsForTest
-    fun dispatchNativeViewHandoffTouch(origin: Int, event: android.view.MotionEvent): Boolean = false
+    var nativeTouch: (Int, android.view.MotionEvent) -> Boolean = { _, _ -> false }
+    fun dispatchNativeViewHandoffTouch(origin: Int, event: android.view.MotionEvent) = nativeTouch(origin, event)
     internal fun handleNativeGenericMotion(event: android.view.MotionEvent): Boolean = false
     companion object {
         const val PUNCH_SKIP_HIDDEN = -2
