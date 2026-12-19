@@ -197,6 +197,7 @@ pub(super) struct DevState {
     declarations: Rc<Declarations>,
     files: Vec<PathBuf>,
     details: BTreeMap<u64, Detail>,
+    private_slots: BTreeSet<String>,
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
@@ -220,6 +221,7 @@ impl DevState {
             declarations: Rc::default(),
             files: Vec::new(),
             details: BTreeMap::new(),
+            private_slots: BTreeSet::new(),
             viewport,
             scroll_requests: None,
             list_error: None,
@@ -776,6 +778,27 @@ where
         dev.details.insert(turn.index, detail);
     }
 
+    // The next overwrite can otherwise expose a masked write as its old value.
+    // Remember slot names only. A verified public replacement is safe to show again.
+    #[cfg(exact_native)]
+    pub(super) fn protect_history(&mut self, writes: &[Write], public: Option<&str>) {
+        let Some(dev) = &mut self.inspect.dev else {
+            return;
+        };
+        let public = public.map(|text| {
+            let mut value = String::new();
+            exact_core_plan::untyped(&exact_plan::Value::str(text), &mut value);
+            value
+        });
+        for write in writes {
+            if public.as_ref() == Some(&write.value) {
+                dev.private_slots.remove(&write.slot);
+            } else {
+                dev.private_slots.insert(write.slot.clone());
+            }
+        }
+    }
+
     pub(super) fn describe_last_turn(
         &mut self,
         target: Option<String>,
@@ -794,11 +817,16 @@ where
         let mask = cfg!(exact_native) && secure;
         for (old, write) in detail.old.iter_mut().zip(&turn.writes) {
             if let Some((_, value)) = old_slots.iter().find(|(slot, _)| *slot == write.slot) {
-                *old = Some(if mask {
+                *old = Some(if mask || dev.private_slots.contains(&write.slot) {
                     "\"•••\"".into()
                 } else {
                     value.clone()
                 });
+            }
+        }
+        if !mask && turn.verdict == Verdict::Accepted {
+            for write in &turn.writes {
+                dev.private_slots.remove(&write.slot);
             }
         }
         if mask && detail.refusal.is_some() {

@@ -455,6 +455,14 @@ where
         }
         #[cfg(not(exact_core_no_std))]
         if let Some(revision) = next {
+            #[cfg(exact_native)]
+            self.receiver.private_drafts.retain(|key| match *key {
+                submit::PrivateText::Slot(_) => true,
+                submit::PrivateText::Field(node, generation)
+                | submit::PrivateText::Original(node, generation) => session
+                    .shown_target(&self.view.numbers, node, generation)
+                    .is_some(),
+            });
             self.retire_image_sizes(revision);
         }
         #[cfg(not(exact_core_no_std))]

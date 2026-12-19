@@ -1,7 +1,7 @@
 //! Captured Return and shown inputs address the published field and its live mount.
 use super::*;
 #[cfg(exact_native)]
-use exact_plan::{BindingKind, NodesId};
+use exact_plan::{BindingKind, NodesId, Opcode, SlotsId};
 use exact_plan::{EventKind, Value};
 #[cfg(exact_native)]
 use exact_scene::{flag, NativeEvent, Text};
@@ -28,6 +28,33 @@ pub enum ExternalHrefOutcome {
     NotExternal,
 }
 
+pub(super) fn field_edit(record: &Observation) -> bool {
+    use exact_scene::{Observed, Phase};
+    matches!(
+        (Observed::of(record.kind), Phase::of(record.phase)),
+        (
+            Some(Observed::Value),
+            Some(Phase::Began | Phase::Changed | Phase::Completed)
+        ) | (Some(Observed::Composition), Some(Phase::Completed))
+    )
+}
+
+#[cfg(exact_native)]
+pub(super) enum DraftEdit {
+    Protect(PrivateText),
+    Replace(PrivateText, u32, u32),
+    Keep,
+}
+
+#[cfg(exact_native)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum PrivateText {
+    Slot(SlotsId),
+    Field(u32, u32),
+    // A later Change carries the starting bytes of this editor only.
+    Original(u32, u32),
+}
+
 pub(super) struct Receiver {
     pub(super) epoch: reply_authority::ReplyEpoch,
     pub captured: bool,
@@ -40,6 +67,10 @@ pub(super) struct Receiver {
     pub held_visits: usize,
     #[cfg(exact_native)]
     held_text: bool,
+    #[cfg(exact_native)]
+    readonly_completion: Option<u64>,
+    #[cfg(exact_native)]
+    pub(super) private_drafts: std::collections::BTreeSet<PrivateText>,
     #[cfg(exact_native)]
     composing: std::collections::BTreeMap<u32, (u32, u32, Option<String>)>,
 }
@@ -61,6 +92,10 @@ impl Receiver {
             held_visits: 0,
             #[cfg(exact_native)]
             held_text: false,
+            #[cfg(exact_native)]
+            readonly_completion: None,
+            #[cfg(exact_native)]
+            private_drafts: Default::default(),
             #[cfg(exact_native)]
             composing: Default::default(),
         }
@@ -568,6 +603,120 @@ where
         }
     }
 
+    #[cfg(exact_native)]
+    fn edit_text(input: &Event) -> Option<&str> {
+        match input {
+            Event::Text { text, .. } => Some(text),
+            Event::Observed { record, value } => {
+                exact_engine_api::observation_text(*record, value).ok()
+            }
+            _ => None,
+        }
+    }
+
+    // A direct root binding outlives its editor. Component-local bindings and
+    // unbound controls have no shared slot and stay scoped to the live mount.
+    #[cfg(exact_native)]
+    fn draft_slot(&self, node: u32, generation: u32) -> Option<SlotsId> {
+        let session = self.session.as_ref()?;
+        let id = session.shown_target(&self.view.numbers, node, generation)?;
+        let (Kind::Field, site) = self.view.sites.site(session.core(), id)? else {
+            return None;
+        };
+        let code = value_code(&self.plan, &self.plan.node(NodesId(site.declaration)))?;
+        let slot = SlotsId(exact_core_plan::direct(&code, Opcode::LoadSlot)?);
+        session.slot(slot).map(|_| slot)
+    }
+
+    #[cfg(exact_native)]
+    fn field_matches_edit(&self, owner: PrivateText, input: &Event) -> Option<bool> {
+        use exact_core::scene_delta::StringProperty;
+        let text = Self::edit_text(input)?;
+        let session = self.session.as_ref()?;
+        match owner {
+            PrivateText::Slot(slot) => Some(session.slot(slot)?.as_str()? == text),
+            PrivateText::Field(node, generation) | PrivateText::Original(node, generation) => {
+                let id = session.shown_target(&self.view.numbers, node, generation)?;
+                let row = session.reader().get(id)?;
+                Some(row.properties.string(StringProperty::Value)? == text)
+            }
+        }
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn completes_value(input: &Event) -> bool {
+        matches!(input, Event::Observed { record, .. }
+            if record.kind == exact_scene::Observed::Value as u32
+                && record.phase == exact_scene::Phase::Completed as u32)
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn draft_edit(&self, input: &Event, secure: bool) -> Option<DraftEdit> {
+        use PrivateText::*;
+        let private = &self.receiver.private_drafts;
+        if !secure && private.is_empty() {
+            return None;
+        }
+        let (node, generation, edit) = match input {
+            Event::Text { node, .. } | Event::Paste { node, .. } => {
+                (*node, self.node_generation(*node)?, true)
+            }
+            // Composition and cancellation can carry the draft without committing it.
+            Event::Observed { record, .. } => {
+                (record.node, record.node_generation, field_edit(record))
+            }
+            Event::Submit { target } | Event::Native { target, .. } => {
+                (target.node, target.generation, false)
+            }
+            _ => return None,
+        };
+        let slot = self.draft_slot(node, generation);
+        let owner = slot.map_or(Field(node, generation), Slot);
+        let original = edit && private.contains(&Original(node, generation));
+        if secure && edit {
+            Some(DraftEdit::Protect(owner))
+        } else if !original && !private.contains(&owner) {
+            None
+        } else if original || edit && self.field_matches_edit(owner, input) == Some(false) {
+            Some(DraftEdit::Replace(owner, node, generation))
+        } else {
+            Some(DraftEdit::Keep)
+        }
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn record_protected_input(
+        &mut self,
+        edit: Option<DraftEdit>,
+        input: &Event,
+        _writes: &[Write],
+    ) {
+        use PrivateText::*;
+        let mut _public = None;
+        match edit {
+            // Accepting an edit does not mean the handler kept the proposed text.
+            Some(DraftEdit::Replace(owner, node, generation)) => {
+                let original = Original(node, generation);
+                self.receiver.private_drafts.remove(&original);
+                if self.field_matches_edit(owner, input) == Some(true) {
+                    self.receiver.private_drafts.remove(&owner);
+                    if !Self::completes_value(input) && self.has_change_reader(node) {
+                        self.receiver.private_drafts.insert(original);
+                    }
+                    _public = Self::edit_text(input);
+                } else {
+                    self.receiver.private_drafts.insert(owner);
+                }
+            }
+            Some(DraftEdit::Protect(owner)) => {
+                self.receiver.private_drafts.insert(owner);
+            }
+            _ => {}
+        }
+        #[cfg(all(feature = "development", not(exact_core_product)))]
+        self.protect_history(_writes, _public);
+    }
+
     fn check_shown_identity(&self, identity: &ShownIdentity) -> Result<(), Verdict> {
         self.receiver.epoch.check_construction(
             self.view.scene.session(),
@@ -635,11 +784,40 @@ where
         if !accepts(self, target) {
             return Verdict::Dropped;
         }
-        let posted = self.enqueue(event, false, true);
-        if posted != Verdict::Queued {
-            return posted;
+        match self.enqueue(event, false, true) {
+            Verdict::Queued => self.run(),
+            other => other,
         }
-        self.run()
+    }
+
+    // A revealed field can be live while the host still displays the password
+    // editor. If its issuing policy has retired, keep the callback private.
+    #[cfg(exact_native)]
+    pub(super) fn private_at_capture(&self, event: &Event) -> bool {
+        let (revision, node) = match event {
+            Event::Shown {
+                revision, input, ..
+            } => match input.as_ref() {
+                Event::Text { node, .. } => (*revision, *node),
+                Event::Submit { target } => (target.revision, target.node),
+                Event::Native { target, .. } if self.field_target(*target) => {
+                    (target.revision, target.node)
+                }
+                _ => return false,
+            },
+            Event::Observed { record, .. } if input::carries_text(record) => {
+                let target = Target::new(record.revision, record.node, record.node_generation);
+                if !self.field_target(target) {
+                    return false;
+                }
+                (target.revision, target.node)
+            }
+            _ => return false,
+        };
+        self.view
+            .scene
+            .row_at::<exact_scene::FieldHints>(revision, node)
+            .is_none_or(|(field, _)| field.secure != 0)
     }
 
     pub(super) fn queue_shown(
@@ -775,6 +953,40 @@ where
             }),
         }
     }
+
+    #[cfg(exact_native)]
+    pub(super) fn completion_editable(&self, record: &Observation) -> Option<bool> {
+        let target = Target::new(record.revision, record.node, record.node_generation);
+        let scene = self.view.scene.snapshot();
+        if record.revision == 0
+            || self.receiver.refused(record.revision)
+            || !self.has_change_reader(record.node)
+            || !scene.accepts_target(&target)
+        {
+            return None;
+        }
+        let slot = self.live_native_slot(target, true)?;
+        let flags = scene.item(record.node)?.node.flags;
+        let reader = self.session.as_ref()?.reader();
+        let readonly = flags & flag::FIELDREADONLY != 0 || self.view.slot_readonly(&reader, slot);
+        (flags & flag::EDITABLE != 0).then_some(!readonly)
+    }
+
+    /// UIKit runs one completion at a time. Later turns can change the field again
+    /// before the host reads that completion's result.
+    #[cfg(exact_native)]
+    pub fn readonly_completion(&self, turn: u64) -> bool {
+        self.receiver.readonly_completion == Some(turn)
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn has_change_reader(&self, node: u32) -> bool {
+        self.view.scene.snapshot().item(node).is_some_and(|item| {
+            item.node.kind == exact_scene::Kind::Field as u32
+                && item.node.flags & flag::FIELDCHANGE != 0
+        })
+    }
+
     #[cfg(exact_native)]
     pub(super) fn field_observation(
         &mut self,

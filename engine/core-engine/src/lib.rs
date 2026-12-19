@@ -901,6 +901,8 @@ where
         #[cfg(not(exact_core_no_std))]
         {
             self.host.image_intrinsics.clear();
+            #[cfg(exact_native)]
+            self.receiver.private_drafts.clear();
             self.calls.reset();
             #[cfg(all(feature = "development", not(exact_core_product)))]
             if let Some(dev) = &mut self.inspect.dev {

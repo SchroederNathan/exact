@@ -50,6 +50,15 @@ pub(super) fn finishes_control(kind: exact_scene::NativeEvent) -> bool {
     matches!(kind, Blur | Close | RequestClose)
 }
 
+#[cfg(exact_native)]
+pub(super) fn carries_text(record: &Observation) -> bool {
+    use exact_scene::Observed;
+    matches!(
+        Observed::of(record.kind),
+        Some(Observed::Value | Observed::Composition)
+    )
+}
+
 /// Bound the key before decoding it, even in a session without a key receiver.
 #[cfg(exact_native)]
 fn check_key_bytes(kind: exact_scene::NativeEvent, len: usize) -> Result<(), &'static str> {
@@ -59,19 +68,19 @@ fn check_key_bytes(kind: exact_scene::NativeEvent, len: usize) -> Result<(), &'s
     Ok(())
 }
 
-/// Clear a secure field's captured value from the recorded cause and its turn's writes.
+/// Drop the captured buffers. Clearing their length would keep the private bytes
+/// allocated for the lifetime of the turn.
 #[cfg(exact_native)]
 pub(super) fn mask(event: &mut Event, writes: &mut [Write]) {
     match event {
-        Event::Text { text, .. } | Event::Paste { text, .. } => text.clear(),
+        Event::Text { text, .. } | Event::Paste { text, .. } => *text = String::new(),
         Event::Shown { input, .. } => mask(input, &mut []),
         Event::Observed { record, value } => {
             record.value_offset = 0;
             record.value_count = 0;
-            value.clear();
+            *value = Vec::new();
         }
-        #[cfg(exact_native)]
-        Event::Native { value, .. } => value.clear(),
+        Event::Native { value, .. } => *value = String::new(),
         _ => {}
     }
     for write in writes {
@@ -164,25 +173,20 @@ where
         carried::control_is(properties, self.view.sites.control(site), "password")
     }
 
-    /// The event types into a password field.
+    /// Whether the event and all its writes require masking. A field handler
+    /// can copy the draft into another state slot.
     #[cfg(exact_native)]
     pub(super) fn secure(&self, event: &Event) -> bool {
         let node = match event {
             Event::Text { node, .. } | Event::Paste { node, .. } => *node,
+            Event::Submit { target } => target.node,
             Event::Shown { input, .. } => return self.secure(input),
-            #[cfg(exact_native)]
-            Event::Native {
-                target,
-                kind: exact_scene::NativeEvent::Key,
-                ..
-            } => target.node,
-            #[cfg(exact_native)]
-            Event::Observed { record, .. }
-                if matches!(
-                    exact_scene::Observed::of(record.kind),
-                    Some(exact_scene::Observed::Value | exact_scene::Observed::Composition)
-                ) =>
+            Event::Native { target, kind, .. }
+                if *kind == exact_scene::NativeEvent::Key || self.field_target(*target) =>
             {
+                target.node
+            }
+            Event::Observed { record, .. } if carries_text(record) => {
                 let mounted = self.session.as_ref().and_then(|s| {
                     s.shown_target(&self.view.numbers, record.node, record.node_generation)
                 });
@@ -196,14 +200,13 @@ where
         let Some(session) = &self.session else {
             return false;
         };
-        let id = self.view.numbers.resolve(&session.reader(), node);
-        id.and_then(|id| {
-            self.view
-                .sites
-                .site(session.core(), id)
-                .map(|(_, s)| (id, s))
-        })
-        .is_some_and(|(id, site)| self.is_secure_slot(session, id, site))
+        let Some(id) = self.view.numbers.resolve(&session.reader(), node) else {
+            return false;
+        };
+        self.view
+            .sites
+            .site(session.core(), id)
+            .is_some_and(|(_, site)| self.is_secure_slot(session, id, site))
     }
 
     pub(super) fn test_target(&self, name: &str) -> Option<exact_core::SlotId> {

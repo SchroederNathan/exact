@@ -715,6 +715,17 @@ where
         Verdict::Accepted
     }
 
+    #[cfg(exact_native)]
+    pub(crate) fn field_target(&self, target: Target) -> bool {
+        self.view
+            .scene
+            .snapshot()
+            .item(target.node)
+            .is_some_and(|item| {
+                item.node.kind == Kind::Field as u32 && item.node.generation == target.generation
+            })
+    }
+
     pub(super) fn observed(
         &mut self,
         record: Observation,

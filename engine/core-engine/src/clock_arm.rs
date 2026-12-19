@@ -491,7 +491,7 @@ where
             }
         }
         #[cfg(exact_native)]
-        let secure = _secure || self.secure(&event);
+        let secure = _secure || self.private_at_capture(&event) || self.secure(&event);
         let mut arrival_ms = None;
         if arrival.is_none()
             && order == PostedOrder::Arrival
