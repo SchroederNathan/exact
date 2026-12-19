@@ -1849,6 +1849,7 @@ dependencies = [
  "exact-js-ibex",
  "exact-js-ibex-compile",
  "exact-kernel-style",
+ "exact-layout",
  "exact-location",
  "exact-markdown",
  "exact-num",

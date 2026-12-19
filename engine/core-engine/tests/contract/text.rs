@@ -272,6 +272,87 @@ fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
 }
 
 #[test]
+fn shared_hidden_labels_reflow_like_visible_text_when_their_value_or_width_changes() {
+    use exact_engine_api::Event;
+    use exact_scene::{Kind, Label, Paint};
+
+    let render = |visibility: &str| {
+        let visible = visibility.is_empty();
+        let source = format!(
+            r##"component App:
+  state long = true
+  action toggle:
+    long = !long
+  view:
+    column:
+      Line(long=long)
+      Line(long=long)
+      button "Toggle" press=toggle
+component Line(long: bool):
+  view:
+    text (long ? "One two red blue" : "One") aria-label="Label" background-color="#ff0000" {visibility}
+"##
+        );
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        assert_eq!(plan.component_uses.len(), 2);
+        let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+        #[cfg(exact_tier2_text)]
+        engine.set_tier2_layout_factory(
+            Box::new(|| {
+                let shaper = exact_layout::DeterministicShaper::default();
+                exact_core_layout::driver_all_with_inline(std::rc::Rc::new(
+                    std::cell::RefCell::new(shaper),
+                ))
+            }),
+            Box::new(()),
+        );
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        std::array::from_fn(|step| {
+            let ack = received(&mut engine, &mut scene);
+            let root = scene.tables().roots[0];
+            let children = &scene.item(root).unwrap().children;
+            let (&button, labels) = children.split_last().unwrap();
+            assert_eq!(labels.len(), 2);
+            for &id in labels {
+                let kind = if visible { Kind::Text } else { Kind::Box };
+                assert_eq!(scene.item(id).unwrap().node.kind, kind as u32);
+                assert_eq!(scene.inert(id), !visible);
+                assert_eq!(scene.row::<Text>(id).is_some(), visible);
+                assert_eq!(scene.row::<Label>(id).is_some(), visible);
+                assert_eq!(scene.row::<Paint>(id).is_some(), visible);
+                #[cfg(exact_tier2_text)]
+                assert_eq!(scene.row::<exact_scene::GlyphLines>(id).is_some(), visible);
+            }
+            let frame = [labels[0], labels[1], button].map(|id| {
+                let mut node = scene.item(id).unwrap().node;
+                if visible && id != button {
+                    node.kind = Kind::Box as u32;
+                    node.flags = exact_scene::flag::AUTHOREDINERT;
+                }
+                node
+            });
+            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            match step {
+                0 => assert_eq!(engine.resize(sample(64.)), Verdict::Accepted),
+                1 | 2 => {
+                    assert_eq!(engine.post(Event::Press { node: button }), Verdict::Queued);
+                    assert_eq!(engine.run(), Verdict::Accepted);
+                }
+                _ => {}
+            }
+            frame
+        })
+    };
+    let visible = render("");
+    let [wide, narrow, short, restored] = visible;
+    assert!(narrow[0].height > wide[0].height);
+    assert!(narrow[2].y > short[2].y);
+    assert_eq!(narrow, restored);
+    assert_eq!(render(r#"visibility="hidden""#), visible);
+}
+
+#[test]
 fn mounted_hidden_component_labels_reserve_space_after_remount() {
     let source = r#"component App:
   state shown = true

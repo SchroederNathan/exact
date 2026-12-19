@@ -43,8 +43,6 @@ pub(super) fn check_fill(engine: &mut impl Engine, scene: &Snapshot, turn: usize
         assert!(scene.row::<Text>(id).is_none());
         assert!(scene.row::<Label>(id).is_none());
         assert!(scene.row::<Paint>(id).is_none());
-        #[cfg(exact_tier2_text)]
-        assert!(scene.row::<exact_scene::GlyphLines>(id).is_none());
     }
     let node = scene.tables().roots[0];
     let Answered::Texts(words) = engine.sync(Question::Text { node }).unwrap() else {
