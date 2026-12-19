@@ -361,6 +361,17 @@ pub(super) fn emit_for(
 }}"#
         );
     }
+    if target.is_some_and(|t| t.host == AdmissionHost::AndroidCanvas)
+        && super::plan_uses_android_keyframes(p)
+    {
+        links = format!(
+            r#"{{
+    #[cfg(not(all(exact_native, exact_android_keyframes)))]
+    compile_error!("Android keyframe animations require the selected canvas presenter");
+    {links}
+}}"#
+        );
+    }
     Ok((links, data))
 }
 
@@ -511,9 +522,9 @@ pub(super) fn require_presenters(
                     .into(),
             );
         }
-        if super::plan_uses_animations(p) {
+        if host != Some(AdmissionHost::AndroidCanvas) && super::plan_uses_animations(p) {
             return Err(
-                "CSS keyframe animations (`animation` / `-exact-exit-animation`) require a native target with `Table::KeyframeAnim`; fix: target iOS or remove animation declarations"
+                "CSS keyframe animations (`animation` / `-exact-exit-animation`) require a native target with `Table::KeyframeAnim`; fix: select a keyframe presenter or remove animation declarations"
                     .into(),
             );
         }

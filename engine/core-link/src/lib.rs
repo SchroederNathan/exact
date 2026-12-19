@@ -52,8 +52,9 @@ pub use predicates::{
     refresh_sites,
 };
 pub use style::paint_values::{
-    animation_bindings, plan_uses_animations, plan_uses_box_shadow, plan_uses_foreground_blur,
-    plan_uses_gradient, plan_uses_press_feedback, plan_uses_translate, press_feedback_bindings,
+    animation_bindings, plan_uses_android_keyframes, plan_uses_animations, plan_uses_box_shadow,
+    plan_uses_foreground_blur, plan_uses_gradient, plan_uses_press_feedback, plan_uses_translate,
+    press_feedback_bindings,
 };
 
 pub use tier2::{

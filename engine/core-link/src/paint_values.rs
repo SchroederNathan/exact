@@ -151,6 +151,13 @@ pub fn animation_bindings(p: &Plan) -> impl Iterator<Item = BindingsId> + '_ {
     active_bindings(p, &[StyleId::Animation, StyleId::ExitAnimation])
 }
 
+pub fn plan_uses_android_keyframes(p: &Plan) -> bool {
+    animation_bindings(p).any(|id| {
+        exact_core_plan::presentation::android_keyframes(p, &p.binding(id), super::parse)
+            != Some(false)
+    })
+}
+
 fn convert_easing(e: &exact_motion::Easing) -> Option<super::super::paint::AnimEasing> {
     use super::super::paint::AnimEasing;
     use exact_motion::Easing;
