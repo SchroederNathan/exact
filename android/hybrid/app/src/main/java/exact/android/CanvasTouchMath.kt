@@ -105,6 +105,16 @@ internal inline fun routeCanvasTouch(
     return handled
 }
 
+internal inline fun MotionEvent.dispatchCancel(dispatch: (MotionEvent) -> Unit) {
+    val cancel = MotionEvent.obtain(this)
+    try {
+        cancel.action = MotionEvent.ACTION_CANCEL
+        dispatch(cancel)
+    } finally {
+        cancel.recycle()
+    }
+}
+
 abstract class CanvasTouchOrigin internal constructor() {
     private var left = 0f
     private var top = 0f
