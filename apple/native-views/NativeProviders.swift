@@ -17,6 +17,7 @@ final class AppModuleHost {
   private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
   private weak var owner: AnyObject?
   var services: ModuleServiceLifetime?
+  var contextLive: (@Sendable () -> Bool)?
   private var modules: [ObjectIdentifier: ExactModule] = [:]
   private var closed = false
   var requests: [UInt64: Task<Void, Never>] = [:]
@@ -92,11 +93,13 @@ final class AppModuleHost {
     let id = ObjectIdentifier(type)
     if let instance = modules[id] { return instance }
     let context = ExactModuleContext()
+    context.isLive = contextLive
     #if os(macOS)
       context.displayView = owner as? NSView
     #endif
     let instance = type.init(context: context)
     modules[id] = instance
+    if let contextLive, !contextLive() { return nil }
     return instance
   }
 
@@ -107,6 +110,7 @@ final class AppModuleHost {
   private func close() {
     guard !closed else { return }
     closed = true
+    contextLive = nil
     services?.close()
     services = nil
     for request in requests.values { request.cancel() }

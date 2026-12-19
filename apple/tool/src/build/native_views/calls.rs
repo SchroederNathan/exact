@@ -6,7 +6,12 @@ pub const WORKER: &str = "\
 void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
 bool exact_mac_calls_transfer(void *, void *);\n\
 bool exact_mac_calls_pump(void *, void *);\n\
-void exact_mac_calls_close(void *);\n";
+void exact_mac_calls_close(void *);\n\
+void *exact_ibex_local_bridge_create(void);\n\
+void exact_ibex_local_bridge_complete(void *, uint64_t, bool, const uint8_t *, size_t);\n\
+void exact_ibex_local_bridge_cancel(void *);\n\
+void exact_ibex_local_bridge_free(void *);\n\
+bool exact_ibex_carrier_call_local(void *, void *, const uint8_t *, size_t, const uint8_t *, size_t, void *, void (*)(void *, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t), const uint8_t **, size_t *);\n";
 
 pub const HEADER: &str = "\
 void exact_app_modules_take(void *, void *, bool, void (*)(void *, uint64_t, uint64_t, uint64_t, uint64_t, bool, const uint8_t *, size_t, const uint8_t *, size_t), void (*)(void *, uint64_t));\n\

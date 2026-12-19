@@ -215,7 +215,7 @@ pub(super) fn select_opt_in_hosts(
             sources.push(root().join("apple/video/PlaybackControls.swift"));
         }
     }
-    own.packages = native_views::select(plan, app_dir, canvas, resident)?;
+    native_views::configure(&mut own.packages, canvas, resident)?;
     if own.module_host {
         own.packages.enable_installed_abi();
     }
@@ -494,6 +494,9 @@ pub(super) fn compile_and_link(
     }
     if ctx.own.background_tasks {
         sources.push(root().join("apple/background/BackgroundHost.swift"));
+        if ctx.own.packages.background_calls {
+            sources.push(root().join("apple/background/BackgroundModules.swift"));
+        }
         super::swift_hooks::background::attach(
             ctx.out,
             ctx.sdk,

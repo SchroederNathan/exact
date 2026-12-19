@@ -303,8 +303,9 @@ fn build_at(
             ));
         }
         let check = ["exact", "check", "ios", &source.to_string_lossy()];
-        own.bar_menus =
-            crate::admit::check_product(&compiled, has_canvas, has_world, refusals, &check)?;
+        (own.bar_menus, own.packages) = crate::admit::check_product(
+            &compiled, app_dir, has_canvas, has_world, refusals, &check,
+        )?;
         if resident.is_none() {
             origin::admit_engine(&compiled.0, origin.as_ref()).map_err(|e| {
                 Failure::finding(format!("iOS core engine cannot admit plan: {e}"), &fix)
@@ -1083,6 +1084,7 @@ fn build_at(
             image_events,
             audio: own.audio,
             app_modules: own.packages.calls,
+            background_calls: own.packages.background_calls,
             hover,
             visual_effects,
             snap,

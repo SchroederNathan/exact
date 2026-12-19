@@ -224,6 +224,7 @@ pub(super) struct SwiftHooks {
     pub audio: bool,
     pub native_views: bool,
     pub app_modules: bool,
+    pub background_calls: bool,
     pub menu_interactions: bool,
     pub select_control: bool,
     pub slider: bool,
@@ -1256,7 +1257,7 @@ impl SwiftHooks {
             }
         }
         out.push_str("}\n");
-        background::emit_hooks(out, &self.background_tasks);
+        background::emit_hooks(out, &self.background_tasks, self.background_calls);
         if self.has_acceptance() {
             out.push_str("extension SceneDelegate {\n");
             if self.scene_admission_acceptance || self.canvas_acceptance {

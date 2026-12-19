@@ -120,17 +120,14 @@ fn walk_swift(
     Ok(())
 }
 
-/// Discover and validate app-owned Apple native view Swift sources for `plan`.
-pub(crate) fn select(
-    plan: &exact_plan::Plan,
-    app_dir: &Path,
+pub(super) fn configure(
+    packages: &mut local::Packages,
     canvas: bool,
     resident: bool,
-) -> Result<local::Packages, String> {
-    let mut packages = local::resolve(plan, app_dir, exact_module_schema::Target::Ios)?;
+) -> Result<(), String> {
     packages.resident = resident;
     if !packages.selected() {
-        return Ok(packages);
+        return Ok(());
     }
     if canvas {
         return Err(
@@ -141,7 +138,7 @@ pub(crate) fn select(
     if resident {
         return Err("resident iOS sessions cannot link app-owned Swift native views; build a standalone iOS app instead".into());
     }
-    Ok(packages)
+    Ok(())
 }
 
 #[cfg(test)]

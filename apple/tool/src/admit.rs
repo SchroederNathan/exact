@@ -373,18 +373,9 @@ pub fn check_ios_plan(
         || local::has_calls(plan)
         || local::has_views(plan)
     {
-        match local::check(plan, app_dir, exact_module_schema::Target::Ios) {
+        match ios_packages(plan, app_dir) {
             Ok(packages) => omitted.retain(|key| !packages.purposes.contains_key(key)),
-            Err(errors) => refusals.extend(errors.into_iter().map(|error| IosAdmissionRefusal {
-                nodes: error.node.into_iter().collect(),
-                binding: None,
-                key: Some("host.ios.native-views.missing-module".into()),
-                message: error.message,
-                guidance: Some(
-                    "add the Swift provider under `modules/<slug>/ios/` or a legacy view under `modules/apple/`"
-                        .into(),
-                ),
-            })),
+            Err(errors) => refusals.extend(errors),
         }
     }
 
@@ -655,16 +646,56 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     }
 }
 
+impl From<local::ViewRefusal> for IosAdmissionRefusal {
+    fn from(error: local::ViewRefusal) -> Self {
+        use local::RefusalCause;
+        let (key, guidance) = match error.cause {
+            RefusalCause::MissingProvider => (
+                "host.ios.native-views.missing-module".into(),
+                Some("Add the Swift provider for this view under `modules/apple/`.".into()),
+            ),
+            RefusalCause::MissingPurpose(permission) => {
+                let key = format!("apple.permissions.{permission}");
+                let hint = format!(
+                    "In app.json, set `{key}` to a nonempty string explaining why the app needs access."
+                );
+                (key, Some(hint))
+            }
+            RefusalCause::Configuration => ("host.ios.native-views.configuration".into(), None),
+        };
+        Self {
+            nodes: error.node.into_iter().collect(),
+            binding: None,
+            key: Some(key),
+            message: error.message,
+            guidance,
+        }
+    }
+}
+
+pub(crate) fn ios_packages(
+    plan: &Plan,
+    app_dir: &Path,
+) -> Result<local::Packages, Vec<IosAdmissionRefusal>> {
+    local::check(plan, app_dir, exact_module_schema::Target::Ios)
+        .map_err(|errors| errors.into_iter().map(IosAdmissionRefusal::from).collect())
+}
+
 pub(crate) fn check_product(
     (plan, map): &(Plan, contract::SourceMap),
+    app_dir: &Path,
     canvas: bool,
     has_world: bool,
     other: Vec<String>,
     fix: &[&str],
-) -> crate::Result<bool> {
-    let scene = inspect_scene(plan, canvas, has_world);
-    if scene.refusals.is_empty() && other.is_empty() {
-        return Ok(scene.bar_menus);
+) -> crate::Result<(bool, local::Packages)> {
+    let mut scene = inspect_scene(plan, canvas, has_world);
+    match ios_packages(plan, app_dir) {
+        Ok(packages) if scene.refusals.is_empty() && other.is_empty() => {
+            return Ok((scene.bar_menus, packages));
+        }
+        Ok(_) => {}
+        Err(errors) => scene.refusals.extend(errors),
     }
     let sources: BTreeMap<_, _> = map.compiled_sources().collect();
     let range = |(file, span): (&Path, _)| {

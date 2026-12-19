@@ -99,6 +99,7 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+    own.packages = crate::admit::ios_packages(&plan, root).unwrap();
     let hosts =
         select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &mut own).unwrap();
     assert!(!hosts.native_views);
@@ -175,6 +176,7 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
     let hello_plan = contract::compile_path(&hello_dir.join("app.contract")).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+    own.packages = crate::admit::ios_packages(&hello_plan, &hello_dir).unwrap();
     let hosts = select_opt_in_hosts(
         &hello_plan,
         &hello_dir,
