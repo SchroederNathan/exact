@@ -336,6 +336,11 @@ keeps its own slot. An edit under a surviving parent still checks the
 individual handle. A refusal restores the declared and rendered orders
 together.
 
+Stage consecutive insertions at the end of the same parent's last insertion
+as a single splice. This saves a separate buffer per handle. An insertion
+at the front starts a new splice and keeps its own bindings
+(`a_second_insert_at_the_front_keeps_each_binding_with_its_row`).
+
 Stage leading deletions in the mixed child order before retiring the
 subtrees. This keeps the surviving parent's edits together when nested
 rows have children of their own. Removing a row exposes its successor
@@ -346,6 +351,12 @@ Logical order, position bindings and retirement follow receipt order.
 The collection’s binding is fixed at mount. Read whether it uses position
 from the parent already opened for the edit. Recompute shifted labels only
 for such a binding (`only_real_position_readers_run_on_head_insert`).
+
+A removal records the entry for each ancestor during the rank walk.
+If the leaf still meets its minimum size, subtract the removed row's logical
+and rendered counts along that path. A leaf below the minimum still needs
+rebalancing, which recomputes counts after children change parents
+(`a_removal_that_keeps_its_leaf_full_enough_walks_only_the_rank_path`).
 
 Rank, select and anchor lookup take O(log N). Inserting or deleting an occurrence updates its path. A move edit supplies its destination index **after** removal of the moved span (including handles that exist only in the unsent suffix), removing and reinserting the same handle at that post-removal index. Prefix sums of **rendered** counts yield the exact LLP 1185.000 D2 `(parent, index, remove_count, inserted_slice)` at each step. Hidden occurrences can change logical order without emitting a child splice. No operation walks predecessors or shifts a suffix of stored ranks. The cost of materializing the inserted slice, notifying real position readers or returning changed geometry is counted separately from index lookup.
 
@@ -498,7 +509,10 @@ open values. A reversed row or column can sit inside the port.
 
 The driver publishes a leaf's first-line baseline even if its box baseline
 stays fixed. It reads the current source's measurement at flush and rolls
-back its published copy with the box (LLP 1186 §3.1).
+back its published copy with the box (LLP 1186 §3.1). A plain platform
+label keeps its unwrapped measurement and, when requested, the minimum
+width. A partial answer rules out reuse as a single fixed-width offer.
+Reservations, styled runs and custom measurers take the full query.
 
 The layout driver table in `exact-core-layout` defines each pair of measured and inline constructors and the names the link generator emits. A plan selects its flex mode (none, rows or full), grid and button support at build time. The product links only the selected constructor.
 

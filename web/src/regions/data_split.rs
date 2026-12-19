@@ -14,7 +14,7 @@
 //! fetches again (I1).
 use super::{chunk, cold, Files};
 use crate::{census::Census, plan::Plan, resource};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// The end of an inline activation; its opening is `crate::expr::SCRIPT_START`.
@@ -278,21 +278,25 @@ pub(crate) fn split(
         .into_iter()
         .filter_map(|(route, (module, agrees))| Some((route, module.filter(|_| agrees)?)))
         .collect();
-    let mut moved = false;
+    let mut views = BTreeMap::new();
     let library = match super::data_library::share(&modules, &RUNTIME_NAMES)? {
         Some((library, split)) => {
-            modules.extend(split);
+            modules = split;
+            views.extend(modules.keys().map(|&route| (route, String::new())));
             let selectors = &census.route_selectors;
             #[cfg(test)]
             let selectors = &seeded(selectors, &census.publication_work);
             let split = super::data_arms::split(
                 &library,
-                &mut modules,
+                &mut views,
                 selectors,
                 !plan.route_guards.is_empty(),
             )?;
-            moved = split.is_some();
-            let library = split.unwrap_or(library);
+            let mut library = split.unwrap_or(library);
+            views.retain(|_, view| !view.is_empty());
+            if !views.is_empty() {
+                share_start(&mut library, &mut modules)?;
+            }
             #[cfg(test)]
             if census.publication_work.duplicate_data_runtime {
                 modules.values_mut().for_each(|m| m.push_str(&library));
@@ -301,18 +305,17 @@ pub(crate) fn split(
         }
         None => None,
     };
+    let moved = !views.is_empty();
     let library = library
         .as_deref()
         .map(|text| select_waits(text, moved))
         .transpose()?;
-    let armed: BTreeSet<&str> = modules
-        .iter()
-        .filter(|(_, module)| module.contains(super::data_arms::ARM_EXPORT))
-        .map(|(route, _)| *route)
-        .collect();
     let mut region_files = Files::new();
     let mut templates = BTreeMap::new();
-    for (route, module) in &modules {
+    for (route, module) in &mut modules {
+        if let Some(view) = views.get(route) {
+            module.push_str(view);
+        }
         templates.insert(
             *route,
             chunk(&mut region_files, &select_waits(module, moved)?),
@@ -362,7 +365,7 @@ pub(crate) fn split(
             let Some(path) = templates.get(name) else {
                 continue;
             };
-            if routes.is_empty() || armed.contains(name) {
+            if routes.is_empty() || views.contains_key(name) {
                 routes.push((name, path));
             }
         }
@@ -400,6 +403,37 @@ pub(crate) fn split(
     Ok(outcome)
 }
 
+/// Different views give otherwise identical modules different hashes. Publish their
+/// common startup once, leaving the call in place so only the opening route runs it.
+fn share_start(library: &mut String, modules: &mut BTreeMap<&str, String>) -> Result<(), String> {
+    let Some(start) = modules.values().next() else {
+        return Ok(());
+    };
+    if !modules.values().all(|module| module == start) {
+        return Ok(());
+    }
+    let activation = super::data_library::read(start)?;
+    if activation
+        .globals
+        .iter()
+        .any(|(name, _)| RUNTIME_NAMES.contains(&name.as_str()))
+    {
+        return Ok(());
+    }
+    let function = start
+        .strip_prefix("export default ")
+        .ok_or("Missing route activation")?;
+    library.insert_str(0, &format!("regionLibrary.start={function};"));
+    for module in modules.values_mut() {
+        *module = concat!(
+            "export default function(regionScript,regionLibrary){",
+            "return regionLibrary.start.call(this,regionScript,regionLibrary)}"
+        )
+        .into();
+    }
+    Ok(())
+}
+
 /// The selectors as a seed leaves them: none when every view stays in the library, or only
 /// each route's first.
 #[cfg(test)]
@@ -407,7 +441,7 @@ fn seeded(
     selectors: &BTreeMap<(String, String), String>,
     work: &crate::census::PublicationWork,
 ) -> BTreeMap<(String, String), String> {
-    let mut seen = BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
     selectors
         .iter()
         .filter(|_| !work.keep_data_views)

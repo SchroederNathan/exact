@@ -146,7 +146,7 @@ glib::wrapper! {
 #[derive(Default)]
 struct PressableData {
     fill: Cell<u32>,
-    caption: RefCell<Option<(String, pango::AttrList)>>,
+    caption: RefCell<Option<(String, pango::AttrList, Option<text::Run>)>>,
 }
 
 #[glib::object_subclass]
@@ -166,9 +166,9 @@ impl ButtonImpl for PressableData {}
 impl WidgetImpl for PressableData {
     #[allow(deprecated)]
     fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+        let w = self.obj();
         let rgba = self.fill.get();
         if rgba & 255 != 0 {
-            let w = self.obj();
             let [r, g, b, a] = rgba.to_be_bytes().map(|v| f32::from(v) / 255.);
             snapshot.append_color(
                 &gdk::RGBA::new(r, g, b, a),
@@ -178,10 +178,9 @@ impl WidgetImpl for PressableData {
         self.parent_snapshot(snapshot);
         // Rows can leave the list before GTK draws them. Shape text only here.
         let caption = self.caption.borrow();
-        let Some((text, attrs)) = caption.as_ref() else {
+        let Some((text, attrs, _)) = caption.as_ref() else {
             return;
         };
-        let w = self.obj();
         let layout = w.create_pango_layout(Some(text));
         layout.set_attributes(Some(attrs));
         layout.set_ellipsize(pango::EllipsizeMode::End);
@@ -220,13 +219,14 @@ impl Pressable {
         if self.child().is_some() {
             self.set_child(None::<&Widget>);
         }
-        let attrs = text::attrs(c);
-        if !caption
-            .borrow()
-            .as_ref()
-            .is_some_and(|(s, a)| *s == c.title && *a == attrs)
-        {
-            caption.replace(Some((c.title.clone(), attrs)));
+        let run = c.runs.first().filter(|_| c.runs.len() == 1).copied();
+        let attrs = std::cell::OnceCell::new();
+        if !caption.borrow().as_ref().is_some_and(|(title, list, old)| {
+            *title == c.title
+                && (run.is_some() && run == *old || list == attrs.get_or_init(|| text::attrs(c)))
+        }) {
+            let attrs = attrs.into_inner().unwrap_or_else(|| text::attrs(c));
+            caption.replace(Some((c.title.clone(), attrs, run)));
             self.queue_draw();
         }
         true
@@ -1312,10 +1312,7 @@ impl Native {
         } else {
             &c.name
         };
-        w.update_state(&[
-            State::Hidden(c.hidden),
-            State::Busy(c.state & state::BUSY != 0),
-        ]);
+        content::set_flags(w, c.hidden, c.state & state::BUSY != 0);
         // GTK 4.14 collapses several distinct roles in the AT-SPI bridge.
         // Changing a region's name must not replace the editors it contains.
         match c.role {
@@ -1378,10 +1375,8 @@ impl Native {
             self.applying.set(false);
         }
         if pressable.is_some_and(|button| button.update_caption(c)) {
-            content::set_name(w, name);
-            return;
-        }
-        if c.kind == Kind::Button
+            // The button draws this caption itself. It still needs its name below.
+        } else if c.kind == Kind::Button
             && !c.title.is_empty()
             && (c.symbol.is_some() || c.graphic.is_some())
         {
