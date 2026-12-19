@@ -190,6 +190,15 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("contained-scroll", simple("", crate::findings::containment::SCROLL), "pass"),
+            Seed {
+                edit: Some(("width:83px;", "width:38px;")),
+                ..same(
+                    "stale-contained-overflow",
+                    simple("", crate::findings::containment::SCROLL),
+                    "reading-differs",
+                )
+            },
             same("contained-size", simple("", crate::findings::containment::BOX), "pass"),
             Seed {
                 edit: Some(("contain-intrinsic-width:37px;", "contain-intrinsic-width:none;")),

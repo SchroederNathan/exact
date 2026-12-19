@@ -1,7 +1,8 @@
 //! Size-contained boxes whose checks are independent of line placement.
 use super::{
-    css_whitespace, metadata, parity, values, BTreeMap, BTreeSet, Child, Display, Document,
-    FloatSide, Position, Resolved, SizeContainment, WhiteSpace, Writing,
+    css_whitespace, metadata, parity, values, AlignContent, BTreeMap, BTreeSet, BoxStyle, Child,
+    Display, Document, FloatSide, LayoutUnit, LengthValue, Position, Resolved, SizeContainment,
+    WhiteSpace, Writing,
 };
 
 pub(super) fn resolve(
@@ -28,6 +29,26 @@ pub(super) fn resolve(
     }))
 }
 
+fn fixed_scroll_content(style: &BoxStyle, before: Option<&BoxStyle>) -> bool {
+    let Some(child) = before else { return false };
+    style.display == Display::InlineBlock
+        && style.overflow[0] == style.overflow[1]
+        && style.align_content == AlignContent::Normal
+        && style
+            .padding
+            .into_iter()
+            .all(LengthValue::is_nonneg_finite_px)
+        && child
+            .size
+            .into_iter()
+            .all(|v| matches!(v, LengthValue::Px(n) if parity::unit(n) > LayoutUnit::ZERO))
+        && child.margin.into_iter().all(LengthValue::is_zero_px)
+        && child.padding.into_iter().all(LengthValue::is_zero_px)
+        && child.min_size == [LengthValue::Auto; 2]
+        && child.max_size == [LengthValue::Auto; 2]
+        && child.aspect_ratio.is_none()
+}
+
 pub(super) fn labels(
     doc: &Document<'_>,
     styles: &[Resolved],
@@ -45,12 +66,11 @@ pub(super) fn labels(
         .ok_or("size containment")?;
     let direct = |i: usize| doc.elements[i].parent == Some(body);
     let flex = |i: usize| direct(i) && styles[i].display == Display::InlineFlex;
-    let measured = |i| contained(i) || flex(i);
     if !doc.actions.is_empty()
         || doc.rules.iter().any(crate::css::Rule::reads_later_siblings)
         || !styles[0].unstyled
         || !styles[body].unstyled
-        || !crate::compare::only_contained_sizes(doc, measured)
+        || !crate::compare::only_contained_sizes(doc, computed)
     {
         return Err("size containment".into());
     }
@@ -77,6 +97,8 @@ pub(super) fn labels(
             || s.aspect_ratio.is_some()
             || computed[i].text.white_space != WhiteSpace::Normal
             || (before[i].is_some() && !contained(i))
+            || (s.is_scroll_container()
+                && !fixed_scroll_content(s, before[i].as_ref().map(|(b, _)| &b.style)))
         {
             return Err("size containment".into());
         }

@@ -523,6 +523,10 @@ fn compute(
                         && value != "auto"
                         && index != 0
                         && get("scrollbar-width") != Some("none")
+                        && !(value == "stable"
+                            && size_containment.is_some()
+                            && get("overflow-x") == Some("auto")
+                            && get("overflow-y") == Some("auto"))
                     {
                         return Err("scrollbar geometry".into());
                     }

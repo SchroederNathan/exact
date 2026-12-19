@@ -111,3 +111,55 @@ fn size_containment_needs_independent_checks_and_a_stable_log() {
         "size containment",
     );
 }
+
+pub(crate) const SCROLL: &str = r#"<style>#t::before{content:'';display:block;width:83px;height:42px}</style>
+    <div id="t" style="display:inline-block;contain:size;contain-intrinsic-size:37px 65px;
+        border:2px solid;overflow:auto;scrollbar-gutter:stable"
+        data-expected-client-width="37" data-expected-client-height="65"
+        data-expected-scroll-width="83" data-expected-scroll-height="65"></div>"#;
+
+#[test]
+fn a_contained_scrollport_includes_the_generated_block_and_end_padding() {
+    for overflow in ["auto;scrollbar-gutter:stable", "auto", "hidden", "scroll"] {
+        let page = SCROLL.replace("auto;scrollbar-gutter:stable", overflow);
+        admit(&page, CHECK);
+        let empty = page
+            .replace("37px 65px", "none")
+            .replace("width=\"37\"", "width=\"0\"")
+            .replace("client-height=\"65\"", "client-height=\"0\"")
+            .replace("scroll-height=\"65\"", "scroll-height=\"42\"");
+        admit(&empty, CHECK);
+    }
+    let padded = SCROLL
+        .replace("border:", "padding:3px 5px;border:")
+        .replace("width=\"37\"", "width=\"47\"")
+        .replace("width=\"83\"", "width=\"93\"")
+        .replace("height=\"65\"", "height=\"71\"");
+    admit(&padded, CHECK);
+    let taller = SCROLL.replace("42px", "81px");
+    assert!(matches!(fixture(&taller, CHECK, HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-scroll-height" && d.got == "81"));
+}
+
+#[test]
+fn contained_scroll_sizes_require_reachable_fixed_content() {
+    for outside in [
+        SCROLL.replace("width:83px", "width:50%"),
+        SCROLL.replace("height:42px", "height:0"),
+        SCROLL.replace("width:83px", "margin-left:-5px;width:83px"),
+        SCROLL.replace("overflow:auto;scrollbar-gutter:stable", "overflow:visible"),
+        SCROLL.replace(
+            "overflow:auto;scrollbar-gutter:stable",
+            "overflow:hidden clip",
+        ),
+        SCROLL.replace("display:inline-block", "direction:rtl;display:inline-block"),
+        SCROLL.replace("</div>", "Text</div>"),
+    ] {
+        refuse(&outside, CHECK, "size containment");
+    }
+    refuse(
+        &SCROLL.replace("gutter:stable", "gutter:stable both-edges"),
+        CHECK,
+        "scrollbar geometry",
+    );
+}

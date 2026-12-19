@@ -195,6 +195,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   and spaces between boxes can move a line. Exclude scripted changes and
   selectors that depend on later siblings. An existing harness log must
   be an empty, unstyled `div` directly under the body.
+
+  A size-contained inline block with `auto`, `scroll` or `hidden`
+  overflow on both axes can also report its scrolling area. Require
+  pixel padding and a single generated block with positive pixel sizes,
+  no size limits, margins or padding, and normal content alignment.
+  A 37 by 65 px scrollport containing an 83 by 42 px block has an
+  83 by 65 px scrolling area. Adding 5 px of inline padding on each
+  side increases the client width to 47 px and the scroll width to 93 px.
+  [CSSOM View §6](https://drafts.csswg.org/cssom-view/#extension-to-the-element-interface)
 - **Empty controls.** A default text `input`, `textarea` or `button` can be
   measured alone in a fixed-size, top-aligned inline block directly inside
   an unstyled body. Both sizes and their limits must use pixels or `stretch`,
@@ -750,8 +759,8 @@ a nonnumeric attribute fails against a finite CSSOM observation.
 | 4 | `data-offset-y` | `assert_tolerance(node.offsetTop, expectedOffset, ...)` | Vertical offset |
 | 5 | `data-expected-client-width` | `assert_tolerance(node.clientWidth, expectedWidth, ...)` | Viewport width for the root, padding-box width for other boxes |
 | 6 | `data-expected-client-height` | `assert_tolerance(node.clientHeight, expectedHeight, ...)` | Viewport height for the root, padding-box height for other boxes |
-| 7 | `data-expected-scroll-width` | `assert_tolerance(node.scrollWidth, expectedWidth, ...)` | Zero when there is no box. Visible scrolling areas are refused |
-| 8 | `data-expected-scroll-height` | `assert_tolerance(node.scrollHeight, expectedHeight, ...)` | Zero when there is no box. Visible scrolling areas are refused |
+| 7 | `data-expected-scroll-width` | `assert_tolerance(node.scrollWidth, expectedWidth, ...)` | Rounded reachable scroll width under size containment, zero without a box |
+| 8 | `data-expected-scroll-height` | `assert_tolerance(node.scrollHeight, expectedHeight, ...)` | Rounded reachable scroll height under size containment, zero without a box |
 | 9 | `data-expected-bounding-client-rect-width` | `assert_tolerance(node.getBoundingClientRect().width, expectedWidth, ...)` | Fractional border-box width |
 | 10 | `data-expected-bounding-client-rect-height` | `assert_tolerance(node.getBoundingClientRect().height, expectedHeight, ...)` | Fractional border-box height |
 | 11 | `data-total-x` | `var totalLeft = node.clientLeft + node.offsetLeft;` | Horizontal offset plus client-left border |
@@ -850,8 +859,9 @@ right-to-left, the check also covers the left edge.
 An inner scroll container clips its contents at the scrollport. Its border
 box and end margins still count toward viewport overflow. A live replay
 checks that downward overflow in an `overflow: auto` box leaves both client
-dimensions unchanged in the pinned browser. The converter refuses automatic
-horizontal scrollbars and negative automatic scroll origins.
+dimensions unchanged in the pinned browser. Only the size-contained
+scrollports above also admit horizontal automatic overflow. Negative
+automatic scroll origins remain unsupported.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 
@@ -861,8 +871,9 @@ The live replay checks forced scrollbars on the root and the body. Even with
 `scrollbar-gutter: stable both-edges` on the root, `100vw` by `100vh` remains
 800 by 600 px. Thin overlay scrollbars also leave both client dimensions
 unchanged. Inner scroll containers receive the computed overflow pair and
-zero gutter insets. The browser reading retains the gutter policy. Stable
-inner gutters with visible scrollbars remain unsupported.
+zero gutter insets. The browser reading retains the gutter policy. For
+inner boxes, allow `scrollbar-gutter: stable` with `scrollbar-width: none`
+or on the size-contained scrollports above with automatic overflow.
 
 Visible inline geometry requiring fragment unions and other
 unavailable CSSOM values are refused. The ledger preserves the first difference
