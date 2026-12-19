@@ -36,7 +36,14 @@ fn part(node: &Node) -> Part {
     if super::metadata(node) {
         return Part::Hidden;
     }
-    let Node::Element { tag, attrs, .. } = node else {
+    let Node::Element {
+        tag,
+        attrs,
+        positional,
+        children,
+        ..
+    } = node
+    else {
         return Part::Doubt;
     };
     // A popover or dialog shows over the page when opened, not in the bar.
@@ -74,7 +81,17 @@ fn part(node: &Node) -> Part {
         return Part::Status;
     }
     match tag.as_str() {
-        "text" if literal(attrs, "visibility") == Some("hidden") => Part::Hidden,
+        "text"
+            if literal(attrs, "visibility") == Some("hidden")
+                && !positional.is_empty()
+                && children.is_empty()
+                && attrs.iter().all(|a| {
+                    matches!(a.name.as_str(), "testId" | "aria-label")
+                        || crate::tags::style(&a.name)
+                }) =>
+        {
+            Part::Hidden
+        }
         "text" => Part::Text,
         "input" if computed(attrs, "type") => Part::Doubt,
         "input" if literal(attrs, "type") == Some("search") => Part::Search,
@@ -85,7 +102,7 @@ fn part(node: &Node) -> Part {
 
 /// Whether the subtree holds something the bar places or the compiler
 /// cannot see through: then a box around it is walked, not dropped whole.
-fn holds_placed(node: &Node) -> bool {
+fn holds_placed(node: &Node, needs_subtitle: bool) -> bool {
     kids(node).iter().any(|k| match part(k) {
         Part::Doubt
         | Part::Heading
@@ -93,8 +110,17 @@ fn holds_placed(node: &Node) -> bool {
         | Part::Tablist
         | Part::Pressable
         | Part::Status => true,
-        Part::Box => holds_placed(k),
-        Part::Hidden | Part::Text | Part::Other => false,
+        Part::Box => holds_placed(k, needs_subtitle),
+        Part::Text => needs_subtitle,
+        Part::Hidden | Part::Other => false,
+    })
+}
+
+fn spacer(node: &Node) -> bool {
+    kids(node).iter().all(|child| match part(child) {
+        Part::Hidden => true,
+        Part::Box if !filled(child) => spacer(child),
+        _ => false,
     })
 }
 
@@ -326,9 +352,8 @@ fn walk<'a>(parent: &'a Node, bar: &mut Bar<'a>) {
             Part::Box if !bar.passed && !bar.avatar && filled(node) && !holds_heading(node) => {
                 bar.avatar = true;
             }
-            Part::Box if holds_placed(node) => walk(node, bar),
-            // A box with no visible children can still space the bar items.
-            Part::Box if kids(node).iter().all(|n| matches!(part(n), Part::Hidden)) => {}
+            Part::Box if holds_placed(node, bar.passed && !bar.subtitle) => walk(node, bar),
+            Part::Box if spacer(node) => {}
             Part::Box => bar.unplaced.push((span, "this box".into())),
             // Drawn in the title, before or after its text.
             Part::Other if glyphs && symbol(node) && !filled(node) => {}

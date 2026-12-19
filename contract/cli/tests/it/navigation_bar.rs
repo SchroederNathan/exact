@@ -188,6 +188,25 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
     ] {
         assert_eq!(crate::warnings::warned(&route(header)), [], "{header}");
     }
+    for spacer in [
+        "  text \"Space\" visibility=\"hidden\"\n    text \"Visible\"\n",
+        "  text \"Space\" visibility=\"hidden\" tabindex=0\n",
+    ] {
+        assert_eq!(
+            crate::warnings::warned(&route(&with_button(spacer))),
+            [("lower-header-no-bar".to_string(), 11)],
+            "{spacer}"
+        );
+    }
+    let grouped = "  text \"Build\" role=\"heading\"\n  column\n    text \"Space\" visibility=\"hidden\"\n    text \"Running\"";
+    assert_eq!(crate::warnings::warned(&route(grouped)), []);
+    let extra = format!("{grouped}\n  text \"Extra\"");
+    assert_eq!(
+        crate::warnings::warned(&route(&extra)),
+        [("lower-header-unplaced".to_string(), 16)]
+    );
+    let nested = "  column\n    view\n      text \"Space\" visibility=\"hidden\"\n";
+    assert_eq!(crate::warnings::warned(&route(&with_button(nested))), []);
     let src = route(&with_button("  text \"Inbox\"\n"));
     let visible = route(&with_button("  column\n    text \"Inbox\"\n"));
     for text in [&src, &visible] {
