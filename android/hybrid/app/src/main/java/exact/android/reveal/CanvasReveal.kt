@@ -150,32 +150,17 @@ internal class ElementReveal(
         var x = 0f
         var y = -top
         while (node.id != root && node.parentId != 0) {
-            x += node.x + scene.transforms.dx(node) + (scene.columnOf(node.id)?.colX ?: 0f)
-            y += node.y + scene.transforms.dy(node)
+            x += scene.revealX(node)
+            y += scene.revealY(node)
             node = scene.nodes.getValue(node.parentId)
             if (node.isScrollable) {
-                val left = offset(node.scrollX, node.width, node.maxScrollX, x, width, mode shr 2 and 3)
-                val up = offset(node.scrollY, node.height, node.maxScrollY, y, height, mode and 3)
+                val left = revealOffset(node.scrollX, node.width, x, x + width, mode shr 2 and 3).coerceIn(0f, node.maxScrollX)
+                val up = revealOffset(node.scrollY, node.height, y, y + height, mode and 3).coerceIn(0f, node.maxScrollY)
                 move(node, ExactCanvasView.ScrollStepResult(left, up))
                 // In the outer port the target will be at the inner port's destination.
                 x -= left
                 y -= up
             }
         }
-    }
-
-    private fun offset(current: Float, port: Float, limit: Float, start: Float, size: Float, align: Int): Float {
-        val end = start + size - port
-        val next = when (align) {
-            0 -> start
-            1 -> (start + end) / 2f
-            2 -> end
-            else -> {
-                val before = start < current
-                if (before == (end > current)) return current
-                if (before == (size <= port)) start else end
-            }
-        }
-        return next.coerceIn(0f, limit)
     }
 }

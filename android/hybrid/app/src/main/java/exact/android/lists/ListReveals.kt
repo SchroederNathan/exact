@@ -6,26 +6,6 @@ import kotlin.math.roundToInt
 
 internal const val LIST_REVEALS = true
 
-private fun aligned(
-    current: Float, port: Float, low: Float, high: Float,
-    start: Float, end: Float, alignment: Int,
-): Float {
-    val spare = (port - (high - low)).coerceAtLeast(0f)
-    val scale = if (start + end > spare) spare / (start + end) else 1f
-    val lo = low - start * scale
-    val hi = high + end * scale
-    return when (alignment) {
-        0 -> lo
-        1 -> (lo + hi - port) / 2f
-        2 -> hi - port
-        else -> {
-            val before = lo < current
-            val after = hi > current + port
-            if (before == after) current else if (before == (hi - lo <= port)) lo else hi - port
-        }
-    }
-}
-
 private data class ListStep(val owner: SceneNode, val left: Float, val top: Float)
 
 private class RowReveal(
@@ -43,38 +23,36 @@ private class RowReveal(
         val row = scene.nodes[id] ?: return emptyList()
         if (row.generation != generation || row.inputToken !== token || row.width <= 0f || row.height <= 0f) return emptyList()
         val margin = edges[id]
-        var x = row.x - (margin?.get(3) ?: 0f)
-        var y = row.y - (margin?.get(0) ?: 0f)
-        val width = (row.width + row.x - x + (margin?.get(1) ?: 0f)).coerceAtLeast(0f)
-        val height = (row.height + row.y - y + (margin?.get(2) ?: 0f)).coerceAtLeast(0f)
+        var x = -(margin?.get(3) ?: 0f)
+        var y = -(margin?.get(0) ?: 0f)
+        val width = (row.width - x + (margin?.get(1) ?: 0f)).coerceAtLeast(0f)
+        val height = (row.height - y + (margin?.get(2) ?: 0f)).coerceAtLeast(0f)
         val steps = ArrayList<ListStep>()
         val attached = scene.walkScrollChain(row, root) { node ->
-            if (node !== row) {
-                if (node.isScrollable && (offset == null || steps.isEmpty())) {
-                    if (node.width <= 0f || node.height <= 0f) return emptyList()
-                    val padding = edges[node.id]
-                    val across = node.canScrollX && !node.canScrollY
-                    val left = when {
-                        offset == null -> aligned(node.scrollX, node.width, x, x + width,
-                            padding?.get(3) ?: 0f, padding?.get(1) ?: 0f, inline)
-                        across -> x + offset
-                        else -> node.scrollX
-                    }.coerceIn(0f, node.maxScrollX)
-                    val top = when {
-                        offset == null -> aligned(node.scrollY, node.height, y, y + height,
-                            padding?.get(0) ?: 0f, padding?.get(2) ?: 0f, block)
-                        across -> node.scrollY
-                        else -> y + offset
-                    }.coerceIn(0f, node.maxScrollY)
-                    steps.add(ListStep(node, left, top))
-                    // On the last frame the inner scrollers have already landed.
-                    // Measurements can shift the row under their settled offsets.
-                    x -= if (settled) node.scrollX else left
-                    y -= if (settled) node.scrollY else top
-                }
-                x += node.x
-                y += node.y
+            if (node !== row && node.isScrollable && (offset == null || steps.isEmpty())) {
+                if (node.width <= 0f || node.height <= 0f) return emptyList()
+                val padding = edges[node.id]
+                val across = node.canScrollX && !node.canScrollY
+                val left = when {
+                    offset == null -> revealOffset(node.scrollX, node.width, x, x + width, inline,
+                        padding?.get(3) ?: 0f, padding?.get(1) ?: 0f)
+                    across -> x + offset
+                    else -> node.scrollX
+                }.coerceIn(0f, node.maxScrollX)
+                val top = when {
+                    offset == null -> revealOffset(node.scrollY, node.height, y, y + height, block,
+                        padding?.get(0) ?: 0f, padding?.get(2) ?: 0f)
+                    across -> node.scrollY
+                    else -> y + offset
+                }.coerceIn(0f, node.maxScrollY)
+                steps.add(ListStep(node, left, top))
+                // On the last frame the inner scrollers have already landed.
+                // Measurements can shift the row under their settled offsets.
+                x -= if (settled) node.scrollX else left
+                y -= if (settled) node.scrollY else top
             }
+            x += scene.revealX(node)
+            y += scene.revealY(node)
         }
         return if (attached) steps else emptyList()
     }
@@ -136,10 +114,13 @@ internal fun SceneState.revealRows(
     }
 }
 
-internal fun startListScroll(scroller: OverScroller, node: SceneNode, x: Float, y: Float, density: Float) {
-    // The old rows may already be gone. Animate the approach inside the new window.
-    node.scrollX = node.scrollX.coerceIn(x - node.width / 4f, x + node.width / 4f)
-    node.scrollY = node.scrollY.coerceIn(y - node.height / 4f, y + node.height / 4f)
+internal fun ExactCanvasView.startListScroll(scroller: OverScroller, node: SceneNode, x: Float, y: Float, density: Float) {
+    // Only a windowed list can have discarded the rows at the current offset.
+    if (LIST_PLACEMENT && scene.placements.owns(node)) {
+        node.scrollX = node.scrollX.coerceIn(x - node.width / 4f, x + node.width / 4f)
+        node.scrollY = node.scrollY.coerceIn(y - node.height / 4f, y + node.height / 4f)
+        scrolledLocally(node)
+    }
     val sx = (node.scrollX * density).roundToInt()
     val sy = (node.scrollY * density).roundToInt()
     scroller.startScroll(sx, sy, (x * density).roundToInt() - sx, (y * density).roundToInt() - sy)

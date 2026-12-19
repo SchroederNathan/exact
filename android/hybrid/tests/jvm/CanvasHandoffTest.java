@@ -446,6 +446,38 @@ final class CanvasHandoffTest {
         freshTap();
     }
 
+    private void addRevealTarget() {
+        var target = new SceneNode(4);
+        target.setParentId(3);
+        target.setWidth(100);
+        target.setHeight(32);
+        target.setY(240);
+        list.setChildren(new int[]{4});
+        scene.getNodes().put(4, target);
+    }
+
+    private void elementGlide(boolean windowed) {
+        addRevealTarget();
+        if (windowed) mountList(new ArrayList<>());
+        var batch = ByteBuffer.allocate(24).putInt(4).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
+        canvas.revealRows$main(batch.flip(), true);
+        expect(list.getScrollY() == (windowed ? 65f : 0f), "initial reveal offset, windowed=" + windowed);
+        if (!windowed) expect(moves.isEmpty(), "the element moved before its first frame");
+        expect(canvas.frameForTest != null, "missing reveal frame");
+        canvas.frameForTest.run();
+        expect(list.getScrollY() == 240f, "glide destination");
+    }
+
+    private void mountList(List<ListReport> sent) {
+        var placement = scene.getPlacements$main();
+        placement.attach(report -> { sent.add(report); return Unit.INSTANCE; }, node -> Unit.INSTANCE);
+        var mounts = ByteBuffer.allocate(20).putInt(0x504c5845).putInt(1)
+                .putInt(3).putInt(list.getGeneration()).putInt(0);
+        placement.read(scene, mounts.flip(), java.util.Set.of());
+        placement.commit(scene);
+        sent.clear();
+    }
+
     static void run() {
         new CanvasHandoffTest().swappedIndices();
         new CanvasHandoffTest().secondaryChanges();
@@ -475,6 +507,8 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().cancelledSecondary();
         new CanvasHandoffTest().cancelledSheetOwner();
         new CanvasHandoffTest().cancelledDrag();
+        new CanvasHandoffTest().elementGlide(false);
+        new CanvasHandoffTest().elementGlide(true);
         VelocityTracker.yForTest.clear();
         System.out.println("CanvasHandoffTest passed");
     }

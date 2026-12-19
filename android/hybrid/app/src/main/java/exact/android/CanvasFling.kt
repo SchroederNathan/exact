@@ -87,8 +87,7 @@ internal class CanvasFling(
                 view.applyScroll(node, ExactCanvasView.ScrollStepResult(x, y), force = true)
             } else {
                 gesture = CanvasHitResult().apply { trackScroll(node, end) }
-                startListScroll(scroller, node, x, y, density)
-                view.scrolledLocally(node)
+                view.startListScroll(scroller, node, x, y, density)
                 begin(node)
             }
         }

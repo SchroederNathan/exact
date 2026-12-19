@@ -33,11 +33,69 @@ internal fun testListReveals(emptyScene: () -> ByteBuffer) {
     requireThrows("missing editor") { commands(focus, intArrayOf(0, 3, 0, 0, 0, 0)) }
     requireThrows("targeted blur") { commands(intArrayOf(7, 4, 0, 0, 0, 0)) }
     requireThrows("invalid field command padding") { commands(intArrayOf(7, 3, 1, 0, 0, 0)) }
+    testTranslatedReveal { commands(*it) }
     testListRevealMoves { commands(*it) }
     testSheetRevealMoves { commands(*it) }
     requireThrows("truncated reveal") { commands(intArrayOf(2, 1, 0)) }
     requireThrows("invalid offset") { commands(intArrayOf(2, 2, Float.NaN.toBits(), 0, 0, 0)) }
     testListRevealScrollWrites()
+}
+
+private fun testTranslatedReveal(commands: (Array<out IntArray>) -> ByteBuffer) {
+    val scene = SceneState()
+    scene.roots = intArrayOf(1)
+    scene.nodes[1] = SceneNode(1).apply {
+        flags = FLAG_SCROLLS
+        width = 120f
+        height = 100f
+        contentWidth = 800f
+        contentHeight = 900f
+        children = intArrayOf(2)
+    }
+    scene.nodes[2] = SceneNode(2).apply {
+        parentId = 1
+        x = 100f
+        y = 80f
+        width = 80f
+        height = 40f
+        children = intArrayOf(3)
+    }
+    scene.nodes[3] = SceneNode(3).apply {
+        parentId = 2
+        x = 60f
+        y = 240f
+        width = 40f
+        height = 20f
+    }
+    scene.entryByNode[2] = SceneEntry(1, 2, 1, 40f, 80f, 0, 0, 0, 0, true, false, false)
+    val transforms = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
+    transforms.putInt(0x45585446).put(1.toByte()).putInt(0).putInt(2)
+    transforms.putInt(2).putFloat(7f).putFloat(15f).putFloat(0f).putFloat(0f).putFloat(0f)
+    transforms.putInt(3).putFloat(-5f).putFloat(8f).putFloat(50f).putFloat(25f).putFloat(0f)
+    check(scene.transforms.applyTail(transforms.apply { flip() }, scene))
+    val expected = 222f to 340f
+    val alone = ElementReveal(3, scene.nodes.getValue(3).generation, 0, 8f, 0f)
+    var position: Pair<Float, Float>? = null
+    alone.visit(scene, 0) { _, step -> position = step.nextX to step.nextY }
+    requireHybridEquals(expected, position, "translated element in a route column")
+    val batch = commands(arrayOf(
+        intArrayOf(7, 3, 0, 0, 0, 0),
+        intArrayOf(3, 0, 8 * 64, 0, 0, 0),
+        intArrayOf(3, 1, 0, 0, 1, 0),
+    ))
+    val order = mutableListOf<Int>()
+    var landing: ListLanding? = null
+    batch.applyFieldCommands({ rows, last ->
+        check(last)
+        scene.revealRows(rows, false, 0, {}, 0, {}) { owner, left, top, end ->
+            order.add(owner.id)
+            requireHybridEquals(expected, left to top, "focus leaves the element destination unchanged")
+            landing = end
+        }
+    }, { order.add(it) })
+    check(order == listOf(7, 1))
+    scene.entryByNode[2] = scene.entryByNode.getValue(2).copy(colX = 64f)
+    requireHybridEquals(246f to 340f, checkNotNull(landing)(), "the glide follows its resized column")
 }
 
 private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {

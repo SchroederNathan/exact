@@ -18,6 +18,6 @@ internal inline fun SceneState.revealRows(
     move: (SceneNode, Float, Float, ListLanding?) -> Unit,
 ) {}
 
-internal fun startListScroll(scroller: OverScroller, node: SceneNode, x: Float, y: Float, density: Float) {}
+internal fun ExactCanvasView.startListScroll(scroller: OverScroller, node: SceneNode, x: Float, y: Float, density: Float) {}
 
 internal fun SceneState.glideOwner(hit: CanvasHitResult?, id: Int, root: Int): SceneNode? = null

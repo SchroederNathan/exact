@@ -784,6 +784,9 @@ fi
 
 echo "[3/6] Compiling Kotlin/Java sources..."
 set --
+if [ "$has_reveals$has_list_reveals" != "00" ]; then
+    set -- "$root/android/hybrid/app/src/main/java/exact/android/reveal/RevealGeometry.kt"
+fi
 for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     base=$(basename "$f")
     if [ "$base" = LinkRoleStub.kt ] && [ "$has_link_role" = 1 ]; then
@@ -821,7 +824,8 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
         set -- "$@" "$root"/android/hybrid/app/src/main/java/exact/android/keyframes/*.kt
         continue
     fi
-    if [ "$base" = CanvasRevealStub.kt ] && [ "$has_reveals" = 1 ]; then
+    # Rust emits RVL1 only when EXRV is absent.
+    if [ "$base" = CanvasRevealStub.kt ] && [ "$has_reveals$has_list_reveals" = 10 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/reveal/CanvasReveal.kt"
     fi
     if [ "$base" = WakeActivityStub.kt ] && [ "$has_wakelock" = 1 ]; then
@@ -1184,7 +1188,7 @@ compile_host() {
     if [ "$has_date_picker" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
     fi
-    if [ "$has_reveals" = 0 ]; then
+    if [ "$has_reveals$has_list_reveals" != 10 ]; then
         rm -f "$stage/classes/exact/android/CanvasRevealStubKt.class"
     fi
     if [ "$has_field_commands" = 0 ]; then
