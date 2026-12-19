@@ -84,7 +84,8 @@ final class CanvasHandoffTest {
     }
 
     private void drag() {
-        owner(ACTION_DOWN, 300);
+        // The first 16 px clear touch slop. The remaining 40 scroll the list.
+        owner(ACTION_DOWN, 316);
         owner(ACTION_MOVE, 260);
         expect(moves.equals(List.of(40f)) && reports.isEmpty(), "quiet drag");
     }
@@ -103,9 +104,9 @@ final class CanvasHandoffTest {
     }
 
     private void swappedIndices() {
-        owner(ACTION_DOWN, 300);
-        send(ACTION_POINTER_DOWN | (1 << 8), 7, 300, 11, 200);
-        send(ACTION_MOVE, 11, 100, 7, 300);
+        owner(ACTION_DOWN, 316);
+        send(ACTION_POINTER_DOWN | (1 << 8), 7, 316, 11, 200);
+        send(ACTION_MOVE, 11, 100, 7, 316);
         expect(moves.isEmpty(), "stationary owner");
         send(ACTION_MOVE, 11, 100, 7, 260);
         send(ACTION_MOVE, 7, 250, 11, 120);
@@ -168,11 +169,25 @@ final class CanvasHandoffTest {
         freshTap();
     }
 
-    private void edgeRelease() {
-        owner(ACTION_DOWN, 500);
+    private void pullBottom() {
+        owner(ACTION_DOWN, 516);
         owner(ACTION_MOVE, 200);
         owner(ACTION_MOVE, 180);
         expect(context.edgePulls == 1, "bottom pull");
+    }
+
+    private void listRemovedBeforeSheet() {
+        pullBottom();
+        scene.getNodes().remove(3);
+        canvas.onSceneUpdated();
+        expect(context.edgeReleases == 4 && reports.isEmpty(), "release lost scroll owner");
+        registerSheet(false);
+        owner(ACTION_UP, 180);
+        expect(context.edgeReleases == 4 && reports.isEmpty(), "skip obsolete offset");
+    }
+
+    private void edgeRelease() {
+        pullBottom();
         send(ACTION_POINTER_DOWN | (1 << 8), 7, 180, 11, 200);
         send(ACTION_POINTER_UP, 7, 180, 11, 100);
         settled(300);
@@ -213,9 +228,9 @@ final class CanvasHandoffTest {
         enableSnap();
         owner(ACTION_DOWN, 300);
         send(ACTION_POINTER_DOWN | (1 << 8), 7, 300, 11, 200);
-        sendAt(ACTION_MOVE, 11, 90, 100, 7, 40, 300, 0);
+        sendAt(ACTION_MOVE, 11, 90, 100, 7, 24, 300, 0);
         expect(list.getScrollX() == 40 && list.getScrollY() == 0, "owner axis");
-        sendAt(ACTION_POINTER_UP | (1 << 8), 11, 90, 100, 7, 40, 300, 0);
+        sendAt(ACTION_POINTER_UP | (1 << 8), 11, 90, 100, 7, 24, 300, 0);
         send(ACTION_CANCEL, 11, 100, -1, 0);
         finishFrame(100);
     }
@@ -253,7 +268,7 @@ final class CanvasHandoffTest {
         send(ACTION_CANCEL, 11, 60, -1, 0);
         settled(40);
         // Sheet coordinates are relative to its center at y=350.
-        expect(Native.received.equals(List.of("7:0:-50", "7:3:-90")),
+        expect(Native.received.equals(List.of("7:0:-34", "7:3:-90")),
                 "duplicate sheet input " + Native.received);
         freshTap();
     }
@@ -411,6 +426,7 @@ final class CanvasHandoffTest {
         new CanvasHandoffTest().missingAtUp();
         new CanvasHandoffTest().undecidedLift();
         new CanvasHandoffTest().edgeRelease();
+        new CanvasHandoffTest().listRemovedBeforeSheet();
         new CanvasHandoffTest().snapAfterCancel();
         new CanvasHandoffTest().horizontalSnap();
         new CanvasHandoffTest().sheetRemovedBeforeLift();
