@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn a_single_parent_query_allocates_nothing_for_unrelated_slot_free_calls() {
+    let measure = |count| {
+        let calls = "      Other()\n".repeat(count);
+        let source = format!(
+            "component App:\n  view:\n    column:\n      Label()\n      Label()\n{calls}component Label:\n  view:\n    text \"Label\"\ncomponent Other:\n  view:\n    view\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(plan.component_uses.len(), count + 2);
+        assert!(plan.component_slots.is_empty());
+        let label = &plan.component_uses[0];
+        let arm = plan.component_def(label.def).arm;
+        assert_eq!(
+            plan.component_uses
+                .iter()
+                .filter(|u| u.def == label.def)
+                .count(),
+            2
+        );
+        let (_, bytes) = state::work_tests::allocation_work(|| {
+            assert_eq!(
+                ancestor_nodes(&plan, None, Some(arm)),
+                [label.parent.unwrap()]
+            );
+        });
+        bytes
+    };
+    let small = measure(8);
+    let large = measure(1024);
+    println!("One lookup allocated {small} and {large} bytes with 8 and 1,024 unrelated calls");
+    assert_eq!(small, large, "unrelated calls changed the allocation");
+}
+
+#[test]
+fn a_root_outlet_does_not_scan_sibling_calls_for_each_fill() {
+    let count = 64;
+    let calls = "      Panel():\n        text \"Reserved\" visibility=\"hidden\"\n".repeat(count);
+    let source = format!(
+        "component App:\n  view:\n    column:\n{calls}component Panel:\n  slot\n  view:\n    column:\n      children\n"
+    );
+    let mut plan = contract::compile(&source).unwrap();
+    assert_eq!(plan.component_uses.len(), count);
+    assert_eq!(plan.component_slots.len(), 1);
+    plan.component_slots[0].parent = None;
+    let plan = Plan::decode(&plan.encode()).unwrap();
+    let mounts = crate::mounts::Mounts::new(&plan);
+    let mut checked = 0;
+    for node in plan.nodes.iter() {
+        if visibility::passive_hidden_text(&plan, &node) {
+            assert!(mounts.independent::<COMPONENTS>(&node));
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, count);
+    let visits = mounts.body_visits.get();
+    println!("{visits} body calls examined for {count} fills");
+    assert!(
+        visits <= count,
+        "{visits} body calls examined for {count} fills"
+    );
+}
+
+#[test]
 fn hidden_labels_share_the_component_index_across_fills() {
     let measure = |count: usize, style: &str| {
         let calls = format!("      Panel():\n        text \"Reserved\"{style}\n").repeat(count);

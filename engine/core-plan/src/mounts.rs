@@ -3,7 +3,7 @@ use crate::sites::enclosing_row;
 use crate::vocab::NodeType;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{vec, vec::Vec};
-use core::cell::OnceCell;
+use core::cell::{OnceCell, RefCell};
 use exact_plan::{
     ArmsId, ComponentDefsId, ComponentSlotsRow, ComponentUsesRow, NodesId, NodesRow, Plan,
 };
@@ -26,7 +26,8 @@ struct Entries<'p> {
 struct Calls<'p> {
     entries: BTreeMap<ArmsId, Entries<'p>>,
     outlets: BTreeMap<ComponentDefsId, Vec<&'p ComponentSlotsRow>>,
-    carriers: Vec<bool>,
+    carriers: OnceCell<Vec<bool>>,
+    forwarding: RefCell<BTreeMap<(ArmsId, ComponentDefsId), Vec<&'p ComponentUsesRow>>>,
 }
 
 impl<'p> Calls<'p> {
@@ -47,7 +48,8 @@ impl<'p> Calls<'p> {
         Self {
             entries,
             outlets,
-            carriers: p.component_regions(),
+            carriers: OnceCell::new(),
+            forwarding: RefCell::default(),
         }
     }
 
@@ -56,7 +58,7 @@ impl<'p> Calls<'p> {
     fn carries(&self, p: &Plan, start: Option<ArmsId>, owner: ComponentDefsId) -> bool {
         let Some(start) = start else { return false };
         let body = p.component_def(owner).arm;
-        if start == body {
+        if p.frame_cut(Some(start), Some(body)).is_some() {
             return true;
         }
         let mut seen = BTreeSet::new();
@@ -88,6 +90,8 @@ impl<'p> Calls<'p> {
 pub(super) struct Mounts<'p> {
     pub plan: &'p Plan,
     calls: OnceCell<Calls<'p>>,
+    #[cfg(test)]
+    pub body_visits: core::cell::Cell<usize>,
 }
 
 impl<'p> Mounts<'p> {
@@ -95,6 +99,8 @@ impl<'p> Mounts<'p> {
         Self {
             plan,
             calls: OnceCell::new(),
+            #[cfg(test)]
+            body_visits: Default::default(),
         }
     }
 
@@ -119,11 +125,10 @@ impl<'p> Mounts<'p> {
             .last()
             .unwrap();
         let calls = self.calls.get_or_init(|| Calls::new(p));
-        if !calls.carriers[p.arm(root).region.0 as usize] {
-            return true;
-        }
         let Some(entries) = calls.entries.get(&root) else {
-            return false;
+            // Leave a missing container in an ordinary region to the region check.
+            let carriers = calls.carriers.get_or_init(|| p.component_regions());
+            return !carriers[p.arm(root).region.0 as usize];
         };
         *entries.independent.get_or_init(|| {
             let parents = self.ancestors_until(None, Some(root), None, |_| true);
@@ -173,6 +178,15 @@ impl<'p> Mounts<'p> {
                 stack.push((r.parent, r.arm, path, pending));
                 continue;
             }
+            // A single lookup without outlets needs only the matching calls.
+            if p.component_slots.is_empty() && self.calls.get().is_none() {
+                for u in &p.component_uses {
+                    if p.component_def(u.def).arm == arm {
+                        stack.push((u.parent, u.arm, None, pending));
+                    }
+                }
+                continue;
+            }
             if let Some(owner) = path.filter(|&(def, _)| p.component_def(def).arm == arm) {
                 for &(parent, arm, outer) in &waiting[&owner] {
                     stack.push((parent, arm, outer, pending));
@@ -182,11 +196,28 @@ impl<'p> Mounts<'p> {
             let Some(entries) = calls.entries.get(&arm) else {
                 continue;
             };
-            for &(u, linked) in &entries.bodies {
-                if path
-                    .is_none_or(|(def, _)| u.def != def && linked && calls.carries(p, u.arm, def))
-                {
-                    stack.push((u.parent, u.arm, path, pending));
+            let mut follow = |u: &ComponentUsesRow| stack.push((u.parent, u.arm, path, pending));
+            if let Some((owner, _)) = path {
+                // Each fill returns to its own caller above. Only other linked
+                // definitions can also forward this outlet through their body.
+                let mut forwarding = calls.forwarding.borrow_mut();
+                let callers = forwarding.entry((arm, owner)).or_insert_with(|| {
+                    let mut callers = Vec::new();
+                    for &(u, linked) in &entries.bodies {
+                        #[cfg(test)]
+                        self.body_visits.set(self.body_visits.get() + 1);
+                        if u.def != owner && linked && calls.carries(p, u.arm, owner) {
+                            callers.push(u);
+                        }
+                    }
+                    callers
+                });
+                for &u in callers.iter() {
+                    follow(u);
+                }
+            } else {
+                for &(u, _) in &entries.bodies {
+                    follow(u);
                 }
             }
             for u in &entries.fills {
