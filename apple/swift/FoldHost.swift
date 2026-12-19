@@ -1,10 +1,6 @@
 import ObjectiveC
 import UIKit
 
-private final class FoldHostAssocKey {
-  static let token = FoldHostAssocKey()
-}
-
 /// Opt-in session-owned foldable posture and layout-region sampler (`LLP 1245.000` S1; `P9`, `P12`).
 ///
 /// Linked only into plans that read `exactViewport` fold/segments, `env(viewport-segment-*)`,
@@ -71,26 +67,25 @@ final class FoldHost {
     }
   }
 
-  private static func assocKey() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(FoldHostAssocKey.token).toOpaque())
-  }
+  private static let token = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
 
   static func attached(to view: SessionView) -> FoldHost? {
-    objc_getAssociatedObject(view, assocKey()) as? FoldHost
+    objc_getAssociatedObject(view, key) as? FoldHost
   }
 
   @discardableResult
   static func ensure(on view: SessionView) -> FoldHost {
     if let existing = attached(to: view) { return existing }
     let host = FoldHost(view: view)
-    objc_setAssociatedObject(view, assocKey(), host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return host
   }
 
   static func detach(from view: SessionView) {
     guard let host = attached(to: view) else { return }
     host.teardown()
-    objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
   private init(view: SessionView) {
@@ -203,24 +198,15 @@ final class FoldHost {
     fold.rows = UInt8(ySpans.count)
     fold.separating = total > 1
     fold.posture = folded ? 1 : 0
-    if total > 1 {
-      fold.segment_count = UInt8(total)
-      var idx = 0
-      for (ry, rh) in ySpans {
-        for (rx, rw) in xSpans {
-          let seg = ExactSegmentRect(
-            x: Float(rx), y: Float(ry), width: Float(rw), height: Float(rh))
-          switch idx {
-          case 0: fold.segments.0 = seg
-          case 1: fold.segments.1 = seg
-          case 2: fold.segments.2 = seg
-          case 3: fold.segments.3 = seg
-          default: break
-          }
-          idx += 1
-        }
-      }
+    guard total > 1 else { return fold }
+    fold.segment_count = UInt8(total)
+    func segment(_ index: Int) -> ExactSegmentRect {
+      guard index < total else { return ExactSegmentRect() }
+      let (x, width) = xSpans[index % xSpans.count]
+      let (y, height) = ySpans[index / xSpans.count]
+      return ExactSegmentRect(x: Float(x), y: Float(y), width: Float(width), height: Float(height))
     }
+    fold.segments = (segment(0), segment(1), segment(2), segment(3))
     return fold
   }
 
@@ -654,6 +640,18 @@ final class FoldHost {
     func horizontalOnly(_ node: UInt32) -> Bool {
       heightPolicy(node) || isVerticallyHeld(node: node, view: viewForNode(node))
     }
+    typealias Animations = [String: CAAnimation]
+    func activeLayer(
+      _ layer: CALayer, paintRoot: ObjectIdentifier?,
+      position: (anims: Animations, from: CGPoint), size: (anims: Animations, from: CGSize)
+    ) -> ActiveFoldLayer? {
+      guard !position.anims.isEmpty || !size.anims.isEmpty else { return nil }
+      return ActiveFoldLayer(
+        layer: layer, superlayer: layer.superlayer, paintRoot: paintRoot,
+        position: layer.position, size: layer.bounds.size,
+        fromPosition: position.from, fromSize: size.from, duration: duration,
+        posAnims: position.anims, sizeAnims: size.anims)
+    }
     func schedulePaint(
       _ node: UInt32, _ layer: CALayer, paintRoot: ObjectIdentifier?, horiz: Bool
     ) -> Bool {
@@ -679,14 +677,7 @@ final class FoldHost {
         layer, keyPath: "bounds.size", current: layer.bounds.size, from: before.size,
         savedTarget: existing?.size, savedFrom: existing?.fromSize,
         live: existing.map { Self.pruneLive($0.sizeAnims, on: layer) } ?? [:], duration: duration)
-      if !pos.anims.isEmpty || !size.anims.isEmpty {
-        activeTargets[id] = ActiveFoldLayer(
-          layer: layer, superlayer: layer.superlayer, paintRoot: paintRoot,
-          position: layer.position, size: layer.bounds.size, fromPosition: pos.from,
-          fromSize: size.from, duration: duration, posAnims: pos.anims, sizeAnims: size.anims)
-      } else {
-        activeTargets.removeValue(forKey: id)
-      }
+      activeTargets[id] = activeLayer(layer, paintRoot: paintRoot, position: pos, size: size)
       return true
     }
     var ranAnimated = false
@@ -719,39 +710,26 @@ final class FoldHost {
             existing: existing, paintRoot: nil, duration: duration)
           continue
         }
-        let livePos = existing.map { Self.pruneLive($0.posAnims, on: framed.layer) } ?? [:]
-        let liveSize = existing.map { Self.pruneLive($0.sizeAnims, on: framed.layer) } ?? [:]
-        var posAnims = framed.posAnims
-        var sizeAnims = framed.sizeAnims
-        var fromPosition = before.position
-        var fromSize = before.size
-        if let ex = existing {
-          if !posAnims.isEmpty {
-            posAnims = livePos.merging(posAnims) { _, new in new }
-          } else if framed.layer.position == ex.position {
-            posAnims = livePos
-            fromPosition = ex.fromPosition
-          } else {
-            Self.removeVerified(livePos, from: framed.layer)
-          }
-          if !sizeAnims.isEmpty {
-            sizeAnims = liveSize.merging(sizeAnims) { _, new in new }
-          } else if framed.layer.bounds.size == ex.size {
-            sizeAnims = liveSize
-            fromSize = ex.fromSize
-          } else {
-            Self.removeVerified(liveSize, from: framed.layer)
-          }
+        let layer = framed.layer
+        let livePos = existing.map { Self.pruneLive($0.posAnims, on: layer) } ?? [:]
+        let liveSize = existing.map { Self.pruneLive($0.sizeAnims, on: layer) } ?? [:]
+        func component<T: Equatable>(
+          _ live: Animations, _ added: Animations, from: T, current: @autoclosure () -> T,
+          target: T?, prior: T?
+        ) -> (anims: Animations, from: T) {
+          guard let target, let prior else { return (added, from) }
+          if !added.isEmpty { return (live.merging(added) { _, new in new }, from) }
+          if current() == target { return (live, prior) }
+          Self.removeVerified(live, from: layer)
+          return ([:], from)
         }
-        if !posAnims.isEmpty || !sizeAnims.isEmpty {
-          activeTargets[id] = ActiveFoldLayer(
-            layer: framed.layer, superlayer: framed.layer.superlayer, paintRoot: nil,
-            position: framed.layer.position, size: framed.layer.bounds.size,
-            fromPosition: fromPosition, fromSize: fromSize, duration: duration,
-            posAnims: posAnims, sizeAnims: sizeAnims)
-        } else {
-          activeTargets.removeValue(forKey: id)
-        }
+        let pos = component(
+          livePos, framed.posAnims, from: before.position, current: layer.position,
+          target: existing?.position, prior: existing?.fromPosition)
+        let size = component(
+          liveSize, framed.sizeAnims, from: before.size, current: layer.bounds.size,
+          target: existing?.size, prior: existing?.fromSize)
+        activeTargets[id] = activeLayer(layer, paintRoot: nil, position: pos, size: size)
       }
       for (node, paint) in paintLayers() {
         let rootId = ObjectIdentifier(paint)
